@@ -296,6 +296,58 @@ def test_a_notice_that_fails_after_the_revoke_is_sent_by_the_next_sweep_once(wor
     assert sorted(r["resource_id"] for r in rows) == sorted(LINKS.values())
 
 
+def test_an_audit_row_that_fails_after_the_revoke_is_written_by_the_next_sweep(world, monkeypatch):
+    """The audit row is required (audit.record_required): a failed write keeps the link's owed mark, and the sweep
+    writes the row. Nobody is told twice."""
+    _on(monkeypatch)
+    responsibility(world)
+    collection = motor.motor_asyncio.AsyncIOMotorCollection
+    real = collection.insert_one
+
+    async def failing(self, *args, **kwargs):
+        if self.name == "audit_log":
+            raise ConnectionError("audit store down")
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(collection, "insert_one", failing)
+    with pytest.raises(Exception):
+        _settle(world)
+    revoked = [guardian for guardian in (MUM, DAD) if _ended(world, guardian)]
+    assert len(revoked) == 1 and _link(world, revoked[0]).get("notice_owed") is True
+    monkeypatch.setattr(collection, "insert_one", real)
+    _run(world, lambda m: bt.sweep(m))
+    rows = list(world.audit_log.find({"action": bt.AUDIT_ACTION}, {"_id": 0}))
+    assert sorted(r["resource_id"] for r in rows) == sorted(LINKS.values())
+    assert _notices(world, MUM) == _notices(world, DAD) == [(GUARDIAN_TITLE, GUARDIAN_SUMMARY)]
+
+
+def test_a_mark_that_cannot_be_cleared_is_finished_again_without_a_second_audit_row(world, monkeypatch):
+    """The audit row is named at the revoke, so finishing a link again after its mark failed to clear stores no
+    second row."""
+    _on(monkeypatch)
+    responsibility(world)
+    collection = motor.motor_asyncio.AsyncIOMotorCollection
+    real = collection.update_one
+    failures = []
+
+    async def failing(self, query, update, *args, **kwargs):
+        if self.name == "guardian_links" and "notice_owed" in (update.get("$unset") or {}) and not failures:
+            failures.append(query)
+            raise ConnectionError("link write failed")
+        return await real(self, query, update, *args, **kwargs)
+
+    monkeypatch.setattr(collection, "update_one", failing)
+    with pytest.raises(ConnectionError):
+        _settle(world)
+    monkeypatch.setattr(collection, "update_one", real)
+    _run(world, lambda m: bt.sweep(m))
+    _run(world, lambda m: bt.sweep(m))
+    assert failures and _ended(world, MUM) and _ended(world, DAD)
+    rows = list(world.audit_log.find({"action": bt.AUDIT_ACTION}, {"_id": 0}))
+    assert sorted(r["resource_id"] for r in rows) == sorted(LINKS.values())
+    assert all("notice_owed" not in _link(world, guardian) for guardian in (MUM, DAD))
+
+
 def test_settling_again_changes_nothing_and_tells_nobody_twice(world):
     responsibility(world)
     _settle(world)
