@@ -16,7 +16,7 @@ from uuid import uuid4
 import pytest
 
 from test_ff14_r002_allowance_counting import ON, ctx, ok  # noqa: F401  (ctx is that file's fixture)
-from test_ff14_r010_usage_detail import login, workspace
+from test_ff14_r010_usage_detail import login
 
 ASK = "/my-lessons/questions"
 TRAINER = "/trainer/lesson-questions"
@@ -423,11 +423,6 @@ def test_a_guardian_asks_only_by_a_current_consented_link_for_lessons_and_only_f
     assert read_asker(c, guardian, [grown]) == [None]
 
 
-# ---------------- Safeguards: a blocked pair ----------------
-# Ask Trainer adds no block check of its own: the shared contact check Messages uses (preview_contact) and the send
-# decide, so nothing can drift. The control stays as it was: one that vanished for a blocked pair would tell the
-# blocked person so (a block never says why).
-
 def on_motor(c, work):
     """``work(db)`` on the app's database through its own client, as the app's modules read it."""
     from motor.motor_asyncio import AsyncIOMotorClient
@@ -440,6 +435,45 @@ def on_motor(c, work):
             client.close()
     return asyncio.run(run())
 
+
+# ---------------- Safeguards: a restricted trainer ----------------
+
+def test_a_restriction_naming_the_trainer_stops_neither_the_guardians_question_nor_the_answer_and_the_minor_gets_nothing(on):
+    """A contact restriction keeps the trainer from reaching the minor. Here the minor is never a party: the guardian asks
+    and the trainer answers the guardian, as in their ordinary messages. The minor has a login, so anything sent to them
+    would show."""
+    from core import minor_contact_restrictions as restrictions
+    c = on
+    guardian, own = login(c, "guardian", "parent"), login(c, "own", "rider")
+    profile, young = minor(c, guardian, own=own)
+    c.db.users.update_one({"id": own}, {"$set": {"minor_status": "minor_13_to_17"}})
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    made = c.call("POST", "/minor-contact-restrictions",
+                  {"student_profile_id": profile, "scope": "adult", "adult_user_id": c.trainer}, role="guardian")
+    assert made.status_code == 201, made.text
+    binding = on_motor(c, lambda db: restrictions.find_violations(
+        db, actor_user={"id": c.trainer, "barn_id": c.barn}, resolved=[{"student_profile_id": profile, "user_id": own}]))
+    assert [rule["id"] for rule in binding] == [made.json()["id"]]  # the trainer may not write to the minor
+    noticed = c.db.notifications.count_documents({"user_id": own})
+
+    assert state(c, purchase, "guardian") == [(None, True)]
+    question = asked(c, lesson, purchase, role="guardian")
+    assert open_for(c) == [(question, lesson, BODY, "Synthetic young rider")]
+    replied = answer(c, question)
+    assert replied.status_code == 200, replied.text
+    assert state(c, purchase, "guardian") == [("answered", True)]
+
+    pair = sorted([guardian, c.trainer])
+    assert [(m["to_user_id"], sorted(m["participant_user_ids"])) for m in questions(c) + answers(c)] == [
+        (c.trainer, pair), (guardian, pair)]
+    assert c.db.messages.count_documents({"$or": [{"to_user_id": own}, {"participant_user_ids": own}]}) == 0
+    assert c.db.notifications.count_documents({"user_id": own}) == noticed
+
+
+# ---------------- Safeguards: a blocked pair ----------------
+# Ask Trainer adds no block check of its own: the shared contact check Messages uses (preview_contact) and the send
+# decide, so nothing can drift. The control stays as it was: one that vanished for a blocked pair would tell the
+# blocked person so (a block never says why).
 
 def block(c, by, of):
     """``by`` blocks ``of`` in the barn, through the block's own writer, and the block applies to them now."""

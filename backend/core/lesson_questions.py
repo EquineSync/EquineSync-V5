@@ -20,8 +20,10 @@ Both the question and the answer are ordinary roots written by compose_message t
 minor, guardian, safeguarding, block and sender-policy gate runs unchanged. Ask Trainer adds no gate of its own:
 before the send it asks the shared contact check Messages uses (message_recipients.preview_contact, which reads the
 restriction, block and minor gates without writing), and the send repeats them. A refusal at either is this page's one
-sentence; one at the send keeps what its gate wrote. My Lessons offers the control by the asker rule and the lesson's
-trainer only, so it never shows whether a block stands. Two additive keys link them:
+sentence; one at the send keeps what its gate wrote. A contact restriction keeps a trainer from the minor, who is
+never a party here, so one naming the lesson's trainer stops neither the guardian's question nor its answer. My Lessons
+offers the control by the asker rule and the lesson's trainer only, so it never shows whether a block stands. Two
+additive keys link them:
 ``lesson_question`` on the question and ``lesson_question_answer`` on the answer (an older app shows both as ordinary
 conversations). A trainer can't reply inside a family's conversation (participant_inbox allows participants only), so
 they answer from the question on their Lessons page. The first answer from the addressed trainer makes the question
