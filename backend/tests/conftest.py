@@ -435,7 +435,8 @@ def isolated_app_database(app_database):
 def forget_built_indexes():
     """G-100: no set of built indexes can see an index, collection or database dropped under it, and tests drop them.
     Forget every set registered in core/index_ready.py before each test, so a test starts with no index a registered
-    set remembers. A test that drops one of those indexes during its run clears the sets itself."""
+    set remembers. A test that drops one of those indexes and then goes on using that database clears the sets
+    itself."""
     from core import index_ready
 
     index_ready.forget_all()

@@ -4,9 +4,9 @@ A module that takes its set from ``cache()`` keeps the database handle itself in
 database handles are equal when the second is an instance of the first's Motor class, both name the same database, and
 their clients have the same sorted seed list (for an SRV URL, the hosts it resolved to), replica set name, SRV host and
 SRV service name. Other client options don't count. So handles to one database from clients built with the same URL
-and keyword options are one entry, unless it is an SRV URL with srvMaxHosts, whose clients may each pick different
-hosts. Two spellings of one server, or two SRV clients that picked different hosts, make two entries, which costs one
-more build. A handle is never collected while a set holds it, so its id can't pass to another
+and keyword options are one entry, unless it is an SRV URL: its clients may resolve different hosts, or pick different
+ones with srvMaxHosts. Two spellings of one server, or two SRV clients with different hosts, make two entries, which
+costs one more build. A handle is never collected while a set holds it, so its id can't pass to another
 database. With ``id(db)`` keys, a database that takes a collected handle's id counts as indexed with no index built.
 
 Only sets made by ``cache()`` are registered here; a set a module makes for itself is not. No set can see an index,
