@@ -1,0 +1,764 @@
+{
+ "head": "a1079189aa2d6c2bbec62e5a22bf1ce1f918361d",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (E15's)",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "EXPIRES_AFTER = timedelta(days=30)",
+   "new": "EXPIRES_AFTER = timedelta(days=31)",
+   "test": "t_e15",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment reworded",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "# The one compare-and-set every writer of an unanswered share uses",
+   "new": "# One compare-and-set for every writer of an unanswered share",
+   "test": "t_e1",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in the module the test file imports",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "from collections import Counter\n",
+   "new": "from collections import Counter\nfrom core import no_such_module_planted  # noqa\n",
+   "test": "t_e1",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-screen-real",
+   "what": "control: a real screen fault (S1's)",
+   "file": "frontend/src/components/EventEstimateReview.jsx",
+   "old": "<h4>{value.expired_at ? \"Expired Estimate\" : previous ? \"Superseded Estimate\" : \"Current Estimate\"}",
+   "new": "<h4>{previous ? \"Superseded Estimate\" : \"Current Estimate\"}",
+   "test": "s_expired",
+   "expect": "caught"
+  },
+  {
+   "id": "C5-screen-comment",
+   "what": "control: a screen comment added",
+   "file": "frontend/src/components/EventEstimateReview.jsx",
+   "old": "const choices = data =>",
+   "new": "// A planted comment.\nconst choices = data =>",
+   "test": "s_superseded",
+   "expect": "passed"
+  },
+  {
+   "id": "C6-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "from collections import Counter\n",
+   "new": "from collections import Counter\nimport re as _kit_unused  # noqa\n",
+   "test": "t_e15",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "E1-answer-not-refused",
+   "what": "answer not refused",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "                if expired_at(snap):\n                    raise HTTPException(409, EXPIRED)",
+   "new": "                if False:\n                    raise HTTPException(409, EXPIRED)",
+   "test": "t_e1"
+  },
+  {
+   "id": "E2-answer-without-compare-and-set",
+   "what": "answer without compare and set",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "update_one(unanswered(snap[\"_id\"]), {\"$set\": response})",
+   "new": "update_one({\"_id\": snap[\"_id\"]}, {\"$set\": response})",
+   "test": "t_e2"
+  },
+  {
+   "id": "E3-sweep-without-compare-and-set",
+   "what": "sweep without compare and set",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "update_one(unanswered(share_id), {\"$set\": {\"expired_at\": when",
+   "new": "update_one({\"_id\": share_id}, {\"$set\": {\"expired_at\": when",
+   "test": "t_e3"
+  },
+  {
+   "id": "E4-no-read-time-expiry",
+   "what": "no read time expiry",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "    return due.isoformat() if due <= (now or datetime.now(timezone.utc)) else None",
+   "new": "    return None",
+   "test": "t_e4"
+  },
+  {
+   "id": "E5-superseded-shares-expire",
+   "what": "superseded shares expire",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "shared = _instant(share.get(\"shared_at\")) if live else None",
+   "new": "shared = _instant(share.get(\"shared_at\"))",
+   "test": "t_e5"
+  },
+  {
+   "id": "E6-payer-told-instead",
+   "what": "payer told instead",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "        owed = [{\"user_id\": v[\"by\"]} for v in row[\"votes\"] if v[\"to\"] == row[\"payer\"] != v[\"by\"]]\n",
+   "new": "        owed = [{\"user_id\": row[\"payer\"]}]\n",
+   "test": "t_e6"
+  },
+  {
+   "id": "E7-owed-never-pulled",
+   "what": "owed never pulled",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "            await db[SHARES].update_one({\"_id\": share_id}, {\"$pull\": {NOTICES_OWED: {\"user_id\": uid}}})",
+   "new": "            pass",
+   "test": "t_e7"
+  },
+  {
+   "id": "E8-owed-never-resent",
+   "what": "owed never resent",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "db[SHARES].find({NOTICES_OWED + \".user_id\": {\"$exists\": True}}, {\"_id\": 1})",
+   "new": "db[SHARES].find({\"_never\": True}, {\"_id\": 1})",
+   "test": "t_e8"
+  },
+  {
+   "id": "E9-sent-again-while-current",
+   "what": "sent again while current",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "    when = expired_at(previous)\n    if not when:\n        changed()",
+   "new": "    when = expired_at(previous)\n    if False:\n        changed()",
+   "test": "t_e9"
+  },
+  {
+   "id": "E10-any-nominator-sends-again",
+   "what": "any nominator sends again",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "    if not await may_send_again(auth, row, uid):\n        unavailable()",
+   "new": "    if False:\n        unavailable()",
+   "test": "t_e10"
+  },
+  {
+   "id": "E11-any-nominator-told",
+   "what": "any nominator told",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "        if row.get(\"current\") and await may_send_again(auth, row, uid):",
+   "new": "        if row.get(\"current\"):",
+   "test": "t_e11"
+  },
+  {
+   "id": "E12-expired-still-current",
+   "what": "expired still current",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "        current = None  # an expired estimate is history only",
+   "new": "        pass  # an expired estimate is history only",
+   "test": "t_e12"
+  },
+  {
+   "id": "E13-sweep-ignores-the-switch",
+   "what": "sweep ignores the switch",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "    if not enabled():\n        return {}\n    await indexes(db)",
+   "new": "    if False:\n        return {}\n    await indexes(db)",
+   "test": "t_e13"
+  },
+  {
+   "id": "E14-old-expiry-not-recorded",
+   "what": "old expiry not recorded",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "    if \"expired_at\" not in previous:",
+   "new": "    if False:",
+   "test": "t_e14"
+  },
+  {
+   "id": "E15-31-days",
+   "what": "31 days",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "EXPIRES_AFTER = timedelta(days=30)",
+   "new": "EXPIRES_AFTER = timedelta(days=31)",
+   "test": "t_e15"
+  },
+  {
+   "id": "E16-payer-told-as-sender",
+   "what": "payer told as sender",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "        owed = [{\"user_id\": v[\"by\"]} for v in row[\"votes\"] if v[\"to\"] == row[\"payer\"] != v[\"by\"]]\n",
+   "new": "        owed = [{\"user_id\": v[\"by\"]} for v in row[\"votes\"] if v[\"to\"] == row[\"payer\"]]\n",
+   "test": "t_e16"
+  },
+  {
+   "id": "E17-superseded-reread",
+   "what": "superseded reread",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "                                        {\"$set\": {NOT_CURRENT: at}})",
+   "new": "                                        {\"$set\": {\"_kit\": at}})",
+   "test": "t_e17"
+  },
+  {
+   "id": "E18-sweep-builds-no-index",
+   "what": "sweep builds no index",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "        return {}\n    await indexes(db)",
+   "new": "        return {}",
+   "test": "t_e18"
+  },
+  {
+   "id": "S1-expired-reads-superseded",
+   "what": "the payer's expired estimate is headed as superseded",
+   "file": "frontend/src/components/EventEstimateReview.jsx",
+   "old": "<h4>{value.expired_at ? \"Expired Estimate\" : previous ? \"Superseded Estimate\" : \"Current Estimate\"}",
+   "new": "<h4>{previous ? \"Superseded Estimate\" : \"Current Estimate\"}",
+   "test": "s_expired"
+  },
+  {
+   "id": "S2-no-expired-sentence",
+   "what": "with nothing current, the expiry sentence is not shown",
+   "file": "frontend/src/components/EventEstimateReview.jsx",
+   "old": "read.rows.can_send_again === true ? <p>This estimate expired",
+   "new": "false ? <p>This estimate expired",
+   "test": "s_expired"
+  },
+  {
+   "id": "S3-answered-expiry-shown",
+   "what": "an answered estimate with an expiry is shown",
+   "file": "frontend/src/components/EventEstimateReview.jsx",
+   "old": "(row.expired_at === undefined || (row.state === \"shared\" && dated(row.expired_at)))",
+   "new": "(row.expired_at === undefined || dated(row.expired_at))",
+   "test": "s_answered"
+  },
+  {
+   "id": "S4-unreadable-expiry-shown",
+   "what": "an expiry that is not a time is shown",
+   "file": "frontend/src/components/EventEstimateReview.jsx",
+   "old": "(row.expired_at === undefined || (row.state === \"shared\" && dated(row.expired_at)))",
+   "new": "(row.expired_at === undefined || row.state === \"shared\")",
+   "test": "s_unreadable"
+  },
+  {
+   "id": "S5-unreadable-send-again",
+   "what": "a nomination whose expiry is not a time offers Send Again",
+   "file": "frontend/src/components/EventEstimateReview.jsx",
+   "old": "&&\n  (data.estimate_expired_at === undefined || dated(data.estimate_expired_at)) ? data : null;",
+   "new": "? data : null;",
+   "test": "s_no_expiry"
+  },
+  {
+   "id": "S6-send-again-no-version",
+   "what": "Send Again is sent without the nomination's version",
+   "file": "frontend/src/components/EventEstimateReview.jsx",
+   "old": "command.send(path + \"/send-again\", { version: data.version },",
+   "new": "command.send(path + \"/send-again\", { },",
+   "test": "s_send"
+  },
+  {
+   "id": "M1-no-claim",
+   "what": "the claim is skipped, so a lost pull emails each sender twice",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "        await rows.insert_one({**key, **claim, \"barn_id\": notice[\"barn_id\"], \"attempts\": 1})",
+   "new": "        pass",
+   "test": "m_again"
+  },
+  {
+   "id": "M2-two-passes-send",
+   "what": "the claim is written over, so two passes both send",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "        await rows.insert_one({**key, **claim, \"barn_id\": notice[\"barn_id\"], \"attempts\": 1})",
+   "new": "        await rows.update_one(key, {\"$set\": {**claim, \"barn_id\": notice[\"barn_id\"], \"attempts\": 1}}, upsert=True)",
+   "test": "m_race"
+  },
+  {
+   "id": "M3-recent-claim-settled",
+   "what": "a pass still sending counts as dead, and the notice is no longer owed",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "< EMAIL_CLAIM_LOST:\n                return False",
+   "new": "< EMAIL_CLAIM_LOST:\n                return True",
+   "test": "m_sending"
+  },
+  {
+   "id": "M4-dead-claim-resent",
+   "what": "the email of a pass that died is sent again",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "{**key, \"outcome\": None, \"claimed_at\": held[\"claimed_at\"]}, {\"$set\": {\"outcome\": \"unknown\"}})\n            return True",
+   "new": "{**key, \"outcome\": None, \"claimed_at\": held[\"claimed_at\"]}, {\"$set\": {\"outcome\": \"unknown\"}})",
+   "test": "m_died"
+  },
+  {
+   "id": "M5-dead-claim-never-settled",
+   "what": "a dead pass's claim is waited for on every pass",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "            if now - _instant(held[\"claimed_at\"]) < EMAIL_CLAIM_LOST:",
+   "new": "            if True:",
+   "test": "m_died"
+  },
+  {
+   "id": "M6-email-setting-ignored",
+   "what": "a sender with email off is emailed",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "actor_user={\"id\": None, \"barn_id\": notice[\"barn_id\"], \"role\": \"system\"}, off_switches=(\"email_enabled\",))",
+   "new": "actor_user={\"id\": None, \"barn_id\": notice[\"barn_id\"], \"role\": \"system\"})",
+   "test": "m_off"
+  },
+  {
+   "id": "M7-task-rules-asked",
+   "what": "the saved email rules, which name task events only, decide",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "    # email_enabled alone decides.",
+   "new": "    from notifications import _get_user_prefs, _rule_matches\n    if not _rule_matches((await _get_user_prefs(db, notice[\"user_id\"])).get(\"email_rules\"), notice[\"event_type\"], notice[\"category\"]):\n        return \"held\"\n    # email_enabled alone decides.",
+   "test": "m_rules"
+  },
+  {
+   "id": "M8-delivery-rules-skipped",
+   "what": "the address is read straight from the account, past the delivery rules",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "    # email_enabled alone decides.",
+   "new": "    async def resolve_delivery_recipients(db, **_):\n        return {\"deliveries\": [{\"address\": (await db.users.find_one({\"id\": notice[\"user_id\"]}))[\"email\"]}]}\n    # email_enabled alone decides.",
+   "test": "m_before"
+  },
+  {
+   "id": "M9-refused-not-owed",
+   "what": "a refused email is treated as sent",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "    return outcome != \"error\"",
+   "new": "    return True",
+   "test": "m_five"
+  },
+  {
+   "id": "M10-refused-never-retried",
+   "what": "a refused email's claim is never given back",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "{**key, \"outcome\": \"error\", \"attempts\"",
+   "new": "{**key, \"outcome\": \"none\", \"attempts\"",
+   "test": "m_retry"
+  },
+  {
+   "id": "M11-no-limit",
+   "what": "a refused email is tried on every pass for good",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "\"attempts\": {\"$lt\": EMAIL_ATTEMPTS}",
+   "new": "\"attempts\": {\"$gt\": 0}",
+   "test": "m_five"
+  },
+  {
+   "id": "M12-unknown-resent",
+   "what": "an email that may have gone out is sent again",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "if status != \"error\"), \"error\")",
+   "new": "if status not in (\"error\", \"unknown\")), \"error\")",
+   "test": "m_unknown"
+  },
+  {
+   "id": "M14-stored-words-ignored",
+   "what": "the email leaves out the barn the stored notice names",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "    notice = {**notice, **(await db.notifications.find_one({\"_id\": notice[\"id\"]}, {\"_id\": 0, \"title\": 1, \"summary\": 1}) or {})}\n",
+   "new": "",
+   "test": "m_barn"
+  },
+  {
+   "id": "M15-early-failure-final",
+   "what": "a failure before the email was handed over is never tried again",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "{\"$set\": {\"outcome\": \"error\"}})\n        raise",
+   "new": "{\"$set\": {\"outcome\": \"unknown\"}})\n        raise",
+   "test": "m_before"
+  },
+  {
+   "id": "M16-amount-in-the-email",
+   "what": "the email names an amount",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "    text, shown = f\"{summary_now}\\n\\n\",",
+   "new": "    text, shown = f\"{summary_now} Total $120.00.\\n\\n\",",
+   "test": "m_words"
+  },
+  {
+   "id": "M17-ambiguity-lost",
+   "what": "a timeout is read as a refusal",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "            preserve_ambiguity=True)",
+   "new": "            preserve_ambiguity=False)",
+   "test": "m_words"
+  },
+  {
+   "id": "M19-pulled-before-the-email",
+   "what": "the owed entry is taken off whether or not the email is settled",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "                if not await _emailed(db, notice, say[\"again\"]):\n                    sent = False\n                    continue\n",
+   "new": "                await _emailed(db, notice, say[\"again\"])\n",
+   "test": "m_retry"
+  },
+  {
+   "id": "N1-told-after-their-place-ended",
+   "what": "a sender whose guardian link ended is told",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "            await auth.proof(uid, nominator=True)\n        except HTTPException as exc:\n            if exc.status_code != 404:\n                raise\n            return None\n        again =",
+   "new": "            pass\n        except HTTPException as exc:\n            if exc.status_code != 404:\n                raise\n            return None\n        again =",
+   "test": "n_expiry"
+  },
+  {
+   "id": "N2-emailed-after-their-place-ended",
+   "what": "the retried email goes to a sender whose account ended (N1's fault, at the retry)",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "            await auth.proof(uid, nominator=True)\n        except HTTPException as exc:\n            if exc.status_code != 404:\n                raise\n            return None\n        again =",
+   "new": "            pass\n        except HTTPException as exc:\n            if exc.status_code != 404:\n                raise\n            return None\n        again =",
+   "test": "n_retry"
+  },
+  {
+   "id": "N3-told-of-a-replaced-estimate",
+   "what": "the sender is told of an estimate that was already sent again",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "if not row or row.get(\"current\") not in (None, share_id):",
+   "new": "if not row:",
+   "test": "n_again"
+  },
+  {
+   "id": "N12-the-old-answer-in-the-email",
+   "what": "the retried email repeats the stored notice's \"You can send it again\" once it is no longer true",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "summary_now = notice[\"summary\"].removesuffix(SEND_AGAIN) + (SEND_AGAIN if again else \"\")",
+   "new": "summary_now = notice[\"summary\"]",
+   "test": "n_ended"
+  },
+  {
+   "id": "N13-always-says-send-it-again",
+   "what": "the notice says they can send it again without asking whether they can",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "again = row.get(\"current\") == share_id and await may_send_again(auth, row, uid)\n",
+   "new": "again = True\n",
+   "test": "n_expiry"
+  },
+  {
+   "id": "N14-only-told-while-they-can-send-it-again",
+   "what": "a sender who can't send it again is not told it expired",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "again = row.get(\"current\") == share_id and await may_send_again(auth, row, uid)\n",
+   "new": "again = row.get(\"current\") == share_id and await may_send_again(auth, row, uid)\n        if not again:\n            return None\n",
+   "test": "n_ended"
+  },
+  {
+   "id": "N4-no-lines-left",
+   "what": "an estimate with no lines left can still be sent again",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": " and row.get(\"fingerprint\")\n",
+   "new": "\n",
+   "test": "n_off"
+  },
+  {
+   "id": "N5-unread-is-not-told",
+   "what": "a failed read of who may send it again drops the notice for good",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "again = row.get(\"current\") == share_id and await may_send_again(auth, row, uid)\n",
+   "new": "try:\n            again = await may_send_again(auth, row, uid)\n        except Exception:\n            return None\n",
+   "test": "n_owed"
+  },
+  {
+   "id": "N6-payer-told-it-can-always-be-sent",
+   "what": "the payer reads that the family can send it again for any expired estimate",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "    if expired:  # still",
+   "new": "    if expired or (history and history[-1].get(\"expired_at\")):  # still",
+   "test": "n_payer"
+  },
+  {
+   "id": "N7-one-failure-stops-the-pass",
+   "what": "one estimate that can't be written stops the others",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "            outcome = \"error\"\n        counts[outcome]",
+   "new": "            raise\n        counts[outcome]",
+   "test": "n_pass"
+  },
+  {
+   "id": "N8-unread-notices-stop-the-pass",
+   "what": "one estimate's unreadable notices stop the others",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "            told = False\n        if not told:",
+   "new": "            raise\n        if not told:",
+   "test": "n_notices"
+  },
+  {
+   "id": "N9-event-not-written",
+   "what": "the expiry leaves the event unwritten, so it can land beside a new estimate",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "{\"$inc\": {\"estimate_review_revision\": 1}})).matched_count != 1:\n            return \"conflict\"\n        # Never the payer",
+   "new": "{\"$set\": {\"barn_id\": row[\"barn_id\"]}})).matched_count != 1:\n            return \"conflict\"\n        # Never the payer",
+   "test": "n_event"
+  },
+  {
+   "id": "N10-index-reads-settled-ones",
+   "what": "the sweep's index leaves out what it passes over, so every settled estimate is read again",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "(\"expired_at\", 1), (NOT_CURRENT, 1), (\"shared_at\", 1)])",
+   "new": "(\"shared_at\", 1)])",
+   "test": "n_reads"
+  },
+  {
+   "id": "N11-email-outside-the-look",
+   "what": "the email's HTML is written outside the shared look",
+   "file": "backend/core/event_estimate_reviews.py",
+   "old": "body = email_look.message(f\"<p>{shown}</p><p>\u2014 EquineSync</p>\")",
+   "new": "body = f\"<p>{shown}</p><p>\u2014 EquineSync</p>\"",
+   "test": "n_look"
+  },
+  {
+   "id": "S7-sentence-for-any-expired",
+   "what": "the screen says the family can send it again for any expired estimate",
+   "file": "frontend/src/components/EventEstimateReview.jsx",
+   "old": "read.rows.can_send_again === true ? <p>This",
+   "new": "history[history.length - 1]?.expired_at ? <p>This",
+   "test": "s_gone"
+  }
+ ],
+ "tests": {
+  "t_e1": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_an_estimate_left_unanswered_expires_30_days_after_it_was_shared"
+  },
+  "t_e2": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_an_expiry_that_lands_before_the_answer_writes_keeps_the_answer_out"
+  },
+  "t_e3": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_an_answer_that_lands_before_the_sweep_writes_is_kept"
+  },
+  "t_e4": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_an_estimate_left_unanswered_expires_30_days_after_it_was_shared"
+  },
+  "t_e5": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_an_estimate_superseded_before_it_expired_is_never_expired_or_announced"
+  },
+  "t_e6": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_the_sweep_records_it_once_and_tells_the_family_member_who_sent_it_once"
+  },
+  "t_e7": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_the_sweep_records_it_once_and_tells_the_family_member_who_sent_it_once"
+  },
+  "t_e8": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_notice_that_was_not_written_is_written_by_the_next_pass"
+  },
+  "t_e9": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_the_family_member_who_sent_it_sends_it_again_as_a_new_estimate_with_its_own_30_days"
+  },
+  "t_e10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_guardian_who_did_not_send_it_is_neither_told_nor_able_to_send_it_again"
+  },
+  "t_e11": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_guardian_who_did_not_send_it_is_neither_told_nor_able_to_send_it_again"
+  },
+  "t_e12": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_an_estimate_left_unanswered_expires_30_days_after_it_was_shared"
+  },
+  "t_e13": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_with_estimate_review_off_nothing_expires_and_the_first_pass_after_records_the_wait"
+  },
+  "t_e14": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_the_family_member_who_sent_it_sends_it_again_as_a_new_estimate_with_its_own_30_days"
+  },
+  "t_e15": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_an_estimate_left_unanswered_expires_30_days_after_it_was_shared"
+  },
+  "t_e16": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_an_adult_who_named_themselves_payer_sees_it_expired_and_is_not_told"
+  },
+  "t_e17": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_an_estimate_superseded_before_it_expired_is_never_expired_or_announced"
+  },
+  "t_e18": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_the_sweep_builds_the_indexes_it_reads"
+  },
+  "s_expired": {
+   "runner": "jest",
+   "file": "src/components/EventEstimateReview.test.jsx",
+   "name": "FF-36-R001 the payer sees an estimate that expired unanswered as expired, with nothing left to answer"
+  },
+  "s_answered": {
+   "runner": "jest",
+   "file": "src/components/EventEstimateReview.test.jsx",
+   "name": "FF-36-R001 a review whose expiry is on an answered estimate is not shown"
+  },
+  "s_unreadable": {
+   "runner": "jest",
+   "file": "src/components/EventEstimateReview.test.jsx",
+   "name": "FF-36-R001 a review whose expiry is on an unreadable time is not shown"
+  },
+  "s_send": {
+   "runner": "jest",
+   "file": "src/components/EventEstimateReview.test.jsx",
+   "name": "FF-36-R001 the family member who sent it sends the expired estimate again, once"
+  },
+  "s_no_expiry": {
+   "runner": "jest",
+   "file": "src/components/EventEstimateReview.test.jsx",
+   "name": "FF-36-R001 a nomination with an unreadable expiry offers nothing to send again"
+  },
+  "s_superseded": {
+   "runner": "jest",
+   "file": "src/components/EventEstimateReview.test.jsx",
+   "name": "FF-36-R001 an estimate superseded before it expired still reads as superseded"
+  },
+  "m_words": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_the_email_says_what_the_notice_says_and_goes_once_to_the_sender_never_the_payer"
+  },
+  "m_off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_sender_with_email_off_gets_the_notice_only"
+  },
+  "m_rules": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_sender_who_saved_other_email_settings_is_still_emailed"
+  },
+  "m_again": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_second_pass_leaves_each_sender_with_one_notice_and_one_email"
+  },
+  "m_race": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_two_passes_at_once_leave_each_sender_with_one_notice_and_one_email"
+  },
+  "m_five": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_refused_email_is_tried_again_up_to_five_times_and_then_left"
+  },
+  "m_retry": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_refused_email_that_the_next_pass_sends_is_sent_once"
+  },
+  "m_unknown": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_an_email_that_may_have_gone_out_is_never_sent_again"
+  },
+  "m_died": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_pass_that_claimed_the_email_and_recorded_nothing_is_never_followed_by_another_email[died]"
+  },
+  "m_sending": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_pass_that_claimed_the_email_and_recorded_nothing_is_never_followed_by_another_email[sending]"
+  },
+  "m_before": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_failure_before_the_email_is_handed_over_is_tried_again"
+  },
+  "m_barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_sender_whose_home_barn_is_another_reads_which_barn_in_the_notice_and_the_email"
+  },
+  "n_expiry": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_sender_whose_own_place_ended_is_not_told_and_the_other_reads_only_that_it_expired[before_the_expiry-link]"
+  },
+  "n_retry": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_sender_whose_own_place_ended_is_not_told_and_the_other_reads_only_that_it_expired[before_the_retry-account]"
+  },
+  "n_again": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_refused_email_sent_later_says_only_what_is_still_true[sent_again]"
+  },
+  "n_ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_refused_email_sent_later_says_only_what_is_still_true[ended]"
+  },
+  "n_off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_lines_removed_while_estimate_review_was_off_leave_nothing_to_send_again"
+  },
+  "n_owed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_notice_stays_owed_while_who_may_send_it_again_cannot_be_read"
+  },
+  "n_payer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_the_payer_is_told_the_family_can_send_it_again_only_while_it_can"
+  },
+  "n_pass": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_one_estimate_that_cannot_be_read_never_stops_the_others"
+  },
+  "n_notices": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_one_estimate_whose_owed_notices_cannot_be_read_never_stops_the_others"
+  },
+  "n_event": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_an_expiry_is_written_with_the_event_as_every_change_to_an_estimate_is"
+  },
+  "n_reads": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_expiry.py",
+   "name": "test_a_pass_reads_only_the_estimates_that_are_due"
+  },
+  "n_look": {
+   "runner": "pytest",
+   "file": "backend/tests/test_email_look.py",
+   "name": "test_no_email_is_written_outside_the_look"
+  },
+  "s_gone": {
+   "runner": "jest",
+   "file": "src/components/EventEstimateReview.test.jsx",
+   "name": "FF-36-R001 the payer is not told the family can send an expired estimate again once it can't be sent"
+  }
+ },
+ "jest_files": [
+  "src/components/EventEstimateReview.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_event_estimate_expiry.py",
+  "backend/tests/test_event_estimate_review.py",
+  "backend/tests/test_email_look.py"
+ ]
+}
