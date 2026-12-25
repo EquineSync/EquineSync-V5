@@ -72,7 +72,7 @@ export default function RideGps() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="ride-gps-add">
-              <Plus className="w-4 h-4" /> Add ride
+              <Plus className="w-4 h-4" /> Add Ride
             </button>
           </div>
         }
@@ -109,7 +109,7 @@ export default function RideGps() {
           <div className="font-display text-2xl text-equine-ivory mb-1">No rides logged yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Type in a ride's distance and time. You can add a link to it too.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="ride-gps-empty-add">
-            <Plus className="w-4 h-4" /> Add first ride
+            <Plus className="w-4 h-4" /> Add First Ride
           </button>
         </Empty>
       ) : (
@@ -154,7 +154,7 @@ export default function RideGps() {
         endpoint="/feature-modules/ride-gps/records"
         initialValues={{ started_at: new Date().toISOString().slice(0, 16) }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save ride"
+        submitLabel="Save Ride"
         testidPrefix="ride-gps-add"
         onCreated={load}
       />

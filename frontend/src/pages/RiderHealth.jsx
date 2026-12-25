@@ -170,7 +170,7 @@ function RideDetail({ sessionId, refresh, pending, onPageChanged, reads, rereadA
         <p className="text-sm text-equine-inkMuted mt-2">Gaps: {ride.missing_segments.map(gapWords).join("; ")}.</p>
       )}
       <button type="button" className="btn-secondary mt-3 text-sm" onClick={() => setShowTable((v) => !v)} aria-expanded={showTable}>
-        {showTable ? "Hide the numbers by part" : "Show the numbers by part"}
+        {showTable ? "Hide the Numbers by Part" : "Show the Numbers by Part"}
       </button>
       {showTable && (
         <table className="mt-3 w-full text-sm text-equine-ink" data-testid="rider-health-ride-table">
@@ -267,7 +267,7 @@ function DeleteControl({ onDone }) {
           <p id="rider-health-delete-question" className="text-[15px] text-equine-ink">{confirmText}</p>
           <div className="flex gap-2 mt-2">
             <button type="button" className="btn-primary text-sm" disabled={busy} onClick={run}>{busy ? "Deleting…" : "Delete"}</button>
-            <button type="button" ref={confirmButton} className="btn-secondary text-sm" disabled={busy} onClick={() => close(choice)}>Keep them</button>
+            <button type="button" ref={confirmButton} className="btn-secondary text-sm" disabled={busy} onClick={() => close(choice)}>Keep Them</button>
           </div>
         </div>
       )}
@@ -369,7 +369,7 @@ export default function RiderHealth() {
       {loadError && (
         <div className="mb-4 flex items-center gap-3" role="alert">
           <p className="text-[15px] text-equine-clay">{loadError}</p>
-          <button type="button" className="btn-secondary text-sm" onClick={load}>Try again</button>
+          <button type="button" className="btn-secondary text-sm" onClick={load}>Try Again</button>
         </div>
       )}
 
@@ -389,7 +389,7 @@ export default function RiderHealth() {
                     <div className="flex items-center gap-2">
                       <StatusPill tone={s.on ? "success" : "neutral"}>{s.text}</StatusPill>
                       {states[t.key] && (
-                        <button type="button" className="btn-secondary text-sm" disabled={Boolean(turning)} onClick={() => turnOff(t.key)}>{turning === t.key ? "Turning off…" : "Turn off"}</button>
+                        <button type="button" className="btn-secondary text-sm" disabled={Boolean(turning)} onClick={() => turnOff(t.key)}>{turning === t.key ? "Turning Off…" : "Turn Off"}</button>
                       )}
                     </div>
                   </li>

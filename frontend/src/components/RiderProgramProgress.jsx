@@ -23,7 +23,7 @@ function EnrollmentForm({ programs, current, enroll }) {
       </select></label>}
       {pid && <p role="status">Enrollment selection is unsaved.{current && " A new enrollment starts with no completed steps. Prior marks remain in history."}</p>}
       <button type="button" className="btn-primary" disabled={!levelId} onClick={() => enroll({ program_id: pid, revision: program.revision, level_id: levelId })}>
-        {current ? "Start replacement enrollment" : "Confirm enrollment"}</button>
+        {current ? "Start Replacement Enrollment" : "Confirm Enrollment"}</button>
     </> : <p>Create a program to enroll this rider.</p>}
   </fieldset>;
 }
@@ -55,7 +55,7 @@ function EnrollmentDetail({ row, act, zone }) {
         const mark = row.marks.find(m => m.step_id === s.id);
         return <li key={s.id}>{s.name}{s.category !== "riding" && " · " + categories[s.category]}{" "}
           {mark ? <>· Completed <time dateTime={mark.at}>{barnDate(mark.at, zone) || mark.at}</time> by {mark.trainer_name}</> :
-            act && l.id === row.level_id ? <button type="button" className="btn-secondary" onClick={() => act("mark", { step_id: s.id })}>Mark {s.name} complete</button> : "· Incomplete"}
+            act && l.id === row.level_id ? <button type="button" className="btn-secondary" onClick={() => act("mark", { step_id: s.id })}>Mark {s.name} Complete</button> : "· Incomplete"}
         </li>;
       })}
     </ol></div>)}</section>)}
@@ -78,10 +78,10 @@ function Progress({ data, base, read, refresh, history, zone }) {
   return <>
     <fieldset disabled={command.blocked} className="space-y-3"><legend className="sr-only">Assigned program</legend>
       {current ? <EnrollmentDetail row={current} zone={zone} act={manages ? act : undefined} /> : <p>No program is currently assigned.</p>}
-      {current?.previous_id && <button type="button" onClick={() => history(current.previous_id)}>View previous enrollment</button>}
+      {current?.previous_id && <button type="button" onClick={() => history(current.previous_id)}>View Previous Enrollment</button>}
       {manages && <RiderEvidenceRead path="/rider-programs" {...read} pick={pickPrograms} label="Trainer programs">{programs =>
         <EnrollmentForm programs={programs} current={current} enroll={fields => act("enroll", fields)} />}</RiderEvidenceRead>}
-      <button type="button" onClick={refresh}>Refresh program</button>
+      <button type="button" onClick={refresh}>Refresh Program</button>
     </fieldset>
     <ProgramCommandStatus command={command} refresh={refresh} />
   </>;
@@ -93,9 +93,9 @@ export default function RiderProgramProgress({ initial, base, read, zone }) {
   const refresh = () => { setPrevious(null); setEpoch(n => n + 1); };
   const show = data => <Progress data={data} read={read} base={base} zone={zone} refresh={refresh} history={setPrevious} />;
   return <Card><h2 className="font-display text-2xl">Rider Program</h2>
-    {previous ? <><button type="button" onClick={refresh}>Return to current enrollment</button>
+    {previous ? <><button type="button" onClick={refresh}>Return to Current Enrollment</button>
       <RiderEvidenceRead key={previous} {...read} path={base + "/history/" + encodeURIComponent(previous)} pick={pickHistory} label="Previous enrollment">{row =>
-        <><EnrollmentDetail row={row} zone={zone} />{row.previous_id && <button type="button" onClick={() => setPrevious(row.previous_id)}>View previous enrollment</button>}</>
+        <><EnrollmentDetail row={row} zone={zone} />{row.previous_id && <button type="button" onClick={() => setPrevious(row.previous_id)}>View Previous Enrollment</button>}</>
       }</RiderEvidenceRead></> : epoch > 0 ? <RiderEvidenceRead key={epoch} {...read} path={base} pick={pickProgress} label="Rider program">{show}</RiderEvidenceRead> :
         pickProgress(initial) && show(initial)}
   </Card>;

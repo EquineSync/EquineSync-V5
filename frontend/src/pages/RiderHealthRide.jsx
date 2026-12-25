@@ -178,7 +178,7 @@ function CorrectForm({ ride, pending, onSaved, onStale, onUnsure, onCancel }) {
   return (
     <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-card px-3 py-3" role="group"
       aria-labelledby="rider-health-correct-title" data-testid="rider-health-correct">
-      <p id="rider-health-correct-title" className="text-[15px] text-equine-ink font-medium">Correct the times</p>
+      <p id="rider-health-correct-title" className="text-[15px] text-equine-ink font-medium">Correct the Times</p>
       <p className="text-sm text-equine-inkMuted">Your times are kept with the recorded ones, which never change.</p>
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
         <label className="text-sm text-equine-ink sm:col-span-2">What to correct
@@ -208,7 +208,7 @@ function CorrectForm({ ride, pending, onSaved, onStale, onUnsure, onCancel }) {
       {error && <p className="text-[15px] text-equine-clay mt-2" role="alert">{error}</p>}
       <div className="flex gap-2 mt-2">
         <button type="button" className="btn-primary text-sm" disabled={busy || !reason.trim()} onClick={submit}>
-          {busy ? "Saving…" : "Save the correction"}
+          {busy ? "Saving…" : "Save the Correction"}
         </button>
         <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
@@ -264,7 +264,7 @@ function Saved({ ride, canSave }) {
       )}
       {ride.corrected_since_confirmed && (
         <p className="text-sm text-equine-ink mt-1">
-          You corrected the times after saving. {canSave ? "Save again to keep the corrected times." : "The saved ride still has the times from before."}
+          You corrected the times after saving. {canSave ? "Save Again to keep the corrected times." : "The saved ride still has the times from before."}
         </p>
       )}
     </div>
@@ -272,7 +272,7 @@ function Saved({ ride, canSave }) {
 }
 
 /**
- * The draft of one closed ride, with Correct the times and Save. ``ride`` is the readings session
+ * The draft of one closed ride, with Correct the Times and Save. ``ride`` is the readings session
  * (GET /rider-health/sessions/{id}/readings); ``canChange`` says ride sessions are on; ``onChanged`` reloads the ride.
  */
 export function RideDraft({ ride, canChange, onChanged, pending, readingBack, onWaitForReread }) {
@@ -344,7 +344,7 @@ export function RideDraft({ ride, canChange, onChanged, pending, readingBack, on
       {draftError && (
         <div className="mt-2 flex items-center gap-3 flex-wrap">
           <p className="text-[15px] text-equine-clay" role="alert">The ride draft could not be loaded. Try again.</p>
-          <button type="button" className="btn-secondary text-sm" onClick={() => setTick((n) => n + 1)}>Load the draft again</button>
+          <button type="button" className="btn-secondary text-sm" onClick={() => setTick((n) => n + 1)}>Load the Draft Again</button>
         </div>
       )}
       {!draft && !draftError && <p className="text-sm text-equine-inkMuted mt-2">Loading the draft…</p>}
@@ -365,11 +365,11 @@ export function RideDraft({ ride, canChange, onChanged, pending, readingBack, on
               </p>
               <div className="flex gap-2 mt-2 flex-wrap">
                 <button type="button" className="btn-primary text-sm" disabled={saving || correcting} onClick={save}>
-                  {saving ? "Saving…" : ride.confirmed_ride ? "Save again" : "Save this ride"}
+                  {saving ? "Saving…" : ride.confirmed_ride ? "Save Again" : "Save This Ride"}
                 </button>
                 {!correcting && (
                   <button type="button" ref={opener} className="btn-secondary text-sm" disabled={saving || readingBack}
-                    onClick={() => { setCorrecting(true); setNotice(null); }}>Correct the times</button>
+                    onClick={() => { setCorrecting(true); setNotice(null); }}>Correct the Times</button>
                 )}
               </div>
             </div>

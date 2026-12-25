@@ -62,7 +62,7 @@ test('a failed first load is not "not available": it says so, shows nothing else
   expect(screen.queryByTestId('rider-health-choices')).not.toBeInTheDocument();
   expect(screen.queryByTestId('rider-health-rides')).not.toBeInTheDocument();
   routes();
-  fireEvent.click(screen.getByRole('button',{name:'Try again'}));
+  fireEvent.click(screen.getByRole('button',{name:'Try Again'}));
   expect(await screen.findByTestId('rider-health-rides')).toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
@@ -74,10 +74,10 @@ test('choices show each state; turning one off sends a revoke; nothing turns a t
   const choices=await screen.findByTestId('rider-health-choices');
   expect(within(choices).getAllByText('On')).toHaveLength(2);
   expect(within(choices).getByText('Off')).toBeInTheDocument();
-  expect(within(choices).getAllByRole('button').map(b=>b.textContent)).toEqual(['Turn off','Turn off']);
+  expect(within(choices).getAllByRole('button').map(b=>b.textContent)).toEqual(['Turn Off','Turn Off']);
   expect(screen.getByTestId('rider-health-not-yet')).toHaveTextContent('will open for adults once the wording');
   expect(screen.getByText(/visible only to you, until you delete them/)).toBeInTheDocument();
-  fireEvent.click(within(choices).getAllByRole('button',{name:'Turn off'})[1]);
+  fireEvent.click(within(choices).getAllByRole('button',{name:'Turn Off'})[1]);
   await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
   const [url,body]=api.post.mock.calls[0];
   expect(url).toBe('/rider-health/consents');
@@ -128,7 +128,7 @@ test('deleting asks first, takes focus, says it cannot be undone, and reports re
   fireEvent.click(within(del).getByRole('button',{name:'Delete ride sessions'}));
   const confirm=within(del).getByTestId('rider-health-delete-confirm');
   expect(confirm).toHaveTextContent('Delete all your ride sessions and every reading in them? This cannot be undone.');
-  expect(within(confirm).getByRole('button',{name:'Keep them'})).toHaveFocus();   // the safe choice: a double Enter keeps the data
+  expect(within(confirm).getByRole('button',{name:'Keep Them'})).toHaveFocus();   // the safe choice: a double Enter keeps the data
   expect(api.post).not.toHaveBeenCalled();
   await act(async()=>{fireEvent.click(within(confirm).getByRole('button',{name:'Delete'}));});
   expect(api.post).toHaveBeenCalledWith('/rider-health/data/delete',expect.objectContaining({data_types:['workout']}));
@@ -142,9 +142,9 @@ test('a failed delete deletes nothing and says so',async()=>{
   page();
   const del=await screen.findByTestId('rider-health-delete');
   fireEvent.click(within(del).getByRole('button',{name:'Delete heart rate'}));
-  const keep=within(del).getByRole('button',{name:'Keep them'});
+  const keep=within(del).getByRole('button',{name:'Keep Them'});
   // While the delete is out both buttons are off. A browser drops focus from a button that turns off; jsdom keeps it, so
-  // focus leaves Keep them first: only the failure's own move (RiderHealth.jsx, the catch in run) can put it back.
+  // focus leaves Keep Them first: only the failure's own move (RiderHealth.jsx, the catch in run) can put it back.
   expect(keep).toHaveFocus();
   act(()=>keep.blur());
   expect(document.body).toHaveFocus();
@@ -169,17 +169,17 @@ test('a failed reload after a change keeps what was shown, and an open ride refe
   await screen.findByTestId('rider-health-ride');
   const readingsCalls=()=>api.get.mock.calls.filter(([u])=>u==='/rider-health/sessions/rhs_1/readings').length;
   expect(readingsCalls()).toBe(1);
-  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn off'})[1]);
+  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn Off'})[1]);
   await waitFor(()=>expect(readingsCalls()).toBe(2));          // the open ride shows the new state
   routes({fail:'/rider-health/consents'});
-  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn off'})[0]);
+  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn Off'})[0]);
   expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
   expect(screen.getByTestId('rider-health-choices')).toBeInTheDocument();   // kept, not replaced
   expect(screen.getByTestId('rider-health-rides')).toBeInTheDocument();
-  // ...but the change itself shows: Ride sessions no longer reads "On" with a Turn off button.
+  // ...but the change itself shows: Ride sessions no longer reads "On" with a Turn Off button.
   const choices=screen.getByTestId('rider-health-choices');
   expect(within(choices).queryByText('On')).not.toBeInTheDocument();
-  expect(within(choices).getAllByRole('button',{name:'Turn off'})).toHaveLength(1);
+  expect(within(choices).getAllByRole('button',{name:'Turn Off'})).toHaveLength(1);
 });
 
 test('a delete that went through shows at once, even when the reload after it fails',async()=>{
@@ -240,9 +240,9 @@ test('turning off is disabled while it is in flight',async()=>{
   api.post.mockImplementation(()=>new Promise((resolve)=>{finish=resolve;}));
   page();
   const choices=await screen.findByTestId('rider-health-choices');
-  fireEvent.click(within(choices).getAllByRole('button',{name:'Turn off'})[0]);
-  expect(within(choices).getByRole('button',{name:'Turning off…'})).toBeDisabled();
-  fireEvent.click(within(choices).getByRole('button',{name:'Turning off…'}));
+  fireEvent.click(within(choices).getAllByRole('button',{name:'Turn Off'})[0]);
+  expect(within(choices).getByRole('button',{name:'Turning Off…'})).toBeDisabled();
+  fireEvent.click(within(choices).getByRole('button',{name:'Turning Off…'}));
   expect(api.post).toHaveBeenCalledTimes(1);
   await act(async()=>{finish({data:{}});});
 });
@@ -283,7 +283,7 @@ test('an older reload that finishes late does not bring deleted rides back',asyn
   const base=api.get.getMockImplementation();
   api.get.mockImplementation((url)=>url==='/rider-health/sessions'?oldSessions:base(url));
   api.post.mockResolvedValue({data:{}});
-  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn off'})[1]);   // reload 1 waits
+  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn Off'})[1]);   // reload 1 waits
   await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
   api.get.mockImplementation((url)=>url==='/rider-health/sessions'?Promise.resolve({data:{sessions:[]}}):base(url));
   api.post.mockResolvedValue({data:{deleted:{samples:6,sessions:1},data_types:['workout']}});
