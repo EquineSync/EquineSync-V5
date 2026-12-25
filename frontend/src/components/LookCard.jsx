@@ -2,11 +2,13 @@
 // /auth/me answers with it, so the menu, the logo and the page change together and a failed save changes nothing.
 import React, { useEffect, useRef, useState } from "react";
 import { Palette } from "lucide-react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { useLook } from "../lib/looks";
 import LookOptions from "./LookOptions";
 import { Card } from "./Primitives";
+import { SCREENS_AT_NIGHT_PATH } from "../pages/ScreensAtNight";
 
 export default function LookCard({ className = "" }) {
   const { user, refreshMe } = useAuth();
@@ -37,6 +39,7 @@ export default function LookCard({ className = "" }) {
       <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">Choose how EquineSync looks for you, on every device you sign in on. Nobody else's colors change.</p>
       <LookOptions name="app-look" value={saving || current} busy={saving} onChoose={choose} className="mt-4" />
       <p role={notice?.failed ? "alert" : "status"} className={`text-sm mt-3 ${notice?.failed ? "text-equine-clay" : "text-equine-ink"}`}>{saving ? "Saving…" : notice?.text}</p>
+      <p className="text-sm text-equine-inkMuted mt-3">Working at night? <Link to={SCREENS_AT_NIGHT_PATH} className="underline text-equine-ink">Dim your screen</Link> with your phone's own settings.</p>
     </Card>
   );
 }

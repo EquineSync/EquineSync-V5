@@ -71,7 +71,8 @@ from core import recovery_ai_care_handoff
 from core import recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors
 from core import recovery_schedule_change, recovery_turnout
 from core import recovery_horse_ownership
-REGISTERED_EDITOR_MODULES = (recovery_turnout, recovery_schedule_change, recovery_ai_care_handoff, recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors, recovery_horse_ownership)
+from core import recovery_care_hay
+REGISTERED_EDITOR_MODULES = (recovery_turnout, recovery_schedule_change, recovery_ai_care_handoff, recovery_care_editors, recovery_finance, recovery_documents, recovery_workspace, recovery_notifications, recovery_admin_editors, recovery_provider_editors, recovery_horse_ownership, recovery_care_hay)
 for module in REGISTERED_EDITOR_MODULES:
     FIELDS.update(module.FIELDS)
     FORM_FIELDS.update(module.FORM_FIELDS)

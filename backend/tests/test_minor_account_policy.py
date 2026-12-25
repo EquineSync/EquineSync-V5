@@ -195,7 +195,8 @@ def _age_birthdate(age_years: int) -> str:
 # release_adult_guardian_links
 # ---------------------------------------------------------------------------
 
-def test_release_adult_guardian_links_revokes_once_adult():
+def test_release_adult_guardian_links_ends_no_link_at_18():
+    """21 December 2026 (#1672): turning 18 doesn't end a guardian's access."""
     db = _FakeDB()
     db.guardian_links.rows.append({
         "id": "link-1", "student_profile_id": "student-1",
@@ -203,9 +204,9 @@ def test_release_adult_guardian_links_revokes_once_adult():
     })
     student = {"id": "student-1", "birthdate": _age_birthdate(19)}
     revoked = asyncio.run(release_adult_guardian_links(db, student))
-    assert revoked == 1
-    assert db.guardian_links.rows[0]["status"] == "revoked"
-    assert db.guardian_links.rows[0]["revoked_reason"] == "minor_reached_18"
+    assert revoked == 0
+    link = db.guardian_links.rows[0]
+    assert link["status"] == GUARDIAN_LINK_ACTIVE and "revoked_reason" not in link
 
 
 def test_release_adult_guardian_links_noop_for_minor():

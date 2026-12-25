@@ -98,6 +98,9 @@ async def find_linked_minor_profile(db, user: Dict[str, Any]) -> Optional[Dict[s
 
 
 async def _is_sole_active_guardian(db, user: Dict[str, Any]) -> bool:
+    """The only active guardian of a rider who still needs one. An adult rider's link is kept at 18 now (21 December
+    2026, #1672), but an adult needs no guardian, so it never holds up the guardian's own deletion, which still ends
+    it. A profile that can't be found counts as needing one."""
     uid = user.get("id")
     if not uid:
         return False
@@ -107,6 +110,9 @@ async def _is_sole_active_guardian(db, user: Dict[str, Any]) -> bool:
     for link in links:
         student_id = link.get("student_profile_id")
         if not student_id:
+            continue
+        student = await db.student_profiles.find_one({"id": student_id}, {"_id": 0})
+        if student is not None and not requires_guardian(minor_status_for_student(student)):
             continue
         siblings = await db.guardian_links.find(
             {"student_profile_id": student_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0}

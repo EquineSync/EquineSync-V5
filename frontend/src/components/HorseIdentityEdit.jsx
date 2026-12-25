@@ -206,7 +206,7 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
           <textarea required className={input} rows={3} value={note} onChange={(e) => setNote(e.target.value)} data-testid="identity-note" />
         </label>}
         {error && <p role="alert" className="text-sm" data-testid="identity-error">{error}</p>}
-        <button type="submit" className="btn-secondary min-h-11" disabled={!dirty || busy} data-testid="identity-save">{busy ? "Saving…" : canEdit ? "Save changes" : "Send to the owner"}</button>
+        <button type="submit" className="btn-secondary min-h-11" disabled={!dirty || busy} data-testid="identity-save">{busy ? "Saving…" : canEdit ? "Save Changes" : "Send to the owner"}</button>
       </form>
       {data.acting === "owner" && data.notes?.length > 0 && <div data-testid="identity-notes">
         <h3 className="font-medium">Passport notes</h3>

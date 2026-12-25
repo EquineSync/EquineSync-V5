@@ -59,7 +59,7 @@ class FakeDocuSign:
     def __init__(self):
         self.created, self.lookups = [], []
         self.create_result = None      # an exception to raise, or None for success
-        self.existing = []             # what a lookup finds
+        self.existing = []             # what a lookup finds (one with a "request_id" only for that request)
         self.lookup_error = None
         self.delay = 0.0
 
@@ -76,7 +76,7 @@ class FakeDocuSign:
         self.lookups.append(request_id)
         if self.lookup_error:
             raise self.lookup_error
-        return list(self.existing)
+        return [e for e in self.existing if e.get("request_id", request_id) == request_id]
 
 
 @pytest.fixture

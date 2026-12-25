@@ -47,7 +47,11 @@ export default function BarnGrantsCard({ user, className = "" }) {
   const [draftStaff, setDraftStaff] = useState("");
   const editor = useCareEditor({ name: "access_barn", subjectId: null, form: { invoiceTrainer, coverTrainer, draftStaff },
     setForm: saved => { setInvoiceTrainer(saved.invoiceTrainer || ""); setCoverTrainer(saved.coverTrainer || ""); setDraftStaff(saved.draftStaff || ""); },
-    label: "Barn privileges", onSuccess: () => load(), onLock: () => setData(null) });
+    label: "Barn privileges", holdsInput: saved => Boolean(saved.invoiceTrainer || saved.coverTrainer || saved.draftStaff),
+    onSuccess: (_result, action) => {
+      if (action === "invoice") setInvoiceTrainer(""); if (action === "cover") setCoverTrainer(""); if (action === "draft") setDraftStaff("");
+      return load();
+    }, onLock: () => setData(null) });
   const read = editor.read;
   const load = useCallback(() => read("/barn-grants").then((r) => setData(r.data)).catch(() => setData(null)), [read]);
   useEffect(() => { load(); }, [load]);

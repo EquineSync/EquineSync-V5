@@ -34,17 +34,17 @@ const event = {
 const methods = {
   days: { label: "Inclusive days", inputs: {
     r_adult: { start_date: start, end_date: end }, r_other: { start_date: end, end_date: end },
-  }, cents: [6668, 3333], amounts: ["$66.68", "$33.33"], remainder: ["r_adult"] },
+  }, cents: [6667, 3334], amounts: ["$66.67", "$33.34"], remainder: ["r_other"] },
   fixed: { label: "Fixed amounts", inputs: { r_adult: { cents: 5500 }, r_other: { cents: 4501 } },
     cents: [5500, 4501], amounts: ["$55.00", "$45.01"], remainder: [] },
   percentages: { label: "Percentages", inputs: { r_adult: { basis_points: 2500 }, r_other: { basis_points: 7500 } },
-    cents: [2501, 7500], amounts: ["$25.01", "$75.00"], remainder: ["r_adult"] },
+    cents: [2500, 7501], amounts: ["$25.00", "$75.01"], remainder: ["r_other"] },
 };
 
 const split = (method, lineId) => ({
   line_id: lineId, label: "Shared hauling", currency: "USD", total_cents: 10001, prior_allocation_id: null,
   method, inputs: methods[method].inputs, preview_version: "winter-" + method,
-  rounding_rule: method === "fixed" ? "exact_cents" : "floor_then_rider_id",
+  rounding_rule: method === "fixed" ? "exact_cents" : "largest_remainder_then_rider_id",
   remainder_recipients: methods[method].remainder,
   // The API can return rows in a different order from the cent rule.
   rows: [
@@ -91,7 +91,7 @@ beforeEach(() => {
     if (savedRevision && url === allocations + "/" + savedRevision.id) return { data: { receipt: savedRevision, withdrawals: [] } };
     if (saved && url === allocations + "/" + saved.id) return { data: {
       receipt: saved, withdrawals: [{
-        rider_id: "r_other", approved_cents: 3333, status: "unresolved",
+        rider_id: "r_other", approved_cents: 3334, status: "unresolved",
         entry_id: "en1", entry_version: 2, withdrawn_at: "2026-12-05T16:00:00+00:00", accepted_term: null,
       }],
     } };
@@ -163,7 +163,9 @@ async function showPreview(method) {
     expect(within(shown).getByRole("row", { name: /Ada.*25%/ })).toBeVisible();
     expect(within(shown).getByRole("row", { name: /Oz.*75%/ })).toBeVisible();
   }
-  if (method !== "fixed") expect(within(shown).getByText(/remaining cent.*Ada|Ada.*remaining cent/i)).toBeVisible();
+  // FF-36-R002: the cent left over goes to the largest remainder (Oz here), and the words say so.
+  if (method !== "fixed") expect(within(shown).getByText(
+    "Remaining cent per rider, largest fraction of a cent first, then stable rider ID order · Oz")).toBeVisible();
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post.mock.calls[0].slice(0, 2)).toEqual([allocations + "/preview", {
     line_id: expect.any(String), label: "Shared hauling", currency: "USD", total_cents: 10001, method,
@@ -201,8 +203,8 @@ test("Winter Show previews days, retries the same approval and reopens the saved
   fireEvent.click(screen.getByRole("button", { name: "Approve days split" }));
   fireEvent.click(await screen.findByRole("button", { name: "Retry approval" }));
   const approved = await screen.findByRole("region", { name: "Approved v1" });
-  expect(within(approved).getByRole("row", { name: /Ada.*\$66\.68/ })).toBeVisible();
-  expect(within(approved).getByRole("row", { name: /Oz.*\$33\.33/ })).toBeVisible();
+  expect(within(approved).getByRole("row", { name: /Ada.*\$66\.67/ })).toBeVisible();
+  expect(within(approved).getByRole("row", { name: /Oz.*\$33\.34/ })).toBeVisible();
   expect(within(approved).getByText(/Total.*\$100\.01/)).toBeVisible();
   expect(within(approved).getByText(/TC Trainer/)).toBeVisible();
   expect(within(approved).getByText(/2026-12-04|Dec(?:ember)? 4/i, { selector: "time" })).toHaveAttribute(
@@ -220,10 +222,10 @@ test("Winter Show previews days, retries the same approval and reopens the saved
   await openCostScreen();
   fireEvent.click(await screen.findByRole("button", { name: "Open approved v1" }));
   const reopened = await screen.findByRole("region", { name: "Approved v1" });
-  const oz = within(reopened).getByRole("row", { name: /Oz.*\$33\.33/ });
+  const oz = within(reopened).getByRole("row", { name: /Oz.*\$33\.34/ });
   expect(oz).toBeVisible();
   expect(within(oz).getByText(/withdrawal treatment unresolved/i)).toBeVisible();
-  expect(within(reopened).getByRole("row", { name: /Ada.*\$66\.68/ })).toBeVisible();
+  expect(within(reopened).getByRole("row", { name: /Ada.*\$66\.67/ })).toBeVisible();
   expect(within(reopened).getByText(/Total.*\$100\.01/)).toBeVisible();
   expect(within(reopened).queryByRole("button", { name: /approve/i })).toBeNull();
   expect(api.get.mock.calls.some(([url]) => url === allocations + "/" + saved.id)).toBe(true);
@@ -283,8 +285,8 @@ test("Winter Show revises saved v1 for Ada after Oz withdraws and keeps both ver
   });
 
   function assertOriginal(region) {
-    expect(within(region).getByRole("row", { name: /Ada.*\$66\.68/ })).toBeVisible();
-    const oz = within(region).getByRole("row", { name: /Oz.*\$33\.33/ });
+    expect(within(region).getByRole("row", { name: /Ada.*\$66\.67/ })).toBeVisible();
+    const oz = within(region).getByRole("row", { name: /Oz.*\$33\.34/ });
     expect(oz).toBeVisible();
     expect(within(oz).getByText(/withdrawal treatment unresolved/i)).toBeVisible();
     expect(within(region).getByText(/Total.*\$100\.01/)).toBeVisible();
@@ -386,7 +388,8 @@ test("Winter Show identifies the rider receiving the remainder when names render
   const names = riderNames("Ana  Bell", "Ana Bell");
   api.post.mockImplementation(async (_, body) => {
     const response = split("days", body.line_id);
-    return { data: { ...response, inputs: {
+    // Equal remainders: the tie goes to the stable rider ID.
+    return { data: { ...response, remainder_recipients: ["r_adult"], inputs: {
       r_adult: { start_date: start, end_date: start }, r_other: { start_date: start, end_date: start },
     }, rows: response.rows.map(row => ({
       ...row, rider_name: names[row.rider_id], cents: row.rider_id === "r_adult" ? 5001 : 5000,
@@ -411,6 +414,27 @@ test("Winter Show identifies the rider receiving the remainder when names render
   expect(remainder).toBeVisible();
   expect(remainder).toHaveTextContent(/Ana Bell.*r_adult/);
   expect(remainder).not.toHaveTextContent("r_other");
+});
+
+// FF-36-R002: a split recorded before largest remainder says "floor_then_rider_id", and its words stay its own.
+test("a split recorded under the earlier cent rule keeps its own words", async () => {
+  api.post.mockImplementation(async (_, body) => {
+    const response = split("days", body.line_id);
+    return { data: { ...response, rounding_rule: "floor_then_rider_id", remainder_recipients: ["r_adult"],
+      rows: response.rows.map(row => ({ ...row, cents: row.rider_id === "r_adult" ? 6668 : 3333 })) } };
+  });
+  await openCostScreen();
+  fireEvent.click(await screen.findByRole("button", { name: "Preview shared allocation" }));
+  change("Line label", "Shared hauling");
+  change("Amount in dollars", "100.01");
+  change("Ada start date", start);
+  change("Ada end date", end);
+  change("Oz start date", end);
+  change("Oz end date", end);
+  fireEvent.click(screen.getByRole("button", { name: "Calculate preview" }));
+  const shown = await screen.findByRole("region", { name: "Shared allocation preview" });
+  expect(within(shown).getByText("Remaining cent per rider in stable rider ID order · Ada")).toBeVisible();
+  expect(within(shown).queryByText(/largest fraction of a cent/)).toBeNull();
 });
 
 const receiptLabelPairs = [
@@ -440,7 +464,7 @@ async function assertReceiptContents(receipt) {
   expect(within(approved).getByText(receipt.label, {
     normalizer: text => text,
   })).toBeVisible();
-  const amount = receipt.method === "days" ? /Ada.*\$66\.68/ : /Ada.*\$55\.00/;
+  const amount = receipt.method === "days" ? /Ada.*\$66\.67/ : /Ada.*\$55\.00/;
   expect(within(approved).getByRole("row", { name: amount })).toBeVisible();
 }
 

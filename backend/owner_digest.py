@@ -336,7 +336,8 @@ async def build_digest_for_owner(db, owner_user_id: str,
             "occurred_at": {"$gte": _iso(since_24h)},
         },
         {"_id": 0, "category": 1, "event_type": 1, "subject_horse_ids": 1,
-         "payload_snapshot.completion_id": 1, "payload_snapshot.voided_completion_id": 1},
+         "payload_snapshot.completion_id": 1, "payload_snapshot.voided_completion_id": 1,
+         "payload_snapshot.turnout_held_horse_ids": 1},
     ).to_list(5000)
 
     # 3. Medication events over the last 7d for the "completed all this week" line
@@ -364,7 +365,8 @@ async def build_digest_for_owner(db, owner_user_id: str,
             "event_type": {"$in": ["task.completed", "task.skipped"]},
             "occurred_at": {"$gte": _iso(since_7d)},
         },
-        {"_id": 0, "category": 1, "event_type": 1, "subject_horse_ids": 1},
+        {"_id": 0, "category": 1, "event_type": 1, "subject_horse_ids": 1,
+         "payload_snapshot.turnout_held_horse_ids": 1},
     ).to_list(5000)
 
     # 4. Upcoming curated tasks in the next 7 days
@@ -382,13 +384,15 @@ async def build_digest_for_owner(db, owner_user_id: str,
                                                        horse_field="linked_horse_ids", own=horse_ids)
 
     # 5. Compose per-horse sections
+    from core.turnout_exceptions import for_horse  # call time: harnesses stub core modules
     sections = []
     for h in horses:
         e24 = [e for e in events_24h if h["id"] in (e.get("subject_horse_ids") or [])]
         e7 = [e for e in events_7d_meds if h["id"] in (e.get("subject_horse_ids") or [])]
-        e7_all = [e for e in events_7d_all if h["id"] in (e.get("subject_horse_ids") or [])]
+        # FF-09-R004: a turnout that held this horse inside reads as skipped for it, and as done for a horse that moved.
+        e7_all = [for_horse(e, h["id"]) for e in events_7d_all if h["id"] in (e.get("subject_horse_ids") or [])]
         up = [t for t in upcoming if h["id"] in (t.get("linked_horse_ids") or [])]
-        rec = [e for e in recorded_24h if h["id"] in (e.get("subject_horse_ids") or [])]
+        rec = [for_horse(e, h["id"]) for e in recorded_24h if h["id"] in (e.get("subject_horse_ids") or [])]
         sec = compose_horse_section(h, e24, e7, up, events_7d_all=e7_all, recorded_24h=rec)
         if sec:
             sections.append(sec)

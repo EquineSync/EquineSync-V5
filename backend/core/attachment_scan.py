@@ -15,8 +15,9 @@ switch goes on.
 
 FF-31-R002 PR C (``COMMS_FEATURES=attachment_read_recheck``, dormant) rechecks every read against the file's state now:
 - a file is **withheld** once someone withholds it (the uploader or barn management: core/attachment_withholding.py),
-  or once a scan finds it infected. A list shows a neutral placeholder in its place, ``{"id", "withheld": true}``,
-  with no filename, and nothing opens it. The message itself stays;
+  or once a scan finds it infected. A list shows a neutral placeholder in its place (``placeholder``): its id,
+  ``"withheld": true``, and a fixed name, type and size that are never the file's own. Nothing opens it. The message
+  itself stays;
 - with the gate on too, a file sent before the gate (no scan state) stays readable while a background scan runs, an
   unavailable answer for it included (founder 3e1-2: "They stay open while they're scanned"); a new file waits for a
   clean result, as under PR B alone;
@@ -58,6 +59,15 @@ BOUND_MATCH: Dict[str, Any] = {"$eq": True, "$not": {"$type": "array"}}   # as C
 # What a sender is told when a file they chose hasn't been found clean. It reads true in every state, an infected
 # file included, and only the uploader ever sees it.
 NOT_CLEAN = "A file hasn't passed its safety check, so it can't be sent."
+
+# What a list shows in place of a withheld file (lead, #1701 8021765240). An older copy of the app checks every listed
+# file for a text ``filename`` (frontend/src/lib/participantInbox.js before #2110), so with ``{"id", "withheld": true}``
+# alone one withheld file in any listed conversation stopped its whole Inbox loading. The placeholder carries the
+# fields a readable file is listed with, with the same types, and fixed values: never the file's name, type or size.
+# New screens key on ``withheld``.
+WITHHELD_FILENAME = "File withheld"
+WITHHELD_MIME_TYPE = "application/octet-stream"
+WITHHELD_BYTE_SIZE = 0
 
 
 def enabled() -> bool:
@@ -200,7 +210,7 @@ async def clean_attachments_only(db, rows: Iterable[Dict[str, Any]]) -> List[Dic
 
 async def _recheck(db, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """PR C: each file of each message as it stands now, with one read for them all. A withheld one becomes a
-    placeholder with no filename, a readable one stays, any other is left out. With legacy duplicate rows for one id,
+    placeholder (``placeholder``), a readable one stays, any other is left out. With legacy duplicate rows for one id,
     any withheld copy withholds it, and otherwise any readable copy keeps it."""
     ids = sorted({a["id"] for row in rows for a in _files(row) if _string_id(a)})
     copies: Dict[str, List[Dict[str, Any]]] = {}
@@ -219,7 +229,7 @@ async def _recheck(db, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     continue
                 these = copies.get(entry["id"]) or []
                 if entry["id"] in held or any(withheld(c) for c in these):
-                    shown.append({"id": entry["id"], "withheld": True})
+                    shown.append(placeholder(entry))
                 elif any(readable(c) for c in these) if these else readable(None):
                     shown.append(entry)
             row["attachments"] = shown
@@ -227,8 +237,10 @@ async def _recheck(db, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def placeholder(asset: Dict[str, Any]) -> Dict[str, Any]:
-    """What a reader sees in place of a withheld file: its id, and that it is withheld. Never its name or type."""
-    return {"id": asset["id"], "withheld": True}
+    """What a reader sees in place of a withheld file: its id, that it is withheld, and the fixed name, type and size
+    above. Never its own name, type or size, and nothing else of its row. Every list builds it here."""
+    return {"id": asset["id"], "withheld": True, "filename": WITHHELD_FILENAME, "mime_type": WITHHELD_MIME_TYPE,
+            "byte_size": WITHHELD_BYTE_SIZE}
 
 
 def _files(row: Dict[str, Any]) -> List[Any]:
