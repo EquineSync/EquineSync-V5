@@ -258,7 +258,7 @@ def test_the_guardian_invitation_route_holds_a_minors_address_through_the_real_a
 
 @pytest.mark.parametrize("route", ["create", "resend", "guardian"])
 def test_a_template_that_fails_to_render_reads_saved_and_stays_counted_for_an_adult_as_for_a_held_minor(
-        client, isolated_app_database, monkeypatch, route):
+        client, isolated_app_database, monkeypatch, caplog, route):
     """FF-29-R007 review: the mailer answers a template that fails to render as "error" (render_failed) instead of
     raising. A render failure meets every address the policy does not hold, so settled as a failure it would read "Not
     delivered" with its send given back for an adult, while a held minor's reads "saved" and stays counted: the sender
@@ -332,6 +332,19 @@ def test_a_template_that_fails_to_render_reads_saved_and_stays_counted_for_an_ad
     stored = {email: [s["status"] for s in db.invites.find_one({"id": ids[email]})["sends"]] for email in (KNOWN, minor)}
     assert stored[KNOWN][-1] == "unknown" and stored[minor][-1] == invite_holds.HELD
     assert handed == [] and told == [(minor, True)]
+
+    # The Care and Safety owner's condition 1 on Q1 (8055676453): a broken template doesn't fail silently. It logs one
+    # error line for operators, with the send's ids and the reason only: never an address, a name or the template's
+    # text, and no second line (a traceback) for the same send. The held minor's send never rendered, so it has none.
+    import logging
+    send_id = db.invites.find_one({"id": ids[KNOWN]})["sends"][-1][invite_holds.SEND_ID]
+    lines = [r.getMessage() for r in caplog.records if r.name == "core.invite_holds" and r.levelno >= logging.ERROR]
+    assert lines == [f"invite hold: a template failed to render under the minor sender policy, settled as unknown; "
+                     f"invite_id={ids[KNOWN]} send_id={send_id} reason=render_failed"], lines
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR and r.exc_info], "no traceback for this send"
+    everything = "\n".join(r.getMessage() for r in caplog.records if r.name == "core.invite_holds")
+    for private in (KNOWN, minor, "color: red", "invited"):
+        assert private not in everything, private
 
 
 def test_every_row_has_its_one_send_before_the_answer_and_keeps_it_after():
