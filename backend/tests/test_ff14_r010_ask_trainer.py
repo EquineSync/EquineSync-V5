@@ -747,23 +747,25 @@ def test_a_trainer_another_guardian_blocked_is_refused_in_the_one_sentence(block
 # ---------------- The line in Messages ----------------
 
 def pointed(c, role="trainer"):
-    """The messages whose row says a lesson question is open to this reader. No row ever says which lesson, which
-    allowance, or how the asker is linked to the rider."""
-    listed = ok(c.call("GET", "/messages", role=role))
-    assert not [row for row in listed if {"lesson_question", "lesson_question_answer"} & set(row)]
-    return [row["id"] for row in listed if row.get("lesson_question_open")]
+    """The messages whose row says a lesson question is open to this reader."""
+    return [row["id"] for row in ok(c.call("GET", "/messages", role=role)) if row.get("lesson_question_open")]
+
+
+def link_keys(c, role="trainer"):
+    """The stored links (which lesson, which allowance, how the asker is linked to the rider) any row shows."""
+    return {key for row in ok(c.call("GET", "/messages", role=role)) for key in row} & {"lesson_question", "lesson_question_answer"}
 
 
 def test_messages_points_to_lesson_questions_only_while_the_question_can_be_answered_there(on, monkeypatch):
     c = on
     purchase, lesson = used(c)
     question = asked(c, lesson, purchase)
-    assert (pointed(c), [q[0] for q in open_for(c)]) == ([question], [question])
+    assert (pointed(c), [q[0] for q in open_for(c)], link_keys(c)) == ([question], [question], set())
     monkeypatch.setenv("COMMS_FEATURES", "")
     assert pointed(c) == []  # off: there is no list to point to
     monkeypatch.setenv("COMMS_FEATURES", "lesson_questions")
     assert answer(c, question).status_code == 200
-    assert (pointed(c), open_for(c)) == ([], [])
+    assert (pointed(c), open_for(c), link_keys(c)) == ([], [], set())
 
     second = login(c, "second", "trainer")
     later = asked(c, lesson, purchase, body="Who taught it?")
