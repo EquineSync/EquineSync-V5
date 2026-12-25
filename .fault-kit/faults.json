@@ -1,0 +1,363 @@
+{
+ "head": "48e072f13490e337d12b59b452b5fdca8e62c04d",
+ "pytest_files": [
+  "backend/tests/test_platform_gated_audit_rows.py",
+  "backend/tests/test_audit_barn_view.py",
+  "backend/tests/test_admin_audit_durability_p01e.py",
+  "backend/tests/test_admin_audit_p01e2.py",
+  "backend/tests/test_admin_billing_writes_answer_their_row.py",
+  "backend/tests/test_admin_comped_plans.py",
+  "backend/tests/test_admin_feed_keeps_refusals.py",
+  "backend/tests/test_admin_kyc_resync_runner_pa.py",
+  "backend/tests/test_admin_read_rows_and_references_g1a2.py",
+  "backend/tests/test_admin_resync_backfill_runner_g3b.py",
+  "backend/tests/test_admin_user_runner_g6.py",
+  "backend/tests/test_audit_context.py",
+  "backend/tests/test_audit_service.py",
+  "backend/tests/test_billing_portal_own_plan.py",
+  "backend/tests/test_birthdate_correction_audit_context.py",
+  "backend/tests/test_break_glass.py",
+  "backend/tests/test_care_instruction_versions.py",
+  "backend/tests/test_directive23_webhook_resolution.py",
+  "backend/tests/test_dunning_engine.py",
+  "backend/tests/test_dunning_test_environment.py",
+  "backend/tests/test_fcm_push_notifications.py",
+  "backend/tests/test_ff01_r008_separate_administration.py",
+  "backend/tests/test_financial_connect_age_authority.py",
+  "backend/tests/test_free_periods.py",
+  "backend/tests/test_invite_accepted_audit_barn.py",
+  "backend/tests/test_invoice_disputes.py",
+  "backend/tests/test_lock_screen_previews.py",
+  "backend/tests/test_logging_10a.py",
+  "backend/tests/test_package_credit_expiry_switch.py",
+  "backend/tests/test_package_payment_event_matches_purchase.py",
+  "backend/tests/test_paywall_gate.py",
+  "backend/tests/test_permission_matrix_records.py",
+  "backend/tests/test_platform_authority_h2.py",
+  "backend/tests/test_platform_authority_h3.py",
+  "backend/tests/test_provider_care_reminders.py",
+  "backend/tests/test_provider_credentials.py",
+  "backend/tests/test_provider_directory.py",
+  "backend/tests/test_provider_dormancy.py",
+  "backend/tests/test_provider_kyc_eligibility.py",
+  "backend/tests/test_provider_payee_continuity.py",
+  "backend/tests/test_provider_practices.py",
+  "backend/tests/test_provider_recurring_invoices.py",
+  "backend/tests/test_push_proof_retry_once.py",
+  "backend/tests/test_retention_job.py",
+  "backend/tests/test_role_scoping_audit_batch1.py",
+  "backend/tests/test_suspend_deleted_account.py",
+  "backend/tests/test_testimonial_consents.py",
+  "backend/tests/test_trainer_billing_packages.py",
+  "backend/tests/test_training_program_work_options.py"
+ ],
+ "jest_files": [],
+ "tests": {
+  "t01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_a_platform_read_is_filed_with_the_platform_and_the_barn_requests_after_it_stay_in_the_barn"
+  },
+  "t02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_work_a_platform_request_starts_is_filed_with_the_platform_and_the_next_request_is_not"
+  },
+  "t03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_old_rows_of_platform_only_actions_are_not_served_to_a_barn_reader_and_the_barns_own_rows_are"
+  },
+  "t04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_a_hand_written_platform_gate_that_passes_files_its_requests_unnamed_rows_with_the_platform[billing-authority]"
+  },
+  "t05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_a_hand_written_platform_gate_that_passes_files_its_requests_unnamed_rows_with_the_platform[comp-authority]"
+  },
+  "t06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_a_hand_written_platform_gate_that_passes_files_its_requests_unnamed_rows_with_the_platform[trainer-package-resync]"
+  },
+  "t07": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_a_hand_written_platform_gate_that_passes_files_its_requests_unnamed_rows_with_the_platform[dispute-closer]"
+  },
+  "t08": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_a_hand_written_platform_gate_that_passes_files_its_requests_unnamed_rows_with_the_platform[provider-invoice-run]"
+  },
+  "t09": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_a_hand_written_platform_gate_that_passes_files_its_requests_unnamed_rows_with_the_platform[care-reminder-run]"
+  },
+  "t10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_a_push_proof_is_filed_with_the_platform_only_when_the_platform_role_let_it_through"
+  },
+  "t11": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_a_refusal_after_the_platform_gate_passed_is_filed_with_the_platform"
+  },
+  "t12": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_at_a_hand_written_gate_a_role_holders_refusal_goes_to_the_platform_and_a_role_refusal_stays_in_the_barn"
+  },
+  "t13": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_gated_audit_rows.py",
+   "name": "test_a_lapsed_step_up_on_the_platform_dispute_close_is_filed_with_the_platform"
+  }
+ },
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/logging_config.py",
+   "old": "            platform_gated_var.set(correlation)\n",
+   "new": "            pass\n",
+   "test": "t01",
+   "expect": "caught",
+   "what": "a real fault: the mark is never set"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/core/logging_config.py",
+   "old": "def platform_gated() -> bool:\n",
+   "new": "# A comment only.\ndef platform_gated() -> bool:\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/logging_config.py",
+   "old": "import uuid\n",
+   "new": "import uuid\nimport string  # unused\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/logging_config.py",
+   "old": "import uuid\n",
+   "new": "import uuid\nimport _equinesync_no_such_module\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "an import that does not exist, in a module loaded at start"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/core/logging_config.py",
+   "old": "def platform_gated() -> bool:\n",
+   "new": "def platform_gated() -> bool:\n    return (\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "a syntax break in a module loaded at start"
+  }
+ ],
+ "faults": [
+  {
+   "id": "P1",
+   "file": "backend/core/permissions.py",
+   "old": "        from core.logging_config import mark_platform_gated\n        mark_platform_gated()\n        # P01-D (D-03): the role is necessary",
+   "new": "        # P01-D (D-03): the role is necessary",
+   "test": "t01",
+   "what": "require_platform_role does not mark"
+  },
+  {
+   "id": "P2",
+   "file": "backend/core/logging_config.py",
+   "old": "        if correlation is not None:\n            platform_gated_var.set(correlation)\n    except Exception:\n        pass\n\n\ndef platform_gated() -> bool:\n    \"\"\"True in a request that passed a platform gate's role check, and in work that request started.\"\"\"\n    correlation = audit_correlation_var.get()\n    return correlation is not None and platform_gated_var.get() == correlation",
+   "new": "        platform_gated_var.set(correlation or \"marked\")\n    except Exception:\n        pass\n\n\ndef platform_gated() -> bool:\n    \"\"\"True in a request that passed a platform gate's role check, and in work that request started.\"\"\"\n    correlation = audit_correlation_var.get()\n    return platform_gated_var.get() is not None",
+   "test": "t02",
+   "what": "the mark ignores the request id"
+  },
+  {
+   "id": "P3",
+   "file": "backend/core/audit.py",
+   "old": "barn_id = PLATFORM_AUDIT_BARN_ID if platform_gated() else resolve_barn_id(user)",
+   "new": "barn_id = resolve_barn_id(user)",
+   "test": "t01",
+   "what": "the filing ignores the mark"
+  },
+  {
+   "id": "P4",
+   "file": "backend/core/audit_barn_view.py",
+   "old": "    return [dict(row) for row in ROWS_HIDDEN_FROM_BARN] + [{\"action\": {\"$in\": sorted(PLATFORM_ONLY_ACTIONS)}}]",
+   "new": "    return [dict(row) for row in ROWS_HIDDEN_FROM_BARN]",
+   "test": "t03",
+   "what": "old rows of the listed names are served to the barn"
+  },
+  {
+   "id": "P5",
+   "file": "backend/core/permissions.py",
+   "old": "        return\n    message = (\n",
+   "new": "        return\n    from core.logging_config import mark_platform_gated as _mark\n    _mark()\n    message = (\n",
+   "test": "t01",
+   "what": "a role refusal marks the request"
+  },
+  {
+   "id": "P6",
+   "file": "backend/core/audit_barn_view.py",
+   "old": "[{\"action\": {\"$in\": sorted(PLATFORM_ONLY_ACTIONS)}}]",
+   "new": "[{\"action\": {\"$regex\": \"^(\" + \"|\".join(sorted({n.split('.')[0] for n in PLATFORM_ONLY_ACTIONS})) + \")[.]\"}}]",
+   "test": "t03",
+   "what": "the listed names hide their whole families"
+  },
+  {
+   "id": "P8",
+   "file": "backend/routes/admin_billing_actions.py",
+   "old": "    mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform\n    # P01-D (D-03): the role alone is not a privileged session.\n",
+   "new": "    # P01-D (D-03): the role alone is not a privileged session.\n",
+   "test": "t04",
+   "what": "the billing-authority gate does not mark"
+  },
+  {
+   "id": "P9",
+   "file": "backend/routes/admin_billing_actions.py",
+   "old": "super_admin authority.\")\n    mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform\n",
+   "new": "super_admin authority.\")\n",
+   "test": "t05",
+   "what": "the comp-authority gate does not mark"
+  },
+  {
+   "id": "P10",
+   "file": "backend/routes/trainer_billing_packages.py",
+   "old": "        mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform\n",
+   "new": "",
+   "test": "t06",
+   "what": "the trainer-package resync gate does not mark"
+  },
+  {
+   "id": "P11",
+   "file": "backend/routes/financial_reconciliation.py",
+   "old": "        mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform\n        privileged_session.enforce(user)  # P01-D (D-03): an MFA-proven platform session\n",
+   "new": "        privileged_session.enforce(user)  # P01-D (D-03): an MFA-proven platform session\n",
+   "test": "t07",
+   "what": "the dispute closer does not mark"
+  },
+  {
+   "id": "P12",
+   "file": "backend/routes/service_provider_payments.py",
+   "old": "        mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform\n",
+   "new": "",
+   "test": "t08",
+   "what": "the provider-invoice run does not mark"
+  },
+  {
+   "id": "P13",
+   "file": "backend/routes/provider_care_reminders.py",
+   "old": "        mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform\n",
+   "new": "",
+   "test": "t09",
+   "what": "the care-reminder run does not mark"
+  },
+  {
+   "id": "P14",
+   "file": "backend/notifications.py",
+   "old": "            mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform\n",
+   "new": "",
+   "test": "t10",
+   "what": "the push proof's platform branch does not mark"
+  },
+  {
+   "id": "P15",
+   "file": "backend/notifications.py",
+   "old": "        if user.get(\"role\") not in (\"admin\", \"barn_manager\"):\n            if not has_platform_role(",
+   "new": "        from core.logging_config import mark_platform_gated as _mark\n        _mark()\n        if user.get(\"role\") not in (\"admin\", \"barn_manager\"):\n            if not has_platform_role(",
+   "test": "t10",
+   "what": "the push proof marks on the barn branch too"
+  },
+  {
+   "id": "P17",
+   "file": "backend/core/audit_barn_view.py",
+   "old": "PLATFORM_ONLY_ACTIONS = _PLATFORM_ONLY_NAMES | frozenset(name + \".intent\" for name in _PLATFORM_ONLY_NAMES)",
+   "new": "PLATFORM_ONLY_ACTIONS = _PLATFORM_ONLY_NAMES",
+   "test": "t03",
+   "what": "the intent rows of listed names are served"
+  },
+  {
+   "id": "P18",
+   "file": "backend/core/audit_barn_view.py",
+   "old": "    # Written behind the platform gates written by hand.\n    *(\"admin.billing.\" + name for name in (\n        \"refund\", \"void\", \"credit\", \"provider_invoice.refund\", \"provider_invoice.void\", \"dunning.tick\",\n        \"barn_credit.application_given_back\", \"kyc.reminders.manual_run\", \"comp.grant\", \"comp.end\",\n        \"free_period.grant\", \"free_period.set_up\", \"free_period.set_up_link\", \"free_period.end\",\n        \"trainer_package_purchase.resync\")),\n    \"admin.provider_invoices.automation_run\", \"admin.care_reminders.run\",\n    \"invoice.dispute_review_read\", \"invoice.dispute_closed_by_platform\",\n    # Names a gate passes",
+   "new": "    # Written behind the platform gates written by hand.\n    *(() if True else (\n    *(\"admin.billing.\" + name for name in (\n        \"refund\", \"void\", \"credit\", \"provider_invoice.refund\", \"provider_invoice.void\", \"dunning.tick\",\n        \"barn_credit.application_given_back\", \"kyc.reminders.manual_run\", \"comp.grant\", \"comp.end\",\n        \"free_period.grant\", \"free_period.set_up\", \"free_period.set_up_link\", \"free_period.end\",\n        \"trainer_package_purchase.resync\")),\n    \"admin.provider_invoices.automation_run\", \"admin.care_reminders.run\",\n    \"invoice.dispute_review_read\", \"invoice.dispute_closed_by_platform\",\n    )),\n    # Names a gate passes",
+   "test": "t03",
+   "what": "the names behind the hand-written gates are not listed"
+  },
+  {
+   "id": "P19",
+   "file": "backend/core/audit.py",
+   "old": "            resource_id=capability, outcome=\"denied\", status_code=403,\n            metadata={\"capability\": capability, \"message\": message},\n        ))",
+   "new": "            resource_id=capability, outcome=\"denied\", status_code=403,\n            metadata={\"capability\": capability, \"message\": message}, barn_id=resolve_barn_id(user),\n        ))",
+   "test": "t11",
+   "what": "a refusal ignores the mark and names the actor's barn"
+  },
+  {
+   "id": "P20",
+   "file": "backend/core/permissions.py",
+   "old": "        from core.logging_config import mark_platform_gated\n        mark_platform_gated()\n        # P01-D (D-03): the role is necessary, not sufficient. The request must\n        # be on an ok privileged session (enrolled, MFA proven on this session,\n        # within the idle and absolute windows, not revoked); refused otherwise\n        # with the X-Privileged-Session code. Imported here: privileged_session\n        # depends on this module for the role table.\n        from core import privileged_session\n        privileged_session.enforce(user)\n        privileged_session.touch_activity(user)\n        return\n",
+   "new": "        # P01-D (D-03): the role is necessary, not sufficient. The request must\n        # be on an ok privileged session (enrolled, MFA proven on this session,\n        # within the idle and absolute windows, not revoked); refused otherwise\n        # with the X-Privileged-Session code. Imported here: privileged_session\n        # depends on this module for the role table.\n        from core import privileged_session\n        privileged_session.enforce(user)\n        privileged_session.touch_activity(user)\n        from core.logging_config import mark_platform_gated\n        mark_platform_gated()\n        return\n",
+   "test": "t01",
+   "what": "require_platform_role marks after the session step"
+  },
+  {
+   "id": "P21",
+   "file": "backend/routes/admin_billing_actions.py",
+   "old": "    mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform\n    # P01-D (D-03): the role alone is not a privileged session.\n    privileged_session.enforce(user)\n    privileged_session.touch_activity(user)\n\n\ndef _require_billing_read",
+   "new": "    # P01-D (D-03): the role alone is not a privileged session.\n    privileged_session.enforce(user)\n    privileged_session.touch_activity(user)\n    mark_platform_gated()\n\n\ndef _require_billing_read",
+   "test": "t12",
+   "what": "the billing gate marks after the session step"
+  },
+  {
+   "id": "P22",
+   "file": "backend/routes/admin_billing_actions.py",
+   "old": "    if not has_platform_role(user, *roles):\n        raise HTTPException(\n            403,\n            \"Platform billing authority required \"",
+   "new": "    mark_platform_gated()\n    if not has_platform_role(user, *roles):\n        raise HTTPException(\n            403,\n            \"Platform billing authority required \"",
+   "test": "t12",
+   "what": "the billing gate marks before its role check"
+  },
+  {
+   "id": "P23",
+   "file": "backend/routes/financial_reconciliation.py",
+   "old": "        mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform\n        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial decision",
+   "new": "        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial decision",
+   "test": "t13",
+   "what": "the dispute close's own mark is gone"
+  },
+  {
+   "id": "P24",
+   "file": "backend/core/audit_barn_view.py",
+   "old": "    # Assist's reads: core/platform_assist.record_access, called only by routes/admin_portal/assist.py after its gate.\n    *(\"admin.assist.read.\" + scope for scope in (\"search\", \"account\", \"horse\", \"facility\", \"features\")),\n",
+   "new": "",
+   "test": "t03",
+   "what": "Assist's read names are not listed"
+  },
+  {
+   "id": "P25",
+   "file": "backend/core/audit_barn_view.py",
+   "old": "    # Names a gate passes to the action-claims runner (core/admin_action_claims.run, whose callers are all platform\n    # gates; it writes the intent, outcome and resolution rows under the caller's name).\n    *(\"admin.billing.\" + name for name in (\n        \"payouts_backfilled\", \"resync\", \"webhook_event_note\", \"fee_tier.assign\", \"kyc.review\", \"kyc.override.hold\",\n        \"kyc.override.lift\", \"kyc.resync\", \"barn_platform_fee.assign\")),\n    \"admin.facility.updated\", \"admin.facility.disabled\", \"admin.facility.reenabled\",\n    \"admin.portal.support.status_change\", \"admin.portal.support.assign\", \"admin.portal.support.add_note\",\n    \"admin.retention.recovery.rewrap\",\n",
+   "new": "",
+   "test": "t03",
+   "what": "the names gates hand to the action-claims runner are not listed"
+  },
+  {
+   "id": "P26",
+   "file": "backend/core/audit_barn_view.py",
+   "old": "    # Names a gate builds, or a helper writes whose only callers are platform gates.\n    *(\"admin.billing.\" + op + \".reconcile\" for op in (\n        \"refund\", \"void\", \"credit\", \"provider_invoice.void\", \"provider_invoice.refund\")),\n    *(\"admin.billing.\" + name for name in (\n        \"invoice.checkout_lookup\", \"invoice.checkout_lookup.receipt_marked\", \"provider_invoice.checkout_lookup\",\n        \"invoice.checkout_settle\", \"provider_invoice.checkout_settle\", \"invoice.checkout_release\",\n        \"provider_invoice.checkout_release\", \"free_period.reopen\", \"free_period.extend\", \"free_period.shorten\")),\n    \"admin.retention.run\", \"admin.retention.legal_hold.place\", \"admin.retention.legal_hold.lift\",\n    \"retention.legal_hold.placed\", \"retention.legal_hold.lifted\",\n    \"admin.subscriptions.email_pass\", \"account.birthdate_corrected\", \"rider.age_corrected_by_support\",\n    \"rider.age_corrected_by_support.notice\",\n",
+   "new": "",
+   "test": "t03",
+   "what": "the names gates build, or their one-caller helpers write, are not listed"
+  }
+ ]
+}
