@@ -1279,9 +1279,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             raise HTTPException(404, "Template not found")
         # G-092: deleting a plan cancels every instance whose status is live (LIVE_TASK_STATUSES), however it got
         # there, and stamps each with the moment (PLAN_DELETED_FIELD). Records already made are left as they are, and
-        # nothing is recorded here. One whose window had closed by then is still owed: the missed-care sweep checks it
-        # at the same window end plus grace as a live one, and records it as missed only if no closing record has
-        # landed (core.care_lifecycle._owed).
+        # nothing is recorded here. One outside turnout whose window had closed by then is still owed: the missed-care
+        # sweep checks it at the same window end plus grace as a live one, and records it as missed only if no closing
+        # record has landed (core.care_lifecycle._owed). A turnout one is never checked, since turnout refuses a
+        # record on a cancelled task.
         from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
         stamp = iso(now_utc())
         await db.tasks.update_many(

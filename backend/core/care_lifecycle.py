@@ -3,7 +3,8 @@
 
 Missed care: the task engine derives "overdue" on read and nothing records
 that a horse's care was missed or tells anyone. The sweep (run from the
-materialize loop) stamps `missed_at` on a live task once its window has
+materialize loop) stamps `missed_at` on a live task, or on one its plan's
+delete cancelled after its window had closed (G-092), once its window has
 closed plus a grace period, writes one `care_misses` row per task, and puts
 an inbox notification in front of barn management (admin, barn owner, barn
 manager) and each horse's assigned trainer (C79), never anyone the horse's
@@ -69,10 +70,10 @@ def _assigned_trainer(horse: Dict[str, Any]) -> Optional[str]:
 def _owed() -> Dict[str, Any]:
     """The tasks a miss can be recorded for: live ones, and (G-092) one its plan's delete cancelled after its window
     had closed, which is owed as a live one is. A closing record moves a task out of both. A cancelled task with no
-    delete stamp never matches the second: its missing stamp compares as null, below any window end. Turnout is left
-    out of the second: its own rule refuses a record on a cancelled task (core/turnout_recording.py), so none could
-    close it."""
-    from core.care_task_outcomes import TURNOUT_CATEGORIES
+    delete stamp never matches the second: in $expr a missing field compares below any string, so below every window
+    end. Turnout is left out of the second: its own rule refuses a record on a cancelled task
+    (core/turnout_recording.py), so none could close it. Its categories are the set that rule reads."""
+    from core.recovery_turnout import CATEGORIES as TURNOUT_CATEGORIES
     return {"$or": [
         {"status": {"$in": LIVE_TASK_STATUSES}},
         {"status": "cancelled", "category": {"$nin": sorted(TURNOUT_CATEGORIES)},
@@ -101,8 +102,8 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
         claimed = await db.tasks.update_one(
             {"id": task["id"], "missed_at": None, **_owed()},
             {"$set": {"missed_at": stamp, "updated_at": stamp}})
-        if not claimed.matched_count:   # another sweep stamped it first and told everyone, or since the read a
-            continue                    # record closed it or it was cancelled other than by its plan's delete
+        if not claimed.matched_count:   # another sweep stamped it first and told everyone, or since the read it
+            continue                    # is no longer owed (a record closed it)
         stamped += 1
         miss = {
             "id": new_id("miss"),

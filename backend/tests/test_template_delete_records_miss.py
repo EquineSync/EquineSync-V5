@@ -10,7 +10,7 @@ Nothing is recorded at the delete. A stamped dose whose window had closed by the
 missed-care sweep (core.care_lifecycle.sweep_missed_care, every fifteen minutes) checks it at the same window end plus
 an hour's grace. It records the dose as missed, once, and tells the same people, only if no closing record has landed.
 
-A record is stored whatever its device time. One that syncs within the grace closes the dose, so the dose is never
+A record is stored however late its device time. One that syncs within the grace closes the dose, so the dose is never
 recorded missed. One that syncs after the grace is stored, and the miss stays open. A dose in its window or still to
 come at the delete is never recorded missed.
 
@@ -320,10 +320,10 @@ def test_a_partly_given_dose_inside_its_window_is_cancelled_and_never_recorded_m
 
 
 def test_a_deleted_plans_dose_recorded_after_the_sweep_reads_it_is_not_recorded_missed(client, evening_doses):
-    """The sweep reads the owed tasks, then claims each one. The 6:40 PM dose, cancelled with its plan, is read at
-    7:45 PM, past its hour, and recorded between the read and the claim. Given, it is no longer owed, so its claim takes
-    nothing: no miss, no stamp and no notice, and the dose reads as given. The other doses read in the same sweep and
-    still owed, this plan's 6:35 PM one and the other plan's, are claimed."""
+    """The sweep reads the owed tasks, then claims each one. At 7:45 PM it reads the 6:40 PM and 6:35 PM doses,
+    cancelled with their plan and past their hour, and the other plan's dose. Between the read and the claim the 6:40 PM
+    dose is given and the 6:35 PM one is skipped. Neither is owed any more, so their claims take nothing: no miss, no
+    stamp and no notice, and each reads as recorded. The other plan's dose, still owed, is claimed."""
     from core import care_lifecycle
     from core.db import db as app_db
     db, headers, _ = evening_doses
@@ -334,7 +334,7 @@ def test_a_deleted_plans_dose_recorded_after_the_sweep_reads_it_is_not_recorded_
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as api:
 
             class Read:
-                """The sweep's read of the live tasks; the dose is recorded once it has returned."""
+                """The sweep's read of the owed tasks; the two doses are recorded once it has returned."""
                 def __init__(self, cursor):
                     self.cursor = cursor
 
@@ -344,10 +344,12 @@ def test_a_deleted_plans_dose_recorded_after_the_sweep_reads_it_is_not_recorded_
 
                 async def to_list(self, length):
                     rows = await self.cursor.to_list(length)
-                    recorded = await api.post("/api/tasks/closed/complete", headers=headers, json={
-                        "client_completion_id": "g092-after-read", "outcome": "done",
-                        "payload_actual": {"amount": "2 g"}})
-                    assert recorded.status_code == 200, recorded.text[:300]
+                    read.extend(row["id"] for row in rows)
+                    for task_id, outcome in (("closed", "done"), ("synced", "skipped")):
+                        recorded = await api.post(f"/api/tasks/{task_id}/complete", headers=headers, json={
+                            "client_completion_id": f"g092-after-read-{task_id}", "outcome": outcome,
+                            "payload_actual": {"amount": "2 g"}})
+                        assert recorded.status_code == 200, recorded.text[:300]
                     return rows
 
             class Tasks:
@@ -369,11 +371,15 @@ def test_a_deleted_plans_dose_recorded_after_the_sweep_reads_it_is_not_recorded_
             return await care_lifecycle.sweep_missed_care(Database(), tenant_id="default", now=_utc(19, 45),
                                                           barn_id=BARN)
 
-    assert client.portal.call(sweep_with_a_record_after_its_read) == 2
-    task = db.tasks.find_one({"id": "closed"})
-    assert (task["status"], task.get("missed_at"), task[STAMP]) == ("completed", None, DELETED_AT)
-    assert (_misses(db, "closed"), _notices(db, "closed")) == ([], [])
-    assert (len(_misses(db, "synced")), len(_misses(db, "other_plan"))) == (1, 1)
+    read = []
+    claimed = client.portal.call(sweep_with_a_record_after_its_read)
+    assert sorted(read) == ["closed", "other_plan", "synced"]
+    assert claimed == 1
+    for task_id, status in (("closed", "completed"), ("synced", "skipped")):
+        task = db.tasks.find_one({"id": task_id})
+        assert (task["status"], task.get("missed_at"), task.get(STAMP)) == (status, None, DELETED_AT), task_id
+        assert (_misses(db, task_id), _notices(db, task_id)) == ([], []), task_id
+    assert len(_misses(db, "other_plan")) == 1
 
 
 def test_a_late_turnout_record_on_a_deleted_plan_is_refused_and_nothing_is_stored(client, evening_doses):
