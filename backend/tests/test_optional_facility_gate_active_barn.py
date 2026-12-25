@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 
 from core import active_barn
 from core.config import JWT_ALG, JWT_SECRET
-from core.tenancy import make_require_active_facility_optional_auth
+from core.tenancy import PRIMARY_BARN_ID, make_require_active_facility_optional_auth, resolve_barn_id
 
 HOME, OTHER, ELSEWHERE = "barn-home", "barn-other", "barn-elsewhere"
 UNAVAILABLE = "Facility unavailable"
@@ -61,9 +61,9 @@ class _Coll:
 class _DB:
     """One trainer whose home barn is HOME, with an active membership in OTHER and none in ELSEWHERE."""
 
-    def __init__(self, *, home="active", other="active", elsewhere="active"):
-        self.users = _Coll([{"id": "u1", "barn_id": HOME, "role": "trainer", "email": "u1@example.invalid"}])
-        self.barns = _Coll([{"id": HOME, "status": home}, {"id": OTHER, "status": other},
+    def __init__(self, *, home="active", other="active", elsewhere="active", home_id=HOME):
+        self.users = _Coll([{"id": "u1", "barn_id": home_id, "role": "trainer", "email": "u1@example.invalid"}])
+        self.barns = _Coll([{"id": home_id or PRIMARY_BARN_ID, "status": home}, {"id": OTHER, "status": other},
                             {"id": ELSEWHERE, "status": elsewhere}])
         self.account_memberships = _Coll([{"id": "m-1", "user_id": "u1", "barn_id": OTHER, "account_type": "facility",
                                            "membership_status": "active", "role": "trainer", "role_status": "active"}])
@@ -77,8 +77,9 @@ def _client(db):
     app = FastAPI()
 
     async def current_user(request: Request):
-        # The route's own sign-in, which puts the request in the barn the header names (core.auth.get_current_user).
+        # The route's own sign-in (core.auth.get_current_user): the home barn resolved, then the header applied.
         user = dict(await db.users.find_one({"id": "u1"}))
+        user["barn_id"] = resolve_barn_id(user)
         await active_barn.apply_active_barn(db, user, request.headers.get(active_barn.HEADER))
         return user
 
@@ -113,6 +114,17 @@ def test_with_no_header_or_the_home_barn_named_the_home_barn_decides_as_before(h
     db = _DB(home=home, other="disabled" if home == "active" else "active")
     expected = (200, {"barn_id": HOME}) if home == "active" else (403, {"detail": UNAVAILABLE})
     for barn in (None, HOME):
+        r = _get(db, barn)
+        assert (r.status_code, r.json()) == expected, barn
+
+
+@pytest.mark.parametrize("home", ["active", "disabled"])
+def test_an_account_with_no_home_barn_on_its_row_is_judged_by_the_barn_it_resolves_to(home):
+    """A standalone account keeps no barn on its row; sign-in resolves it to the primary barn, and the app names that
+    barn in the header on every request. The gate resolves it the same way, so naming it is naming the home barn."""
+    db = _DB(home=home, home_id=None)
+    expected = (200, {"barn_id": PRIMARY_BARN_ID}) if home == "active" else (403, {"detail": UNAVAILABLE})
+    for barn in (None, PRIMARY_BARN_ID):
         r = _get(db, barn)
         assert (r.status_code, r.json()) == expected, barn
 
