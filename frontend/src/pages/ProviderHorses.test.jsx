@@ -63,7 +63,7 @@ test("opened records can be hidden again", async () => {
   show();
   await open(HANDED.id);
   await screen.findByTestId(`provider-predecessor-records-${HANDED.id}`);
-  fireEvent.click(screen.getByText("Hide earlier records"));
+  fireEvent.click(screen.getByText("Hide Earlier Records"));
   expect(screen.queryByTestId(`provider-predecessor-records-${HANDED.id}`)).toBeNull();
 });
 
@@ -80,7 +80,7 @@ test("a failed list of handovers keeps the horses, says so, and can be tried aga
   expect(await screen.findByTestId("provider-horses-records-failed")).toHaveTextContent("could not be loaded");
   expect(screen.getByTestId(`provider-horse-${OTHER.id}`)).toHaveTextContent(OTHER.name);
   serve();
-  fireEvent.click(screen.getByText("Try again"));
+  fireEvent.click(screen.getByText("Try Again"));
   await open(HANDED.id);
   expect(await screen.findByTestId(`provider-predecessor-records-${HANDED.id}`)).toBeInTheDocument();
   expect(screen.queryByTestId("provider-horses-records-failed")).toBeNull();
@@ -132,7 +132,7 @@ test("a failed center read shows an error with a retry", async () => {
   show();
   expect(await screen.findByText("Shared horses unavailable")).toBeInTheDocument();
   serve();
-  fireEvent.click(screen.getByText("Try again"));
+  fireEvent.click(screen.getByText("Try Again"));
   expect(await screen.findByTestId(`provider-horse-${HANDED.id}`)).toBeInTheDocument();
 });
 
