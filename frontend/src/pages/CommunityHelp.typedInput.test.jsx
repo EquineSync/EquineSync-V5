@@ -110,7 +110,7 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
 const leaves = async (asks) => {
   await settle();
   fireEvent.click(screen.getByText("Leave this page")); await settle();
-  if (asks) { expect(screen.getByRole("alertdialog")).toHaveTextContent("Keep your input"); expect(leave).not.toHaveBeenCalled(); }
+  if (asks) { expect(screen.getByRole("alertdialog")).toHaveTextContent("Keep Your Input"); expect(leave).not.toHaveBeenCalled(); }
   else { expect(screen.queryByRole("alertdialog")).toBeNull(); expect(leave).toHaveBeenCalledTimes(1); }
 };
 const sendAlert = () => screen.getByTestId("community-help-alert-send");
