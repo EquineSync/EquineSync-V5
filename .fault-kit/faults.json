@@ -1,0 +1,1247 @@
+{
+ "head": "8a639a906e8d60bd9b4ce02a5ee075fd1874b771",
+ "controls": [
+  {
+   "id": "S1-a-comment-changes-nothing",
+   "file": "backend/core/monitoring.py",
+   "old": "def _scrub_sensitive_data(event: dict[str, Any]) -> None:\n",
+   "new": "def _scrub_sensitive_data(event: dict[str, Any]) -> None:\n    # kit self-test: this line changes nothing\n",
+   "test": "the-assistants-and-its-providers-frames-lose-their-variables-on-any-re",
+   "expect": "passed",
+   "what": "a comment changes nothing"
+  },
+  {
+   "id": "S2-a-broken-import-at-the-top-of-a-module-the-test-file-imports",
+   "file": "backend/core/assistant/reports.py",
+   "old": "from __future__ import annotations\n\nimport logging\n",
+   "new": "from __future__ import annotations\n\nimport kit_selftest_no_such_module  # noqa: F401\nimport logging\n",
+   "test": "the-policy-names-the-window-and-the-collection",
+   "expect": "not run",
+   "what": "a broken import at the top of a module the test file imports"
+  },
+  {
+   "id": "S4-a-real-fault-M1s-edit",
+   "file": "backend/core/monitoring.py",
+   "old": "\"/api/assistant/chat\", \"/api/admin/assistant\")",
+   "new": "\"/api/assistant/chat\")",
+   "test": "a-chat-request-keeps-no-body-and-no-frame-variables-from-any-module-ht",
+   "expect": "caught",
+   "what": "a real fault M1s edit"
+  }
+ ],
+ "faults": [
+  {
+   "id": "A1-the-staff-read-is-not-behind-the-switch",
+   "file": "backend/server.py",
+   "old": "api_router.include_router(_assistant_chat.build_staff_router(db=db, get_current_user=get_current_user),\n                          dependencies=[_assistant_chat.SWITCH])\n",
+   "new": "api_router.include_router(_assistant_chat.build_staff_router(db=db, get_current_user=get_current_user),\n                          dependencies=[])\n",
+   "test": "with-the-switch-off-neither-route-is-found",
+   "what": "the staff read is not behind the switch"
+  },
+  {
+   "id": "A2-a-report-does-not-ask-the-payer",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "    async def report(body: Report, response: Response, user=Depends(payer)):\n",
+   "new": "    async def report(body: Report, response: Response, user=Depends(asker)):\n",
+   "test": "who-may-not-ask-may-not-report",
+   "what": "a report does not ask the payer"
+  },
+  {
+   "id": "A3-availability-does-not-ask-the-payer",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "    async def availability(response: Response, user=Depends(payer)):\n",
+   "new": "    async def availability(response: Response, user=Depends(asker)):\n",
+   "test": "availability-refuses-as-the-chat-route-refuses",
+   "what": "availability does not ask the payer"
+  },
+  {
+   "id": "P1-a-private-workspace-is-refused-as-before",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "            if not barn_id or barn_id != private_workspace_id(user):\n",
+   "new": "            if True:\n",
+   "test": "a-workspace-with-a-plan-in-force-asks-and-spends-the-workspaces-day-pa",
+   "what": "a private workspace is refused as before"
+  },
+  {
+   "id": "P1-a-private-workspace-is-refused-as-before.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "            if not barn_id or barn_id != private_workspace_id(user):\n",
+   "new": "            if True:\n",
+   "test": "a-workspace-with-a-plan-in-force-asks-and-spends-the-workspaces-day-fr",
+   "what": "a private workspace is refused as before"
+  },
+  {
+   "id": "P1-a-private-workspace-is-refused-as-before.3",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "            if not barn_id or barn_id != private_workspace_id(user):\n",
+   "new": "            if True:\n",
+   "test": "with-the-gate-switched-off-an-unpaid-owner-asks",
+   "what": "a private workspace is refused as before"
+  },
+  {
+   "id": "P2-a-barn-that-is-not-their-workspace-is-taken-as-it",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "            if not barn_id or barn_id != private_workspace_id(user):\n",
+   "new": "            if not barn_id:\n",
+   "test": "a-private-account-whose-barn-is-not-its-workspace-is-refused",
+   "what": "a barn that is not their workspace is taken as it"
+  },
+  {
+   "id": "P3-the-payment-gate-is-not-asked-for-a-workspace",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "            refused = await paywall_gate.refusal(db, user)\n",
+   "new": "            refused = None\n",
+   "test": "an-owner-whose-workspace-never-paid-is-sent-to-billing-and-the-payer-n",
+   "what": "the payment gate is not asked for a workspace"
+  },
+  {
+   "id": "P3-the-payment-gate-is-not-asked-for-a-workspace.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "            refused = await paywall_gate.refusal(db, user)\n",
+   "new": "            refused = None\n",
+   "test": "a-workspace-whose-free-period-ended-unpaid-gets-its-read-only-refusal",
+   "what": "the payment gate is not asked for a workspace"
+  },
+  {
+   "id": "P4-the-free-periods-own-refusal-is-lost-for-a-workspace",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "            refused = await paywall_gate.refusal(db, user)\n            if refused == paywall_gate.FREE_PERIOD_READ_ONLY:\n                raise paywall_gate.free_period_read_only_refusal()\n",
+   "new": "            refused = await paywall_gate.refusal(db, user)\n",
+   "test": "a-workspace-whose-free-period-ended-unpaid-gets-its-read-only-refusal",
+   "what": "the free periods own refusal is lost for a workspace"
+  },
+  {
+   "id": "P5-an-unpaid-workspace-is-refused-without-its-code",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "headers={paywall_gate.REFUSAL_CODE_HEADER: UNPAID_WORKSPACE_CODE})",
+   "new": "headers={})",
+   "test": "an-owner-whose-workspace-never-paid-is-sent-to-billing-and-the-payer-n",
+   "what": "an unpaid workspace is refused without its code"
+  },
+  {
+   "id": "P6-an-unpaid-workspace-has-the-unpaid-barns-code",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "UNPAID_WORKSPACE_CODE = \"unpaid_workspace\"",
+   "new": "UNPAID_WORKSPACE_CODE = UNPAID_BARN_CODE",
+   "test": "an-owner-whose-workspace-never-paid-is-sent-to-billing-and-the-payer-n",
+   "what": "an unpaid workspace has the unpaid barns code"
+  },
+  {
+   "id": "P7-the-record-is-read-before-the-payment-gate",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "            refused = await paywall_gate.refusal(db, user)\n            if refused == paywall_gate.FREE_PERIOD_READ_ONLY:\n                raise paywall_gate.free_period_read_only_refusal()\n            if refused:\n                raise HTTPException(403, UNPAID_WORKSPACE,\n                                    headers={paywall_gate.REFUSAL_CODE_HEADER: UNPAID_WORKSPACE_CODE})\n            await _may_spend(db, barn_id)\n            return user\n",
+   "new": "            await _may_spend(db, barn_id)\n            refused = await paywall_gate.refusal(db, user)\n            if refused == paywall_gate.FREE_PERIOD_READ_ONLY:\n                raise paywall_gate.free_period_read_only_refusal()\n            if refused:\n                raise HTTPException(403, UNPAID_WORKSPACE,\n                                    headers={paywall_gate.REFUSAL_CODE_HEADER: UNPAID_WORKSPACE_CODE})\n            return user\n",
+   "test": "an-owner-whose-workspace-never-paid-is-sent-to-billing-and-the-payer-n",
+   "what": "the record is read before the payment gate"
+  },
+  {
+   "id": "P8-a-workspaces-record-is-not-read",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "REFUSAL_CODE_HEADER: UNPAID_WORKSPACE_CODE})\n            await _may_spend(db, barn_id)\n            return user\n",
+   "new": "REFUSAL_CODE_HEADER: UNPAID_WORKSPACE_CODE})\n            return user\n",
+   "test": "a-workspace-with-no-record-is-refused-and-nothing-is-counted",
+   "what": "a workspaces record is not read"
+  },
+  {
+   "id": "P8-a-workspaces-record-is-not-read.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "REFUSAL_CODE_HEADER: UNPAID_WORKSPACE_CODE})\n            await _may_spend(db, barn_id)\n            return user\n",
+   "new": "REFUSAL_CODE_HEADER: UNPAID_WORKSPACE_CODE})\n            return user\n",
+   "test": "a-workspace-in-nonpayment-is-refused-with-the-read-only-words-read-onl",
+   "what": "a workspaces record is not read"
+  },
+  {
+   "id": "P8-a-workspaces-record-is-not-read.3",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "REFUSAL_CODE_HEADER: UNPAID_WORKSPACE_CODE})\n            await _may_spend(db, barn_id)\n            return user\n",
+   "new": "REFUSAL_CODE_HEADER: UNPAID_WORKSPACE_CODE})\n            return user\n",
+   "test": "a-workspace-in-nonpayment-is-refused-with-the-read-only-words-restrict",
+   "what": "a workspaces record is not read"
+  },
+  {
+   "id": "P9-a-barn-record-with-neither-flag-reads-as-none",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "    if barn is None:\n",
+   "new": "    if not barn:\n",
+   "test": "a-report-is-stored-as-the-reporters-copy-and-spends-nothing",
+   "what": "a barn record with neither flag reads as none"
+  },
+  {
+   "id": "P9-a-barn-record-with-neither-flag-reads-as-none.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "    if barn is None:\n",
+   "new": "    if not barn:\n",
+   "test": "availability-reads-what-is-left-for-the-caller-and-reserves-nothing",
+   "what": "a barn record with neither flag reads as none"
+  },
+  {
+   "id": "P9-a-barn-record-with-neither-flag-reads-as-none.3",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "    if barn is None:\n",
+   "new": "    if not barn:\n",
+   "test": "a-workspace-with-a-plan-in-force-asks-and-spends-the-workspaces-day-pa",
+   "what": "a barn record with neither flag reads as none"
+  },
+  {
+   "id": "P10-read-only-for-nonpayment-is-not-refused",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "    if barn.get(\"dunning_restricted\") or (read_only_enabled() and barn.get(\"dunning_read_only\")):\n",
+   "new": "    if barn.get(\"dunning_restricted\"):\n",
+   "test": "a-workspace-in-nonpayment-is-refused-with-the-read-only-words-read-onl",
+   "what": "read only for nonpayment is not refused"
+  },
+  {
+   "id": "P11-restricted-at-day-60-is-not-refused",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "    if barn.get(\"dunning_restricted\") or (read_only_enabled() and barn.get(\"dunning_read_only\")):\n",
+   "new": "    if read_only_enabled() and barn.get(\"dunning_read_only\"):\n",
+   "test": "a-workspace-in-nonpayment-is-refused-with-the-read-only-words-restrict",
+   "what": "restricted at day 60 is not refused"
+  },
+  {
+   "id": "V1-availability-spends-a-question",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "left = await counters.remaining(db, user_id=user[\"id\"], barn_id=user[\"barn_id\"])",
+   "new": "left = await counters.reserve(db, user_id=user[\"id\"], barn_id=user[\"barn_id\"])",
+   "test": "availability-reads-what-is-left-for-the-caller-and-reserves-nothing",
+   "what": "availability spends a question"
+  },
+  {
+   "id": "V2-availability-does-not-check-the-key",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if not provider.configured():\n            raise HTTPException(503, NOT_SET_UP)\n        left = await counters.remaining(",
+   "new": "        left = await counters.remaining(",
+   "test": "availability-is-not-found-with-the-switch-off-and-needs-a-key",
+   "what": "availability does not check the key"
+  },
+  {
+   "id": "V3-a-full-day-may-still-ask",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "\"may_ask\": left.questions_left > 0,",
+   "new": "\"may_ask\": left.questions_left >= 0,",
+   "test": "a-full-day-reads-as-may-not-ask-with-the-reset-person",
+   "what": "a full day may still ask"
+  },
+  {
+   "id": "V3-a-full-day-may-still-ask.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "\"may_ask\": left.questions_left > 0,",
+   "new": "\"may_ask\": left.questions_left >= 0,",
+   "test": "a-full-day-reads-as-may-not-ask-with-the-reset-barn",
+   "what": "a full day may still ask"
+  },
+  {
+   "id": "V5-the-barns-day-is-not-read",
+   "file": "backend/core/assistant/counters.py",
+   "old": "left = min(PERSON_DAILY - used.get(mine, 0), BARN_DAILY - used.get(barns, 0))",
+   "new": "left = PERSON_DAILY - used.get(mine, 0)",
+   "test": "availability-reads-what-is-left-for-the-caller-and-reserves-nothing",
+   "what": "the barns day is not read"
+  },
+  {
+   "id": "V5-the-barns-day-is-not-read.2",
+   "file": "backend/core/assistant/counters.py",
+   "old": "left = min(PERSON_DAILY - used.get(mine, 0), BARN_DAILY - used.get(barns, 0))",
+   "new": "left = PERSON_DAILY - used.get(mine, 0)",
+   "test": "a-full-day-reads-as-may-not-ask-with-the-reset-barn",
+   "what": "the barns day is not read"
+  },
+  {
+   "id": "V6-the-persons-day-is-not-read",
+   "file": "backend/core/assistant/counters.py",
+   "old": "left = min(PERSON_DAILY - used.get(mine, 0), BARN_DAILY - used.get(barns, 0))",
+   "new": "left = BARN_DAILY - used.get(barns, 0)",
+   "test": "availability-reads-what-is-left-for-the-caller-and-reserves-nothing",
+   "what": "the persons day is not read"
+  },
+  {
+   "id": "V6-the-persons-day-is-not-read.2",
+   "file": "backend/core/assistant/counters.py",
+   "old": "left = min(PERSON_DAILY - used.get(mine, 0), BARN_DAILY - used.get(barns, 0))",
+   "new": "left = BARN_DAILY - used.get(barns, 0)",
+   "test": "a-full-day-reads-as-may-not-ask-with-the-reset-person",
+   "what": "the persons day is not read"
+  },
+  {
+   "id": "B1-a-conversation-may-start-with-an-answer",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if self.conversation[0].role != \"user\" or self.conversation[-1].role != \"user\":\n",
+   "new": "        if self.conversation[-1].role != \"user\":\n",
+   "test": "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-starts-w",
+   "what": "a conversation may start with an answer"
+  },
+  {
+   "id": "B2-a-conversation-may-end-with-an-answer",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if self.conversation[0].role != \"user\" or self.conversation[-1].role != \"user\":\n",
+   "new": "        if self.conversation[0].role != \"user\":\n",
+   "test": "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-ends-wit",
+   "what": "a conversation may end with an answer"
+  },
+  {
+   "id": "B3-a-blank-answer-is-taken",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if not self.answer.strip() or any(not turn.text.strip() for turn in self.conversation):\n",
+   "new": "        if any(not turn.text.strip() for turn in self.conversation):\n",
+   "test": "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-a-blank",
+   "what": "a blank answer is taken"
+  },
+  {
+   "id": "B4-a-blank-turn-is-taken",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if not self.answer.strip() or any(not turn.text.strip() for turn in self.conversation):\n",
+   "new": "        if not self.answer.strip():\n",
+   "test": "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-a-bl-2",
+   "what": "a blank turn is taken"
+  },
+  {
+   "id": "B5-one-character-past-the-whole-is-taken",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "len(self.answer) > REPORT_MAX_CHARS:",
+   "new": "len(self.answer) > REPORT_MAX_CHARS + 1:",
+   "test": "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-too-long",
+   "what": "one character past the whole is taken"
+  },
+  {
+   "id": "B6-a-report-at-the-whole-cap-is-refused",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "len(self.answer) > REPORT_MAX_CHARS:",
+   "new": "len(self.answer) >= REPORT_MAX_CHARS:",
+   "test": "a-report-at-every-cap-is-taken",
+   "what": "a report at the whole cap is refused"
+  },
+  {
+   "id": "B7-one-turn-too-many-is-taken",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "conversation: List[ReportedTurn] = Field(min_length=1, max_length=REPORT_MAX_TURNS)",
+   "new": "conversation: List[ReportedTurn] = Field(min_length=1, max_length=REPORT_MAX_TURNS + 1)",
+   "test": "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-too-many",
+   "what": "one turn too many is taken"
+  },
+  {
+   "id": "B8-a-conversation-at-the-turns-cap-is-refused",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "conversation: List[ReportedTurn] = Field(min_length=1, max_length=REPORT_MAX_TURNS)",
+   "new": "conversation: List[ReportedTurn] = Field(min_length=1, max_length=REPORT_MAX_TURNS - 1)",
+   "test": "a-report-at-every-cap-is-taken",
+   "what": "a conversation at the turns cap is refused"
+  },
+  {
+   "id": "B9-an-answer-one-past-its-cap-is-taken",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "    answer: str = Field(min_length=1, max_length=REPORT_MAX_TURN_CHARS)\n",
+   "new": "    answer: str = Field(min_length=1, max_length=REPORT_MAX_TURN_CHARS + 1)\n",
+   "test": "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-the-answ",
+   "what": "an answer one past its cap is taken"
+  },
+  {
+   "id": "B10-a-turn-one-past-its-cap-is-taken",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "    text: str = Field(min_length=1, max_length=REPORT_MAX_TURN_CHARS)\n",
+   "new": "    text: str = Field(min_length=1, max_length=REPORT_MAX_TURN_CHARS + 1)\n",
+   "test": "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-a-turn-t",
+   "what": "a turn one past its cap is taken"
+  },
+  {
+   "id": "B11-a-note-one-past-its-cap-is-taken",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "    note: Optional[str] = Field(default=None, max_length=REPORT_MAX_NOTE_CHARS)\n",
+   "new": "    note: Optional[str] = Field(default=None, max_length=REPORT_MAX_NOTE_CHARS + 1)\n",
+   "test": "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-the-note",
+   "what": "a note one past its cap is taken"
+  },
+  {
+   "id": "B12-a-note-at-its-cap-is-refused",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "    note: Optional[str] = Field(default=None, max_length=REPORT_MAX_NOTE_CHARS)\n",
+   "new": "    note: Optional[str] = Field(default=None, max_length=REPORT_MAX_NOTE_CHARS - 1)\n",
+   "test": "a-report-at-every-cap-is-taken",
+   "what": "a note at its cap is refused"
+  },
+  {
+   "id": "B13-a-report-takes-a-field-it-does-not-know",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "as their screen holds it (the reporter's copy).\"\"\"\n    model_config = ConfigDict(extra=\"forbid\")\n",
+   "new": "as their screen holds it (the reporter's copy).\"\"\"\n",
+   "test": "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-a-field",
+   "what": "a report takes a field it does not know"
+  },
+  {
+   "id": "B14-a-turn-takes-a-field-it-does-not-know",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "class ReportedTurn(BaseModel):\n    model_config = ConfigDict(extra=\"forbid\")\n",
+   "new": "class ReportedTurn(BaseModel):\n",
+   "test": "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-a-turn-f",
+   "what": "a turn takes a field it does not know"
+  },
+  {
+   "id": "B15-the-note-is-kept-with-its-spaces",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        self.note = (self.note or \"\").strip() or None\n",
+   "new": "        self.note = self.note or None\n",
+   "test": "a-report-is-stored-as-the-reporters-copy-and-spends-nothing",
+   "what": "the note is kept with its spaces"
+  },
+  {
+   "id": "R1-a-report-counts-as-a-question",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        from core.assistant import reports\n        response.headers[\"Cache-Control\"] = \"no-store, private\"\n        try:\n",
+   "new": "        from core.assistant import counters, reports\n        response.headers[\"Cache-Control\"] = \"no-store, private\"\n        await counters.reserve(db, user_id=user[\"id\"], barn_id=user[\"barn_id\"])\n        try:\n",
+   "test": "a-report-is-stored-as-the-reporters-copy-and-spends-nothing",
+   "what": "a report counts as a question"
+  },
+  {
+   "id": "R3-the-row-is-not-labelled-as-the-reporters-copy",
+   "file": "backend/core/assistant/reports.py",
+   "old": "\"created_at\": now.isoformat(), \"whose_copy\": WHOSE_COPY,\n",
+   "new": "\"created_at\": now.isoformat(),\n",
+   "test": "a-report-is-stored-as-the-reporters-copy-and-spends-nothing",
+   "what": "the row is not labelled as the reporters copy"
+  },
+  {
+   "id": "R4-a-blank-note-is-stored-as-none",
+   "file": "backend/core/assistant/reports.py",
+   "old": "\"answer\": answer, **({\"note\": note} if note else {})}",
+   "new": "\"answer\": answer, \"note\": note}",
+   "test": "a-report-is-stored-as-the-reporters-copy-and-spends-nothing",
+   "what": "a blank note is stored as none"
+  },
+  {
+   "id": "R5-the-report-goes-to-the-home-barn",
+   "file": "backend/core/assistant/reports.py",
+   "old": "\"barn_id\": user[\"barn_id\"], \"day\": day,",
+   "new": "\"barn_id\": user.get(\"home_barn_id\") or user[\"barn_id\"], \"day\": day,",
+   "test": "a-report-goes-with-the-barn-the-request-is-in",
+   "what": "the report goes to the home barn"
+  },
+  {
+   "id": "R6-the-report-names-no-barn",
+   "file": "backend/core/assistant/reports.py",
+   "old": "\"barn_id\": user[\"barn_id\"], \"day\": day,",
+   "new": "\"day\": day,",
+   "test": "a-report-is-stored-as-the-reporters-copy-and-spends-nothing",
+   "what": "the report names no barn"
+  },
+  {
+   "id": "R6-the-report-names-no-barn.2",
+   "file": "backend/core/assistant/reports.py",
+   "old": "\"barn_id\": user[\"barn_id\"], \"day\": day,",
+   "new": "\"day\": day,",
+   "test": "a-hold-keeps-what-it-covers-and-only-that-the-barn",
+   "what": "the report names no barn"
+  },
+  {
+   "id": "R7-one-report-too-many-a-day",
+   "file": "backend/core/assistant/reports.py",
+   "old": "if await db[COLLECTION].count_documents({\"user_id\": user[\"id\"], \"day\": day}) >= REPORTS_PER_DAY:",
+   "new": "if await db[COLLECTION].count_documents({\"user_id\": user[\"id\"], \"day\": day}) > REPORTS_PER_DAY:",
+   "test": "a-persons-reports-a-day-are-capped",
+   "what": "one report too many a day"
+  },
+  {
+   "id": "R8-the-days-cap-is-everyones-together",
+   "file": "backend/core/assistant/reports.py",
+   "old": "if await db[COLLECTION].count_documents({\"user_id\": user[\"id\"], \"day\": day}) >= REPORTS_PER_DAY:",
+   "new": "if await db[COLLECTION].count_documents({\"day\": day}) >= REPORTS_PER_DAY:",
+   "test": "a-persons-reports-a-day-are-capped",
+   "what": "the days cap is everyones together"
+  },
+  {
+   "id": "R9-the-cap-counts-every-day",
+   "file": "backend/core/assistant/reports.py",
+   "old": "if await db[COLLECTION].count_documents({\"user_id\": user[\"id\"], \"day\": day}) >= REPORTS_PER_DAY:",
+   "new": "if await db[COLLECTION].count_documents({\"user_id\": user[\"id\"]}) >= REPORTS_PER_DAY:",
+   "test": "a-persons-reports-a-day-are-capped",
+   "what": "the cap counts every day"
+  },
+  {
+   "id": "R10-the-refusal-names-the-wrong-reset",
+   "file": "backend/core/assistant/reports.py",
+   "old": "        raise TooMany(counters.resets_at(now))\n",
+   "new": "        raise TooMany(now.isoformat())\n",
+   "test": "a-persons-reports-a-day-are-capped",
+   "what": "the refusal names the wrong reset"
+  },
+  {
+   "id": "R11-no-index-is-made",
+   "file": "backend/core/assistant/reports.py",
+   "old": "    await ensure_indexes(db)\n",
+   "new": "",
+   "test": "the-first-report-makes-the-indexes-and-a-failure-to-make-them-stops-no",
+   "what": "no index is made"
+  },
+  {
+   "id": "R12-a-failure-to-make-an-index-stops-the-report",
+   "file": "backend/core/assistant/reports.py",
+   "old": "        logger.warning(\"assistant report indexes not made: %s\", type(exc).__name__)\n        return\n",
+   "new": "        logger.warning(\"assistant report indexes not made: %s\", type(exc).__name__)\n        raise TooMany(\"\")\n",
+   "test": "the-first-report-makes-the-indexes-and-a-failure-to-make-them-stops-no",
+   "what": "a failure to make an index stops the report"
+  },
+  {
+   "id": "R13-a-failure-to-make-an-index-is-remembered-as-done",
+   "file": "backend/core/assistant/reports.py",
+   "old": "    try:\n        for keys in INDEXES:\n            await db[COLLECTION].create_index(list(keys))\n    except Exception as exc:  # the next report asks again\n        logger.warning(\"assistant report indexes not made: %s\", type(exc).__name__)\n        return\n    _INDEXED.add(db.name)\n\n\nclass TooMany",
+   "new": "    _INDEXED.add(db.name)\n    try:\n        for keys in INDEXES:\n            await db[COLLECTION].create_index(list(keys))\n    except Exception as exc:  # the next report asks again\n        logger.warning(\"assistant report indexes not made: %s\", type(exc).__name__)\n        return\n\n\nclass TooMany",
+   "test": "the-first-report-makes-the-indexes-and-a-failure-to-make-them-stops-no",
+   "what": "a failure to make an index is remembered as done"
+  },
+  {
+   "id": "R14-the-answer-is-logged",
+   "file": "backend/core/assistant/reports.py",
+   "old": "    await db[COLLECTION].insert_one(dict(row))\n",
+   "new": "    logger.info(\"reported: %s\", answer)\n    await db[COLLECTION].insert_one(dict(row))\n",
+   "test": "no-report-text-reaches-a-log-record",
+   "what": "the answer is logged"
+  },
+  {
+   "id": "U1-billing-admin-may-read",
+   "file": "backend/core/assistant/reports.py",
+   "old": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")",
+   "new": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\", \"billing_admin\")",
+   "test": "only-the-staff-roles-on-a-privileged-session-read-them-billing-admin",
+   "what": "billing admin may read"
+  },
+  {
+   "id": "U1-billing-admin-may-read.2",
+   "file": "backend/core/assistant/reports.py",
+   "old": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")",
+   "new": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\", \"billing_admin\")",
+   "test": "the-permission-matrix-names-exactly-the-roles-that-may-read-them",
+   "what": "billing admin may read"
+  },
+  {
+   "id": "U2-the-auditor-may-read",
+   "file": "backend/core/assistant/reports.py",
+   "old": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")",
+   "new": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\", \"read_only_auditor\")",
+   "test": "only-the-staff-roles-on-a-privileged-session-read-them-auditor",
+   "what": "the auditor may read"
+  },
+  {
+   "id": "U2-the-auditor-may-read.2",
+   "file": "backend/core/assistant/reports.py",
+   "old": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")",
+   "new": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\", \"read_only_auditor\")",
+   "test": "the-permission-matrix-names-exactly-the-roles-that-may-read-them",
+   "what": "the auditor may read"
+  },
+  {
+   "id": "U3-platform-admin-may-not-read",
+   "file": "backend/core/assistant/reports.py",
+   "old": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")",
+   "new": "STAFF_ROLES = (\"super_admin\", \"support_admin\")",
+   "test": "each-of-the-three-staff-roles-reads-them-platform-admin",
+   "what": "platform admin may not read"
+  },
+  {
+   "id": "U3-platform-admin-may-not-read.2",
+   "file": "backend/core/assistant/reports.py",
+   "old": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")",
+   "new": "STAFF_ROLES = (\"super_admin\", \"support_admin\")",
+   "test": "the-permission-matrix-names-exactly-the-roles-that-may-read-them",
+   "what": "platform admin may not read"
+  },
+  {
+   "id": "U4-support-admin-may-not-read",
+   "file": "backend/core/assistant/reports.py",
+   "old": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")",
+   "new": "STAFF_ROLES = (\"super_admin\", \"platform_admin\")",
+   "test": "each-of-the-three-staff-roles-reads-them-support-admin",
+   "what": "support admin may not read"
+  },
+  {
+   "id": "U4-support-admin-may-not-read.2",
+   "file": "backend/core/assistant/reports.py",
+   "old": "STAFF_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")",
+   "new": "STAFF_ROLES = (\"super_admin\", \"platform_admin\")",
+   "test": "the-permission-matrix-names-exactly-the-roles-that-may-read-them",
+   "what": "support admin may not read"
+  },
+  {
+   "id": "U6-the-reports-are-oldest-first",
+   "file": "backend/routes/assistant_chat.py",
+   "old": ".sort([(\"created_at\", -1), (\"id\", -1)])",
+   "new": ".sort([(\"created_at\", 1), (\"id\", 1)])",
+   "test": "staff-read-the-reports-newest-first-and-each-read-is-audited",
+   "what": "the reports are oldest first"
+  },
+  {
+   "id": "U6-the-reports-are-oldest-first.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": ".sort([(\"created_at\", -1), (\"id\", -1)])",
+   "new": ".sort([(\"created_at\", 1), (\"id\", 1)])",
+   "test": "staff-page-through-the-reports-and-no-report-is-skipped-on-a-shared-ti",
+   "what": "the reports are oldest first"
+  },
+  {
+   "id": "U7-a-report-at-the-same-time-is-skipped",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "            query = {\"$or\": [{\"created_at\": {\"$lt\": before}}, {\"created_at\": before, \"id\": {\"$lt\": before_id or \"\"}}]}\n",
+   "new": "            query = {\"created_at\": {\"$lt\": before}}\n",
+   "test": "staff-page-through-the-reports-and-no-report-is-skipped-on-a-shared-ti",
+   "what": "a report at the same time is skipped"
+  },
+  {
+   "id": "U8-there-is-never-a-next-page",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "            .to_list(limit + 1)\n",
+   "new": "            .to_list(limit)\n",
+   "test": "staff-page-through-the-reports-and-no-report-is-skipped-on-a-shared-ti",
+   "what": "there is never a next page"
+  },
+  {
+   "id": "U9-the-last-page-names-a-next-one",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "last = shown[-1] if len(rows) > limit else None",
+   "new": "last = shown[-1] if shown else None",
+   "test": "staff-read-the-reports-newest-first-and-each-read-is-audited",
+   "what": "the last page names a next one"
+  },
+  {
+   "id": "U18-the-route-has-no-row-in-the-permission-matrix",
+   "file": "docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv",
+   "old": "GET,/api/admin/assistant/reports,assistant,\"backend/routes/assistant_chat.py (build_staff_router, staff_reports); backend/core/assistant/reports.py (STAFF_ROLES)\",SA PA SUP,\"n/a (added 25 Dec 2026, after APG-00, #2168)\",section_read,SA PA SUP,n/a,no,no (privileged-session verdict only),\"platform-gated; outside the P01-E wiring: the route writes its own required row (audit.record_required) before it answers, and an unconfirmed row answers 503\",\"FD-2026-12-18-01, step 1d (#2168): the answers people reported from the in-app AI assistant, newest first; behind AI_FEATURES=assistant_chat\",\"No portal section of its own. The route's own gate, require_platform_role with reports.STAFF_ROLES, decides it: BA and AUD are refused, and so is every barn role. The audit row names the reports shown and holds none of their text\",unchanged roles (new route),FD-2026-12-18-01\n",
+   "new": "",
+   "test": "every-platform-route-the-app-serves-has-one-matrix-row-or-is-in-the-kn",
+   "what": "the route has no row in the permission matrix"
+  },
+  {
+   "id": "U18-the-route-has-no-row-in-the-permission-matrix.2",
+   "file": "docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv",
+   "old": "GET,/api/admin/assistant/reports,assistant,\"backend/routes/assistant_chat.py (build_staff_router, staff_reports); backend/core/assistant/reports.py (STAFF_ROLES)\",SA PA SUP,\"n/a (added 25 Dec 2026, after APG-00, #2168)\",section_read,SA PA SUP,n/a,no,no (privileged-session verdict only),\"platform-gated; outside the P01-E wiring: the route writes its own required row (audit.record_required) before it answers, and an unconfirmed row answers 503\",\"FD-2026-12-18-01, step 1d (#2168): the answers people reported from the in-app AI assistant, newest first; behind AI_FEATURES=assistant_chat\",\"No portal section of its own. The route's own gate, require_platform_role with reports.STAFF_ROLES, decides it: BA and AUD are refused, and so is every barn role. The audit row names the reports shown and holds none of their text\",unchanged roles (new route),FD-2026-12-18-01\n",
+   "new": "",
+   "test": "the-permission-matrix-names-exactly-the-roles-that-may-read-them",
+   "what": "the route has no row in the permission matrix"
+  },
+  {
+   "id": "U19-the-matrix-says-the-auditor-may-read-now",
+   "file": "docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv",
+   "old": "(STAFF_ROLES)\",SA PA SUP,",
+   "new": "(STAFF_ROLES)\",SA PA SUP AUD,",
+   "test": "the-permission-matrix-names-exactly-the-roles-that-may-read-them",
+   "what": "the matrix says the auditor may read now"
+  },
+  {
+   "id": "U20-the-matrix-lets-the-auditor-read-later",
+   "file": "docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv",
+   "old": "#2168)\",section_read,SA PA SUP,",
+   "new": "#2168)\",section_read,SA PA SUP AUD,",
+   "test": "the-permission-matrix-names-exactly-the-roles-that-may-read-them",
+   "what": "the matrix lets the auditor read later"
+  },
+  {
+   "id": "U14-a-page-of-51-is-allowed",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "STAFF_PAGE_MAX = 50\n",
+   "new": "STAFF_PAGE_MAX = 51\n",
+   "test": "a-full-page-is-audited-with-every-id-it-shows-the-longest",
+   "what": "a page of 51 is allowed"
+  },
+  {
+   "id": "U14-a-page-of-51-is-allowed.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "STAFF_PAGE_MAX = 50\n",
+   "new": "STAFF_PAGE_MAX = 51\n",
+   "test": "a-page-of-51-is-refused-and-not-audited",
+   "what": "a page of 51 is allowed"
+  },
+  {
+   "id": "U14-a-page-of-51-is-allowed.3",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "STAFF_PAGE_MAX = 50\n",
+   "new": "STAFF_PAGE_MAX = 51\n",
+   "test": "a-page-never-shows-more-than-an-audit-row-can-name",
+   "what": "a page of 51 is allowed"
+  },
+  {
+   "id": "U15-the-read-is-not-filed-with-the-platform",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "                                    barn_id=audit.PLATFORM_AUDIT_BARN_ID,\n",
+   "new": "",
+   "test": "staff-read-the-reports-newest-first-and-each-read-is-audited",
+   "what": "the read is not filed with the platform"
+  },
+  {
+   "id": "U15-the-read-is-not-filed-with-the-platform.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "                                    barn_id=audit.PLATFORM_AUDIT_BARN_ID,\n",
+   "new": "",
+   "test": "the-staff-members-own-barn-does-not-see-the-read-in-its-log",
+   "what": "the read is not filed with the platform"
+  },
+  {
+   "id": "U16-the-default-page-shows-51",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "STAFF_PAGE_DEFAULT = 50\n",
+   "new": "STAFF_PAGE_DEFAULT = 51\n",
+   "test": "a-full-page-is-audited-with-every-id-it-shows-the-default",
+   "what": "the default page shows 51"
+  },
+  {
+   "id": "U16-the-default-page-shows-51.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "STAFF_PAGE_DEFAULT = 50\n",
+   "new": "STAFF_PAGE_DEFAULT = 51\n",
+   "test": "a-page-never-shows-more-than-an-audit-row-can-name",
+   "what": "the default page shows 51"
+  },
+  {
+   "id": "U17-the-audit-keeps-49-items-of-a-list",
+   "file": "backend/core/audit.py",
+   "old": "_MAX_LIST = 50 ",
+   "new": "_MAX_LIST = 49 ",
+   "test": "a-page-never-shows-more-than-an-audit-row-can-name",
+   "what": "the audit keeps 49 items of a list"
+  },
+  {
+   "id": "U10-a-read-the-audit-does-not-confirm-is-shown",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        await audit.record_required(action=\"assistant.answer_reports.read\", user=user, request=request,\n                                    barn_id=audit.PLATFORM_AUDIT_BARN_ID,\n                                    resource_type=\"assistant_answer_reports\", resource_id=reports.COLLECTION,\n                                    metadata={\"count\": len(shown), \"report_ids\": [row[\"id\"] for row in shown]})\n",
+   "new": "        try:\n            await audit.record_required(action=\"assistant.answer_reports.read\", user=user, request=request,\n                                        barn_id=audit.PLATFORM_AUDIT_BARN_ID,\n                                        resource_type=\"assistant_answer_reports\", resource_id=reports.COLLECTION,\n                                        metadata={\"count\": len(shown), \"report_ids\": [row[\"id\"] for row in shown]})\n        except audit.AuditUnavailable:\n            pass\n",
+   "test": "a-read-the-audit-store-does-not-confirm-shows-nothing",
+   "what": "a read the audit does not confirm is shown"
+  },
+  {
+   "id": "U11-the-audit-does-not-name-the-reports",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "\"report_ids\": [row[\"id\"] for row in shown]})",
+   "new": "\"report_ids\": []})",
+   "test": "staff-read-the-reports-newest-first-and-each-read-is-audited",
+   "what": "the audit does not name the reports"
+  },
+  {
+   "id": "U12-the-audit-keeps-the-answers",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "\"report_ids\": [row[\"id\"] for row in shown]})",
+   "new": "\"report_ids\": [row[\"id\"] for row in shown], \"answers\": [row[\"answer\"] for row in shown]})",
+   "test": "staff-read-the-reports-newest-first-and-each-read-is-audited",
+   "what": "the audit keeps the answers"
+  },
+  {
+   "id": "U13-staff-do-not-see-the-reporter",
+   "file": "backend/core/assistant/reports.py",
+   "old": "\"reporter_id\": row.get(\"user_id\"),",
+   "new": "\"reporter_id\": row.get(\"reporter_id\"),",
+   "test": "staff-read-the-reports-newest-first-and-each-read-is-audited",
+   "what": "staff do not see the reporter"
+  },
+  {
+   "id": "E1-the-export-reads-everyones-reports",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "        sent = await db[reports.COLLECTION].find({\"user_id\": uid}, {\"_id\": 0}).sort([(\"created_at\", 1), (\"id\", 1)]) \\\n            .to_list(EXPORT_CAP + 1)\n",
+   "new": "        sent = await db[reports.COLLECTION].find({}, {\"_id\": 0}).sort([(\"created_at\", 1), (\"id\", 1)]) \\\n            .to_list(EXPORT_CAP + 1)\n",
+   "test": "the-export-lists-the-persons-own-reports-oldest-first",
+   "what": "the export reads everyones reports"
+  },
+  {
+   "id": "E2-the-export-is-newest-first",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "        sent = await db[reports.COLLECTION].find({\"user_id\": uid}, {\"_id\": 0}).sort([(\"created_at\", 1), (\"id\", 1)]) \\\n            .to_list(EXPORT_CAP + 1)\n",
+   "new": "        sent = await db[reports.COLLECTION].find({\"user_id\": uid}, {\"_id\": 0}).sort([(\"created_at\", -1), (\"id\", -1)]) \\\n            .to_list(EXPORT_CAP + 1)\n",
+   "test": "the-export-lists-the-persons-own-reports-oldest-first",
+   "what": "the export is newest first"
+  },
+  {
+   "id": "E3-a-cut-off-export-does-not-say-so",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "        sent = await db[reports.COLLECTION].find({\"user_id\": uid}, {\"_id\": 0}).sort([(\"created_at\", 1), (\"id\", 1)]) \\\n            .to_list(EXPORT_CAP + 1)\n",
+   "new": "        sent = await db[reports.COLLECTION].find({\"user_id\": uid}, {\"_id\": 0}).sort([(\"created_at\", 1), (\"id\", 1)]) \\\n            .to_list(EXPORT_CAP)\n",
+   "test": "a-cut-off-export-says-so-and-keeps-the-oldest",
+   "what": "a cut off export does not say so"
+  },
+  {
+   "id": "E4-the-export-goes-past-its-cap",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "[reports.export_view(r) for r in sent[:EXPORT_CAP]]",
+   "new": "[reports.export_view(r) for r in sent]",
+   "test": "a-cut-off-export-says-so-and-keeps-the-oldest",
+   "what": "the export goes past its cap"
+  },
+  {
+   "id": "E5-the-export-shows-the-barn",
+   "file": "backend/core/assistant/reports.py",
+   "old": "EXPORT_FIELDS = (\"created_at\",",
+   "new": "EXPORT_FIELDS = (\"barn_id\", \"created_at\",",
+   "test": "the-export-lists-the-persons-own-reports-oldest-first",
+   "what": "the export shows the barn"
+  },
+  {
+   "id": "E6-the-note-does-not-name-the-reports",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "    named += \", the AI assistant answers you reported\" if \"assistant_answer_reports\" in out else \"\"\n",
+   "new": "",
+   "test": "the-export-lists-the-persons-own-reports-oldest-first",
+   "what": "the note does not name the reports"
+  },
+  {
+   "id": "E7-the-note-names-reports-that-are-not-there",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "    named += \", the AI assistant answers you reported\" if \"assistant_answer_reports\" in out else \"\"\n",
+   "new": "    named += \", the AI assistant answers you reported\"\n",
+   "test": "with-no-reports-there-is-no-section-and-the-note-does-not-name-them",
+   "what": "the note names reports that are not there"
+  },
+  {
+   "id": "D1-the-deletion-removes-everyones-reports",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "db.assistant_answer_reports.delete_many({\"user_id\": uid})",
+   "new": "db.assistant_answer_reports.delete_many({})",
+   "test": "deleting-the-account-removes-its-reports-and-no-one-elses",
+   "what": "the deletion removes everyones reports"
+  },
+  {
+   "id": "D2-the-deletion-skips-the-reports",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "    await _step(ASSISTANT_REPORTS_STEP, _assistant_reports)  # finish_removals_of_deleted_accounts finishes it\n",
+   "new": "",
+   "test": "deleting-the-account-removes-its-reports-and-no-one-elses",
+   "what": "the deletion skips the reports"
+  },
+  {
+   "id": "D3-the-hourly-pass-does-not-finish-the-reports-step",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "                        ASSISTANT_REPORTS_STEP: \"assistant_answer_reports\",   # core.assistant.reports.COLLECTION\n",
+   "new": "",
+   "test": "a-failed-removal-is-stamped-and-finished-by-the-hourly-pass",
+   "what": "the hourly pass does not finish the reports step"
+  },
+  {
+   "id": "D4-the-hourly-pass-looks-for-the-wrong-field",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "ASSISTANT_COUNTS_STEP: \"user_id\",\n                         ASSISTANT_REPORTS_STEP: \"user_id\"}",
+   "new": "ASSISTANT_COUNTS_STEP: \"user_id\"}",
+   "test": "a-failed-removal-is-stamped-and-finished-by-the-hourly-pass",
+   "what": "the hourly pass looks for the wrong field"
+  },
+  {
+   "id": "D4-the-hourly-pass-looks-for-the-wrong-field.2",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "ASSISTANT_COUNTS_STEP: \"user_id\",\n                         ASSISTANT_REPORTS_STEP: \"user_id\"}",
+   "new": "ASSISTANT_COUNTS_STEP: \"user_id\"}",
+   "test": "the-deletion-page-and-the-lists-behind-it-name-the-reports",
+   "what": "the hourly pass looks for the wrong field"
+  },
+  {
+   "id": "D5-a-hold-on-a-report-is-not-seen-by-the-deletion",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "        \"assistant_answer_reports\": (\"user_id\",),   # step 1d: core.assistant.reports.COLLECTION, the reporter's\n",
+   "new": "",
+   "test": "a-hold-on-one-of-their-reports-stops-the-deletion",
+   "what": "a hold on a report is not seen by the deletion"
+  },
+  {
+   "id": "D6-the-deletion-page-does-not-name-the-reports",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "        \"The AI assistant answers you reported, and the conversation you sent with each.\",\n",
+   "new": "",
+   "test": "the-deletion-page-and-the-lists-behind-it-name-the-reports",
+   "what": "the deletion page does not name the reports"
+  },
+  {
+   "id": "T1-a-report-at-the-cutoff-is-kept",
+   "file": "backend/core/retention.py",
+   "old": "            db, name, {field: {\"$lte\": report_cutoff}},",
+   "new": "            db, name, {field: {\"$lt\": report_cutoff}},",
+   "test": "the-job-removes-a-report-on-the-first-run-30-days-after-it-was-sent",
+   "what": "a report at the cutoff is kept"
+  },
+  {
+   "id": "T2-the-window-is-31-days",
+   "file": "backend/core/retention.py",
+   "old": "ASSISTANT_REPORT_RETENTION_DAYS = 30\n",
+   "new": "ASSISTANT_REPORT_RETENTION_DAYS = 31\n",
+   "test": "the-job-removes-a-report-on-the-first-run-30-days-after-it-was-sent",
+   "what": "the window is 31 days"
+  },
+  {
+   "id": "T2-the-window-is-31-days.2",
+   "file": "backend/core/retention.py",
+   "old": "ASSISTANT_REPORT_RETENTION_DAYS = 30\n",
+   "new": "ASSISTANT_REPORT_RETENTION_DAYS = 31\n",
+   "test": "the-policy-names-the-window-and-the-collection",
+   "what": "the window is 31 days"
+  },
+  {
+   "id": "T3-the-totals-leave-the-reports-out",
+   "file": "backend/core/retention.py",
+   "old": "for block in (soft, legal, clinical, assistant, reports) +",
+   "new": "for block in (soft, legal, clinical, assistant) +",
+   "test": "the-job-removes-a-report-on-the-first-run-30-days-after-it-was-sent",
+   "what": "the totals leave the reports out"
+  },
+  {
+   "id": "T4-the-audit-row-names-no-reports",
+   "file": "backend/core/retention.py",
+   "old": "trace=trace, phase=\"assistant_reports_expired\",\n",
+   "new": "trace=trace, phase=\"assistant_reports_expired\", list_ids=False,\n",
+   "test": "the-job-removes-a-report-on-the-first-run-30-days-after-it-was-sent",
+   "what": "the audit row names no reports"
+  },
+  {
+   "id": "T5-the-cutoff-reads-the-wrong-field",
+   "file": "backend/core/retention.py",
+   "old": "{\"assistant_answer_reports\": \"created_at\"}",
+   "new": "{\"assistant_answer_reports\": \"day\"}",
+   "test": "the-job-removes-a-report-on-the-first-run-30-days-after-it-was-sent",
+   "what": "the cutoff reads the wrong field"
+  },
+  {
+   "id": "T5-the-cutoff-reads-the-wrong-field.2",
+   "file": "backend/core/retention.py",
+   "old": "{\"assistant_answer_reports\": \"created_at\"}",
+   "new": "{\"assistant_answer_reports\": \"day\"}",
+   "test": "the-policy-names-the-window-and-the-collection",
+   "what": "the cutoff reads the wrong field"
+  },
+  {
+   "id": "T6-the-stated-window-is-not-the-jobs",
+   "file": "backend/core/assistant/reports.py",
+   "old": "RETENTION_DAYS = 30\n",
+   "new": "RETENTION_DAYS = 31\n",
+   "test": "the-policy-names-the-window-and-the-collection",
+   "what": "the stated window is not the jobs"
+  },
+  {
+   "id": "T6-the-stated-window-is-not-the-jobs.2",
+   "file": "backend/core/assistant/reports.py",
+   "old": "RETENTION_DAYS = 30\n",
+   "new": "RETENTION_DAYS = 31\n",
+   "test": "the-register-and-the-job-guide-say-what-the-code-does",
+   "what": "the stated window is not the jobs"
+  },
+  {
+   "id": "T7-the-register-states-another-window",
+   "file": "docs/SERVICE_PROVIDER_REGISTER.md",
+   "old": "30 days after the report was sent",
+   "new": "90 days after the report was sent",
+   "test": "the-register-and-the-job-guide-say-what-the-code-does",
+   "what": "the register states another window"
+  },
+  {
+   "id": "T8-the-job-guide-states-another-window",
+   "file": "docs/DATA_RETENTION_JOB.md",
+   "old": "30 days after `created_at`",
+   "new": "90 days after `created_at`",
+   "test": "the-register-and-the-job-guide-say-what-the-code-does",
+   "what": "the job guide states another window"
+  },
+  {
+   "id": "M1-the-staff-reads-path-keeps-its-body-and-variables",
+   "file": "backend/core/monitoring.py",
+   "old": "\"/api/assistant/chat\", \"/api/admin/assistant\")",
+   "new": "\"/api/assistant/chat\")",
+   "test": "a-chat-request-keeps-no-body-and-no-frame-variables-from-any-module-ht",
+   "what": "the staff reads path keeps its body and variables"
+  }
+ ],
+ "tests": {
+  "the-assistants-and-its-providers-frames-lose-their-variables-on-any-re": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_monitoring.py",
+   "name": "test_the_assistants_and_its_providers_frames_lose_their_variables_on_any_request[httpx2]"
+  },
+  "the-policy-names-the-window-and-the-collection": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_the_policy_names_the_window_and_the_collection"
+  },
+  "a-chat-request-keeps-no-body-and-no-frame-variables-from-any-module-ht": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_monitoring.py",
+   "name": "test_a_chat_request_keeps_no_body_and_no_frame_variables_from_any_module[https://api.example/api/admin/assistant/reports?limit=5]"
+  },
+  "with-the-switch-off-neither-route-is-found": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_with_the_switch_off_neither_route_is_found"
+  },
+  "who-may-not-ask-may-not-report": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_who_may_not_ask_may_not_report"
+  },
+  "availability-refuses-as-the-chat-route-refuses": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_availability_refuses_as_the_chat_route_refuses"
+  },
+  "a-workspace-with-a-plan-in-force-asks-and-spends-the-workspaces-day-pa": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_a_workspace_with_a_plan_in_force_asks_and_spends_the_workspaces_day[paid]"
+  },
+  "a-workspace-with-a-plan-in-force-asks-and-spends-the-workspaces-day-fr": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_a_workspace_with_a_plan_in_force_asks_and_spends_the_workspaces_day[free-period]"
+  },
+  "with-the-gate-switched-off-an-unpaid-owner-asks": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_with_the_gate_switched_off_an_unpaid_owner_asks"
+  },
+  "a-private-account-whose-barn-is-not-its-workspace-is-refused": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_a_private_account_whose_barn_is_not_its_workspace_is_refused"
+  },
+  "an-owner-whose-workspace-never-paid-is-sent-to-billing-and-the-payer-n": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_an_owner_whose_workspace_never_paid_is_sent_to_billing_and_the_payer_names_the_plan"
+  },
+  "a-workspace-whose-free-period-ended-unpaid-gets-its-read-only-refusal": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_a_workspace_whose_free_period_ended_unpaid_gets_its_read_only_refusal_and_nothing_is_counted"
+  },
+  "a-workspace-with-no-record-is-refused-and-nothing-is-counted": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_a_workspace_with_no_record_is_refused_and_nothing_is_counted"
+  },
+  "a-workspace-in-nonpayment-is-refused-with-the-read-only-words-read-onl": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_a_workspace_in_nonpayment_is_refused_with_the_read_only_words[read-only]"
+  },
+  "a-workspace-in-nonpayment-is-refused-with-the-read-only-words-restrict": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_a_workspace_in_nonpayment_is_refused_with_the_read_only_words[restricted-at-day-60]"
+  },
+  "a-report-is-stored-as-the-reporters-copy-and-spends-nothing": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_report_is_stored_as_the_reporters_copy_and_spends_nothing"
+  },
+  "availability-reads-what-is-left-for-the-caller-and-reserves-nothing": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_availability_reads_what_is_left_for_the_caller_and_reserves_nothing"
+  },
+  "availability-is-not-found-with-the-switch-off-and-needs-a-key": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_availability_is_not_found_with_the_switch_off_and_needs_a_key"
+  },
+  "a-full-day-reads-as-may-not-ask-with-the-reset-person": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_a_full_day_reads_as_may_not_ask_with_the_reset[person]"
+  },
+  "a-full-day-reads-as-may-not-ask-with-the-reset-barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_a_full_day_reads_as_may_not_ask_with_the_reset[barn]"
+  },
+  "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-starts-w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_body_the_route_does_not_take_is_a_422_and_nothing_is_stored[starts-with-the-answer]"
+  },
+  "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-ends-wit": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_body_the_route_does_not_take_is_a_422_and_nothing_is_stored[ends-with-an-answer]"
+  },
+  "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-a-blank": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_body_the_route_does_not_take_is_a_422_and_nothing_is_stored[a-blank-answer]"
+  },
+  "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-a-bl-2": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_body_the_route_does_not_take_is_a_422_and_nothing_is_stored[a-blank-turn]"
+  },
+  "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-too-long": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_body_the_route_does_not_take_is_a_422_and_nothing_is_stored[too-long-in-all]"
+  },
+  "a-report-at-every-cap-is-taken": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_report_at_every_cap_is_taken"
+  },
+  "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-too-many": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_body_the_route_does_not_take_is_a_422_and_nothing_is_stored[too-many-turns]"
+  },
+  "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-the-answ": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_body_the_route_does_not_take_is_a_422_and_nothing_is_stored[the-answer-too-long]"
+  },
+  "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-a-turn-t": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_body_the_route_does_not_take_is_a_422_and_nothing_is_stored[a-turn-too-long]"
+  },
+  "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-the-note": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_body_the_route_does_not_take_is_a_422_and_nothing_is_stored[the-note-too-long]"
+  },
+  "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-a-field": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_body_the_route_does_not_take_is_a_422_and_nothing_is_stored[a-field-it-does-not-take]"
+  },
+  "a-body-the-route-does-not-take-is-a-422-and-nothing-is-stored-a-turn-f": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_body_the_route_does_not_take_is_a_422_and_nothing_is_stored[a-turn-field-it-does-not-take]"
+  },
+  "a-report-goes-with-the-barn-the-request-is-in": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_report_goes_with_the_barn_the_request_is_in"
+  },
+  "a-hold-keeps-what-it-covers-and-only-that-the-barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_hold_keeps_what_it_covers_and_only_that[the-barn]"
+  },
+  "a-persons-reports-a-day-are-capped": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_persons_reports_a_day_are_capped"
+  },
+  "the-first-report-makes-the-indexes-and-a-failure-to-make-them-stops-no": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_the_first_report_makes_the_indexes_and_a_failure_to_make_them_stops_nothing"
+  },
+  "no-report-text-reaches-a-log-record": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_no_report_text_reaches_a_log_record"
+  },
+  "only-the-staff-roles-on-a-privileged-session-read-them-billing-admin": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_only_the_staff_roles_on_a_privileged_session_read_them[billing-admin]"
+  },
+  "the-permission-matrix-names-exactly-the-roles-that-may-read-them": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_the_permission_matrix_names_exactly_the_roles_that_may_read_them"
+  },
+  "only-the-staff-roles-on-a-privileged-session-read-them-auditor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_only_the_staff_roles_on_a_privileged_session_read_them[auditor]"
+  },
+  "each-of-the-three-staff-roles-reads-them-platform-admin": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_each_of_the_three_staff_roles_reads_them[platform_admin]"
+  },
+  "each-of-the-three-staff-roles-reads-them-support-admin": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_each_of_the_three_staff_roles_reads_them[support_admin]"
+  },
+  "staff-read-the-reports-newest-first-and-each-read-is-audited": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_staff_read_the_reports_newest_first_and_each_read_is_audited"
+  },
+  "staff-page-through-the-reports-and-no-report-is-skipped-on-a-shared-ti": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_staff_page_through_the_reports_and_no_report_is_skipped_on_a_shared_time"
+  },
+  "every-platform-route-the-app-serves-has-one-matrix-row-or-is-in-the-kn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_platform_authority_h1.py",
+   "name": "test_every_platform_route_the_app_serves_has_one_matrix_row_or_is_in_the_known_backlog"
+  },
+  "a-full-page-is-audited-with-every-id-it-shows-the-longest": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_full_page_is_audited_with_every_id_it_shows[the-longest]"
+  },
+  "a-page-of-51-is-refused-and-not-audited": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_page_of_51_is_refused_and_not_audited"
+  },
+  "a-page-never-shows-more-than-an-audit-row-can-name": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_page_never_shows_more_than_an_audit_row_can_name"
+  },
+  "the-staff-members-own-barn-does-not-see-the-read-in-its-log": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_the_staff_members_own_barn_does_not_see_the_read_in_its_log"
+  },
+  "a-full-page-is-audited-with-every-id-it-shows-the-default": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_full_page_is_audited_with_every_id_it_shows[the-default]"
+  },
+  "a-read-the-audit-store-does-not-confirm-shows-nothing": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_read_the_audit_store_does_not_confirm_shows_nothing"
+  },
+  "the-export-lists-the-persons-own-reports-oldest-first": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_the_export_lists_the_persons_own_reports_oldest_first"
+  },
+  "a-cut-off-export-says-so-and-keeps-the-oldest": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_cut_off_export_says_so_and_keeps_the_oldest"
+  },
+  "with-no-reports-there-is-no-section-and-the-note-does-not-name-them": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_with_no_reports_there_is_no_section_and_the_note_does_not_name_them"
+  },
+  "deleting-the-account-removes-its-reports-and-no-one-elses": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_deleting_the_account_removes_its_reports_and_no_one_elses"
+  },
+  "a-failed-removal-is-stamped-and-finished-by-the-hourly-pass": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_failed_removal_is_stamped_and_finished_by_the_hourly_pass"
+  },
+  "the-deletion-page-and-the-lists-behind-it-name-the-reports": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_the_deletion_page_and_the_lists_behind_it_name_the_reports"
+  },
+  "a-hold-on-one-of-their-reports-stops-the-deletion": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_a_hold_on_one_of_their_reports_stops_the_deletion"
+  },
+  "the-job-removes-a-report-on-the-first-run-30-days-after-it-was-sent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_the_job_removes_a_report_on_the_first_run_30_days_after_it_was_sent"
+  },
+  "the-register-and-the-job-guide-say-what-the-code-does": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_reports.py",
+   "name": "test_the_register_and_the_job_guide_say_what_the_code_does"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_assistant_monitoring.py",
+  "backend/tests/test_assistant_reports.py",
+  "backend/tests/test_assistant_chat.py",
+  "backend/tests/test_platform_authority_h1.py"
+ ]
+}
