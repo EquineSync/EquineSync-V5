@@ -18,7 +18,8 @@ from test_training_event_costs import ITEMS, db, event, h, ok, on, set_items  # 
 
 KEYS = {"estimate_version", "state", "lines", "total_cents", "shared_at", "responded_at"}
 NOTICE = "event_estimate.expired"
-WORDS = "The estimate for Ada at Show expired after 30 days with no answer. You can send it again."
+ONLY_EXPIRED = "The estimate for Ada at Show expired after 30 days with no answer."
+WORDS = ONLY_EXPIRED + " You can send it again."
 
 
 @pytest.fixture(autouse=True)
@@ -207,7 +208,7 @@ def test_a_sender_whose_home_barn_is_another_reads_which_barn_in_the_notice_and_
     assert mail.sent[0]["text"].split("\n")[0] == notice["summary"] and notice["title"] in mail.sent[0]["subject"]
 
 
-# ---------------- Told only while they could send it again ----------------
+# ---------------- Who is told, and whether they can send it again ----------------
 
 def _link_ended(client, show, db):
     db.guardian_links.update_one({"guardian_user_id": "pat_tc"}, {"$set": {"status": "revoked"}})
@@ -223,20 +224,26 @@ def _account_ended(client, show, db):
 
 @pytest.mark.parametrize("change", [_link_ended, _consent_ended, _account_ended], ids=["link", "consent", "account"])
 @pytest.mark.parametrize("when", ["before_the_expiry", "before_the_retry"])
-def test_nobody_is_told_once_one_nomination_no_longer_stands_because_nobody_could_send_it_again(
+def test_a_sender_whose_own_place_ended_is_not_told_and_the_other_reads_only_that_it_expired(
         client, show, db, mail, two_senders, change, when):
-    """An assignment waits for review when any nomination behind it ends, and nobody can send its estimate again then."""
-    path = nomination_path(show, "r_teen")
-    told = 0
+    """An assignment waits for review when any nomination behind it ends, and nobody can send its estimate again then.
+    Robin still acts for the rider, so is told it expired. Pat no longer does."""
+    path, only_expired = nomination_path(show, "r_teen"), ONLY_EXPIRED.replace("Ada", "Tia")
+    before = 0
     if when == "before_the_retry":
         mail.status = "error"
-        assert sweep(db) == {"expired": 1, "notice_pending": 1} and len(mail.sent) == 2
-        mail.status, told = "sent", 2
+        assert sweep(db) == {"expired": 1, "notice_pending": 1}
+        assert {n["summary"] for n in notices(db)} == {only_expired + " You can send it again."}, "true when it was written"
+        mail.status, before = "sent", len(mail.sent)
+        assert before == 2
     change(client, show, db)
     robin = ok(client.get(path + "/choices", headers=h("robin_tc")))
-    assert (robin["status"], robin.get("estimate_expired_at")) == ("unavailable", None)
-    assert sweep(db) == ({} if told else {"expired": 1})
-    assert (len(mail.sent), len(notices(db))) == (told, told), "no email, and no notice, that says to send it again"
+    assert (robin["status"], robin.get("estimate_expired_at")) == ("unavailable", None), "Robin can't send it again either"
+    assert sweep(db) == ({} if before else {"expired": 1})
+    told = [(given["to"].split("@")[0], given["text"].split("\n")[0], "send it again" in given["html"]) for given in mail.sent[before:]]
+    assert told == [("robin_tc", only_expired, False)]
+    if not before:
+        assert [(n["user_id"], n["summary"]) for n in notices(db)] == [("robin_tc", only_expired)]
     assert db.event_estimate_shares.find_one({"_id": two_senders})["expiry_notices_owed"] == []
 
 
@@ -258,17 +265,22 @@ def _lines_removed(client, show, db, path, version):
     ok(set_items(client, show, rid="no-lines-left", items=[]))
 
 
-@pytest.mark.parametrize("change", [_withdrawn, _declined_by_the_payer, _sent_again, _lines_removed],
-                         ids=["withdrawn", "ended", "sent_again", "lines_removed"])
-def test_a_refused_email_is_not_sent_later_once_the_estimate_cannot_be_sent_again(
-        client, show, db, mail, accepted_personal_review, change):
+@pytest.mark.parametrize("change,told", [(_withdrawn, [ONLY_EXPIRED]), (_declined_by_the_payer, [ONLY_EXPIRED]),
+                                         (_lines_removed, [ONLY_EXPIRED]), (_sent_again, [])],
+                         ids=["withdrawn", "ended", "lines_removed", "sent_again"])
+def test_a_refused_email_sent_later_says_only_what_is_still_true(
+        client, show, db, mail, accepted_personal_review, change, told):
+    """The notice said they could send it again, and then they couldn't: the email that follows doesn't repeat it. Once a
+    new estimate took its place there is nothing to say about the old one."""
     _, path, version = accepted_personal_review
     sid, _ = age(db, timedelta(days=31))
     mail.status = "error"
-    assert sweep(db) == {"expired": 1, "notice_pending": 1} and len(mail.sent) == 1
+    assert sweep(db) == {"expired": 1, "notice_pending": 1} and [n["summary"] for n in notices(db)] == [WORDS]
+    refused = len(mail.sent)
     change(client, show, db, path, version)
     mail.status = "sent"
-    assert sweep(db) == {} and len(mail.sent) == 1
+    assert sweep(db) == {}
+    assert [given["text"].split("\n")[0] for given in mail.sent[refused:]] == told
     assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == [], "nothing is left owed"
 
 
@@ -280,7 +292,8 @@ def test_lines_removed_while_estimate_review_was_off_leave_nothing_to_send_again
     ok(set_items(client, show, rid="no-lines-left", items=[]))
     monkeypatch.setenv("FINANCE_FEATURES", "estimate_review")
     assert current_id(db) == sid and "estimate_expired_at" not in choices(client, show)
-    assert sweep(db) == {"expired": 1} and (mail.sent, notices(db)) == ([], [])
+    assert sweep(db) == {"expired": 1}
+    assert ([n["summary"] for n in notices(db)], [given["text"].split("\n")[0] for given in mail.sent]) == ([ONLY_EXPIRED], [ONLY_EXPIRED])
 
 
 def test_a_notice_stays_owed_while_who_may_send_it_again_cannot_be_read(

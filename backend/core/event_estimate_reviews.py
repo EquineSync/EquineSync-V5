@@ -7,10 +7,9 @@ recorded it; a share superseded while still open never expires. A share keeps th
 It can no longer be answered. The sweep (``expire_unanswered``) records ``expired_at`` once, with a compare-and-set
 on an unanswered share, serialized on the event as a planning command is, and owes each family member whose nomination
 named the payer (never the payer) an in-app notice, written with a fixed id, and one email with the same words (``_emailed``).
-The entry is pulled once both are done, and the next pass finishes what was lost. Each is told only while they could
-still send the estimate again (``may_send_again``, asked again before every notice and email); after that the entry is
-dropped. Sending it again makes a new share with its own 30 days. Nothing else changes: no money moves and no invoice
-is touched.
+The entry is pulled once both are done, and the next pass finishes what was lost. Who is told, and whether the words
+add that they can send it again (``may_send_again``), are read again before every notice and email (``_to_say``).
+Sending it again makes a new share with its own 30 days. Nothing else changes: no money moves and no invoice is touched.
 """
 import html
 import logging
@@ -39,6 +38,7 @@ PUBLIC = ("estimate_version", "state", "lines", "total_cents", "shared_at", "res
 RETRY_GUIDANCE = "Check the current assignment before retrying the same action."
 EXPIRES_AFTER = timedelta(days=30)
 EXPIRED = "This estimate expired. The family can send it again."
+SEND_AGAIN = " You can send it again."
 NOTICES_OWED = "expiry_notices_owed"
 # One row per expiry notice: the claim to email it, and what came of that (_emailed).
 EXPIRY_EMAILS = "event_estimate_expiry_emails"
@@ -167,7 +167,7 @@ async def choices(db, user, event, rider, query="", email=None):
         answer = {"items": items, "ambiguous_choices": ambiguous, "can_address": auth.adult_party, "version": row["version"],
                   "status": await visible_status(auth, row),
                   "own_nomination": bool(own), "own_nominee_name": own_name}
-        # Only a nominator who may send it again is told the estimate expired.
+        # Only a nominator who may send it again reads here when it expired: the button depends on it.
         if row.get("current") and await may_send_again(auth, row, uid):
             when = expired_at(await store[SHARES].find_one({**share_scope(row), "_id": row["current"]}))
             if when:
@@ -526,7 +526,8 @@ async def command(db, user, op, body, *, identity=None, event=None, rider=None):
 
 async def may_send_again(auth, row, uid):
     """A nominator whose own nomination names the accepted payer, while the estimate has lines (no fingerprint without)."""
-    return (row["status"] == "active" and row.get("fingerprint") and any(v["by"] == uid and v["to"] == row["payer"] for v in row["votes"])
+    return (row["status"] == "active" and row.get("fingerprint")
+            and any(v["by"] == uid and v["to"] == row["payer"] for v in row["votes"])
             and await visible_status(auth, row) == "active")
 
 
@@ -649,21 +650,26 @@ async def nomination_parties(db, user, event_id, rider_ids):
         return []
 
 
-async def _names_to_tell(db, share_id, uid):
-    """The names in this sender's notice, while they could still send the estimate again; None once they can't (a link,
-    a membership, a nomination or the assignment ended, the estimate was sent again, or it has no lines left)."""
+async def _to_say(db, share_id, uid):
+    """What this sender's notice says, read now: its names, and whether they could still send the estimate again. A
+    sender who couldn't (another nomination or the assignment ended, or no lines are left) is still told it expired.
+    None, and they are not told, once they may no longer choose this rider's payer (their link, consent, membership or
+    account ended), or once a newer estimate took this one's place."""
     async def read(store):
-        row = await store[PARTIES].find_one({"current": share_id, "status": "active"})
-        if not row:
+        share_row = await store[SHARES].find_one({"_id": share_id}, {"designation": 1})
+        row = await store[PARTIES].find_one({"_id": share_row["designation"]})
+        if not row or row.get("current") not in (None, share_id):
             return None
         auth = Authority(store, row["barn_id"])
         try:
             await auth.party(row["event_id"], row["rider_id"])
-            return {"barn_id": row["barn_id"], **party_label(auth)} if await may_send_again(auth, row, uid) else None
+            await auth.proof(uid, nominator=True)
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
             return None
+        again = row.get("current") == share_id and await may_send_again(auth, row, uid)
+        return {"barn_id": row["barn_id"], "again": bool(again), **party_label(auth)}
     return await transaction(db, read)
 
 
@@ -688,17 +694,17 @@ async def _expire(db, designation, share_id, now):
     return await transaction(db, write)
 
 
-def _notice(share, uid, names, at):
+def _notice(share, uid, say, at):
     return {
         "id": f"event-estimate-expired-{share['_id']}-{uid}",
         "user_id": uid,
-        "barn_id": names["barn_id"],
+        "barn_id": say["barn_id"],
         "event_id": share["_id"],
         "event_type": "event_estimate.expired",
         "category": "training",
         "title": "Estimate Expired",
-        "summary": f"The estimate for {names['rider_name']} at {names['event_title']} expired after 30 days with no "
-                   "answer. You can send it again.",
+        "summary": f"The estimate for {say['rider_name']} at {say['event_title']} expired after 30 days with no answer."
+                   + (SEND_AGAIN if say["again"] else ""),
         "link": "/estimate-reviews",
         "link_label": "Open Estimate Reviews",
         "task_id": None,
@@ -709,9 +715,10 @@ def _notice(share, uid, names, at):
     }
 
 
-async def _email(db, notice):
-    """Email the notice's reader the words it was stored with, by the rules every email follows. Returns the outcome its
-    claim keeps: "held" when nobody may be emailed, "error" only when the provider refused it."""
+async def _email(db, notice, again):
+    """Email the notice's reader the words it was stored with, by the rules every email follows; whether they can send
+    the estimate again is said as it is now, not as it was stored. Returns the outcome its claim keeps: "held" when
+    nobody may be emailed, "error" only when the provider refused it."""
     import email_look
     import mailer
     from core.minor_communication import CHANNEL_EMAIL, resolve_delivery_recipients
@@ -721,7 +728,8 @@ async def _email(db, notice):
         actor_user={"id": None, "barn_id": notice["barn_id"], "role": "system"}, off_switches=("email_enabled",))
     # The stored row also names the barn, for a reader whose home barn is another (core/in_app_notices).
     notice = {**notice, **(await db.notifications.find_one({"_id": notice["id"]}, {"_id": 0, "title": 1, "summary": 1}) or {})}
-    text, shown = f"{notice['summary']}\n\n", html.escape(notice["summary"])
+    summary_now = notice["summary"].removesuffix(SEND_AGAIN) + (SEND_AGAIN if again else "")
+    text, shown = f"{summary_now}\n\n", html.escape(summary_now)
     if app_base_url():
         link = app_base_url() + notice["link"]
         text += f"{notice['link_label']}: {link}\n\n"
@@ -740,7 +748,7 @@ async def _email(db, notice):
     return next((status for status in statuses if status != "error"), "error")
 
 
-async def _emailed(db, notice):
+async def _emailed(db, notice, again):
     """Email one expiry notice at most once. True when nothing more is to be sent: it went, it may have gone, nobody may
     be emailed, or the provider refused it EMAIL_ATTEMPTS times.
 
@@ -763,7 +771,7 @@ async def _emailed(db, notice):
             await rows.update_one({**key, "outcome": None, "claimed_at": held["claimed_at"]}, {"$set": {"outcome": "unknown"}})
             return True
     try:
-        outcome = await _email(db, notice)
+        outcome = await _email(db, notice, again)
     except Exception:  # before the email was handed over: the mailer answers a failed send, it never raises
         await rows.update_one({**key, **claim}, {"$set": {"outcome": "error"}})
         raise
@@ -773,17 +781,17 @@ async def _emailed(db, notice):
 
 async def send_owed(db, share_id, *, at):
     """Write each notice still owed on one share, once (keyed on the share and the reader), email it once, then pull
-    it. One whose reader could no longer send the estimate again is pulled untold. False when one is left owed."""
+    it. One whose reader may no longer be told (``_to_say``) is pulled untold. False when one is left owed."""
     from core import in_app_notices  # C47: the one in-app notice writer
     snap = await db[SHARES].find_one({"_id": share_id}, {"_id": 1, "expired_at": 1, NOTICES_OWED: 1})
     sent = True
     for uid in [owed["user_id"] for owed in (snap or {}).get(NOTICES_OWED) or []]:
         try:
-            names = await _names_to_tell(db, share_id, uid)
-            if names:
-                notice = _notice(snap, uid, names, at)
+            say = await _to_say(db, share_id, uid)
+            if say:
+                notice = _notice(snap, uid, say, at)
                 await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
-                if not await _emailed(db, notice):
+                if not await _emailed(db, notice, say["again"]):
                     sent = False
                     continue
             await db[SHARES].update_one({"_id": share_id}, {"$pull": {NOTICES_OWED: {"user_id": uid}}})
