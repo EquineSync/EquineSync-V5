@@ -62,6 +62,13 @@ class Spec:
     # without that filter still holds what it hid, so for them it is stale: never served or listed, the next ask
     # rebuilds it. Nothing is swept, and anyone else keeps theirs.
     reader_filtered: Optional[Callable[[Any, Dict[str, Any]], Awaitable[bool]]] = None
+    # Facts about a summary's sources kept with it when it is made, for ``stale_for`` (G-113: the updates it holds).
+    # Given the context prepare sends, returns them.
+    keep: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None
+    # True when a stored summary holds something this reader may no longer get, decided from what ``keep`` kept each
+    # time it is served, listed or replayed (G-113: an update whose author a guardian's contact restriction now keeps
+    # from them). For them it is stale: never served or listed, and the next ask rebuilds it. Nothing is swept.
+    stale_for: Optional[Callable[[Any, Dict[str, Any], Dict[str, Any]], Awaitable[bool]]] = None
     # The rule that picks this kind's sources, named when a change to it takes something away from what a reader gets
     # (FF-11-R005: only updates published to them). A stored summary built under another rule, or before the rule was
     # named, may hold what the reader no longer gets, so it is stale for everyone: never served or listed, and the
@@ -85,6 +92,7 @@ def fail(message, status=409):
 
 FILTERED = "reader_filtered"
 SOURCE_RULE = "source_rule"
+KEPT = "kept"
 
 
 async def _filtered(spec: Spec, db, actor) -> bool:
@@ -96,6 +104,8 @@ async def _refuse_stale(spec: Spec, db, actor, job: Dict[str, Any]) -> None:
     if spec.source_rule and stored.get(SOURCE_RULE) != spec.source_rule:
         fail("This summary is out of date. Ask for a new one.")
     if not stored.get(FILTERED) and await _filtered(spec, db, actor):
+        fail("This summary is out of date. Ask for a new one.")
+    if spec.stale_for and await spec.stale_for(db, actor, stored):
         fail("This summary is out of date. Ask for a new one.")
 
 
@@ -214,6 +224,8 @@ class Summaries:
             metadata[FILTERED] = True
         if spec.source_rule:
             metadata[SOURCE_RULE] = spec.source_rule
+        if spec.keep:
+            metadata[KEPT] = spec.keep(current)
         response = await self.create_job(DraftJobCreateIn(
             idempotency_key=body.request_id, source_type=SOURCE_TYPE, requested_output=OUTPUT,
             source_text=source_text, prompt=spec.prompt + COMMON_PROMPT), request, actor, summary_context=metadata)
@@ -282,6 +294,11 @@ class Summaries:
             query[CONTEXT_KEY + "." + FILTERED] = True
         if spec.source_rule:
             query[CONTEXT_KEY + "." + SOURCE_RULE] = spec.source_rule
-        rows = await self.db.ai_draft_jobs.find(query,
-                                                {"_id": 0, "id": 1, "created_at": 1, "status": 1}).sort("created_at", -1).limit(20).to_list(20)
+        projection = {"_id": 0, "id": 1, "created_at": 1, "status": 1}
+        if spec.stale_for:
+            projection[CONTEXT_KEY] = 1
+        rows = await self.db.ai_draft_jobs.find(query, projection).sort("created_at", -1).limit(20).to_list(20)
+        if spec.stale_for:   # G-113: a stored summary stale for this reader is not listed
+            rows = [{key: value for key, value in row.items() if key != CONTEXT_KEY} for row in rows
+                    if not await spec.stale_for(self.db, actor, row.get(CONTEXT_KEY) or {})]
         return {"jobs": rows}

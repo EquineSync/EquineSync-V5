@@ -14,8 +14,8 @@ from datetime import timedelta
 import pytest
 
 from core import owner_update_email as oue
-from tests import test_c47_owner_update_email_readers as mail
-from tests.test_c47_owner_update_readers import BARN, PEOPLE, _publish, _scenario
+import test_c47_owner_update_email_readers as mail
+from test_c47_owner_update_readers import BARN, PEOPLE, _publish, _scenario
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -39,30 +39,26 @@ async def _restrict(db, barn, *, scope="adult", adult="tr", status="active"):
 @pytest.mark.parametrize("scope", ["adult", "organization"])
 def test_a_restricted_authors_update_is_not_shown_to_the_minor_in_the_list_or_alone(c47, scope):
     async def check(db, as_):
-        by_tr = await _publish(as_, "tr")
+        by_tr, for_adult = await _publish(as_, "tr"), await _publish(as_, "tr", horse="h2")
+        await _restrict(db, BARN, adult="mgr")         # one naming another adult hides nothing
         assert [u["id"] for u in (await as_("kid").get("/api/owner-updates")).json()] == [by_tr["id"]]
         await _restrict(db, BARN, scope=scope)        # recorded after the publish
         assert (await as_("kid").get("/api/owner-updates")).json() == []
         assert (await as_("kid").get(f"/api/owner-updates/{by_tr['id']}")).status_code == 404
+        assert [u["id"] for u in (await as_("adult").get("/api/owner-updates")).json()] == [for_adult["id"]]
+        if c47:   # the guardian still reads it in their own view of the horse
+            listed = (await as_("mom").get("/api/owner-updates")).json()
+            assert [(u["id"], u["body"]) for u in listed] == [(by_tr["id"], "For Tia: A good session.")]
+            assert (await as_("mom").get(f"/api/owner-updates/{by_tr['id']}")).status_code == 200
     _scenario(check, c47=c47)
 
 
-def test_the_guardian_still_reads_it_and_another_owner_is_unaffected():
-    async def check(db, as_):
-        by_tr, for_adult = await _publish(as_, "tr"), await _publish(as_, "tr", horse="h2")
-        await _restrict(db, BARN)
-        listed = (await as_("mom").get("/api/owner-updates")).json()
-        assert [(u["id"], u["body"]) for u in listed] == [(by_tr["id"], "For Tia: A good session.")]
-        assert (await as_("mom").get(f"/api/owner-updates/{by_tr['id']}")).status_code == 200
-        assert [u["id"] for u in (await as_("adult").get("/api/owner-updates")).json()] == [for_adult["id"]]
-    _scenario(check)
-
-
-@pytest.mark.parametrize("restriction", [{"status": "withdrawn"}, {"adult": "mgr"}])
-def test_a_withdrawn_restriction_or_one_naming_another_adult_hides_nothing(restriction):
+def test_a_withdrawn_restriction_shows_the_update_again():
     async def check(db, as_):
         by_tr = await _publish(as_, "tr")
-        await _restrict(db, BARN, **restriction)
+        await _restrict(db, BARN)
+        assert (await as_("kid").get("/api/owner-updates")).json() == []
+        await db.minor_contact_restrictions.update_one({"adult_user_id": "tr"}, {"$set": {"status": "withdrawn"}})
         assert [u["id"] for u in (await as_("kid").get("/api/owner-updates")).json()] == [by_tr["id"]]
         assert (await as_("kid").get(f"/api/owner-updates/{by_tr['id']}")).status_code == 200
     _scenario(check)
