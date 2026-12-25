@@ -206,7 +206,7 @@ test("send response loss preserves the saved invoice and reuses the same command
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("invoice is saved")));
   expect(screen.queryByTestId("new-invoice-form")).not.toBeInTheDocument();
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner-1"));
-  await userEvent.click(screen.getByRole("button", { name: "Retry original Send" }));
+  await userEvent.click(screen.getByRole("button", { name: "Retry Original Send" }));
   await waitFor(() => expect(toast.success).toHaveBeenCalled());
   const sends = api.post.mock.calls.filter(([url]) => url.endsWith("/send"));
   expect(sends).toHaveLength(2);
@@ -250,7 +250,7 @@ test("quick add and failed submission retain an incomplete row until explicitly 
   expect(await screen.findByTestId("new-invoice-error")).toHaveTextContent("No lines have been discarded");
   expect(api.post).not.toHaveBeenCalled();
   expect(screen.getByTestId("new-invoice-line-amount-0")).toHaveAttribute("aria-invalid", "true");
-  await userEvent.click(screen.getByRole("button", { name: "Remove line 1" }));
+  await userEvent.click(screen.getByRole("button", { name: "Remove Line 1" }));
   expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("Blanketing");
   await userEvent.click(screen.getByTestId("new-invoice-submit"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({
@@ -297,11 +297,11 @@ test("a lost create response freezes its command and only checks the receipt", a
   await userEvent.click(screen.getByTestId("new-invoice-submit"));
   const createBody = api.post.mock.calls.find(([url]) => url === "/invoices")[1];
   expect(createBody.request_id).toBeTruthy();
-  expect(await screen.findByRole("button", { name: "Check invoice creation" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "Check Invoice Creation" })).toBeEnabled();
   expect(screen.getByTestId("new-invoice-submit")).toBeDisabled();
   const originalGet = api.get.getMockImplementation();
   api.get.mockImplementation((url) => url.startsWith("/invoices/create-receipts/") ? Promise.resolve({ data: { state: "complete", invoice: { id: "recovered", invoice_number: "INV-0008" } } }) : originalGet(url));
-  await userEvent.click(screen.getByRole("button", { name: "Check invoice creation" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Invoice Creation" }));
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(`/invoices/create-receipts/${createBody.request_id}`));
   expect(api.post.mock.calls.filter(([url]) => url === "/invoices")).toHaveLength(1);
   expect(api.post.mock.calls.filter(([url]) => url.endsWith("/send"))).toHaveLength(0);
@@ -341,7 +341,7 @@ test("a reusable item with a lost response is reconciled without creating a seco
   await userEvent.type(screen.getByTestId("quick-item-new-desc"), "Hauling");
   await userEvent.type(screen.getByTestId("quick-item-new-amount"), "50");
   await userEvent.click(screen.getByTestId("quick-item-create"));
-  await screen.findByText("Check saved item");
+  await screen.findByText("Check Saved Item");
   expect(api.post).toHaveBeenCalledTimes(1);
   const command = api.post.mock.calls[0][1];
   const original = api.get.getMockImplementation();
@@ -400,7 +400,7 @@ test("unready reusable-item recovery keeps its existing receipt check available 
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/invoices/quick-items/create-receipts/exact-existing-request"));
   expect(api.post).not.toHaveBeenCalled();
   expect(screen.getByTestId("quick-item-new-desc")).toHaveValue("Hauling");
-  expect(screen.getByTestId("quick-item-create")).toHaveTextContent("Check saved item");
+  expect(screen.getByTestId("quick-item-create")).toHaveTextContent("Check Saved Item");
 });
 
 test("invoice inputs wait for restoration before accepting new edits", async () => {
@@ -440,8 +440,8 @@ test("unready invoice recovery permits exact pending invoice and quick-item rece
   render(<MemoryRouter><Billing /></MemoryRouter>);
   act(() => options.invoice_composer.onRestore({ pendingCreate: { request_id: "existing-invoice" } }));
   expect(screen.getByTestId("new-invoice-line-desc-0")).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Check invoice creation" })).toBeEnabled();
-  await userEvent.click(screen.getByRole("button", { name: "Check invoice creation" }));
+  expect(screen.getByRole("button", { name: "Check Invoice Creation" })).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "Check Invoice Creation" }));
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/invoices/create-receipts/existing-invoice"));
   await userEvent.click(screen.getByTestId("quick-add-toggle"));
   act(() => options.invoice_quick_item.onRestore({ description: "Hauling", unit_amount: "50", pendingCreate: { request_id: "existing-item" } }));
@@ -554,6 +554,6 @@ test("restored quick-item receipt remains a read-only check even when raw fields
   await userEvent.click(screen.getByTestId("quick-item-create"));
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/invoices/quick-items/create-receipts/existing-only"));
   expect(api.post).not.toHaveBeenCalled();
-  expect(screen.getByTestId("quick-item-create")).toHaveTextContent("Check saved item");
+  expect(screen.getByTestId("quick-item-create")).toHaveTextContent("Check Saved Item");
   expect(options.value.pendingCreate).toEqual({ request_id: "existing-only", body: { description: "Previously submitted", unit_amount: 12 } });
 });
