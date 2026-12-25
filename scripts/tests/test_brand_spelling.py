@@ -140,7 +140,7 @@ export const X = () => <div className="bg-equinesync-graphite"><span>Equine</spa
 <span>Sync</span><img src={oldAsset} alt="EquineSync"/><a href="https://www.equine-sync.com">https://www.equine-sync.com</a><p>Contact support@equine-sync.com</p></div>;
 const id = "equinesync.push.device_id";
 const service = "equinesync-web";
-const inputClass = "placeholder-equinesync-frost/30";
+const inputClass = "placeholder-equinesync-frost/30 bg-equinesync-darkLift text-equinesync-onDark";
 const download = "equinesync-report.csv";''',
             "backend/new/valid.py": '''"""Historical Equine Sync module description."""
 # Equine-Sync is a comment.

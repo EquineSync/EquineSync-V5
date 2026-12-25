@@ -370,6 +370,8 @@ class MessageIn(BaseModel):
     attachment_ids: Optional[list[str]] = None
     # FF-28-R009 PR 2 (COMMS_FEATURES=message_ack_required): ask the people named to acknowledge it.
     acknowledgment_required: Optional[bool] = None
+    # FF-27 D5 (PROVIDER_FEATURES=directory_shares): the directory listing this message shares.
+    shared_listing_id: Optional[str] = Field(None, max_length=64)
 
 
 class AttachmentIntentIn(BaseModel):
@@ -2800,6 +2802,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # route that records an open is mounted in server.py, its switch ahead of the facility gate.
     from core import message_opens
     from core import message_ack_required
+    from core import directory_shares
 
     @router.get("/messages")
     async def list_messages(response: Response, view: Optional[str] = None, user=Depends(get_current_user)):
@@ -2822,6 +2825,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
         items = message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
         items = message_ack_required.annotate(rows, items)   # FF-28-R009 PR 2 (switched)
+        items = await directory_shares.annotate(db, rows, items)   # FF-27 D5 (switched): each shared listing as shown now
         from core import lesson_questions
         items = await lesson_questions.annotate(db, user, rows, items)   # FF-14-R010 (b) (switched)
         # FF-28-R009 PR 1 (dormant): opens are recorded just by reading, so who opened what is for barn staff, as the staff
@@ -2852,6 +2856,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core.communication_commands import send_message_once
         payload = body.model_dump()
         message_ack_required.take(payload, user)   # FF-28-R009 PR 2 (switched): an unticked box adds nothing
+        directory_shares.take(payload)   # FF-27 D5 (switched): no listing shared adds nothing
+        directory_shares.require_request_id(payload)   # FF-27 D5: so a retried share is stored once
         if not payload.get("horse_id"):
             if payload.get("selected_recipient_ids") or payload.get("recipient_context_version"):
                 raise HTTPException(422, "Choose the current horse-care context before sending to selected contacts.")

@@ -81,6 +81,8 @@ _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
     "correction_requests",
     # FF-28-R009 PR 2: shown only through core/message_ack_required.annotate, and only while its switch is on.
     "acknowledgment_required",
+    # FF-27 D5: a shared listing is read only as its card (core/directory_shares), never as the stored id.
+    "shared_listing_id",
     # FF-14-R010 (b): the lesson, allowance and link behind a family's question and its answer; GET /messages says only
     # that a question is still open to its trainer (core/lesson_questions.annotate).
     "lesson_question",
