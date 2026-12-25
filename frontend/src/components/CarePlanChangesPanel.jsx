@@ -116,8 +116,8 @@ function HeldTellExit({ editor, onEnded, planOnly = false }) {
       <p role="status" className={answer ? "text-equine-ink mt-2" : undefined} data-testid="care-plan-held-save-outcome">{answer ? EXIT_OUTCOMES[answer.change] : ""}</p>
       {failure && <p role="alert" className="text-equine-ink mt-2" data-testid="care-plan-held-save-failure">{failure}</p>}
       <div className="flex gap-2 mt-2">
-        <button type="button" className="btn-secondary" disabled={working} onClick={() => ask(false)}>Check held save</button>
-        {answer && <button type="button" className="btn-secondary" disabled={working} onClick={() => ask(true)}>Clear held save</button>}
+        <button type="button" className="btn-secondary" disabled={working} onClick={() => ask(false)}>Check Held Save</button>
+        {answer && <button type="button" className="btn-secondary" disabled={working} onClick={() => ask(true)}>Clear Held Save</button>}
       </div>
     </div>
   );
@@ -293,7 +293,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, planOnl
           <label className="block"><div className="label-eyebrow mb-1.5">Effective from</div><input disabled={editor.busy || editor.pending || editor.locked} type="date" value={effective} onChange={edit(setEffective)} data-testid="care-plan-effective" className={input} /></label>
           <div className="flex items-end gap-3">
             <label className="flex items-center gap-2 text-sm text-equine-inkMuted pb-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} data-testid="care-plan-notify" /> Tell the owner</label>
-            <button type="submit" disabled={!reason.trim() || busy || editor.disabled || (notify && !shownCopy)} data-testid="care-plan-submit" className="btn-primary flex-1 disabled:opacity-40">Record change</button>
+            <button type="submit" disabled={!reason.trim() || busy || editor.disabled || (notify && !shownCopy)} data-testid="care-plan-submit" className="btn-primary flex-1 disabled:opacity-40">Record Change</button>
           </div>
           {notify && (
             <div className="md:col-span-4 rounded-lg border border-equine-hairline p-3 text-sm" data-testid="care-plan-owner-step">
@@ -311,14 +311,14 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, planOnl
                 </>
               ) : (
                 <button type="button" onClick={showOwnerCopy} disabled={!reason.trim() || editor.busy || editor.pending || editor.locked}
-                  className="text-equine-ink underline disabled:opacity-40" data-testid="care-plan-owner-preview">Show what the owner will read</button>
+                  className="text-equine-ink underline disabled:opacity-40" data-testid="care-plan-owner-preview">Show What the Owner Will Read</button>
               )}
             </div>
           )}
         </form>
       )}
       {historyMessage && <div role="status" className="text-sm text-equine-inkMuted" data-testid="care-plan-history-state">{historyMessage}</div>}
-      <button type="button" onClick={load} disabled={contextUnavailable || phase === "loading"} className="text-sm text-equine-ink underline disabled:opacity-40 mb-3" data-testid="care-plan-history-retry">{phase === "unavailable" ? "Retry history" : "Refresh history"}</button>
+      <button type="button" onClick={load} disabled={contextUnavailable || phase === "loading"} className="text-sm text-equine-ink underline disabled:opacity-40 mb-3" data-testid="care-plan-history-retry">{phase === "unavailable" ? "Retry History" : "Refresh History"}</button>
       {data && changes.length === 0 && <div className="text-sm text-equine-inkMuted" data-testid={phase === "ready" ? "care-plan-changes-empty" : "care-plan-changes-previous-empty"}>{phase === "ready" ? "No care-plan changes recorded." : "No changes were recorded in the last successfully loaded history."}</div>}
       {changes.map((c) => (
         <div key={c.id} className="py-3 hairline" data-testid={`care-plan-change-${c.id}`}>
