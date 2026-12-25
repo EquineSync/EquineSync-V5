@@ -24,7 +24,7 @@ test("staff raise a request and the purchaser approves it by version", async () 
   render(<RestockRequestsCard />);
   expect(await screen.findByTestId("restock-rst_1")).toHaveTextContent("from reorder level");
   fireEvent.change(screen.getByLabelText("What is needed"), { target: { value: "Broom" } });
-  fireEvent.click(screen.getByText("Raise request"));
+  fireEvent.click(screen.getByText("Raise Request"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/restock-requests", expect.objectContaining({ item_label: "Broom", kind: "supply" })));
   fireEvent.click(screen.getByText("Approve"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/restock-requests/rst_1/actions", { action: "approve", version: 2 }));

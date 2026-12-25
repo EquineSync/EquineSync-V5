@@ -8,7 +8,7 @@ import { Card, StatusPill } from "./Primitives";
 // and tracks Requested -> Approved -> Ordered -> Received. Nothing here
 // places an order or changes stock.
 const NEXT = { requested: ["approve", "decline"], approved: ["order", "cancel"], ordered: ["receive", "cancel"] };
-const LABEL = { approve: "Approve", decline: "Decline", order: "Mark ordered", receive: "Mark received", cancel: "Cancel" };
+const LABEL = { approve: "Approve", decline: "Decline", order: "Mark Ordered", receive: "Mark Received", cancel: "Cancel" };
 // FF-24-R003: a decline or a cancel asks its reason on the page, under the request, and keeps it if refused.
 const REASON = { decline: "Why is this request declined?", cancel: "Why is this request cancelled?" };
 const SEND = { decline: "Decline Request", cancel: "Cancel Request" };
@@ -112,8 +112,8 @@ export default function RestockRequestsCard({ items = [] }) {
   return (
     <Card hover={false} className="mb-6" data-testid="restock-requests">
       <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
-        <div className="label-eyebrow-muted">Restock requests</div>
-        <button type="button" className="btn-secondary text-sm" onClick={fromThresholds}>Check reorder levels</button>
+        <div className="label-eyebrow-muted">Restock Requests</div>
+        <button type="button" className="btn-secondary text-sm" onClick={fromThresholds}>Check Reorder Levels</button>
       </div>
       <form onSubmit={raise} className="flex flex-wrap items-end gap-2 mb-3" data-testid="restock-raise">
         <label className="text-sm text-equine-inkMuted">What is needed
@@ -136,7 +136,7 @@ export default function RestockRequestsCard({ items = [] }) {
         <label className="text-sm text-equine-inkMuted">How much
           <input className="input block w-28" value={form.quantity_text} onChange={(e) => setForm({ ...form, quantity_text: e.target.value })} maxLength={60} />
         </label>
-        <button type="submit" className="btn-primary">Raise request</button>
+        <button type="submit" className="btn-primary">Raise Request</button>
       </form>
       {loadError ? <div className="text-sm text-equine-clay" role="alert">Restock requests could not be loaded. Refresh before acting.</div>
         : rows === null ? <div className="text-sm text-equine-inkMuted">Loading…</div>

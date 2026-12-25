@@ -66,7 +66,7 @@ const ADD_FIELDS = [
 export default function Equipment() {
   const { user } = useAuth();
   const canManage = [...ADMIN_ROLES, "trainer", "groom"].includes(user?.role);
-  // FF-20: "Report a problem" on an item, only where maintenance is switched on.
+  // FF-20: "Report a Problem" on an item, only where maintenance is switched on.
   const maintenance = useMaintenanceCapabilities();
   const canReport = Boolean(maintenance?.enabled && maintenance?.can_report);
   const available = useAvailableFeatures();
@@ -192,7 +192,7 @@ export default function Equipment() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button disabled={!canManage || actionEditor.locked} onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="equipment-add">
-              <Plus className="w-4 h-4" /> Add item
+              <Plus className="w-4 h-4" /> Add Item
             </button>
           </div>
         }
@@ -262,7 +262,7 @@ export default function Equipment() {
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Equipment unavailable</div>
             <div className="text-sm text-equine-inkMuted">{error}</div>
-            {/* The items and their actions are not shown, so none is offered against a list that was not read. Add item
+            {/* The items and their actions are not shown, so none is offered against a list that was not read. Add Item
                 and the lending card write on their own and are not affected. The note names actions, so it is said
                 only to people who have them. */}
             {canManage && <div className="text-sm text-equine-inkMuted mt-1" data-testid="equipment-load-error">The items, and the actions on them, are hidden until the list loads. Use Refresh to try again.</div>}
@@ -274,7 +274,7 @@ export default function Equipment() {
           <div className="font-display text-2xl text-equine-ink mb-1">No tack or equipment tracked</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add saddles, blankets, vehicles, tools, or repair items.</div>
           <button disabled={!canManage || actionEditor.locked} onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="equipment-empty-add">
-            <Plus className="w-4 h-4" /> Add first item
+            <Plus className="w-4 h-4" /> Add First Item
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
@@ -308,7 +308,7 @@ export default function Equipment() {
                 {canReport && (
                   <Link to={`/maintenance?kind=equipment_item&target=${encodeURIComponent(record.id)}&label=${encodeURIComponent(data.name || "")}`}
                     state={{ from: "/equipment" }} className="mt-3 inline-block text-sm underline" data-testid={`equipment-report-${record.id}`}>
-                    Report a problem
+                    Report a Problem
                   </Link>
                 )}
                 {canManage && actedOn === record.id && actionEditor.error && (
@@ -346,20 +346,20 @@ export default function Equipment() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add equipment or tack"
+        title="Add Equipment or Tack"
         eyebrow="Operations"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/equipment/records"
         initialValues={{ category: "tack" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save item"
+        submitLabel="Save Item"
         testidPrefix="equipment-add"
         onCreated={load}
       />
       {/* FF-25-R011: what this page cannot do yet, said rather than hidden, and only while it is true. */}
       {unavailable.length > 0 && (
-        <section aria-label="Not available yet" className="mt-8 text-sm text-equine-inkMuted" data-testid="equipment-unavailable">
-          <div className="label-eyebrow-muted mb-1">Not available yet</div>
+        <section aria-label="Not Available Yet" className="mt-8 text-sm text-equine-inkMuted" data-testid="equipment-unavailable">
+          <div className="label-eyebrow-muted mb-1">Not Available Yet</div>
           <ul className="list-disc ml-5">
             {unavailable.map((line) => <li key={line.text}>{line.text}</li>)}
           </ul>
