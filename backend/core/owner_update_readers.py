@@ -44,18 +44,60 @@ async def stamp(db, barn_id: Optional[str], author_id: Any) -> Dict[str, bool]:
         return {}
 
 
-async def is_minor_reader(db, user: Dict[str, Any]) -> bool:
+async def minor_row(db, user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The reader as the recipient rules resolve a minor (core.minor_communication.resolve_minor_recipients), or None
+    when they are not one."""
     from core.minor_communication import resolve_minor_recipients
     uid = str(user.get("id") or "")
     if not uid:
+        return None
+    rows = await resolve_minor_recipients(db, barn_id=str(user.get("barn_id") or "primary"), user_ids=[uid])
+    return rows[0] if rows else None
+
+
+async def is_minor_reader(db, user: Dict[str, Any]) -> bool:
+    return await minor_row(db, user) is not None
+
+
+async def author_restricted(db, minor: Dict[str, Any], doc: Dict[str, Any], author_field: str,
+                            cache: Dict[Any, Any]) -> bool:
+    """G-113: a guardian's contact restriction (core.minor_contact_restrictions) stands between this update's author
+    and this minor: one naming the author, or one on the update's barn as a whole. Read when the update is read, never
+    stamped, since a restriction can come after the publish, and whether or not the minor sender policy is on. The
+    update is the author's word in its own barn, so a barn-wide restriction is read for that barn. A failed read
+    withholds the update."""
+    author = str(doc.get(author_field) or "")
+    if not author or not minor.get("student_profile_id"):
         return False
-    return bool(await resolve_minor_recipients(db, barn_id=str(user.get("barn_id") or "primary"), user_ids=[uid]))
+    key = ("restricted", doc.get("barn_id"), author, str(minor.get("user_id") or ""))
+    if key not in cache:
+        try:
+            from core import minor_contact_restrictions
+            account = await db.users.find_one({"id": author}, {"_id": 0, "id": 1, "minor_status": 1}) or {"id": author}
+            actor = {**account, "id": author, "barn_id": doc.get("barn_id") or "primary"}
+            cache[key] = bool(await minor_contact_restrictions.find_violations(db, actor_user=actor, resolved=[minor]))
+        except Exception:  # noqa: BLE001 - an unknown restriction withholds this update
+            cache[key] = True
+    return cache[key]
+
+
+async def minor_reads(db, minor: Optional[Dict[str, Any]], doc: Dict[str, Any], author_field: str,
+                      cache: Dict[Any, Any]) -> bool:
+    """Whether this reader reads this update. Anyone but a minor (``minor`` None) does. A minor does unless, with the
+    minor sender policy on, its author may not message minors, or a contact restriction stands between its author
+    and them (G-113, whether the policy is on or off)."""
+    if minor is None:
+        return True
+    if in_effect() and not await minor_may_read_update(db, doc, author_field, cache):
+        return False
+    return not await author_restricted(db, minor, doc, author_field, cache)
 
 
 async def visible_to_minor(db, docs: Iterable[Dict[str, Any]], *, author_field: str, kind: str,
-                           barn_id: Optional[str]) -> List[Dict[str, Any]]:
-    """The updates a minor reader may read: their author may message minors (stamped, else decided now and
-    cached per author for this call; a failed read hides the update). Hidden ones are counted, never named.
+                           barn_id: Optional[str], minor: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The updates this minor reader (``minor``, from minor_row) may read, by minor_reads: with the policy on, their
+    author may message minors (stamped, else decided now and cached per author for this call; a failed read hides the
+    update), and no contact restriction stands between the author and them. Hidden ones are counted, never named.
 
     The audit counts reads, not updates or summaries: the same hidden update counts again on each read, and the
     AI weekly summary (kind ``ai_week``) rebuilds its sources on context, prepare and every re-read, so its totals
@@ -64,7 +106,7 @@ async def visible_to_minor(db, docs: Iterable[Dict[str, Any]], *, author_field: 
     kept = []
     hidden = 0
     for doc in docs:
-        if await minor_may_read_update(db, doc, author_field, cache):
+        if await minor_reads(db, minor, doc, author_field, cache):
             kept.append(doc)
         else:
             hidden += 1
@@ -98,31 +140,36 @@ async def email_audience(db, doc: Dict[str, Any], audience: List[str], *, author
     A minor reader to whom this update is hidden is not told, and their guardians are told in their place exactly
     where the app shows it to them (``guardian_horses``: a standing COMMUNICATION link, the guardian's own barn, and
     for care a ward whose role is horse_owner). A minor it is not hidden from stays: the delivery rules already copy
-    their guardians (or reach them instead), so nobody is told twice. Unchanged with C47 off."""
-    if not in_effect() or not audience:
-        return audience
-    ok = doc.get(STAMP)
-    if ok is True:      # most updates: nothing is hidden, so no reader is looked up
+    their guardians (or reach them instead), so nobody is told twice. Unchanged with C47 off.
+
+    G-113, with C47 on or off: a minor whom a contact restriction keeps from the update's author (author_restricted)
+    is not told either, and nobody is told in their place."""
+    if not audience:
         return audience
     from core.minor_communication import resolve_minor_recipients
     resolved = await resolve_minor_recipients(db, barn_id=str(doc.get("barn_id") or "primary"), user_ids=audience)
     if not resolved:
         return audience
+    cache: Dict[Any, Any] = {}
+    restricted = {item["user_id"] for item in resolved if await author_restricted(db, item, doc, author_field, cache)}
+    ok = doc.get(STAMP) if in_effect() else True
     if ok is None:
         try:
             ok = await _eligible(db, doc.get("barn_id"), doc.get(author_field))
         except Exception:  # noqa: BLE001 - fail closed: the update is hidden from the minor
             ok = False
     if ok is True:
-        return audience
+        return [uid for uid in audience if uid not in restricted]
     hidden = {item["user_id"] for item in resolved}
-    candidates = sorted({str(g) for item in resolved for g in item.get("guardian_user_ids") or []} - hidden)
+    in_place = hidden - restricted   # the hidden minors whose guardians are told instead
+    candidates = sorted({str(g) for item in resolved if item["user_id"] in in_place
+                         for g in item.get("guardian_user_ids") or []} - hidden)
     guardians = set()
     for gid in candidates:
         guardian = await db.users.find_one({"id": gid}, {"_id": 0})
         wards = (await guardian_horses(db, guardian, care=care, horse_ids=[doc.get("horse_id")])).get(
             doc.get("horse_id"), []) if guardian else []
-        if any(uid in hidden for uid, _name in wards):   # the app shows it to them for one of the hidden minors
+        if any(uid in in_place for uid, _name in wards):   # the app shows it to them for one of those minors
             guardians.add(gid)
     return sorted((set(audience) - hidden) | guardians)
 

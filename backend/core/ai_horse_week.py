@@ -134,10 +134,13 @@ async def sources(db, reader, horse_id):
 
     updates = await db.owner_updates.find(barn_filter(reader, {"horse_id": horse["id"], "status": "published", "visibility": "owner_facing",
                                                               "published_at": {"$gte": since}}), {"_id": 0}).sort([("published_at", -1), ("id", 1)]).to_list(100)
-    if await _minor_filter(db, reader):  # C47 row 13: a minor's summary uses only the updates the app shows them
-        from core import owner_update_readers
+    from core import owner_update_readers
+    # C47 row 13 and G-113: a minor's summary uses only the updates the app shows them, a contact restriction included
+    # whether or not C47 is on.
+    minor = await owner_update_readers.minor_row(db, reader)
+    if minor is not None:
         updates = await owner_update_readers.visible_to_minor(db, updates, author_field="author_user_id", kind="ai_week",
-                                                              barn_id=horse.get("barn_id"))
+                                                              barn_id=horse.get("barn_id"), minor=minor)
     from core import ownership_period   # FF-31-R009 (F5a-1, founder 3e-3): not the previous owner's billing or incident notes
     updates = await ownership_period.owner_updates_readable(db, updates, reader_ids=[reader["id"]])
     from core import owner_update_publication as publication   # FF-11-R005, FF11-1: only updates published to them
