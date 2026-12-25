@@ -162,10 +162,7 @@ async def payer_standing(db, user, event_id: str) -> Dict[str, str]:
                 not await rider_billing.taken_over(db, resolve_barn_id(user), student)
             out[rider_id] = NEEDS_OWN_BILLING if waits else PAYS
         else:
-            speaks = how == guardians.ACCOUNT or (
-                await guardians.still_guarded(db, user, event_id, student, guardian_user_id=user["id"])
-                and not await rider_billing.guardian_stops(db, resolve_barn_id(user), student, user["id"]))
-            out[rider_id] = PAYS if speaks else NOT_PAYER
+            out[rider_id] = PAYS if how in {guardians.ACCOUNT, guardians.GUARDIAN} else NOT_PAYER
     return out
 
 

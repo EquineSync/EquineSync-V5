@@ -1043,7 +1043,7 @@ async def guardian_review(db, user, event_id: str, entry_id: str, body: Dict[str
     async def authorize(entry):
         rider = await _rider(db, user, entry["rider_id"])
         student = await guardians.student_for_rider(db, user, rider)
-        if await guardians.relation(db, user, rider, student, entry["event_id"]) != guardians.GUARDIAN:
+        if not await guardians.may_review(db, user, rider, student, entry["event_id"]):
             raise HTTPException(404, "Entry not found")
 
     async def decide(event, entry, session):

@@ -11,7 +11,10 @@ workflow consents each time:
   until a guardian who currently holds EVENT_SIGNUP authority for that rider
   reviews it. The guardian may change the division, approve or decline.
 * A rider under 13 cannot draft; their guardian drafts, which is the review.
-* An adult rider (or the adult's linked account) drafts for themselves.
+* An adult rider (or the adult's linked account) drafts for themselves. Turning 18 doesn't end what their guardian
+  does here: one with current EVENT_SIGNUP authority still drafts for them, and reviews a request that was waiting when
+  they turned 18, until the rider has taken over the billing and that guardian pays nothing for them
+  (``core.rider_billing``).
 * Approved and adult requests wait in ``awaiting_trainer``; they hold no place.
 * The trainer admits through the ordinary admission operation. For a minor
   that admission also needs the guardian's event-signup consent, recorded by
@@ -158,7 +161,22 @@ async def relation(db, user, rider: Dict[str, Any], student: Dict[str, Any], eve
         return None
     if rider.get("account_user_id") == uid:
         return ACCOUNT
-    return None
+    return GUARDIAN if await _still_acts(db, user, event_id, student) else None
+
+
+async def _still_acts(db, user, event_id: str, student: Dict[str, Any]) -> bool:
+    """Whether the signed-in person is an adult rider's guardian who still acts for them. When who pays can't be read
+    they are refused (``rider_billing.WhoPaysUnreadable``), not told there is no such rider."""
+    from core import rider_billing
+    return await still_guarded(db, user, event_id, student, guardian_user_id=user["id"]) and \
+        await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, user["id"])
+
+
+async def may_review(db, user, rider: Dict[str, Any], student: Dict[str, Any], event_id: str) -> bool:
+    """Whether the signed-in person reviews this rider's waiting requests as their guardian. A guardian the barn bills for
+    an adult rider relates to them as the account; they are still the rider's guardian."""
+    how = await relation(db, user, rider, student, event_id)
+    return how == GUARDIAN or (how == ACCOUNT and await _still_acts(db, user, event_id, student))
 
 
 async def still_guarded(db, user, event_id: str, student: Dict[str, Any], *, guardian_user_id: Optional[str] = None) -> bool:
@@ -172,7 +190,7 @@ async def still_guarded(db, user, event_id: str, student: Dict[str, Any], *, gua
 def request_state(student_band: str, how: str) -> str:
     """Where a new request starts, or a refusal."""
     from core.training_events import AWAITING_TRAINER, REQUESTED
-    if student_band == MINOR_STATUS_ADULT and how in {SELF, ACCOUNT}:
+    if student_band == MINOR_STATUS_ADULT and how in {SELF, ACCOUNT, GUARDIAN}:
         return AWAITING_TRAINER
     if student_band == MINOR_STATUS_MINOR_13_TO_17:
         if how == SELF:

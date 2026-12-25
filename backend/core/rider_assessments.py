@@ -150,7 +150,7 @@ async def _is_family(db, user, rider: Dict[str, Any]) -> bool:
     return bool(await db.guardian_links.find_one({"student_profile_id": sid, "guardian_user_id": me}, {"_id": 0, "id": 1}))
 
 
-WHO_PAYS_UNREAD = "who_pays_unreadable"  # an adult rider's guardian who may still act for them: told once it can be read
+WHO_PAYS_UNREAD = "who_pays_unreadable"  # whether an adult rider's guardian still acts for them couldn't be read
 
 
 async def _guardian_links(db, rider: Dict[str, Any], *, limit=100) -> List[Tuple[Dict[str, Any], Optional[str]]]:

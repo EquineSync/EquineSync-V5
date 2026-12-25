@@ -380,3 +380,135 @@ def test_the_guardian_flag_is_staff_only_and_only_for_minors(client, db, on):
     assert teen["state"] == "waitlisted" and teen["guardian_authority_current"] is True
     for user in ("guardian_gr", "teen_gr", "owner_gr"):
         assert "guardian_authority_current" not in str(ok(client.get(f"{ROOT}/{event['id']}", headers=h(user))))
+
+
+# ---------------- At 18 (FF-17-R009) ----------------
+# Turning 18 changes only the messages between a rider and their trainer. A guardian goes on requesting and reviewing
+# entries until the rider has taken over the billing and that guardian pays nothing for them.
+
+AT_18_UNREADABLE = {"detail": "Your access to this rider could not be checked. Try again."}
+
+
+def turns_18(db):
+    db.student_profiles.update_one({"id": "sp_teen"}, {"$set": {"minor_status": "adult"}})
+
+
+def pays(db, payer):
+    """``payer`` has accepted paying for Tia, by a billing responsibility that is current today."""
+    db.billing_responsibilities.insert_one({
+        "id": f"br_{payer}", "barn_id": BARN, "payer_user_id": payer, "rider_id": "r_teen", "student_profile_id": None,
+        "horse_id": None, "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01",
+        "effective_through": None})
+
+
+def another_guardian(db):
+    """Tia's second guardian, with the same authority."""
+    link = db.guardian_links.find_one({"id": "gl_sp_teen"}, {"_id": 0})
+    db.guardian_links.insert_one({**link, "id": "gl_second", "guardian_user_id": "stranger_gr"})
+    return "stranger_gr"
+
+
+def refusal(response):
+    return response.status_code, response.json()
+
+
+def test_a_guardian_requests_for_a_rider_who_is_18_until_the_rider_takes_over_the_billing(client, db, on):
+    event = open_event(client)
+    turns_18(db)
+    ok(request(client, event, "guardian_gr", "r_teen", "g18-req"))
+    entry = staff_entry(client, event, "r_teen")
+    stored = db[te.ENTRIES].find_one({"id": entry["id"]})
+    assert entry["state"] == "awaiting_trainer" and stored["requested_by"] == {"user_id": "guardian_gr", "as": "guardian"}
+    assert stored["guardian_review"]["drafted"] is True
+    ok(admit(client, event, entry, "g18-admit"))  # an adult's admission needs no guardian consent
+    pays(db, "teen_gr")  # her own login accepts paying for herself
+    late = request(client, event, "guardian_gr", "r_teen", "g18-late", division=1)
+    assert refusal(late) == (404, {"detail": "Rider not found"})
+    assert db[te.ENTRIES].count_documents({}) == 1
+    ok(request(client, event, "teen_gr", "r_teen", "g18-own", division=1))
+
+
+@pytest.mark.parametrize("decision, state", [("approve", "awaiting_trainer"), ("decline", "withdrawn")])
+def test_a_request_still_waiting_when_the_rider_turns_18_is_reviewed_by_their_guardian(client, db, on, decision, state):
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "b18-req"))
+    turns_18(db)
+    entry = mine(client, event, "guardian_gr")[0]
+    reviewed = review(client, event, entry, "b18-review", decision=decision)
+    assert reviewed.status_code == 200, reviewed.text
+    stored = db[te.ENTRIES].find_one({"id": entry["id"]})
+    assert (stored["state"], stored["guardian_review"]["by_user_id"]) == (state, "guardian_gr")
+
+
+def test_once_the_rider_takes_over_only_a_guardian_who_still_pays_requests_and_reviews(client, db, on):
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "p18-req"))
+    turns_18(db)
+    stopped = another_guardian(db)
+    pays(db, "teen_gr")
+    pays(db, "guardian_gr")
+    entry = mine(client, event, "teen_gr")[0]
+    assert refusal(review(client, event, entry, "p18-stopped", user=stopped)) == (404, {"detail": "Entry not found"})
+    assert refusal(request(client, event, stopped, "r_teen", "p18-stopped-req", division=1)) == (404, {"detail": "Rider not found"})
+    assert db[te.ENTRIES].find_one({"id": entry["id"]})["state"] == "requested"
+    reviewed, requested = (review(client, event, entry, "p18-review"),
+                           request(client, event, "guardian_gr", "r_teen", "p18-req-2", division=1))
+    assert (reviewed.status_code, requested.status_code) == (200, 200), (reviewed.text, requested.text)
+
+
+def test_the_account_an_adult_rider_is_billed_to_reviews_only_as_their_guardian(client, db, on):
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "a18-req"))
+    turns_18(db)
+    db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": "owner_gr"}})
+    entry = mine(client, event, "teen_gr")[0]
+    assert refusal(review(client, event, entry, "a18-owner", user="owner_gr")) == (404, {"detail": "Entry not found"})
+    db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": "guardian_gr"}})
+    pays(db, "teen_gr")
+    reviewed = review(client, event, entry, "a18-guardian")
+    assert reviewed.status_code == 200, reviewed.text
+
+
+@pytest.mark.parametrize("change", [{"authority_scopes": ["LESSON_PARTICIPATION"]}, {"status": "revoked"},
+                                    {"restricted_workflows": ["event_signup"]}])
+def test_at_18_a_guardian_still_needs_current_event_signup_authority(client, db, on, change):
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "l18-req"))
+    turns_18(db)
+    entry = mine(client, event, "teen_gr")[0]
+    db.guardian_links.update_one({"id": "gl_sp_teen"}, {"$set": change})
+    assert review(client, event, entry, "l18-review").status_code == 404
+    assert request(client, event, "guardian_gr", "r_teen", "l18-late", division=1).status_code == 404
+
+
+def test_when_who_pays_cannot_be_read_the_guardian_is_refused_and_nothing_is_saved(client, db, on, monkeypatch):
+    """Not "not found": that would tell a guardian who still has access that they have none."""
+    from pymongo.errors import AutoReconnect
+    from core import rider_billing
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "u18-req"))
+    turns_18(db)
+    entry = mine(client, event, "guardian_gr")[0]
+    before = list(db[te.ENTRIES].find({}, {"_id": 0}))
+
+    async def unreadable(*args, **kwargs):
+        raise AutoReconnect("synthetic outage")
+    monkeypatch.setattr(rider_billing, "accepted_payers", unreadable)
+    refused = (review(client, event, entry, "u18-review"), request(client, event, "guardian_gr", "r_teen", "u18-late", division=1))
+    assert [refusal(r) for r in refused] == [(503, AT_18_UNREADABLE)] * 2
+    assert list(db[te.ENTRIES].find({}, {"_id": 0})) == before
+    own = request(client, event, "teen_gr", "r_teen", "u18-own", division=1)
+    assert own.status_code == 200, own.text  # the rider's own request never depends on who pays
+
+
+def test_a_request_no_guardian_reviews_any_longer_is_withdrawn_by_the_trainer_and_asked_again(client, db, on):
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "w18-req"))
+    turns_18(db)
+    pays(db, "teen_gr")
+    entry = staff_entry(client, event, "r_teen")
+    assert code(admit(client, event, entry, "w18-admit")) == "guardian_review_required"
+    ok(client.post(f"{ROOT}/{event['id']}/entries/{entry['id']}/withdraw", headers=h("trainer_gr"),
+                   json={"request_id": "w18-withdraw", "version": entry["version"], "reason": "Asked again as an adult"}))
+    ok(request(client, event, "teen_gr", "r_teen", "w18-again"))
+    assert staff_entry(client, event, "r_teen")["state"] == "awaiting_trainer"
