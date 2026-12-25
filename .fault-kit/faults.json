@@ -1,0 +1,406 @@
+{
+ "head": "439c82bf7fdc7820ed9d9bafb60e20e71703439b",
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_owner_update_contact_restrictions.py",
+  "backend/tests/test_ai_horse_week_contact_restrictions.py",
+  "backend/tests/test_ai_horse_week.py",
+  "backend/tests/test_ai_day_plan.py",
+  "backend/tests/test_ai_lesson_prep.py",
+  "backend/tests/test_ai_owner_update_draft.py",
+  "backend/tests/test_ai_practice_checklist.py",
+  "backend/tests/test_ai_shift_changes.py",
+  "backend/tests/test_ai_original_sources.py",
+  "backend/tests/test_practice_assignments.py",
+  "backend/tests/test_c47_owner_update_readers.py",
+  "backend/tests/test_c47_owner_update_email_readers.py",
+  "backend/tests/test_owner_update_digest.py",
+  "backend/tests/test_owner_update_email.py",
+  "backend/tests/test_owner_update_training.py",
+  "backend/tests/test_digest_adult_owners.py",
+  "backend/tests/test_digest_log_rows.py",
+  "backend/tests/test_ff11_r005_owner_update_publication.py",
+  "backend/tests/test_ff11_r005_care_plan_tell_owner.py",
+  "backend/tests/test_training_program_updates.py",
+  "backend/tests/test_training_program_update_family.py",
+  "backend/tests/test_training_program_update_choices.py",
+  "backend/tests/test_training_program_update_replacement_retry.py",
+  "backend/tests/test_training_program_update_stored_retry.py",
+  "backend/tests/test_training_program_week_reader_projection.py",
+  "backend/tests/test_training_cancelled_owner_projection.py",
+  "backend/tests/test_training_share_with_owner.py",
+  "backend/tests/test_horse_documents_minor_owner.py",
+  "backend/tests/test_ff31_r009_pre_sale_owner_reads.py",
+  "backend/tests/test_rf7_owner_client_portal_hardening.py",
+  "backend/tests/test_co_owner_standing_requests.py",
+  "backend/tests/test_leasee_grants.py",
+  "backend/tests/test_communication_recovery_receipts.py",
+  "backend/tests/test_rf13_messaging_notifications_delivery_truth.py"
+ ],
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/ai_cited_summaries.py",
+   "old": "    if spec.stale_for and await spec.stale_for(db, actor, stored, {}):\n",
+   "new": "    if spec.stale_for and await spec.stale_for(db, actor, {}, {}):\n",
+   "test": "n01",
+   "what": "control: a real fault (a served summary is checked against an empty stored context, so a week made after a restriction is held from the minor)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/core/ai_cited_summaries.py",
+   "old": "        projection = {\"_id\": 0, \"id\": 1, \"created_at\": 1, \"status\": 1}\n",
+   "new": "        projection = {\"_id\": 0, \"id\": 1, \"created_at\": 1, \"status\": 1}  # unchanged\n",
+   "test": "n01",
+   "what": "control: a comment-only change",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/ai_cited_summaries.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string as _unused_kit_c3\n",
+   "test": "n01",
+   "what": "control: an import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/ai_cited_summaries.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_kit_c4_no_such_module\n",
+   "test": "n01",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/core/ai_cited_summaries.py",
+   "old": "        projection = {\"_id\": 0, \"id\": 1, \"created_at\": 1, \"status\": 1}\n",
+   "new": "        projection = {\"_id\": 0, \"id\": 1, \"created_at\": 1, \"status\": 1\n",
+   "test": "n01",
+   "what": "control: a syntax break in a module the app loads at start",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "R1",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "    if await author_restricted(db, minor, doc, author_field, cache):\n        return RESTRICTED\n",
+   "new": "",
+   "test": "n02",
+   "what": "minor_hides never reads the restriction"
+  },
+  {
+   "id": "R2",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "    if await author_restricted(db, minor, doc, author_field, cache):\n        return RESTRICTED\n",
+   "new": "    if in_effect() and await author_restricted(db, minor, doc, author_field, cache):\n        return RESTRICTED\n",
+   "test": "n03",
+   "what": "minor_hides reads the restriction only with C47 on"
+  },
+  {
+   "id": "R3",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "    restricted = {item[\"user_id\"] for item in resolved if await author_restricted(db, item, doc, author_field, cache)}\n",
+   "new": "    restricted = set()\n",
+   "test": "n04",
+   "what": "email_audience ignores the restriction"
+  },
+  {
+   "id": "R4",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "    if not audience:\n        return audience\n    from core.minor_communication import resolve_minor_recipients\n    resolved",
+   "new": "    if not in_effect() or not audience:\n        return audience\n    from core.minor_communication import resolve_minor_recipients\n    resolved",
+   "test": "n05",
+   "what": "email_audience returns unchanged with C47 off, as before G-113"
+  },
+  {
+   "id": "R5",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "        except Exception:  # noqa: BLE001 - an unknown restriction withholds this update\n            cache[key] = True",
+   "new": "        except Exception:  # noqa: BLE001 - an unknown restriction withholds this update\n            cache[key] = False",
+   "test": "n06",
+   "what": "a failed restriction read lets the update through"
+  },
+  {
+   "id": "R6",
+   "file": "backend/routes/owner_updates.py",
+   "old": "            minor = await readers.minor_row(db, user) if owner else None\n",
+   "new": "            minor = await readers.minor_row(db, user) if owner and readers.in_effect() else None\n",
+   "test": "n07",
+   "what": "the list resolves the minor only with C47 on"
+  },
+  {
+   "id": "R7",
+   "file": "backend/routes/owner_updates.py",
+   "old": "        minor = await readers.minor_row(db, user) if hid in owned else None",
+   "new": "        minor = await readers.minor_row(db, user) if hid in owned and readers.in_effect() else None",
+   "test": "n08",
+   "what": "the single read resolves the minor only with C47 on"
+  },
+  {
+   "id": "R8",
+   "file": "backend/core/training_program_updates.py",
+   "old": "        minor = await readers.minor_row(store, user)",
+   "new": "        minor = await readers.minor_row(store, user) if readers.in_effect() else None",
+   "test": "n09",
+   "what": "training history resolves the minor only with C47 on"
+  },
+  {
+   "id": "R9",
+   "file": "backend/core/ai_horse_week.py",
+   "old": "    minor = await owner_update_readers.minor_row(db, reader)\n    if minor is not None:",
+   "new": "    minor = await owner_update_readers.minor_row(db, reader) if owner_update_readers.in_effect() else None\n    if minor is not None:",
+   "test": "n10",
+   "what": "the week's sources resolve the minor only with C47 on"
+  },
+  {
+   "id": "S1",
+   "file": "backend/core/ai_cited_summaries.py",
+   "old": "    if spec.stale_for and await spec.stale_for(db, actor, stored, {}):\n        fail(\"This summary is out of date. Ask for a new one.\")\n",
+   "new": "",
+   "test": "n11",
+   "what": "a stored summary skips the check when served, opened or replayed"
+  },
+  {
+   "id": "S2",
+   "file": "backend/core/ai_cited_summaries.py",
+   "old": "                    if not await spec.stale_for(self.db, actor, row.get(CONTEXT_KEY) or {}, cache)]",
+   "new": "                    ]",
+   "test": "n01",
+   "what": "the list of stored summaries skips the check"
+  },
+  {
+   "id": "S3",
+   "file": "backend/core/ai_horse_week.py",
+   "old": "for row in current[\"sources\"] if row.get(\"kind\") == \"owner_update\")}",
+   "new": "for row in current[\"sources\"] if row.get(\"kind\") == \"update\")}",
+   "test": "n12",
+   "what": "the week keeps no update ids (it reads the wrong source kind)"
+  },
+  {
+   "id": "S4",
+   "file": "backend/core/ai_horse_week.py",
+   "old": "            if await owner_update_readers.author_restricted(db, minor, doc, \"author_user_id\", cache):\n                return True\n        return False",
+   "new": "            pass\n        return False",
+   "test": "n13",
+   "what": "the stored-week check treats every update it finds as unrestricted"
+  },
+  {
+   "id": "N1",
+   "file": "backend/core/ai_horse_week.py",
+   "old": "            return bool(await minor_contact_restrictions.active_for_students(db, [minor[\"student_profile_id\"]]))",
+   "new": "            return False",
+   "test": "n14",
+   "what": "a week that can't name its updates is served"
+  },
+  {
+   "id": "N2",
+   "file": "backend/core/ai_horse_week.py",
+   "old": "    except Exception:  # noqa: BLE001 - an unknown restriction leaves the stored week unserved\n        return True",
+   "new": "    except Exception:  # noqa: BLE001 - an unknown restriction leaves the stored week unserved\n        return False",
+   "test": "n15",
+   "what": "a stored-week check that fails serves the week"
+  },
+  {
+   "id": "N3",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "    key = (\"restricted\", doc.get(\"barn_id\"), author, str(minor.get(\"user_id\") or \"\"))",
+   "new": "    key = (\"restricted\", doc.get(\"barn_id\"), author)",
+   "test": "n16",
+   "what": "the restriction answer is kept per author and barn, not per minor"
+  },
+  {
+   "id": "N4",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "            elif not author or author == MIGRATED_WITHOUT_AUTHOR:\n                cache[key] = any(",
+   "new": "            elif not author or author == MIGRATED_WITHOUT_AUTHOR:\n                cache[key] = False and any(",
+   "test": "n17",
+   "what": "an update with no author is never held"
+  },
+  {
+   "id": "N5",
+   "file": "backend/routes/owner_updates.py",
+   "old": "                hidden += why.count(readers.POLICY)\n",
+   "new": "                hidden += why.count(readers.POLICY) + why.count(readers.RESTRICTED)\n",
+   "test": "n18",
+   "what": "the list counts a restriction hide in the sender rule's row"
+  },
+  {
+   "id": "N6",
+   "file": "backend/core/ai_cited_summaries.py",
+   "old": "            rows = [{key: value for key, value in row.items() if key != CONTEXT_KEY} for row in rows\n",
+   "new": "            rows = [row for row in rows\n",
+   "test": "n01",
+   "what": "a listed summary keeps its stored context"
+  },
+  {
+   "id": "N7",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "            if not rules:\n                cache[key] = False\n",
+   "new": "            if not rules:\n                cache[key] = True\n",
+   "test": "n19",
+   "what": "with no restriction rows read, the author is still treated as restricted"
+  },
+  {
+   "id": "N8",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "            rules_key = (\"restrictions\", student)\n",
+   "new": "            rules_key = (\"restrictions\",)\n",
+   "test": "n20",
+   "what": "the restriction rows are kept for the first minor judged and reused for the next"
+  },
+  {
+   "id": "N9",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "        elif why == RESTRICTED:\n            restricted += 1\n",
+   "new": "        elif why == RESTRICTED:\n            hidden += 1\n",
+   "test": "n21",
+   "what": "a single read or the week counts a restriction hide in the sender rule's row"
+  },
+  {
+   "id": "N10",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    if hidden or restricted:\n",
+   "new": "    if hidden:\n",
+   "test": "n22",
+   "what": "training history records no row when only a restriction hid an update"
+  },
+  {
+   "id": "N11",
+   "file": "backend/core/training_program_updates.py",
+   "old": "                    restricted += why == readers.RESTRICTED\n                    hidden += why == readers.POLICY\n",
+   "new": "                    hidden += why is not None\n",
+   "test": "n09",
+   "what": "training history counts a restriction hide in the sender rule's row"
+  },
+  {
+   "id": "N12",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "            elif not author or author == MIGRATED_WITHOUT_AUTHOR:\n",
+   "new": "            elif not author:\n",
+   "test": "n23",
+   "what": "an update the launch migration recorded without its author is judged as a known author"
+  }
+ ],
+ "tests": {
+  "n01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_horse_week_contact_restrictions.py",
+   "name": "test_a_week_stored_before_a_restriction_is_stale_for_the_minor_and_the_next_ask_leaves_the_update_out[True]"
+  },
+  "n02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_a_restricted_authors_update_is_not_shown_to_the_minor_in_the_list_or_alone[adult-True]"
+  },
+  "n03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_a_restricted_authors_update_is_not_shown_to_the_minor_in_the_list_or_alone[adult-False]"
+  },
+  "n04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_the_minor_is_left_out_of_the_updates_dispatcher_event_and_nobody_is_told_in_their_place[adult-True]"
+  },
+  "n05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_the_minor_is_left_out_of_the_updates_dispatcher_event_and_nobody_is_told_in_their_place[adult-False]"
+  },
+  "n06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_a_failed_restriction_read_withholds_the_update[active_for_students]"
+  },
+  "n07": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_a_restricted_authors_update_is_not_shown_to_the_minor_in_the_list_or_alone[organization-False]"
+  },
+  "n08": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_a_failed_restriction_read_withholds_the_update[find_violations]"
+  },
+  "n09": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_a_restricted_authors_training_update_is_not_shown_to_the_minor[False]"
+  },
+  "n10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_the_horse_week_summary_does_not_take_a_restricted_authors_update[False]"
+  },
+  "n11": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_horse_week_contact_restrictions.py",
+   "name": "test_the_stored_week_is_held_from_the_minor_the_restriction_protects_only"
+  },
+  "n12": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_horse_week_contact_restrictions.py",
+   "name": "test_a_withdrawn_restriction_serves_the_stored_week_again"
+  },
+  "n13": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_horse_week_contact_restrictions.py",
+   "name": "test_a_week_stored_before_a_restriction_is_stale_for_the_minor_and_the_next_ask_leaves_the_update_out[False]"
+  },
+  "n14": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_horse_week_contact_restrictions.py",
+   "name": "test_a_stored_week_that_cannot_name_its_updates_is_stale_for_a_minor_any_restriction_protects[no update ids]"
+  },
+  "n15": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_horse_week_contact_restrictions.py",
+   "name": "test_a_stored_week_whose_check_cannot_be_read_is_neither_served_nor_listed"
+  },
+  "n16": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_each_minor_is_judged_on_their_own_restrictions[True]"
+  },
+  "n17": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_an_update_with_no_recorded_author_is_held_from_a_minor_any_restriction_protects[none-adult]"
+  },
+  "n18": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_a_restriction_hide_is_counted_apart_from_the_sender_rule[True]"
+  },
+  "n19": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_a_withdrawn_restriction_shows_the_update_again"
+  },
+  "n20": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_each_minor_is_judged_on_their_own_restrictions[False]"
+  },
+  "n21": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_a_restriction_hide_is_counted_apart_from_the_sender_rule[False]"
+  },
+  "n22": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_a_restricted_authors_training_update_is_not_shown_to_the_minor[True]"
+  },
+  "n23": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_update_contact_restrictions.py",
+   "name": "test_an_update_with_no_recorded_author_is_held_from_a_minor_any_restriction_protects[migrated-adult]"
+  }
+ }
+}
