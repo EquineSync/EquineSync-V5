@@ -132,10 +132,15 @@ class RenderFailedUnderPolicy(RuntimeError):
     sender which addresses are a minor's. A provider's refusal happened at the provider and still reads as failed."""
 
 
-def raise_if_render_failed(mail: Any, send_id: Optional[str]) -> None:
+def raise_if_render_failed(mail: Any, send_id: Optional[str], invite_id: Optional[str] = None) -> None:
     """Call with the mailer's answer before anything is settled. ``send_id`` is the entry ``open_send`` wrote: a send
-    under the policy. None (the policy off) changes nothing: the failure is recorded and its claim given back."""
+    under the policy. None (the policy off) changes nothing: the failure is recorded and its claim given back.
+    Under the policy it logs one error line for operators (the Care and Safety owner's condition on Q1): the
+    invitation's and the send's ids and the reason, never an address, a name or the template's text, so a broken
+    template doesn't fail silently. ``classify_and_send`` then settles it without a second line."""
     if send_id is not None and isinstance(mail, dict) and mail.get("reason") == "render_failed":
+        logger.error("invite hold: a template failed to render under the minor sender policy, settled as unknown; "
+                     "invite_id=%s send_id=%s reason=render_failed", invite_id, send_id)
         raise RenderFailedUnderPolicy("invite hold: the template failed to render; nothing reached the provider")
 
 
@@ -148,6 +153,8 @@ async def classify_and_send(db: Any, email: str, hold: Any, send: Any, record_un
         return
     try:
         await send()
+    except RenderFailedUnderPolicy:
+        await record_unknown()   # logged once already, with its ids (raise_if_render_failed): no traceback line too
     except Exception:
         await record_unknown()
         raise
