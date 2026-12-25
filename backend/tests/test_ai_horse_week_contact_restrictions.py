@@ -125,12 +125,19 @@ def test_a_stored_week_that_cannot_name_its_updates_is_stale_for_a_minor_any_res
 
 
 def test_a_stored_week_whose_check_cannot_be_read_is_neither_served_nor_listed(on, monkeypatch):
+    """Only the stored week's own check fails (its read of the week's updates by id); every other read works, so a
+    check that let the week through on a failed read would serve it. An error that escapes the route is read as its
+    reply, not raised, so it fails at the asserts too."""
     db, client, _state = _week(monkeypatch)
     old = _prepare(client, "week-unreadable")
-    from core import owner_update_readers as readers
+    read = db.owner_updates.find
 
-    async def broken(_db, _user):
-        raise RuntimeError("reader unreadable")
-    monkeypatch.setattr(readers, "minor_row", broken)
+    def check_unreadable(query, projection=None, **kwargs):
+        if isinstance(query.get("id"), dict) and "$in" in query["id"]:
+            raise RuntimeError("the stored week's updates cannot be read")
+        return read(query, projection, **kwargs)
+    monkeypatch.setattr(db.owner_updates, "find", check_unreadable)
+    monkeypatch.setattr(client._transport, "raise_server_exceptions", False)
     assert client.get(f"{ROOT}/jobs/{old}").status_code == 409
-    assert client.get(ROOT + "/jobs?subject=h1").json()["jobs"] == []
+    listed = client.get(ROOT + "/jobs?subject=h1")
+    assert listed.status_code == 200 and listed.json()["jobs"] == []
