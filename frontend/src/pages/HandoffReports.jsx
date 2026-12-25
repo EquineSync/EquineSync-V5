@@ -199,7 +199,7 @@ export default function HandoffReports() {
       ) : reports.length === 0 ? (
         <Empty>
           <FileText strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No handoff reports</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No handoff reports</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add the first end-of-shift handoff report.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="handoff-reports-empty-add">
             <Plus className="w-4 h-4" /> Add first report
@@ -227,7 +227,7 @@ export default function HandoffReports() {
                 </div>
                 <div className="text-[15px] text-equine-inkMuted leading-relaxed">{data.summary}</div>
                 {data.open_items && (
-                  <div className="mt-3 rounded-lg border border-equine-hairline bg-white/60 p-3">
+                  <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-surface/60 p-3">
                     <div className="label-eyebrow-muted mb-1">Open items</div>
                     <div className="text-sm text-equine-inkMuted">{data.open_items}</div>
                   </div>
@@ -282,7 +282,7 @@ export default function HandoffReports() {
 }
 
 const Metric = ({ label, value, tone }) => (
-  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-4">
     <div className="label-eyebrow-muted mb-2 capitalize">{label}</div>
     <div className="flex items-end justify-between gap-3">
       <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
@@ -292,7 +292,7 @@ const Metric = ({ label, value, tone }) => (
 );
 
 const SoftEmpty = ({ text }) => (
-  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-sm text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-equine-surface/45 py-8 text-center text-sm text-equine-inkMuted">
     {text}
   </div>
 );
