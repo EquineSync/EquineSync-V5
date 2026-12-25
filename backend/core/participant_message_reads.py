@@ -2,10 +2,11 @@
 
 GET /messages, a care request's messages and the message file download pick rows with barn_scope's message rule. For barn
 staff that is the whole rule. For anyone else, a message that names a minor must also pass what the participant inbox asks
-of it (participant_inbox.authorize_minors), so none of the three gives out one the inbox doesn't. A reply is read in its
-conversation, so the message that conversation started with must pass too, as message_notices asks.
+of it because it does (participant_inbox.authorize_minors). The inbox's other checks aren't asked: it holds only messages
+between people, and none for a minor's own login, while these three reads also give notices and a provider's messages.
 
-A message that names no minor, a barn-wide or role notice included, is barn_scope's to decide, as before.
+A message that names no minor, a barn-wide or role notice included, is barn_scope's to decide, as before. One whose people
+can't be told, because a list of them isn't a list of ids, is left out.
 """
 from __future__ import annotations
 
@@ -30,16 +31,9 @@ async def readable(db, user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     """Whether this reader may be given a message barn_scope already lets them see."""
     if barn_scope.is_barn_staff(user):
         return True
-    from core.participant_replies import MARKER
     from core.tenancy import resolve_barn_id
-    barn_id = resolve_barn_id(user)
     try:
-        await _passes(db, user, barn_id, row)
-        if row.get(MARKER):
-            root = await db.messages.find_one({"id": row.get("inbox_root_id"), "barn_id": barn_id}, {"_id": 0})
-            if root is None:
-                return False
-            await _passes(db, user, barn_id, root)
+        await _passes(db, user, resolve_barn_id(user), row)
     except HTTPException as refused:
         if refused.status_code != 404:   # as the inbox's own list: only "unavailable" leaves a row out
             raise

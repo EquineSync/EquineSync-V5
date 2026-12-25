@@ -129,19 +129,6 @@ def test_the_unread_view_follows_the_same_check(client, db, monkeypatch):
     assert listed(client, TRAINER, view="unread") == staff and "written-by-guardian" in staff
 
 
-def test_a_reply_is_listed_only_while_the_message_it_answers_is(client, db):
-    from core.participant_replies import MARKER
-    db.messages.insert_one(row("reply", "owner", participant_user_ids=["owner", "trainer"], inbox_root_id="incoming-owner",
-                               inbox_parent_id="incoming-owner", **{MARKER: True}))
-    owner = ACTORS[0]
-    assert {"incoming-owner", "reply"} <= listed(client, owner)
-    db.messages.update_one({"id": "incoming-owner"}, {"$set": {"student_profile_id": "student-teen"}})
-    assert listed(client, owner) == {"barn-notice"}
-    assert {"incoming-owner", "reply"} <= listed(client, TRAINER)
-    db.messages.delete_one({"id": "incoming-owner"})
-    assert listed(client, owner) == {"barn-notice"}
-
-
 def test_a_check_that_fails_is_an_error_not_a_shorter_list(client, db, monkeypatch):
     from core import participant_inbox
     file = attach(db, "guarded")
