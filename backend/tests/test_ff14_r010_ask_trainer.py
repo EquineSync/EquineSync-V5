@@ -726,6 +726,27 @@ def test_a_withheld_guardians_own_question_reaches_only_the_trainer(on):
     assert [q[0] for q in open_for(c)] == [question]
 
 
+def test_a_withheld_askers_question_shows_as_waiting_and_only_what_an_asker_can_see_closes_one(on):
+    """A question that closed, or a page that changed at all, would tell them a report exists. It reads as it does while
+    the trainer hasn't replied, before and after the refused answer. Another guardian's question closes when their own
+    link stops covering messages, which they can see for themselves."""
+    c = on
+    guardian, other = login(c, "guardian", "parent"), login(c, "other", "parent")
+    profile, young = minor(c, guardian)
+    link(c, other, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    question = asked(c, lesson, purchase, role="guardian")
+    asked(c, lesson, purchase, role="other")
+    waiting = ok(c.call("GET", "/my-lessons", role="guardian"))
+    assert state(c, purchase, "guardian") == [("open", None)]
+    withheld(c, guardian, profile)
+    assert ok(c.call("GET", "/my-lessons", role="guardian")) == waiting
+    assert answer(c, question).status_code == 403
+    assert ok(c.call("GET", "/my-lessons", role="guardian")) == waiting
+    c.db.guardian_links.update_one({"id": f"{c.key}-link-{other}"}, {"$set": {"authority_scopes": ["LESSON_PARTICIPATION"]}})
+    assert (state(c, purchase, "guardian"), state(c, purchase, "other")) == ([("open", None)], [(None, None)])
+
+
 def test_an_answer_carries_the_guardians_the_minor_has_when_it_is_sent(on):
     c = on
     guardian, left = login(c, "guardian", "parent"), login(c, "left", "parent")
