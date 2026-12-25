@@ -68,13 +68,14 @@ def _assigned_trainer(horse: Dict[str, Any]) -> Optional[str]:
 
 def _owed() -> Dict[str, Any]:
     """The tasks a miss can be recorded for: live ones, and (G-092) one its plan's delete cancelled after its window
-    had closed, which is owed as a live one is. A closing record moves a task out of both. Turnout is left out of the
-    second: its own rule refuses a record on a cancelled task (core/turnout_recording.py), so none could close it."""
+    had closed, which is owed as a live one is. A closing record moves a task out of both. A cancelled task with no
+    delete stamp never matches the second: its missing stamp compares as null, below any window end. Turnout is left
+    out of the second: its own rule refuses a record on a cancelled task (core/turnout_recording.py), so none could
+    close it."""
     from core.care_task_outcomes import TURNOUT_CATEGORIES
     return {"$or": [
         {"status": {"$in": LIVE_TASK_STATUSES}},
-        {"status": "cancelled", PLAN_DELETED_FIELD: {"$exists": True},
-         "category": {"$nin": sorted(TURNOUT_CATEGORIES)},
+        {"status": "cancelled", "category": {"$nin": sorted(TURNOUT_CATEGORIES)},
          "$expr": {"$lte": ["$window_end", "$" + PLAN_DELETED_FIELD]}},
     ]}
 
