@@ -894,6 +894,27 @@ def test_one_moved_later_that_day_comes_back_with_the_hay_of_the_time_it_stands_
     assert morning.task(morning.eight)["scheduled_at"] == "2026-12-26T16:00:00+00:00"
 
 
+@pytest.mark.parametrize("outcome", ["done", "partial"])
+@pytest.mark.parametrize("asks", [{"local_time": "09:00", "hay_type": "Orchard", "hay_lbs": 1.5}, {"ends": True}],
+                         ids=["a_change", "an_end"])
+def test_a_moved_feeding_that_was_given_stays_as_given_whatever_the_instruction_does_next(
+        client, morning, monkeypatch, asks, outcome):
+    """A person moves 8:00 to 10:00 and records it. Its planned time then goes: it keeps its record and its own hay,
+    its day gets no other, and the 7:00 one recorded as well takes nothing off."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.db.tasks.update_one({"id": morning.eight}, {"$set": {
+        "scheduled_at": "2026-12-26T16:00:00+00:00", "window_start": "2026-12-26T15:30:00+00:00"}})
+    morning.record(client, morning.eight, outcome)
+    given, day = morning.task(morning.eight), {"scheduled_at": {"$regex": "^2026-12-26"}}
+    assert given["status"] == {"done": "completed", "partial": outcomes.OPEN_STATUS}[outcome]
+    feedings = morning.db.tasks.count_documents(day)
+    morning.change_again(**asks)
+    assert morning.task(morning.eight) == given and morning.db.tasks.count_documents(day) == feedings
+    morning.record(client, morning.seven, key="from-the-old-page")
+    assert morning.task(morning.eight) == given and morning.stands()[0] == GIVEN
+    assert morning.db.tasks.count_documents(day) == feedings
+
+
 def test_the_first_save_that_took_its_time_is_the_one_that_counts_however_they_are_read(client, morning):
     """8:00 is recorded ahead. A change before its window opened took its time, and another followed at 7:35."""
     morning.record(client, morning.eight)

@@ -202,6 +202,22 @@ def test_a_feeding_moved_and_touched_as_well_stays_as_it_is(extra, recorded):
     assert out["create"] == [at(26, 13)] and out["hold"] == [] and out["skip"] == []
 
 
+@pytest.mark.parametrize("extra,live", [
+    ({"status": "completed"}, ()), ({"status": "in_progress"}, ()), ({}, ("t-25-13",))],
+    ids=["given", "given_in_part", "a_record_not_yet_on_the_task"])
+@pytest.mark.parametrize("new,until", [([at(25, 14)], None), ([], None), ([at(25, 13)], at(25, 15))],
+                         ids=["its_time_changes", "the_instruction_ends", "it_is_past_the_new_last_day"])
+def test_a_moved_feeding_with_a_record_that_stands_is_never_cancelled(extra, live, new, until):
+    """It stays as it was given, with its own hay, and its day gets no second one. With only a note, or a record that
+    was withdrawn since, it goes."""
+    out = plan([moved(25, 13, 25, 16, **extra)], new, live=live, until=until)
+    assert ids(out["keep"]) == ["t-25-13"] and out["cancel"] == [] and out["update"] == []
+    assert out["create"] == [] and out["hold"] == []
+    assert out["skip"] == [i for i in new if i != at(25, 13)]   # which is its own time
+    for less, recorded in (({"notes": "Soak it first"}, ()), ({}, ("t-25-13",))):
+        assert ids(plan([moved(25, 13, 25, 16, **less)], new, recorded=recorded, until=until)["cancel"]) == ["t-25-13"]
+
+
 def test_a_feeding_moved_past_the_new_versions_last_day_never_takes_its_hay():
     """Its own day is left without one, and its id is in use, so the change is held rather than quietly missing a day."""
     out = plan([moved(27, 13, 28, 18)], [at(27, 13)], until=at(28, 6))
