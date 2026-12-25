@@ -24,6 +24,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from core.community_help import notify_users
 
+# A task still offered as work. The sweep checks these, and deleting a plan cancels these (G-092): one list for both.
 LIVE_TASK_STATUSES = ["scheduled", "due", "overdue", "in_progress"]
 MISS_GRACE_MINUTES = 60
 STALL_REST_TURNOUT = ("none", "hand_walk", "small_paddock")
@@ -70,8 +71,8 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
     trainer once (C79). Idempotent: a task is stamped once, even by two sweeps
     at the same time. The loop sweeps the tenant; a person running it now
     sweeps only their own barn (barn_id); deleting a plan sweeps only that
-    plan's tasks (barn_id and template_id) with no grace, before it cancels
-    them (G-092)."""
+    plan's live tasks (barn_id and template_id) with no grace, before it
+    cancels them (G-092)."""
     now = now or _now()
     cutoff = _iso(now - timedelta(minutes=grace_minutes))
     query = {"tenant_id": tenant_id, "status": {"$in": LIVE_TASK_STATUSES}, "missed_at": None, "window_end": {"$lt": cutoff}}
