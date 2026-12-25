@@ -87,6 +87,7 @@ def test_the_dashboard_counts_and_the_old_board_lists_no_cancelled_feeding_or_do
     tile = client.get("/api/dashboard/summary", headers=headers)
     assert tile.status_code == 200, tile.text[:300]
     assert tile.json()["feed_today_total"] == len(_listed(client, headers, category="feed")) == 2
+    assert (tile.json()["feed_pending"], tile.json()["meds_due"]) == (1, 1)
     board = client.get("/api/dashboard/barn-board", headers=headers)   # by the UTC day, which holds this evening's
     assert board.status_code == 200, board.text[:300]
     assert [t["id"] for t in board.json()["feed"]] == ["tonight"]

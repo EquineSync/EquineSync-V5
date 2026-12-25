@@ -192,7 +192,7 @@ async def build(db, engine, *, user: Dict[str, Any], barn_id: str, tenant_id: st
     tasks = await db.tasks.find({"tenant_id": tenant_id, "barn_id": barn_id,
                                  "scheduled_at": {"$gte": iso(start), "$lt": iso(end)}},
                                 {"_id": 0}).sort("scheduled_at", 1).to_list(1000)
-    from core.care_hay_change import off_the_plan   # FF-08-R003: what replaced it is listed itself
+    from core.care_hay_change import off_the_plan   # FF-08-R003: no work; any that replaced it is listed itself
     tasks = [t for t in tasks if not off_the_plan(t)]
     now = _now()
     for t in tasks:
