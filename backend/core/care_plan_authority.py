@@ -11,7 +11,7 @@ nothing changes.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 PLAN_FIELDS: Dict[str, frozenset] = {
     "turnout": frozenset({"turnout_group", "pasture_paddock_assignment"}),
@@ -80,6 +80,56 @@ def plan_write(updates: Dict[str, Dict[str, Any]], existing: Dict[str, Any]) -> 
     if not kept:
         raise HTTPException(422, "No turnout group or turnout location change to record.")
     return kept
+
+
+# FF-09-R004 PR 2 (CQ8, #1700 7118287276): a turnout task's or template's own plan, the payload keys the Turnout page
+# shows as the plan, is changed under this module's authority alone. Behind CARE_TURNOUT_EXCEPTIONS_ENABLED.
+TURNOUT_TASK_CATEGORIES = frozenset({"turnout_out", "turnout_in"})
+TURNOUT_TASK_PLAN_KEYS = ("paddock", "group", "gear", "bring_in_instruction")
+TURNOUT_TASK_REFUSAL = ("Only someone who decides this horse's turnout can change where it goes, its group, gear or "
+                        "bring-in instruction. You can still record what happened.")
+
+
+def turnout_plan(category: Optional[str], payload: Any) -> Dict[str, Any]:
+    """The plan a turnout task or template carries: its planned keys, or nothing for any other category."""
+    if category not in TURNOUT_TASK_CATEGORIES or not isinstance(payload, Mapping):
+        return {}
+    return {k: payload.get(k) for k in TURNOUT_TASK_PLAN_KEYS}
+
+
+def turnout_plan_changes(category: Optional[str], payload: Any, previous_category: Optional[str] = None,
+                         previous: Any = None) -> List[str]:
+    """The planned keys this write changes. A write replaces the payload whole, so a key left out is removed; a key
+    sent with the value it already has is not a change. Leaving the turnout categories takes the plan away."""
+    after, before = turnout_plan(category, payload), turnout_plan(previous_category, previous)
+    return [k for k in TURNOUT_TASK_PLAN_KEYS if after.get(k) != before.get(k)]
+
+
+async def may_change_turnout_plan(db, user: Dict[str, Any], barn_id: Optional[str], horse_ids: Iterable[str]) -> bool:
+    """Barn management (the mutators), or plan authority for every horse the task links. A task linking no horse
+    needs barn-wide authority: plan_editor admits no horse id there but a barn-wide one."""
+    if is_mutator(user):
+        return True
+    horses = [{"id": h, "barn_id": barn_id} for h in dict.fromkeys(horse_ids or ()) if h]
+    for horse in horses or [{"id": None, "barn_id": barn_id}]:
+        if not await plan_editor(db, user, horse):
+            return False
+    return True
+
+
+async def check_turnout_task_plan(db, user: Dict[str, Any], *, barn_id: Optional[str], horse_ids: Iterable[str],
+                                  category: Optional[str], payload: Any, previous_category: Optional[str] = None,
+                                  previous: Any = None) -> None:
+    """Refuse (403 turnout_plan_authority) a task or template write that changes its turnout plan without the
+    authority above. Recording what happened writes payload_actual, never the plan, so it is not checked here."""
+    from core import turnout_exceptions
+    if not turnout_exceptions.enabled():
+        return
+    changed = turnout_plan_changes(category, payload, previous_category, previous)
+    if changed and not await may_change_turnout_plan(db, user, barn_id, horse_ids):
+        from fastapi import HTTPException
+        raise HTTPException(403, {"code": "turnout_plan_authority", "message": TURNOUT_TASK_REFUSAL,
+                                  "fields": changed})
 
 
 def field_sets(updates: Dict[str, Dict[str, Any]], existing: Dict[str, Any]) -> Dict[str, Any]:
