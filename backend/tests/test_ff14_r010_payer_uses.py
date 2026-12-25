@@ -375,6 +375,36 @@ def test_paying_gives_no_ground_to_ask_about_a_minor_or_a_rider_of_unknown_age(c
     assert (questions(c), stored(c)) == ([], before)
 
 
+@pytest.mark.parametrize("status", ["minor_13_to_17", "under_13", "unknown"])
+def test_a_payers_open_question_closes_when_the_riders_record_is_corrected_to_not_adult(c, status):
+    """Paying is the only ground here: this payer is nobody's guardian, so nothing else about them stops the answer."""
+    profile = profiled(c)
+    _, agreement = paid_by(c)
+    lesson = taught(c)
+    question = ok(ask(c, agreement, lesson))["id"]
+    assert [row[0] for row in open_for(c)] == [question]
+    aged(c, status, profile=profile, rider=c.rider)
+    before = stored(c)
+    assert open_for(c) == []
+    refused(answer(c, question), ANSWER_REFUSED)
+    assert (answers(c), stored(c)) == ([], before)
+    gone(read(c, agreement))   # their page names none of the rider's lessons either
+
+
+@pytest.mark.parametrize("asks, other", [("sponsor", "rider"), ("rider", "sponsor")], ids=["payer_asks", "rider_asks"])
+def test_an_answered_question_shows_on_its_askers_page_alone(c, asks, other):
+    _, agreement = paid_by(c)
+    lesson = taught(c)
+
+    def page(name):
+        rows = row_for(c, agreement) if name == "sponsor" else allowance(c, "contract_allowance", "contract:" + agreement)
+        return [(use.get("question"), use.get("can_ask")) for use in rows["uses"]]
+    question = ok(ask(c, agreement, lesson, role=asks))["id"]
+    assert (page(asks), page(other)) == ([("open", None)], [(None, True)])
+    ok(answer(c, question))
+    assert (page(asks), page(other)) == ([("answered", True)], [(None, True)])
+
+
 def test_a_minors_payer_whose_link_covers_messages_asks_as_their_guardian(c):
     guardian = login(c, "sponsor", "parent")
     profile, young = minor(c, guardian)
