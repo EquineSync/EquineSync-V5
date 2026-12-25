@@ -243,9 +243,25 @@ def test_old_rows_of_platform_only_actions_are_not_served_to_a_barn_reader_and_t
     old = ["admin.portal.me", "admin.portal.read.horses", "identity_duplicate.viewed", "admin.user.suspend",
            "admin.user.suspend.intent", "provider_credential.verify", "admin.billing.dunning.tick.intent",
            "admin.billing.dunning.tick", "admin.care_reminders.run", "admin.assist.read.account",
-           "admin.assist.read.facility"]
+           "admin.assist.read.facility",
+           # Names a gate hands to a shared writer (the action-claims runner, a helper with one gated caller) or builds.
+           *("admin.billing." + name for name in (
+               "payouts_backfilled", "resync", "webhook_event_note", "fee_tier.assign", "kyc.review",
+               "kyc.override.hold", "kyc.override.lift", "kyc.resync", "barn_platform_fee.assign",
+               "refund.reconcile", "void.reconcile", "credit.reconcile", "provider_invoice.void.reconcile",
+               "provider_invoice.refund.reconcile", "invoice.checkout_lookup", "invoice.checkout_lookup.receipt_marked",
+               "provider_invoice.checkout_lookup", "invoice.checkout_settle", "provider_invoice.checkout_settle",
+               "invoice.checkout_release", "provider_invoice.checkout_release", "free_period.reopen",
+               "free_period.extend", "free_period.shorten")),
+           "admin.facility.updated", "admin.facility.disabled", "admin.facility.reenabled",
+           "admin.portal.support.status_change", "admin.portal.support.assign", "admin.portal.support.add_note",
+           "admin.retention.recovery.rewrap", "admin.retention.run", "admin.retention.legal_hold.place",
+           "admin.retention.legal_hold.lift", "retention.legal_hold.placed", "retention.legal_hold.lifted",
+           "admin.subscriptions.email_pass", "account.birthdate_corrected", "rider.age_corrected_by_support",
+           "rider.age_corrected_by_support.notice"]
     own = ["horse.created", "provider_credential.claimed", "testimonial_consent.revoked",
-           "notifications.push.proof_send"]
+           "notifications.push.proof_send", "admin.review_queue.approved", "retention.run_completed",
+           "rider.age_corrected"]
     db.audit_log.insert_many([
         {"id": f"pgate-row-{n}", "action": name, "barn_id": BARN, "actor_user_id": STAFF if name in old else MANAGER,
          "resource_type": "pgate_row", "resource_id": f"pgate-res-{n}", "outcome": "success",

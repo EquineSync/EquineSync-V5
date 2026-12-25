@@ -95,6 +95,25 @@ _PLATFORM_ONLY_NAMES = frozenset({
         "trainer_package_purchase.resync")),
     "admin.provider_invoices.automation_run", "admin.care_reminders.run",
     "invoice.dispute_review_read", "invoice.dispute_closed_by_platform",
+    # Names a gate passes to the action-claims runner (core/admin_action_claims.run, whose callers are all platform
+    # gates; it writes the intent, outcome and resolution rows under the caller's name).
+    *("admin.billing." + name for name in (
+        "payouts_backfilled", "resync", "webhook_event_note", "fee_tier.assign", "kyc.review", "kyc.override.hold",
+        "kyc.override.lift", "kyc.resync", "barn_platform_fee.assign")),
+    "admin.facility.updated", "admin.facility.disabled", "admin.facility.reenabled",
+    "admin.portal.support.status_change", "admin.portal.support.assign", "admin.portal.support.add_note",
+    "admin.retention.recovery.rewrap",
+    # Names a gate builds, or a helper writes whose only callers are platform gates.
+    *("admin.billing." + op + ".reconcile" for op in (
+        "refund", "void", "credit", "provider_invoice.void", "provider_invoice.refund")),
+    *("admin.billing." + name for name in (
+        "invoice.checkout_lookup", "invoice.checkout_lookup.receipt_marked", "provider_invoice.checkout_lookup",
+        "invoice.checkout_settle", "provider_invoice.checkout_settle", "invoice.checkout_release",
+        "provider_invoice.checkout_release", "free_period.reopen", "free_period.extend", "free_period.shorten")),
+    "admin.retention.run", "admin.retention.legal_hold.place", "admin.retention.legal_hold.lift",
+    "retention.legal_hold.placed", "retention.legal_hold.lifted",
+    "admin.subscriptions.email_pass", "account.birthdate_corrected", "rider.age_corrected_by_support",
+    "rider.age_corrected_by_support.notice",
 })
 # core.audit.required_action writes an intent row, "<action>.intent", before each outcome row. The intent row has the
 # outcome's writers, so it is left out with it.
