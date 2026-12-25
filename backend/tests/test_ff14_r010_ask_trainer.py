@@ -682,6 +682,20 @@ def test_each_guardian_of_a_minor_opens_the_question_and_the_answer_and_a_withhe
     assert (state(c, purchase, "guardian"), state(c, purchase, "other")) == ([("answered", True)], [(None, True)])
 
 
+def test_a_withheld_guardians_own_question_reaches_only_the_trainer(on):
+    """They may still write to the trainer, as in Messages; the other guardian isn't sent what a withheld one wrote."""
+    c = on
+    guardian, other = login(c, "guardian", "parent"), login(c, "other", "parent")
+    profile, young = minor(c, guardian)
+    link(c, other, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    withheld(c, guardian, profile)
+    question = asked(c, lesson, purchase, role="guardian")
+    assert on_it(c, question) == {guardian, c.trainer}
+    assert reads(c, question, "other") == (False, False, 0)
+    assert [q[0] for q in open_for(c)] == [question]
+
+
 def test_an_answer_carries_the_guardians_the_minor_has_when_it_is_sent(on):
     c = on
     guardian, left = login(c, "guardian", "parent"), login(c, "left", "parent")

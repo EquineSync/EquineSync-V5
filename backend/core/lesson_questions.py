@@ -178,8 +178,8 @@ async def _other_guardians(db, barn_id: str, who: Dict[str, Any], asker_id: Any)
 
 async def _gate_allows(db, user, who: Dict[str, Any], trainer_id: str, others: List[str]) -> bool:
     """Whether the send's guardian gate would pass this question now, with the ``others`` it carries. It reads every
-    minor linked to anyone on the message, so another child's incomplete link refuses the send too. It reads links and ages only: nothing here says
-    whether a block, a contact restriction or a report stands."""
+    minor linked to anyone on the message, so another child's incomplete link refuses the send too. It reads links and
+    ages only: nothing here says whether a block, a contact restriction or a report stands."""
     from core.minor_communication import message_guardian_minor_safeguarding_gate
     gate = await message_guardian_minor_safeguarding_gate(db=db, actor_user=user, message={
         'to_user_id': trainer_id, 'participant_user_ids': _ids([user.get('id'), trainer_id, *others]),
@@ -288,8 +288,8 @@ async def _addressed(db, user, question_id: str):
 
 async def _asker_now(db, barn_id: str, question: Dict[str, Any], lesson: Dict[str, Any]):
     """Who asked and how they may ask now (``asker``), while they are still a member here and would still be the asker for
-    this lesson's rider; else (None, None).
-    A guardian whose link ended, or whose rider turned 18, no longer gets messages about them."""
+    this lesson's rider; else (None, None). A guardian whose link ended, or whose rider turned 18, no longer gets
+    messages about them."""
     from core.message_recipients import current_facility_memberships
     person = await db.users.find_one({'id': question.get('from_user_id')}, {'_id': 0})
     rider = await db.riders.find_one({'id': lesson.get('rider_id'), 'barn_id': barn_id}, {'_id': 0})
