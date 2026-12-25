@@ -1,0 +1,101 @@
+{
+ "head": "a0a2e1ea6da0ef9550319f687d1e3b7913a2f126",
+ "controls": [
+  {
+   "id": "C5-screen-real",
+   "file": "frontend/src/features/directory/ProviderDirectory.jsx",
+   "old": "  return `Reviewed: ${badge.label.trim()}${place}${badge.restricted === true ? \", with restrictions\" : \"\"}`;",
+   "new": "  return `Reviewed: ${badge.label.trim()}${place}`;",
+   "test": "j_shown",
+   "what": "control: a real screen fault (J1's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-screen-comment",
+   "file": "frontend/src/features/directory/ProviderDirectory.jsx",
+   "old": "// FF-27-R002 (the founder, 24 Dec 2026): a listing's badge shows only credentials",
+   "new": "// FF-27-R002 (d2, the founder, 24 Dec 2026): a listing's badge shows only credentials",
+   "test": "j_shown",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "J1_restriction_unmarked",
+   "file": "frontend/src/features/directory/ProviderDirectory.jsx",
+   "old": "  return `Reviewed: ${badge.label.trim()}${place}${badge.restricted === true ? \", with restrictions\" : \"\"}`;",
+   "new": "  return `Reviewed: ${badge.label.trim()}${place}`;",
+   "test": "j_shown",
+   "what": "a restricted credential's badge doesn't say so"
+  },
+  {
+   "id": "J2_place_dropped",
+   "file": "frontend/src/features/directory/ProviderDirectory.jsx",
+   "old": "  return `Reviewed: ${badge.label.trim()}${place}${badge.restricted === true ? \", with restrictions\" : \"\"}`;",
+   "new": "  return `Reviewed: ${badge.label.trim()}${badge.restricted === true ? \", with restrictions\" : \"\"}`;",
+   "test": "j_shown",
+   "what": "a badge doesn't say where the credential holds"
+  },
+  {
+   "id": "J3_malformed_kept",
+   "file": "frontend/src/features/directory/ProviderDirectory.jsx",
+   "old": "  .filter((badge) => badge && typeof badge === \"object\" && typeof badge.label === \"string\" && badge.label.trim());",
+   "new": "  .filter((badge) => badge && typeof badge === \"object\");",
+   "test": "j_older",
+   "what": "a badge with no label shows"
+  },
+  {
+   "id": "J4_badge_words_gone",
+   "file": "frontend/src/features/directory/ProviderDirectory.jsx",
+   "old": "        <p className={`${SMALL} mb-4`} data-testid=\"directory-badge-words\">{BADGE_WORDS}</p>",
+   "new": "        <p className={`${SMALL} mb-4`} data-testid=\"directory-badge-words\"></p>",
+   "test": "j_shown",
+   "what": "the page doesn't say what a badge means"
+  },
+  {
+   "id": "J5_badge_words_on_older",
+   "file": "frontend/src/features/directory/ProviderDirectory.jsx",
+   "old": "      {items.some((item) => Array.isArray(item?.reviewed_credentials)) && (",
+   "new": "      {items.length > 0 && (",
+   "test": "j_older",
+   "what": "an older server's results get the badge line"
+  },
+  {
+   "id": "J6_badges_gone",
+   "file": "frontend/src/features/directory/ProviderDirectory.jsx",
+   "old": "                {badgesOf(item).length > 0 && (",
+   "new": "                {false && badgesOf(item).length > 0 && (",
+   "test": "j_shown",
+   "what": "no badge shows on a listing"
+  },
+  {
+   "id": "J7_empty_list_drawn",
+   "file": "frontend/src/features/directory/ProviderDirectory.jsx",
+   "old": "                {badgesOf(item).length > 0 && (",
+   "new": "                {Array.isArray(item?.reviewed_credentials) && (",
+   "test": "j_shown",
+   "what": "a listing with no reviewed credential draws an empty badge list"
+  }
+ ],
+ "tests": {
+  "j_shown": {
+   "runner": "jest",
+   "file": "src/features/directory/ProviderDirectory.badge.test.jsx",
+   "name": "R002 each reviewed credential shows as a badge, marked when restricted, and the page says what a badge means"
+  },
+  "j_older": {
+   "runner": "jest",
+   "file": "src/features/directory/ProviderDirectory.badge.test.jsx",
+   "name": "R002 an older server's results show no badge and no badge line; a malformed badge is left out"
+  }
+ },
+ "jest_files": [
+  "src/features/directory/ProviderDirectory.badge.test.jsx",
+  "src/features/directory/ProviderDirectory.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ff27_r002_directory_badge.py",
+  "backend/tests/test_provider_directory.py"
+ ]
+}
