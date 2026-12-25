@@ -10,8 +10,9 @@ So the delete first runs the same sweep over the same instances, with no grace: 
 announced to the same people, once, by the same missed_at claim, which takes only a task still live. One still in its
 window or still to come is cancelled with no record. Records already made stay as they were: a part given and a voided
 record are kept. A dose already recorded as missed is not recorded again, another plan's instances are left to the
-sweep, and a late record from a page opened before the delete is still stored. If the sweep fails, the failure is
-logged, and the delete still cancels every instance and answers success.
+sweep, and a late record from a page opened before the delete is still stored, except on turnout, whose own rule
+refuses a record on a cancelled task. If the sweep fails, the failure is logged, and the delete still cancels every
+instance and answers success.
 Real app, normal JWTs, real MongoDB; the clock is pinned as in test_pulse_today_barn_day_ff01_r003.py.
 """
 from __future__ import annotations
@@ -30,6 +31,7 @@ from tests.test_pulse_today_barn_day_ff01_r003 import (  # noqa: F401  (clock is
 
 PLAN = "g092_evening_dose"
 OTHER_PLAN = "g092_other_dose"
+TURNOUT_PLAN = "g092_evening_turnout"
 MANAGER = "ff01r003pulse_manager"   # the manager _world signs in
 
 
@@ -302,7 +304,8 @@ def test_a_sweep_that_fails_still_cancels_every_instance(client, evening_doses, 
 
 def test_a_dose_recorded_after_the_sweep_reads_it_is_not_recorded_missed(client, evening_doses):
     """The sweep reads the live tasks, then claims each one. A dose recorded between the read and the claim is no
-    longer live, so the claim takes nothing: no miss, no stamp and no notice, and the dose reads as given."""
+    longer live, so its claim takes nothing: no miss, no stamp and no notice, and the dose reads as given. The other
+    plan's dose, read in the same sweep and still live, is claimed."""
     from core import care_lifecycle
     from core.db import db as app_db
     db, headers, _ = evening_doses
@@ -345,9 +348,47 @@ def test_a_dose_recorded_after_the_sweep_reads_it_is_not_recorded_missed(client,
                     return app_db[name]
 
             return await care_lifecycle.sweep_missed_care(Database(), tenant_id="default", now=_moment("evening"),
-                                                          grace_minutes=0, barn_id=BARN, template_id=PLAN)
+                                                          grace_minutes=0, barn_id=BARN)
 
-    assert client.portal.call(sweep_with_a_record_after_its_read) == 0
+    assert client.portal.call(sweep_with_a_record_after_its_read) == 1
     task = db.tasks.find_one({"id": "closed"})
     assert (task["status"], task.get("missed_at")) == ("completed", None)
     assert (_misses(db, "closed"), _notices(db, "closed")) == ([], [])
+    assert len(_misses(db, "other_plan")) == 1
+
+
+def test_a_late_turnout_record_on_a_deleted_plan_is_refused_and_nothing_is_stored(client, evening_doses):
+    """Turnout keeps its own rule: a record on a cancelled turnout task is refused. A turnout plan's instances set back
+    to overdue or due by a voided record are cancelled with the plan, so a record from a page opened before the delete
+    is refused with the turnout lane's words and stores nothing, and the voided record stays as it was."""
+    from core import recovery_turnout
+    db, headers, _ = evening_doses
+    db.task_templates.insert_one({"id": TURNOUT_PLAN, "tenant_id": "default", "barn_id": BARN, "active": True,
+                                  "title": f"Synthetic {TURNOUT_PLAN}", "category": "turnout_out"})
+    pages = {}
+    for task_id, opens, closes, status in (("turnout_overdue", _at(17), _at(17, 30), "overdue"),
+                                           ("turnout_due", _at(18, 50), _at(19, 20), "due")):
+        _task(db, task_id, opens, category="turnout_out")
+        db.tasks.update_one({"id": task_id}, {"$set": {"template_id": TURNOUT_PLAN,
+                                                       "window_start": task_engine.iso(opens),
+                                                       "window_end": task_engine.iso(closes)}})
+        source = recovery_turnout.source_version(db.tasks.find_one({"id": task_id}, {"_id": 0}))
+        recorded = client.post(f"/api/tasks/{task_id}/complete", headers=headers, json={
+            "client_completion_id": f"g092-{task_id}", "turnout_source_version": source, "outcome": "done"})
+        assert recorded.status_code == 200, recorded.text[:300]
+        [(record_id, _)] = _records(db, task_id)
+        _void(client, headers, task_id, record_id)
+        assert db.tasks.find_one({"id": task_id})["status"] == status
+        pages[task_id] = (source, record_id)
+
+    deleted = client.delete(f"/api/task-templates/{TURNOUT_PLAN}", headers=headers)
+    assert deleted.status_code == 200, deleted.text[:300]
+
+    for task_id, (source, record_id) in pages.items():
+        assert db.tasks.find_one({"id": task_id})["status"] == "cancelled"
+        late = client.post(f"/api/tasks/{task_id}/complete", headers=headers, json={
+            "client_completion_id": f"g092-{task_id}-late", "turnout_source_version": source, "outcome": "done"})
+        assert late.status_code == 409, late.text[:300]
+        assert late.json()["detail"] == "The turnout source changed. Review the original input before recording work"
+        assert _records(db, task_id) == [(record_id, True)]
+        assert db.tasks.find_one({"id": task_id})["status"] == "cancelled"
