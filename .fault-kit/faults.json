@@ -1,0 +1,201 @@
+{
+ "head": "c59dde82efe09edb4cf9366dcda1efbe048dbab4",
+ "tests": {
+  "t01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_announcement_keys.py",
+   "name": "test_an_announcement_reaches_an_owner_or_parent_without_its_recipients_or_delivery_record[owner]"
+  },
+  "t02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_announcement_keys.py",
+   "name": "test_an_announcement_reaches_an_owner_or_parent_without_its_recipients_or_delivery_record[parent]"
+  },
+  "t03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_announcement_keys.py",
+   "name": "test_an_owner_or_parent_reads_only_what_an_announcement_says[owner]"
+  },
+  "t04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_announcement_keys.py",
+   "name": "test_an_owner_or_parent_still_reads_each_announcement_sent_to_them_newest_first[owner]"
+  },
+  "t05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_announcement_keys.py",
+   "name": "test_an_owner_or_parent_still_reads_each_announcement_sent_to_them_newest_first[parent]"
+  },
+  "t06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_announcement_keys.py",
+   "name": "test_staff_still_read_the_announcement_as_stored[barn_manager]"
+  },
+  "t07": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_announcement_keys.py",
+   "name": "test_staff_still_read_the_announcement_as_stored[trainer]"
+  }
+ },
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/routes/backlog.py",
+   "old": "        if role in (\"horse_owner\", \"parent\"):\n            return [_owner_announcement(row) for row in rows]   # what it says, not who it went to (G-124)\n",
+   "new": "        if role in (\"horse_owner\", \"parent\"):\n            return rows\n",
+   "test": "t01",
+   "expect": "caught",
+   "what": "a real fault: an owner or parent reads the row as stored, as on main"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/routes/backlog.py",
+   "old": "_OWNER_ANNOUNCEMENT_KEYS = (\"id\", \"created_at\", \"updated_at\")\n",
+   "new": "_OWNER_ANNOUNCEMENT_KEYS = (\"id\", \"created_at\", \"updated_at\")  # and a comment\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/routes/backlog.py",
+   "old": "import re\n",
+   "new": "import re\nimport string  # unused\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/routes/backlog.py",
+   "old": "import re\n",
+   "new": "import re\nimport _equinesync_no_such_module\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "an import that does not exist, in a module the test file imports"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/routes/backlog.py",
+   "old": "def _base_doc(*, user: dict, new_id, data: Dict[str, Any], barn_id: str = DEFAULT_BARN_ID) -> Dict[str, Any]:\n",
+   "new": "def _base_doc(*, user: dict, new_id, data: Dict[str, Any], barn_id: str = DEFAULT_BARN_ID) -> Dict[str, Any]\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "a syntax break in a module the test file imports"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1",
+   "file": "backend/routes/backlog.py",
+   "old": "    return {**{k: row[k] for k in _OWNER_ANNOUNCEMENT_KEYS if k in row},\n            \"data\": {k: data[k] for k in _OWNER_ANNOUNCEMENT_DATA_KEYS if k in data}}\n",
+   "new": "    return {**{k: v for k, v in row.items() if k != \"data\"}, \"data\": {k: v for k, v in data.items() if k not in (\n        \"recipient_user_ids\", \"minor_recipient_policy\", \"delivery_recipient_policy\", \"delivery_state\")}}\n",
+   "test": "t03",
+   "what": "the recipient fields are named and left off, and every other key of the row kept"
+  },
+  {
+   "id": "F2",
+   "file": "backend/routes/backlog.py",
+   "old": "        if role in (\"horse_owner\", \"parent\"):\n            return [_owner_announcement(row) for row in rows]   # what it says, not who it went to (G-124)\n",
+   "new": "        if role == \"horse_owner\":\n            return [_owner_announcement(row) for row in rows]   # what it says, not who it went to (G-124)\n",
+   "test": "t02",
+   "what": "only an owner reads from the list, and a parent reads the row as stored"
+  },
+  {
+   "id": "F3",
+   "file": "backend/routes/backlog.py",
+   "old": "_OWNER_ANNOUNCEMENT_DATA_KEYS = (\"subject\", \"body\", \"audience\", \"channel\", \"status\")\n",
+   "new": "_OWNER_ANNOUNCEMENT_DATA_KEYS = (\"subject\", \"body\", \"audience\", \"channel\", \"status\", \"recipient_user_ids\")\n",
+   "test": "t01",
+   "what": "the list keeps the recipient list"
+  },
+  {
+   "id": "F4",
+   "file": "backend/routes/backlog.py",
+   "old": "_OWNER_ANNOUNCEMENT_DATA_KEYS = (\"subject\", \"body\", \"audience\", \"channel\", \"status\")\n",
+   "new": "_OWNER_ANNOUNCEMENT_DATA_KEYS = (\"body\", \"audience\", \"channel\", \"status\")\n",
+   "test": "t04",
+   "what": "the list leaves out the subject"
+  },
+  {
+   "id": "F5",
+   "file": "backend/routes/backlog.py",
+   "old": "_OWNER_ANNOUNCEMENT_DATA_KEYS = (\"subject\", \"body\", \"audience\", \"channel\", \"status\")\n",
+   "new": "_OWNER_ANNOUNCEMENT_DATA_KEYS = (\"subject\", \"audience\", \"channel\", \"status\")\n",
+   "test": "t04",
+   "what": "the list leaves out the message"
+  },
+  {
+   "id": "F6",
+   "file": "backend/routes/backlog.py",
+   "old": "_OWNER_ANNOUNCEMENT_KEYS = (\"id\", \"created_at\", \"updated_at\")\n",
+   "new": "_OWNER_ANNOUNCEMENT_KEYS = (\"id\", \"updated_at\")\n",
+   "test": "t05",
+   "what": "the list leaves out when it was made"
+  },
+  {
+   "id": "F7",
+   "file": "backend/routes/backlog.py",
+   "old": "_OWNER_ANNOUNCEMENT_KEYS = (\"id\", \"created_at\", \"updated_at\")\n",
+   "new": "_OWNER_ANNOUNCEMENT_KEYS = (\"id\", \"created_at\")\n",
+   "test": "t04",
+   "what": "the list leaves out when it was last changed"
+  },
+  {
+   "id": "F8",
+   "file": "backend/routes/backlog.py",
+   "old": "_OWNER_ANNOUNCEMENT_KEYS = (\"id\", \"created_at\", \"updated_at\")\n",
+   "new": "_OWNER_ANNOUNCEMENT_KEYS = (\"created_at\", \"updated_at\")\n",
+   "test": "t04",
+   "what": "the list leaves out the announcement's id"
+  },
+  {
+   "id": "F9",
+   "file": "backend/routes/backlog.py",
+   "old": "_OWNER_ANNOUNCEMENT_DATA_KEYS = (\"subject\", \"body\", \"audience\", \"channel\", \"status\")\n",
+   "new": "_OWNER_ANNOUNCEMENT_DATA_KEYS = (\"subject\", \"body\", \"audience\", \"channel\")\n",
+   "test": "t05",
+   "what": "the list leaves out its status"
+  },
+  {
+   "id": "F10",
+   "file": "backend/routes/backlog.py",
+   "old": "        rows = await db.group_messages.find(q, {\"_id\": 0}).sort(\"updated_at\", -1).to_list(100)\n",
+   "new": "        rows = await db.group_messages.find(q, {\"_id\": 0}).sort(\"updated_at\", 1).to_list(100)\n",
+   "test": "t04",
+   "what": "announcements come oldest first"
+  },
+  {
+   "id": "F11",
+   "file": "backend/routes/backlog.py",
+   "old": "        if role in (\"horse_owner\", \"parent\"):\n            return [_owner_announcement(row) for row in rows]   # what it says, not who it went to (G-124)\n",
+   "new": "        if role != \"admin\":\n            return [_owner_announcement(row) for row in rows]   # what it says, not who it went to (G-124)\n",
+   "test": "t06",
+   "what": "every reader but an admin reads from the list"
+  },
+  {
+   "id": "F12",
+   "file": "backend/routes/backlog.py",
+   "old": "        if role in (\"horse_owner\", \"parent\"):\n            return [_owner_announcement(row) for row in rows]   # what it says, not who it went to (G-124)\n",
+   "new": "        if role in (\"horse_owner\", \"parent\", \"trainer\"):\n            return [_owner_announcement(row) for row in rows]   # what it says, not who it went to (G-124)\n",
+   "test": "t07",
+   "what": "a trainer reads from the list"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_backlog_contracts.py",
+  "backend/tests/test_ff30_r011_retention_hold_trace.py",
+  "backend/tests/test_minor_contact_restrictions.py",
+  "backend/tests/test_minor_delivery_recipient_rules.py",
+  "backend/tests/test_minor_messaging_rules.py",
+  "backend/tests/test_owner_announcement_keys.py",
+  "backend/tests/test_retention_job.py",
+  "backend/tests/test_rf13_messaging_notifications_delivery_truth.py",
+  "backend/tests/test_rf17_feature_shell_ux_truth.py",
+  "backend/tests/test_rf1_data_fences_capability_gates.py",
+  "backend/tests/test_rf4_feature_completion_certification.py",
+  "backend/tests/test_role_scoping_audit_batch2.py",
+  "backend/tests/test_training_shared_allocations.py"
+ ],
+ "jest_files": []
+}
