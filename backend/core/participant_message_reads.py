@@ -5,8 +5,9 @@ staff that is the whole rule. For anyone else, a message that names a minor must
 of it because it does (participant_inbox.authorize_minors). The inbox's other checks aren't asked: it holds only messages
 between people, and none for a minor's own login, while these three reads also give notices and a provider's messages.
 
-A message that names no minor, a barn-wide or role notice included, is barn_scope's to decide, as before. One whose people
-can't be told, because a list of them isn't a list of ids, is left out.
+A message that names no minor, a barn-wide or role notice included, is barn_scope's to decide, as before. So is one that
+names a rider known to be an adult whose record has ended, and one to more people than the inbox holds, neither of which
+the inbox shows. One whose people can't be told, because a list of them isn't a list of ids, is left out.
 """
 from __future__ import annotations
 
@@ -21,10 +22,10 @@ async def _passes(db, user: Dict[str, Any], barn_id: str, row: Dict[str, Any]) -
     """Refuses (as the inbox does, 404) a message whose people can't be told, or that names a minor and doesn't pass."""
     from core import participant_inbox as inbox   # call time: harnesses stub other core modules
     people = {row.get(field) for field in ("from_user_id", "to_user_id")}
-    people |= {*inbox.identifiers(row.get("participant_user_ids")), *inbox.identifiers(row.get("guardian_user_ids"))}
+    people |= {person for field in ("participant_user_ids", "guardian_user_ids") for person in inbox.identifiers(row.get(field), most=None)}
     people = {person for person in people if isinstance(person, str) and person}
     if people - {row.get("from_user_id")} or row.get("student_profile_id") or row.get("student_profile_ids"):
-        await inbox.authorize_minors(db, user, {"barn_id": barn_id}, row, people)
+        await inbox.authorize_minors(db, user, {"barn_id": barn_id}, row, people, ended_adults=True)
 
 
 async def readable(db, user: Dict[str, Any], row: Dict[str, Any]) -> bool:

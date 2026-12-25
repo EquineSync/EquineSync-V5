@@ -17,6 +17,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from test_participant_inbox_reads import ACTORS, BARN, guardian_record, headers, list_body, membership, row, seed
 
 GUARDIAN, TEEN, TRAINER, MANAGER = ("guardian", "parent"), ("teen", "rider"), ("trainer", "trainer"), ("manager", "barn_manager")
+OWNER = ("owner", "horse_owner")
 NOTICES = {"barn-notice", "role-notice"}
 
 
@@ -179,6 +180,49 @@ def test_a_care_requests_messages_follow_the_inbox_for_the_owner_who_asked(db, c
     change(db)
     assert care_conversation(db, "guardian") == ["to-the-owner"]
     assert care_conversation(db, "manager") == ["to-the-owner", "guarded"]
+
+
+def care_request(db):
+    from core import care_owner_requests as requests
+    db.horses.insert_one({"id": "pony", "barn_id": BARN, "name": "Pony", "status": "active", "owner_id": "owner"})
+    db[requests.COLLECTION].insert_one({"_id": "asked", "id": "asked", "barn_id": BARN, "horse_id": "pony", "category": "service",
+                                        "status": "submitted", "requested_by": {"user_id": "owner"},
+                                        "created_at": "2026-10-19T00:00:00Z"})
+
+
+@pytest.mark.parametrize("names", [{"student_profile_id": "student-peer"}, {"student_profile_ids": ["student-peer"]}],
+                         ids=["student", "students"])
+@pytest.mark.parametrize("age,stays", [("adult", True), ("unknown", False), ("minor_13_to_17", False)])
+def test_a_message_naming_an_adult_rider_stays_when_their_record_ends(client, db, age, stays, names):
+    """The inbox leaves it out, as before. One naming a rider who isn't known to be an adult is left out everywhere."""
+    care_request(db)
+    db.student_profiles.insert_one({"id": "student-peer", "barn_id": BARN, "user_id": "peer", "minor_status": "adult"})
+    db.messages.insert_one(row("about-peer", "owner", care_owner_request_id="asked", **names))
+    file = attach(db, "about-peer")
+
+    def shown():
+        inbox = {item["conversation_id"] for item in list_body(client, OWNER)["items"]}
+        return ("about-peer" in inbox, "about-peer" in listed(client, OWNER), opened(client, OWNER, "about-peer", file).status_code,
+                care_conversation(db, "owner"))
+    assert shown() == (True, True, 200, ["about-peer"])
+    db.student_profiles.update_one({"id": "student-peer"}, {"$set": {"status": "archived", "minor_status": age}})
+    assert shown() == ((False, True, 200, ["about-peer"]) if stays else (False, False, 404, []))
+
+
+@pytest.mark.parametrize("names_a_minor", [False, True], ids=["no_minor", "a_minor"])
+def test_a_message_to_more_than_fifty_people_is_given_out_by_the_same_rule(client, db, names_a_minor):
+    care_request(db)
+    people = ["trainer", "owner", "guardian", "other-guardian", *("person-%d" % n for n in range(60))]
+    about = {"student_profile_id": "student-teen", "guardian_user_ids": ["guardian", "other-guardian"]} if names_a_minor else {}
+    db.messages.insert_one(row("to-many", "trainer", from_user_id="manager", participant_user_ids=people,
+                               care_owner_request_id="asked", **about))
+    file = attach(db, "to-many")
+    assert "to-many" in listed(client, OWNER) and opened(client, OWNER, "to-many", file).status_code == 200
+    assert care_conversation(db, "owner") == ["to-many"]
+    inbox = {item["conversation_id"] for item in list_body(client, OWNER)["items"]}
+    assert "incoming-owner" in inbox and "to-many" not in inbox   # the inbox keeps its own limit
+    student_ended(db)
+    assert ("to-many" in listed(client, OWNER)) is not names_a_minor
 
 
 @pytest.mark.parametrize("actor", ACTORS, ids=[role for _, role in ACTORS])

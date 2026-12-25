@@ -40,10 +40,10 @@ def deny(status=404):
     raise HTTPException(status, 'This conversation is unavailable.', headers=PRIVATE_HEADERS)
 
 
-def identifiers(value):
+def identifiers(value, most=50):
     if value is None:
         return []
-    if not isinstance(value, list) or len(value) > 50 or any(not isinstance(item, str) or not item.strip() for item in value):
+    if not isinstance(value, list) or (most is not None and len(value) > most) or any(not isinstance(item, str) or not item.strip() for item in value):
         deny()
     return sorted(set(value))
 
@@ -131,11 +131,12 @@ def version_source(row):
     return {key: value for key, value in row.items() if key not in ('read', 'read_by')}
 
 
-async def authorize_minors(db, user, context, row, people):
+async def authorize_minors(db, user, context, row, people, *, ended_adults=False):
     """What a message asks of its reader because it names a minor, among `people` or as its student: each student's record
     is current, the guardians that messaging requires are all on the message, and a reader who is on it only as a guardian,
     or signs in as a parent, is one of them. A message that names no student asks nothing. Returns those guardians and the
-    guard tokens. Also asked outside this inbox (participant_message_reads)."""
+    guard tokens. Also asked outside this inbox (participant_message_reads), where a rider known to be an adult asks nothing
+    once their record has ended either (``ended_adults``)."""
     explicit_students = identifiers(row.get('student_profile_ids'))
     singular = row.get('student_profile_id')
     if singular:
@@ -160,11 +161,14 @@ async def authorize_minors(db, user, context, row, people):
     guarded, guard_tokens, qualified = [], [], set()
     for student_id in sorted(student_ids):
         student = await db.student_profiles.find_one({'id': student_id, 'barn_id': context['barn_id']}, {'_id': 0})
+        if student and student_id in resolved_statuses:
+            student = {**student, 'minor_status': minors._stricter(student.get('minor_status'), resolved_statuses[student_id])}
+        adult = bool(student) and minor_status_for_student(student) == 'adult'
+        if adult and ended_adults:
+            continue
         if not student or student.get('deleted_at') or student.get('archived_at') or student.get('status') in {'deleted', 'inactive', 'archived'}:
             deny()
-        if student_id in resolved_statuses:
-            student = {**student, 'minor_status': minors._stricter(student.get('minor_status'), resolved_statuses[student_id])}
-        if minor_status_for_student(student) == 'adult':
+        if adult:
             continue
         guarded.append(student)
         links, consents = await load_guardian_minor_authority_rows(db, barn_id=context['barn_id'], student_profile_ids=[student_id], workflow=WORKFLOW_MESSAGING)
@@ -191,7 +195,7 @@ async def authorize_minors(db, user, context, row, people):
 def on_it_themselves(user, row):
     """Whether the reader wrote the message, was sent it or takes part in it, not only as somebody's guardian."""
     return (row.get('from_user_id') == user['id'] or row.get('to_user_id') == user['id']
-            or user['id'] in identifiers(row.get('participant_user_ids')))
+            or user['id'] in identifiers(row.get('participant_user_ids'), most=None))
 
 
 async def authorize_row(db, user, context, row):
