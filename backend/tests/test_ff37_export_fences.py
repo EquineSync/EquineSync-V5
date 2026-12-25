@@ -306,6 +306,9 @@ def test_an_assignment_names_its_provider_and_role_not_an_account(on_mongo):
 # The export's context carries the read and generation times with microseconds. They are fixed here to an instant
 # whose digits hold the draft's number (40.688809), so the check below must tell that number from a longer one.
 CLOCK = datetime(2026, 12, 25, 9, 32, 40, 688809, tzinfo=timezone.utc)
+# The draft's number as a value of its own (a JSON number, a sheet cell, a word of the PDF), not digits inside a
+# longer number such as those seconds.
+DRAFT_NUMBER = re.compile(r"(?<![\d.])0\.680*(?!\d)")
 
 
 def test_an_ai_draft_export_has_no_confidence_column_or_number(on_mongo, monkeypatch):
@@ -317,7 +320,7 @@ def test_an_ai_draft_export_has_no_confidence_column_or_number(on_mongo, monkeyp
         texts = []
         for name, call in paths("automation_suggestions"):
             text = text_of(await call(api))
-            assert "confidence" not in text.lower() and "0.68" not in text, name
+            assert "confidence" not in text.lower() and not DRAFT_NUMBER.search(text), name
             texts.append(text)
         assert any(CLOCK.isoformat() in text for text in texts)   # the fixed instant is in a released file
         module = (await api.get("/api/feature-modules/ai-automation")).json()["module"]
