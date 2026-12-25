@@ -7,6 +7,7 @@ import {
   UtensilsCrossed, Pill, Hammer, Stethoscope, Activity, Sparkles, Calendar,
   Trees, BedDouble, Circle,
 } from "lucide-react";
+import { SHARED_TASK, SHARED_TASK_NOTE } from "../lib/sharedTaskNote";
 
 const CATEGORY_META = {
   feed:        { label: "Feeding",    icon: UtensilsCrossed },
@@ -80,6 +81,7 @@ const detailsFor = (ev) => {
   if (followUp) lines.push(`next due ${followUp}`);
   if (snap.notes) lines.push(snap.notes);
   if (ev.notes_state === "under_review") lines.push(UNDER_REVIEW);  // owner transparency T4
+  if (ev.notes_state === SHARED_TASK) lines.push(SHARED_TASK_NOTE);  // G-067
   return lines;
 };
 

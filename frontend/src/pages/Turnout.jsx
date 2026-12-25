@@ -142,7 +142,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
   const frozen = busy || Boolean(pending) || scope.locked;
   const saveLabel = isException ? "Save exception" : anyHeld ? "Save turnout record" : "Save completed move";
   const noteHorse = ids.length === 1 ? ids[0] : null;  // the staff-note link needs one horse
-  const textField = (label, value, setValue) => <div className="mt-3"><label className="block text-sm">{label}<textarea className="block w-full rounded-lg border p-2 mt-1" value={value} maxLength={1500} required disabled={frozen} onChange={event => setValue(event.target.value)} /></label><OwnerReadsHint horseId={noteHorse} /></div>;
+  const textField = (label, value, setValue) => <div className="mt-3"><label className="block text-sm">{label}<textarea className="block w-full rounded-lg border p-2 mt-1" value={value} maxLength={1500} required disabled={frozen} onChange={event => setValue(event.target.value)} /></label><OwnerReadsHint horseId={noteHorse} horseCount={ids.length} /></div>;
   return <form onSubmit={save} className="mt-3 border rounded-xl p-4" aria-label={isException ? "Record turnout exception" : "Record actual turnout move"}>
     <h3 className="font-medium">{isException ? "Record What Happened" : "Confirm Turnout Move"}</h3>
     {recoveryOnly && <p role="status" className="text-sm mt-2">Review your retained input for this exact occurrence. Private restoration does not record a move or change the plan.</p>}
@@ -204,7 +204,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
       </fieldset>}
     </>}
     {needsExplanation && <>{textField("Determination", determination, setDetermination)}{textField("Action taken", action, setAction)}{textField("Reason", reason, setReason)}</>}
-    <div className="mt-3"><label className="block text-sm">Additional notes (optional)<textarea className="block w-full rounded-lg border p-2 mt-1" maxLength={1500} value={note} disabled={frozen} onChange={event => setNote(event.target.value)} /></label><OwnerReadsHint horseId={noteHorse} /></div>
+    <div className="mt-3"><label className="block text-sm">Additional notes (optional)<textarea className="block w-full rounded-lg border p-2 mt-1" maxLength={1500} value={note} disabled={frozen} onChange={event => setNote(event.target.value)} /></label><OwnerReadsHint horseId={noteHorse} horseCount={ids.length} /></div>
     <div className="flex flex-wrap gap-2 mt-3">
       {held && !isException && <p role="status" className="w-full text-sm text-equine-clay"
         data-testid={`turnout-held-${task.id}`}>

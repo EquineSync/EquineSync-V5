@@ -349,7 +349,9 @@ async def ask(db, user: Dict[str, Any], horse_id: str, body: Dict[str, Any], *, 
     if collection == PROVIDER_ROWS:
         row.update(await _provider_part(db, horse, record_id, body.get("result_version")))
     else:
-        row.update(await _barn_part(db, horse, collection, record_id, body))
+        from core import shared_visit_records   # G-071: the entry as this requester was shown it
+        reader = user if collection == shared_visit_records.VET else None
+        row.update(await _barn_part(db, horse, collection, record_id, body, reader=reader))
     if row["status"] == UNRESOLVED:   # nobody here can review it: asking the same again is the one already kept
         kept = await db[COLLECTION].find_one(
             {"requested_by_user_id": user["id"], "collection": collection, "record_id": record_id, "horse_id": horse_id,
@@ -463,8 +465,12 @@ async def _changed_while_saving(db, row: Dict[str, Any]) -> bool:
     return bool(entry) and cc.version(entry) != row.get("record_version")
 
 
-async def _barn_part(db, horse: Dict[str, Any], collection: str, record_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    entry = await db[collection].find_one({"id": record_id, "horse_id": horse["id"]}, {"_id": 0})
+async def _barn_part(db, horse: Dict[str, Any], collection: str, record_id: str, body: Dict[str, Any], *,
+                     reader: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from core import shared_visit_records as svr
+    here = {"id": record_id, "horse_id": horse["id"]}
+    # G-071: a vet visit for several horses is stored once, under its first horse; the owner of any horse on it asks
+    entry = await db[collection].find_one(svr.listing_every_horse(here) if collection == svr.VET else here, {"_id": 0})
     if not entry or entry.get("correction_state") == cc.WRONG_HORSE or entry.get(cc.REMOVED_COPY):
         raise HTTPException(404, "Record not found")   # read as removed, or not this horse's
     if entry.get("correction_state") in cc.MARKED:
@@ -474,7 +480,15 @@ async def _barn_part(db, horse: Dict[str, Any], collection: str, record_id: str,
         raise HTTPException(422, NOT_A_KIND)
     part: Dict[str, Any] = {"kind": kind, "barn_id": entry.get("barn_id"), "record_version": cc.version(entry)}
     if kind == TYPED_WRONG:
-        part["changes"] = _changes(collection, entry, body.get("changes"))
+        # G-071: what the request differs from is the entry as the requester (``reader``) reads it: this horse, which
+        # they may ask about, and their own horses. On a visit shared with another family's horse its held fields read
+        # as held, so a request is never refused for matching a value the requester was not shown: the refusal would
+        # say what that value is.
+        seen = entry
+        if reader is not None:
+            mine = await svr.own_horses_on(db, reader, [entry], horse.get("barn_id")) | {horse["id"]}
+            seen = svr.for_reader(entry, mine, collection, prefer=horse["id"])
+        part["changes"] = _changes(collection, seen, body.get("changes"))
     elif kind == MARKING:
         if body.get("state") not in cc.MARKED:
             raise HTTPException(422, cc.NOT_A_MARK)
@@ -703,8 +717,10 @@ def _cant_apply(row: Dict[str, Any], entry: Dict[str, Any], horse: Optional[Dict
     """Why a waiting barn request can never be applied as asked, or "" when it can: its entry is no longer on the
     request's horse ("merged": a duplicate merge moved the entry to the profile that was kept, CodeRabbit on #1702);
     its horse has left the barn that entered the entry ("moved"); or the entry changed since it was asked
-    ("changed", 14a)."""
-    if entry.get("horse_id") != row.get("horse_id"):
+    ("changed", 14a). A visit for several horses is on each of them (G-071): its ``horse_ids`` count, as a merge
+    rewrites them too."""
+    others = entry.get("horse_ids")
+    if row.get("horse_id") not in {entry.get("horse_id"), *(others if isinstance(others, list) else [])}:
         return "merged"
     if horse and entry.get("barn_id") != horse.get("barn_id"):
         return "moved"
@@ -811,14 +827,33 @@ async def sees_as_decider(db, user: Dict[str, Any], row: Dict[str, Any]) -> bool
     return bool(entry and horse and not _fenced(user, horse) and cc.refusal(user, entry, horse) is None)
 
 
+async def _fenced_on_the_visit(db, user: Dict[str, Any], entry: Dict[str, Any]) -> bool:
+    """FD-27, as the correction reads the entry (routes/care.py, _clinical_row): one naming a horse whose owner removed
+    this member of staff is closed to their corrections under every horse on it."""
+    from core import shared_visit_records as svr
+    from core.horse_scope import fenced_horse_ids
+    return bool(set(await fenced_horse_ids(db, user)) & set(svr.named_horses(entry)))
+
+
 async def for_decider(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
     out = await _shown(db, row, limited=False)
     out.update(requested_by_name=row.get("requested_by_name"), requested_as=row.get("requested_as"),
                record_version=row.get("record_version"),
                can_decide=row.get("status") == PENDING and row.get("route") in (BARN, PROVIDER))
     if row.get("collection") in BARN_ROWS:
-        entry, _horse = await _entry_and_horse(db, row)
+        entry, horse = await _entry_and_horse(db, row)
         out["changed_since"] = bool(entry) and cc.version(entry) != row.get("record_version")
+        # 3b, the screen half: how much of the request this reader may apply, judged on its horse as applying it is. A
+        # marking labels every horse's record, so it needs ALL.
+        level = await cc.apply_level(db, user, row["collection"], entry, horse) \
+            if entry and out["can_decide"] and barn_scope.is_barn_staff(user) else None
+        if level and await _fenced_on_the_visit(db, user, entry):
+            level = None
+        only_held = row.get("kind") == MARKING or cc.asks_only_held(row["collection"], row.get("changes"))
+        if level == cc.SHARED and only_held:
+            level = None   # someone with the request's horse alone may decline it, not apply it
+        if level:
+            out["can_apply"] = level
     return out
 
 
@@ -1005,23 +1040,38 @@ async def forget_person(db, uid: str) -> None:
 async def to_apply(db, user: Dict[str, Any], collection: str, entry: Dict[str, Any], horse: Optional[Dict[str, Any]],
                    request_id: Any, *, now: str) -> Dict[str, Any]:
     """The request a correction or marking of ``entry`` answers. It must still wait, and the entry must be as it was when
-    asked (14a): otherwise it goes stale, its requester is told, and nothing is written."""
-    refused = cc.refusal(user, entry, horse)
-    if refused:
-        raise HTTPException(403, refused)
+    asked (14a): otherwise it goes stale, its requester is told, and nothing is written. On a visit for several horses
+    it is judged on the horse it was asked from, whose people apply it (3b), so they get this far."""
     row = await db[COLLECTION].find_one({"id": request_id, "collection": collection, "record_id": entry["id"]},
                                         {"_id": 0}) if isinstance(request_id, str) else None
+    asked_on = await cc.asked_horse(db, row, horse)
+    refused = cc.refusal(user, entry, horse)
+    if refused and (asked_on is horse or cc.refusal(user, entry, asked_on)):
+        raise HTTPException(403, refused)
     if not row:
         raise HTTPException(404, NOT_FOUND)
     if row.get("route") != BARN:
         raise HTTPException(409, NOBODY_DECIDES)
     if row.get("status") != PENDING:
         raise HTTPException(409, NOT_WAITING)
-    why = _cant_apply(row, entry, horse)   # merged onto another profile, or changed since it was asked
+    why = _cant_apply(row, entry, asked_on)   # merged onto another profile, its horse moved, or changed since asked
     if why:
         await went_stale(db, [row], now=now, because=None if why == "changed" else why)
         raise HTTPException(409, MERGED_FOR_THE_DECIDER if why == "merged" else STALE_FOR_THE_DECIDER)
-    return row
+    return row   # who may write it is checked by the write itself (clinical_corrections.correct and mark)
+
+
+async def as_its_asker_reads(db, request: Dict[str, Any], collection: str, entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The entry as the request's asker reads it (G-071). A vet visit shared with another family's horse reads held for
+    them, and their request was read against what they were shown (``_barn_part``), so whether it now reads as they
+    asked (``as_asked``) is judged on that too: a held field never reads as asked, whatever is stored."""
+    from core import shared_visit_records as svr
+    asked_on = request.get("horse_id")
+    if collection != svr.VET or not svr.shared_for(entry, {asked_on}):
+        return entry
+    asker = await db.users.find_one({"id": request.get("requested_by_user_id")}, {"_id": 0})
+    mine = (await svr.own_horses_on(db, asker, [entry], entry.get("barn_id")) if asker else set()) | {asked_on}
+    return svr.for_reader(entry, mine, collection, prefer=asked_on)
 
 
 def as_asked(request: Dict[str, Any], result: str, entry: Dict[str, Any]) -> bool:

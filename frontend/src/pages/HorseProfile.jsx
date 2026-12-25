@@ -307,7 +307,7 @@ function HorseProfileBody({id,user}) {
       {/* FF-06-R008-A: each entry's label and history, and Correct or Mark where the server allows it. */}
       {tab === "Health" && <StaffCorrectionRequestsProvider><List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => isRemoved(v) ? <Row title={REMOVED_LINE} /> : <Row title={<>{v.title}<CorrectionLabel row={v} /></>} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)}>
         <CorrectionHistory row={v} fields={VET_FIELDS} />
-        <CorrectionActions row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
+        <CorrectionActions row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} horseId={id} />
         <RowCorrectionRequests row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
       </Row>} /></StaffCorrectionRequestsProvider>}
       {tab === "Injuries" && <StaffCorrectionRequestsProvider><List items={injuries} failed={failedLists.injuries} onRetry={retry} render={(i) => isRemoved(i) ? <Row title={REMOVED_LINE} /> : <Row title={<>{i.title}<CorrectionLabel row={i} /></>} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>}>

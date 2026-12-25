@@ -337,6 +337,23 @@ def test_a_summary_built_before_updates_were_limited_to_their_readers_is_stale_a
     assert [j["id"] for j in client.get(ROOT + "/jobs?subject=h1").json()["jobs"]] == [new]
 
 
+def test_a_summary_built_before_shared_vet_visits_were_held_is_stale_and_the_next_ask_rebuilds(on):
+    """G-071: a week built under FF-11-R005's rule, before a vet visit for several horses read "Vet visit" for a
+    reader who may not read every horse on it, may hold the whole visit's title in its sources and its points."""
+    from core.ai_cited_summaries import CONTEXT_KEY
+    db, _extractor, client = setup()
+    old = _prepare(client, "week-request-old")
+    for row in db.ai_draft_jobs.rows:
+        if row.get("id") == old:
+            row[CONTEXT_KEY]["source_rule"] = "ff11-r005-published-audience"
+    refused = client.get(f"{ROOT}/jobs/{old}")
+    assert refused.status_code == 409 and "June was a star" not in refused.text
+    assert client.get(f"/api/ai/draft-jobs/{old}/original-source").status_code == 409
+    assert client.get(ROOT + "/jobs?subject=h1").json()["jobs"] == []
+    new = _prepare(client, "week-request-new")
+    assert client.get(f"{ROOT}/jobs/{new}").status_code == 200
+
+
 def test_a_replay_does_not_bring_back_a_summary_built_before_updates_were_limited_to_their_readers(on):
     db, _extractor, client = setup()
     ctx = client.get(ROOT + "/context?subject=h1").json()

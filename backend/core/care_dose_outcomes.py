@@ -250,6 +250,8 @@ async def _tell(db, task: Mapping[str, Any], completion: Mapping[str, Any], user
     removed = await _removed(db, horses)
     payload = task.get("payload") or {}
     # Never the task's own title: it is free text and can name horses a recipient is not told about (#1508 review).
+    # The medicine is one typed line for every horse on the task too, so it can name another horse's treatment: only
+    # barn management and anyone told about every horse on the task read it (G-067); anyone else reads "a medication".
     medicine = str(payload.get("med_name") or "a medication")[:80]
     recorder = str(user.get("full_name") or "Barn staff")
     stamp = completion.get("server_received_at") or datetime.now(timezone.utc).isoformat()
@@ -282,7 +284,8 @@ async def _tell(db, task: Mapping[str, Any], completion: Mapping[str, Any], user
     for uid, link in sorted(told.items()):
         theirs = about.get(uid) or []
         names = ", ".join(h.get("name") or "a horse" for h in theirs) or "a horse"
-        title = f"Medication error recorded: {medicine} for {names}"
+        every = uid in management or set(horse_ids) <= {h.get("id") for h in theirs}
+        title = f"Medication error recorded: {medicine if every else 'a medication'} for {names}"
         ids = horse_ids if uid in management else [h["id"] for h in theirs if h.get("id")]
         try:
             await _notify(db, uid, event_id=completion["id"], barn_id=barn_id, title=title, summary=summary,

@@ -100,7 +100,7 @@ const staff = (requests, row = { ...injury, can_correct: true }, fields = INJURY
   </StaffCorrectionRequestsProvider>);
 };
 const forStaff = { ...waiting, requested_by_name: "Owner O", requested_as: "guardian", can_decide: true, changed_since: false,
-  attachments: [{ id: "att_1", filename: "photo.pdf" }] };
+  can_apply: "all", attachments: [{ id: "att_1", filename: "photo.pdf" }] };
 
 test("staff read who asked, what and why, and correct from it: the form starts from the asked values", async () => {
   staff([forStaff]);
@@ -273,4 +273,48 @@ test("FF-31-R002 PR C: a withheld evidence file shows in words, with nothing to 
   expect(screen.getByTestId("correction-request-file-att_1")).toHaveTextContent("photo.pdf");
   fireEvent.click(screen.getByTestId("correction-request-correct-ccr_1"));
   expect(screen.getByTestId("correction-evidence")).toHaveValue("/api/clinical-correction-requests/ccr_1/evidence/att_1");
+});
+
+// 3b: each request says how much of it this reader may apply (can_apply), judged on its horse; the row's own flag, which
+// is judged from the page's horse, doesn't decide it.
+const sharedVisit = { id: "v1", horse_id: "h1", horse_ids: ["h1", "h2"], title: "Floats", date: "2026-11-02", type: "dental",
+  vet_name: "Dr Vale", notes: "Rasped", cost: 450, can_correct: true, can_apply: "all" };
+const vetRequest = { ...forStaff, collection: "vet_records", record_id: "v1", changes: { vet_name: "Dr Vail" } };
+const formFields = () => VET_FIELDS.map(([k]) => k).filter((k) => screen.queryByTestId(`correction-field-${k}`));
+
+test("3b: a request at 'shared' is corrected with only the type, date and vet, and offers no Mark", async () => {
+  staff([{ ...vetRequest, can_apply: "shared" }], sharedVisit, VET_FIELDS, "vet-records");
+  const correct = await screen.findByTestId("correction-request-correct-ccr_1");
+  expect(screen.queryByTestId("correction-request-mark-ccr_1")).toBeNull();
+  fireEvent.click(correct);
+  expect(formFields().sort()).toEqual(["date", "type", "vet_name"]);
+  expect(screen.getByTestId("correction-field-vet_name")).toHaveValue("Dr Vail");
+  fireEvent.change(screen.getByTestId("correction-reason"), { target: { value: "The invoice" } });
+  fireEvent.click(screen.getByTestId("correction-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0]).toEqual(["/vet-records/v1/correction", expect.objectContaining({
+    changes: { vet_name: "Dr Vail" }, request_id: "ccr_1" })]);
+  expect(api.post.mock.calls[0][1]).not.toHaveProperty("horse_id");
+});
+
+test("3b: a request at 'all' is corrected with every field, or marked", async () => {
+  staff([vetRequest], { ...sharedVisit, can_apply: "shared" }, VET_FIELDS, "vet-records");
+  expect(await screen.findByTestId("correction-request-mark-ccr_1")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("correction-request-correct-ccr_1"));
+  expect(formFields()).toEqual(VET_FIELDS.map(([k]) => k));
+});
+
+test("3b: a request with no can_apply offers Decline only, whatever the row says", async () => {
+  const { can_apply: _ignored, ...asked } = vetRequest;
+  staff([asked], sharedVisit, VET_FIELDS, "vet-records");
+  expect(await screen.findByTestId("correction-request-decline-ccr_1")).toBeInTheDocument();
+  expect(screen.queryByTestId("correction-request-correct-ccr_1")).toBeNull();
+  expect(screen.queryByTestId("correction-request-mark-ccr_1")).toBeNull();
+});
+
+test("3b: a marking request at 'all' is marked, never corrected", async () => {
+  staff([{ ...vetRequest, kind: "marking", state: "duplicate", changes: undefined }], { ...sharedVisit, can_correct: false,
+    can_apply: undefined }, VET_FIELDS, "vet-records");
+  expect(await screen.findByTestId("correction-request-mark-ccr_1")).toBeInTheDocument();
+  expect(screen.queryByTestId("correction-request-correct-ccr_1")).toBeNull();
 });
