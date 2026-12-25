@@ -45,7 +45,7 @@ def guardian(c, name):
 def on(ctx, monkeypatch):
     """The rider is an adult with their own login (role "rider") and two guardians still linked from before 18."""
     c = ctx
-    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",practice")
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",practice,rider_programs")
     c.profile = c.key + "-profile"
     c.db.student_profiles.insert_one({"id": c.profile, "barn_id": c.barn, "minor_status": "adult", "status": "active",
                                       "linked_user_id": c.payer})
@@ -107,19 +107,34 @@ def test_a_guardian_cancels_an_adult_riders_lesson_only_until_the_rider_takes_ov
 
 @pytest.mark.parametrize("path", ["/my-lessons", "/lessons", "/riders/{rider}/profile"])
 def test_when_who_pays_cannot_be_read_a_guardian_is_refused_and_shown_nothing(on, monkeypatch, path):
-    """Not an empty list and not "not found": either would tell a guardian who still has access that they have none."""
+    """Not an empty list, "not found", or a page with a part missing: each would tell a guardian who still has access
+    that they have none. A page asks who pays more than once, so each of its reads fails here in turn, alone."""
     from core import rider_billing
     c = on
     upcoming(c)
     path = path.format(rider=c.rider)
-    assert c.call("GET", path, role="mum").status_code == 200
+    real, asked, failing = rider_billing.accepted_payers, [], []
 
-    async def down(db, barn_id, student):
-        raise AutoReconnect("synthetic outage")
-    monkeypatch.setattr(rider_billing, "accepted_payers", down)
-    refused = c.call("GET", path, role="mum")
-    assert (refused.status_code, refused.json()) == (503, {"detail": UNREADABLE})
-    assert c.call("GET", path, role="rider").status_code == 200  # the rider's own access never asks who pays
+    async def payers(db, barn_id, student):
+        asked.append(student["id"])
+        if len(asked) in failing:
+            raise AutoReconnect("synthetic outage")
+        return await real(db, barn_id, student)
+    monkeypatch.setattr(rider_billing, "accepted_payers", payers)
+    whole = ok(c.call("GET", path, role="mum"))
+    if path.endswith("/profile"):
+        assert whole["rider_program"] == {"can_manage": False, "current": None}  # its own check of the family counts too
+    reads = len(asked)
+    assert reads and set(asked) == {c.profile}
+    answers = []
+    for nth in range(1, reads + 1):
+        asked.clear()
+        failing[:] = [nth]
+        refused = c.call("GET", path, role="mum")
+        answers.append((nth, refused.status_code, refused.json()))
+    assert answers == [(nth, 503, {"detail": UNREADABLE}) for nth in range(1, reads + 1)]
+    failing[:] = range(1, 100)
+    assert c.call("GET", path, role="rider").status_code == 200  # the rider's own access never depends on who pays
 
 
 @pytest.mark.parametrize("error, raised", [

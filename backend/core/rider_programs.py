@@ -285,7 +285,9 @@ async def progress(db, user, rider_id, *, previous=None):
             await rider_profile._reader_rider(
                 store, person, rider_id, staff_roles=rider_access.RIDER_MANAGE_ROLES
             )
-        except HTTPException:
+        except HTTPException as error:
+            if error.status_code == 503:  # it couldn't be checked, which isn't "not found"
+                raise
             denied()
         rider = await _rider(store, person, rider_id)
         student = await _student(store, rider)

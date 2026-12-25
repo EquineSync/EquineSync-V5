@@ -185,7 +185,9 @@ async def riders_they_may_ask_for(db, user, rider_ids: List[str]) -> List[str]:
     for rider_id in rider_ids:
         try:
             await _rider_to_ask_for(db, user, rider_id)
-        except HTTPException:
+        except HTTPException as error:
+            if error.status_code == 503:  # it couldn't be checked, which isn't "may not": the page is refused
+                raise
             continue
         allowed.append(rider_id)
     return allowed
