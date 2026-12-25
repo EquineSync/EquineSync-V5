@@ -614,6 +614,18 @@ def test_an_asker_who_could_no_longer_ask_is_no_longer_answered(on, change):
     assert (answers(c), stored(c), open_for(c), pointed(c)) == ([], before, [], [])
 
 
+def test_a_question_the_trainer_can_no_longer_answer_is_not_called_open(on):
+    """The guardian still reads the lesson, but their link no longer covers messages, so the trainer can't answer them."""
+    c = on
+    guardian = login(c, "guardian", "parent")
+    profile, young = minor(c, guardian)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    asked(c, lesson, purchase, role="guardian")
+    assert (state(c, purchase, "guardian"), len(open_for(c))) == ([("open", None)], 1)
+    c.db.guardian_links.update_one({"id": c.key + "-link"}, {"$set": {"authority_scopes": ["LESSON_PARTICIPATION"]}})
+    assert (state(c, purchase, "guardian"), open_for(c)) == ([(None, None)], [])
+
+
 def withheld(c, guardian, profile):
     """An open protected report about this guardian, naming the minor: they get no message about them (HLF-115)."""
     from core.safeguarding import REPORT_OPEN, REPORTS_COLLECTION

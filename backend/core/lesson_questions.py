@@ -23,12 +23,12 @@ before the send it asks the shared contact check Messages uses (message_recipien
 restriction, block and minor gates without writing), and the send repeats them. A refusal at either is this page's one
 sentence; one at the send keeps what its gate wrote. A contact restriction keeps a trainer from the minor, who is
 never a party here, so one naming the lesson's trainer stops neither the guardian's question nor its answer. My Lessons
-offers the control by the asker rule and the lesson's trainer only, so it never shows whether a block stands. Two
-additive keys link them:
+offers the control by the asker rule, the lesson's trainer and the send's guardian gate (links and ages only), so it
+never shows whether a block stands. Two additive keys link them:
 ``lesson_question`` on the question and ``lesson_question_answer`` on the answer (an older app shows both as ordinary
 conversations). A trainer can't reply inside a family's conversation (participant_inbox allows participants only), so
-they answer from the question on their Lessons page. The first answer from the addressed trainer makes the question
-Answered; a later one is an ordinary message. Once the addressed trainer no longer teaches the lesson or is no longer a
+they answer from the question on their Lessons page. A question takes one answer, from the addressed trainer, which
+makes it Answered. Once the addressed trainer no longer teaches the lesson or is no longer a
 current trainer here, the question reads as not answered, and Ask Trainer reaches the lesson's current trainer.
 A refusal is one sentence that gives no reason.
 """
@@ -155,6 +155,12 @@ async def asker(db, user, rider: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _stands(question: Dict[str, Any], who: Optional[Dict[str, Any]]) -> bool:
+    """Whether its asker could still ask on the ground they asked on. Otherwise the trainer can't answer it
+    (``_asker_now``), so it isn't called open and doesn't hold back a new one."""
+    return bool(who) and who['relation'] == question[QUESTION].get('relation')
+
+
 async def _other_guardians(db, barn_id: str, who: Dict[str, Any], asker_id: Any) -> List[str]:
     """The guardians besides the asker whom a message naming this minor must carry: those participant_inbox.authorize_row
     requires before it shows one (every guardian qualified to message for them, less any withheld by a protected report).
@@ -250,7 +256,7 @@ async def ask(db, user, payload: Dict[str, Any], request) -> Dict[str, Any]:
             _refuse()
         latest, settled = await _latest(db_, user_, [lesson['id']])
         earlier = latest.get((row['id'], lesson['id']))
-        if earlier and earlier['id'] not in settled and earlier.get('to_user_id') == str(trainer['id']):
+        if earlier and earlier['id'] not in settled and earlier.get('to_user_id') == str(trainer['id']) and _stands(earlier, who):
             _refuse()  # one open question about a use at a time, as the page offers it
         contact = await contacts.preview_contact(db_, user_, trainer, 'trainer', None)
         if contact is None:
@@ -296,7 +302,7 @@ async def _asker_now(db, barn_id: str, question: Dict[str, Any], lesson: Dict[st
     if not person or not rider or not await current_facility_memberships(db, person, barn_id):
         return None, None
     who = await asker(db, {**person, 'barn_id': barn_id}, rider)
-    return (person, who) if who else (None, None)
+    return (person, who) if _stands(question, who) else (None, None)
 
 
 async def answer(db, user, question_id: str, payload: Dict[str, Any], request) -> Dict[str, Any]:
@@ -383,18 +389,19 @@ async def mark_uses(db, user, allowances: List[Dict[str, Any]]) -> None:
         if trainer_id not in teachers:
             teachers[trainer_id] = await _current_teacher(db, user, lesson) is not None
         here = teachers[trainer_id]
+        key = lesson.get('rider_id')
+        if key not in riders:
+            rider = await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0})
+            riders[key] = rider and await asker(db, user, rider)
         q = latest.get((row['id'], lesson['id']))
         state = None
         if q is not None:
             if q['id'] in answered:
                 state = ANSWERED
-            else:
+            elif _stands(q, riders[key]):
                 state = OPEN if here and q.get('to_user_id') == trainer_id else NOT_ANSWERED
+        if state:
             use['question'] = state
-        key = lesson.get('rider_id')
-        if key not in riders:
-            rider = await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0})
-            riders[key] = rider and await asker(db, user, rider)
         if here and riders[key] and state != OPEN:
             if (key, trainer_id) not in passes:
                 others = await _other_guardians(db, resolve_barn_id(user), riders[key], user['id'])
