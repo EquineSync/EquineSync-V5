@@ -243,14 +243,19 @@ def test_only_the_trainer_asked_answers_and_only_while_they_teach_the_lesson(on)
 
 
 def test_a_trainer_whose_membership_ended_can_neither_answer_nor_be_asked(on):
+    """About a second use, which nobody has asked about: on the first, the waiting question alone would refuse another."""
     c = on
     purchase, lesson = used(c)
+    another = c.lesson("2026-03-03T10:00:00-06:00")
+    ok(c.complete(another))
     question = asked(c, lesson, purchase)
+    assert state(c, purchase) == [("open", None), (None, True)]
     c.db.account_memberships.update_one({"id": c.trainer + "-membership"}, {"$set": {"membership_status": "ended"}})
+    assert state(c, purchase) == [("not_answered", None), (None, None)]
     late = answer(c, question)
     assert (late.status_code, late.json().get("detail")) == (403, ANSWER_REFUSED)
     assert answers(c) == []
-    refused = ask(c, lesson, purchase, body="Anyone there?")
+    refused = ask(c, another, purchase, body="Anyone there?")
     assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
     assert len(questions(c)) == 1
 
