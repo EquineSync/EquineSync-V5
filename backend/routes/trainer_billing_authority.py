@@ -140,7 +140,9 @@ def build_router(*, db, get_current_user):
             # Turning 18 PR 3 (#1672): the rider's own acceptance may end a guardian link (IDENTITY_FEATURES=
             # billing_takeover_ends_link); the acceptance stands whatever that finds.
             from core import billing_takeover
-            await billing_takeover.after_acceptance(db, barn_id=resolve_barn_id(user), payer_user_id=user['id'])
+            # The agreement's own barn (the lead on #2307, 8061504833), read as respond just found it.
+            agreement = await db[tba.AGREEMENTS].find_one({'id': agreement_id}, {'_id': 0, 'barn_id': 1}) or {}
+            await billing_takeover.after_acceptance(db, barn_id=agreement.get('barn_id'), payer_user_id=user['id'])
         return answer
 
     @router.post('/agreements/{agreement_id}/withdraw')
