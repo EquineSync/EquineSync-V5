@@ -117,7 +117,7 @@ function MaintenanceWork({ caps }) {
       {caps.can_report && <ReportForm caps={caps} preset={preset} onReported={load} />}
       <section aria-label={caps.can_work ? "Work list" : "My reports"} className="space-y-3">
         <div className="flex items-center gap-3">
-          <h2 className="font-display text-2xl text-equine-ivory">{caps.can_work ? "Work list" : "My reports"}</h2>
+          <h2 className="font-display text-2xl text-equine-ink">{caps.can_work ? "Work list" : "My reports"}</h2>
           <label className="text-sm text-equine-inkMuted">Show
             <select value={scope} onChange={(e) => setScope(e.target.value)} className="ml-2">
               <option value="open">Open</option><option value="closed">Resolved and closed</option><option value="all">All</option>
@@ -243,7 +243,7 @@ export function ReportForm({ caps, preset, onReported }) {
   const options = form.kind === "place" ? null : (targets?.[form.kind] || (preset?.kind === form.kind ? [preset] : []));
   return (
     <form onSubmit={submit} aria-label="Report a problem" className="space-y-2 border rounded p-4">
-      <h2 className="font-display text-2xl text-equine-ivory">Report a problem</h2>
+      <h2 className="font-display text-2xl text-equine-ink">Report a problem</h2>
       {offerPreset && (
         <p role="status" data-testid="draft-kept">
           Your unsent report is still here.
@@ -338,7 +338,7 @@ function FacilityContacts() {
   const who = (c) => (c ? `${c.name}${c.source === "default" ? " (default)" : ""}` : "nobody");
   return (
     <section aria-label="Facility contacts" className="space-y-2" data-testid="facility-contacts">
-      <h2 className="font-display text-2xl text-equine-ivory">Facility contacts</h2>
+      <h2 className="font-display text-2xl text-equine-ink">Facility contacts</h2>
       {error && <p role="alert">{error}</p>}
       <p className="text-sm">A utility failure tells both at once, in the app: primary {who(data?.primary)}, backup {who(data?.backup)}.
         {data?.primary_named_not_current ? ` ${data.primary_named_not_current} is no longer here; the default stands in.` : ""}
@@ -384,7 +384,7 @@ function Teams() {
   };
   return (
     <section aria-label="Teams" className="space-y-2">
-      <h2 className="font-display text-2xl text-equine-ivory">Teams</h2>
+      <h2 className="font-display text-2xl text-equine-ink">Teams</h2>
       {error && <p role="alert">{error}</p>}
       <ul>{(data?.teams || []).map((t) => <li key={t.id}>{t.name}{t.archived ? " (archived)" : ""}: {t.members.map((m) => m.name).join(", ") || "no members"}</li>)}</ul>
       <label className="block">Team for anything without its own team
@@ -432,7 +432,7 @@ function Visits({ openIssues }) {
   };
   return (
     <section aria-label="Work visits" className="space-y-2">
-      <h2 className="font-display text-2xl text-equine-ivory">Work visits</h2>
+      <h2 className="font-display text-2xl text-equine-ink">Work visits</h2>
       <p className="text-sm text-equine-inkMuted">A visit groups open issues with a time, materials and an access plan. Finishing a visit resolves nothing: each issue is resolved on its own.</p>
       {message && <p role="status">{message}</p>}
       <ul>{visits.map((v) => (
