@@ -1,0 +1,41 @@
+{
+ "head": "3daaffea6c438b32fd35eb5524a6614e3b6bdc45",
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_billing_takeover_ends_link.py"
+ ],
+ "tests": {
+  "ends": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_once_the_rider_takes_over_the_billing_a_guardian_who_pays_nothing_is_ended"
+  }
+ },
+ "controls": [
+  {
+   "id": "C-import-unused",
+   "file": "backend/core/billing_takeover.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport re as _kit_unused\n",
+   "test": "ends",
+   "expect": "passed"
+  },
+  {
+   "id": "C-import-broken",
+   "file": "backend/core/billing_takeover.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport fault_kit_no_such_module\n",
+   "test": "ends",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "N1",
+   "file": "backend/core/billing_takeover.py",
+   "old": "            stops[key] = bool(await rider_billing.guardian_stops(db, key[0], profile, key[1]))\n",
+   "new": "            stops[key] = False\n",
+   "test": "ends"
+  }
+ ]
+}
