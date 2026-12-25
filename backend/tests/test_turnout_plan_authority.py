@@ -19,7 +19,8 @@ from test_turnout_truth import run
 pytestmark = pytest.mark.requires_mongo
 
 SWITCH = "CARE_TURNOUT_EXCEPTIONS_ENABLED"
-REFUSAL = ("Only someone who decides this horse's turnout can change where it goes, its group, gear or bring-in "
+# Recommended for the card (8055598049): a turnout task can link one horse, several or none.
+REFUSAL = ("Only someone who decides turnout can change this task's destination, group, gear or bring-in "
            "instruction. You can still record what happened.")
 PLAN = {"paddock": "Pasture A", "group": "Mares", "gear": ["Fly mask"], "bring_in_instruction": "In by 5 PM"}
 PEOPLE = {
@@ -66,7 +67,8 @@ def client_for(app):
 def _refused(response):
     assert response.status_code == 403, response.text
     detail = response.json().get("detail") or {}
-    assert detail.get("code") == "turnout_plan_authority", detail
+    # The sentence sits in detail beside the code, where the app's refusal helpers read it (detail.message).
+    assert isinstance(detail, dict) and detail.get("code") == "turnout_plan_authority", detail
     assert detail.get("message") == REFUSAL, detail
 
 
@@ -113,17 +115,47 @@ def test_a_groom_cannot_change_a_planned_field_and_nothing_is_stored(_require_mo
     run(check)
 
 
-def test_a_payload_that_leaves_a_planned_field_out_removes_it_and_is_a_change(_require_mongo, monkeypatch):
+# 8055598049, addition 1: a planned key left out is never a change and never an erasure; an explicit null or empty
+# value for a stored one is a change, and is gated.
+@pytest.mark.parametrize("name", ["groom", "manager"])
+def test_a_payload_that_leaves_planned_keys_out_keeps_the_stored_plan(_require_mongo, monkeypatch, name):
+    _switch(monkeypatch)
+
+    async def check(db):
+        _, app, act = await world(db)
+        act(name)
+        async with client_for(app) as client:
+            response = await client.patch("/api/tasks/turnout", json={"payload": {"weather_note": "Light rain"}})
+        assert response.status_code == 200, response.text
+        assert await _payload(db) == {**PLAN, "weather_note": "Light rain"}
+    run(check)
+
+
+@pytest.mark.parametrize("key,value", [("paddock", None), ("paddock", ""), ("gear", [])],
+                         ids=["null", "empty_text", "empty_list"])
+def test_a_null_or_empty_planned_value_is_a_change_and_is_refused(_require_mongo, monkeypatch, key, value):
     _switch(monkeypatch)
 
     async def check(db):
         _, app, act = await world(db)
         act("groom")
-        rest = {k: v for k, v in PLAN.items() if k != "paddock"}
         async with client_for(app) as client:
-            response = await client.patch("/api/tasks/turnout", json={"payload": rest})
+            response = await client.patch("/api/tasks/turnout", json={"payload": {**PLAN, key: value}})
         _refused(response)
         assert await _payload(db) == PLAN
+    run(check)
+
+
+def test_with_the_switch_off_a_payload_is_written_whole_as_today(_require_mongo, monkeypatch):
+    _switch(monkeypatch, on=False)
+
+    async def check(db):
+        _, app, act = await world(db)
+        act("groom")
+        async with client_for(app) as client:
+            response = await client.patch("/api/tasks/turnout", json={"payload": {"weather_note": "Light rain"}})
+        assert response.status_code == 200, response.text
+        assert await _payload(db) == {"weather_note": "Light rain"}
     run(check)
 
 
@@ -356,4 +388,21 @@ def test_a_template_edit_that_keeps_its_plan_is_not_refused(_require_mongo, monk
             response = await client.patch("/api/task-templates/tpl", json=body)
         assert response.status_code == 200, response.text
         assert (await db.task_templates.find_one({"id": "tpl"}, {"_id": 0}))["title"] == "Daily turnout, east gate"
+    run(check)
+
+
+def test_a_template_edit_that_leaves_its_plan_out_keeps_it(_require_mongo, monkeypatch):
+    _switch(monkeypatch, facility="turnout_plans,trainer_authority")
+
+    async def check(db):
+        _, app, act = await world(db)
+        await db.task_templates.insert_one({**_template(linked_horse_ids=["juniper"]), "id": "tpl",
+                                            "tenant_id": "default", "barn_id": "barn", "active": True})
+        act("trainer")
+        body = _template(linked_horse_ids=["juniper"], title="Daily turnout, west gate", payload_defaults={})
+        async with client_for(app) as client:
+            response = await client.patch("/api/task-templates/tpl", json=body)
+        assert response.status_code == 200, response.text
+        stored = await db.task_templates.find_one({"id": "tpl"}, {"_id": 0})
+        assert stored["payload_defaults"] == PLAN and stored["title"] == "Daily turnout, west gate"
     run(check)

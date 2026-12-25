@@ -86,23 +86,38 @@ def plan_write(updates: Dict[str, Dict[str, Any]], existing: Dict[str, Any]) -> 
 # shows as the plan, is changed under this module's authority alone. Behind CARE_TURNOUT_EXCEPTIONS_ENABLED.
 TURNOUT_TASK_CATEGORIES = frozenset({"turnout_out", "turnout_in"})
 TURNOUT_TASK_PLAN_KEYS = ("paddock", "group", "gear", "bring_in_instruction")
-TURNOUT_TASK_REFUSAL = ("Only someone who decides this horse's turnout can change where it goes, its group, gear or "
+# Recommended for the card (#1700 8055598049): a turnout task can link one horse, several or none.
+TURNOUT_TASK_REFUSAL = ("Only someone who decides turnout can change this task's destination, group, gear or "
                         "bring-in instruction. You can still record what happened.")
 
 
 def turnout_plan(category: Optional[str], payload: Any) -> Dict[str, Any]:
-    """The plan a turnout task or template carries: its planned keys, or nothing for any other category."""
+    """The planned keys a turnout task's or template's payload holds, as sent; nothing for any other category."""
     if category not in TURNOUT_TASK_CATEGORIES or not isinstance(payload, Mapping):
         return {}
-    return {k: payload.get(k) for k in TURNOUT_TASK_PLAN_KEYS}
+    return {k: payload[k] for k in TURNOUT_TASK_PLAN_KEYS if k in payload}
 
 
 def turnout_plan_changes(category: Optional[str], payload: Any, previous_category: Optional[str] = None,
                          previous: Any = None) -> List[str]:
-    """The planned keys this write changes. A write replaces the payload whole, so a key left out is removed; a key
-    sent with the value it already has is not a change. Leaving the turnout categories takes the plan away."""
-    after, before = turnout_plan(category, payload), turnout_plan(previous_category, previous)
-    return [k for k in TURNOUT_TASK_PLAN_KEYS if after.get(k) != before.get(k)]
+    """The planned keys this write changes (#1700 8055598049): a key sent with another value than the stored one,
+    an explicit null or empty value included. A key left out is never a change; keep_turnout_plan keeps it. Leaving
+    the turnout categories takes the stored plan away, so each stored key is changed."""
+    before = turnout_plan(previous_category, previous)
+    if category not in TURNOUT_TASK_CATEGORIES:
+        return [k for k in TURNOUT_TASK_PLAN_KEYS if k in before]
+    sent = turnout_plan(category, payload)
+    return [k for k in TURNOUT_TASK_PLAN_KEYS if k in sent and sent[k] != before.get(k)]
+
+
+def keep_turnout_plan(category: Optional[str], payload: Any, previous_category: Optional[str] = None,
+                      previous: Any = None) -> Any:
+    """The payload to store: a planned key it leaves out keeps the stored value, so neither a writer without
+    authority nor an older app that never sends the plan erases it (#1700 8055598049)."""
+    if category not in TURNOUT_TASK_CATEGORIES or not isinstance(payload, Mapping):
+        return payload
+    kept = {k: v for k, v in turnout_plan(previous_category, previous).items() if k not in payload}
+    return {**payload, **kept} if kept else payload
 
 
 async def may_change_turnout_plan(db, user: Dict[str, Any], barn_id: Optional[str], horse_ids: Iterable[str]) -> bool:
@@ -119,17 +134,20 @@ async def may_change_turnout_plan(db, user: Dict[str, Any], barn_id: Optional[st
 
 async def check_turnout_task_plan(db, user: Dict[str, Any], *, barn_id: Optional[str], horse_ids: Iterable[str],
                                   category: Optional[str], payload: Any, previous_category: Optional[str] = None,
-                                  previous: Any = None) -> None:
-    """Refuse (403 turnout_plan_authority) a task or template write that changes its turnout plan without the
-    authority above. Recording what happened writes payload_actual, never the plan, so it is not checked here."""
+                                  previous: Any = None) -> Any:
+    """The payload a task or template write stores, with its turnout plan kept where the write leaves it out.
+    Refused (403 turnout_plan_authority, the sentence in detail beside the code) when it changes the plan without
+    the authority above. Recording what happened writes payload_actual, never the plan, so it is not checked here.
+    With the switch off, the payload is returned as sent."""
     from core import turnout_exceptions
     if not turnout_exceptions.enabled():
-        return
+        return payload
     changed = turnout_plan_changes(category, payload, previous_category, previous)
     if changed and not await may_change_turnout_plan(db, user, barn_id, horse_ids):
         from fastapi import HTTPException
         raise HTTPException(403, {"code": "turnout_plan_authority", "message": TURNOUT_TASK_REFUSAL,
                                   "fields": changed})
+    return keep_turnout_plan(category, payload, previous_category, previous)
 
 
 def field_sets(updates: Dict[str, Dict[str, Any]], existing: Dict[str, Any]) -> Dict[str, Any]:

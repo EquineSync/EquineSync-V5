@@ -1183,7 +1183,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         doc["payload_defaults"] = care_rehab_limits.check_authored_limits(user, doc.get("category"),
                                                                           doc.get("payload_defaults"))
         from core import care_plan_authority  # FF-09-R004 PR 2: a turnout plan is decided under QR-094
-        await care_plan_authority.check_turnout_task_plan(
+        doc["payload_defaults"] = await care_plan_authority.check_turnout_task_plan(
             db, user, barn_id=resolve_barn_id(user), horse_ids=doc.get("linked_horse_ids") or [],
             category=doc.get("category"), payload=doc.get("payload_defaults"))
         doc.update({
@@ -1227,7 +1227,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         updates["payload_defaults"] = care_rehab_limits.check_authored_limits(
             user, updates.get("category"), updates.get("payload_defaults"), existing.get("payload_defaults"))
         from core import care_plan_authority  # FF-09-R004 PR 2: a turnout plan is decided under QR-094
-        await care_plan_authority.check_turnout_task_plan(
+        updates["payload_defaults"] = await care_plan_authority.check_turnout_task_plan(
             db, user, barn_id=barn_id,
             horse_ids=[*(existing.get("linked_horse_ids") or []), *(updates.get("linked_horse_ids") or [])],
             category=updates.get("category"), payload=updates.get("payload_defaults"),
@@ -1543,7 +1543,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
         payload = care_rehab_limits.check_authored_limits(user, body.category, body.payload)
         from core import care_plan_authority  # FF-09-R004 PR 2: a turnout plan is decided under QR-094
-        await care_plan_authority.check_turnout_task_plan(
+        payload = await care_plan_authority.check_turnout_task_plan(
             db, user, barn_id=barn_id, horse_ids=body.linked_horse_ids, category=body.category, payload=payload)
         doc = {
             "id": new_id(),
@@ -1648,7 +1648,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             updates["payload"] = care_rehab_limits.check_authored_limits(
                 user, existing.get("category"), updates["payload"], existing.get("payload"))
             from core import care_plan_authority  # FF-09-R004 PR 2: a turnout plan is decided under QR-094
-            await care_plan_authority.check_turnout_task_plan(
+            updates["payload"] = await care_plan_authority.check_turnout_task_plan(
                 db, user, barn_id=scope["barn_id"], horse_ids=existing.get("linked_horse_ids") or [],
                 category=existing.get("category"), payload=updates["payload"],
                 previous_category=existing.get("category"), previous=existing.get("payload"))
