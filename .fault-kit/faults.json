@@ -1,0 +1,322 @@
+{
+ "head": "7d830c236af304fee89623f28c9bdf791333b330",
+ "tests": {
+  "t1": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_a_parent_whose_link_was_kept_stands_on_the_owner_side_of_the_adult_riders_horse"
+  },
+  "t2": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_accepting_a_transfer_keeps_todays_answer_for_an_adult_owner"
+  },
+  "t3": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_an_emergency_care_clause_is_still_the_adult_riders_own_to_approve"
+  },
+  "t4": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_with_known_minor_guardians_on_the_kept_link_still_counts_and_no_age_is_asked_for"
+  },
+  "t5": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_an_ended_rider_account_is_nobodys_ward"
+  },
+  "t6": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_a_parent_withheld_by_a_protected_report_gets_nothing_on_the_adult_riders_horse"
+  },
+  "t7": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_the_adult_ward_list_holds_adults_with_a_link_only"
+  },
+  "t8": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_the_kept_link_is_found_however_the_profile_names_the_rider[the account names the profile]"
+  },
+  "t9": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_the_kept_link_is_found_however_the_profile_names_the_rider[the profile names the account]"
+  },
+  "t10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_the_kept_link_is_found_however_the_profile_names_the_rider[a rider row]"
+  },
+  "t11": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_owner_updates_still_reach_the_parent_for_the_adult_rider"
+  },
+  "t12": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_the_parent_still_manages_the_adult_riders_tack_list_and_the_rider_changes_it_too"
+  },
+  "t13": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_a_store_with_no_accounts_or_links_has_no_adult_ward"
+  },
+  "t14": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_once_the_rider_takes_over_the_billing_the_parent_no_longer_counts"
+  },
+  "t15": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_a_parent_who_still_pays_part_still_counts"
+  },
+  "t16": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_owner_updates_need_the_communication_scope_on_the_kept_link"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_guardian_reach_past_18.py"
+ ],
+ "controls": [
+  {
+   "id": "S1",
+   "test": "t1",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "    # An ended account has no say.\n",
+   "new": "    # (self-test) An ended account has no say.\n",
+   "expect": "passed"
+  },
+  {
+   "id": "S2",
+   "test": "t1",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "OWNER_SIDE_OWNER, OWNER_SIDE_RECORD, OWNER_SIDE_GUARDIAN = \"owner\", \"record\", \"guardian\"",
+   "new": "OWNER_SIDE_OWNER, OWNER_SIDE_RECORD, OWNER_SIDE_GUARDIAN = ((\"owner\", \"record\", \"guardian\"",
+   "expect": "not run"
+  },
+  {
+   "id": "S3",
+   "test": "t1",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "    if adults:\n",
+   "new": "    if False:\n",
+   "expect": "caught"
+  },
+  {
+   "id": "S4",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport re as _kit_unused\n",
+   "test": "t1",
+   "expect": "passed"
+  },
+  {
+   "id": "S5",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport fault_kit_no_such_module\n",
+   "test": "t1",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "N1",
+   "test": "t1",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "    if adults:\n",
+   "new": "    if False:\n"
+  },
+  {
+   "id": "N2",
+   "test": "t1",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "async def _minor_owners(db, horse: Dict[str, Any], barn_id: str, *, adults: bool = True\n",
+   "new": "async def _minor_owners(db, horse: Dict[str, Any], barn_id: str, *, adults: bool = False\n"
+  },
+  {
+   "id": "N3",
+   "test": "t1",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "_minor_owners(db, horse, barn_id, adults=adults)",
+   "new": "_minor_owners(db, horse, barn_id, adults=False)"
+  },
+  {
+   "id": "N4",
+   "test": "t1",
+   "file": "backend/core/leasee_grants.py",
+   "old": "known_only=True, adults=adults) \\",
+   "new": "known_only=True, adults=False) \\"
+  },
+  {
+   "id": "N5",
+   "test": "t1",
+   "file": "backend/core/leasee_grants.py",
+   "old": "            db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE, known_only=True):\n        return False, True\n",
+   "new": "            db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE, known_only=True,\n            adults=False):\n        return False, True\n"
+  },
+  {
+   "id": "N6",
+   "test": "t2",
+   "file": "backend/core/leasee_grants.py",
+   "old": "barn_id or \"\", adults=False)",
+   "new": "barn_id or \"\")"
+  },
+  {
+   "id": "N7",
+   "test": "t3",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "    guarded, _, _ = await _minor_owners(db, horse, barn_id, adults=False)",
+   "new": "    guarded, _, _ = await _minor_owners(db, horse, barn_id)"
+  },
+  {
+   "id": "N8",
+   "test": "t4",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "m.get(\"adult_ward\") or await _known_minor",
+   "new": "await _known_minor"
+  },
+  {
+   "id": "N9",
+   "test": "t5",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "    return [w for w in wards if w.get(\"user_id\") in current], minor_records, person_of",
+   "new": "    return [w for w in wards if w.get(\"user_id\") in current or w.get(\"adult_ward\")], minor_records, person_of"
+  },
+  {
+   "id": "N10",
+   "test": "t6",
+   "file": "backend/core/minor_communication.py",
+   "old": "\"guardian_user_ids\": [g for g in guardians if g not in excluded],",
+   "new": "\"guardian_user_ids\": list(guardians),"
+  },
+  {
+   "id": "N11",
+   "test": "t7",
+   "file": "backend/core/minor_communication.py",
+   "old": "        if recipient_rule_for(status) != RULE_DIRECT:\n            continue\n        item = await _guardians_item(",
+   "new": "        item = await _guardians_item("
+  },
+  {
+   "id": "N12",
+   "test": "t8",
+   "file": "backend/core/minor_communication.py",
+   "old": "{\"id\": {\"$in\": user_ids}}, {\"_id\": 0, \"student_profile_id\": 1}).to_list(len(user_ids))",
+   "new": "{\"id\": {\"$in\": []}}, {\"_id\": 0, \"student_profile_id\": 1}).to_list(len(user_ids))"
+  },
+  {
+   "id": "N13",
+   "test": "t9",
+   "file": "backend/core/minor_communication.py",
+   "old": "{\"$or\": [{f: {\"$in\": user_ids}} for f in _STUDENT_USER_FIELDS]}, {\"_id\": 0, \"id\": 1}",
+   "new": "{\"$or\": [{f: {\"$in\": []}} for f in _STUDENT_USER_FIELDS]}, {\"_id\": 0, \"id\": 1}"
+  },
+  {
+   "id": "N14",
+   "test": "t10",
+   "file": "backend/core/minor_communication.py",
+   "old": "{\"$or\": [{f: {\"$in\": user_ids}} for f in _RIDER_USER_FIELDS]}, {\"_id\": 0, \"student_profile_id\": 1}",
+   "new": "{\"$or\": [{f: {\"$in\": []}} for f in _RIDER_USER_FIELDS]}, {\"_id\": 0, \"student_profile_id\": 1}"
+  },
+  {
+   "id": "N15",
+   "test": "t7",
+   "file": "backend/core/minor_communication.py",
+   "old": "{\"student_profile_id\": {\"$in\": sorted(profile_ids)}}, {\"_id\": 1}) is not None",
+   "new": "{\"student_profile_id\": {\"$in\": sorted(profile_ids)}, \"status\": \"active\"}, {\"_id\": 1}) is not None"
+  },
+  {
+   "id": "N16",
+   "test": "t9",
+   "file": "backend/core/minor_communication.py",
+   "old": "        student = await _profile_of(db, barn_id=barn_id, user_id=uid)",
+   "new": "        student = await _student_for_user(db, barn_id=barn_id, user_id=uid)"
+  },
+  {
+   "id": "N17",
+   "test": "t8",
+   "file": "backend/core/minor_communication.py",
+   "old": "    often holds its own age and names no profile.\"\"\"\n    user_row = await _age_source(db, \"users\", {\"id\": user_id})\n    if user_row and user_row.get(\"student_profile_id\"):",
+   "new": "    often holds its own age and names no profile.\"\"\"\n    user_row = await _age_source(db, \"users\", {\"id\": user_id})\n    if False:"
+  },
+  {
+   "id": "N18",
+   "test": "t11",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "    wards += await resolve_adult_wards(db, barn_id=barn, user_ids=sorted(candidates - {w.get(\"user_id\") for w in wards}))",
+   "new": "    wards += []"
+  },
+  {
+   "id": "N19",
+   "test": "t12",
+   "file": "backend/core/guardian_lists.py",
+   "old": "    item = await _ward_item(db, user, for_user_id)",
+   "new": "    item = await _minor_item(db, user, for_user_id)"
+  },
+  {
+   "id": "N20",
+   "test": "t12",
+   "file": "backend/core/guardian_lists.py",
+   "old": "            item = await _ward_item(db, user, account[\"id\"])",
+   "new": "            item = await _minor_item(db, user, account[\"id\"])"
+  },
+  {
+   "id": "N21",
+   "test": "t12",
+   "file": "backend/core/guardian_lists.py",
+   "old": "    return bool(user.get(\"id\")) and await _minor_item(db, user, user[\"id\"]) is not None",
+   "new": "    return bool(user.get(\"id\")) and await _ward_item(db, user, user[\"id\"]) is not None"
+  },
+  {
+   "id": "N23",
+   "test": "t13",
+   "file": "backend/core/minor_communication.py",
+   "old": "    links = getattr(db, GUARDIAN_LINK_COLLECTION, None)\n    if links is None:\n        return False\n",
+   "new": "    links = db[GUARDIAN_LINK_COLLECTION]\n"
+  },
+  {
+   "id": "N24",
+   "test": "t14",
+   "file": "backend/core/minor_communication.py",
+   "old": "                                     if not await rider_billing.guardian_stops(db, student_barn, student, g)]",
+   "new": "                                     if True]"
+  },
+  {
+   "id": "N25",
+   "test": "t14",
+   "file": "backend/core/minor_communication.py",
+   "old": "        student_barn = str(student.get(\"barn_id\") or barn_id)\n",
+   "new": "        student_barn = \"elsewhere\"\n"
+  },
+  {
+   "id": "N26",
+   "test": "t15",
+   "file": "backend/core/minor_communication.py",
+   "old": "                                     if not await rider_billing.guardian_stops(db, student_barn, student, g)]",
+   "new": "                                     if False]"
+  },
+  {
+   "id": "N27",
+   "test": "t14",
+   "file": "backend/core/minor_communication.py",
+   "old": "        item[\"guardian_user_ids\"] = [g for g in item[\"guardian_user_ids\"]\n                                     if not await rider_billing.guardian_stops(db, student_barn, student, g)]\n",
+   "new": ""
+  },
+  {
+   "id": "N22",
+   "test": "t16",
+   "file": "backend/core/owner_update_readers.py",
+   "old": "db, rid, item, scope=minor_safety.AUTHORITY_SCOPE_COMMUNICATION)",
+   "new": "db, rid, item, scope=None if item.get(\"adult_ward\") else minor_safety.AUTHORITY_SCOPE_COMMUNICATION)"
+  }
+ ]
+}
