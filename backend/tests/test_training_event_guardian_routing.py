@@ -415,7 +415,8 @@ def refusal(response):
 def test_a_guardian_requests_for_a_rider_who_is_18_until_the_rider_takes_over_the_billing(client, db, on):
     event = open_event(client)
     turns_18(db)
-    ok(request(client, event, "guardian_gr", "r_teen", "g18-req"))
+    requested = request(client, event, "guardian_gr", "r_teen", "g18-req")
+    assert requested.status_code == 200, requested.text
     entry = staff_entry(client, event, "r_teen")
     stored = db[te.ENTRIES].find_one({"id": entry["id"]})
     assert entry["state"] == "awaiting_trainer" and stored["requested_by"] == {"user_id": "guardian_gr", "as": "guardian"}
