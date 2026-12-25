@@ -1,0 +1,401 @@
+{
+ "head": "88c91e8724ec11396107deff8f171c9354f4a660",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/core/lesson_questions.py",
+   "old": "    if not enabled():\n        raise HTTPException(404, 'Not found', headers=PRIVATE)",
+   "new": "    if False:\n        raise HTTPException(404, 'Not found', headers=PRIVATE)",
+   "test": "off",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment reworded",
+   "file": "backend/core/lesson_questions.py",
+   "old": "# a gate refused it: one sentence, no reason (the gate kept its own record)",
+   "new": "# a gate refused it: one sentence, no reason (the gate keeps its own record)",
+   "test": "adult_asks",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start (routes/own_lessons.py:5)",
+   "file": "backend/core/lesson_questions.py",
+   "old": "from typing import Any, Dict, List, Optional\n",
+   "new": "from typing import Any, Dict, List, Optional\nfrom core import no_such_module_planted  # noqa\n",
+   "test": "adult_asks",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-screen-real",
+   "what": "control: a real screen fault (F24's)",
+   "file": "frontend/src/components/LessonQuestions.jsx",
+   "old": "setRows((list) => list.filter((row) => row.id !== id));",
+   "new": "setRows((list) => list);",
+   "test": "s_answered",
+   "expect": "caught"
+  },
+  {
+   "id": "C5-screen-comment",
+   "what": "control: a screen comment",
+   "file": "frontend/src/pages/Messaging.jsx",
+   "old": "{/* FF-14-R010 (b): a family's question about one lesson is answered from the Lessons page, never replied to here. */}",
+   "new": "{/* FF-14-R010 (b): a family's question about a lesson is answered from the Lessons page, never replied to here. */}",
+   "test": "s_pointer",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-switch-ignored",
+   "what": "the routes answer with lesson_questions off",
+   "file": "backend/core/lesson_questions.py",
+   "old": "    if not enabled():\n        raise HTTPException(404, 'Not found', headers=PRIVATE)",
+   "new": "    if False:\n        raise HTTPException(404, 'Not found', headers=PRIVATE)",
+   "test": "off"
+  },
+  {
+   "id": "F3-own-age-unread",
+   "what": "a rider's own login asks whatever their age",
+   "file": "backend/core/lesson_questions.py",
+   "old": "        if (minor_status_for_student(fresh) == 'adult' and adult_rider\n                and (profile is None or minor_status_for_student(profile) == 'adult')):",
+   "new": "        if True:",
+   "test": "unknown_age"
+  },
+  {
+   "id": "F6-consent-unread",
+   "what": "a guardian whose link consent was withdrawn asks",
+   "file": "backend/core/lesson_questions.py",
+   "old": "and link.get('consent_status') == 'granted'",
+   "new": "and True",
+   "test": "consent"
+  },
+  {
+   "id": "F7-lesson-scope-unread",
+   "what": "a guardian link without lesson participation asks",
+   "file": "backend/core/lesson_questions.py",
+   "old": "needs = ((WORKFLOW_LESSON_READY, AUTHORITY_SCOPE_LESSON_PARTICIPATION), (WORKFLOW_MESSAGING, AUTHORITY_SCOPE_COMMUNICATION))",
+   "new": "needs = ((WORKFLOW_MESSAGING, AUTHORITY_SCOPE_COMMUNICATION),)",
+   "test": "messages_only"
+  },
+  {
+   "id": "F8-teacher-membership-unread",
+   "what": "a trainer suspended here still counts as teaching",
+   "file": "backend/core/lesson_questions.py",
+   "old": "    if not trainer_id or not await own_lessons._trainer_current(db, user, trainer_id):",
+   "new": "    if not trainer_id:",
+   "test": "suspended"
+  },
+  {
+   "id": "F9-substitute-ignored",
+   "what": "the lesson's own trainer teaches it after a substitution",
+   "file": "backend/core/lesson_questions.py",
+   "old": "found = lesson.get('substitute_trainer_id') or lesson.get('trainer_id') or lesson.get('trainer_user_id')",
+   "new": "found = lesson.get('trainer_id') or lesson.get('substitute_trainer_id') or lesson.get('trainer_user_id')",
+   "test": "teaches"
+  },
+  {
+   "id": "F10-question-names-no-minor",
+   "what": "a guardian's question names no minor",
+   "file": "backend/core/lesson_questions.py",
+   "old": "                   'student_profile_id': who['student_profile_id'],\n",
+   "new": "                   'student_profile_id': None,\n",
+   "test": "guardian"
+  },
+  {
+   "id": "F11-answer-names-no-minor",
+   "what": "the answer to a guardian names no minor",
+   "file": "backend/core/lesson_questions.py",
+   "old": "'student_profile_id': named, ",
+   "new": "'student_profile_id': None, ",
+   "test": "guardian"
+  },
+  {
+   "id": "F12-answer-after-substitution",
+   "what": "the trainer asked still answers once another teaches the lesson",
+   "file": "backend/core/lesson_questions.py",
+   "old": "    if not lesson or lesson.get('deleted_at') or teacher(lesson) != user.get('id'):",
+   "new": "    if not lesson or lesson.get('deleted_at'):",
+   "test": "teaches"
+  },
+  {
+   "id": "F13-answer-not-addressed",
+   "what": "any trainer finds a question addressed to another",
+   "file": "backend/core/lesson_questions.py",
+   "old": "'to_user_id': user.get('id'), QUESTION + '.lesson_id'",
+   "new": "QUESTION + '.lesson_id'",
+   "test": "teaches"
+  },
+  {
+   "id": "F14-answered-unread",
+   "what": "an answered question reads as open",
+   "file": "backend/core/lesson_questions.py",
+   "old": "            if q['id'] in answered:\n                state = ANSWERED",
+   "new": "            if False:\n                state = ANSWERED",
+   "test": "answer"
+  },
+  {
+   "id": "F15-open-to-anyone",
+   "what": "a question to a trainer who no longer teaches it reads as open",
+   "file": "backend/core/lesson_questions.py",
+   "old": "state = OPEN if here and q.get('to_user_id') == trainer_id else NOT_ANSWERED",
+   "new": "state = OPEN if here else NOT_ANSWERED",
+   "test": "teaches"
+  },
+  {
+   "id": "F17-others-questions-read",
+   "what": "a reader's uses read another person's questions",
+   "file": "backend/core/lesson_questions.py",
+   "old": "mine = {'barn_id': barn_id, 'from_user_id': user['id'], QUESTION",
+   "new": "mine = {'barn_id': barn_id, QUESTION",
+   "test": "guardian"
+  },
+  {
+   "id": "F18-answered-still-listed",
+   "what": "the trainer's list keeps answered questions",
+   "file": "backend/core/lesson_questions.py",
+   "old": "        if q['id'] in answered or not lesson or",
+   "new": "        if not lesson or",
+   "test": "answer"
+  },
+  {
+   "id": "F20-relation-lost",
+   "what": "a guardian's question is stored as the rider's own",
+   "file": "backend/core/lesson_questions.py",
+   "old": "'relation': who['relation']}}",
+   "new": "'relation': 'rider'}}",
+   "test": "guardian"
+  },
+  {
+   "id": "F25-trainer-membership-unread",
+   "what": "a trainer whose membership ended is still asked",
+   "file": "backend/core/lesson_questions.py",
+   "old": "    return person if any(membership.get('role') == 'trainer' for membership in current) else None",
+   "new": "    return person",
+   "test": "ended"
+  },
+  {
+   "id": "F26-messaging-authority-unread",
+   "what": "a guardian without messaging authority is offered and may ask",
+   "file": "backend/core/lesson_questions.py",
+   "old": "needs = ((WORKFLOW_LESSON_READY, AUTHORITY_SCOPE_LESSON_PARTICIPATION), (WORKFLOW_MESSAGING, AUTHORITY_SCOPE_COMMUNICATION))",
+   "new": "needs = ((WORKFLOW_LESSON_READY, AUTHORITY_SCOPE_LESSON_PARTICIPATION),)",
+   "test": "no_messaging"
+  },
+  {
+   "id": "F27-unknown-age-as-minor",
+   "what": "a guardian of a rider of unknown age is offered and may ask",
+   "file": "backend/core/lesson_questions.py",
+   "old": "minor_status_for_student(student) not in (MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN)",
+   "new": "minor_status_for_student(student) != MINOR_STATUS_ADULT",
+   "test": "gap_unknown"
+  },
+  {
+   "id": "F28-payer-back",
+   "what": "the payer relation is back: another adult reader of an adult rider asks as a payer",
+   "file": "backend/core/lesson_questions.py",
+   "old": "        return {'relation': 'guardian', 'student_profile_id': profile['id']}\n    return None",
+   "new": "        return {'relation': 'guardian', 'student_profile_id': profile['id']}\n    if adult_rider:\n        return {'relation': 'payer', 'student_profile_id': None}\n    return None",
+   "test": "buyer"
+  },
+  {
+   "id": "F29-offer-without-asker",
+   "what": "My Lessons offers Ask Trainer without the asker rule",
+   "file": "backend/core/lesson_questions.py",
+   "old": "        if here and riders[key] and state != OPEN:",
+   "new": "        if here and state != OPEN:",
+   "test": "holder"
+  },
+  {
+   "id": "F30-contact-check-ignores-a-block",
+   "what": "the shared contact check ignores a block, so it reaches the asker as the send's 422",
+   "file": "backend/core/message_recipients.py",
+   "old": "    if await contact_blocks.blocked_among(db, barn_id=resolve_barn_id(user), sender_id=user[\"id\"],",
+   "new": "    if False and await contact_blocks.blocked_among(db, barn_id=resolve_barn_id(user), sender_id=user[\"id\"],",
+   "test": "blocked"
+  },
+  {
+   "id": "F31-restriction-stops-the-question",
+   "what": "Ask Trainer refuses a guardian's question while the minor has a contact restriction",
+   "file": "backend/core/lesson_questions.py",
+   "old": "        if contact is None:\n            _refuse()\n        zone",
+   "new": "        from core import minor_contact_restrictions as mcr\n        if contact is None or await mcr.active_for_students(db_, [who['student_profile_id']]):\n            _refuse()\n        zone",
+   "test": "restricted"
+  },
+  {
+   "id": "F32-restriction-stops-the-answer",
+   "what": "the trainer's answer to the guardian is refused while the minor has a contact restriction",
+   "file": "backend/core/lesson_questions.py",
+   "old": "        if contact is None:\n            _refuse(ANSWER_REFUSED)\n        named",
+   "new": "        from core import minor_contact_restrictions as mcr\n        if contact is None or await mcr.active_for_students(db_, [question.get('student_profile_id')]):\n            _refuse(ANSWER_REFUSED)\n        named",
+   "test": "restricted"
+  },
+  {
+   "id": "F33-minor-copied-on-the-question",
+   "what": "a guardian's question is copied to the minor's own login",
+   "file": "backend/core/lesson_questions.py",
+   "old": "                   'participant_user_ids': contact['recipient_ids'], 'guardian_user_ids': contact['guardian_user_ids'],\n                   'student_profile_id': who['student_profile_id'],\n",
+   "new": "                   'participant_user_ids': _ids([*contact['recipient_ids'], *[p.get('linked_user_id') for p in await db_.student_profiles.find({'id': who['student_profile_id']}).to_list(1)]]),\n                   'guardian_user_ids': contact['guardian_user_ids'],\n                   'student_profile_id': who['student_profile_id'],\n",
+   "test": "restricted"
+  },
+  {
+   "id": "F21-screen-can-ask-ignored",
+   "what": "Ask Trainer shows on a use the server didn't offer",
+   "file": "frontend/src/components/LessonQuestion.jsx",
+   "old": "use?.can_ask === true && ",
+   "new": "",
+   "test": "s_can_ask"
+  },
+  {
+   "id": "F22-screen-id-kept-after-edit",
+   "what": "an edited draft is sent with the first draft's request id",
+   "file": "frontend/src/components/LessonQuestion.jsx",
+   "old": "{ setDraft(event.target.value); requestId.current = null; }",
+   "new": "{ setDraft(event.target.value); }",
+   "test": "s_retry"
+  },
+  {
+   "id": "F23-screen-pointer-for-anyone",
+   "what": "the Messages pointer shows to a trainer the question wasn't sent to",
+   "file": "frontend/src/pages/Messaging.jsx",
+   "old": " && m.to_user_id === user?.id && (",
+   "new": " && (",
+   "test": "s_pointer"
+  },
+  {
+   "id": "F24-screen-answered-kept",
+   "what": "an answered question stays in the trainer's list",
+   "file": "frontend/src/components/LessonQuestions.jsx",
+   "old": "setRows((list) => list.filter((row) => row.id !== id));",
+   "new": "setRows((list) => list);",
+   "test": "s_answered"
+  }
+ ],
+ "tests": {
+  "off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_off_every_route_answers_404_and_my_lessons_adds_nothing"
+  },
+  "adult_asks": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_an_adult_rider_asks_the_lessons_trainer_and_nobody_else_is_copied"
+  },
+  "answer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_the_trainers_answer_reaches_the_asker_and_only_it_marks_the_question_answered"
+  },
+  "teaches": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_only_the_trainer_asked_answers_and_only_while_they_teach_the_lesson"
+  },
+  "ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_trainer_whose_membership_ended_can_neither_answer_nor_be_asked"
+  },
+  "not_shown": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_question_about_a_use_not_on_their_page_is_refused_and_stores_nothing"
+  },
+  "guardian": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_guardian_asks_about_a_minors_lesson_naming_the_minor_and_reads_the_answer"
+  },
+  "unknown_age": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_minor_or_a_rider_of_unknown_age_never_asks_for_themselves[unknown]"
+  },
+  "after_18": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_an_adult_riders_question_reaches_no_guardian_still_linked_from_before_18"
+  },
+  "buyer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_buyer_who_is_neither_the_rider_nor_a_guardian_is_refused_and_nothing_is_stored"
+  },
+  "holder": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_an_account_holder_of_an_adult_rider_is_offered_the_question_exactly_when_they_may_send_it"
+  },
+  "blocked": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_question_to_a_trainer_who_blocked_the_rider_is_refused_and_nothing_is_stored_or_noticed"
+  },
+  "restricted": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_restriction_naming_the_trainer_stops_neither_the_guardians_question_nor_the_answer_and_the_minor_gets_nothing"
+  },
+  "consent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_guardian_asks_only_by_a_current_consented_link_for_lessons_and_only_for_a_minor[consent_withdrawn]"
+  },
+  "messages_only": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_guardian_asks_only_by_a_current_consented_link_for_lessons_and_only_for_a_minor[messages_only]"
+  },
+  "suspended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_substitute_suspended_here_is_not_asked_though_their_membership_is_active"
+  },
+  "no_messaging": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_guardian_the_send_would_refuse_is_not_offered_the_question_and_cannot_send_it[no_communication_authority]"
+  },
+  "gap_unknown": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_ask_trainer.py",
+   "name": "test_a_guardian_the_send_would_refuse_is_not_offered_the_question_and_cannot_send_it[age_unknown]"
+  },
+  "s_can_ask": {
+   "runner": "jest",
+   "file": "src/components/LessonQuestion.test.jsx",
+   "name": "nothing shows for a use the reader may not ask about and never asked about"
+  },
+  "s_retry": {
+   "runner": "jest",
+   "file": "src/components/LessonQuestion.test.jsx",
+   "name": "a refusal is the server's sentence and keeps the draft; the same draft is retried with the same request id"
+  },
+  "s_answered": {
+   "runner": "jest",
+   "file": "src/components/LessonQuestions.test.jsx",
+   "name": "each open question names its lesson, rider and asker, and its answer is sent to it"
+  },
+  "s_pointer": {
+   "runner": "jest",
+   "file": "src/pages/Messaging.lessonQuestion.test.jsx",
+   "name": "the question sent to this trainer points to Lesson Questions; one sent to another trainer, or a plain message, doesn't"
+  }
+ },
+ "jest_files": [
+  "src/components/LessonQuestion.test.jsx",
+  "src/components/LessonQuestions.test.jsx",
+  "src/pages/Messaging.lessonQuestion.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ff14_r010_ask_trainer.py",
+  "backend/tests/test_ff14_r010_usage_detail.py",
+  "backend/tests/test_own_lessons.py",
+  "backend/tests/test_message_care_recipients.py",
+  "backend/tests/test_owner_conversations.py",
+  "backend/tests/test_participant_send_standing.py"
+ ]
+}
