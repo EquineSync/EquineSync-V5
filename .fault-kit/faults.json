@@ -1,0 +1,222 @@
+{
+ "head": "1261dad5c310fdd42b8776701073fe340b15010b",
+ "controls": [
+  {
+   "id": "S1-comment",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "# G-092: deleting a plan (task_engine.delete_template) cancels each live instance and stamps it here with the moment.",
+   "new": "# G-092 (unchanged): deleting a plan (task_engine.delete_template) cancels each live instance and stamps it here with the moment.",
+   "test": "owed_at_grace",
+   "what": "control: a comment-only change",
+   "expect": "passed"
+  },
+  {
+   "id": "S2-syntax",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "PLAN_DELETED_FIELD = \"plan_deleted_at\"\n",
+   "new": "PLAN_DELETED_FIELD = (\"plan_deleted_at\"\n",
+   "test": "owed_at_grace",
+   "what": "control: a syntax break",
+   "expect": "not run"
+  },
+  {
+   "id": "S3-real",
+   "file": "backend/task_engine.py",
+   "old": "             \"status\": {\"$in\": LIVE_TASK_STATUSES}},\n            {\"$set\": {\"status\": \"cancelled\", PLAN_DELETED_FIELD",
+   "new": "             \"status\": \"scheduled\"},\n            {\"$set\": {\"status\": \"cancelled\", PLAN_DELETED_FIELD",
+   "test": "voided_closed",
+   "what": "control: a real fault (the delete cancels scheduled instances only, as before)",
+   "expect": "caught"
+  },
+  {
+   "id": "S4-import-unused",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "import uuid\n",
+   "new": "import uuid\nimport re as _kit_unused\n",
+   "test": "owed_at_grace",
+   "what": "control: an unused import of a module that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "S5-import-broken",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "import uuid\n",
+   "new": "import uuid\nimport fault_kit_no_such_module\n",
+   "test": "owed_at_grace",
+   "what": "control: a broken import in a module the app loads at start (server.py:96 -> routes/care_lifecycle.py:10)",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "A1_sweep_at_the_delete",
+   "file": "backend/task_engine.py",
+   "old": "        stamp = iso(now_utc())\n",
+   "new": "        from core.care_lifecycle import sweep_missed_care\n        await sweep_missed_care(db, tenant_id=DEFAULT_TENANT_ID, now=now_utc(), grace_minutes=0,\n                                barn_id=barn_id)\n        stamp = iso(now_utc())\n",
+   "test": "owed_at_grace",
+   "what": "the sweep at the delete restored, with no grace, before the cancel"
+  },
+  {
+   "id": "A2_no_grace_for_stamped",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "query = {\"tenant_id\": tenant_id, \"missed_at\": None, \"window_end\": {\"$lt\": cutoff}, **_owed()}",
+   "new": "query = {\"tenant_id\": tenant_id, \"missed_at\": None, \"$and\": [{\"$or\": [{\"window_end\": {\"$lt\": cutoff}}, {\"status\": \"cancelled\", \"window_end\": {\"$lt\": _iso(now)}}]}, _owed()]}",
+   "test": "owed_at_grace",
+   "what": "the grace skipped for stamped instances"
+  },
+  {
+   "id": "A3_no_stamp",
+   "file": "backend/task_engine.py",
+   "old": "{\"$set\": {\"status\": \"cancelled\", PLAN_DELETED_FIELD: stamp, \"updated_at\": stamp}}",
+   "new": "{\"$set\": {\"status\": \"cancelled\", \"updated_at\": stamp}}",
+   "test": "owed_at_grace",
+   "what": "the stamp not written"
+  },
+  {
+   "id": "A4_cancel_any_status",
+   "file": "backend/task_engine.py",
+   "old": "            {\"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": barn_id, \"template_id\": tpl_id,\n             \"status\": {\"$in\": LIVE_TASK_STATUSES}},\n",
+   "new": "            {\"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": barn_id, \"template_id\": tpl_id},\n",
+   "test": "owed_at_grace",
+   "what": "the cancel filter without its status clause, so given and skipped doses are cancelled and stamped too"
+  },
+  {
+   "id": "A5_claim_not_owed",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "{\"id\": task[\"id\"], \"missed_at\": None, **_owed()},",
+   "new": "{\"id\": task[\"id\"], \"missed_at\": None},",
+   "test": "claim_race",
+   "what": "the claim with no owed check, so a dose given since the read is still recorded missed"
+  },
+  {
+   "id": "A6_claim_live_only",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "{\"id\": task[\"id\"], \"missed_at\": None, **_owed()},",
+   "new": "{\"id\": task[\"id\"], \"missed_at\": None, \"status\": {\"$in\": LIVE_TASK_STATUSES}},",
+   "test": "after_grace",
+   "what": "the claim keeps the live statuses only, so a stamped dose is read but never claimed"
+  },
+  {
+   "id": "A7_read_live_only",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "query = {\"tenant_id\": tenant_id, \"missed_at\": None, \"window_end\": {\"$lt\": cutoff}, **_owed()}",
+   "new": "query = {\"tenant_id\": tenant_id, \"missed_at\": None, \"window_end\": {\"$lt\": cutoff}, \"status\": {\"$in\": LIVE_TASK_STATUSES}}",
+   "test": "voided_closed",
+   "what": "the read keeps the live statuses only, so a stamped dose is never read"
+  },
+  {
+   "id": "A8_any_stamp",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "\"$expr\": {\"$lte\": [\"$window_end\", \"$\" + PLAN_DELETED_FIELD]}",
+   "new": "PLAN_DELETED_FIELD: {\"$exists\": True}",
+   "test": "owed_at_grace",
+   "what": "the stamped branch without the window-closed-by-delete condition: any stamp will do"
+  },
+  {
+   "id": "A9_no_stamp_needed",
+   "file": "backend/core/care_lifecycle.py",
+   "old": ",\n         \"$expr\": {\"$lte\": [\"$window_end\", \"$\" + PLAN_DELETED_FIELD]}}",
+   "new": "}",
+   "test": "owed_at_grace",
+   "what": "the stamped branch without its stamp condition, so any cancelled task past its window is owed"
+  },
+  {
+   "id": "A10_turnout_owed",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "\"category\": {\"$nin\": sorted(TURNOUT_CATEGORIES)},\n         ",
+   "new": "",
+   "test": "turnout",
+   "what": "turnout no longer left out of the stamped branch"
+  },
+  {
+   "id": "A11_stamped_any_status",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "{\"status\": \"cancelled\", \"category\"",
+   "new": "{\"category\"",
+   "test": "owed_at_grace",
+   "what": "the stamped branch without its cancelled status, so a stamped dose given since is still owed"
+  },
+  {
+   "id": "A12_no_live_branch",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "        {\"status\": {\"$in\": LIVE_TASK_STATUSES}},\n        {\"status\": \"cancelled\"",
+   "new": "        {\"status\": \"cancelled\"",
+   "test": "live_sweep",
+   "what": "the live branch dropped, so only stamped doses are ever recorded missed"
+  },
+  {
+   "id": "A13_claim_not_completed",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "{\"id\": task[\"id\"], \"missed_at\": None, **_owed()},",
+   "new": "{\"id\": task[\"id\"], \"missed_at\": None, \"status\": {\"$ne\": \"completed\"}},",
+   "test": "claim_race",
+   "what": "the claim takes anything not completed, so a dose skipped since the read is still recorded missed"
+  }
+ ],
+ "tests": {
+  "owed_at_grace": {
+   "runner": "pytest",
+   "file": "backend/tests/test_template_delete_records_miss.py",
+   "name": "test_a_dose_whose_window_closed_before_the_delete_is_recorded_missed_at_its_grace_unless_a_record_lands_first"
+  },
+  "after_grace": {
+   "runner": "pytest",
+   "file": "backend/tests/test_template_delete_records_miss.py",
+   "name": "test_a_record_that_syncs_after_the_grace_is_stored_and_its_miss_stays_open"
+  },
+  "voided_closed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_template_delete_records_miss.py",
+   "name": "test_a_dose_voided_after_its_window_closed_is_cancelled_and_recorded_missed_at_its_grace"
+  },
+  "claim_race": {
+   "runner": "pytest",
+   "file": "backend/tests/test_template_delete_records_miss.py",
+   "name": "test_a_deleted_plans_dose_recorded_after_the_sweep_reads_it_is_not_recorded_missed"
+  },
+  "turnout": {
+   "runner": "pytest",
+   "file": "backend/tests/test_template_delete_records_miss.py",
+   "name": "test_a_late_turnout_record_on_a_deleted_plan_is_refused_and_nothing_is_stored"
+  },
+  "live_sweep": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_c79_missed_care_notices.py",
+   "name": "test_management_hears_every_miss_and_each_trainer_only_their_horses"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_template_delete_records_miss.py",
+  "backend/tests/test_4e_isolation_engine.py",
+  "backend/tests/test_account_read_follows_active_barn.py",
+  "backend/tests/test_ai_day_plan.py",
+  "backend/tests/test_ai_lesson_prep.py",
+  "backend/tests/test_ai_practice_checklist.py",
+  "backend/tests/test_barn_members_notices.py",
+  "backend/tests/test_build_next_3d_task_context.py",
+  "backend/tests/test_cancelled_task_is_no_work.py",
+  "backend/tests/test_care_assignment_integration.py",
+  "backend/tests/test_care_c75_barn_owner.py",
+  "backend/tests/test_care_c79_missed_care_notices.py",
+  "backend/tests/test_care_capability_matrix.py",
+  "backend/tests/test_care_editor_recovery.py",
+  "backend/tests/test_care_fd27_fence_care_lists.py",
+  "backend/tests/test_care_instruction_reviews.py",
+  "backend/tests/test_care_lifecycle.py",
+  "backend/tests/test_care_recurrence.py",
+  "backend/tests/test_care_rehab_limits.py",
+  "backend/tests/test_care_task_reassignment.py",
+  "backend/tests/test_delegated_reach_care_misses.py",
+  "backend/tests/test_ff29_r005_manager_pulse.py",
+  "backend/tests/test_merge_same_work_followup.py",
+  "backend/tests/test_notice_names_the_barn.py",
+  "backend/tests/test_owner_never_fenced.py",
+  "backend/tests/test_recurrence_distinct_instants.py",
+  "backend/tests/test_recurrence_dst_slots.py",
+  "backend/tests/test_role_scoping_audit_batch3.py",
+  "backend/tests/test_template_edit_past_occurrence.py",
+  "backend/tests/test_turnout_supported_writers.py",
+  "backend/tests/test_turnout_truth.py"
+ ]
+}
