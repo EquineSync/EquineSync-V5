@@ -135,6 +135,9 @@
     --look-sage: 122 160 138;
     --look-amber: 181 137 74;
     --look-clay: 139 94 107;
+    --look-card: 253 251 255;
+    --look-graphite: 184 189 201;
+    --look-navy: 46 52 72;
     --es-lilac: #8EADC2;
     --es-lavender: #BCC9D6;
     --es-ice: #DCEAF4;
@@ -182,6 +185,9 @@
     --look-sage: 122 160 138;
     --look-amber: 181 137 74;
     --look-clay: 139 94 107;
+    --look-card: 253 251 255;
+    --look-graphite: 184 189 201;
+    --look-navy: 46 52 72;
     --es-lilac: #73B2B4;
     --es-lavender: #9DC9CB;
     --es-ice: #CEE4E5;
@@ -229,6 +235,9 @@
     --look-sage: 122 160 138;
     --look-amber: 181 137 74;
     --look-clay: 139 94 107;
+    --look-card: 253 251 255;
+    --look-graphite: 184 189 201;
+    --look-navy: 46 52 72;
     --es-lilac: #B8AECF;
     --es-lavender: #D8D2E3;
     --es-ice: #E8E3EF;
@@ -808,6 +817,7 @@
 :is(input, select, textarea):is(
   .border-equine-hairline, .border-equine-graphite, .border-equine-graphite\/40, .border-equine-graphite\/50,
   .border-equine-graphite\/60, .border-equine-silver\/10, .border-equine-silver\/15, .border-equine-silver\/20,
+  .border-equine-inkMuted\/10, .border-equine-inkMuted\/15, .border-equine-inkMuted\/20,
   .border-equinesync-graphite\/10, .border-equinesync-graphite\/15, .border-equinesync-graphite\/20
 ) {
   border-color: var(--field-border);
