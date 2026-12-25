@@ -114,6 +114,24 @@ def test_once_the_rider_takes_over_the_billing_a_guardian_who_pays_nothing_is_en
     assert horse.get("guardian_user_ids") == [] and horse.get("guardian_user_id") is None
 
 
+@pytest.mark.parametrize("field", ["secondary_owner_ids", "owner_user_ids"])
+def test_a_horse_the_rider_only_co_owns_loses_the_ended_guardian(world, field):
+    """The lead on #2307, 8059928967: a co-owner list counts as ownership (leasee_grants.OWNER_LIST_FIELDS), so a horse
+    the rider only co-owns loses the ended guardian too. A horse the rider has no share in keeps its guardians."""
+    other = "someone_else_bt"
+    world.horses.insert_many([
+        {"id": "h_bt_co", "barn_id": BARN, "name": "Juno", "owner_user_id": other, field: [RIDER],
+         "guardian_user_ids": [MUM, DAD], "guardian_user_id": MUM},
+        {"id": "h_bt_not", "barn_id": BARN, "name": "Pip", "owner_user_id": other, field: [other],
+         "guardian_user_ids": [MUM, DAD], "guardian_user_id": MUM}])
+    responsibility(world)
+    _settle(world)
+    co_owned = world.horses.find_one({"id": "h_bt_co"})
+    assert co_owned.get("guardian_user_ids") == [] and co_owned.get("guardian_user_id") is None
+    not_theirs = world.horses.find_one({"id": "h_bt_not"})
+    assert not_theirs.get("guardian_user_ids") == [MUM, DAD] and not_theirs.get("guardian_user_id") == MUM
+
+
 def test_a_guardian_who_still_pays_keeps_their_link(world):
     responsibility(world)
     responsibility(world, payer=MUM)
