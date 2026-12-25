@@ -12,7 +12,7 @@ event's id is fixed by the request, the outcome and the requester, so a repeat a
 
 Three more rules:
 - A guardian's contact restriction on the person who decided holds the bell as it holds the email
-  (``bell_restricted``), and the delivery ledger records why.
+  (``bell_restricted``); with the delivery ledger on, the ledger records why.
 - The decider is never told, as the requester's guardian either: they get no copy, but they count as a guardian
   who was told, so a 13 to 17 requester keeps their own bell and email (``decider``, passed to
   ``in_app_notices.told_already`` for the bell and as ``already_told`` to ``resolve_delivery_recipients`` for the
@@ -125,9 +125,9 @@ async def for_guardian(db, summary: str, stands_for: Any, recipient_id: str) -> 
 
 
 async def emit_closed(db, saved: Dict[str, Any], action: str, actor: Dict[str, Any]) -> Optional[str]:
-    """One notice event for a declined or cancelled request. Returns its id, or None when no one is told: the
-    switch is off, the request is not in that state, it names no requester, or the requester made the decision.
-    It never raises."""
+    """One notice event for a declined or cancelled request. Returns its id (the dispatcher then decides who is
+    still told), or None when no event is written: the switch is off, the request is not in that state, it names no
+    requester, the requester made the decision, or the write failed (logged). It never raises."""
     try:
         from core import restock_requests
         if not restock_requests.enabled() or action not in EVENT_TYPES or saved.get("status") != STATUS[action]:

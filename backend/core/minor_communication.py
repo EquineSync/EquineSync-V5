@@ -1169,7 +1169,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
         if rule == RULE_GUARDIAN_COPY:
             if copied:
                 if await _deliver(uid, AS_RECIPIENT):
-                    outcome = "delivered_with_guardian_copy"
+                    # Every guardian counted already knew (``already_told``): none was sent a copy.
+                    outcome = "delivered_guardian_already_told" if copied == told_here else "delivered_with_guardian_copy"
                 else:
                     # F-19-4: the outcome says what happened to the minor on
                     # this channel; the guardian copies still went (S1 on staging).
@@ -1179,7 +1180,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
                 outcome = HELD_GUARDIAN_UNDELIVERABLE
         else:  # guardian_only: under 13 or unknown age
             held.append({"user_id": uid, "reason": HELD_MINOR_RULE if copied else HELD_GUARDIAN_UNDELIVERABLE})
-            outcome = "guardians_in_place" if copied else HELD_GUARDIAN_UNDELIVERABLE
+            outcome = (("guardians_already_told" if copied == told_here else "guardians_in_place") if copied
+                       else HELD_GUARDIAN_UNDELIVERABLE)
         applied.append({"user_id": uid, "student_profile_id": sid, "minor_status": minor.get("minor_status"),
                         "rule": rule, "outcome": outcome, "guardian_user_ids": guardians,
                         "guardian_copies": [g for g in copied if g not in told_here],

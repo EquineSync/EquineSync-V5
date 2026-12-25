@@ -324,6 +324,30 @@ def test_a_decider_who_is_the_requester_s_guardian_gets_no_copy_and_the_requeste
     policy = only(list(db.task_events.find({}, {"_id": 0, "delivery_recipient_policy": 1})))["delivery_recipient_policy"]
     assert MGR[0] not in policy["guardians_copied"] + policy["guardian_copies_added"] + policy["delivered_user_ids"]
     assert [a.get("guardians_already_told") for a in policy["applied"]] == [[MGR[0]]]
+    outcome = {(True, False): "delivered_guardian_already_told", (True, True): "delivered_with_guardian_copy",
+               (False, False): "guardians_already_told", (False, True): "guardians_in_place"}[(teen, another)]
+    assert [a["outcome"] for a in policy["applied"]] == [outcome]
+
+
+@pytest.mark.parametrize("status", ["minor_13_to_17", "under_13"])
+def test_with_the_delivery_ledger_a_decider_who_is_the_only_guardian_is_counted_as_told_not_held(
+        client, db, monkeypatch, status):
+    """The ledger's path for the bell (an upsert). A 13 to 17 requester keeps their row. An under-13's row reaches no
+    one, yet nothing is held, because their one guardian already knows. The routing audit row says so."""
+    make_minor(db, status)
+    db.guardian_links.delete_many({})
+    guardian(db, MGR[0], "gl-rstn-mgr")
+    monkeypatch.setenv("COMMS_FEATURES", "dispatch_ledger,minor_sender_policy")
+    row = raise_(client, GROOM)
+    assert act(client, row, "decline", reason="Duplicate").status_code == 200   # MGR, the only guardian, decides
+    sent = []
+    dispatch(sent)
+    teen = status == "minor_13_to_17"
+    assert len(bells(db, GROOM[0])) == (1 if teen else 0) and bells(db, MGR[0]) == []
+    assert list(db.notification_deliveries.find({"user_id": GROOM[0], "channel": "inbox"}, {"_id": 0})) == []
+    routed = [r["metadata"] for r in db.audit_log.find({"action": "minor_communication.in_app_notice_routed"})]
+    assert routed == [{"event_type": "restock_request.declined", "guardian_copies": 0, "guardians_already_told": 1,
+                       "outcome": "guardian_already_told" if teen else "guardian_only"}]
 
 
 def test_a_barn_wide_restriction_is_read_at_the_request_s_barn_whichever_barn_is_the_decider_s_home(client, db):
@@ -339,6 +363,20 @@ def test_a_barn_wide_restriction_is_read_at_the_request_s_barn_whichever_barn_is
     sent = []
     dispatch(sent)
     assert bells(db, GROOM[0]) == [] and bells(db, "mom_rstn") == [] and sent == []
+
+
+def test_a_barn_wide_restriction_at_the_decider_s_home_barn_does_not_hold_a_decision_made_at_another(client, db):
+    make_minor(db, "minor_13_to_17")
+    db.minor_contact_restrictions.insert_one({"id": "mcr-rstn-home", "barn_id": "home_rstn",
+                                              "student_profile_id": "sp-rstn", "scope": "organization",
+                                              "guardian_user_id": "mom_rstn", "status": "active"})
+    row = raise_(client, GROOM)
+    assert act(client, row, "decline", reason="Duplicate").status_code == 200   # MGR decides, at BARN
+    db.users.update_one({"id": MGR[0]}, {"$set": {"barn_id": "home_rstn"}})   # the restricted barn is their home
+    sent = []
+    dispatch(sent)
+    assert len(bells(db, GROOM[0])) == 1
+    assert sorted(e["to"] for e in sent) == ["groom_rstn@example.test", "mom_rstn@example.test"]
 
 
 def test_a_notice_that_cannot_be_written_leaves_the_decision_and_its_reply_as_they_were(client, db, monkeypatch):
