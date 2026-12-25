@@ -1,0 +1,160 @@
+{
+ "head": "bf864a1b80616140f3465f7d588d2764e5cfa6e9",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (G1's)",
+   "file": "backend/core/own_lessons.py",
+   "old": "    return {'uses': listed, **({'unlisted_credits': unlisted} if unlisted else {}),",
+   "new": "    return {'uses': listed,",
+   "test": "unlisted",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment reworded",
+   "file": "backend/core/own_lessons.py",
+   "old": "# Whose lesson each package credit went to, and nothing else about it: the credit counts for that rider.",
+   "new": "# Whose lesson each package credit went to, nothing else about it: the credit counts for that rider.",
+   "test": "unlisted",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist",
+   "file": "backend/core/own_lessons.py",
+   "old": "from fastapi import HTTPException\n",
+   "new": "from fastapi import HTTPException\nfrom core import no_such_module_for_the_kit  # noqa: F401\n",
+   "test": "unlisted",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/own_lessons.py",
+   "old": "from fastapi import HTTPException\n",
+   "new": "from fastapi import HTTPException\nimport re as _kit_unused  # noqa: F401\n",
+   "test": "unlisted",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "G1-no-unlisted-line",
+   "what": "credits spent before uses were listed are left out",
+   "file": "backend/core/own_lessons.py",
+   "old": "    return {'uses': listed, **({'unlisted_credits': unlisted} if unlisted else {}),",
+   "new": "    return {'uses': listed,",
+   "test": "unlisted"
+  },
+  {
+   "id": "G2-too-many-uses-shown",
+   "what": "a list with more uses than credits spent is shown",
+   "file": "backend/core/own_lessons.py",
+   "old": "for use in uses] if unlisted is not None else None",
+   "new": "for use in uses] if True else None",
+   "test": "too_many"
+  },
+  {
+   "id": "G3-names-for-every-rider",
+   "what": "lesson times and trainers are read for every rider",
+   "file": "backend/core/own_lessons.py",
+   "old": "{'id': {'$in': sorted(ids)}, 'rider_id': {'$in': sorted(riders)}}",
+   "new": "{'id': {'$in': sorted(ids)}}",
+   "test": "others"
+  },
+  {
+   "id": "G4-only-the-rows-rider",
+   "what": "only the row's rider counts as the reader's own",
+   "file": "backend/core/own_lessons.py",
+   "old": "            if rider not in allowed:",
+   "new": "            if rider != row['rider_id']:",
+   "test": "own_records"
+  },
+  {
+   "id": "G5-group-kept-when-off",
+   "what": "a use keeps its group mark with group lessons off",
+   "file": "backend/routes/own_lessons.py",
+   "old": "                        use['lesson'].pop('group', None)",
+   "new": "                        pass",
+   "test": "group_off"
+  },
+  {
+   "id": "G6-reopened-always-back",
+   "what": "a reopened credit always reads as back in the balance",
+   "file": "backend/core/own_lessons.py",
+   "old": "             'returned_to': history._returned_to(row, e)}",
+   "new": "             'returned_to': 'balance' if e.get('restored') is True else None}",
+   "test": "forfeited"
+  },
+  {
+   "id": "G7-last-check-before-the-names",
+   "what": "who the reader may see is checked before the used lessons are read, not after",
+   "file": "backend/core/own_lessons.py",
+   "old": "    await _name_used_lessons(db, user, allowances, set(rider_ids))\n    # A relationship revoked while these reads were pending cannot release old\n    # data. This is a read fence, not a transaction or mutation authorization.\n    allowed = {r['id'] for r in await visible_riders(db, user)}\n    allowances = [r for r in allowances if r['rider_id'] in allowed]\n",
+   "new": "    # A relationship revoked while these reads were pending cannot release old\n    # data. This is a read fence, not a transaction or mutation authorization.\n    allowed = {r['id'] for r in await visible_riders(db, user)}\n    allowances = [r for r in allowances if r['rider_id'] in allowed]\n    await _name_used_lessons(db, user, allowances, set(rider_ids))\n",
+   "test": "lost_rider"
+  },
+  {
+   "id": "G8-list-kept-without-a-rider",
+   "what": "the list of uses is kept when one of the reader's riders is gone",
+   "file": "backend/core/own_lessons.py",
+   "old": "    if not allowed.issuperset(rider_ids):\n",
+   "new": "    if False:\n",
+   "test": "lost_one_of_two"
+  }
+ ],
+ "tests": {
+  "unlisted": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_usage_detail.py",
+   "name": "test_credits_spent_before_uses_were_listed_are_one_line_so_the_list_still_adds_up"
+  },
+  "too_many": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_usage_detail.py",
+   "name": "test_a_package_list_with_more_uses_than_credits_spent_is_not_shown"
+  },
+  "others": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_usage_detail.py",
+   "name": "test_uses_for_a_rider_the_reader_does_not_follow_are_only_added_up"
+  },
+  "own_records": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_usage_detail.py",
+   "name": "test_another_rider_record_the_reader_follows_is_their_own_never_another_riders"
+  },
+  "group_off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_usage_detail.py",
+   "name": "test_a_group_lesson_switched_off_during_the_read_is_not_called_one_in_its_uses"
+  },
+  "forfeited": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_usage_detail.py",
+   "name": "test_a_credit_forfeited_after_the_credits_expired_is_listed_as_forfeited"
+  },
+  "lost_rider": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_usage_detail.py",
+   "name": "test_a_rider_lost_while_their_used_lessons_are_read_releases_none_of_them"
+  },
+  "lost_one_of_two": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_usage_detail.py",
+   "name": "test_losing_one_of_two_riders_on_an_agreement_lists_no_uses_rather_than_theirs"
+  }
+ },
+ "jest_files": [
+  "src/components/AllowanceUses.test.jsx",
+  "src/lib/fixedColours.test.js"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ff14_r010_usage_detail.py",
+  "backend/tests/test_own_lessons.py",
+  "backend/tests/test_ff14_r007_late_cancel_credit.py",
+  "backend/tests/test_ff14_r007_credit_history.py",
+  "backend/tests/test_ff14_r007_remove_credits.py"
+ ]
+}
