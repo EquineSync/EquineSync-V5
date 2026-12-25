@@ -2788,6 +2788,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             rows = await message_unread.staff_unread_rows(db, named, resolve_barn_id(user), user.get("id"))
         else:
             rows = await list_collection("messages", barn_filter(user, visible), sort_field="created_at")
+        # Outside barn staff, a message that names a minor must pass what the participant inbox asks of it.
+        from core import participant_message_reads
+        rows = await participant_message_reads.readable_rows(db, user, rows)
         from core import attachment_scan
         rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
         items = message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
@@ -2947,8 +2950,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """A short-lived signed read for anyone who can read the message."""
         from storage import get_provider
         message = await db.messages.find_one(barn_filter(user, {"id": message_id}), {"_id": 0})
+        from core import participant_message_reads
         from core.minor_communication import with_minor_reader
-        if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])):
+        if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])) \
+                or not await participant_message_reads.readable(db, user, message):
             raise HTTPException(404, "Attachment not found")
         from core import attachment_scan
         row = await attachment_scan.readable_file(db, {"id": attachment_id, "message_id": message_id, "status": "uploaded"})

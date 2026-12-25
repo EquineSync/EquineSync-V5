@@ -131,12 +131,11 @@ def version_source(row):
     return {key: value for key, value in row.items() if key not in ('read', 'read_by')}
 
 
-async def authorize_row(db, user, context, row):
-    if not row or row.get('barn_id') != context['barn_id'] or not ordinary(row):
-        deny()
-    people = audience(row)
-    if user['id'] not in people:
-        deny()
+async def authorize_minors(db, user, context, row, people):
+    """What a message asks of its reader because it names a minor, among `people` or as its student: each student's record
+    is current, the guardians that messaging requires are all on the message, and a reader who is on it only as a guardian,
+    or signs in as a parent, is one of them. A message that names no student asks nothing. Returns those guardians and the
+    guard tokens. Also asked outside this inbox (participant_message_reads)."""
     explicit_students = identifiers(row.get('student_profile_ids'))
     singular = row.get('student_profile_id')
     if singular:
@@ -171,7 +170,7 @@ async def authorize_row(db, user, context, row):
         links, consents = await load_guardian_minor_authority_rows(db, barn_id=context['barn_id'], student_profile_ids=[student_id], workflow=WORKFLOW_MESSAGING)
         gate = guardian_minor_workflow_gate(workflow=WORKFLOW_MESSAGING, students=[student], guardian_links=links,
             workflow_consents=consents, barn_id=context['barn_id'], consent_required=False,
-            require_guardian_participant=False, scope_reference=row['id'], action='read')
+            require_guardian_participant=False, scope_reference=row.get('id'), action='read')
         if gate['decision'] != 'allow':
             deny()
         from core.safeguarding import guardian_notice_exceptions
@@ -184,10 +183,25 @@ async def authorize_row(db, user, context, row):
         # A newly linked guardian gets no silent grant to old conversations.
         qualified |= required
         guard_tokens.append(gate['state_token'])
-    if guarded and user.get('role') == 'parent' and user['id'] not in qualified:
+    if guarded and user['id'] not in qualified and (user.get('role') == 'parent' or not on_it_themselves(user, row)):
         deny()
-    independent = row.get('from_user_id') == user['id'] or row.get('to_user_id') == user['id'] or user['id'] in identifiers(row.get('participant_user_ids'))
-    if not independent and user['id'] not in qualified:
+    return qualified, guard_tokens
+
+
+def on_it_themselves(user, row):
+    """Whether the reader wrote the message, was sent it or takes part in it, not only as somebody's guardian."""
+    return (row.get('from_user_id') == user['id'] or row.get('to_user_id') == user['id']
+            or user['id'] in identifiers(row.get('participant_user_ids')))
+
+
+async def authorize_row(db, user, context, row):
+    if not row or row.get('barn_id') != context['barn_id'] or not ordinary(row):
+        deny()
+    people = audience(row)
+    if user['id'] not in people:
+        deny()
+    qualified, guard_tokens = await authorize_minors(db, user, context, row, people)
+    if not on_it_themselves(user, row) and user['id'] not in qualified:
         deny()
     return people, guard_tokens
 
