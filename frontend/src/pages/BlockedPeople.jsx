@@ -93,7 +93,7 @@ export default function BlockedPeople() {
     body = (
       <div className="space-y-3">
         <p role="alert" className="text-[15px] text-equine-ink">{loadError}</p>
-        <button type="button" onClick={() => { setLoadError(null); read(); }} className="btn-secondary">Try again</button>
+        <button type="button" onClick={() => { setLoadError(null); read(); }} className="btn-secondary">Try Again</button>
       </div>
     );
   } else if (!list) {
@@ -141,7 +141,7 @@ export default function BlockedPeople() {
         {loadError && (
           <div className="mt-4 space-y-3">
             <p role="alert" className="text-[15px] text-equine-ink">{loadError}</p>
-            <button type="button" onClick={() => { setLoadError(null); read(); }} className="btn-secondary">Try again</button>
+            <button type="button" onClick={() => { setLoadError(null); read(); }} className="btn-secondary">Try Again</button>
           </div>
         )}
       </>

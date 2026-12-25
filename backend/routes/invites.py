@@ -685,9 +685,14 @@ def build_router(
 
             from core.session_epochs import user_epoch
             source_epoch = user_epoch(accepted_user)
-            token = create_token(accepted_user["id"], accepted_user["role"], resolve_barn_id(accepted_user), session_version=source_epoch)
+            # FF-39-R009: the acceptance is a password sign-in; its time and factor go in both tokens, and a refresh
+            # carries them forward (no session id: an ordinary sign-in opens no session row).
+            signed_in = {"amr": ["pwd"], "auth_time": _iso(_now_utc())}
+            token = create_token(accepted_user["id"], accepted_user["role"], resolve_barn_id(accepted_user), session_version=source_epoch,
+                                 session_claims=signed_in)
             ua, ip = await client_meta(request)
-            refresh = await issue_refresh_token(db, accepted_user["id"], session_version=source_epoch, user_agent=ua, ip=ip)
+            refresh = await issue_refresh_token(db, accepted_user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
+                                                session_claims=signed_in)
             await track("invite.accepted",
                         {"invite_id": inv["id"], "role": inv["role"], "existing_user": accepted_existing_user},
                         accepted_user["id"])

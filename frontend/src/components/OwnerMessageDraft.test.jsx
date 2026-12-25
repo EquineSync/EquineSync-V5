@@ -12,7 +12,7 @@ const ok = { draft, sent: false, recipients_drafted: false };
 beforeEach(() => { mockUser = { id: 'o', role: 'horse_owner' }; jest.clearAllMocks(); api.get.mockResolvedValue({ data: { enabled: true, configured: true, may_draft: true } }); });
 const type = async () => {
   fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'ask to move the lesson' } });
-  fireEvent.click(screen.getByText('Draft my message'));
+  fireEvent.click(screen.getByText('Draft My Message'));
 };
 
 test('fills only a subject and message, once', async () => {
@@ -45,7 +45,7 @@ test('a lost answer keeps the request id for the next try', async () => {
   render(<OwnerMessageDraft horseId="h1" fill={jest.fn(() => true)} />);
   await type();
   await screen.findByText(/not known yet/);
-  fireEvent.click(screen.getByText('Draft my message'));
+  fireEvent.click(screen.getByText('Draft My Message'));
   await screen.findByText(/Nothing has been sent/);
   expect(api.post.mock.calls[0][1].request_id).toBe(api.post.mock.calls[1][1].request_id);
 });
@@ -70,7 +70,7 @@ test('a draft the compose box could not take keeps its request, so trying again 
   render(<OwnerMessageDraft horseId="h1" fill={fill} />);
   await type();
   await screen.findByText(/Finish or check the message being sent/);
-  fireEvent.click(screen.getByText('Draft my message'));
+  fireEvent.click(screen.getByText('Draft My Message'));
   await screen.findByText(/Nothing has been sent/);
   expect(api.post.mock.calls[0][1].request_id).toBe(api.post.mock.calls[1][1].request_id);
 });

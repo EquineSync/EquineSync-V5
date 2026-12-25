@@ -237,7 +237,7 @@ def build_rf13_messaging_notifications_delivery_truth(root: Path = ROOT) -> Dict
                 group_messaging,
                 [
                     'sent: "logged locally, held"',
-                    "Log locally and hold",
+                    "Log Locally and Hold",
                     "Local communication log, held (not delivered)",
                     "Current records track channel intent and local status without sending external push notifications.",
                 ],
