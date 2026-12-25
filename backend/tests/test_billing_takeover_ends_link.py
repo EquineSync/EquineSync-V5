@@ -228,6 +228,19 @@ def test_both_people_are_told(world):
         (RIDER_TITLE, "You've taken over your own billing, so Morgan Vale's guardian access has ended.")])
 
 
+RIDER_SUMMARY_UNNAMED = "You've taken over your own billing, so a guardian's access has ended."
+
+
+def test_with_no_name_stored_the_rider_is_told_in_a_sentence_of_its_own(world):
+    """The lead on #2307, 8059361493: a guardian whose account stores no name, or who is no longer in users, is never
+    named as "A guardian's guardian access". The named sentence (test_both_people_are_told) stays as it is."""
+    responsibility(world)
+    world.users.update_one({"id": DAD}, {"$unset": {"full_name": "", "display_name": ""}})
+    world.users.delete_one({"id": MUM})
+    _settle(world)
+    assert _notices(world, RIDER) == [(RIDER_TITLE, RIDER_SUMMARY_UNNAMED)] * 2
+
+
 def test_a_guardian_withheld_by_a_protected_report_is_ended_but_not_told(world, monkeypatch):
     from core import adulthood
     responsibility(world)
