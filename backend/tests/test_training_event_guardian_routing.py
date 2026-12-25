@@ -521,7 +521,7 @@ def test_a_waiting_request_is_the_riders_own_once_they_take_over_the_billing(cli
     entry = staff_entry(client, event, "r_teen")
     assert states(client, event) == GUARDIANS_TURN
     early = admit(client, event, entry, "o18-early")  # 18, but her guardian still acts for her
-    assert (early.status_code, early.json()["detail"]["code"]) == (409, "guardian_review_required")
+    assert early.status_code == 409 and code(early) == "guardian_review_required"
     pays(db, "teen_gr")
     assert states(client, event) == TRAINERS_TURN
     assert db[te.ENTRIES].find_one({"id": entry["id"]})["state"] == "requested"
@@ -539,7 +539,7 @@ def test_a_waiting_request_goes_on_waiting_for_a_guardian_who_still_pays(client,
     pays(db, "guardian_gr")
     entry = staff_entry(client, event, "r_teen")
     refused = admit(client, event, entry, "k18-admit")
-    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "guardian_review_required")
+    assert refused.status_code == 409 and code(refused) == "guardian_review_required"
     assert states(client, event) == GUARDIANS_TURN
     db.billing_responsibilities.update_one({"id": "br_guardian_gr"}, {"$set": {"status": "ended"}})
     assert states(client, event) == TRAINERS_TURN
@@ -556,7 +556,7 @@ def test_an_adults_request_does_not_wait_for_a_guardian_who_can_no_longer_review
         db.users.update_one({"id": "guardian_gr"}, {"$set": {"account_status": "terminated"}})
     entry = staff_entry(client, event, "r_teen")
     minor = admit(client, event, entry, "n18-minor")  # a minor's request always waits for a guardian
-    assert (minor.status_code, minor.json()["detail"]["code"]) == (409, "guardian_review_required")
+    assert minor.status_code == 409 and code(minor) == "guardian_review_required"
     assert states(client, event) == GUARDIANS_TURN
     turns_18(db)
     assert states(client, event) == TRAINERS_TURN
