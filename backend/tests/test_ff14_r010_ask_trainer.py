@@ -823,9 +823,11 @@ def test_another_guardians_complete_link_does_not_stand_in_for_the_askers_own(on
 
 
 def test_a_guardian_whose_own_record_has_no_age_is_not_offered_the_question_the_send_refuses(on):
-    """A parent who rides here too, whose own rider profile has no age: the recipient rules read them as unknown age."""
+    """A parent who rides here too, with no age on their account or their own rider profile: the recipient rules read them
+    as unknown age. An account made from an invitation holds no age while the date of birth switch is off."""
     c = on
     guardian = login(c, "guardian", "parent")
+    c.db.users.update_one({"id": guardian}, {"$unset": {"minor_status": ""}})
     _profile, young = minor(c, guardian)
     purchase, lesson = used(c, rider=young, buyer=guardian)
     assert state(c, purchase, "guardian") == [(None, True)]
