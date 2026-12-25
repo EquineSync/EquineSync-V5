@@ -61,7 +61,7 @@ function HandoverCard({ item, busy, saving, notice, onCancel, onClear }) {
       )}
       {notice && <p className="mt-2 text-sm text-equine-clay break-words" role="status" data-testid="provider-succession-notice">{notice}</p>}
       {open && !asking && (
-        <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`provider-succession-cancel-${item.id}`}>Cancel this handover</button>
+        <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`provider-succession-cancel-${item.id}`}>Cancel This Handover</button>
       )}
       {open && asking && (
         <div className="mt-2 space-y-2" data-testid={`provider-succession-confirm-${item.id}`}>
@@ -76,9 +76,9 @@ function HandoverCard({ item, busy, saving, notice, onCancel, onClear }) {
           </p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onCancel(item)) setAsking(false); }} data-testid={`provider-succession-cancel-yes-${item.id}`}>
-              {saving ? "Saving..." : "Yes, cancel it"}
+              {saving ? "Saving..." : "Yes, Cancel It"}
             </button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(false); onClear(); }}>Keep it</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(false); onClear(); }}>Keep It</button>
           </div>
         </div>
       )}
@@ -147,7 +147,7 @@ function StartForm({ capture, requestConfig, onStarted }) {
     return (
       <div className="mb-3" data-testid="provider-succession-start">
         <p className="text-sm text-equine-ivory">Stopping work with the horses you hold? You can hand them over. Each horse's owner decides; nothing passes to anyone until an owner agrees.</p>
-        <button type="button" className="btn-secondary mt-2" onClick={() => setOpen(true)} data-testid="provider-succession-start-open">Start a handover</button>
+        <button type="button" className="btn-secondary mt-2" onClick={() => setOpen(true)} data-testid="provider-succession-start-open">Start a Handover</button>
       </div>
     );
   }
@@ -171,7 +171,7 @@ function StartForm({ capture, requestConfig, onStarted }) {
       {naming === "name" && found && (
         <p data-testid="provider-succession-start-found">
           Handing over to {found.name || "this provider"}.{" "}
-          <button type="button" className="underline" onClick={() => { setFound(null); setAsking(false); }}>Use a different email</button>
+          <button type="button" className="underline" onClick={() => { setFound(null); setAsking(false); }}>Use a Different Email</button>
         </p>
       )}
       <div className="max-w-xs">
@@ -188,7 +188,7 @@ function StartForm({ capture, requestConfig, onStarted }) {
       {!asking ? (
         <div className="flex gap-2 flex-wrap">
           <button type="button" className="btn-secondary" disabled={!ready} onClick={() => setAsking(true)} data-testid="provider-succession-start-continue">Continue</button>
-          <button type="button" className="btn-secondary" onClick={close}>Not now</button>
+          <button type="button" className="btn-secondary" onClick={close}>Not Now</button>
         </div>
       ) : (
         <div className="space-y-2" data-testid="provider-succession-start-confirm">
@@ -199,7 +199,7 @@ function StartForm({ capture, requestConfig, onStarted }) {
             {` Your own access to those horses is set to end on ${dayLabel(day)}. Access through a practice isn't changed.`}
           </p>
           <div className="flex gap-2 flex-wrap">
-            <button type="button" className="btn-secondary" disabled={saving} onClick={start} data-testid="provider-succession-start-yes">{saving ? "Saving..." : "Yes, start it"}</button>
+            <button type="button" className="btn-secondary" disabled={saving} onClick={start} data-testid="provider-succession-start-yes">{saving ? "Saving..." : "Yes, Start It"}</button>
             <button type="button" className="btn-secondary" disabled={saving} onClick={() => setAsking(false)}>Back</button>
           </div>
         </div>
@@ -254,19 +254,19 @@ export default function ProviderSuccessionPanel() {
     return (
       <section data-testid="provider-succession-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-10">
         <p className="text-sm text-equine-ivory">Your handovers couldn't be loaded.</p>
-        <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try again</button>
+        <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try Again</button>
       </section>
     );
   }
   if (!ready) return null;
   return (
     <section data-testid="provider-succession" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-10">
-      <div className="label-eyebrow mb-2">Your handover</div>
+      <div className="label-eyebrow mb-2">Your Handover</div>
       {canStart && <StartForm capture={capture} requestConfig={requestConfig} onStarted={load} />}
       {items.some((item) => item.status !== "cancelled") && <p className="text-sm text-equine-inkMuted mb-3">Each horse's owner decides on their own horse's page. Nothing passes to anyone until an owner agrees.</p>}
       {failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="provider-succession-stale">
-          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>
+          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try Again</button>
         </p>
       )}
       <ul className="space-y-3">
