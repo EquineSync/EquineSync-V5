@@ -69,6 +69,15 @@ def _notices(db, task_id):
             if f"Synthetic {task_id}" in n["summary"]]
 
 
+def _told_once(db, task_id, miss):
+    """One missed-care notice names this dose. A notice lists every miss its sweep recorded and carries the id of the
+    first by scheduled time, so its id is a miss of the same sweep (the same missed_at), not always this one."""
+    notices = _notices(db, task_id)
+    assert len(notices) == 1, notices
+    first = db.care_misses.find_one({"id": notices[0]["event_id"]}, {"_id": 0})
+    assert first is not None and first["missed_at"] == miss["missed_at"], (first, miss)
+
+
 def _sweep(client, hour, minute=0):
     """The barn's own sweep, with its hour of grace, at that time tonight: how many doses it recorded. The sweep
     compares window_end as UTC ISO text, as its callers pass it."""
@@ -213,12 +222,12 @@ def test_a_dose_whose_window_closed_before_the_delete_is_recorded_missed_at_its_
     miss = _one_miss(db, "closed")
     assert _cancelled_with(db, "closed") == ("cancelled", miss["missed_at"])
     assert (miss["barn_id"], miss["category"], miss["acknowledged_at"]) == (BARN, "medication", None)
-    assert [n["event_id"] for n in _notices(db, "closed")] == [miss["id"]]
+    _told_once(db, "closed", miss)
     for tid in ("synced", "in_window", "future", "given", "skipped", "cancelled_before"):
         assert (_misses(db, tid), _notices(db, tid)) == ([], []), tid
     assert [m["id"] for m in _misses(db, "recorded")] == [earlier["id"]]
     assert db.tasks.find_one({"id": "recorded"})["missed_at"] == earlier["missed_at"]
-    assert [n["event_id"] for n in _notices(db, "recorded")] == [earlier["id"]]
+    _told_once(db, "recorded", earlier)
     assert len(_misses(db, "other_plan")) == 1
 
 
@@ -238,7 +247,7 @@ def test_a_record_that_syncs_after_the_grace_is_stored_and_its_miss_stays_open(
     _sweep(client, 23)
     assert [m["id"] for m in _misses(db, "closed")] == [miss["id"]]
     assert db.care_misses.find_one({"id": miss["id"]}, {"_id": 0})["acknowledged_at"] is None
-    assert [n["event_id"] for n in _notices(db, "closed")] == [miss["id"]]
+    _told_once(db, "closed", miss)
 
 
 def test_a_dose_voided_after_its_window_closed_is_cancelled_and_recorded_missed_at_its_grace(client, evening_doses):
@@ -258,7 +267,7 @@ def test_a_dose_voided_after_its_window_closed_is_cancelled_and_recorded_missed_
     _sweep(client, 19, 45)
     miss = _one_miss(db, "voided_overdue")
     assert _cancelled_with(db, "voided_overdue") == ("cancelled", miss["missed_at"])
-    assert [n["event_id"] for n in _notices(db, "voided_overdue")] == [miss["id"]]
+    _told_once(db, "voided_overdue", miss)
     assert _records(db, "voided_overdue") == [(record["id"], True)]
 
 
@@ -296,7 +305,7 @@ def test_a_partly_given_dose_past_its_window_is_cancelled_and_recorded_missed_at
     _sweep(client, 19, 45)
     miss = _one_miss(db, "part_closed")
     assert _cancelled_with(db, "part_closed") == ("cancelled", miss["missed_at"])
-    assert [n["event_id"] for n in _notices(db, "part_closed")] == [miss["id"]]
+    _told_once(db, "part_closed", miss)
     assert _records(db, "part_closed") == [(part["id"], False)]
 
 
