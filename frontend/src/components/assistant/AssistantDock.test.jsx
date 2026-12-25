@@ -172,6 +172,7 @@ test("a chat that throws while drawing an answer says so in the panel, and the p
     fireEvent.change(screen.getByTestId("assistant-question"), { target: { value: "When is Daisy fed?" } });
     await act(async () => { fireEvent.click(screen.getByTestId("assistant-ask")); });
     expect(screen.getByRole("alert")).toHaveTextContent(CHAT_PROBLEM);
+    expect(screen.getByRole("button", { name: TRY_AGAIN_LABEL })).toHaveFocus();   // the question box had it
     expect(screen.queryByTestId("assistant-chat")).toBeNull();
     expect(screen.getByRole("button", { name: "On the page" })).toBeEnabled();
     expect(logged.mock.calls.some(([first]) => first === "The chat could not be shown")).toBe(true);
@@ -180,6 +181,7 @@ test("a chat that throws while drawing an answer says so in the panel, and the p
     expect(screen.queryByTestId("assistant-problem")).toBeNull();
     expect(screen.getByTestId("assistant-question")).toHaveValue("");
     expect(screen.queryByTestId("assistant-turn-user")).toBeNull();
+    expect(screen.getByTestId("assistant-question")).toHaveFocus();
     // The header is outside the guard, so a chat that failed can be closed.
     fireEvent.change(screen.getByTestId("assistant-question"), { target: { value: "When is Daisy fed?" } });
     await act(async () => { fireEvent.click(screen.getByTestId("assistant-ask")); });
@@ -187,6 +189,13 @@ test("a chat that throws while drawing an answer says so in the panel, and the p
     fireEvent.click(screen.getByRole("button", { name: CLOSE_CHAT_LABEL }));
     expect(screen.queryByTestId("assistant-panel")).toBeNull();
     expect(screen.getByTestId("chat-button")).toHaveFocus();
+    // So does Escape, from where the failure left the person.
+    fireEvent.click(screen.getByTestId("chat-button"));
+    fireEvent.change(screen.getByTestId("assistant-question"), { target: { value: "When is Daisy fed?" } });
+    await act(async () => { fireEvent.click(screen.getByTestId("assistant-ask")); });
+    expect(screen.getByTestId("assistant-problem")).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement, { key: "Escape" });
+    expect(screen.queryByTestId("assistant-panel")).toBeNull();
   } finally {
     drawn.mockRestore();
     logged.mockRestore();

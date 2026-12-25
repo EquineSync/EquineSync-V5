@@ -4,8 +4,9 @@
 //
 // The panel sits beside the page, outside the shell's guard around it (PageBoundary.jsx), so it has its own: a chat
 // that throws while rendering says so under the header, and the page and Close Chat still work. Try Again starts a
-// new chat, since the conversation was only in the one that failed.
-import React, { useId } from "react";
+// new chat, since the conversation was only in the one that failed. If the person was in the chat, it takes the focus
+// that went with it, so Escape still closes the panel; anywhere else on the page, their place is left alone.
+import React, { useEffect, useId, useRef } from "react";
 import AssistantChat from "./AssistantChat";
 import { useAssistantAvailability } from "./AssistantAvailability";
 import ChatHeader from "./ChatHeader";
@@ -13,10 +14,13 @@ import { CHAT_PROBLEM, TRY_AGAIN_LABEL } from "./assistantNames";
 import WidgetBoundary from "../WidgetBoundary";
 
 function ChatProblem({ onRetry }) {
+  const retry = useRef(null);
+  // The box or button that had focus is gone, so the browser has put it on the page's body.
+  useEffect(() => { if (document.activeElement === document.body) retry.current?.focus(); }, []);
   return (
     <div role="alert" className="px-4 py-6 text-equine-clay" data-testid="assistant-problem">
       <p>{CHAT_PROBLEM}</p>
-      <button type="button" className="btn-secondary mt-4 min-h-[44px] text-sm" onClick={onRetry}>{TRY_AGAIN_LABEL}</button>
+      <button type="button" ref={retry} className="btn-secondary mt-4 min-h-[44px] text-sm" onClick={onRetry}>{TRY_AGAIN_LABEL}</button>
     </div>
   );
 }
@@ -29,7 +33,7 @@ export default function AssistantPanel({ onClose }) {
   };
   return (
     <aside aria-labelledby={titleId} onKeyDown={onKeyDown} data-testid="assistant-panel"
-      className="flex h-screen w-[400px] max-w-[40vw] shrink-0 flex-col border-l border-equine-graphite/40 bg-equine-elevated text-equine-ink">
+      className="flex h-screen w-[400px] max-w-[40vw] shrink-0 flex-col border-l border-equine-graphite/40 bg-equine-surface text-equine-ink">
       <ChatHeader titleId={titleId} onClose={onClose} />
       <WidgetBoundary key={scope} name="The chat" notice={(retry) => <ChatProblem onRetry={retry} />}>
         <AssistantChat onClose={onClose} />

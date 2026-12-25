@@ -22,7 +22,7 @@ export const CHAT_BUTTON_SURFACE = "chat_button";
 const FACE_SIZE = 36;
 
 const BASE_CLASSES = [
-  "inline-flex items-center justify-center rounded-full border border-equine-graphite/40 bg-equine-elevated",
+  "inline-flex items-center justify-center rounded-full border border-equine-graphite/40 bg-equine-surface",
   "text-equine-ink shadow-lg",
   "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navy",
 ].join(" ");

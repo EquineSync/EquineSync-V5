@@ -43,7 +43,7 @@ export default function AskStead() {
 
   return (
     <section aria-labelledby={titleId} data-testid="assistant-page"
-      className="mx-auto flex h-full min-h-[24rem] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-equine-graphite/40 bg-equine-elevated">
+      className="mx-auto flex h-full min-h-[24rem] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-equine-graphite/40 bg-equine-surface">
       <ChatHeader titleId={titleId} level="h1" onClose={close} />
       {body}
     </section>
