@@ -31,7 +31,7 @@ export default function ScheduleConflictsCard({ className = "", timezone }) {
       {items.map((t) => (
         <div key={t.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`schedule-conflict-${t.id}`}>
           <div className="min-w-0">
-            <div className="text-equine-ivory text-[15px] break-words">{t.title}</div>
+            <div className="text-equine-ink text-[15px] break-words">{t.title}</div>
             <div className="text-sm text-equine-inkMuted">{fmtDate(t.scheduled_at)} {fmtTime(t.scheduled_at)} · {(t.schedule_conflict_details?.overlaps || []).length} overlapping</div>
             <div className="text-sm text-equine-inkMuted">{t.schedule_conflict_override_reason ? `Reason: ${t.schedule_conflict_override_reason}` : "No reason recorded"}{t.schedule_conflict_override_by_name ? ` · ${t.schedule_conflict_override_by_name}` : ""}</div>
           </div>

@@ -151,7 +151,7 @@ export default function LessonRequestsPanel({ riders, onBooked, children }) {
   const waiting = new Set((view?.requests || []).filter((row) => row.status === "pending" && row.opening_id)
     .map((row) => `${row.opening_id}:${row.date}:${row.rider_id}`));
   const askable = (time) => time.for_rider_ids.filter((id) => !waiting.has(`${key(time)}:${id}`));
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Find a lesson time" data-testid="lesson-requests-panel">
+  return <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Find a lesson time" data-testid="lesson-requests-panel">
     <button className="btn-secondary" type="button" aria-expanded={open} onClick={toggle}>Find a lesson time</button>
     {open && <div className="mt-4">
       {children}

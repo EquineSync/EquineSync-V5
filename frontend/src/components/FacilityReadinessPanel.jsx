@@ -59,7 +59,7 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
       .catch((err) => {
         if (!current()) return;
         // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 means the sign-in has ended. What the panel showed is
-        // cleared (no areas, no "Checked" time, no Try again), as on a refusal, and it says to sign in again.
+        // cleared (no areas, no "Checked" time, no Try Again), as on a refusal, and it says to sign in again.
         const kind = readFailure(err);
         if (kind === "signedOut") { setRead({ status: "signedOut" }); return; }
         setRead(kind === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });
@@ -84,7 +84,7 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
     <Card hover={false} className="mb-8" data-testid={testid}>
       <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
         <div>
-          <div className="label-eyebrow mb-2">Setup progress</div>
+          <div className="label-eyebrow mb-2">Setup Progress</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">Facility Readiness</h2>
           <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted max-w-2xl">
             What each area's own source says now, with when it was checked.
@@ -98,7 +98,7 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
       {read.status === "failed" && (
         <div role="alert" className="text-equine-clay text-sm mb-3 flex items-center gap-3 flex-wrap" data-testid={`${testid}-failed`}>
           <span>Readiness could not be checked. Nothing below is known to be ready.</span>
-          <button type="button" className="btn-secondary min-h-[44px]" onClick={load}>Try again</button>
+          <button type="button" className="btn-secondary min-h-[44px]" onClick={load}>Try Again</button>
         </div>
       )}
       {read.status === "refused" && (
