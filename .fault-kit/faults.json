@@ -1,0 +1,426 @@
+{
+ "head": "eec4b72a0daddf1ef435a8d3bc4c77f779372734",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/care_dose_list.py",
+   "old": "    texts = {\"notes_state\": release.SHARED_TASK} if in_part else {\"notes\": note}\n",
+   "new": "    texts = {\"notes\": note}\n",
+   "test": "n01",
+   "what": "control: a real fault (a shared task's note reaches the owner side)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/core/care_dose_list.py",
+   "old": "    days = max(1, min(int(days or DEFAULT_DAYS), MAX_DAYS))\n",
+   "new": "    days = max(1, min(int(days or DEFAULT_DAYS), MAX_DAYS))  # unchanged\n",
+   "test": "n01",
+   "what": "control: a comment",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/care_dose_list.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string as _unused_g067_c3\n",
+   "test": "n01",
+   "what": "control: an import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/care_dose_list.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_g067_no_such_module\n",
+   "test": "n01",
+   "what": "control: an import that does not exist, below the __future__ line",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/core/care_dose_list.py",
+   "old": "    days = max(1, min(int(days or DEFAULT_DAYS), MAX_DAYS))\n",
+   "new": "    days = max(1, min(int(days or DEFAULT_DAYS), MAX_DAYS)\n",
+   "test": "n01",
+   "what": "control: a syntax break in a module loaded at start",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "M1_shared_medicine_line_shown",
+   "old": "                row[\"medication\"] = \"Medication\"\n",
+   "new": "                row[\"medication\"] = row[\"medication\"] or \"Medication\"\n",
+   "test": "n01",
+   "what": "the line shown: an owner side that may not read every horse on a shared dose reads its typed medicine name (39f57b4a's code)",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M2_shared_title_as_medicine",
+   "old": "            if in_part:   # one medicine line for every horse on the task: it can name another horse's treatment\n",
+   "new": "            if in_part and row[\"medication\"] is not None:   # one medicine line for every horse on the task: it can name another horse's treatment\n",
+   "test": "n02",
+   "what": "a shared dose with no medicine typed reads the shared task's title",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M3_dose_held_unless_given",
+   "old": "                row[name] = _fact(payload.get(key))\n",
+   "new": "                row[name] = None if (in_part and event.get(\"event_type\") != \"task.completed\") else _fact(payload.get(key))\n",
+   "test": "n03",
+   "what": "a shared dose not given loses its dose, unit and route",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M4_shared_supplements_line_shown",
+   "old": "            if in_part or (not staff and event.get(\"event_type\") != \"task.completed\"):\n",
+   "new": "            if not staff and event.get(\"event_type\") != \"task.completed\":\n",
+   "test": "n04",
+   "what": "the line shown: a given shared feed names its typed supplements line (f9ddadc2's code)",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M5_shared_feed_not_given_named",
+   "old": "            if in_part or (not staff and event.get(\"event_type\") != \"task.completed\"):\n",
+   "new": "            if (in_part and event.get(\"event_type\") == \"task.completed\") or (not staff and not in_part and event.get(\"event_type\") != \"task.completed\"):\n",
+   "test": "n05",
+   "what": "a shared feed not given names its supplements",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M6_one_horse_feed_not_given_named",
+   "old": "            if in_part or (not staff and event.get(\"event_type\") != \"task.completed\"):\n",
+   "new": "            if in_part:\n",
+   "test": "n06",
+   "what": "a feed on one horse that was not given names its supplements",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M7_staff_read_the_held_lines",
+   "old": "        in_part = not staff and scope.in_part(event, may, horse_field=\"subject_horse_ids\")\n",
+   "new": "        in_part = scope.in_part(event, may, horse_field=\"subject_horse_ids\")\n",
+   "test": "n07",
+   "what": "staff read \"Medication\" and \"Supplements\" on a shared task",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M8_one_horse_medicine_held",
+   "old": "            if in_part:   # one medicine line for every horse on the task: it can name another horse's treatment\n",
+   "new": "            if True:   # one medicine line for every horse on the task: it can name another horse's treatment\n",
+   "test": "n07",
+   "what": "a dose on one horse reads \"Medication\" in place of its medicine",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M9_one_horse_supplements_held",
+   "old": "            if in_part or (not staff and event.get(\"event_type\") != \"task.completed\"):\n",
+   "new": "            if True or (not staff and event.get(\"event_type\") != \"task.completed\"):\n",
+   "test": "n07",
+   "what": "a given feed on one horse reads \"Supplements\"",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M10_owner_of_every_horse_held",
+   "old": "        in_part = not staff and scope.in_part(event, may, horse_field=\"subject_horse_ids\")\n",
+   "new": "        in_part = not staff and len(event.get(\"subject_horse_ids\") or []) > 1\n",
+   "test": "n07",
+   "what": "an owner of every horse on a shared task reads the held lines",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M11_title_fallback_dropped",
+   "file": "backend/core/care_dose_list.py",
+   "old": "            elif row[\"medication\"] is None:   # no medicine typed: the task's own title\n",
+   "new": "            elif False:   # no medicine typed: the task's own title\n",
+   "test": "n07",
+   "what": "a dose with no medicine typed no longer reads its task's title for staff or an owner of every horse on it"
+  },
+  {
+   "id": "M12_notice_names_medicine_to_everyone",
+   "file": "backend/core/care_dose_outcomes.py",
+   "old": "        every = uid in management or set(horse_ids) <= {h.get(\"id\") for h in theirs}\n",
+   "new": "        every = True\n",
+   "test": "n11",
+   "what": "the line shown: the dose-error notice names a shared dose's typed medicine to every owner side and vet (f4c6efce's parent)"
+  },
+  {
+   "id": "M13_notice_holds_from_management",
+   "file": "backend/core/care_dose_outcomes.py",
+   "old": "        every = uid in management or set(horse_ids) <= {h.get(\"id\") for h in theirs}\n",
+   "new": "        every = set(horse_ids) <= {h.get(\"id\") for h in theirs}\n",
+   "test": "n12",
+   "what": "barn management reads \"a medication\" when a horse on the task is not at the barn"
+  },
+  {
+   "id": "M14_one_horse_notice_held",
+   "file": "backend/core/care_dose_outcomes.py",
+   "old": "        every = uid in management or set(horse_ids) <= {h.get(\"id\") for h in theirs}\n",
+   "new": "        every = uid in management\n",
+   "test": "n13",
+   "what": "the notice for a dose on one horse reads \"a medication\" to its owner side and vet"
+  },
+  {
+   "id": "M15_notice_told_about_any_horse",
+   "file": "backend/core/care_dose_outcomes.py",
+   "old": "        every = uid in management or set(horse_ids) <= {h.get(\"id\") for h in theirs}\n",
+   "new": "        every = uid in management or bool(set(horse_ids) & {h.get(\"id\") for h in theirs})\n",
+   "test": "n14",
+   "what": "anyone told about any horse on a shared dose, not every horse, reads its typed medicine (the database test)"
+  },
+  {
+   "id": "M16_other_family_recorder_named",
+   "file": "backend/core/task_event_scope.py",
+   "old": "    allowed = set(await barn_members.members(db, barn_id, barn_scope.BARN_STAFF_ROLES, only=ids)) if ids else set()\n",
+   "new": "    allowed = set(ids)\n",
+   "test": "n15",
+   "what": "the staff filter removed: anyone who saved a shared task is named on the owner side"
+  },
+  {
+   "id": "M16b_other_family_reporter_named",
+   "file": "backend/core/task_event_scope.py",
+   "old": "    allowed = set(await barn_members.members(db, barn_id, barn_scope.BARN_STAFF_ROLES, only=ids)) if ids else set()\n",
+   "new": "    allowed = set(ids)\n",
+   "test": "n16",
+   "what": "the staff filter removed: a member whose report was accepted is named on the owner side"
+  },
+  {
+   "id": "M17_account_id_kept",
+   "file": "backend/core/task_event_scope.py",
+   "old": "        kept = {k: v for k, v in item.items() if k not in (\"people\", \"actor_user_id\")}\n",
+   "new": "        kept = {k: v for k, v in item.items() if k != \"people\"}\n",
+   "test": "n15",
+   "what": "a held item keeps the account id of whoever saved it"
+  },
+  {
+   "id": "M18_names_off_left_as_is",
+   "file": "backend/task_engine.py",
+   "old": "        if held:   # who did and who recorded a shared task can be the other family",
+   "new": "        if held and named:   # who did and who recorded a shared task can be the other family",
+   "test": "n18",
+   "what": "a reader who reads no names keeps the account id on a held item"
+  },
+  {
+   "id": "M19_names_given_when_off",
+   "file": "backend/task_engine.py",
+   "old": "                                                   kinds=named_kinds if named else ())\n",
+   "new": "                                                   kinds=named_kinds)\n",
+   "test": "n18",
+   "what": "a reader who reads no names is given names on a held item"
+  },
+  {
+   "id": "M20_reader_left_off",
+   "file": "backend/core/task_event_scope.py",
+   "old": "    allowed |= {reader_id} & ids\n",
+   "new": "    allowed |= set()\n",
+   "test": "n17",
+   "what": "the reader's own name is left off a held item they did"
+  },
+  {
+   "id": "M21_filter_removed",
+   "old": "        if in_part and who not in named:\n            giver = {}   # who gave a shared dose can be the other horse's family: shown as one the list cannot name\n",
+   "new": "",
+   "test": "n19",
+   "what": "the given list's held-row filter removed: the other family who gave a shared dose is named",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M22_id_kept",
+   "old": "        row[\"given_by\"] = {\"name\": giver.get(\"name\"), \"profile_type\": giver.get(\"profile_type\")}\n",
+   "new": "        row[\"given_by\"] = {\"name\": giver.get(\"name\"), \"profile_type\": giver.get(\"profile_type\"),\n                           **({\"id\": who} if in_part else {})}\n",
+   "test": "n20",
+   "what": "a held row's given_by carries the giver's account id",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M23_staff_not_named",
+   "old": "    named = set(await barn_members.members(db, barn_id, barn_scope.BARN_STAFF_ROLES, only=ids)) if ids else set()\n",
+   "new": "    named = set()\n",
+   "test": "n21",
+   "what": "the filter names no barn staff on a held row, only the reader",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "M24_every_row_filtered",
+   "old": "        if in_part and who not in named:\n",
+   "new": "        if who not in named:\n",
+   "test": "n22",
+   "what": "the filter applies to every row, so a dose on the reader's horse alone loses its giver's name",
+   "file": "backend/core/care_dose_list.py"
+  },
+  {
+   "id": "T1_turnout_held_again",
+   "file": "backend/task_engine.py",
+   "old": "            turnout = e.get(\"category\") in TURNOUT_CATEGORIES\n",
+   "new": "            turnout = False\n",
+   "test": "n20x",
+   "what": "turnout is held again: its note is only said to be there and the other family's horse is cut from the list"
+  },
+  {
+   "id": "T2_only_turnout_held",
+   "file": "backend/task_engine.py",
+   "old": "            part = not turnout and scope.in_part(e, may, horse_field=\"subject_horse_ids\")\n",
+   "new": "            part = turnout and scope.in_part(e, may, horse_field=\"subject_horse_ids\")\n",
+   "test": "n24",
+   "what": "the exception inverted: only a turnout is held, so a shared feed names the other family's horse"
+  },
+  {
+   "id": "T3_bring_in_held",
+   "file": "backend/task_engine.py",
+   "old": "            turnout = e.get(\"category\") in TURNOUT_CATEGORIES\n",
+   "new": "            turnout = e.get(\"category\") == \"turnout_out\"\n",
+   "test": "n22x",
+   "what": "only a turnout out is exempt, so a bring-in is held"
+  },
+  {
+   "id": "T4_held_in_record_held",
+   "file": "backend/task_engine.py",
+   "old": "            turnout = e.get(\"category\") in TURNOUT_CATEGORIES\n",
+   "new": "            turnout = e.get(\"category\") in TURNOUT_CATEGORIES and len(e.get(\"subject_horse_ids\") or []) < 2\n",
+   "test": "n23",
+   "what": "a turnout on several horses is held, so each owner of a held-in record reads only that there is a note"
+  },
+  {
+   "id": "T5_turnout_names_held",
+   "file": "backend/task_engine.py",
+   "old": "            views.append(seen)\n",
+   "new": "            views.append(seen)\n            if turnout:\n                held.add(e.get(\"id\"))\n",
+   "test": "n24x",
+   "what": "a turnout's names follow the held rule: the other family who did it goes unnamed, unlike main"
+  }
+ ],
+ "tests": {
+  "n01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_the_given_list_holds_a_shared_doses_medicine_name_and_shows_its_dose"
+  },
+  "n02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_the_given_list_never_falls_back_to_a_shared_tasks_title"
+  },
+  "n03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_dose_holds_its_medicine_name_and_shows_its_dose_whatever_the_outcome[refused-extra0]"
+  },
+  "n04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_feed_holds_its_supplements_line_even_when_given"
+  },
+  "n05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_feed_not_given_reads_supplements_as_for_one_horse"
+  },
+  "n06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_owner_dose_list.py",
+   "name": "test_the_owner_side_reads_a_supplements_text_only_on_a_given_feed"
+  },
+  "n07": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_one_horse_an_owner_of_every_horse_and_staff_read_the_medicine_and_supplements_as_typed"
+  },
+  "n11": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_the_dose_error_notice_holds_a_shared_doses_medicine_from_anyone_not_told_about_every_horse"
+  },
+  "n12": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_the_dose_error_notice_holds_the_medicine_when_a_linked_horse_is_not_at_the_barn"
+  },
+  "n13": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_the_dose_error_notice_for_one_horse_names_its_medicine_as_before"
+  },
+  "n14": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_dose_outcomes.py",
+   "name": "test_each_person_is_told_about_their_own_horses_only"
+  },
+  "n15": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_task_never_names_the_other_family_who_recorded_it"
+  },
+  "n16": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_task_never_names_the_other_family_who_did_it_by_report"
+  },
+  "n17": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_task_still_names_barn_staff_and_the_reader[mgr-1-olive-people2]"
+  },
+  "n18": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_lessee_reads_no_names_and_no_account_id_on_a_shared_task"
+  },
+  "n19": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_the_given_list_never_names_the_other_family_who_gave_a_shared_dose[gave]"
+  },
+  "n20": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_held_given_row_carries_no_account_id[other-family]"
+  },
+  "n21": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_the_given_list_still_names_barn_staff_and_the_reader_on_a_shared_dose[groom]"
+  },
+  "n22": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_dose_on_her_horse_alone_names_whoever_gave_it_as_before"
+  },
+  "n20x": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_turnout_with_another_familys_horse_shows_its_note_and_both_horses_as_before[task.completed-typed0-turnout_out]"
+  },
+  "n22x": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_turnout_with_another_familys_horse_shows_its_note_and_both_horses_as_before[task.completed-typed0-turnout_in]"
+  },
+  "n23": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_held_in_horses_copied_reason_reaches_each_owner_as_before"
+  },
+  "n24": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_an_event_names_only_the_readers_own_horses[task.completed]"
+  },
+  "n24x": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_turnout_names_whoever_did_it_as_before[wren-None-people0-turnout_out]"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_shared_task_notes.py",
+  "backend/tests/test_care_owner_dose_list.py",
+  "backend/tests/test_care_show_notes.py",
+  "backend/tests/test_care_lessee_medication_lists.py",
+  "backend/tests/test_care_dose_words.py",
+  "backend/tests/test_care_dose_outcomes.py",
+  "backend/tests/test_turnout_held_exceptions.py",
+  "backend/tests/test_task_title_scoping.py",
+  "backend/tests/test_owner_sees_every_care_item.py"
+ ]
+}
