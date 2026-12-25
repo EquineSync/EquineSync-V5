@@ -282,13 +282,31 @@ def test_the_asks_email_goes_where_the_delivery_rules_send_it(client, isolated_a
 
 
 def test_a_send_that_fails_leaves_the_wait_standing(client, isolated_app_database, monkeypatch, sent):
+    """Two ways an ask's email can fail. Pat's fails at the mailer, which send_notice reports as a failed outcome.
+    Sam's fails before that, at the recipient check, which raises out of the email step. Either way the accept
+    answers 409, the wait stands and each guardian has the ask in their list."""
+    from core import minor_communication
     _on(monkeypatch)
     db = isolated_app_database
-    _, token, headers = _world(db)
+    _, token, headers = _world(db, guardians=("pat_parent", "sam_parent"))
     sent.fail = True
-    assert _accept(client, token).status_code == 409
+    routed = minor_communication.notice_addresses
+
+    async def _rules_unreadable(db_, *args, **kwargs):
+        if kwargs.get("user_id") == "sam_parent":
+            raise RuntimeError("the recipient rules can't be read")
+        return await routed(db_, *args, **kwargs)
+
+    monkeypatch.setattr(minor_communication, "notice_addresses", _rules_unreadable)
+    try:
+        r = _accept(client, token)
+    except Exception as escaped:  # noqa: BLE001 - an error the email step lets out reaches the client; it fails below
+        r = escaped
+    assert getattr(r, "status_code", None) == 409, repr(r)
     [wait] = _waits(db)
-    assert wait["status"] == "waiting" and [a["id"] for a in _asks(client, headers["pat_parent"])] == [wait["id"]]
+    assert wait["status"] == "waiting" and wait["asked"] == ["pat_parent", "sam_parent"]
+    for guardian in ("pat_parent", "sam_parent"):
+        assert [a["id"] for a in _asks(client, headers[guardian])] == [wait["id"]]
 
 
 # ---------------------------------------------------------------- who waits
@@ -428,8 +446,9 @@ def test_a_decline_closes_the_invitation_and_a_later_agreement_doesnt_reopen_it(
     assert row["status"] == "declined" and row["awaiting_guardian"] is False
     assert "pat_parent" not in str(row)
     # Robin is told it didn't go ahead, with no reason; the barn and the other guardian are told nothing more.
-    [told] = list(db[NOTICES].find({"user_id": RIDER}, {"_id": 0}))
-    assert (told["title"], told["summary"]) == (joins.declined_title(BARN_NAME), joins.declined_summary(BARN_NAME))
+    told = list(db[NOTICES].find({"user_id": RIDER}, {"_id": 0}))
+    assert len(told) == 1, told
+    assert (told[0]["title"], told[0]["summary"]) == (joins.declined_title(BARN_NAME), joins.declined_summary(BARN_NAME))
     late = _answer(client, headers["sam_parent"], ask["id"], "agree")
     assert (late.status_code, late.json()["detail"]) == (409, joins.ANSWERED)
     # The accept route keeps its one answer for every link that can't be accepted; the link's page says why.
