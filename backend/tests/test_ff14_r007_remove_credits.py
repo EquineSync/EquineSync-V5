@@ -97,6 +97,14 @@ def test_a_reader_who_did_not_buy_the_package_reads_the_same_number_and_no_reaso
     assert REASON not in text
 
 
+def test_a_used_credit_and_removed_ones_are_told_apart(on):
+    purchase = on.package(credits=4)
+    ok(on.complete(on.lesson("2026-03-02T10:00:00-06:00")))
+    ok(remove(on, purchase, credits=2))
+    row, _text = my_lessons_row(on, purchase)
+    assert (row["remaining"], row["removed_credits"], [use["credits"] for use in row["uses"]]) == (1, 2, [1])
+
+
 def test_my_lessons_still_says_it_when_every_credit_left_was_removed(on):
     purchase = on.package(credits=2)
     ok(remove(on, purchase, credits=2))
