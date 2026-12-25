@@ -1,6 +1,6 @@
 // The daily check's way out of a held command (#1700, the lead's word 7883259487), on #1888's held-save exit.
 // The drawer's draft holds a command the device's queue already sent or dismissed (its tab closed before the draft was
-// completed): Record check can't send it again and the draft can't be deleted. The drawer says so, asks the server
+// completed): Record Check can't send it again and the draft can't be deleted. The drawer says so, asks the server
 // what is known of it (POST /recovery-drafts/held-save), and clears it: the form then opens empty.
 import React from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
@@ -25,7 +25,7 @@ const HELD = { check_type: "general", status: "ok", notes: "Hay net checked", su
   submission: COMMAND };
 const CONTEXT = { adapter: "care_daily_check", subject_id: "horse", record_id: null,
   source_version: "check_type:general" };
-const sentAlready = (button = "Record check") => "This check was already sent or dismissed on this device, so "
+const sentAlready = (button = "Record Check") => "This check was already sent or dismissed on this device, so "
   + `${button} can't send it again. Check whether it is on the ledger.`;
 const SENT_ALREADY = sentAlready();
 const USE_THE_EXIT = "Use Check Recorded Check to see whether this check is on the ledger.";
@@ -76,11 +76,11 @@ test("a restored check still in the queue keeps the handoff notice, and no exit"
   expect(lastOptions().canSubmit).not.toBe(false);   // Retry, and Submit changes, still send it
 });
 
-test("Record check refused by the queue as already sent or dismissed offers the exit", async () => {
+test("Record Check refused by the queue as already sent or dismissed offers the exit", async () => {
   enqueue.mockImplementation(() => { throw Object.assign(new Error("This submission was already completed or "
     + "dismissed. Review its recorded outcome before making a new command."), { code: "submission_retired" }); });
   await drawer();
-  await userEvent.click(screen.getByRole("button", { name: "Record check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Record Check" }));
   expect(await screen.findByText(SENT_ALREADY)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Check Recorded Check" })).toBeInTheDocument();
   expect(recovery.complete).not.toHaveBeenCalled();
@@ -161,29 +161,29 @@ test("an amendment's exit asks by the amendment's own context", async () => {
 });
 
 // The review of b3144825: what the drawer says and does around the exit.
-test("an amendment's held check names its own button, Save amendment", async () => {
+test("an amendment's held check names its own button, Save Amendment", async () => {
   retired.mockReturnValue(true);
   render(<DailyCheckDrawer horseId="horse" mode="amend" check={AMEND_CHECK} onClose={jest.fn()} onSaved={jest.fn()} />);
   await act(async () => { lastOptions().onRestore(AMEND_HELD); });
-  expect(screen.getByText(sentAlready("Save amendment"))).toBeInTheDocument();
+  expect(screen.getByText(sentAlready("Save Amendment"))).toBeInTheDocument();
 });
 
-test("Record check while the check is held sends nothing again and points to the exit", async () => {
+test("Record Check while the check is held sends nothing again and points to the exit", async () => {
   retired.mockReturnValue(true);
   await drawer();
-  await userEvent.click(screen.getByRole("button", { name: "Record check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Record Check" }));
   expect(await screen.findByText(USE_THE_EXIT)).toBeInTheDocument();
   expect(recovery.preserve).not.toHaveBeenCalled();
   expect(enqueue).not.toHaveBeenCalled();
 });
 
-test("after a clear, Record check's earlier refusal is no longer shown", async () => {
+test("after a clear, Record Check's earlier refusal is no longer shown", async () => {
   enqueue.mockImplementation(() => { throw Object.assign(new Error("This submission was already completed or "
     + "dismissed. Review its recorded outcome before making a new command."), { code: "submission_retired" }); });
   api.post.mockResolvedValueOnce({ data: { change: "not_saved", cleared: false } })
     .mockResolvedValueOnce({ data: { change: "not_saved", cleared: true } });
   await drawer();
-  await userEvent.click(screen.getByRole("button", { name: "Record check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Record Check" }));
   expect(await screen.findByText(/already completed or dismissed/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Check Recorded Check" }));
   await userEvent.click(await screen.findByRole("button", { name: "Clear Held Check" }));

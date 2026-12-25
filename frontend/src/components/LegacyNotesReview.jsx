@@ -57,7 +57,7 @@ export default function LegacyNotesReview() {
   if (state.failed) return (
     <Card hover={false} className="mb-6" data-testid="legacy-notes-review">
       <p className="text-sm" role="status">Notes to review could not be loaded.</p>
-      <button type="button" className="btn-secondary mt-2" onClick={load}>Try again</button>
+      <button type="button" className="btn-secondary mt-2" onClick={load}>Try Again</button>
     </Card>
   );
   const { items, total, truncated, releases_automatically_on: auto } = state.data;
@@ -65,7 +65,7 @@ export default function LegacyNotesReview() {
   if (!total && !stale.length && !message) return null;
   return (
     <Card hover={false} className="mb-6" data-testid="legacy-notes-review">
-      <div className="label-eyebrow mb-1 flex items-center gap-2"><History className="w-3.5 h-3.5" /> Notes to review</div>
+      <div className="label-eyebrow mb-1 flex items-center gap-2"><History className="w-3.5 h-3.5" /> Notes to Review</div>
       <p className="text-sm text-equine-inkMuted mb-3">
         These notes were written before owners could read care notes. Release each one to the horse's owner, or move a
         task's note to a staff note. {auto ? <>Anything left is released on {fmtDate(auto)}.</> : null}
@@ -73,7 +73,7 @@ export default function LegacyNotesReview() {
       {message && <p className="text-sm mb-2" role="status" data-testid="legacy-notes-message">{message}</p>}
       {stale.length > 0 && (
         <div className="mb-4 rounded border border-equine-clay/40 p-3" data-testid="legacy-notes-stale">
-          <div className="text-sm text-equine-ivory mb-1">Moves that did not finish</div>
+          <div className="text-sm text-equine-ivory mb-1">Moves That Did Not Finish</div>
           <p className="text-sm text-equine-inkMuted mb-2">
             These notes were being moved to a staff note when something stopped. The owner does not see them. Finish
             the move, or send the note back to the list to release or move it again.
@@ -92,11 +92,11 @@ export default function LegacyNotesReview() {
                   <button type="button" className="btn-secondary text-sm !py-1.5 !px-3" disabled={busy}
                           data-testid={`legacy-stale-resume-${item.id}`}
                           onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/resume-move`, {}, () => "The move is finished; the owner will not see it.")}>
-                    Finish the move</button>
+                    Finish the Move</button>
                   <button type="button" className="btn-secondary text-sm !py-1.5 !px-3" disabled={busy}
                           data-testid={`legacy-stale-back-${item.id}`}
                           onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/release-claim`, {}, () => "Back on the list to review.")}>
-                    Back to the list</button>
+                    Back to the List</button>
                 </div>
               </li>
             ))}
@@ -107,14 +107,14 @@ export default function LegacyNotesReview() {
         <div className="flex flex-wrap items-center gap-2 mb-3">
           {!confirmAll ? (
             <button type="button" className="btn-secondary" disabled={busy || truncated} onClick={() => setConfirmAll(true)}
-                    data-testid="legacy-notes-release-all">Release all {total}</button>
+                    data-testid="legacy-notes-release-all">Release All {total}</button>
           ) : (
             <>
               <span className="text-sm">Release all {total} notes to the owners?</span>
               <button type="button" className="btn-primary" disabled={busy} data-testid="legacy-notes-release-all-confirm"
                       onClick={() => act("/care/legacy-notes/release-all", { expected_count: total, ids: items.map((i) => i.id) },
                         (d) => `${d.released} released${d.changed_meanwhile ? `, ${d.changed_meanwhile} already reviewed by someone else` : ""}.`)}>
-                Yes, release all {total}</button>
+                Yes, Release All {total}</button>
               <button type="button" className="btn-secondary" disabled={busy} onClick={() => setConfirmAll(false)}>Cancel</button>
             </>
           )}
@@ -139,7 +139,7 @@ export default function LegacyNotesReview() {
               {item.movable && confirmMove !== item.id && (
                 <button type="button" className="btn-secondary text-sm !py-1.5 !px-3" disabled={busy}
                         data-testid={`legacy-note-move-${item.id}`} onClick={() => setConfirmMove(item.id)}>
-                  Move to a staff note</button>
+                  Move to a Staff Note</button>
               )}
               {item.movable && confirmMove === item.id && (
                 <>
@@ -147,7 +147,7 @@ export default function LegacyNotesReview() {
                   <button type="button" className="btn-primary text-sm !py-1.5 !px-3" disabled={busy}
                           data-testid={`legacy-note-move-confirm-${item.id}`}
                           onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/move`, {}, () => "Moved to a staff note; the owner will not see it.")}>
-                    Yes, move it</button>
+                    Yes, Move It</button>
                   <button type="button" className="btn-secondary text-sm !py-1.5 !px-3" disabled={busy} onClick={() => setConfirmMove(null)}>Cancel</button>
                 </>
               )}
