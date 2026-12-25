@@ -37,7 +37,7 @@ COMMANDS = "event_estimate_commands"
 PUBLIC = ("estimate_version", "state", "lines", "total_cents", "shared_at", "responded_at")
 RETRY_GUIDANCE = "Check the current assignment before retrying the same action."
 EXPIRES_AFTER = timedelta(days=30)
-EXPIRED = "This estimate expired. The family can send it again."
+EXPIRED = "This estimate expired. It can be sent to you again."
 SEND_AGAIN = " You can send it again."
 NOTICES_OWED = "expiry_notices_owed"
 # One row per expiry notice: the claim to email it, and what came of that (_emailed).

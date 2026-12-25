@@ -51,19 +51,19 @@ test("FF-36-R001 the payer sees an estimate that expired unanswered as expired, 
   const view = within(heading.closest("section"));
   expect(view.getByText(/^Expired with no response/, { selector: "p" })).toBeVisible();
   expect(view.getByText(shown(expired.expired_at), { selector: "time" })).toHaveAttribute("datetime", expired.expired_at);
-  expect(screen.getByText("This estimate expired after 30 days with no answer. The family can send it again.",
+  expect(screen.getByText("This estimate expired after 30 days with no answer. It can be sent to you again.",
     { normalizer: text => text.replace(/\s+/g, " ").trim() })).toBeVisible();
   expect(screen.queryByText("Superseded before response")).toBeNull();
   expect(screen.queryByText("There are no current shared estimate lines.")).toBeNull();
   expect(screen.queryByRole("button", { name: /Reviewed for planning|Decline estimate|Share current estimate/ })).toBeNull();
 });
 
-test("FF-36-R001 the payer is not told the family can send an expired estimate again once it can't be sent", async () => {
+test("FF-36-R001 the payer is not told an expired estimate can be sent to them again once it can't be", async () => {
   payer({ current: null, history: [expired] });
   fireEvent.click(await screen.findByRole("button", { name: "View estimate" }));
   expect(await screen.findByRole("heading", { name: "Expired Estimate · $150.00" })).toBeVisible();
   expect(screen.getByText("There are no current shared estimate lines.")).toBeVisible();
-  expect(screen.queryByText(/send\s+it again/)).toBeNull();
+  expect(screen.queryByText(/sent\s+to\s+you\s+again/)).toBeNull();
 });
 
 test("FF-36-R001 an estimate superseded before it expired still reads as superseded", async () => {

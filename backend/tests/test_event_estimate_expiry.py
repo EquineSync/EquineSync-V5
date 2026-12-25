@@ -135,7 +135,7 @@ def test_an_estimate_left_unanswered_expires_30_days_after_it_was_shared(client,
 
     stored = planning_records(db)
     late = client.post(path, headers=h("sam_tc"), json=response_body(version, shared, "reviewed_for_planning", "late-after-expiry"))
-    assert (late.status_code, late.json().get("detail")) == (409, "This estimate expired. The family can send it again.")
+    assert (late.status_code, late.json().get("detail")) == (409, "This estimate expired. It can be sent to you again.")
     assert planning_records(db) == stored
     assert notices(db) == []
 
@@ -581,7 +581,7 @@ def test_an_expiry_that_lands_before_the_answer_writes_keeps_the_answer_out(
     assert planning_records(db) == stored
     monkeypatch.setattr(reviews, "expired_at", worked_out)
     late = client.post(path, headers=h("sam_tc"), json=response_body(version, shared, "declined", "late-answer"))
-    assert (late.status_code, late.json().get("detail")) == (409, "This estimate expired. The family can send it again.")
+    assert (late.status_code, late.json().get("detail")) == (409, "This estimate expired. It can be sent to you again.")
     share = db.event_estimate_shares.find_one({"_id": sid})
     assert (share["state"], share["responded_at"], share["expired_at"]) == ("shared", None, due)
 
