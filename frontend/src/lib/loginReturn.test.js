@@ -20,7 +20,7 @@ test("expired-session reload retains exact destination in router history, with a
   expect(retainedState.usr).toEqual({ returnTo: path });
 });
 
-test.each(["/login", "/login?reason=expired", "/LOGIN/mfa"])("does not reload an existing authentication page: %s", (path) => {
+test.each(["/login", "/login?reason=expired", "/LOGIN/mfa", "/admin/portal/login"])("does not reload an existing authentication page: %s", (path) => {
   const browser = browserAt(path);
   redirectToLoginAfterExpiry(browser);
   expect(browser.history.replaceState).not.toHaveBeenCalled();

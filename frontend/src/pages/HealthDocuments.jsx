@@ -87,7 +87,7 @@ export default function HealthDocuments() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="health-documents-add">
-              <Plus className="w-4 h-4" /> Add document
+              <Plus className="w-4 h-4" /> Add Document
             </button>
           </div>
         }
@@ -148,7 +148,7 @@ export default function HealthDocuments() {
           <div className="font-display text-2xl text-equine-ivory mb-1">No documents tracked</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add the first Coggins, vaccine, insurance, or vet document reference.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="health-documents-empty-add">
-            <Plus className="w-4 h-4" /> Add first document
+            <Plus className="w-4 h-4" /> Add First Document
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
@@ -196,13 +196,13 @@ export default function HealthDocuments() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add health document"
+        title="Add Health Document"
         eyebrow="Health"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/health-documents/records"
         initialValues={{ document_type: "coggins" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save document"
+        submitLabel="Save Document"
         testidPrefix="health-documents-add"
         onCreated={load}
       />

@@ -50,7 +50,7 @@ const open = async () => {
   return screen.getByTestId("med-record-form-dose");
 };
 
-const save = () => screen.getByRole("button", { name: "Save dose" });
+const save = () => screen.getByRole("button", { name: "Save Dose" });
 
 beforeEach(() => {   // the test setup resets mocks before each test, so the queue's answers are set here
   jest.clearAllMocks(); resetDoseOutcomeRules(); window.localStorage.clear(); mockEarlierError = false; mockReadError = false; mockSyncState = undefined;

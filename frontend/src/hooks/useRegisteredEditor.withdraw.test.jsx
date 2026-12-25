@@ -36,7 +36,7 @@ function Harness({ recordId = "feeding", resend = false }) {
     <WithdrawAction editor={editor} /></>;
 }
 const click = (name) => act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
-const button = () => screen.queryByRole("button", { name: "Withdraw this action" });
+const button = () => screen.queryByRole("button", { name: "Withdraw This Action" });
 const line = () => screen.getByTestId("line").textContent;
 const posts = () => api.post.mock.calls.map(([url]) => url);
 const sentId = () => api.post.mock.calls[0][1].request_id;
@@ -96,7 +96,7 @@ test("not offered on an action brought back from the private copy until it has b
   await click("Check");
   expect(button()).toBeEnabled();
   api.post.mockResolvedValue({ data: withdrawn("prior-command") });
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   expect(screen.getByText("free")).toBeInTheDocument();
   expect(screen.getByTestId("raw")).toHaveTextContent("kept words");
 });
@@ -105,7 +105,7 @@ test("withdrawing names the action, its barn and its record, and gives the form 
   await lost();
   const id = sentId();
   api.post.mockResolvedValue({ data: withdrawn(id) });
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   expect(api.post).toHaveBeenLastCalledWith(`/editor-commands/${ADAPTER}/save/withdraw`,
     { request_id: id, barn_id: "barn-a", context: { subject_id: "horse-a", record_id: "feeding", source_version: "v:1" } }, SCOPE);
   expect(line()).toBe(NOT_SENT);
@@ -126,7 +126,7 @@ test("the form stays held until the private copy without the action is saved", a
   await lost();
   let saved; recovery.preserve.mockImplementationOnce(() => new Promise((resolve) => { saved = resolve; }));
   api.post.mockResolvedValue({ data: withdrawn(sentId()) });
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   expect(recovery.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ form: { name: "typed words" }, pendingCreate: null }));
   expect(screen.getByText("held")).toBeInTheDocument();
   expect(line()).toBe("");
@@ -139,7 +139,7 @@ test("a copy that cannot be saved keeps the action held; the next check lets it 
   await lost();
   recovery.preserve.mockRejectedValueOnce(new Error("Storage full"));
   api.post.mockResolvedValue({ data: withdrawn(sentId()) });
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   expect(screen.getByText("held")).toBeInTheDocument();
   expect(line()).toBe("Storage full");
   expect(button()).toBeNull();          // it is closed now: Check says so
@@ -153,19 +153,19 @@ test("a copy that cannot be saved keeps the action held; the next check lets it 
 test("no answer to the withdraw keeps it held, and it can be asked again", async () => {
   await lost();
   api.post.mockRejectedValueOnce(new Error("Network Error"));
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   expect(screen.getByText("held")).toBeInTheDocument();
   expect(line()).toBe("Network Error");
   expect(button()).toBeEnabled();
   api.post.mockResolvedValue({ data: withdrawn(sentId()) });
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   expect(screen.getByText("free")).toBeInTheDocument();
 });
 
 test("an action that arrived first stays held while its outcome is unknown", async () => {
   await lost();
   api.post.mockResolvedValue({ data: { ...base(sentId()), state: "pending", message: "Not yet confirmed." } });
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   expect(screen.getByText("held")).toBeInTheDocument();
   expect(line()).toMatch(/still awaiting a verified receipt/);
   expect(line()).not.toMatch(/not sent/);
@@ -176,7 +176,7 @@ test("an action that arrived first stays held while its outcome is unknown", asy
 test("an action that arrived first and finished is shown as done", async () => {
   await lost();
   api.post.mockResolvedValue({ data: completed(sentId()) });
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   await waitFor(() => expect(done).toHaveBeenCalledWith({ id: "row-1" }, "save"));
   expect(line()).not.toMatch(/not sent/);
   expect(recovery.complete).toHaveBeenCalledTimes(1);
@@ -186,7 +186,7 @@ test("refused from another barn, it stays held with the server's reason", async 
   await lost();
   const words = "This action was sent from another barn. Switch back to that barn, then check it again.";
   api.post.mockRejectedValue(refusal(409, { code: "editor_withdraw_other_barn", message: words }));
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   expect(screen.getByText("held")).toBeInTheDocument();
   expect(line()).toBe(words);
 });
@@ -195,7 +195,7 @@ test.each([["request_id", "another-request"], ["adapter", "another_editor"], ["a
   "a closed receipt with another %s lets nothing go", async (field, other) => {
     await lost();
     api.post.mockResolvedValue({ data: { ...withdrawn(sentId()), [field]: other } });
-    await click("Withdraw this action");
+    await click("Withdraw This Action");
     expect(screen.getByText("held")).toBeInTheDocument();
     expect(line()).toMatch(/still awaiting a verified receipt/);
   });
@@ -211,7 +211,7 @@ test("pressed twice, it asks once", async () => {
 test.each(["signing out", "another account", "another record", "the page closes"])("an answer that arrives after %s changes nothing", async (how) => {
   const view = await lost();
   let answer; api.post.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   if (how === "signing out") await act(async () => sealRecovery());
   else if (how === "another record") view.rerender(<Harness recordId="turnout" />);
   else if (how === "the page closes") view.unmount();
@@ -227,7 +227,7 @@ test("signing out while the copy is being saved leaves nothing on screen", async
   await lost();
   let saved; recovery.preserve.mockImplementationOnce(() => new Promise((resolve) => { saved = resolve; }));
   api.post.mockResolvedValue({ data: withdrawn(sentId()) });
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   await act(async () => sealRecovery());
   await act(async () => saved(true));
   expect(screen.getByText("locked")).toBeInTheDocument();
@@ -249,7 +249,7 @@ const otherCopyIsHeld = (said = "") => {
 
 test.each([
   ["Check", "finds it finished", completed], ["Check", "finds nothing", null], ["Check", "finds it withdrawn", withdrawn],
-  ["Withdraw this action", "finds it finished", completed], ["Withdraw this action", "gets no answer", null], ["Withdraw this action", "withdraws it", withdrawn],
+  ["Withdraw This Action", "finds it finished", completed], ["Withdraw This Action", "gets no answer", null], ["Withdraw This Action", "withdraws it", withdrawn],
 ])("a kept copy chosen before %s %s keeps its own words and action", async (name, _what, receipt) => {
   await lost();
   let answer, fail;
@@ -266,7 +266,7 @@ test("a kept copy chosen while the withdrawn one is being saved keeps its own wo
   await lost();
   let saved; recovery.preserve.mockImplementationOnce(() => new Promise((resolve) => { saved = resolve; }));
   api.post.mockResolvedValue({ data: withdrawn(sentId()) });
-  await click("Withdraw this action");
+  await click("Withdraw This Action");
   choose();
   await act(async () => saved(true));
   otherCopyIsHeld();

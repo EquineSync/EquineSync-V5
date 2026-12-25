@@ -10,15 +10,9 @@
   "white": 2
  },
  "components/AppShell.jsx": {
-  "name": 11
+  "name": 5
  },
  "components/BackLink.jsx": {
-  "name": 1
- },
- "components/BarnGrantsCard.jsx": {
-  "name": 6
- },
- "components/BarnJoinRequestsCard.jsx": {
   "name": 1
  },
  "components/BarnSwitcher.jsx": {
@@ -33,23 +27,8 @@
  "components/CareOwnerRequestDetails.jsx": {
   "name": 1
  },
- "components/CarePlanChangesPanel.jsx": {
-  "name": 1
- },
- "components/CareWatch.jsx": {
-  "name": 1
- },
- "components/ClinicalCorrection.jsx": {
-  "name": 1
- },
- "components/ClinicalCorrectionRequests.jsx": {
-  "name": 5
- },
- "components/CuratedTimeline.jsx": {
-  "name": 3
- },
  "components/DelegationCard.jsx": {
-  "name": 6
+  "name": 5
  },
  "components/DocuSignSendAction.jsx": {
   "white": 1
@@ -67,58 +46,37 @@
   "name": 2
  },
  "components/EmergencyProcedures.jsx": {
-  "name": 5
+  "name": 4
  },
  "components/EmergencyVetAuthorizationCard.jsx": {
-  "name": 6
+  "name": 5
  },
  "components/ExpenseArchiveSheet.jsx": {
-  "name": 4
+  "name": 1
  },
  "components/ExpenseCorrectionSheet.jsx": {
-  "name": 4
+  "name": 1
  },
  "components/FamilyGroupLessons.jsx": {
   "white": 1
  },
  "components/FounderWalkthrough.jsx": {
-  "name": 9
+  "name": 6
  },
  "components/GoogleAccountAction.jsx": {
   "name": 1
  },
  "components/GuardianAuthorityPanel.jsx": {
-  "name": 4
+  "name": 3
  },
  "components/GuardianContactRestrictions.jsx": {
-  "name": 4
- },
- "components/GuardianTermsPrompt.jsx": {
-  "name": 2
- },
- "components/HayInstructionPanel.jsx": {
-  "name": 2
+  "name": 1
  },
  "components/HealthReviewGrantToggle.jsx": {
   "name": 1
  },
- "components/HorseDocumentsSection.jsx": {
-  "name": 12
- },
  "components/HorseEquipmentLinks.jsx": {
   "name": 1
- },
- "components/HorseFeedPanel.jsx": {
-  "name": 2
- },
- "components/HorseHelp.jsx": {
-  "name": 1
- },
- "components/HorseIdentityEdit.jsx": {
-  "name": 1
- },
- "components/HorseIdentityPanel.jsx": {
-  "name": 16
  },
  "components/HorseLedgerAccessPanel.jsx": {
   "white": 3,
@@ -140,11 +98,8 @@
  "components/HorseVisitPrepPanel.jsx": {
   "name": 1
  },
- "components/HorseWeek.jsx": {
-  "name": 1
- },
  "components/IncidentDetail.jsx": {
-  "name": 10
+  "name": 9
  },
  "components/LateCancelReturn.jsx": {
   "name": 1
@@ -153,9 +108,6 @@
   "white": 1,
   "name": 3
  },
- "components/LeasedHorseMedications.jsx": {
-  "name": 1
- },
  "components/LeaseeGrantsPanel.jsx": {
   "white": 1,
   "name": 8
@@ -163,38 +115,18 @@
  "components/LegacyNotesReview.jsx": {
   "name": 2
  },
- "components/LessonHorseChoices.jsx": {
-  "white": 1
- },
- "components/LessonOpeningsEditor.jsx": {
-  "white": 1
- },
- "components/LessonRequestQueue.jsx": {
-  "white": 1
- },
- "components/LessonRequestsPanel.jsx": {
-  "white": 1
- },
  "components/LifeEventsPanel.jsx": {
-  "name": 4
+  "name": 3
  },
  "components/Logo.jsx": {
   "hex": 9
- },
- "components/LookCard.jsx": {
-  "name": 1
  },
  "components/LookFirstChoice.jsx": {
   "white": 1,
   "name": 1
  },
  "components/LookOptions.jsx": {
-  "white": 1,
-  "name": 2
- },
- "components/ManagerPulse.jsx": {
-  "white": 1,
-  "name": 2
+  "white": 1
  },
  "components/MedicationOrderEntry.jsx": {
   "white": 2
@@ -203,58 +135,30 @@
   "white": 3
  },
  "components/MessageCorrection.jsx": {
-  "name": 4
+  "name": 2
  },
  "components/MessageOutcomes.jsx": {
   "name": 1
  },
  "components/MfaCard.jsx": {
-  "white": 1,
-  "name": 10
+  "white": 1
  },
  "components/MissingAgesPrompt.jsx": {
-  "name": 3
- },
- "components/MyQuietHoursCard.jsx": {
-  "name": 10
+  "name": 2
  },
  "components/NotificationDeliveriesCard.jsx": {
   "name": 6
  },
  "components/NotificationPrefsCard.jsx": {
-  "white": 1,
-  "name": 5
+  "white": 1
  },
  "components/NotificationsBell.jsx": {
-  "white": 1,
-  "name": 5
- },
- "components/OwnerBillingCard.jsx": {
-  "name": 1
- },
- "components/OwnerCareDetails.jsx": {
-  "name": 1
- },
- "components/OwnerCareRecords.jsx": {
-  "name": 1
- },
- "components/OwnerClientRequestsCard.jsx": {
-  "name": 1
+  "white": 1
  },
  "components/OwnerDigestCard.jsx": {
-  "white": 1,
-  "name": 4
- },
- "components/OwnerDormantProvidersPanel.jsx": {
-  "name": 6
- },
- "components/OwnerHandoverPanel.jsx": {
-  "name": 16
+  "white": 1
  },
  "components/OwnerIncidentsPanel.jsx": {
-  "name": 2
- },
- "components/OwnerProviderInvoicesCard.jsx": {
   "name": 1
  },
  "components/OwnerProviderServices.jsx": {
@@ -263,72 +167,26 @@
  "components/OwnerProviderVisitsPanel.jsx": {
   "name": 7
  },
- "components/OwnerUpcomingCard.jsx": {
-  "name": 3
- },
  "components/OwnerUpdateEditors.jsx": {
   "white": 1
  },
- "components/OwnerUpdateEmailCard.jsx": {
-  "name": 4
- },
- "components/OwnerUpdatesFeed.jsx": {
-  "name": 2
- },
- "components/OwnerWellnessPulse.jsx": {
-  "name": 1
- },
  "components/PaperworkRenewalCard.jsx": {
-  "name": 4
- },
- "components/PaymentRailChooser.jsx": {
-  "name": 1
+  "name": 3
  },
  "components/Primitives.jsx": {
   "name": 1
  },
- "components/ProfileMenu.jsx": {
-  "white": 2,
-  "name": 7
- },
  "components/ProtectedReportCard.jsx": {
-  "name": 4
- },
- "components/ProviderAccessPanel.jsx": {
-  "white": 1
- },
- "components/ProviderDocumentsList.jsx": {
-  "name": 4
- },
- "components/ProviderPredecessorRecords.jsx": {
-  "name": 7
- },
- "components/ProviderRecommendationsPanel.jsx": {
-  "name": 7
- },
- "components/ProviderSuccessionPanel.jsx": {
-  "name": 11
- },
- "components/PushProofCard.jsx": {
-  "name": 4
+  "name": 3
  },
  "components/QualityGatePanel.jsx": {
   "white": 1
  },
  "components/QuickAddSheet.jsx": {
   "white": 1,
-  "name": 9
+  "name": 4
  },
- "components/QuietHoursCard.jsx": {
-  "name": 6
- },
- "components/ReferralCard.jsx": {
-  "name": 1
- },
- "components/RehabObservationForm.jsx": {
-  "name": 2
- },
- "components/RehabReviewItems.jsx": {
+ "components/RemoveCreditsSheet.jsx": {
   "name": 1
  },
  "components/ReportFamilyDownloads.jsx": {
@@ -344,89 +202,47 @@
  "components/RiderRideEntriesPanel.jsx": {
   "name": 1
  },
- "components/ScheduleConflictsCard.jsx": {
-  "name": 1
- },
  "components/SentAgreementText.jsx": {
   "white": 2
  },
- "components/SessionsCard.jsx": {
-  "name": 2
- },
- "components/ShiftChangesCard.jsx": {
-  "name": 1
- },
  "components/Sidebar.jsx": {
-  "name": 5
- },
- "components/SmsProofCard.jsx": {
-  "name": 7
+  "name": 1
  },
  "components/SoftWarning.jsx": {
-  "name": 2
+  "name": 1
  },
  "components/SpecialistReportsPanel.jsx": {
-  "name": 6
- },
- "components/StaffNotesPanel.jsx": {
-  "name": 6
- },
- "components/StaffOffboardingCard.jsx": {
-  "name": 3
- },
- "components/StallRestPanel.jsx": {
-  "name": 1
+  "name": 5
  },
  "components/SyncConflictsCard.jsx": {
   "name": 3
  },
- "components/TestimonialConsentsCard.jsx": {
-  "name": 3
- },
- "components/TrainerConnectionsCard.jsx": {
-  "name": 3
- },
  "components/TrainerPackagesPanel.jsx": {
-  "name": 14
- },
- "components/TrainerPackagesShop.jsx": {
-  "name": 6
- },
- "components/TrainerRefundDue.jsx": {
-  "name": 2
- },
- "components/TrainingProgramRunnersCard.jsx": {
-  "name": 1
- },
- "components/TransferContinuity.jsx": {
-  "name": 5
- },
- "components/TurnoutDesigneesCard.jsx": {
-  "name": 1
+  "name": 9
  },
  "components/TurnoutRequestsPanel.jsx": {
-  "name": 4
+  "name": 2
  },
  "components/VetDisclaimerGate.jsx": {
   "name": 4
  },
  "components/dashboard/ActionTile.jsx": {
-  "name": 2
+  "name": 1
  },
  "components/dashboard/AlertsCard.jsx": {
-  "name": 2
+  "name": 1
  },
  "components/dashboard/AssignedToYouCard.jsx": {
   "name": 2
  },
  "components/dashboard/EmptyBarnCard.jsx": {
-  "name": 2
+  "name": 1
  },
  "components/dashboard/MessagesForYouCard.jsx": {
   "name": 2
  },
  "components/dashboard/SetupConciergeCard.jsx": {
-  "name": 7
+  "name": 5
  },
  "components/dashboard/SmallCards.jsx": {
   "name": 4
@@ -436,7 +252,7 @@
  },
  "components/landing/DeviceFrame.jsx": {
   "white": 5,
-  "name": 5
+  "name": 4
  },
  "components/landing/HeroLogo.jsx": {
   "hex": 3
@@ -453,72 +269,31 @@
   "name": 2
  },
  "components/onboarding/CrudStep.jsx": {
-  "name": 2
+  "name": 1
  },
  "components/onboarding/FormPrimitives.jsx": {
-  "name": 8
- },
- "components/onboarding/OperationsSetupStep.jsx": {
-  "name": 2
+  "name": 5
  },
  "components/onboarding/RecordsStep.jsx": {
-  "name": 11
+  "name": 3
  },
  "components/onboarding/ReviewStep.jsx": {
-  "name": 4
- },
- "components/onboarding/SetupAssignmentsCard.jsx": {
-  "name": 1
+  "name": 3
  },
  "components/onboarding/SetupCompletePanel.jsx": {
   "name": 1
- },
- "components/onboarding/StaffStep.jsx": {
-  "name": 5
- },
- "components/today/LastSyncedBadge.jsx": {
-  "name": 2
- },
- "components/today/ReassignTask.jsx": {
-  "name": 3
- },
- "components/today/SyncBadges.jsx": {
-  "name": 2
- },
- "components/today/TaskCard.jsx": {
-  "name": 5
- },
- "components/today/TodayGroup.jsx": {
-  "name": 4
  },
  "context/InputRecoveryContext.jsx": {
   "white": 1
  },
  "features/dashboards/PersonalDashboard.jsx": {
-  "white": 1,
-  "name": 1
- },
- "features/dashboards/ProviderCredentialsCard.jsx": {
-  "name": 2
+  "white": 1
  },
  "features/directory/AdminDirectoryReview.jsx": {
   "white": 8
  },
- "features/directory/ProviderDirectory.jsx": {
-  "name": 2
- },
- "features/directory/ProviderDirectoryListingCard.jsx": {
-  "name": 8
- },
  "features/disputes/DisputeFields.jsx": {
-  "white": 1,
-  "name": 1
- },
- "features/providerServices/ProviderServiceMenuCard.jsx": {
-  "name": 3
- },
- "features/providerServices/ProviderServiceRequestsCard.jsx": {
-  "name": 2
+  "white": 1
  },
  "lib/photoPrepare.js": {
   "hex": 1
@@ -527,42 +302,13 @@
   "name": 4
  },
  "pages/AcceptInvite.jsx": {
-  "name": 5
- },
- "pages/AddPeople.jsx": {
   "name": 4
  },
  "pages/AdminBillingDashboard.jsx": {
-  "name": 2
- },
- "pages/AdvancedReports.jsx": {
-  "white": 5,
-  "name": 1
- },
- "pages/AiAutomation.jsx": {
-  "white": 20,
-  "name": 2
- },
- "pages/ArenaSchedule.jsx": {
-  "white": 1,
-  "name": 3
- },
- "pages/AuditLog.jsx": {
-  "white": 1,
-  "name": 1
- },
- "pages/BarnAccess.jsx": {
-  "name": 6
- },
- "pages/BarnLocations.jsx": {
-  "white": 4,
-  "name": 2
- },
- "pages/Billing.jsx": {
   "name": 1
  },
  "pages/BulkImport.jsx": {
-  "name": 5
+  "name": 3
  },
  "pages/Care.jsx": {
   "name": 2
@@ -573,71 +319,37 @@
  "pages/CareNeedHelp.jsx": {
   "name": 12
  },
- "pages/CareNotices.jsx": {
-  "name": 1
- },
- "pages/Competitions.jsx": {
-  "name": 1
- },
- "pages/Dashboard.jsx": {
-  "name": 1
- },
- "pages/DocusignCallback.jsx": {
-  "name": 1
- },
  "pages/EmergencyCareClause.jsx": {
-  "name": 9
+  "name": 8
  },
  "pages/EmergencyContacts.jsx": {
-  "name": 2
+  "name": 1
  },
  "pages/EmergencyWorkflows.jsx": {
   "white": 1,
-  "name": 5
+  "name": 1
  },
  "pages/Enrollment.jsx": {
   "white": 3,
   "name": 7
  },
- "pages/Equipment.jsx": {
-  "name": 1
- },
- "pages/Expenses.jsx": {
-  "name": 3
- },
  "pages/FeatureWorkspace.jsx": {
-  "name": 2
+  "name": 1
  },
  "pages/FormsSignatures.jsx": {
   "name": 1
  },
- "pages/HandoffReports.jsx": {
-  "white": 3,
+ "pages/HealthDocuments.jsx": {
   "name": 1
  },
- "pages/Health.jsx": {
-  "name": 6
- },
- "pages/HealthDocuments.jsx": {
-  "name": 2
- },
- "pages/HealthReminders.jsx": {
-  "name": 2
- },
  "pages/HorseMoves.jsx": {
-  "name": 7
+  "name": 6
  },
  "pages/HorseProfile.jsx": {
   "name": 13
  },
- "pages/HorseStays.jsx": {
-  "name": 18
- },
- "pages/HorseTransfers.jsx": {
-  "name": 22
- },
  "pages/Horses.jsx": {
-  "name": 7
+  "name": 1
  },
  "pages/Incidents.jsx": {
   "name": 4
@@ -647,11 +359,7 @@
   "name": 1
  },
  "pages/Inventory.jsx": {
-  "white": 1,
-  "name": 4
- },
- "pages/InvoicePaymentReturn.jsx": {
-  "name": 1
+  "white": 1
  },
  "pages/Landing.jsx": {
   "white": 9,
@@ -659,56 +367,34 @@
  },
  "pages/Lessons.jsx": {
   "white": 4,
-  "name": 29
+  "name": 17
  },
  "pages/Login.jsx": {
-  "name": 11
- },
- "pages/Maintenance.jsx": {
-  "name": 5
- },
- "pages/Medications.jsx": {
-  "name": 1
- },
- "pages/Messaging.jsx": {
-  "name": 3
+  "name": 7
  },
  "pages/MobileReadiness.jsx": {
-  "white": 9,
-  "name": 1
+  "white": 9
  },
  "pages/MonitoringProof.jsx": {
   "white": 1
  },
- "pages/MyAssessments.jsx": {
-  "white": 3
- },
  "pages/MyLessons.jsx": {
   "white": 1
  },
- "pages/MyWork.jsx": {
-  "name": 2
- },
  "pages/Onboarding.jsx": {
-  "name": 5
+  "name": 3
  },
  "pages/OurStory.jsx": {
   "name": 6
  },
  "pages/OwnerCareLedger.jsx": {
   "white": 1,
-  "name": 83
+  "name": 78
  },
  "pages/OwnerDocuments.jsx": {
   "name": 1
  },
- "pages/OwnerHorses.jsx": {
-  "name": 1
- },
  "pages/OwnerPortal.jsx": {
-  "name": 15
- },
- "pages/OwnerTemporaryRequestHistory.jsx": {
   "name": 1
  },
  "pages/OwnerUpdates.jsx": {
@@ -717,13 +403,6 @@
  "pages/Owners.jsx": {
   "name": 5
  },
- "pages/PastureSchedule.jsx": {
-  "name": 2
- },
- "pages/PerformanceAnalytics.jsx": {
-  "white": 2,
-  "name": 1
- },
  "pages/PressPage.jsx": {
   "white": 3,
   "name": 13
@@ -731,51 +410,18 @@
  "pages/ProviderInvoices.jsx": {
   "white": 1
  },
- "pages/ProviderRecommendations.jsx": {
-  "white": 1
- },
- "pages/ProviderVisitForms.jsx": {
-  "name": 1
- },
- "pages/ProviderVisits.jsx": {
-  "name": 2
- },
- "pages/RecurringBilling.jsx": {
-  "name": 1
- },
- "pages/Rehab.jsx": {
-  "name": 1
- },
  "pages/Reports.jsx": {
-  "hex": 4,
-  "name": 15
+  "hex": 4
  },
  "pages/ReviewQueue.jsx": {
   "name": 2
  },
- "pages/RideGps.jsx": {
-  "white": 1,
-  "name": 2
- },
- "pages/RiderAssessments.jsx": {
-  "name": 9
- },
  "pages/RiderHealth.jsx": {
-  "hex": 7,
-  "name": 1
- },
- "pages/RiderHealthRide.jsx": {
-  "name": 1
- },
- "pages/RiderPractice.jsx": {
-  "name": 10
- },
- "pages/Riders.jsx": {
-  "name": 6
+  "hex": 2
  },
  "pages/RoleIntake.jsx": {
   "white": 9,
-  "name": 49
+  "name": 25
  },
  "pages/RolePage.jsx": {
   "white": 2,
@@ -792,62 +438,26 @@
   "white": 1,
   "name": 2
  },
- "pages/StaffScheduling.jsx": {
-  "white": 1,
-  "name": 1
- },
- "pages/StaffTasks.jsx": {
-  "name": 4
- },
- "pages/StaffTemporaryRequests.jsx": {
-  "name": 1
- },
- "pages/StallMap.jsx": {
-  "name": 3
- },
  "pages/SubscriptionBilling.jsx": {
-  "name": 3
- },
- "pages/SubscriptionSuccess.jsx": {
-  "name": 1
- },
- "pages/SupplyInventory.jsx": {
-  "white": 3,
-  "name": 2
- },
- "pages/Support.jsx": {
-  "white": 1
- },
- "pages/TimeClock.jsx": {
-  "white": 2,
   "name": 1
  },
  "pages/Today.jsx": {
-  "white": 1,
-  "name": 8
+  "white": 1
  },
  "pages/TrainerPackagePurchase.jsx": {
-  "name": 5
+  "name": 3
  },
  "pages/Training.jsx": {
-  "white": 1,
-  "name": 13
- },
- "pages/TrainingPlans.jsx": {
-  "name": 5
+  "white": 1
  },
  "pages/TurnoutRequests.jsx": {
   "name": 1
  },
  "pages/Waitlist.jsx": {
-  "name": 2
- },
- "pages/WeightTrends.jsx": {
-  "hex": 5,
   "name": 1
  },
- "pages/YourData.jsx": {
-  "name": 2
+ "pages/WeightTrends.jsx": {
+  "hex": 5
  },
  "pages/admin/AdminActivityFeed.jsx": {
   "white": 1

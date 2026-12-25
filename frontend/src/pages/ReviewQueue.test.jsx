@@ -14,9 +14,9 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser })
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s, activeBarn: { get: () => "barn" } }));
 jest.mock("../hooks/useOwnerUpdateRecoveryContexts", () => () => ({ items: [] }));
-// A stand-in with the real control's test id: the queue lists a row with its Request changes (finding 6).
+// A stand-in with the real control's test id: the queue lists a row with its Request Changes (finding 6).
 jest.mock("../components/OwnerUpdateEditors", () => ({ OwnerUpdateEditor: () => null,
-  ReviewNoteEditor: ({ update }) => <button data-testid={`review-request-changes-${update.id}`}>Request changes</button> }));
+  ReviewNoteEditor: ({ update }) => <button data-testid={`review-request-changes-${update.id}`}>Request Changes</button> }));
 jest.mock("../lib/recoveryLifecycle", () => ({ ...jest.requireActual("../lib/recoveryLifecycle"), registerRecoveryLifecycle: () => () => {} }));
 jest.mock("../lib/ownerNeeded", () => ({ ...jest.requireActual("../lib/ownerNeeded"), withMergedHorses: (config) => config }));
 jest.mock("../components/ProfileMenu", () => () => <button>Profile</button>);

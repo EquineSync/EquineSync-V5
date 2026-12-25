@@ -102,7 +102,7 @@ export default function FacilityLocationsCard({ caps, canManage }) {
               <input className="input block w-20" type="number" min={1} max={500} value={form.capacity} placeholder="—"
                 onChange={(e) => setForm({ ...form, capacity: e.target.value })} />
             </label>
-            <button type="submit" className="btn-primary" disabled={busy}>Add location</button>
+            <button type="submit" className="btn-primary" disabled={busy}>Add Location</button>
           </form>
           {rows.length > 0 && (
             <form onSubmit={changeStatus} className="flex flex-wrap items-end gap-2" data-testid="location-status">
@@ -121,7 +121,7 @@ export default function FacilityLocationsCard({ caps, canManage }) {
               <label className="text-sm text-equine-inkMuted flex-1">Why
                 <input className="input block w-full" value={change.reason} onChange={(e) => setChange({ ...change, reason: e.target.value })} required maxLength={500} />
               </label>
-              <button type="submit" className="btn-secondary" disabled={busy}>Change status</button>
+              <button type="submit" className="btn-secondary" disabled={busy}>Change Status</button>
             </form>
           )}
         </>
