@@ -16,9 +16,9 @@ Real MongoDB, private database, the real send paths. Here:
   "provider" for another message makes no provider's message;
 * it can't be replied to here;
 * Block is offered on it, and blocks the provider as any member (decided 25 Dec 2026): the provider's next message to
-  the blocker is refused with the words every refused send gets, one whose guardian copy would reach the blocker is
-  refused whole, and their messages to anyone else, the barn's manager included, still go. A provider who is also a
-  trainer assigned to the blocker's horse can't be blocked, as any such trainer.
+  the blocker is refused with the words every refused send gets, and their messages to anyone else, the barn's manager
+  included, still go. A minor owner's guardian, who reads for them, may block too. A provider who is also a trainer
+  assigned to the blocker's horse can't be blocked, as any such trainer.
 """
 import asyncio
 import uuid
@@ -321,23 +321,18 @@ def test_a_blocked_providers_send_to_the_owner_is_refused_and_everyone_else_stil
     on_mongo(scenario)
 
 
-def test_a_guardians_block_refuses_a_providers_send_to_the_minor_whole(on_mongo, blocks_on, monkeypatch):
+def test_a_minor_owners_guardian_blocks_a_provider_and_still_reaches_everyone_else(on_mongo, blocks_on):
+    """A minor owner's guardian reads the provider's messages about the horse for them: the provider is offered the
+    guardian, never the minor (OFFERED). The guardian may block the provider like any owner. An outside provider's
+    message never names the minor: with the minor sender rule off, the guardian guard refuses it (it reads guardian
+    links in the sender's barn); with it on, only a trainer or barn management may name a minor."""
     async def scenario(db, app):
-        from core import provider_messaging as pm
-        # C47 off: the provider may write to a 13-to-17 rider, whose guardian is copied (core/minor_communication).
-        await db.users.update_one({"id": "kid"}, {"$set": {"minor_status": "minor_13_to_17"}})
-        await db.student_profiles.update_one({"id": "sp-kid"}, {"$set": {"minor_status": "minor_13_to_17"}})
-
-        async def with_the_kid(db_, user, horse_id):
-            return {"horse": {"id": "h1", "name": "Comet", "barn_id": BARN}, "recipients": [],
-                    "recipient_ids": [*OFFERED, "kid"]}
-        monkeypatch.setattr(pm, "recipients_for_horse", with_the_kid)
-        copied = await from_vet(db, "m-kid-before", "kid")
-        assert "kid" in copied["participant_user_ids"] and "mom" in copied["guardian_user_ids"]
         await from_vet(db, "m-to-mom", "mom")
-        await blocks(app, "mom", "m-to-mom")
-        await refused(db, "m-kid-after", "kid")
-        await from_vet(db, "m-to-manager", "manager")
+        made = await blocks(app, "mom", "m-to-mom")
+        assert made["provider"] is True and made["block"]["name"] == "Val Vet"
+        await refused(db, "m-to-mom-2", "mom")
+        for mid, to in (("m-to-owner", "owner"), ("m-to-manager", "manager")):
+            await from_vet(db, mid, to)
     on_mongo(scenario)
 
 
