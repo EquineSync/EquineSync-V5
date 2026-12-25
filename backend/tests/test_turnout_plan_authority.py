@@ -474,3 +474,22 @@ def test_a_task_edit_never_changes_its_horses(_require_mongo, monkeypatch):
         stored = await db.tasks.find_one({"id": "turnout"}, {"_id": 0})
         assert stored["linked_horse_ids"] == ["juniper"] and stored["payload"] == PLAN
     run(check)
+
+
+def test_the_template_route_s_refusal_reads_the_approved_line_in_full(_require_mongo, monkeypatch):
+    """#2339 8067763525: the approved sentence, written out here rather than read from any constant."""
+    _switch(monkeypatch, facility="turnout_plans")
+
+    async def check(db):
+        _, app, act = await world(db)
+        await db.task_templates.insert_one({**_template(linked_horse_ids=["juniper"]), "id": "tpl",
+                                            "tenant_id": "default", "barn_id": "barn", "active": True})
+        act("trainer")
+        async with client_for(app) as client:
+            response = await client.patch("/api/task-templates/tpl",
+                                          json=_template(linked_horse_ids=["juniper", "willow"]))
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"]["message"] == (
+            "Only someone who decides turnout can change this task's horses, destination, group, gear or "
+            "bring-in instruction. You can still record what happened.")
+    run(check)
