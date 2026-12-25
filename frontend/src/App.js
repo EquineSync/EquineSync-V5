@@ -15,6 +15,7 @@ import { ROLE_GROUPS, canAccessRole, OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES, 
 
 import AppShell from "./components/AppShell";
 import Login from "./pages/Login";
+import LoginVerify from "./pages/LoginVerify";
 import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
 import RolePage from "./pages/RolePage";
@@ -171,6 +172,7 @@ import AdminReports from "./pages/admin/AdminReports";
 import AdminIntegrations from "./pages/admin/AdminIntegrations";
 import AdminSettings from "./pages/admin/AdminSettings";
 import AdminLogin from "./pages/admin/AdminLogin";
+import AdminLoginVerify from "./pages/admin/AdminLoginVerify";
 import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
 import AdminTestimonialConsents from "./pages/admin/AdminTestimonialConsents";
 import BarnAccess from "./pages/BarnAccess";
@@ -363,6 +365,8 @@ function App() {
             <Route path="/signup/success" element={<Navigate to="/billing/success" replace />} />
             <Route path={CALLBACK_PATH} element={<GoogleCalendarReturn />} />
             <Route path="/login" element={<Login />} />
+            {/* The sign-in code step (second factor) on its own page; Login hands the challenge over in router state. */}
+            <Route path="/login/verify" element={<LoginVerify />} />
             <Route path="/terms" element={<LegalPage doc="terms" />} />
             <Route path="/privacy" element={<LegalPage doc="privacy" />} />
             {/* #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where a signed-in person agrees to the current versions. Like
@@ -415,6 +419,8 @@ function App() {
                 AdminLayout so the gate redirect can land here without
                 a loop. */}
             <Route path="/admin/portal/login" element={<AdminLogin />} />
+            {/* Its code step, also outside AdminLayout. */}
+            <Route path="/admin/portal/login/verify" element={<AdminLoginVerify />} />
 
             <Route element={<Protected><PaymentGate><AppShell /></PaymentGate></Protected>}>
               <Route path="/dashboard" element={<DashboardResolver />} />

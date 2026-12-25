@@ -28,10 +28,13 @@ const STAFF_ROLES = [
   { v: "veterinarian", l: "Veterinarian" },
   { v: "farrier", l: "Farrier" },
 ];
-const TONE = { pending: "warning", accepted: "success", revoked: "neutral", expired: "neutral" };
+const TONE = { pending: "warning", accepted: "success", revoked: "neutral", expired: "neutral", declined: "neutral" };
 const label = (v) => String(v || "").replace(/_/g, " ");
 // FF-04-R001: the server's "revoked" is what Withdraw does, so the row says so in the button's own word.
 const STATUS_WORDS = { revoked: "withdrawn" };
+// Founder, 24 Dec 2026 (guardian_first_joins): a minor's accept waiting for a parent or guardian. One a parent or
+// guardian declined reads "declined" (its status). The barn isn't told who answered, or why.
+export const AWAITING_GUARDIAN = "awaiting guardian";
 const statusWord = (status) => STATUS_WORDS[status] || label(status);
 export const rolesFor = (role) => (role === "trainer" ? CLIENT_ROLES : [...CLIENT_ROLES, ...STAFF_ROLES]);
 
@@ -130,7 +133,9 @@ export default function AddPeople() {
               )}
             </div>
             <div className="flex items-center gap-2">
-              <StatusPill tone={TONE[inv.status] || "neutral"}>{statusWord(inv.status)}</StatusPill>
+              {inv.status === "pending" && inv.awaiting_guardian === true
+                ? <StatusPill tone="warning" data-testid={`add-people-awaiting-guardian-${inv.id}`}>{AWAITING_GUARDIAN}</StatusPill>
+                : <StatusPill tone={TONE[inv.status] || "neutral"}>{statusWord(inv.status)}</StatusPill>}
               {inv.status === "pending" && (
                 <>
                   {later && <span className="text-sm text-equine-inkMuted" data-testid={`add-people-send-again-after-${inv.id}`}>{later}</span>}

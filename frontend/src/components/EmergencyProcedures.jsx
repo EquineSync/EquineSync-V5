@@ -65,8 +65,9 @@ export const euthanasiaLine = (a) => ({
   not_permitted: "Not permitted without the owner's consent.",
 }[a?.euthanasia_if_unreachable] || null);
 
-// The stored items, as staff and the owner read them.
-export function ProceduresView({ data }) {
+// The stored items, as staff and the owner read them: on the card, and on the incident page (IncidentDetail), which
+// gives its own test id and spacing. Nothing renders when there is nothing to show.
+export function ProceduresView({ data, testid = "emergency-authorization-procedures", className = "mt-2" }) {
   if (!data?.set) return null;
   const who = approversLine(data);
   const rows = [
@@ -83,7 +84,7 @@ export function ProceduresView({ data }) {
   ].filter(([, , text]) => text);
   if (!who && !rows.length) return null;
   return (
-    <div className="mt-2" data-testid="emergency-authorization-procedures">
+    <div className={className} data-testid={testid}>
       {who && <div className="text-equine-ivory" data-testid="emergency-authorization-approvers">{who}</div>}
       {rows.map(([id, title, text]) => (
         <div key={id} className="text-equine-inkMuted mt-1" data-testid={`emergency-authorization-procedure-${id}`}>

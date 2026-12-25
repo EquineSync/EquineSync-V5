@@ -20,7 +20,7 @@ test("explicit preparation is source-attributed, nonfinancial and read only", as
   api.get.mockResolvedValue({ data: { preparation: { ...result, invoice_id: "PRIVATE-INVOICE" } } });
   render(<LessonPreparation lessonId="lesson" />);
   expect(api.get).not.toHaveBeenCalled();
-  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
   expect(await screen.findByText("Riley")).toBeInTheDocument();
   expect(screen.getByText(/no horse is chosen/)).toBeInTheDocument();
   expect(screen.getByText(/Record update time is not available/)).toBeInTheDocument();
@@ -28,7 +28,7 @@ test("explicit preparation is source-attributed, nonfinancial and read only", as
   expect(screen.queryByText("PRIVATE-INVOICE")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /invoice|payment|save|complete|book|message/i })).not.toBeInTheDocument();
   expect(api.get).toHaveBeenCalledWith("/my-lessons/lesson/preparation", { _expectedUser: "riley", _expectedBarn: "barn" });
-  await userEvent.click(screen.getByRole("button", { name: "Close preparation" }));
+  await userEvent.click(screen.getByRole("button", { name: "Close Preparation" }));
   expect(screen.queryByText("Riley")).not.toBeInTheDocument();
 });
 
@@ -36,7 +36,7 @@ test("the lesson and the check read on the barn's clock, with the zone named", a
   api.get.mockResolvedValue({ data: { preparation: { ...result, facts: { ...result.facts, start_time: "2026-11-09T17:00:00+00:00" },
     source: { ...result.source, checked_at: "2026-11-09T18:00:00+00:00" } } } });
   render(<LessonPreparation lessonId="lesson" zone="America/New_York" />);
-  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
   expect(await screen.findByText(/12:00\sPM ET/)).toBeInTheDocument();
   expect(screen.getByText(/Checked .*1:00\sPM ET/)).toBeInTheDocument();
 });
@@ -44,7 +44,7 @@ test("the lesson and the check read on the barn's clock, with the zone named", a
 test("source strings render as text without HTML interpretation", async () => {
   api.get.mockResolvedValue({ data: { preparation: { ...result, facts: { ...result.facts, horse_name: '<img src=x onerror="alert(1)">' } } } });
   const { container } = render(<LessonPreparation lessonId="lesson" />);
-  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
   expect(await screen.findByText('<img src=x onerror="alert(1)">')).toBeInTheDocument();
   expect(container.querySelector("img")).toBeNull();
 });
@@ -52,20 +52,20 @@ test("source strings render as text without HTML interpretation", async () => {
 test.each([401, 403, 404])("authority failure %s clears old preparation and locks further reads", async (status) => {
   api.get.mockResolvedValueOnce({ data: { preparation: result } }).mockRejectedValueOnce({ response: { status } });
   render(<LessonPreparation lessonId="lesson" />);
-  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
   expect(await screen.findByText("Riley")).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
   expect(await screen.findByRole("status")).toHaveTextContent("unavailable");
   expect(screen.queryByText("Riley")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Prepare for lesson" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Prepare for Lesson" })).not.toBeInTheDocument();
 });
 
 test.each(["close", "lesson", "account", "unmount"])("%s ignores late protected result", async (kind) => {
   let resolve;
   api.get.mockImplementation(() => new Promise((value) => { resolve = value; }));
   const { rerender, unmount } = render(<LessonPreparation lessonId="lesson" />);
-  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
-  if (kind === "close") await userEvent.click(screen.getByRole("button", { name: "Close preparation" }));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
+  if (kind === "close") await userEvent.click(screen.getByRole("button", { name: "Close Preparation" }));
   if (kind === "lesson") rerender(<LessonPreparation lessonId="other" />);
   if (kind === "account") { mockUser = { ...mockUser, id: "other" }; rerender(<LessonPreparation lessonId="lesson" />); }
   if (kind === "unmount") unmount();
@@ -76,7 +76,7 @@ test.each(["close", "lesson", "account", "unmount"])("%s ignores late protected 
 test.each([409, 500])("read failure %s remains a truthful unavailable result", async (status) => {
   api.get.mockRejectedValue({ response: { status } });
   render(<LessonPreparation lessonId="lesson" />);
-  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(status === 409 ? "lesson changed" : "could not be loaded");
   expect(screen.queryByText("Your Lesson Preparation")).not.toBeInTheDocument();
 });
@@ -84,7 +84,7 @@ test.each([409, 500])("read failure %s remains a truthful unavailable result", a
 test("cancelled preparation shows no checklist or implied action", async () => {
   api.get.mockResolvedValue({ data: { preparation: { ...result, available: false, checklist: [], questions: [], message: "This lesson is recorded as cancelled." } } });
   render(<LessonPreparation lessonId="lesson" />);
-  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
   expect(await screen.findByText(/recorded as cancelled/)).toBeInTheDocument();
   expect(screen.queryByText("Preparation Checklist")).not.toBeInTheDocument();
 });
@@ -108,7 +108,7 @@ test.each(["rider", "guardian"])("shows the shared items and copies only the uns
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   try {
     render(<LessonPreparation lessonId="lesson" />);
-    await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+    await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
     expect(await screen.findByText("Practice transitions")).toBeVisible();
     expect(screen.getByText("AI assisted. Trainer confirmed.")).toBeVisible();
     expect(screen.getByText("Keep a steady rhythm")).toBeVisible();
@@ -117,7 +117,7 @@ test.each(["rider", "guardian"])("shows the shared items and copies only the uns
     expect(screen.getByRole("textbox", { name: /unsent draft/i })).toHaveValue(ask.draft);
     expect(screen.getByText(ask.note)).toBeVisible();
     expect(writeText).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Copy draft" }));
+    await userEvent.click(screen.getByRole("button", { name: "Copy Draft" }));
     expect(writeText).toHaveBeenCalledWith(ask.draft);
     expect(await screen.findByText("Draft copied.")).toBeVisible();
     expect(api.get).toHaveBeenCalledTimes(1);
@@ -133,16 +133,16 @@ test("a guardian-only response shows the returned guidance and no practice or dr
   api.get.mockResolvedValue({ data: { preparation: { ...result, shared_sources: { homework: [], feedback: [], gaps: [guidance] },
     ask_trainer: { available: false, reason: "guardian_asks" } } } });
   render(<LessonPreparation lessonId="lesson" />);
-  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
   expect(await screen.findByText(guidance)).toBeVisible();
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Copy draft" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Copy Draft" })).not.toBeInTheDocument();
 });
 
 test.each(["lesson", "account", "expiry"])("clears visible practice and draft on %s change", async reason => {
   api.get.mockResolvedValue({ data: { preparation: { ...result, shared_sources: shared, ask_trainer: draft } } });
   const { rerender } = render(<LessonPreparation lessonId="lesson" />);
-  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
   expect(await screen.findByText("Practice transitions")).toBeVisible();
   if (reason === "lesson") rerender(<LessonPreparation lessonId="another" />);
   if (reason === "account") {
@@ -160,10 +160,10 @@ test.each(["completed", "practice disabled"])("keeps the schedule-only fallback 
     : result;
   api.get.mockResolvedValue({ data: { preparation } });
   render(<LessonPreparation lessonId="lesson" />);
-  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for Lesson" }));
   expect(await screen.findByText("Riley")).toBeVisible();
   expect(screen.queryByRole("heading", { name: "Shared Practice" })).not.toBeInTheDocument();
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Copy draft" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Copy Draft" })).not.toBeInTheDocument();
   expect(Boolean(screen.queryByText("Preparation Checklist"))).toBe(mode !== "completed");
 });

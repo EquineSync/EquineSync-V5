@@ -169,7 +169,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
               Ownership changed on {fmtDate(data.owner_changed_at)}.
             </p>
           )}
-          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-sm !py-2 !px-3 mt-3">{data.set ? "Update" : "Set authorization"}</button>}
+          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-sm !py-2 !px-3 mt-3">{data.set ? "Update" : "Set Authorization"}</button>}
         </div>
       ) : (
         <form onSubmit={save} className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="emergency-authorization-form">

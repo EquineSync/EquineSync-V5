@@ -298,7 +298,7 @@ export default function ArenaSchedule() {
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
                 placeholder="Note: Arena use is approved after barn confirmation."
-                className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-sm text-equine-ink outline-none focus:border-equine-lilac"
+                className="w-full bg-equine-surface border border-equine-cloud rounded-lg px-3 py-2.5 text-sm text-equine-ink outline-none focus:border-equine-lilac"
                 data-testid="arena-share-note"
               />
             </div>
@@ -351,7 +351,7 @@ export default function ArenaSchedule() {
           {rows.length === 0 ? (
             <Empty>
               <CalendarDays strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-              <div className="font-display text-2xl text-equine-ivory mb-1">No arena blocks shared</div>
+              <div className="font-display text-2xl text-equine-ink mb-1">No arena blocks shared</div>
               <div className="text-sm text-equine-inkMuted mb-4">
                 {canManage ? "Add an availability, lesson, rental, or maintenance block." : "The barn has not published arena availability yet."}
               </div>

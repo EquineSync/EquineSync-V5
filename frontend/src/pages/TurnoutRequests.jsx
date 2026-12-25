@@ -34,12 +34,12 @@ export default function TurnoutRequests() {
       <PageHeader eyebrow="Turnout" title="Turnout Requests" subtitle="Changes to a horse's turnout group, stall or turnout time, waiting on a decision." />
       {failed && <div role="alert" className="text-equine-inkMuted text-sm flex items-center gap-3 mb-4" data-testid="turnout-requests-failed">
         Turnout requests could not be loaded.
-        <button type="button" className="btn-secondary min-h-[44px]" onClick={load}>Try again</button></div>}
+        <button type="button" className="btn-secondary min-h-[44px]" onClick={load}>Try Again</button></div>}
       {!failed && !box && <div role="status" className="text-equine-inkMuted text-sm">Loading…</div>}
       {box?.off && <div className="text-equine-inkMuted text-sm" data-testid="turnout-requests-off">Turnout Requests are not in use at this barn.</div>}
       {box && !box.off && <>
-        {section("Waiting on you", box.to_decide, "Nothing is waiting on you.", "turnout-requests-to-decide")}
-        {section("Your requests", box.mine, "You have no requests waiting.", "turnout-requests-mine")}
+        {section("Waiting on You", box.to_decide, "Nothing is waiting on you.", "turnout-requests-to-decide")}
+        {section("Your Requests", box.mine, "You have no requests waiting.", "turnout-requests-mine")}
         {box.truncated && <div className="text-sm text-equine-inkMuted" data-testid="turnout-requests-truncated">
           This barn has many waiting requests; only the oldest were checked for ones waiting on you.</div>}
       </>}

@@ -67,7 +67,7 @@ async function openSignout() {
 
 test("actual auth sign-out Save completes once without another draft dialog over login", async () => {
   mount(); const interaction = await openSignout();
-  await interaction.click(screen.getByRole("button", { name: "Save draft", exact: true }));
+  await interaction.click(screen.getByRole("button", { name: "Save Draft", exact: true }));
   await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/login"));
   expect(screen.getByRole("heading", { name: "Sign in" })).toBeVisible();
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
@@ -81,7 +81,7 @@ test("actual auth sign-out Save completes once without another draft dialog over
 test("actor loss closes the prior decision and late private save cannot sign out another session", async () => {
   let finish; flush.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
   mount(); const interaction = await openSignout();
-  await interaction.click(screen.getByRole("button", { name: "Save draft", exact: true }));
+  await interaction.click(screen.getByRole("button", { name: "Save Draft", exact: true }));
   expect(flush).toHaveBeenCalledTimes(1);
   act(() => session.setSession(null));
   await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/login"));
@@ -106,7 +106,7 @@ test("actual auth Stay retains the account and unfinished input without saving o
 test("failed private Save keeps the actual session and input in place", async () => {
   flush.mockRejectedValue(new Error("Private save unavailable"));
   mount(); const interaction = await openSignout();
-  await interaction.click(screen.getByRole("button", { name: "Save draft", exact: true }));
+  await interaction.click(screen.getByRole("button", { name: "Save Draft", exact: true }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Private save unavailable");
   expect(screen.getByTestId("location")).toHaveTextContent("/billing");
   expect(screen.getByRole("textbox", { name: "Private invoice input" })).toHaveValue("1.");
@@ -120,7 +120,7 @@ test.each(["resolve", "reject"])("old account save %s cannot affect the next acc
   const originalFlush = flush;
   originalFlush.mockImplementation(() => new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
   mount(); const interaction = await openSignout();
-  await interaction.click(screen.getByRole("button", { name: "Save draft", exact: true }));
+  await interaction.click(screen.getByRole("button", { name: "Save Draft", exact: true }));
   flush = jest.fn(async () => true);
   act(() => session.setSession({ ...member, id: "actor-b", full_name: "Next Author" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
@@ -130,7 +130,7 @@ test.each(["resolve", "reject"])("old account save %s cannot affect the next acc
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(session.user.id).toBe("actor-b");
   expect(api.post).not.toHaveBeenCalled(); expect(tokens.clear).not.toHaveBeenCalled();
-  await nextInteraction.click(screen.getByRole("button", { name: "Save draft", exact: true }));
+  await nextInteraction.click(screen.getByRole("button", { name: "Save Draft", exact: true }));
   await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/login"));
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   expect(originalFlush).toHaveBeenCalledTimes(1); expect(flush).toHaveBeenCalledTimes(1);
