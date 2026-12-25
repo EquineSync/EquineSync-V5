@@ -19,8 +19,9 @@ from test_turnout_truth import run
 pytestmark = pytest.mark.requires_mongo
 
 SWITCH = "CARE_TURNOUT_EXCEPTIONS_ENABLED"
-# Recommended for the card (8055598049): a turnout task can link one horse, several or none.
-REFUSAL = ("Only someone who decides turnout can change this task's destination, group, gear or bring-in "
+# Approved for the card (#2339 8067061617): a turnout task can link one horse, several or none, and which go is part
+# of its plan.
+REFUSAL = ("Only someone who decides turnout can change this task's horses, destination, group, gear or bring-in "
            "instruction. You can still record what happened.")
 PLAN = {"paddock": "Pasture A", "group": "Mares", "gear": ["Fly mask"], "bring_in_instruction": "In by 5 PM"}
 PEOPLE = {

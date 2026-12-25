@@ -86,8 +86,9 @@ def plan_write(updates: Dict[str, Dict[str, Any]], existing: Dict[str, Any]) -> 
 # shows as the plan, is changed under this module's authority alone. Behind CARE_TURNOUT_EXCEPTIONS_ENABLED.
 TURNOUT_TASK_CATEGORIES = frozenset({"turnout_out", "turnout_in"})
 TURNOUT_TASK_PLAN_KEYS = ("paddock", "group", "gear", "bring_in_instruction")
-# Recommended for the card (#1700 8055598049): a turnout task can link one horse, several or none.
-TURNOUT_TASK_REFUSAL = ("Only someone who decides turnout can change this task's destination, group, gear or "
+# Approved for the card (#2339 8067061617): a turnout task can link one horse, several or none, and which go is part of
+# its plan (8061616819).
+TURNOUT_TASK_REFUSAL = ("Only someone who decides turnout can change this task's horses, destination, group, gear or "
                         "bring-in instruction. You can still record what happened.")
 
 
