@@ -129,13 +129,14 @@ export function MigrationInboxNote({ caps, onConnection }) {
       : offer.state === "connect"
         ? <p>Inbox search needs your own permission. Connect your Gmail account (read-only) to search it for a source's file; nothing in your mailbox is read until you do. You choose what to search and which file to use, and you can still supply selected email text or screenshots yourself.</p>
         : <p>Gmail{offer.email ? ` (${offer.email})` : ""} needs reconnecting before it can be searched, and nothing in your mailbox is read until you do. Connecting again gives read-only access. You can still supply selected email text or screenshots yourself.</p>}
-    {!connected && <button type="button" className={button} disabled={busy} onClick={connect}>{offer.state === "connect" ? "Connect Gmail" : "Connect Gmail again"}</button>}
+    {!connected && <button type="button" className={button} disabled={busy} onClick={connect}>{offer.state === "connect" ? "Connect Gmail" : "Connect Gmail Again"}</button>}
     <p ref={statusRef} role="status" tabIndex={-1} className={said ? undefined : "sr-only"}>{said}</p>
     {error && <p role="alert">{error}</p>}
   </div>;
 }
 
 const partName = (part) => (part.kind === "body" ? "email text" : part.filename || "attachment");
+const partLabel = (part) => (part.kind === "body" ? "Email Text" : part.filename || "Attachment");   // on its button
 
 // One source's own inbox search. Found is not imported: a part is imported only when the person chooses it, and
 // `onUse` (the workflow editor) decides whether it may become the source's file. `onUse` resolves null, or says
@@ -199,7 +200,7 @@ export function MigrationInboxPicker({ label, limit = 25, onUse, onConnection })
       <label className="flex gap-2"><input type="checkbox" checked={attachments} onChange={(event) => setAttachments(event.target.checked)} />Only messages with attachments, for {label}</label>
       <div className="flex gap-2 flex-wrap">
         <button type="submit" className={button} disabled={busy}>Search Gmail</button>
-        <button type="button" className={button} disabled={busy} onClick={() => { backToOpener.current = true; setOpen(false); }}>Close Gmail search for {label}</button>
+        <button type="button" className={button} disabled={busy} onClick={() => { backToOpener.current = true; setOpen(false); }}>Close Gmail Search for {label}</button>
       </div>
     </form>
     {error && <p role="alert">{error}</p>}
@@ -215,7 +216,7 @@ export function MigrationInboxPicker({ label, limit = 25, onUse, onConnection })
               const name = partName(part);
               return <li key={part.part_id || part.kind} className="text-sm [overflow-wrap:anywhere]">
                 {part.importable
-                  ? <><button type="button" className={button} disabled={busy} onClick={() => use(mail, part)} aria-label={`Use ${name} (${mail.subject || "no subject"}) for ${label}`}>Use {name}</button>{" "}{formatSize(part.size)}{part.imported_source_id ? " · imported before" : ""}</>
+                  ? <><button type="button" className={button} disabled={busy} onClick={() => use(mail, part)} aria-label={`Use ${name} (${mail.subject || "no subject"}) for ${label}`}>Use {partLabel(part)}</button>{" "}{formatSize(part.size)}{part.imported_source_id ? " · imported before" : ""}</>
                   : <>{name} · {formatSize(part.size)} — {part.reason || "This part can't be imported."}</>}
               </li>;
             })}

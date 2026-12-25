@@ -258,7 +258,7 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
                     "push-preview metadata",
                     "without sending external push notifications",
                     "logged locally",
-                    "Log locally",
+                    "Log Locally",
                     "Local communication log",
                 ],
             )

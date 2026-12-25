@@ -113,7 +113,7 @@ export default function HealthReminders() {
       ) : records.length === 0 ? (
         <Empty>
           <CalendarClock strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No reminders yet</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No reminders yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add a vaccine or Coggins due date to start tracking.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="health-reminders-empty-add">
             <Plus className="w-4 h-4" /> Add first reminder

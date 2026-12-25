@@ -28,7 +28,8 @@ VISIBILITY_POLICY_SCHEMA_VERSION = "bn15c_b.barn_visibility_policy.v1"
 VISIBILITY_POLICY_COLLECTION = "barn_visibility_policies"
 VISIBILITY_POLICY_MODES = {"siloed", "community", "custom"}
 DEFAULT_OWNER_SAFE_SUMMARY_COUNTS = {"total_horses": False}
-COMPLETED_TASK_STATUSES = {"completed", "skipped", "cancelled"}
+COMPLETED_TASK_STATUSES = {"completed", "skipped", "cancelled"}   # ended: no longer to do
+DONE_TASK_STATUSES = {"completed", "skipped"}   # G-090: a cancelled task is no longer to do, and was never done
 MANAGER_ROLES = {"admin", "barn_admin", "barn_owner", "barn_manager"}
 STAFF_ROLES = {"groom", "working_student", "trainer"}
 OWNER_SAFE_ROLES = {"horse_owner", "parent", "rider"}
@@ -271,8 +272,7 @@ async def _build_facility_cards(
         **task_fence,
     }
     pending_tasks = await _count(db.tasks, {**task_base, "status": {"$nin": list(COMPLETED_TASK_STATUSES)}})
-    from core.care_hay_change import STILL_PLANNED   # FF-08-R003: a feeding taken off the plan was never done
-    completed_tasks = await _count(db.tasks, {**task_base, "status": {"$in": list(COMPLETED_TASK_STATUSES)}, **STILL_PLANNED})
+    completed_tasks = await _count(db.tasks, {**task_base, "status": {"$in": sorted(DONE_TASK_STATUSES)}})
     horse_count = await _count(db.horses, {"barn_id": barn_id, **horse_fence})
     open_alerts = await _count(
         db.horse_ledger_alerts,
