@@ -84,7 +84,9 @@ async def _reader_rider(db, user, rider_id: str, *, staff_roles=RIDER_STAFF_ROLE
         return rider, "staff"
     try:
         visible = await visible_riders(db, user)
-    except HTTPException:
+    except HTTPException as error:
+        if error.status_code == 503:  # it couldn't be checked, which isn't "not found"
+            raise
         raise HTTPException(404, "Rider not found") from None
     rider = next((r for r in visible if r.get("id") == rider_id), None)
     if not rider:
