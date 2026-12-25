@@ -1,0 +1,261 @@
+{
+ "head": "b96b8aa42d9ef26418e6cb1411e433562022ac34",
+ "tests": {
+  "t01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_invoice_schedule_hold_notice.py",
+   "name": "test_a_held_month_tells_the_trainer_once_naming_the_month_and_agreement[amended]"
+  },
+  "t02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_invoice_schedule_hold_notice.py",
+   "name": "test_a_held_month_tells_the_trainer_once_naming_the_month_and_agreement[revoked]"
+  },
+  "t03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_invoice_schedule_hold_notice.py",
+   "name": "test_a_held_month_tells_the_trainer_once_naming_the_month_and_agreement[amended_and_revoked]"
+  },
+  "t04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_invoice_schedule_hold_notice.py",
+   "name": "test_the_same_hold_the_next_day_tells_nobody_again_and_the_next_month_tells_again"
+  },
+  "t05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_invoice_schedule_hold_notice.py",
+   "name": "test_a_schedule_set_by_delegated_staff_tells_both_and_not_staff_whose_grant_ended"
+  },
+  "t06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_invoice_schedule_hold_notice.py",
+   "name": "test_a_month_that_was_invoiced_tells_nobody"
+  },
+  "t07": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_invoice_schedule_hold_notice.py",
+   "name": "test_a_hold_that_races_an_edit_of_the_schedule_tells_nobody[before_the_run_checks_it]"
+  },
+  "t08": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_invoice_schedule_hold_notice.py",
+   "name": "test_a_hold_that_races_an_edit_of_the_schedule_tells_nobody[while_its_invoice_is_issued]"
+  },
+  "t09": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_invoice_schedule_hold_notice.py",
+   "name": "test_a_notice_that_cannot_be_written_leaves_the_hold_recorded_and_the_run_going"
+  },
+  "t10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_invoice_schedule_hold_notice.py",
+   "name": "test_staff_who_may_manage_the_schedule_but_not_open_its_page_are_not_told"
+  }
+ },
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "'link': '/billing/trainer-agreements', 'link_label': 'Review Schedule',",
+   "new": "'link': '/billing', 'link_label': 'Review Schedule',",
+   "test": "t01",
+   "expect": "caught",
+   "what": "a real fault: the notice's button opens another page"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "SCHEDULE_CHANGED = 'The schedule was changed'\n",
+   "new": "SCHEDULE_CHANGED = 'The schedule was changed'  # a comment and nothing else\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "import hashlib\n",
+   "new": "import hashlib\nimport string  # unused\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "import hashlib\n",
+   "new": "import hashlib\nimport _equinesync_no_such_module\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "an import that does not exist, in a module the test file imports"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "def period(version, start, end):\n",
+   "new": "def period(version, start, end):\n    return (\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "a syntax break in a module the test file imports"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "                await _tell_hold(db, row, start, end)\n",
+   "new": "                pass\n",
+   "test": "t01",
+   "what": "a held month tells nobody"
+  },
+  {
+   "id": "F2",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "f\"{row['id']}:{start:%Y-%m}:{user_id}\".encode()",
+   "new": "f\"{row['id']}:{user_id}\".encode()",
+   "test": "t04",
+   "what": "the notice's id has no month, so a later month's hold tells nobody"
+  },
+  {
+   "id": "F3",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "f\"{row['id']}:{start:%Y-%m}:{user_id}\".encode()",
+   "new": "f\"{row['id']}:{start:%Y-%m}\".encode()",
+   "test": "t05",
+   "what": "the notice's id has no person, so only the first person is told"
+  },
+  {
+   "id": "F4",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "            result['created' if outcome.get('created') else 'skipped'] += 1\n",
+   "new": "            result['created' if outcome.get('created') else 'skipped'] += 1\n            await _tell_hold(db, row, start, end)\n",
+   "test": "t06",
+   "what": "an invoiced month tells as a hold does"
+  },
+  {
+   "id": "F5",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "                    await tba.require_action(db, manager, row['program_id'], action)\n",
+   "new": "                    pass\n",
+   "test": "t05",
+   "what": "someone who may no longer manage the schedule is told"
+  },
+  {
+   "id": "F18",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "                for action in ('manage_recurring', 'read_issuer'):\n",
+   "new": "                for action in ('manage_recurring',):\n",
+   "test": "t10",
+   "what": "staff who may manage the schedule but not open its page are told"
+  },
+  {
+   "id": "F6",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "    if agreement.get('status') == 'active' and in_force - {row['agreement_version']}:\n",
+   "new": "    if True:\n",
+   "test": "t02",
+   "what": "every hold gets the terms wording"
+  },
+  {
+   "id": "F7",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "    if agreement.get('status') == 'active' and in_force - {row['agreement_version']}:\n",
+   "new": "    if in_force - {row['agreement_version']}:\n",
+   "test": "t03",
+   "what": "the terms wording ignores a revoked agreement"
+  },
+  {
+   "id": "F8",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "    if agreement.get('status') == 'active' and in_force - {row['agreement_version']}:\n",
+   "new": "    if False:\n",
+   "test": "t01",
+   "what": "no hold gets the terms wording"
+  },
+  {
+   "id": "F9",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "            if error.detail not in (SCHEDULE_CHANGED, SCHEDULE_AUTHORITY_CHANGED):\n",
+   "new": "            if error.detail not in (SCHEDULE_AUTHORITY_CHANGED,):\n",
+   "test": "t07",
+   "what": "a hold for \"The schedule was changed\" tells"
+  },
+  {
+   "id": "F14",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "            if error.detail not in (SCHEDULE_CHANGED, SCHEDULE_AUTHORITY_CHANGED):\n",
+   "new": "            if error.detail not in (SCHEDULE_CHANGED,):\n",
+   "test": "t08",
+   "what": "a hold for \"The scheduled-run authority changed\" tells"
+  },
+  {
+   "id": "F10",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "        except Exception:\n            logger.warning('Held schedule %s for %s: a notice was not written'",
+   "new": "        except HTTPException:\n            logger.warning('Held schedule %s for %s: a notice was not written'",
+   "test": "t09",
+   "what": "a notice that cannot be written stops the run"
+  },
+  {
+   "id": "F11",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "        people = dict.fromkeys((program['trainer_user_id'], row['activated_by']))\n",
+   "new": "        people = dict.fromkeys((program['trainer_user_id'],))\n",
+   "test": "t05",
+   "what": "whoever set the schedule is not told"
+  },
+  {
+   "id": "F12",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "        people = dict.fromkeys((program['trainer_user_id'], row['activated_by']))\n",
+   "new": "        people = dict.fromkeys((row['activated_by'],))\n",
+   "test": "t05",
+   "what": "the program's trainer is not told when someone else set the schedule"
+  },
+  {
+   "id": "F15",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "{'$setOnInsert': notice}, upsert=True)",
+   "new": "{'$set': notice}, upsert=True)",
+   "test": "t04",
+   "what": "a rerun writes the notice again, so a notice already read is unread again"
+  },
+  {
+   "id": "F16",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "'user_id': user_id, 'barn_id': row['barn_id'],\n",
+   "new": "'user_id': user_id,\n",
+   "test": "t01",
+   "what": "the notice leaves out the schedule's barn"
+  },
+  {
+   "id": "F17",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "            notice = {'id': f'trainer-invoice-schedule-held-{key}',",
+   "new": "            notice = {'id': f\"trainer-invoice-schedule-held-{row['id']}-{start:%Y-%m}-{user_id}\",",
+   "test": "t05",
+   "what": "the notice's id is not hashed, so a real account's id is longer than the bell accepts"
+  },
+  {
+   "id": "F13",
+   "file": "backend/core/trainer_invoice_operations.py",
+   "old": "        title = f\"Monthly invoice not sent: {program['name']} for {version['beneficiary_name']}\"\n",
+   "new": "        title = f\"Monthly invoice not sent: {program['name']}\"\n",
+   "test": "t01",
+   "what": "the title leaves out whom the agreement is for"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_trainer_invoice_schedule_hold_notice.py",
+  "backend/tests/test_trainer_invoice_operations.py",
+  "backend/tests/test_trainer_invoice_drafts.py",
+  "backend/tests/test_trainer_invoice_payments.py",
+  "backend/tests/test_trainer_finance_review.py",
+  "backend/tests/test_payment_not_recorded.py",
+  "backend/tests/test_account_export_scope.py",
+  "backend/tests/test_trainer_checkout_observation.py",
+  "backend/tests/test_trainer_payment_projection.py",
+  "backend/tests/test_trainer_billing_authority.py"
+ ],
+ "jest_files": []
+}
