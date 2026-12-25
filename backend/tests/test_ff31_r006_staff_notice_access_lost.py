@@ -13,13 +13,11 @@ membership mirror; a second barn's end ends the staff row there and changes noth
 """
 from __future__ import annotations
 
-import pytest
-
 from core.barn_joining import private_workspace_id
 import test_ff31_r006_owner_notice_access_lost as owner_side
 from test_ff31_r006_owner_notice_access_lost import (
     BARN, BARN_NAME, FILE, GUS, HAL, HOME, MANAGER, NOTICE_BODY, NOTICE_SUBJECT, OLIVE, OTHER_BODY, OTHER_SUBJECT,
-    PAT, ROOT_BODY, SUBJECT, SWITCHES, TRAINER, UNADDRESSED, assert_kept, assert_refused, bell, headers, mirror,
+    PAT, ROOT_BODY, SUBJECT, TRAINER, assert_kept, assert_refused, bell, headers, mirror,
     other_conversations, reads, reply, seed, send, take_off, told, upload)
 
 # The owner side's fixtures: participant_reply_notices off and on, and a client that answers a server error as 500.
@@ -171,21 +169,3 @@ def test_a_groom_taken_off_the_conversation_keeps_their_notices_and_reads_none_o
     now = client.get("/api/messages/unread-summary", headers=headers(GUS))
     assert now.status_code == 200 and now.json()["count"] == 0, now.text
     assert_staff_guard_reads(client, HAL, root=root, replies=replies, attachment=attachment)
-
-
-# --- 4. a root message addressed to nobody (Q1) -----------------------------------------------------------------------
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=UNADDRESSED)
-def test_a_groom_taken_off_a_root_addressed_to_nobody_can_no_longer_open_it(answering, isolated_app_database, mongo_url,
-                                                                           monkeypatch):
-    monkeypatch.setenv("COMMS_FEATURES", SWITCHES)
-    client, db = answering, isolated_app_database
-    seed(db, mongo_url)
-    sent = client.post("/api/messages", headers=headers(MANAGER), json={
-        "subject": SUBJECT, "body": ROOT_BODY, "visibility": "staff_only", "participant_user_ids": [GUS[0], HAL[0]]})
-    assert sent.status_code == 200, sent.text
-    root = sent.json()["id"]
-    assert told([MANAGER[2]], root) == bell(client, GUS)
-    take_off(db, GUS, [root])
-    opened = client.get(f"/api/messages/{root}/conversation", headers=headers(GUS))
-    assert opened.status_code == 404 and ROOT_BODY not in opened.text, opened.text

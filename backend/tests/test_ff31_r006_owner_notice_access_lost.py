@@ -353,29 +353,3 @@ def test_an_owner_taken_off_the_conversation_keeps_their_notices_and_reads_none_
                          request_id=request_id), forbidden, where="the same barn")
     assert_guard_reads(client, PAT, root=root, replies=replies, attachment=attachment,
                        own_reply_request="r6-pat-reply-0001")
-
-
-# --- 4. a root message addressed to nobody (Q1) -----------------------------------------------------------------------
-
-UNADDRESSED = ("A root message with no to_user_id is barn-wide to barn_scope.message_visible_to: every staff member "
-               "reads it, and every member when it is not staff-only, so taking someone off it changes nothing for "
-               "GET /messages or the staff conversation. Nothing on main takes anyone off a conversation; the lead's "
-               "Q1: when removal is built, it refuses to take anyone off a message that names nobody.")
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=UNADDRESSED)
-def test_an_owner_taken_off_a_root_addressed_to_nobody_no_longer_lists_it(answering, isolated_app_database, mongo_url,
-                                                                         monkeypatch):
-    monkeypatch.setenv("COMMS_FEATURES", SWITCHES)
-    client, db = answering, isolated_app_database
-    seed(db, mongo_url)
-    root = send(client, MANAGER, participant_user_ids=[OLIVE[0], PAT[0]])   # management only: it names no addressee
-    assert told([MANAGER[2]], root) == bell(client, OLIVE)
-    take_off(db, OLIVE, [root])
-    # The participant inbox follows the people named, so it no longer shows it ...
-    inbox = client.get("/api/messages/inbox", headers=headers(OLIVE))
-    assert inbox.status_code == 200 and inbox.json()["items"] == [], inbox.text
-    # ... but GET /messages reads an unaddressed message as the barn's.
-    listed = client.get("/api/messages", headers=headers(OLIVE))
-    assert listed.status_code == 200, listed.text
-    assert root not in {m["id"] for m in listed.json()} and ROOT_BODY not in listed.text
