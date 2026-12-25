@@ -547,7 +547,7 @@ describe("a decision is checked against the rows on screen", () => {
 
   // The alert can be sent while the rows are read; its refusal is the only sign that it was not.
   test.each([["Refresh", () => screen.getByTestId("community-help-refresh")],
-    ["the review button", () => within(screen.getByTestId("community-help-alert")).getByRole("button", { name: /Review current/ })]])(
+    ["the review button", () => within(screen.getByTestId("community-help-alert")).getByRole("button", { name: /Review Current/ })]])(
     "an alert refused while %s is reading the rows still says so afterwards", async (_name, button) => {
       visit(OWNER);
       await screen.findByTestId("community-help-task-t-1"); await ready(sendAlert);
@@ -597,7 +597,7 @@ describe("a decision is checked against the rows on screen", () => {
     fireEvent.change(note("r1"), { target: { value: "Thanks" } });
     server.version = 4; server.reports = [report("r1"), report("r6")];   // someone else changed the queue
     fireEvent.click(approve("r1"));
-    fireEvent.click(await screen.findByRole("button", { name: "Review current saved information" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Review Current Saved Information" }));
     await screen.findByTestId("community-help-review-r6");
     expect(screen.queryByTestId("care-source-review")).toBeNull();
     expect(document.body).not.toHaveTextContent("0b1c-raw-id");
@@ -645,7 +645,7 @@ describe("a decision is checked against the rows on screen", () => {
     fireEvent.change(screen.getByPlaceholderText(/Optional note/), { target: { value: "Left a flake over" } });
     server.version = 5;   // staff changed something this row does not show
     fireEvent.click(did());
-    fireEvent.click(await screen.findByRole("button", { name: "Review current saved information" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Review Current Saved Information" }));
     await settle(); await ready(did);
     expect(screen.queryByTestId("care-source-review")).toBeNull();
     expect(screen.queryByText(/The source changed/)).toBeNull();
@@ -707,9 +707,9 @@ describe("a decision that was sent is never lost from the private copy, and one 
     fireEvent.change(note("r1"), { target: { value: "Which field?" } }); await stored();
     fireEvent.click(approve("r1"));
     const check = await checkSaved(); await stored();
-    expect(screen.queryByRole("button", { name: "Withdraw this action" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Withdraw This Action" })).toBeNull();
     fireEvent.click(check);
-    const withdraw = await screen.findByRole("button", { name: "Withdraw this action" });
+    const withdraw = await screen.findByRole("button", { name: "Withdraw This Action" });
     expect(screen.getByText("The original action has no available receipt.")).toBeInTheDocument();
     expect(screen.queryByText(/Keep this input held/)).toBeNull();
     fireEvent.click(withdraw);
