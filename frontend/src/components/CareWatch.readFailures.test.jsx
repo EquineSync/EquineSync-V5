@@ -45,13 +45,13 @@ beforeEach(() => {
   });
 });
 
-test("a failed stall-rest read says so, with Try again, even when nothing was missed", async () => {
+test("a failed stall-rest read says so, with Try Again, even when nothing was missed", async () => {
   answers["/care/stall-rest"] = [failed, { orders: [ORDER] }];
   render(<CareWatch />);
   const problem = await screen.findByTestId("care-stall-rest-failed");
   expect(problem).toHaveAttribute("role", "alert");
   expect(problem).toHaveTextContent("Stall rest could not be loaded. Check each horse's page before turnout; don't assume none is on rest.");
-  await userEvent.click(within(problem).getByRole("button", { name: "Try again" }));
+  await userEvent.click(within(problem).getByRole("button", { name: "Try Again" }));
   expect(await screen.findByTestId("care-stall-rest-h1")).toHaveTextContent("Comet");
   expect(screen.queryByTestId("care-stall-rest-failed")).toBeNull();
 });
@@ -70,7 +70,7 @@ test("a failed missed-care read says so, and stall rest still shows", async () =
   expect(problem).toHaveAttribute("role", "alert");
   expect(problem).toHaveTextContent("Missed care could not be loaded. Check your connection before assuming nothing was missed.");
   expect(screen.getByTestId("care-stall-rest-h1")).toBeInTheDocument();
-  await userEvent.click(within(problem).getByRole("button", { name: "Try again" }));
+  await userEvent.click(within(problem).getByRole("button", { name: "Try Again" }));
   expect(await screen.findByTestId("care-miss-m1")).toBeInTheDocument();
   expect(screen.queryByTestId("care-missed-failed")).toBeNull();
 });
@@ -147,12 +147,12 @@ test("both reads give up after 15 seconds, so a hung connection ends in the fail
   expect(api.get).toHaveBeenCalledWith("/care/missed", expect.objectContaining({ timeout: 15000 }));
 });
 
-test("while Try again is in flight it says so and can't be pressed twice", async () => {
+test("while Try Again is in flight it says so and can't be pressed twice", async () => {
   answers["/care/stall-rest"] = [failed, never];
   render(<CareWatch />);
   const problem = await screen.findByTestId("care-stall-rest-failed");
-  await userEvent.click(within(problem).getByRole("button", { name: "Try again" }));
-  expect(within(screen.getByTestId("care-stall-rest-failed")).getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  await userEvent.click(within(problem).getByRole("button", { name: "Try Again" }));
+  expect(within(screen.getByTestId("care-stall-rest-failed")).getByRole("button", { name: "Trying Again…" })).toBeDisabled();
 });
 
 // Two reads overlap when a retry is still out and an Acknowledge reloads the lists.
@@ -161,7 +161,7 @@ const overlap = async (older, newer) => {
   answers["/care/stall-rest"] = [failed, older.next, newer.next];
   render(<CareWatch />);
   const problem = await screen.findByTestId("care-stall-rest-failed");
-  await userEvent.click(within(problem).getByRole("button", { name: "Try again" }));   // the older read
+  await userEvent.click(within(problem).getByRole("button", { name: "Try Again" }));   // the older read
   await acknowledge("m1");                                                               // the newer read
 };
 

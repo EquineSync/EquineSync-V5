@@ -55,19 +55,19 @@ export default function PushProofCard() {
   return (
     <Card hover={false} data-testid="push-proof-card">
       <div className="label-eyebrow mb-1">Platform</div>
-      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2 mb-2">
+      <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2 mb-2">
         <BellRing className="w-5 h-5 text-equine-lilac" /> Push proof
       </h3>
-      <p className="text-sm text-equine-silver/80 mb-4">
+      <p className="text-sm text-equine-inkMuted/80 mb-4">
         Sends the generic proof notification through Firebase Cloud Messaging to the phone that most recently signed in to the EquineSync app with this account. The app keeps a hash of the device token, never the token. Refused while push is not configured.
       </p>
       <button type="button" className="btn-primary whitespace-nowrap disabled:opacity-50" disabled={busy} onClick={send} data-testid="push-proof-send">
         Send proof notification
       </button>
       {result && (
-        <div className="mt-3 text-sm text-equine-silver/80 flex flex-wrap items-center gap-2" data-testid="push-proof-result">
+        <div className="mt-3 text-sm text-equine-inkMuted/80 flex flex-wrap items-center gap-2" data-testid="push-proof-result">
           <StatusPill tone="success">{result.provider || "sent"}</StatusPill>
-          <span>device hash <code className="text-equine-ivory">{String(result.token_hash || "").slice(0, 12)}…</code></span>
+          <span>device hash <code className="text-equine-ink">{String(result.token_hash || "").slice(0, 12)}…</code></span>
         </div>
       )}
     </Card>

@@ -286,7 +286,7 @@ test("a correction saved after a lock reads nothing, and the list stays hidden",
   fireEvent.click(screen.getByTestId("message-correct-m1"));
   const form = screen.getByTestId("message-correction-form-m1");
   fireEvent.change(within(form).getByLabelText("Corrected message"), { target: { value: "New wording." } });
-  await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "Save correction" })); });
+  await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "Save Correction" })); });
   await act(async () => { mockDraft.onLock(); });
   const before = reads();
   await act(async () => { saved({ data: {} }); });

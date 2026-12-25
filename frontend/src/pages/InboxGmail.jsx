@@ -113,15 +113,15 @@ function PartRow({ messageId, subject, part, onImported }) {
         ) : (
           <div className="mt-2 text-sm space-y-2">
             <p>{state.already ? `Already imported${state.sourceType ? ` as ${typeLabel(state.sourceType)}` : ""}.` : "Imported as a private AI source."} Nothing is an official record until you review it.</p>
-            {isPdf && <button className={button} disabled={busy} onClick={openPdf} aria-label={`Open the imported PDF ${named}`}>Open the imported PDF</button>}
+            {isPdf && <button className={button} disabled={busy} onClick={openPdf} aria-label={`Open the imported PDF ${named}`}>Open the Imported PDF</button>}
             {state.reviewRequired && !state.confirmed && <ReceiptIntakeReview sourceId={state.sourceId} sourceType={state.sourceType} manualSourceId={state.manualSourceId}
               onManualSelected={id => setState(prev => ({ ...prev, manualSourceId: id }))}
               onConfirmed={result => setState({ ...state, confirmed: result })} />}
             {state.confirmed && !state.priorRequest && !state.removed && <><p>Confirmed for private AI drafts in barn {state.confirmed.barn_id}.</p>
-              <button type="button" disabled={busy} onClick={() => setState({ ...state, confirmed: null })}>Review destination again</button></>}
-            {state.priorRequest && !state.drafted && <button className={button} disabled={busy} onClick={() => runOnce(() => readPriorDraft(state, state.priorRequest))}>Check earlier draft receipt</button>}
+              <button type="button" disabled={busy} onClick={() => setState({ ...state, confirmed: null })}>Review Destination Again</button></>}
+            {state.priorRequest && !state.drafted && <button className={button} disabled={busy} onClick={() => runOnce(() => readPriorDraft(state, state.priorRequest))}>Check Earlier Draft Receipt</button>}
             {state.removed && <p>The earlier draft output was removed.</p>}
-            {!state.drafted && !state.priorRequest && !state.removed && (!state.reviewRequired || state.confirmed) && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI draft</button>}
+            {!state.drafted && !state.priorRequest && !state.removed && (!state.reviewRequired || state.confirmed) && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI Draft</button>}
             {state.drafted && <p>{state.replayed ? "A draft for this file was already started." : "Draft started."} <Link className="underline" to="/ai-automation">Review it in AI Assistant</Link>.</p>}
           </div>
         )}
@@ -175,8 +175,8 @@ function DailyCheck({ caps, conn, busy, onSave }) {
         </>}
         <div className="flex gap-2">
           {active && <button className="btn-primary" disabled={busy || !parseSenders(senders).length}
-            onClick={() => onSave(true, senders, subject)}>{rec.state === "on" ? "Save daily check" : "Turn on daily check"}</button>}
-          {rec.enabled && <button className={button} disabled={busy} onClick={() => onSave(false, senders, subject)}>Turn off daily check</button>}
+            onClick={() => onSave(true, senders, subject)}>{rec.state === "on" ? "Save Daily Check" : "Turn On Daily Check"}</button>}
+          {rec.enabled && <button className={button} disabled={busy} onClick={() => onSave(false, senders, subject)}>Turn Off Daily Check</button>}
         </div>
       </div>
     </Card>
@@ -281,7 +281,7 @@ export default function InboxGmail() {
         ) : (
           <div className="space-y-2 mt-2">
             <p>{conn.account_email} <StatusPill tone={conn.status === "active" ? "success" : "warning"}>{conn.status === "active" ? "Connected" : "Needs reconnecting"}</StatusPill></p>
-            {conn.status !== "active" && <button className="btn-primary" disabled={busy} onClick={connect}>Connect Gmail again</button>}
+            {conn.status !== "active" && <button className="btn-primary" disabled={busy} onClick={connect}>Connect Gmail Again</button>}
             <button className={button} disabled={busy} onClick={disconnect}>Disconnect Gmail</button>
           </div>
         )}
@@ -308,7 +308,7 @@ export default function InboxGmail() {
       {conn?.status === "active" && (
         <Card className="mt-4" hover={false}>
           <h2 className="font-display text-xl">Daily Check Results</h2>
-          {/* An imported message stays until the next load, so its "Create AI draft" step stays reachable. */}
+          {/* An imported message stays until the next load, so its "Create AI Draft" step stays reachable. */}
           <MessageList messages={candidates} emptyText="Nothing waiting." onDismiss={dismiss} />
         </Card>
       )}

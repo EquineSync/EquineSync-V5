@@ -26,6 +26,7 @@ import PlannedRidesPanel from "../components/PlannedRidesPanel";
 import ShowApprovalsPanel from "../components/ShowApprovalsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import { ArrivalEntryLink } from "./HorseStays";
+import { OWNER_SIDE } from "./HorseProfileEdit";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import HealthReviewGrantToggle from "../components/HealthReviewGrantToggle";
 import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizationCard";
@@ -335,6 +336,11 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={() => { refetch(); setPassportRead((n) => n + 1); }} />}
       {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
       <ArrivalEntryLink horseId={horseId} />
+      {/* FF-06-R010 (a): the owner side edits the profile details on their own page. A manager's preview isn't the owner
+          side (they edit from the horse's page). A person the server won't let save is told so there. */}
+      {!purpose && OWNER_SIDE.includes(user?.role)
+        && <Link to={`/horses/${encodeURIComponent(horseId)}/edit`} data-testid="owner-profile-edit-link"
+          className="block underline underline-offset-4 min-h-[44px] py-2">Edit Profile</Link>}
       {!purpose && <HorseHelp horseId={horseId} />}
       </header>
 

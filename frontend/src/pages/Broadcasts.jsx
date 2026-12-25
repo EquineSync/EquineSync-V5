@@ -59,7 +59,7 @@ function ReplyBox({ label, post, onPosted }) {
       <textarea id="broadcast-reply-body" className="input-field w-full mt-2" rows={4} maxLength={5000} value={text}
         readOnly={busy} onChange={e => edit(e.target.value)} />
       {error && <p role="alert" className="text-sm mt-2">{error}</p>}
-      <button type="submit" className="btn-primary min-h-11 mt-3" disabled={busy || !text.trim()}>{busy ? "Sending" : "Send reply"}</button>
+      <button type="submit" className="btn-primary min-h-11 mt-3" disabled={busy || !text.trim()}>{busy ? "Sending" : "Send Reply"}</button>
     </form>
   );
 }

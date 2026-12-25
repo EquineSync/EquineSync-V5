@@ -104,7 +104,7 @@ export default function EmergencyWorkflows() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="emergency-workflows-add">
-              <Plus className="w-4 h-4" /> Start workflow
+              <Plus className="w-4 h-4" /> Start Workflow
             </button>
           </div>
         }
@@ -126,7 +126,7 @@ export default function EmergencyWorkflows() {
           <div className="font-display text-2xl text-equine-ivory mb-1">No emergency workflows</div>
           <div className="text-sm text-equine-inkMuted mb-4">Start a workflow when an urgent contact chain or vet call needs tracking.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="emergency-workflows-empty-add">
-            <Plus className="w-4 h-4" /> Start first workflow
+            <Plus className="w-4 h-4" /> Start First Workflow
           </button>
         </Empty>
       ) : (
@@ -160,12 +160,12 @@ export default function EmergencyWorkflows() {
                       <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                         {data.owner_status !== "authorized" && (
                           <button type="button" onClick={() => updateRecord(record, { owner_status: "authorized" })} className="text-sm text-equine-navy underline">
-                            Owner authorized
+                            Owner Authorized
                           </button>
                         )}
                         {data.vet_status !== "on_site" && data.vet_status !== "complete" && (
                           <button type="button" onClick={() => updateRecord(record, { vet_status: "on_site" })} className="text-sm text-equine-navy underline">
-                            Vet on site
+                            Vet on Site
                           </button>
                         )}
                         {status !== "resolved" && (
@@ -189,7 +189,7 @@ export default function EmergencyWorkflows() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Start emergency workflow"
+        title="Start Emergency Workflow"
         eyebrow="Communication"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/emergency-workflows/records"
@@ -201,7 +201,7 @@ export default function EmergencyWorkflows() {
           started_at: new Date().toISOString().slice(0, 16),
         }}
         transform={(form) => ({ data: form })}
-        submitLabel="Start workflow"
+        submitLabel="Start Workflow"
         testidPrefix="emergency-workflows-add"
         onCreated={load}
       />

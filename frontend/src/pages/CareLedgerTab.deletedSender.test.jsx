@@ -42,7 +42,7 @@ const show = ({ requests = [], messages = [] }) => {
   return render(<MemoryRouter><CareLedgerTab horseId="h1" /></MemoryRouter>);
 };
 const row = (id) => screen.findByTestId(`barn-care-request-${id}`);
-const WRITE_TO_THEM = { name: "Message the person who asked" };
+const WRITE_TO_THEM = { name: "Message the Person Who Asked" };
 
 beforeEach(() => { jest.clearAllMocks(); });
 
@@ -55,8 +55,8 @@ test("a withdrawn request says the sender's account was deleted, keeps its kind,
   // Closed by nobody: the date, and no name in place of one.
   expect(within(cleared).getByText(/^Withdrawn /).textContent).not.toMatch(/ by /);
   expect(within(cleared).queryByRole("button", WRITE_TO_THEM)).not.toBeInTheDocument();
-  expect(within(cleared).queryByRole("button", { name: "Cancel request" })).not.toBeInTheDocument();
-  expect(within(cleared).getByRole("button", { name: "Messages about this request" })).toBeInTheDocument();
+  expect(within(cleared).queryByRole("button", { name: "Cancel Request" })).not.toBeInTheDocument();
+  expect(within(cleared).getByRole("button", { name: "Messages About This Request" })).toBeInTheDocument();
   expect(within(kept).queryByTestId("care-request-sender-deleted-cor_1")).not.toBeInTheDocument();
   expect(within(kept).getByRole("button", WRITE_TO_THEM)).toBeInTheDocument();
 });
@@ -88,16 +88,16 @@ test("an ended change still asks for its review, and never says the person who a
   expect(within(cleared).getByTestId("care-request-dates-cor_1")).toBeInTheDocument();
   for (const [item, words, refusal] of [[cleared, "Note", "A note is required."],
     [kept, "Note (the person who asked sees it)", "A note is required. The person who asked sees it."]]) {
-    fireEvent.click(within(item).getByRole("button", { name: "Record the end review" }));
+    fireEvent.click(within(item).getByRole("button", { name: "Record the End Review" }));
     expect(within(item).getByRole("textbox", { name: words })).toBeInTheDocument();
     fireEvent.click(within(item).getByRole("radio", { name: "No change is needed" }));
-    fireEvent.click(within(item).getByRole("button", { name: "Record the review" }));
+    fireEvent.click(within(item).getByRole("button", { name: "Record the Review" }));
     expect(within(item).getByRole("alert").textContent).toBe(refusal);
   }
   fireEvent.change(within(cleared).getByRole("textbox", { name: "Note" }), { target: { value: "Back on the usual ration." } });
   api.post.mockResolvedValueOnce({ data: { replayed: false, request: ended({ ...gone, temporary_state: { ...ended().temporary_state, review_required: false,
     end_review: { outcome: "no_change", note: "Back on the usual ration.", at: CLOSED, by: { user_id: "mgr-1", name: "Mia Manager" } } } }) } });
-  fireEvent.click(within(cleared).getByRole("button", { name: "Record the review" }));
+  fireEvent.click(within(cleared).getByRole("button", { name: "Record the Review" }));
   expect(await screen.findByTestId("care-request-end-review-cor_1")).toHaveTextContent("Back on the usual ration.");
 });
 
@@ -105,7 +105,7 @@ test("cancelling one that is still open asks for a reason without saying the per
   show({ requests: [ended(gone), ended({ id: "cor_2" })] });
   for (const [id, words] of [["cor_1", "Reason"], ["cor_2", "Reason (the person who asked sees it)"]]) {
     const item = await row(id);
-    fireEvent.click(within(item).getByRole("button", { name: "Cancel request" }));
+    fireEvent.click(within(item).getByRole("button", { name: "Cancel Request" }));
     expect(within(item).getByRole("textbox", { name: words })).toBeInTheDocument();
   }
 });

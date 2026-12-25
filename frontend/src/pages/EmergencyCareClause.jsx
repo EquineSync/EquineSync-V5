@@ -93,7 +93,7 @@ export default function EmergencyCareClause() {
     <div className="max-w-4xl mx-auto">{header}
       <Card data-testid="emergency-care-clause-failed">
         <p role="alert" className="text-[15px] text-equine-clay">The clause could not be loaded. Check your connection and try again.</p>
-        <button type="button" className="btn-secondary text-sm !py-2 !px-3 mt-3" onClick={() => { setState("loading"); load(); }}>Try again</button>
+        <button type="button" className="btn-secondary text-sm !py-2 !px-3 mt-3" onClick={() => { setState("loading"); load(); }}>Try Again</button>
       </Card>
     </div>
   );
@@ -124,7 +124,7 @@ export default function EmergencyCareClause() {
         <Card className="mb-6" data-testid="emergency-care-clause-stale">
           <p role="alert" className="text-[15px] text-equine-clay">{stale.message}</p>
           <button type="button" className="btn-secondary text-sm !py-2 !px-3 mt-3" onClick={load}>
-            {stale.code === "clause_party_changed" ? "Reload" : "Load the current version"}
+            {stale.code === "clause_party_changed" ? "Reload" : "Load the Current Version"}
           </button>
         </Card>
       )}
@@ -190,7 +190,7 @@ export default function EmergencyCareClause() {
           <div>
             <p role="alert" className="text-[15px] text-equine-clay" data-testid="emergency-care-clause-preview-error">{previewError}</p>
             <button type="button" className="btn-secondary text-sm !py-2 !px-3 mt-3" onClick={() => setPreviewTry((n) => n + 1)}
-              data-testid="emergency-care-clause-preview-retry">Try again</button>
+              data-testid="emergency-care-clause-preview-retry">Try Again</button>
           </div>
         ) : preview ? (
           <Paragraphs title={preview.title} paragraphs={preview.paragraphs} testid="emergency-care-clause-preview" />
@@ -200,7 +200,7 @@ export default function EmergencyCareClause() {
         <div className="flex justify-end mt-4">
           <button type="button" className="btn-primary disabled:opacity-50" onClick={save}
             disabled={!blanks || !preview || unchanged || saving || Boolean(stale)} data-testid="emergency-care-clause-save">
-            {saving ? "Saving…" : unchanged ? "Saved" : current ? "Save as a new version" : "Save"}
+            {saving ? "Saving…" : unchanged ? "Saved" : current ? "Save as a New Version" : "Save"}
           </button>
         </div>
       </Card>

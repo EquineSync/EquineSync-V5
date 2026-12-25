@@ -57,7 +57,7 @@ export default function Riders() {
             data-testid="riders-add-btn"
             className="btn-primary inline-flex items-center gap-2"
           >
-            <Plus className="w-4 h-4" /> Add rider
+            <Plus className="w-4 h-4" /> Add Rider
           </button>
         }
       />
@@ -68,7 +68,7 @@ export default function Riders() {
           <div className="font-display text-2xl text-equine-ivory mb-1">No riders yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add your first rider to schedule lessons and track development goals.</div>
           <button onClick={() => setAddOpen(true)} data-testid="riders-empty-add" className="btn-primary inline-flex items-center gap-2">
-            <Plus className="w-4 h-4" /> Add first rider
+            <Plus className="w-4 h-4" /> Add First Rider
           </button>
         </Empty>
       ) : (
@@ -80,7 +80,7 @@ export default function Riders() {
                 {r.skill_level && <StatusPill tone="neutral">{r.skill_level}</StatusPill>}
               </div>
               <a href={`/rider-profile-links?rider=${encodeURIComponent(r.id)}`} className="text-sm underline">
-                Student profile link · Rider reference {r.id}
+                Student Profile Link · Rider reference {r.id}
               </a>
               {r.goals && <div className="text-sm text-equine-ink mt-1">Goal: {r.goals}</div>}
               {r.emergency_contact && <div className="text-sm text-equine-inkMuted mt-2">Emergency: {r.emergency_contact}</div>}
@@ -89,7 +89,7 @@ export default function Riders() {
                   <div className="text-sm text-equine-inkMuted mb-2">Age needed. Until it is recorded, no payment can be taken for this rider.</div>
                   <div className="flex items-center gap-2">
                     <input type="text" inputMode="numeric" min="0" max="120" value={ageDraft[r.id] ?? ""} onChange={(e) => setAgeDraft({ ...ageDraft, [r.id]: e.target.value })} placeholder="Age" aria-label={`Age for ${r.full_name}`} className="w-24 bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-sm min-h-[40px]" data-testid={`rider-age-input-${r.id}`} />
-                    <button type="button" disabled={editor.disabled} onClick={() => saveAge(r)} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`rider-age-save-${r.id}`}>Save age</button>
+                    <button type="button" disabled={editor.disabled} onClick={() => saveAge(r)} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`rider-age-save-${r.id}`}>Save Age</button>
                   </div>
                 </div>
               )}
@@ -100,7 +100,7 @@ export default function Riders() {
                     <option value="">Not linked</option>
                     {payers.map((p) => <option key={p.id} value={p.id}>{p.full_name}</option>)}
                   </select>
-                  {accountDraft[r.id] !== undefined && <button type="button" className="btn-secondary mt-2" disabled={editor.disabled} onClick={() => setAccount(r, accountDraft[r.id])}>Save paying account</button>}
+                  {accountDraft[r.id] !== undefined && <button type="button" className="btn-secondary mt-2" disabled={editor.disabled} onClick={() => setAccount(r, accountDraft[r.id])}>Save Paying Account</button>}
                 </label>
               )}
             </Card>
@@ -111,11 +111,11 @@ export default function Riders() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add rider"
+        title="Add Rider"
         eyebrow="Program"
         fields={ADD_FIELDS}
         endpoint="/riders"
-        submitLabel="Add rider"
+        submitLabel="Add Rider"
         testidPrefix="riders-add"
         onCreated={load}
       />

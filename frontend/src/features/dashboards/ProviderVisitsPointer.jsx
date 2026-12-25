@@ -33,7 +33,7 @@ export default function ProviderVisitsPointer() {
             {waiting === 0 ? "Answer requests from your clients and follow your visits." : `${waiting} ${waiting === 1 ? "request needs" : "requests need"} your answer.`}
           </p>
         </div>
-        <Link to="/service-provider/visits" className="btn-secondary text-sm" data-testid="provider-visits-pointer-link">Open visits</Link>
+        <Link to="/service-provider/visits" className="btn-secondary text-sm" data-testid="provider-visits-pointer-link">Open Visits</Link>
       </div>
     </Card>
   );
