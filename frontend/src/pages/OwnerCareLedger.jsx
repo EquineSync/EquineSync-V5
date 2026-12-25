@@ -59,6 +59,7 @@ import { browserZone, zoneOptions } from "../lib/barnZones";
 import CareOwnerRequestDetails, { AFTERWARD_LABELS, CARE_MESSAGE_REMOVED, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor, newRequestId,
   refused, requestPath, serverText, useRequestMessages } from "../components/CareOwnerRequestDetails";
 import useHashLanding from "../hooks/useHashLanding";
+import { ownerRecordLink } from "../lib/historyRecordLinks";
 
 // A server error, a timeout, too many reads at once or no answer at all is a failed read; anything else (a refusal, or
 // an answer for another horse or account) leaves the horse unavailable.
@@ -240,6 +241,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const [refreshing, setRefreshing] = useState(false);
   const readEpoch = useRef(0);
   const [familyRefresh, setFamilyRefresh] = useState(0);
+  const [lifeShown, setLifeShown] = useState(false);   // FF-06-R003: the life events panel shows, so the history may open it
   const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
   // FF-06-R004: a decision or save in HorseIdentityEdit (which can settle a disputed field) and Refresh care ask
   // HorsePassportView to read again in place, so its section, its link and a #passport landing don't flicker or jump.
@@ -300,8 +302,14 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   }, [sharingNow, shareTarget, location.key]);
   const shareLanded = sharingNow && shareLandedFor === location.key;
   const shareOpened = sharingNow && shareOpenedFor === location.key;
-  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown) && (!sharingNow || Boolean(shareTarget) || shareLanded),
-                 ["care-history", "passport", "relationships", "ledger-access", "share-passport", "incidents"]);
+  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown) && (location.hash !== "#life-events" || lifeShown)
+                 && (!sharingNow || Boolean(shareTarget) || shareLanded),
+                 ["care-history", "passport", "relationships", "ledger-access", "share-passport", "incidents", "life-events", "care-health"]);
+  // FF-06-R003 (Q8): a history entry opens where this page shows its record to this reader, only while it is shown
+  // (lib/historyRecordLinks): the Health section's veterinary records, the life events panel or the passport.
+  const vetShown = (data?.visible_sections?.health?.vet_records_recent?.length || 0) > 0;
+  const recordLink = useCallback((ev) => ownerRecordLink(ev, { here: `${location.pathname}${location.search}`, lifeShown,
+    passportShown, vetShown }), [location.pathname, location.search, lifeShown, passportShown, vetShown]);
   // A link that asked for one of these panels hears when it is refused; a failure is said wherever it happens.
   const askedFor = (...ids) => ids.some((id) => location.hash === `#${id}`);
   // As BackLink does: through history when the origin is entries back, so no new entry offers a way "back" here.
@@ -367,7 +375,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <TrainingEnrollmentsPanel horseId={horseId} />
       </section>
       {!staffPreview && <TrainingWeekPanel horseId={horseId} user={user} scope={scope} ownerView />}
-      <LifeEventsPanel horseId={horseId} />
+      <div id="life-events"><LifeEventsPanel horseId={horseId} onShown={setLifeShown} /></div>
       {/* care_status banner */}
       <section
         data-testid="owner-care-status"
@@ -414,7 +422,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <h2 id="care-history-title" className="font-display text-3xl">Recent Care Activity</h2>
         <p>{data.visible_sections?.identity?.name || "Selected horse"}</p>
         <p className="text-sm text-equine-inkMuted">Recent recorded care milestones. Current care instructions are shown separately above.</p>
-        <CuratedTimeline horseId={horseId} ownerView limit={40}/>
+        <CuratedTimeline horseId={horseId} ownerView limit={40} recordLink={recordLink}/>
       </section>
       <HorseWeek horseId={horseId} />
       </>}
