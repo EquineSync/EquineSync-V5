@@ -11,7 +11,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from core import event_estimate_reviews as reviews, in_app_notices
 from test_event_estimate_review import (  # noqa: F401
-    accept, accepted_personal_review, nominate, nomination_path, planning_records, post_with_retry,
+    STUDENT, accept, accepted_personal_review, add_adult, nominate, nomination_path, planning_records, post_with_retry,
     response_body, show, two_guardians,
 )
 from test_training_event_costs import ITEMS, db, event, h, ok, on, set_items  # noqa: F401
@@ -78,6 +78,32 @@ def claims(db):
 
 def notices(db):
     return list(db.notifications.find({"event_type": NOTICE}))
+
+
+def each_reader(db, mail):
+    """Everyone told of an expiry, by account: how many notices they have and how many emails they were sent."""
+    told, emailed = [n["user_id"] for n in notices(db)], [to.split("@")[0] for to in mail.to()]
+    return {uid: (told.count(uid), emailed.count(uid)) for uid in {*told, *emailed}}
+
+
+@pytest.fixture
+def two_senders(client, show, db, monkeypatch):
+    """Robin and Pat, two of Tia's guardians, each named Lee as the payer, and 30 days passed. The share's id."""
+    two_guardians(client, show, db, monkeypatch)
+    add_adult(db, monkeypatch, "pat_tc", "parent", "Pat")
+    ok(client.post(STUDENT + "/guardian-links", headers=h(), json={"guardian_user_id": "pat_tc", "is_primary": False}))
+    ok(client.post(STUDENT + "/guardian-consents", headers=h(), json={
+        "guardian_user_id": "pat_tc", "workflow": "event_signup",
+        "scope_reference": f"training_event:{show['id']}", "policy_version": "event-signup-v1"}))
+    _, version = accept(client, db, nominate(client, db, show, "r_teen", "robin_tc", "Lee"), "guardian_tc", "Tia")
+    path = nomination_path(show, "r_teen")
+    lee, = ok(client.get(path + "/choices", headers=h("pat_tc"), params={"q": "Lee"}))["items"]
+    named = ok(client.post(path, headers=h("pat_tc"), json={"choice_id": lee["choice_id"], "request_id": "pat-names-lee"}))
+    assert (named["status"], named["version"]) == ("active", version)
+    return age(db, timedelta(days=31))[0]
+
+
+ONE_EACH = {"robin_tc": (1, 1), "pat_tc": (1, 1)}
 
 
 def test_an_estimate_left_unanswered_expires_30_days_after_it_was_shared(client, show, db, accepted_personal_review):
@@ -209,36 +235,40 @@ def test_a_sender_whose_account_ended_before_the_email_is_not_emailed(
     assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == []
 
 
-def test_an_email_already_sent_is_not_sent_again_when_the_owed_entry_was_not_taken_off(
-        client, show, db, mail, accepted_personal_review):
-    sid, _ = age(db, timedelta(days=31))
+def test_a_second_pass_leaves_each_sender_with_one_notice_and_one_email(db, mail, two_senders):
     owed = []
 
-    async def keep():  # what the share owes while its email is being sent
-        owed.extend(db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"])
+    async def keep():  # what the share owes while its first email is being sent
+        if len(mail.sent) == 1:
+            owed.extend(db.event_estimate_shares.find_one({"_id": two_senders})["expiry_notices_owed"])
     mail.during = keep
-    assert sweep(db) == {"expired": 1} and [entry["user_id"] for entry in owed] == ["ada_tc"]
-    # The write that takes the entry off was lost, so the next pass finds it still owed.
-    db.event_estimate_shares.update_one({"_id": sid}, {"$set": {"expiry_notices_owed": owed}})
-    assert sweep(db) == {} and len(mail.sent) == 1 and len(notices(db)) == 1
-    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == []
+    first = sweep(db)
+    assert each_reader(db, mail) == ONE_EACH, "each sender once, and never the payer"
+    again = sweep(db)
+    assert each_reader(db, mail) == ONE_EACH
+    # The writes that take the entries off were lost, so the next pass finds both still owed.
+    db.event_estimate_shares.update_one({"_id": two_senders}, {"$set": {"expiry_notices_owed": owed}})
+    after_loss = sweep(db)
+    assert each_reader(db, mail) == ONE_EACH
+    assert {entry["user_id"] for entry in owed} == set(ONE_EACH)
+    assert (first, again, after_loss) == ({"expired": 1}, {}, {})
+    assert db.event_estimate_shares.find_one({"_id": two_senders})["expiry_notices_owed"] == []
 
 
-def test_a_second_pass_while_the_email_is_being_sent_sends_nothing_and_leaves_it_owed(
-        client, show, db, mail, accepted_personal_review):
-    sid, _ = age(db, timedelta(days=31))
+def test_two_passes_at_once_leave_each_sender_with_one_notice_and_one_email(db, mail, two_senders):
     second = []
 
-    async def another_pass():
+    async def another_pass():  # a whole second pass while the first pass's first email is being sent
         if len(mail.sent) == 1:
             client_ = AsyncIOMotorClient(os.environ["MONGO_URL"])
-            second.append(await reviews.send_owed(client_[db.name], sid, at=datetime.now(timezone.utc).isoformat()))
-            second.append(len(db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"]))
+            second.append(await reviews.expire_unanswered(client_[db.name]))
             client_.close()
     mail.during = another_pass
-    assert sweep(db) == {"expired": 1}
-    assert (second, len(mail.sent)) == ([False, 1], 1)
-    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == [] and len(notices(db)) == 1
+    first = sweep(db)
+    assert each_reader(db, mail) == ONE_EACH, "each sender once, and never the payer"
+    # The second pass emailed the other sender, and left the one being emailed to the first pass.
+    assert (first, second) == ({"expired": 1}, [{"notice_pending": 1}])
+    assert db.event_estimate_shares.find_one({"_id": two_senders})["expiry_notices_owed"] == []
 
 
 def test_a_refused_email_is_tried_again_up_to_five_times_and_then_left(client, show, db, mail, accepted_personal_review):
