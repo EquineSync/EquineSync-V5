@@ -1,0 +1,206 @@
+{
+ "head": "1966e16e4201280e54e37816a2879780151bd24b",
+ "tests": {
+  "t01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_turnout_never_names_the_other_familys_member_who_did_it[turnout_out]"
+  },
+  "t02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_turnout_never_names_the_other_familys_member_who_did_it[turnout_in]"
+  },
+  "t03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_turnout_still_names_barn_staff_and_the_reader_with_no_account_id[None-people0-turnout_out]"
+  },
+  "t04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_turnout_still_names_barn_staff_and_the_reader_with_no_account_id[olive-people1-turnout_in]"
+  },
+  "t05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_turnout_never_names_staff_who_are_no_longer_current[turnout_out]"
+  },
+  "t06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_lessee_reads_no_account_id_on_a_shared_turnout[turnout_in]"
+  },
+  "t07": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_turnout_on_her_horse_alone_names_whoever_did_it_as_before[turnout_out]"
+  },
+  "t08": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_turnout_with_another_familys_horse_shows_its_note_and_both_horses_as_before[task.completed-typed0-turnout_out]"
+  },
+  "t09": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_shared_task_never_names_the_other_family_who_did_it_by_report"
+  },
+  "t10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_task_notes.py",
+   "name": "test_a_turnout_on_two_horses_both_hers_names_whoever_did_it_as_before[turnout_in]"
+  }
+ },
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/task_engine.py",
+   "old": "            if shared:   # who did it and who recorded it: only staff and the reader are named, a turnout's too\n",
+   "new": "            if part:   # who did it and who recorded it: only staff and the reader are named\n",
+   "test": "t01",
+   "expect": "caught",
+   "what": "a real fault: a shared turnout skips the people filter, as on main"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/task_engine.py",
+   "old": "            part = shared and e.get(\"category\") not in TURNOUT_CATEGORIES\n",
+   "new": "            part = shared and e.get(\"category\") not in TURNOUT_CATEGORIES  # a comment and nothing else\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/task_engine.py",
+   "old": "import math\n",
+   "new": "import math\nimport string  # unused\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/task_engine.py",
+   "old": "import math\n",
+   "new": "import math\nimport _equinesync_no_such_module\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "an import that does not exist, in a module the test file imports"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/task_engine.py",
+   "old": "def now_utc() -> datetime:\n",
+   "new": "def now_utc() -> datetime\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "a syntax break in a module the test file imports"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1",
+   "file": "backend/task_engine.py",
+   "old": "            if shared:   # who did it and who recorded it: only staff and the reader are named, a turnout's too\n",
+   "new": "            if shared and e.get(\"category\") not in TURNOUT_CATEGORIES:\n",
+   "test": "t01",
+   "what": "a shared turnout's member is named: the turnout is left out of the people filter"
+  },
+  {
+   "id": "F2",
+   "file": "backend/task_engine.py",
+   "old": "            part = shared and e.get(\"category\") not in TURNOUT_CATEGORIES\n",
+   "new": "            part = shared\n",
+   "test": "t08",
+   "what": "a shared turnout is held whole: its note is only said to be there and its horses are cut"
+  },
+  {
+   "id": "F3",
+   "file": "backend/task_engine.py",
+   "old": "            if shared:   # who did it and who recorded it: only staff and the reader are named, a turnout's too\n",
+   "new": "            if shared or e.get(\"category\") in TURNOUT_CATEGORIES:\n",
+   "test": "t07",
+   "what": "every turnout goes through the people filter, so one on the reader's horse alone names nobody"
+  },
+  {
+   "id": "F4",
+   "file": "backend/core/task_event_scope.py",
+   "old": "    allowed = set(await barn_members.members(db, barn_id, barn_scope.BARN_STAFF_ROLES, only=ids)) if ids else set()\n",
+   "new": "    allowed = set(ids)\n",
+   "test": "t01",
+   "what": "the filter names anyone on record, the other family's member too"
+  },
+  {
+   "id": "F5",
+   "file": "backend/core/task_event_scope.py",
+   "old": "    allowed |= {reader_id} & ids\n",
+   "new": "    allowed |= set()\n",
+   "test": "t04",
+   "what": "the reader is not named on a shared turnout they reported"
+  },
+  {
+   "id": "F6",
+   "file": "backend/core/task_event_scope.py",
+   "old": "        kept = {k: v for k, v in item.items() if k not in (\"people\", \"actor_user_id\")}\n",
+   "new": "        kept = {k: v for k, v in item.items() if k not in (\"people\",)}\n",
+   "test": "t03",
+   "what": "a filtered item keeps its account id"
+  },
+  {
+   "id": "F7",
+   "file": "backend/core/task_event_scope.py",
+   "old": "    allowed = set(await barn_members.members(db, barn_id, barn_scope.BARN_STAFF_ROLES, only=ids)) if ids else set()\n",
+   "new": "    allowed = {u for u in ids if ((await db.users.find_one({\"id\": u})) or {}).get(\"role\") in barn_scope.BARN_STAFF_ROLES}\n",
+   "test": "t05",
+   "what": "staff are named after they stop being current"
+  },
+  {
+   "id": "F8",
+   "file": "backend/task_engine.py",
+   "old": "                                                   kinds=named_kinds if named else ())\n",
+   "new": "                                                   kinds=named_kinds)\n",
+   "test": "t06",
+   "what": "a lessee, who reads no names, is given them on a shared turnout"
+  },
+  {
+   "id": "F9",
+   "file": "backend/core/task_event_scope.py",
+   "old": "    allowed = set(await barn_members.members(db, barn_id, barn_scope.BARN_STAFF_ROLES, only=ids)) if ids else set()\n",
+   "new": "    allowed = set(await barn_members.members(db, barn_id, barn_members.ANY_ROLE, only=ids)) if ids else set()\n",
+   "test": "t09",
+   "what": "the filter names a member who did it by report on any shared task"
+  },
+  {
+   "id": "F10",
+   "file": "backend/task_engine.py",
+   "old": "            shared = scope.in_part(e, may, horse_field=\"subject_horse_ids\")\n",
+   "new": "            shared = scope.in_part(e, may, horse_field=\"subject_horse_ids\") or (\n                e.get(\"category\") in TURNOUT_CATEGORIES and len(e.get(\"subject_horse_ids\") or []) > 1)\n",
+   "test": "t10",
+   "what": "every turnout with more than one horse goes through the people filter"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_4e_isolation_engine.py",
+  "backend/tests/test_account_read_follows_active_barn.py",
+  "backend/tests/test_build_next_3d_task_context.py",
+  "backend/tests/test_care_dose_words.py",
+  "backend/tests/test_care_fd27_followups.py",
+  "backend/tests/test_care_show_notes.py",
+  "backend/tests/test_ff06_r001_owner_identity_edit.py",
+  "backend/tests/test_ff06_r002_identity_requests.py",
+  "backend/tests/test_ff06_r003_history_filters.py",
+  "backend/tests/test_ff06_r003_history_people.py",
+  "backend/tests/test_ff06_r003_timeline_order.py",
+  "backend/tests/test_incident_care_exception.py",
+  "backend/tests/test_owner_sees_every_care_item.py",
+  "backend/tests/test_owner_side_lessee.py",
+  "backend/tests/test_paywall_read_gate.py",
+  "backend/tests/test_role_scoping_audit_batch3.py",
+  "backend/tests/test_shared_task_notes.py",
+  "backend/tests/test_task_title_scoping.py",
+  "backend/tests/test_turnout_held_exceptions.py"
+ ],
+ "jest_files": []
+}
