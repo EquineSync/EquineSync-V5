@@ -1,0 +1,563 @@
+{
+ "head": "3ddf5575e8070196d2224b7768417b42ae8b6009",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/directory_shares.py",
+   "old": "    if not await pd.shown_listing(db, value):\n        raise HTTPException(422, NOT_SHOWN)",
+   "new": "    if False:\n        raise HTTPException(422, NOT_SHOWN)",
+   "test": "refused",
+   "what": "control: a real server fault (S4's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-server-docstring",
+   "file": "backend/core/directory_shares.py",
+   "old": "    \"\"\"The listing as the directory shows it now (its id, category and public fields), or one sentence.\"\"\"",
+   "new": "    \"\"\"The listing as the directory shows it now (its id, category and public fields), or one sentence (d5).\"\"\"",
+   "test": "staff",
+   "what": "control: a server docstring",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/directory_shares.py",
+   "old": "\nimport re\n",
+   "new": "\nimport re\nimport string as _unused_d5_c3  # noqa: F401\n",
+   "test": "staff",
+   "what": "control: an import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/directory_shares.py",
+   "old": "\nimport re\n",
+   "new": "\nimport re\nimport _equinesync_d5_no_such_module  # noqa: F401\n",
+   "test": "staff",
+   "what": "control: an import that does not exist",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-screen-real",
+   "file": "frontend/src/pages/Messaging.jsx",
+   "old": "      <SharedListingCard value={m.shared_listing} testid={`${scope}message-shared-listing-${m.id}`} />\n",
+   "new": "",
+   "test": "m_cards",
+   "what": "control: a real screen fault (J3's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-screen-comment",
+   "file": "frontend/src/features/directory/SharedListing.jsx",
+   "old": "// A message's card, as its reader is shown it now.",
+   "new": "// A message's card (d5), as its reader is shown it now.",
+   "test": "m_cards",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "S1_blank_kept",
+   "file": "backend/core/directory_shares.py",
+   "old": "    if value is None or (isinstance(value, str) and not value.strip()):\n        return",
+   "new": "    if value is None:\n        return",
+   "test": "empty",
+   "what": "a blank field is kept, so an older app's send and a new one differ"
+  },
+  {
+   "id": "S2_take_ignores_switch",
+   "file": "backend/core/directory_shares.py",
+   "old": "        return\n    if not enabled():\n        raise HTTPException(422, UNAVAILABLE)\n    if not isinstance(value, str)",
+   "new": "        return\n    if not isinstance(value, str)",
+   "test": "switch",
+   "what": "with sharing off, a share makes a send command before it is refused"
+  },
+  {
+   "id": "S3_id_unchecked",
+   "file": "backend/core/directory_shares.py",
+   "old": "    if not isinstance(value, str) or not _LISTING_ID.match(value.strip()):",
+   "new": "    if not isinstance(value, str):",
+   "test": "refused",
+   "what": "a value that can't be a listing id makes a send command"
+  },
+  {
+   "id": "S4_hidden_stored",
+   "file": "backend/core/directory_shares.py",
+   "old": "    if not await pd.shown_listing(db, value):\n        raise HTTPException(422, NOT_SHOWN)",
+   "new": "    if False:\n        raise HTTPException(422, NOT_SHOWN)",
+   "test": "refused",
+   "what": "a listing the directory doesn't show is stored in a message"
+  },
+  {
+   "id": "S5_hidden_no_sentence",
+   "file": "backend/core/directory_shares.py",
+   "old": "    return {\"state\": \"hidden\", \"message\": HIDDEN}",
+   "new": "    return {\"state\": \"hidden\"}",
+   "test": "staff",
+   "what": "a listing that left the directory reads without its sentence"
+  },
+  {
+   "id": "S6_card_ignores_switch",
+   "file": "backend/core/directory_shares.py",
+   "old": "    listing = await pd.shown_listing(db, value) if enabled() else None",
+   "new": "    listing = await pd.shown_listing(db, value)",
+   "test": "switch",
+   "what": "with sharing off, a stored share still shows the listing"
+  },
+  {
+   "id": "S7_card_shows_private",
+   "file": "backend/core/directory_shares.py",
+   "old": "        return {\"state\": \"shown\", **pd.public_view(listing)}",
+   "new": "        return {\"state\": \"shown\", **listing}",
+   "test": "staff",
+   "what": "the card shows the listing row, private fields included"
+  },
+  {
+   "id": "S8_staff_list_no_card",
+   "file": "backend/routes/operations.py",
+   "old": "        items = await directory_shares.annotate(db, rows, items)   # FF-27 D5 (switched): each shared listing as shown now\n",
+   "new": "",
+   "test": "staff",
+   "what": "the staff message list shows no card"
+  },
+  {
+   "id": "S9_thread_no_card",
+   "file": "backend/core/staff_conversation.py",
+   "old": "        items = await directory_shares.annotate(db, rows, items)   # FF-27 D5 (switched): each shared listing as shown now\n",
+   "new": "",
+   "test": "staff",
+   "what": "the staff conversation shows no card"
+  },
+  {
+   "id": "S10_participant_no_card",
+   "file": "backend/core/participant_inbox.py",
+   "old": "    if shared:\n        message[directory_shares.CARD] = shared",
+   "new": "    if False:\n        message[directory_shares.CARD] = shared",
+   "test": "staff",
+   "what": "the owner's inbox shows no card"
+  },
+  {
+   "id": "S11_ordinary_no_card",
+   "file": "backend/core/ordinary_owner_messages.py",
+   "old": "        if shared:\n            item[directory_shares.CARD] = shared",
+   "new": "        if False:\n            item[directory_shares.CARD] = shared",
+   "test": "staff",
+   "what": "a staff member's ordinary conversation shows no card"
+  },
+  {
+   "id": "S12_provider_list_no_card",
+   "file": "backend/core/provider_messaging.py",
+   "old": "    return await directory_shares.annotate(db, rows, [message_response_projection(r, viewer_id=user.get('id')) for r in rows])",
+   "new": "    return [message_response_projection(r, viewer_id=user.get('id')) for r in rows]",
+   "test": "provider_reads",
+   "what": "the provider's message list shows no card"
+  },
+  {
+   "id": "S13_raw_id_returned",
+   "file": "backend/core/minor_communication.py",
+   "old": "    # FF-27 D5: a shared listing is read only as its card (core/directory_shares), never as the stored id.\n    \"shared_listing_id\",\n",
+   "new": "    # FF-27 D5: a shared listing is read only as its card (core/directory_shares), never as the stored id.\n",
+   "test": "staff",
+   "what": "a message read returns the stored listing id"
+  },
+  {
+   "id": "S14_send_not_taken",
+   "file": "backend/routes/operations.py",
+   "old": "        directory_shares.take(payload)   # FF-27 D5 (switched): no listing shared adds nothing\n",
+   "new": "",
+   "test": "empty",
+   "what": "an empty field changes a send's request-id fingerprint"
+  },
+  {
+   "id": "S15_owner_not_taken",
+   "file": "backend/core/owner_conversations.py",
+   "old": "    directory_shares.take(payload)   # FF-27 D5 (switched): no listing shared adds nothing, so fingerprints stay as they were\n",
+   "new": "",
+   "test": "owner",
+   "what": "an owner's share with sharing off makes a send command before it is refused"
+  },
+  {
+   "id": "S16_compose_unchecked",
+   "file": "backend/core/provider_messaging.py",
+   "old": "    if doc.get(\"shared_listing_id\") is not None:\n        # FF-27 D5 (switched): a shared listing must be one",
+   "new": "    if False:\n        # FF-27 D5 (switched): a shared listing must be one",
+   "test": "refused",
+   "what": "compose_message stores a listing the directory doesn't show"
+  },
+  {
+   "id": "S17_any_owner_shares",
+   "file": "backend/core/directory_shares.py",
+   "old": "    try:\n        await owner_conversations.owner_context(db, user)   # the switch, a current barn, positive adult evidence\n    except HTTPException:\n        return False\n    return True",
+   "new": "    return True",
+   "test": "owner",
+   "what": "Share is offered to a minor owner"
+  },
+  {
+   "id": "S18_provider_without_plan",
+   "file": "backend/core/directory_shares.py",
+   "old": "        return entitlements.capability_granted(await entitlements.resolve_provider_entitlements(db, user), CAPABILITY)",
+   "new": "        return True",
+   "test": "p_keyed",
+   "what": "Share is offered to a provider without the Provider plan"
+  },
+  {
+   "id": "S19_offer_ignores_switch",
+   "file": "backend/core/directory_shares.py",
+   "old": "    if not enabled():\n        return False\n    from core import barn_scope",
+   "new": "    from core import barn_scope",
+   "test": "search",
+   "what": "Share is offered with sharing off"
+  },
+  {
+   "id": "S20_search_offers_everyone",
+   "file": "backend/routes/provider_directory.py",
+   "old": "        if await directory_shares.may_share(db, user):",
+   "new": "        if True:",
+   "test": "search",
+   "what": "search offers Share to someone who can't start a message"
+  },
+  {
+   "id": "S21_plain_provider_share",
+   "file": "backend/routes/provider_messaging.py",
+   "old": "        if (body.shared_listing_id or \"\").strip():",
+   "new": "        if False:",
+   "test": "p_plain",
+   "what": "a provider's send without a request id is not refused when it shares"
+  },
+  {
+   "id": "S22_preflight_unchecked",
+   "file": "backend/core/provider_editor_commands.py",
+   "old": "            directory_shares.take(shared);await directory_shares.require_shown(db,shared)",
+   "new": "            directory_shares.take(shared)",
+   "test": "p_refused",
+   "what": "a provider's share of a hidden listing is claimed before it is refused"
+  },
+  {
+   "id": "S23_provider_field_dropped",
+   "file": "backend/core/provider_messaging.py",
+   "old": "            doc[directory_shares.FIELD] = shared[directory_shares.FIELD]",
+   "new": "            pass",
+   "test": "p_keyed",
+   "what": "a provider's share is stored without the listing"
+  },
+  {
+   "id": "S24_owner_offer_ignored",
+   "file": "backend/core/directory_shares.py",
+   "old": "    if user.get(\"role\") != owner_conversations.OWNER_ROLE:\n        return False",
+   "new": "    if True:\n        return False",
+   "test": "search",
+   "what": "an adult owner is not offered Share"
+  },
+  {
+   "id": "S25_staff_share_without_id",
+   "file": "backend/core/directory_shares.py",
+   "old": "    if payload.get(FIELD) and not payload.get(\"request_id\"):",
+   "new": "    if False:",
+   "test": "staff_no_id",
+   "what": "a staff share without a request id is stored, so a retry sends it twice"
+  },
+  {
+   "id": "J1_send_without_listing",
+   "file": "frontend/src/pages/Messaging.jsx",
+   "old": "        ...(shared ? { shared_listing_id: shared.listing_id } : {}) }, requestContext);",
+   "new": "        }, requestContext);",
+   "test": "m_send",
+   "what": "staff Messages sends without the attached listing"
+  },
+  {
+   "id": "J2_not_cleared_after_send",
+   "file": "frontend/src/pages/Messaging.jsx",
+   "old": "uploaded.current = []; setShared(null); setClearShare(n => n + 1); load(); },",
+   "new": "uploaded.current = []; load(); },",
+   "test": "m_send",
+   "what": "the listing stays attached after the message is sent"
+  },
+  {
+   "id": "J3_message_no_card",
+   "file": "frontend/src/pages/Messaging.jsx",
+   "old": "      <SharedListingCard value={m.shared_listing} testid={`${scope}message-shared-listing-${m.id}`} />\n",
+   "new": "",
+   "test": "m_cards",
+   "what": "a message in Messages shows no card"
+  },
+  {
+   "id": "J4_link_not_read",
+   "file": "frontend/src/pages/Messaging.jsx",
+   "old": "{inRouter && <ShareFromLink onShare={setShared} clear={clearShare} />}",
+   "new": "{false && <ShareFromLink onShare={setShared} clear={clearShare} />}",
+   "test": "m_send",
+   "what": "Messages ignores a Share link"
+  },
+  {
+   "id": "J5_address_kept",
+   "file": "frontend/src/features/directory/SharedListing.jsx",
+   "old": "    if (!clear) return;",
+   "new": "    if (clear || !clear) return;",
+   "test": "m_removed",
+   "what": "the address keeps ?share= after the listing is removed"
+  },
+  {
+   "id": "J6_several_ids",
+   "file": "frontend/src/features/directory/SharedListing.jsx",
+   "old": "if (values.length !== 1 || !LISTING_ID.test(values[0])) return null;",
+   "new": "if (!values.length || !LISTING_ID.test(values[0])) return null;",
+   "test": "m_bad_link",
+   "what": "a link naming the listing twice attaches it"
+  },
+  {
+   "id": "J7_other_state_named",
+   "file": "frontend/src/features/directory/SharedListing.jsx",
+   "old": "const named = seen && seen.listing_id === values[0] &&",
+   "new": "const named = seen &&",
+   "test": "s_link",
+   "what": "the composer names a listing from another listing's router state"
+  },
+  {
+   "id": "J8_any_website_link",
+   "file": "frontend/src/features/directory/SharedListing.jsx",
+   "old": "  if (!/^https?:\\/\\//i.test(value)) return value;",
+   "new": "  if (!value) return value;",
+   "test": "s_card",
+   "what": "a website that isn't http or https becomes a link"
+  },
+  {
+   "id": "J9_hidden_unread",
+   "file": "frontend/src/features/directory/SharedListing.jsx",
+   "old": "  if (value?.state === \"hidden\") {",
+   "new": "  if (value?.state === \"gone\") {",
+   "test": "s_card",
+   "what": "a listing that left the directory shows nothing"
+  },
+  {
+   "id": "J10_blank_name_card",
+   "file": "frontend/src/features/directory/SharedListing.jsx",
+   "old": "  if (value?.state !== \"shown\" || typeof value.display_name !== \"string\" || !value.display_name.trim()) return null;",
+   "new": "  if (value?.state !== \"shown\") return null;",
+   "test": "s_blank",
+   "what": "a card with a blank name is shown"
+  },
+  {
+   "id": "J11_share_for_everyone",
+   "file": "frontend/src/features/directory/ProviderDirectory.jsx",
+   "old": "                {answer.canShare && (",
+   "new": "                {true && (",
+   "test": "s_not_told",
+   "what": "every result offers Share whatever search said"
+  },
+  {
+   "id": "J12_can_share_loose",
+   "file": "frontend/src/features/directory/ProviderDirectory.jsx",
+   "old": "canShare: data.can_share === true,",
+   "new": "canShare: Boolean(data.can_share),",
+   "test": "s_loose",
+   "what": "a can_share that isn't true offers Share"
+  },
+  {
+   "id": "J13_provider_to_messages",
+   "file": "frontend/src/features/directory/SharedListing.jsx",
+   "old": "${SERVICE_PROVIDER_ROLES.includes(role) ? DASHBOARD_PATHS.serviceProvider : \"/messaging\"}",
+   "new": "${\"/messaging\"}",
+   "test": "s_provider",
+   "what": "a provider's Share opens Messages, where they have no box"
+  },
+  {
+   "id": "J14_owner_box_closed",
+   "file": "frontend/src/components/OwnerConversationStart.jsx",
+   "old": "const attach = useCallback(found => { setShared(found); setOpen(true); }, []);",
+   "new": "const attach = useCallback(found => { setShared(found); }, []);",
+   "test": "o_send",
+   "what": "a Share link leaves the owner's box closed"
+  },
+  {
+   "id": "J15_owner_send_without_listing",
+   "file": "frontend/src/components/OwnerConversationStart.jsx",
+   "old": "      ...(shared ? { shared_listing_id: shared.listing_id } : {}) }, requestContext),",
+   "new": "      }, requestContext),",
+   "test": "o_send",
+   "what": "the owner's box sends without the attached listing"
+  },
+  {
+   "id": "J16_owner_close_offered",
+   "file": "frontend/src/components/OwnerConversationStart.jsx",
+   "old": "!form.horse_id && !shared && <button",
+   "new": "!form.horse_id && <button",
+   "test": "o_send",
+   "what": "Close is offered while a listing is attached"
+  },
+  {
+   "id": "J17_participant_no_card",
+   "file": "frontend/src/pages/ParticipantInbox.jsx",
+   "old": "        <SharedListingCard value={m.shared_listing} testid={`participant-shared-listing-${m.id}`} />\n",
+   "new": "",
+   "test": "i_card",
+   "what": "the owner's inbox shows no card"
+  },
+  {
+   "id": "J18_provider_list_no_card",
+   "file": "frontend/src/features/dashboards/ServiceProviderDashboard.jsx",
+   "old": "                  <SharedListingCard value={m.shared_listing} testid={`provider-message-shared-listing-${m.id}`} />\n",
+   "new": "",
+   "test": "d_list",
+   "what": "the provider's message list shows no card"
+  },
+  {
+   "id": "J19_provider_send_without_listing",
+   "file": "frontend/src/features/dashboards/ServiceProviderDashboard.jsx",
+   "old": "    ...(shared?{shared_listing_id:shared.listing_id}:{})});};",
+   "new": "    });};",
+   "test": "d_send",
+   "what": "the provider's box sends without the attached listing"
+  },
+  {
+   "id": "J20_provider_not_cleared",
+   "file": "frontend/src/features/dashboards/ServiceProviderDashboard.jsx",
+   "old": "onSuccess:()=>{setShared(null);setClearShare(n=>n+1);toast.success(",
+   "new": "onSuccess:()=>{toast.success(",
+   "test": "d_send",
+   "what": "the listing stays in the provider's box after sending"
+  }
+ ],
+ "tests": {
+  "staff": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_staff_share_a_listing_and_each_reader_sees_it_as_the_directory_shows_it_now"
+  },
+  "provider_reads": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_a_provider_reads_a_listing_shared_with_them_as_shown_now"
+  },
+  "refused": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_a_listing_the_directory_does_not_show_is_refused_and_nothing_is_stored"
+  },
+  "switch": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_with_the_switch_off_a_share_is_refused_and_a_stored_one_reads_the_sentence"
+  },
+  "empty": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_an_empty_field_changes_nothing_an_older_app_sends"
+  },
+  "owner": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_an_adult_owner_shares_from_their_new_conversation_box"
+  },
+  "search": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_directory_search_says_can_share_only_to_someone_who_may_share"
+  },
+  "staff_no_id": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_a_staff_share_without_a_request_id_is_refused_and_a_plain_send_still_goes"
+  },
+  "p_keyed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_a_provider_shares_with_a_request_id_and_one_id_twice_stores_once"
+  },
+  "p_plain": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_a_provider_share_without_a_request_id_is_refused_and_a_plain_send_still_goes"
+  },
+  "p_refused": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_a_provider_share_to_someone_they_cannot_message_is_refused_as_a_plain_send_is"
+  },
+  "m_send": {
+   "runner": "jest",
+   "file": "src/pages/Messaging.share.test.jsx",
+   "name": "a Share link attaches the listing, and the send carries its id"
+  },
+  "m_removed": {
+   "runner": "jest",
+   "file": "src/pages/Messaging.share.test.jsx",
+   "name": "removed, the send carries no listing and the address loses it"
+  },
+  "m_bad_link": {
+   "runner": "jest",
+   "file": "src/pages/Messaging.share.test.jsx",
+   "name": "a link that can't name a listing attaches nothing"
+  },
+  "m_cards": {
+   "runner": "jest",
+   "file": "src/pages/Messaging.share.test.jsx",
+   "name": "each message shows its shared listing as the server reads it now"
+  },
+  "o_send": {
+   "runner": "jest",
+   "file": "src/components/OwnerConversationStart.share.test.jsx",
+   "name": "a Share link opens the box with the listing, and the send carries its id"
+  },
+  "s_share": {
+   "runner": "jest",
+   "file": "src/features/directory/SharedListing.test.jsx",
+   "name": "told it can share, each result offers Share, which opens Messages with the listing"
+  },
+  "s_provider": {
+   "runner": "jest",
+   "file": "src/features/directory/SharedListing.test.jsx",
+   "name": "for a provider (farrier), Share opens their dashboard's message box"
+  },
+  "s_not_told": {
+   "runner": "jest",
+   "file": "src/features/directory/SharedListing.test.jsx",
+   "name": "not told it can share (absent), no result offers Share"
+  },
+  "s_loose": {
+   "runner": "jest",
+   "file": "src/features/directory/SharedListing.test.jsx",
+   "name": "not told it can share (a string), no result offers Share"
+  },
+  "s_link": {
+   "runner": "jest",
+   "file": "src/features/directory/SharedListing.test.jsx",
+   "name": "a Share link names one listing id, and its router state only when it is the same listing"
+  },
+  "s_card": {
+   "runner": "jest",
+   "file": "src/features/directory/SharedListing.test.jsx",
+   "name": "a shown listing shows its name, category and the public fields it has; a hidden one its sentence"
+  },
+  "s_blank": {
+   "runner": "jest",
+   "file": "src/features/directory/SharedListing.test.jsx",
+   "name": "anything else (shown, a blank name) shows nothing, as from a server that never shares"
+  },
+  "i_card": {
+   "runner": "jest",
+   "file": "src/pages/ParticipantInbox.share.test.jsx",
+   "name": "a message that shares a listing shows it as the directory shows it now"
+  },
+  "d_list": {
+   "runner": "jest",
+   "file": "src/features/dashboards/ServiceProviderDashboard.sharedListing.test.jsx",
+   "name": "each message shows the listing it shares as it reads now, and one that shares nothing is unchanged"
+  },
+  "d_send": {
+   "runner": "jest",
+   "file": "src/features/dashboards/ServiceProviderDashboard.sharedListing.test.jsx",
+   "name": "a Share link puts the listing in the provider's box, and the keyed send carries its id"
+  }
+ },
+ "jest_files": [
+  "src/pages/Messaging.share.test.jsx",
+  "src/components/OwnerConversationStart.share.test.jsx",
+  "src/features/directory/SharedListing.test.jsx",
+  "src/pages/ParticipantInbox.share.test.jsx",
+  "src/features/dashboards/ServiceProviderDashboard.sharedListing.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ff27_d5_directory_shares.py"
+ ]
+}
