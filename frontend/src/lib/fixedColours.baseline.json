@@ -121,18 +121,6 @@
  "components/LegacyNotesReview.jsx": {
   "name": 2
  },
- "components/LessonHorseChoices.jsx": {
-  "white": 1
- },
- "components/LessonOpeningsEditor.jsx": {
-  "white": 1
- },
- "components/LessonRequestQueue.jsx": {
-  "white": 1
- },
- "components/LessonRequestsPanel.jsx": {
-  "white": 1
- },
  "components/LifeEventsPanel.jsx": {
   "name": 3
  },
@@ -238,14 +226,8 @@
  "components/SyncConflictsCard.jsx": {
   "name": 3
  },
- "components/TrainerConnectionsCard.jsx": {
-  "name": 2
- },
  "components/TrainerPackagesPanel.jsx": {
   "name": 9
- },
- "components/TrainerPackagesShop.jsx": {
-  "name": 4
  },
  "components/TrainingProgramRunnersCard.jsx": {
   "name": 1
