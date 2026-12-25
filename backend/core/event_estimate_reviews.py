@@ -5,11 +5,12 @@ current share, expiry is worked out at each read from ``shared_at``, so it holds
 recorded it; a share superseded while still open never expires. A share keeps the state
 "shared" with no response, and an expired one carries ``expired_at``: older screens accept those three states only.
 It can no longer be answered. The sweep (``expire_unanswered``) records ``expired_at`` once, with a compare-and-set
-on an unanswered share, serialized on the event as a planning command is, and owes an in-app notice to each family
-member whose nomination named the payer (never the payer); it is
-written with a fixed id, pulled once written, and resent by the next pass if lost. A nominator may send the estimate
+on an unanswered share, serialized on the event as a planning command is, and owes each family member whose nomination
+named the payer (never the payer) an in-app notice, written with a fixed id, and one email with the same words (``_emailed``).
+The entry is pulled once both are done, and the next pass finishes what was lost. A nominator may send the estimate
 again: a new share with its own 30 days. Nothing else changes: no money moves and no invoice is touched.
 """
+import html
 import logging
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -21,7 +22,7 @@ from pymongo.write_concern import WriteConcern
 
 from core import audit, finance_features, training_features
 from core import training_event_costs as costs, training_events as te
-from core.config import inbox_proven, rate_limit_enabled
+from core.config import app_base_url, inbox_proven, rate_limit_enabled
 from core.event_estimate_authority import (
     Authority, changed, choice, display_name, label_key, limited, one, open_choice, public_label, unavailable,
 )
@@ -37,6 +38,10 @@ RETRY_GUIDANCE = "Check the current assignment before retrying the same action."
 EXPIRES_AFTER = timedelta(days=30)
 EXPIRED = "This estimate expired. The family can send it again."
 NOTICES_OWED = "expiry_notices_owed"
+# One row per expiry notice: the claim to email it, and what came of that (_emailed).
+EXPIRY_EMAILS = "event_estimate_expiry_emails"
+EMAIL_CLAIM_LOST = timedelta(hours=1)  # the sweep's interval: a claim this old was left by a pass that died
+EMAIL_ATTEMPTS = 5
 # Set by the sweep on an unanswered share no assignment holds as current: it was superseded, and a share is never made
 # current again (each share() is a new id), so no later pass reads it.
 NOT_CURRENT = "expiry_not_current_at"
@@ -704,9 +709,73 @@ def _notice(share, owed, at):
     }
 
 
+async def _email(db, notice):
+    """Email the notice's reader the words it was stored with, by the rules every email follows. Returns the outcome its
+    claim keeps: "held" when nobody may be emailed, "error" only when the provider refused it."""
+    import email_look
+    import mailer
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    from core.minor_communication import CHANNEL_EMAIL, resolve_delivery_recipients
+    uid = notice["user_id"]
+    if not principal_is_current(await db.users.find_one({"id": uid}, PRINCIPAL_STATUS_PROJECTION)):
+        return "held"
+    # email_enabled alone decides. Saved email rules name task events only, so asking them would email nobody.
+    resolution = await resolve_delivery_recipients(
+        db, channel=CHANNEL_EMAIL, recipient_user_ids=[uid], source={"kind": "event_estimate_share", "id": notice["event_id"]},
+        actor_user={"id": None, "barn_id": notice["barn_id"], "role": "system"}, off_switches=("email_enabled",))
+    # The stored row also names the barn, for a reader whose home barn is another (core/in_app_notices).
+    notice = {**notice, **(await db.notifications.find_one({"_id": notice["id"]}, {"_id": 0, "title": 1, "summary": 1}) or {})}
+    text, body = f"{notice['summary']}\n\n", f"<p>{html.escape(notice['summary'])}</p>"
+    if app_base_url():
+        link = app_base_url() + notice["link"]
+        text += f"{notice['link_label']}: {link}\n\n"
+        body += f"<p><a href=\"{html.escape(link)}\">{notice['link_label']}</a></p>"
+    statuses = []
+    for delivery in resolution["deliveries"]:
+        result = await mailer.send(
+            to=delivery["address"], subject=f"EquineSync · {notice['title']}", text=text + "— EquineSync",
+            html=email_look.message(body + "<p>— EquineSync</p>"),
+            preserve_ambiguity=True)  # a timeout after the provider took it is "unknown", never "error"
+        statuses.append((result or {}).get("status") or "unknown")
+    if not statuses:
+        return "held"
+    return next((status for status in statuses if status != "error"), "error")
+
+
+async def _emailed(db, notice):
+    """Email one expiry notice at most once. True when nothing more is to be sent: it went, it may have gone, nobody may
+    be emailed, or the provider refused it EMAIL_ATTEMPTS times.
+
+    The claim comes first and is keyed on the notice, so two passes never both send. A refused email gives its claim
+    back for the next pass. A claim with no outcome is another pass still sending; once it is older than
+    EMAIL_CLAIM_LOST that pass died, perhaps after sending, so the email is never sent again."""
+    rows, now = db[EXPIRY_EMAILS], datetime.now(timezone.utc)  # the claim's own time, not the sweep's
+    key, claim = {"_id": notice["id"]}, {"claimed_at": now.isoformat(), "outcome": None}
+    try:
+        await rows.insert_one({**key, **claim, "barn_id": notice["barn_id"], "attempts": 1})
+    except DuplicateKeyError:
+        again = await rows.update_one({**key, "outcome": "error", "attempts": {"$lt": EMAIL_ATTEMPTS}},
+                                      {"$set": claim, "$inc": {"attempts": 1}})
+        if not again.modified_count:
+            held = await rows.find_one(key)
+            if held["outcome"] is not None:
+                return True
+            if now - _instant(held["claimed_at"]) < EMAIL_CLAIM_LOST:
+                return False
+            await rows.update_one({**key, "outcome": None, "claimed_at": held["claimed_at"]}, {"$set": {"outcome": "unknown"}})
+            return True
+    try:
+        outcome = await _email(db, notice)
+    except Exception:  # before the email was handed over: the mailer answers a failed send, it never raises
+        await rows.update_one({**key, **claim}, {"$set": {"outcome": "error"}})
+        raise
+    await rows.update_one({**key, **claim}, {"$set": {"outcome": outcome}})
+    return outcome != "error"
+
+
 async def send_owed(db, share_id, *, at):
-    """Write each notice still owed on one share, once (keyed on the share and the reader), then pull it. False when
-    one is left owed."""
+    """Write each notice still owed on one share, once (keyed on the share and the reader), email it once, then pull
+    it. False when one is left owed."""
     from core import in_app_notices  # C47: the one in-app notice writer
     snap = await db[SHARES].find_one({"_id": share_id}, {"_id": 1, "expired_at": 1, NOTICES_OWED: 1})
     sent = True
@@ -714,9 +783,12 @@ async def send_owed(db, share_id, *, at):
         try:
             notice = _notice(snap, owed, at)
             await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+            if not await _emailed(db, notice):
+                sent = False
+                continue
             await db[SHARES].update_one({"_id": share_id}, {"$pull": {NOTICES_OWED: {"user_id": owed["user_id"]}}})
         except Exception:
-            logger.exception("estimate %s: an expiry notice was not written; it is retried", share_id)
+            logger.exception("estimate %s: an expiry notice was not finished; it is retried", share_id)
             sent = False
     return sent
 

@@ -879,7 +879,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             asyncio.create_task(_package_credit_expiry_loop())
 
         # FF-36-R001: an event estimate shared for planning and left unanswered for 30 days is recorded expired and
-        # whoever sent it is told in the app; a no-op unless both estimate review switches are on.
+        # whoever sent it is told in the app and by email; a no-op unless both estimate review switches are on.
         async def _estimate_expiry_loop():
             await asyncio.sleep(11 * 60)
             while True:

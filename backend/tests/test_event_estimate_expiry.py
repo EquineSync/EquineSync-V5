@@ -1,9 +1,10 @@
 """FF-36-R001: an estimate shared for planning and left unanswered expires 30 days after it was shared. The family
-member who sent it is told once in the app and may send it again; no money moves and no invoice changes. The
-fixtures are test_event_estimate_review's: the real app on a real database."""
+member who sent it is told once in the app and by email, and may send it again; no money moves and no invoice changes.
+The fixtures are test_event_estimate_review's: the real app on a real database. Only the mailer is a stand-in."""
 import asyncio
 import os
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -17,6 +18,23 @@ from test_training_event_costs import ITEMS, db, event, h, ok, on, set_items  # 
 
 KEYS = {"estimate_version", "state", "lines", "total_cents", "shared_at", "responded_at"}
 NOTICE = "event_estimate.expired"
+WORDS = "The estimate for Ada at Show expired after 30 days with no answer. You can send it again."
+
+
+@pytest.fixture(autouse=True)
+def mail(monkeypatch):
+    """What the mailer was given. It answers "sent" unless a test sets another status or a ``during`` step."""
+    import mailer
+    box = SimpleNamespace(sent=[], status="sent", during=None)
+
+    async def send(**given):
+        box.sent.append(given)
+        if box.during:
+            await box.during()
+        return {"status": box.status}
+    monkeypatch.setattr(mailer, "send", send)
+    box.to = lambda: [given["to"] for given in box.sent]
+    return box
 
 
 def run(db, call):
@@ -52,6 +70,10 @@ def review(client, path):
 
 def choices(client, show):
     return ok(client.get(nomination_path(show, "r_adult") + "/choices", headers=h("ada_tc")))
+
+
+def claims(db):
+    return {row["_id"]: row for row in db.event_estimate_expiry_emails.find({})}
 
 
 def notices(db):
@@ -105,7 +127,8 @@ def test_the_sweep_records_it_once_and_tells_the_family_member_who_sent_it_once(
     assert db.notifications.count_documents({"user_id": "sam_tc", "event_type": NOTICE}) == 0
 
 
-def test_a_notice_that_was_not_written_is_written_by_the_next_pass(client, show, db, monkeypatch, accepted_personal_review):
+def test_a_notice_that_was_not_written_is_written_by_the_next_pass(
+        client, show, db, monkeypatch, mail, accepted_personal_review):
     sid, _ = age(db, timedelta(days=31))
     written = in_app_notices.update_one
 
@@ -116,11 +139,170 @@ def test_a_notice_that_was_not_written_is_written_by_the_next_pass(client, show,
     found = list(db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"])
     assert len(found) == 1, found
     owed = found[0]
-    assert owed["user_id"] == "ada_tc" and notices(db) == []
+    assert owed["user_id"] == "ada_tc" and notices(db) == [] and mail.sent == []
     monkeypatch.setattr(in_app_notices, "update_one", written)
     assert sweep(db) == {}
     assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == []
-    assert [n["user_id"] for n in notices(db)] == ["ada_tc"]
+    assert [n["user_id"] for n in notices(db)] == ["ada_tc"] and mail.to() == ["ada_tc@example.test"]
+
+
+def test_the_email_says_what_the_notice_says_and_goes_once_to_the_sender_never_the_payer(
+        client, show, db, mail, monkeypatch, accepted_personal_review):
+    monkeypatch.setenv("APP_BASE_URL", "https://app.example.test/")
+    sid, _ = age(db, timedelta(days=31))
+    assert sweep(db) == {"expired": 1}
+    assert mail.to() == ["ada_tc@example.test"], "one email, to the sender"
+    given = mail.sent[0]
+    link = "https://app.example.test/estimate-reviews"
+    notice, = notices(db)
+    assert notice["summary"] == WORDS
+    assert (given["subject"], given["text"]) == (
+        "EquineSync · Estimate Expired", f"{WORDS}\n\nOpen Estimate Reviews: {link}\n\n— EquineSync")
+    assert WORDS in given["html"] and f'href="{link}"' in given["html"] and given["preserve_ambiguity"] is True
+    for told in (given["text"], given["html"]):
+        assert "$" not in told and "Sam" not in told and "sam_tc" not in told, "no amount and nothing about the payer"
+    row, = claims(db).values()
+    assert (row["_id"], row["outcome"], row["attempts"]) == (f"event-estimate-expired-{sid}-ada_tc", "sent", 1)
+    assert sweep(db) == {} and len(mail.sent) == 1
+
+
+def test_a_sender_whose_home_barn_is_another_reads_which_barn_in_the_notice_and_the_email(
+        client, show, db, mail, monkeypatch, accepted_personal_review):
+    age(db, timedelta(days=31))
+    written = in_app_notices.update_one
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("notice store unavailable")
+    monkeypatch.setattr(in_app_notices, "update_one", down)
+    assert sweep(db) == {"expired": 1, "notice_pending": 1}
+    monkeypatch.setattr(in_app_notices, "update_one", written)
+    db.users.update_one({"id": "ada_tc"}, {"$set": {"barn_id": "barn_other"}})  # she has moved to another barn since
+    assert sweep(db) == {}
+    notice, = notices(db)
+    assert notice["summary"] != WORDS and "The estimate for Ada at Show expired" in notice["summary"]
+    assert mail.sent[0]["text"].split("\n")[0] == notice["summary"] and notice["title"] in mail.sent[0]["subject"]
+
+
+def test_a_sender_with_email_off_gets_the_notice_only(client, show, db, mail, accepted_personal_review):
+    db.notification_preferences.insert_one({"user_id": "ada_tc", "email_enabled": False})
+    sid, _ = age(db, timedelta(days=31))
+    assert sweep(db) == {"expired": 1}
+    assert mail.sent == [] and [n["user_id"] for n in notices(db)] == ["ada_tc"]
+    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == [], "nothing is left owed"
+
+
+def test_a_sender_who_saved_other_email_settings_is_still_emailed(client, show, db, mail, accepted_personal_review):
+    # The settings page lists task events only, so its rules can't be what decides this email.
+    db.notification_preferences.insert_one({"user_id": "ada_tc", "email_enabled": True, "email_rules": {"task.skipped": ["vet"]}})
+    age(db, timedelta(days=31))
+    assert sweep(db) == {"expired": 1} and mail.to() == ["ada_tc@example.test"]
+
+
+def test_a_sender_whose_account_ended_before_the_email_is_not_emailed(
+        client, show, db, mail, monkeypatch, accepted_personal_review):
+    sid, _ = age(db, timedelta(days=31))
+    mail.status = "error"
+    assert sweep(db) == {"expired": 1, "notice_pending": 1} and len(mail.sent) == 1
+    db.users.update_one({"id": "ada_tc"}, {"$set": {"status": "disabled"}})
+    mail.status = "sent"
+    assert sweep(db) == {} and len(mail.sent) == 1
+    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == []
+
+
+def test_an_email_already_sent_is_not_sent_again_when_the_owed_entry_was_not_taken_off(
+        client, show, db, mail, accepted_personal_review):
+    sid, _ = age(db, timedelta(days=31))
+    owed = []
+
+    async def keep():  # what the share owes while its email is being sent
+        owed.extend(db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"])
+    mail.during = keep
+    assert sweep(db) == {"expired": 1} and [entry["user_id"] for entry in owed] == ["ada_tc"]
+    # The write that takes the entry off was lost, so the next pass finds it still owed.
+    db.event_estimate_shares.update_one({"_id": sid}, {"$set": {"expiry_notices_owed": owed}})
+    assert sweep(db) == {} and len(mail.sent) == 1 and len(notices(db)) == 1
+    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == []
+
+
+def test_a_second_pass_while_the_email_is_being_sent_sends_nothing_and_leaves_it_owed(
+        client, show, db, mail, accepted_personal_review):
+    sid, _ = age(db, timedelta(days=31))
+    second = []
+
+    async def another_pass():
+        if len(mail.sent) == 1:
+            client_ = AsyncIOMotorClient(os.environ["MONGO_URL"])
+            second.append(await reviews.send_owed(client_[db.name], sid, at=datetime.now(timezone.utc).isoformat()))
+            second.append(len(db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"]))
+            client_.close()
+    mail.during = another_pass
+    assert sweep(db) == {"expired": 1}
+    assert (second, len(mail.sent)) == ([False, 1], 1)
+    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == [] and len(notices(db)) == 1
+
+
+def test_a_refused_email_is_tried_again_up_to_five_times_and_then_left(client, show, db, mail, accepted_personal_review):
+    sid, _ = age(db, timedelta(days=31))
+    mail.status = "error"
+    assert sweep(db) == {"expired": 1, "notice_pending": 1}
+    for _ in range(4):
+        assert sweep(db) == {"notice_pending": 1}
+    assert len(mail.sent) == 5
+    assert sweep(db) == {} and sweep(db) == {} and len(mail.sent) == 5, "left alone, and no longer owed"
+    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == [] and len(notices(db)) == 1
+
+
+def test_a_refused_email_that_the_next_pass_sends_is_sent_once(client, show, db, mail, accepted_personal_review):
+    age(db, timedelta(days=31))
+    mail.status = "error"
+    assert sweep(db) == {"expired": 1, "notice_pending": 1}
+    mail.status = "sent"
+    assert sweep(db) == {} and sweep(db) == {} and len(mail.sent) == 2
+    row, = claims(db).values()
+    assert (row["outcome"], row["attempts"]) == ("sent", 2)
+
+
+def test_an_email_that_may_have_gone_out_is_never_sent_again(client, show, db, mail, accepted_personal_review):
+    sid, _ = age(db, timedelta(days=31))
+    mail.status = "unknown"
+    assert sweep(db) == {"expired": 1}
+    mail.status = "sent"
+    assert sweep(db) == {} and len(mail.sent) == 1
+    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == []
+
+
+@pytest.mark.parametrize("claimed_ago,answer,left", [(timedelta(hours=1, minutes=1), {}, 0),
+                                                     (timedelta(minutes=10), {"notice_pending": 1}, 1)], ids=["died", "sending"])
+def test_a_pass_that_claimed_the_email_and_recorded_nothing_is_never_followed_by_another_email(
+        client, show, db, mail, accepted_personal_review, claimed_ago, answer, left):
+    sid, _ = age(db, timedelta(days=31))
+
+    async def dies():
+        raise asyncio.CancelledError()  # the server stopped while the email was being sent
+    mail.during = dies
+    with pytest.raises(asyncio.CancelledError):
+        sweep(db)
+    mail.during = None
+    row, = claims(db).values()
+    assert row["outcome"] is None and len(mail.sent) == 1
+    db.event_estimate_expiry_emails.update_one(
+        {"_id": row["_id"]}, {"$set": {"claimed_at": (datetime.now(timezone.utc) - claimed_ago).isoformat()}})
+    assert sweep(db) == answer and len(mail.sent) == 1
+    assert len(db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"]) == left and len(notices(db)) == 1
+
+
+def test_a_failure_before_the_email_is_handed_over_is_tried_again(
+        client, show, db, mail, monkeypatch, accepted_personal_review):
+    from core import minor_communication
+    age(db, timedelta(days=31))
+    works = minor_communication.resolve_delivery_recipients
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("the delivery rules could not be read")
+    monkeypatch.setattr(minor_communication, "resolve_delivery_recipients", down)
+    assert sweep(db) == {"expired": 1, "notice_pending": 1} and mail.sent == []
+    monkeypatch.setattr(minor_communication, "resolve_delivery_recipients", works)
+    assert sweep(db) == {} and mail.to() == ["ada_tc@example.test"]
 
 
 def test_an_answer_that_lands_before_the_sweep_writes_is_kept(client, show, db, monkeypatch, accepted_personal_review):
@@ -199,7 +381,7 @@ def test_only_a_family_member_whose_nomination_named_the_payer_may_send_it_again
     assert planning_records(db) == stored
 
 
-def test_a_guardian_who_did_not_send_it_is_neither_told_nor_able_to_send_it_again(client, show, db, monkeypatch):
+def test_a_guardian_who_did_not_send_it_is_neither_told_nor_able_to_send_it_again(client, show, db, monkeypatch, mail):
     # Robin named Lee; Lee, a guardian too, is the payer and never nominated anyone.
     two_guardians(client, show, db, monkeypatch)
     row = nominate(client, db, show, "r_teen", "robin_tc", "Lee")
@@ -213,7 +395,7 @@ def test_a_guardian_who_did_not_send_it_is_neither_told_nor_able_to_send_it_agai
     assert refused.status_code == 404 and planning_records(db) == stored
     assert ok(client.get(party + "/choices", headers=h("robin_tc")))["estimate_expired_at"] == due
     assert sweep(db) == {"expired": 1}
-    assert [n["user_id"] for n in notices(db)] == ["robin_tc"]
+    assert [n["user_id"] for n in notices(db)] == ["robin_tc"] and mail.to() == ["robin_tc@example.test"]
     sent = ok(client.post(party + "/send-again", headers=h("robin_tc"), json={"request_id": "robin-send-again", "version": version}))
     assert sent["status"] == "active" and current_id(db) != sid
 
@@ -240,12 +422,12 @@ def test_an_estimate_superseded_before_it_expired_is_never_expired_or_announced(
     assert review(client, path)["current"] == second
 
 
-def test_an_adult_who_named_themselves_payer_sees_it_expired_and_is_not_told(client, show, db):
+def test_an_adult_who_named_themselves_payer_sees_it_expired_and_is_not_told(client, show, db, mail):
     row = nominate(client, db, show, "r_adult", "ada_tc", "Ada")
     path, version = accept(client, db, row, "ada_tc", "Ada")
     sid, due = age(db, timedelta(days=31))
     assert sweep(db) == {"expired": 1}
-    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == [] and notices(db) == []
+    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == [] and notices(db) == [] and mail.sent == []
     assert ok(client.get(path, headers=h("ada_tc")))["history"][-1]["expired_at"] == due
     assert choices(client, show)["estimate_expired_at"] == due, "and may send it again"
 
