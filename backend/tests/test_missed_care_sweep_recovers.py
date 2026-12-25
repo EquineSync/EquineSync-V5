@@ -11,13 +11,16 @@ interrupted:
 * A sweep that stops while telling leaves the miss owing its notices. A sweep at least ten minutes later tells each
   person not yet told, once, in a notice that keeps the first sweep's moment and its miss (the Manager pulse matches
   a notice to its misses by those). A sweep sooner than that leaves it to the sweep that recorded it, so two sweeps at
-  once never both tell it. Once everyone is told, no later sweep tells anyone again.
+  once never both tell it. Once everyone is told, no later sweep tells anyone again. Telling never changes the miss
+  row, which the acknowledge editor holds whole.
+* A miss acknowledged before a later sweep takes it up owes nothing more: its notice would ask for an acknowledgement
+  already given.
+* A sweep that stops says so (the loop logs it and marks the job failed), as before.
 
 Real app and MongoDB (a replica set: the stamp and the miss row are one transaction).
 """
 from __future__ import annotations
 
-import contextlib
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -132,7 +135,7 @@ def test_a_stop_between_the_stamp_and_the_miss_row_leaves_the_task_for_the_next_
     _task(db, "t1")
     with monkeypatch.context() as once:
         refused = _failing_once(once, "care_misses")
-        with contextlib.suppress(AutoReconnect):
+        with pytest.raises(AutoReconnect):
             _sweep(client)
     assert refused, "the miss row's write was not reached"
     assert _sweep(client, minutes=15) == 1
@@ -144,7 +147,7 @@ def test_a_stop_while_telling_tells_each_person_not_yet_told_once_later(client, 
     _task(db, "t1")
     with monkeypatch.context() as once:
         refused = _failing_once(once, "notifications", skip=1)   # the first person is told, the second is not
-        with contextlib.suppress(AutoReconnect):
+        with pytest.raises(AutoReconnect):
             _sweep(client)
     assert len(refused) >= 2, "the second notice was not reached"
     [miss] = _misses(db, "t1")
@@ -158,7 +161,27 @@ def test_a_stop_while_telling_tells_each_person_not_yet_told_once_later(client, 
     for uid in untold:
         [late] = _naming(db, uid, "t1")
         assert (late["occurred_at"], late["event_id"]) == (miss["missed_at"], miss["id"]), uid
+    assert _misses(db, "t1") == [miss], "telling changed the miss row"
     # Everyone is told: no later sweep tells anyone again, and the miss owes nothing.
     _sweep(client, minutes=30)
     _everyone_told_once(db, "t1")
-    assert db.care_misses.find_one({"task_id": "t1"}).get("notices_owed") is False
+    assert db.care_miss_notices_owed.count_documents({}) == 0
+
+
+def test_a_miss_acknowledged_before_a_later_sweep_takes_it_up_tells_nobody_more(client, db, monkeypatch):
+    """Passes on main too, which never takes a miss up again: the later sweep leaves a miss acknowledged since."""
+    _task(db, "t1")
+    with monkeypatch.context() as once:
+        _failing_once(once, "notifications", skip=1)
+        with pytest.raises(AutoReconnect):
+            _sweep(client)
+    [miss] = _misses(db, "t1")
+    untold = [uid for uid in TOLD if not _naming(db, uid, "t1")]
+    assert untold, "everyone was told"
+    headers = {"Authorization": f"Bearer {create_token('mgr', 'barn_manager', BARN)}"}
+    acked = client.post(f"/api/care/missed/{miss['id']}/acknowledge", headers=headers,
+                        json={"reason": "The evening groom was off sick", "action_taken": "Fed late and checked"})
+    assert acked.status_code == 200, acked.text[:300]
+    _sweep(client, minutes=15)
+    assert [_naming(db, uid, "t1") for uid in untold] == [[] for _ in untold]
+    assert db.care_miss_notices_owed.count_documents({}) == 0
