@@ -21,12 +21,12 @@ export default function EmergencyCareClausePrompt({ className = "" }) {
     <Card className={className} data-testid="emergency-care-clause-prompt">
       <div className="label-eyebrow mb-1 flex items-center gap-2"><Stethoscope className="w-3.5 h-3.5" /> Emergency Care Clause</div>
       {current ? (
-        <p className="text-[15px] text-equine-ivory" data-testid="emergency-care-clause-prompt-current">
+        <p className="text-[15px] text-equine-ink" data-testid="emergency-care-clause-prompt-current">
           Version {current.version} is with your clients to approve. {approved === 0 ? "No client has approved it yet."
             : `${approved} ${approved === 1 ? "client has" : "clients have"} approved it.`}
         </p>
       ) : (
-        <p className="text-[15px] text-equine-ivory" data-testid="emergency-care-clause-prompt-blank">
+        <p className="text-[15px] text-equine-ink" data-testid="emergency-care-clause-prompt-blank">
           Fill in the blanks in the emergency veterinary care clause, so your clients can approve what you may do for their
           horses in an emergency when they can't be reached.
         </p>

@@ -31,7 +31,7 @@ export function TurnoutRequestRow({ row, busy, onDecide, onWithdraw, showHorse =
   return (
     <div className="rounded-lg border border-equine-graphite/60 p-3 mb-2" data-testid={`turnout-request-${row.id}`}>
       <div className="flex items-start justify-between gap-3">
-        <div className="text-[15px] text-equine-ivory">
+        <div className="text-[15px] text-equine-ink">
           {showHorse && <><Link to={`/horses/${row.horse_id}`} className="text-equine-deepIce">{row.horse_name || "Horse"}</Link> · </>}
           {row.field_label}: {shown(row.field, row.base)} → <span data-testid={`turnout-request-value-${row.id}`}>{shown(row.field, row.value)}</span>
         </div>
@@ -135,7 +135,7 @@ export default function TurnoutRequestsPanel({ horseId }) {
   return (
     <Card className="mb-6" data-testid="turnout-requests-panel">
       <div className="flex items-start justify-between gap-3 mb-3">
-        <h3 className="font-display text-2xl text-equine-ivory">Turnout Changes</h3>
+        <h3 className="font-display text-2xl text-equine-ink">Turnout Changes</h3>
         {ROLE_GROUPS.turnoutRequests.includes(user?.role) &&
           <Link to="/turnout-requests" className="text-equine-deepIce text-sm" data-testid="turnout-requests-inbox-link">All turnout requests</Link>}
       </div>

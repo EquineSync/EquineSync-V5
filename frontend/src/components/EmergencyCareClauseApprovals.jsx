@@ -70,14 +70,14 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
   if (!waiting || waiting.length === 0) return null;
   return (
     <Card className={className} data-testid="emergency-care-clause-approvals-card">
-      <h3 className="font-display text-2xl text-equine-ivory mb-1">Emergency Care Clause</h3>
+      <h3 className="font-display text-2xl text-equine-ink mb-1">Emergency Care Clause</h3>
       <p className="text-sm text-equine-inkMuted mb-3">
         What your barn or trainer may do for your horses in an emergency when you can't be reached. Read it and approve it.
       </p>
       <ul className="space-y-2">
         {waiting.map((v) => (
           <li key={waitingKey(v)} className="flex items-center justify-between gap-3" data-testid={`emergency-care-clause-waiting-${waitingKey(v)}`}>
-            <span className="text-[15px] text-equine-ivory">{whose(v)}, version {v.version}{forChild(v) ? `, for ${childName(v)}` : ""}</span>
+            <span className="text-[15px] text-equine-ink">{whose(v)}, version {v.version}{forChild(v) ? `, for ${childName(v)}` : ""}</span>
             <button type="button" className="btn-secondary text-sm !py-2 !px-3" onClick={() => { setOpen(v); setTicked(false); setError(""); }}
               data-testid={`emergency-care-clause-read-${waitingKey(v)}`}>Read and Approve</button>
           </li>
@@ -86,17 +86,17 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
       {open && (
         <AlertDialog open onOpenChange={() => {}}>
           <AlertDialogContent onEscapeKeyDown={(e) => { e.preventDefault(); close(); }} data-testid="emergency-care-clause-dialog"
-            className="bg-equine-black border border-equine-hairline text-equine-ivory max-w-2xl max-h-[90vh] flex flex-col rounded-xl">
-            <AlertDialogTitle className="font-display text-2xl text-equine-ivory">{whose(open)}: {open.title}</AlertDialogTitle>
+            className="bg-equine-black border border-equine-hairline text-equine-ink max-w-2xl max-h-[90vh] flex flex-col rounded-xl">
+            <AlertDialogTitle className="font-display text-2xl text-equine-ink">{whose(open)}: {open.title}</AlertDialogTitle>
             {forChild(open) && (
-              <p className="text-[15px] text-equine-ivory" data-testid="emergency-care-clause-for">You are approving this for {childName(open)}.</p>
+              <p className="text-[15px] text-equine-ink" data-testid="emergency-care-clause-for">You are approving this for {childName(open)}.</p>
             )}
             <AlertDialogDescription asChild>
-              <div className="overflow-y-auto space-y-3 text-[15px] leading-relaxed text-equine-ivory pr-1" data-testid="emergency-care-clause-text">
+              <div className="overflow-y-auto space-y-3 text-[15px] leading-relaxed text-equine-ink pr-1" data-testid="emergency-care-clause-text">
                 {open.paragraphs.map((p, i) => <p key={i}>{p}</p>)}
               </div>
             </AlertDialogDescription>
-            <label className="flex items-start gap-3 text-[15px] text-equine-ivory cursor-pointer">
+            <label className="flex items-start gap-3 text-[15px] text-equine-ink cursor-pointer">
               <input type="checkbox" checked={ticked} disabled={busy} onChange={(e) => setTicked(e.target.checked)}
                 className="mt-1" data-testid="emergency-care-clause-box" />
               <span>{APPROVE_BOX}</span>

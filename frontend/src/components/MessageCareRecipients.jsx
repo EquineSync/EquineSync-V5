@@ -57,11 +57,11 @@ export default function MessageCareRecipients({ form, onChange, requestContext, 
   if (!enabled) return <p>Care contacts are held until this private draft context is ready.</p>;
   return <div className="space-y-2" data-testid="message-care-recipients">
     <label className="block text-sm">Find a current horse
-      <input aria-label="Find a current horse" value={horseQuery} disabled={disabled} onChange={event => setHorseQuery(event.target.value)} className="w-full mt-1 rounded border p-2 min-h-[44px] text-equine-ink bg-white" />
+      <input aria-label="Find a current horse" value={horseQuery} disabled={disabled} onChange={event => setHorseQuery(event.target.value)} className="w-full mt-1 rounded border p-2 min-h-[44px] text-equine-ink bg-equine-surface" />
     </label>
     {truncated && <p className="text-sm">More current horses match. Refine the horse name to find its care contacts.</p>}
     <label className="block text-sm">{horseRequired ? "Horse" : "Horse care contacts (optional)"}
-      <select aria-label="Horse care context" value={form.horse_id || ""} disabled={disabled} className="w-full mt-1 rounded border p-2 min-h-[44px] text-equine-ink bg-white"
+      <select aria-label="Horse care context" value={form.horse_id || ""} disabled={disabled} className="w-full mt-1 rounded border p-2 min-h-[44px] text-equine-ink bg-equine-surface"
         onChange={event => { setQuery(""); onChange({ horse_id: event.target.value || null, selected_recipient_ids: [], recipient_context_version: null, acknowledgment_required: undefined }); }}>
         <option value="">{horseRequired ? "Choose a horse" : "General message"}</option>
         {form.horse_id && !horses.some(horse => horse.id === form.horse_id) && <option value={form.horse_id}>Previously selected horse — review access</option>}
@@ -71,7 +71,7 @@ export default function MessageCareRecipients({ form, onChange, requestContext, 
     {form.horse_id && <>
       <button type="button" disabled={disabled || loading} className="text-sm underline min-h-[44px]" onClick={() => setRetry(value => value + 1)}>Refresh Care Contacts</button>
       <label className="block text-sm">Search current name, role or horse
-        <input aria-label="Search care contacts" value={query} disabled={disabled || !scope} onChange={event => setQuery(event.target.value)} className="w-full mt-1 rounded border p-2 min-h-[44px] text-equine-ink bg-white" />
+        <input aria-label="Search care contacts" value={query} disabled={disabled || !scope} onChange={event => setQuery(event.target.value)} className="w-full mt-1 rounded border p-2 min-h-[44px] text-equine-ink bg-equine-surface" />
       </label>
       {loading && <p role="status">Checking current care contacts…</p>}
       {scope && <div className="space-y-1" aria-label="Eligible care contacts">
