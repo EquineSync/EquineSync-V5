@@ -102,7 +102,7 @@ def test_a_guardian_who_still_pays_cancels_an_adult_riders_lesson_and_one_who_st
     pays(c, c.payer)  # the rider takes over the billing, and mum still pays part
     unchanged = c.stored(after)
     refused = cancel(c, after, "dad")
-    assert (refused.status_code, refused.json()["detail"]) == (404, "Rider not found")
+    assert (refused.status_code, refused.json().get("detail")) == (404, "Rider not found")
     assert c.stored(after) == unchanged
     done = cancel(c, after, "mum")
     assert done.status_code == 200, done.text

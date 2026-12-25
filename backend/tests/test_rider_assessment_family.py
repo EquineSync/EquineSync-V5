@@ -224,6 +224,16 @@ def test_an_adult_riders_guardians_are_told_of_an_assessment_until_the_rider_tak
     assert _held(family) == []  # an adult rider's notice never waits for a guardian
 
 
+def test_a_manager_who_is_an_adult_riders_guardian_reads_as_family_until_the_rider_takes_over_the_billing(client, family):
+    """Barn staff reach every rider of the barn, so on this page only their standing as a guardian decides."""
+    _past_18(family, "manager_ra")
+    ok(record(client, "fam-18-6", rider="r_adult"))
+    assert ok(read(client, "manager_ra", "r_adult"))["reader"] == "guardian"
+    base._ada_pays(family, "rider_ra")  # the rider takes over the billing, and this guardian pays nothing
+    refused = read(client, "manager_ra", "r_adult")
+    assert (refused.status_code, refused.json().get("detail")) == (404, "Rider not found")
+
+
 def test_when_who_pays_cannot_be_read_an_adults_guardian_is_not_told_and_the_assessment_stands(client, family, monkeypatch):
     _past_18(family, "guardian_ra")
     restore = _who_pays_unreadable(monkeypatch)
