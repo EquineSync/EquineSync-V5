@@ -114,7 +114,7 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
       {active.map((r) => (
         <div key={r.id} className="flex items-center justify-between py-2 border-t border-equine-graphite/30 text-sm" data-testid={`restriction-${r.id}`}>
           <div>
-            <span className="text-equine-ivory">{nameOf(r.student_profile_id)}</span>
+            <span className="text-equine-ink">{nameOf(r.student_profile_id)}</span>
             {" · "}{r.scope === "adult" ? `no contact from ${adultName(r.adult_user_id)}` : "no contact from the barn"}
             {r.reason && <div className="text-sm text-equine-inkMuted">{r.reason}</div>}
           </div>

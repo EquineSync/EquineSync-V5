@@ -78,7 +78,7 @@ export default function HorsePassportView({ horseId, purpose = "owner_view", onS
         {fields.map(([key, f]) => (
           <div key={key} data-testid={`horse-passport-field-${key}`}>
             <dt className="text-equine-inkMuted text-sm">{LABELS[key] || key}</dt>
-            <dd className="text-equine-ivory break-words">
+            <dd className="text-equine-ink break-words">
               {f.state === "known" ? show(f.value) : "Unknown"}
               {f.disputed && <> <StatusPill tone="warning">Disputed</StatusPill></>}
             </dd>

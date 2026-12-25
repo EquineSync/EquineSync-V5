@@ -89,7 +89,7 @@ export function ReviewNoteEditor({ update, open, onOpen, onClose, onSuccess }) {
     cardDone.current = true; onClose(); onSuccess();
   }, [update.recoveryOnly, draft.recovery.status, finishedCopy, onClose, onSuccess]);
   if (!open) return <button data-testid={`review-request-changes-${update.id}`} onClick={onOpen} className="btn-secondary !py-1.5 !px-3">Request Changes</button>;
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" data-testid="review-note-modal"><div className="w-full max-w-md bg-white rounded-2xl p-6">
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" data-testid="review-note-modal"><div className="w-full max-w-md bg-equine-surface rounded-2xl p-6">
     <h3 className="font-display text-xl">Request Changes</h3><p className="text-sm mb-3">Add an optional note for the author. The update returns to draft.</p>
     <CommunicationDraftStatus draft={draft} />
     <textarea aria-label="Review note" data-testid="review-note-input" maxLength={500} disabled={draft.busy || draft.pending} value={form.review_note} onChange={e => setForm({ review_note: e.target.value })} rows={4} className="w-full border rounded-lg p-3" />

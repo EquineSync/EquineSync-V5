@@ -74,7 +74,7 @@ function ImportWorkspace({ user, barn }) {
           value={kind}
           disabled={switching}
           onChange={(e) => chooseKind(e.target.value)}
-          className="w-full md:w-80 bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-sm text-equine-silver focus:border-equine-lilac outline-none"
+          className="w-full md:w-80 bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-sm text-equine-inkMuted focus:border-equine-lilac outline-none"
         >
           {kinds.filter((k) => k.status === "active").map((k) => (
             <option key={k.kind} value={k.kind}>{k.label}</option>
@@ -82,7 +82,7 @@ function ImportWorkspace({ user, barn }) {
         </select>
         {current && (
           <div className="mt-3 text-sm text-equine-inkMuted" data-testid="bulk-import-columns">
-            <span className="text-equine-silver">Columns:</span> {current.columns.join(", ")}
+            <span className="text-equine-inkMuted">Columns:</span> {current.columns.join(", ")}
             {current.note && <div className="mt-1 text-equine-inkMuted">{current.note}</div>}
             {current.setup_role_required && <div className="mt-1 text-equine-inkMuted">Requires an owner, manager or admin account.</div>}
           </div>
@@ -112,7 +112,7 @@ function ImportWorkspace({ user, barn }) {
           <div className="label-eyebrow mb-2">Not Imported in Bulk</div>
           {deferred.map((k) => (
             <div key={k.kind} className="text-sm text-equine-inkMuted">
-              <span className="text-equine-silver">{k.label}.</span> {k.note}
+              <span className="text-equine-inkMuted">{k.label}.</span> {k.note}
             </div>
           ))}
         </Card>

@@ -168,7 +168,7 @@ function DownloadWorkspace() {
     }
   };
 
-  return <section className="mb-8 rounded-2xl border border-equine-hairline bg-white p-5" aria-labelledby="report-downloads-title">
+  return <section className="mb-8 rounded-2xl border border-equine-hairline bg-equine-surface p-5" aria-labelledby="report-downloads-title">
     <h2 id="report-downloads-title" className="font-display text-3xl text-equine-ink">Report Downloads</h2>
     <p className="mt-2 text-sm text-equine-inkMuted">Download records for the current facility. Each file includes only sources your account can read.</p>
     {locked ? <p role="status" className="mt-3">Report downloads are locked. Reopen after signing in.</p>
