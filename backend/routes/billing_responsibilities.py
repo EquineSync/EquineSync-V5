@@ -264,6 +264,10 @@ def build_router(*, db, get_current_user):
             'acceptance_statement': 'I reviewed and accept responsibility for the listed services and terms'}})
         if not result.matched_count:
             raise HTTPException(409, 'Responsibility changed; review the current version')
+        # Turning 18 PR 3 (#1672): the rider's own acceptance may end a guardian link (IDENTITY_FEATURES=
+        # billing_takeover_ends_link); the acceptance stands whatever that finds.
+        from core import billing_takeover
+        await billing_takeover.after_acceptance(db, barn_id=row.get('barn_id'), payer_user_id=user['id'])
         return await db[br.COLLECTION].find_one(scope, {'_id': 0})
 
     @router.post('/billing/responsibilities/{assignment_id}/revoke')

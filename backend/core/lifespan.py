@@ -842,6 +842,16 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 except Exception:
                     logger.exception("Adulthood transition sweep failed")
                     runtime_state.mark_job_failure("adulthood_transition")
+                try:
+                    # Turning 18 PR 3 (#1672): links whose rider took over the billing before an acceptance hook
+                    # ran, or whose read failed; a no-op unless IDENTITY_FEATURES names billing_takeover_ends_link.
+                    from core.billing_takeover import sweep as takeover_sweep
+                    takeover_counts = await takeover_sweep(db)
+                    if any(takeover_counts.values()):
+                        logger.info("Billing takeover sweep: %s", takeover_counts)
+                except Exception:   # reported against the loop's own job
+                    logger.exception("Billing takeover sweep failed")
+                    runtime_state.mark_job_failure("adulthood_transition")
                 await asyncio.sleep(60 * 60)
 
         if os.environ.get("DISABLE_ADULTHOOD_TRANSITION", "").lower() not in ("1", "true", "yes"):
