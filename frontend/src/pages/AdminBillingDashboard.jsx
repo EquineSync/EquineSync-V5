@@ -457,7 +457,7 @@ function SubscriptionDetailDrawer({ subscriptionId, onClose }) {
     >
       <div className="absolute inset-0 bg-equine-ink/20" />
       <div
-        className="relative w-full max-w-2xl bg-equine-elevated h-full overflow-y-auto p-8 shadow-2xl"
+        className="relative w-full max-w-2xl bg-equine-surface h-full overflow-y-auto p-8 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-6">

@@ -30,7 +30,7 @@ export default function AdminMonitoringProof() {
         </h1>
       </div>
 
-      <section className="bg-white rounded-xl border border-equinesync-graphite/10 p-5 space-y-4">
+      <section className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-5 space-y-4">
         <dl className="grid gap-3 text-[14px] text-equinesync-graphite/75">
           <div className="flex items-center justify-between gap-4">
             <dt>Sentry SDK</dt>

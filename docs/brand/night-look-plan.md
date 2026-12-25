@@ -73,17 +73,26 @@ It does not wait for the new menu. Each step is its own pull request, or a few.
    the 30 hex uses in code to named colors. Charts take their colors from the same names. A test fails any new
    `bg-white` or hex color in signed-in screens. Proof: every existing test and the screen-by-screen comparison
    show no visible change in Lilac, Blue-gray and Lagoon.
+
+   The Admin Portal's last piece of this step is its own color family. Its text, borders and menu use the
+   `equinesync-*` names (graphite, slate, frost, lilac), fixed hex values in `tailwind.config.js` that no look sets.
+   Counted 25 Dec 2026, with test files left out: 1,367 uses in 47 admin files, and 11 in `MonitoringProof.jsx` and
+   `PrivacyNudge.jsx`. After the white panels, split the family by role (text, ground, border, accent) with today's
+   hex as each fallback, so nothing changes on screen. Graphite is both text and a dark ground, so each needs its own
+   setting: at night the menu can stay dark while the text turns light. The same change makes the fixed-color test
+   count these names.
 2. **Add the Night look, not yet offered.**
    An `html[data-look="night"]` block with the colors above, and the on-dark logo in the menu. Extend
    `lib/looks.test.js` so every Night color pair is measured (4.5:1 text, 3:1 large text, icons and controls).
+   Both include the Admin Portal's roles from step 1.
    Not in `LOOKS` yet, so nobody can choose it.
 3. **Check every screen in Night, then offer it.**
    Go through every signed-in screen, each dialog, menu, chart, empty state, error, and the offline and "saved on
    this device" states, on a phone and a computer. Photos keep their own colors. The Admin Portal (`pages/admin`,
-   `AdminSidebar.jsx`) takes the Night look too (founder, 20 Dec 2026): it sets no look today, so step 1 covers its 37
-   files and this step makes it read the person's look. Then add Night to `LOOKS`, so it appears in Settings and at
-   first sign-in, and update Screens at Night to point to it. The founder approves the screen set before this step
-   lands.
+   `AdminSidebar.jsx`) takes the Night look too (founder, 20 Dec 2026): it sets no look today. Step 1 moves its white
+   panels and its own color family to look settings, and this step makes it read the person's look. Then add Night
+   to `LOOKS`, so it appears in Settings and at first sign-in, and update Screens at Night to point to it. The
+   founder approves the screen set before this step lands.
 
 ## Decided
 

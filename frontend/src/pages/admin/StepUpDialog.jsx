@@ -65,7 +65,7 @@ export default function StepUpDialog({ onClose, onVerified, requestConfig }) {
               autoComplete="one-time-code"
               aria-label="Authenticator code"
               data-testid="admin-step-up-code"
-              className="w-full rounded-lg border border-equinesync-graphite/20 bg-white px-3 py-2.5 text-[15px] tracking-widest outline-none focus:border-equinesync-slate"
+              className="w-full rounded-lg border border-equinesync-graphite/20 bg-equine-surface px-3 py-2.5 text-[15px] tracking-widest outline-none focus:border-equinesync-slate"
               value={code}
               onChange={(e) => setCode(e.target.value)}
               placeholder="123456"
