@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+from datetime import timezone
 
 import httpx
 import pytest
@@ -75,7 +76,8 @@ def evening_doses(client, isolated_app_database, clock):  # noqa: F811
         _task(db, tid, due, category="medication")
         db.tasks.update_one({"id": tid}, {"$set": {"template_id": plan, "window_end": task_engine.iso(closes)}})
     swept = client.portal.call(functools.partial(
-        care_lifecycle.sweep_missed_care, app_db, tenant_id="default", now=_at(15, 45), barn_id=BARN))
+        care_lifecycle.sweep_missed_care, app_db, tenant_id="default", now=_at(15, 45).astimezone(timezone.utc),
+        barn_id=BARN))   # the sweep compares window_end as UTC ISO text
     assert swept == 1
     return db, headers, db.tasks.find_one({"id": "recorded"})["missed_at"]
 
