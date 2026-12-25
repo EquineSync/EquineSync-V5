@@ -553,7 +553,7 @@ def test_an_adults_request_does_not_wait_for_a_guardian_who_can_no_longer_review
     if gone == "link":
         db.guardian_links.update_one({"id": "gl_sp_teen"}, {"$set": {"status": "revoked"}})
     else:
-        db.users.update_one({"id": "guardian_gr"}, {"$set": {"account_status": "terminated"}})
+        db.users.update_one({"id": "guardian_gr"}, {"$set": {"account_status": "deleted"}})
     entry = staff_entry(client, event, "r_teen")
     minor = admit(client, event, entry, "n18-minor")  # a minor's request always waits for a guardian
     assert minor.status_code == 409 and code(minor) == "guardian_review_required"
