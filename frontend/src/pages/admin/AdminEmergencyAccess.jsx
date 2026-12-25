@@ -52,7 +52,7 @@ const noticeOf = (grant) => {
 const openerOf = (grant, userId) => (grant.operator_user_id === userId ? "Opened by you" : `Opened by ${grant.operator_user_id}`);
 
 const Section = ({ title, children, testId }) => (
-  <section className="rounded-xl border border-equinesync-graphite/15 bg-white p-4" data-testid={testId}>
+  <section className="rounded-xl border border-equinesync-graphite/15 bg-equine-surface p-4" data-testid={testId}>
     <div className="text-[14px] tracking-[0.2em] uppercase text-equinesync-graphite/75 mb-2">{title}</div>
     {children}
   </section>

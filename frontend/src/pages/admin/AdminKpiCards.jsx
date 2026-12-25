@@ -110,7 +110,7 @@ const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (
     className={`rounded-xl border p-5 ${
       accent
         ? "border-equinesync-slate/30 bg-equinesync-slate text-equinesync-frost"
-        : "border-equinesync-graphite/10 bg-white text-equinesync-graphite"
+        : "border-equinesync-graphite/10 bg-equine-surface text-equinesync-graphite"
     }`}
   >
     <div className="flex items-start justify-between gap-3">
@@ -149,7 +149,7 @@ const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (
 );
 
 const SkeletonCard = () => (
-  <div className="rounded-xl border border-equinesync-graphite/10 bg-white p-5 animate-pulse min-h-[120px]">
+  <div className="rounded-xl border border-equinesync-graphite/10 bg-equine-surface p-5 animate-pulse min-h-[120px]">
     <div className="h-3 w-24 bg-equinesync-graphite/10 rounded mb-4" />
     <div className="h-8 w-20 bg-equinesync-graphite/10 rounded" />
   </div>
@@ -167,7 +167,7 @@ export default function AdminKpiCards({ kpis, loading, error }) {
     return (
       <div
         data-testid="admin-kpi-error"
-        className="rounded-xl border border-equinesync-graphite/10 bg-white p-5 text-[14px] text-equinesync-graphite/70"
+        className="rounded-xl border border-equinesync-graphite/10 bg-equine-surface p-5 text-[14px] text-equinesync-graphite/70"
       >
         Could not load KPIs. The dashboard is read-only; try refreshing in a moment.
       </div>
