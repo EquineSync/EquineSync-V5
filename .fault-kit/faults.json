@@ -1,0 +1,235 @@
+{
+ "head": "02e22d0c48918899dbf46db25563f213f9958e1c",
+ "jest_files": [
+  "src/pages/MyBills.guardianNotice.test.jsx",
+  "src/pages/TrainerBillingAgreements.guardianNotice.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_guardian_access_notice.py"
+ ],
+ "tests": {
+  "shown": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_access_notice.py",
+   "name": "test_an_adult_rider_with_an_active_guardian_link_here_is_shown_the_line"
+  },
+  "off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_access_notice.py",
+   "name": "test_with_the_switch_off_the_line_is_not_shown"
+  },
+  "parent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_access_notice.py",
+   "name": "test_a_parent_accepting_is_not_shown_the_line"
+  },
+  "barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_access_notice.py",
+   "name": "test_a_link_at_another_barn_does_not_show_the_line"
+  },
+  "ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_access_notice.py",
+   "name": "test_an_ended_link_does_not_show_the_line"
+  },
+  "minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_access_notice.py",
+   "name": "test_only_an_adult_rider_is_shown_the_line[minor_13_to_17]"
+  },
+  "mb_told": {
+   "runner": "jest",
+   "file": "src/pages/MyBills.guardianNotice.test.jsx",
+   "name": "the rider is told before accepting when the server says the line is true here"
+  },
+  "mb_no": {
+   "runner": "jest",
+   "file": "src/pages/MyBills.guardianNotice.test.jsx",
+   "name": "the line is not shown when the server says it isn't true here"
+  },
+  "mb_fail": {
+   "runner": "jest",
+   "file": "src/pages/MyBills.guardianNotice.test.jsx",
+   "name": "a failed read hides the line and the rider can still accept"
+  },
+  "mb_none": {
+   "runner": "jest",
+   "file": "src/pages/MyBills.guardianNotice.test.jsx",
+   "name": "with nothing to review, the line is not asked for"
+  },
+  "tb_told": {
+   "runner": "jest",
+   "file": "src/pages/TrainerBillingAgreements.guardianNotice.test.jsx",
+   "name": "the rider is told before accepting when the server says the line is true here"
+  },
+  "tb_no": {
+   "runner": "jest",
+   "file": "src/pages/TrainerBillingAgreements.guardianNotice.test.jsx",
+   "name": "the line is not shown when the server says it isn't true here"
+  },
+  "tb_none": {
+   "runner": "jest",
+   "file": "src/pages/TrainerBillingAgreements.guardianNotice.test.jsx",
+   "name": "with no version waiting on this payer, the line is not asked for"
+  }
+ },
+ "controls": [
+  {
+   "id": "S1",
+   "file": "backend/core/billing_takeover.py",
+   "old": "# Asked once for each guardian at each barn, before anything is written: a read that raises ends nothing.",
+   "new": "# (self-test) Asked once for each guardian at each barn, before anything is written: a read that raises ends nothing.",
+   "test": "shown",
+   "expect": "passed"
+  },
+  {
+   "id": "S2",
+   "file": "backend/core/billing_takeover.py",
+   "old": "REASON = \"rider_took_over_billing\"",
+   "new": "REASON = ((\"rider_took_over_billing\"",
+   "test": "shown",
+   "expect": "not run"
+  },
+  {
+   "id": "S3",
+   "file": "backend/core/billing_takeover.py",
+   "old": "            return True\n    return False\n",
+   "new": "            return True\n    return True\n",
+   "test": "parent",
+   "expect": "caught"
+  },
+  {
+   "id": "S4",
+   "file": "backend/core/billing_takeover.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport re as _kit_unused\n",
+   "test": "shown",
+   "expect": "passed"
+  },
+  {
+   "id": "S5",
+   "file": "backend/core/billing_takeover.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport fault_kit_no_such_module\n",
+   "test": "shown",
+   "expect": "not run"
+  },
+  {
+   "id": "J1",
+   "file": "frontend/src/lib/guardianAccessNotice.js",
+   "old": "// A failed read hides it; accepting never waits on it.",
+   "new": "// (self-test) A failed read hides it; accepting never waits on it.",
+   "test": "mb_told",
+   "expect": "passed"
+  },
+  {
+   "id": "J2",
+   "file": "frontend/src/lib/guardianAccessNotice.js",
+   "old": "export const GUARDIAN_ACCESS_NOTICE = ",
+   "new": "export const GUARDIAN_ACCESS_NOTICE = ((",
+   "test": "mb_told",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "P1",
+   "file": "backend/core/billing_takeover.py",
+   "old": "    if not enabled() or not user_id or not barn_id:",
+   "new": "    if not user_id or not barn_id:",
+   "test": "off"
+  },
+  {
+   "id": "P2",
+   "file": "backend/core/billing_takeover.py",
+   "old": "    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION\n    for profile in await _profiles_of(db, user_id):\n",
+   "new": "    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION\n    return True\n    for profile in await _profiles_of(db, user_id):\n",
+   "test": "parent"
+  },
+  {
+   "id": "P3",
+   "file": "backend/core/billing_takeover.py",
+   "old": "{\"student_profile_id\": profile[\"id\"], \"barn_id\": barn_id, \"status\": GUARDIAN_LINK_ACTIVE}, {\"_id\": 1}):",
+   "new": "{\"student_profile_id\": profile[\"id\"], \"status\": GUARDIAN_LINK_ACTIVE}, {\"_id\": 1}):",
+   "test": "barn"
+  },
+  {
+   "id": "P4",
+   "file": "backend/core/billing_takeover.py",
+   "old": "{\"student_profile_id\": profile[\"id\"], \"barn_id\": barn_id, \"status\": GUARDIAN_LINK_ACTIVE}, {\"_id\": 1}):",
+   "new": "{\"student_profile_id\": profile[\"id\"], \"barn_id\": barn_id}, {\"_id\": 1}):",
+   "test": "ended"
+  },
+  {
+   "id": "P5",
+   "file": "backend/core/billing_takeover.py",
+   "old": "        if _adult(profile) and await db[GUARDIAN_LINK_COLLECTION]",
+   "new": "        if await db[GUARDIAN_LINK_COLLECTION]",
+   "test": "minor"
+  },
+  {
+   "id": "P6",
+   "file": "backend/routes/billing_responsibilities.py",
+   "old": "        response.headers['Cache-Control'] = 'no-store'\n        from core import billing_takeover\n        return {'show'",
+   "new": "        from core import billing_takeover\n        return {'show'",
+   "test": "shown"
+  },
+  {
+   "id": "F1",
+   "file": "frontend/src/pages/MyBills.jsx",
+   "old": "{guardianNotice && <p className=\"text-sm mt-2\" role=\"note\">{GUARDIAN_ACCESS_NOTICE}</p>}",
+   "new": "{false && <p className=\"text-sm mt-2\" role=\"note\">{GUARDIAN_ACCESS_NOTICE}</p>}",
+   "test": "mb_told"
+  },
+  {
+   "id": "F2",
+   "file": "frontend/src/pages/MyBills.jsx",
+   "old": "guardianNotice={current.guardianNotice === true}",
+   "new": "guardianNotice={true}",
+   "test": "mb_no"
+  },
+  {
+   "id": "F3",
+   "file": "frontend/src/lib/guardianAccessNotice.js",
+   "old": "  } catch {\n    return false;\n  }",
+   "new": "  } catch {\n    return true;\n  }",
+   "test": "mb_fail"
+  },
+  {
+   "id": "F4",
+   "file": "frontend/src/pages/MyBills.jsx",
+   "old": "const guardianNotice = reviews.length ? await readGuardianAccessNotice(requestConfig) : false;",
+   "new": "const guardianNotice = await readGuardianAccessNotice(requestConfig);",
+   "test": "mb_none"
+  },
+  {
+   "id": "F5",
+   "file": "frontend/src/pages/TrainerBillingAgreements.jsx",
+   "old": "{guardianNotice && <p className=\"text-sm\" role=\"note\">{GUARDIAN_ACCESS_NOTICE}</p>}",
+   "new": "{false && <p className=\"text-sm\" role=\"note\">{GUARDIAN_ACCESS_NOTICE}</p>}",
+   "test": "tb_told"
+  },
+  {
+   "id": "F6",
+   "file": "frontend/src/pages/TrainerBillingAgreements.jsx",
+   "old": "setGuardianNotice(show); });",
+   "new": "setGuardianNotice(true); });",
+   "test": "tb_no"
+  },
+  {
+   "id": "F7",
+   "file": "frontend/src/pages/TrainerBillingAgreements.jsx",
+   "old": "        if (awaiting) readGuardianAccessNotice",
+   "new": "        if (true) readGuardianAccessNotice",
+   "test": "tb_none"
+  },
+  {
+   "id": "F8",
+   "file": "frontend/src/lib/guardianAccessNotice.js",
+   "old": "will lose their guardian access to your account.",
+   "new": "will lose guardian access to your account.",
+   "test": "mb_told"
+  }
+ ]
+}
