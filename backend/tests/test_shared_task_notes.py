@@ -495,3 +495,55 @@ def test_the_dose_error_notice_holds_the_medicine_when_a_linked_horse_is_not_at_
 def test_the_dose_error_notice_for_one_horse_names_its_medicine_as_before(monkeypatch):
     titles = _dose_error_titles(monkeypatch, ["h-bella"], owners={"h-bella": ["owner-1"]}, vets={"h-bella": ["vet-1"]})
     assert set(titles.values()) == {f"Medication error recorded: {PER_HORSE_MEDICINE} for Bella"}
+
+
+# ---------------- who did it and who recorded it, on a shared task ----------------
+# The horse's history names the person who did each thing and who recorded it (FF-06-R003). On a task that names
+# another family's horse, either can be of that family: there the item names only barn staff and the reader, and
+# carries no account id.
+
+@pytest.fixture
+def named_history(monkeypatch):
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.HISTORICAL_ATTRIBUTION)
+
+
+def _done_by(actor, *, reported_by=None, horses=("h-olive", "h-willow")):
+    """A feed done on Bella (and Willow), saved by ``actor``; with ``reported_by``, from that member's accepted
+    report, which makes the member the one who did it and ``actor`` the one who recorded it."""
+    snap = {"title": "AM feed", "outcome": "done", **({"completion_id": "c-shared"} if reported_by else {})}
+    db = _world([{**_ev("done", "task.completed", "feed", AT, **snap), "actor_user_id": actor,
+                  "subject_horse_ids": list(horses)}])
+    next(u for u in db.users.rows if u["id"] == "wren")["full_name"] = "Wren Willowby"
+    db.users.rows += [{**MANAGER, "full_name": "Mara Manager"}, {**OLIVE, "full_name": "Olive Oakes"}]
+    if reported_by:
+        db.community_help_reports.rows.append({"id": "rep-shared", "barn_id": "barn-1", "completion_id": "c-shared",
+                                               "status": "approved", "reported_by_user_id": reported_by})
+    return db
+
+
+def test_a_shared_task_never_names_the_other_family_who_recorded_it(monkeypatch, named_history):
+    seen = _timeline(monkeypatch, _done_by("wren"), OLIVE, "h-olive")["done"]
+    assert "people" not in seen and "actor_user_id" not in seen
+    assert "wren" not in str(seen).lower()
+
+
+def test_a_shared_task_never_names_the_other_family_who_did_it_by_report(monkeypatch, named_history):
+    seen = _timeline(monkeypatch, _done_by("mgr-1", reported_by="wren"), OLIVE, "h-olive")["done"]
+    assert seen["people"] == {"recorded_by": "Mara Manager"} and "actor_user_id" not in seen
+    assert "wren" not in str(seen).lower()
+
+
+@pytest.mark.parametrize("actor, reported_by, people", [
+    ("mgr-1", None, {"by": "Mara Manager"}),
+    ("olive", None, {"by": "Olive Oakes"}),
+    ("mgr-1", "olive", {"done_by": "Olive Oakes", "recorded_by": "Mara Manager"}),
+])
+def test_a_shared_task_still_names_barn_staff_and_the_reader(monkeypatch, named_history, actor, reported_by, people):
+    seen = _timeline(monkeypatch, _done_by(actor, reported_by=reported_by), OLIVE, "h-olive")["done"]
+    assert seen["people"] == people and "actor_user_id" not in seen
+
+
+def test_a_task_on_her_horse_alone_names_whoever_did_it_as_before(monkeypatch, named_history):
+    seen = _timeline(monkeypatch, _done_by("wren", horses=("h-olive",)), OLIVE, "h-olive")["done"]
+    assert seen["people"] == {"by": "Wren Willowby"} and seen["actor_user_id"] == "wren"

@@ -1857,12 +1857,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         may = await scope.may_read(db, user["id"], barn_id, items, horse_field="subject_horse_ids",
                                    own=await barn_scope.own_horse_ids(db, user, barn_id))
         # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
-        views = []
+        views, held = [], set()
         for e in items:
             part = scope.in_part(e, may, horse_field="subject_horse_ids")
             seen = owner_timeline_view(e, show_notes=notes and wide, in_part=part)
             if part:   # the other family's horses go unnamed, by id too (core/task_event_scope)
                 seen["subject_horse_ids"] = scope.readable_ids(e, may, horse_field="subject_horse_ids")
+                held.add(e.get("id"))
             views.append(seen)
         out = _page(timeline_order([*views, *joined]), span, cap, unread)
         if named:
@@ -1870,6 +1871,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             # The owner side reads a name, never the account: a history item gave its recorder only to be named.
             out["items"] = [{k: v for k, v in e.items() if k != "actor_user_id"} if str(e.get("id") or "").startswith("identity-")
                             else e for e in out["items"]]
+        if held:   # who did and who recorded a shared task can be the other family: only staff and the reader are named
+            out["items"] = await scope.part_people(db, out["items"], held, barn_id=barn_id, reader_id=user.get("id"),
+                                                   kinds=named_kinds if named else ())
         out["barn_timezone"] = zone.key   # days and times read on the barn's clock, as the dates are filtered (C82)
         if wide and care_note_release.enabled():
             out["notes_available"] = True  # said only when true: a dormant response is shaped as before
