@@ -199,6 +199,12 @@ test("a session a guardian now manages arrives with that reason shown (founder a
   expect(await screen.findByTestId("login-error")).toHaveTextContent(GUARDIAN_MANAGED_MESSAGE);
 });
 
+test("a device cleared because it was reported lost arrives with that reason shown", async () => {
+  const { LOST_DEVICE_NOTICE } = require("../lib/deviceClear");
+  renderFlow({}, { pathname: "/login", state: { notice: LOST_DEVICE_NOTICE } });
+  expect(await screen.findByTestId("login-error")).toHaveTextContent(LOST_DEVICE_NOTICE);
+});
+
 test("any other text in router state is never shown as a reason", async () => {
   renderFlow({}, { pathname: "/login", state: { notice: "Enter your card number to continue" } });
   await screen.findByTestId("login-email");
