@@ -375,15 +375,17 @@ def test_paying_gives_no_ground_to_ask_about_a_minor_or_a_rider_of_unknown_age(c
     assert (questions(c), stored(c)) == ([], before)
 
 
-@pytest.mark.parametrize("status", ["minor_13_to_17", "under_13", "unknown"])
-def test_a_payers_open_question_closes_when_the_riders_record_is_corrected_to_not_adult(c, status):
-    """Paying is the only ground here: this payer is nobody's guardian, so nothing else about them stops the answer."""
-    profile = profiled(c)
+@pytest.mark.parametrize("status, age", [("minor_13_to_17", 15), ("under_13", 11), ("unknown", None)],
+                         ids=["minor_13_to_17", "under_13", "unknown"])
+def test_a_payers_open_question_closes_once_one_record_of_the_rider_is_not_adult(c, status, age):
+    """The rider's own record is corrected and their profile still says adult, so the agreement stands. Paying is the only
+    ground here (this payer is nobody's guardian), so nothing else about them stops the answer."""
+    profiled(c)
     _, agreement = paid_by(c)
     lesson = taught(c)
     question = ok(ask(c, agreement, lesson))["id"]
     assert [row[0] for row in open_for(c)] == [question]
-    aged(c, status, profile=profile, rider=c.rider)
+    c.db.riders.update_one({"id": c.rider}, {"$set": {"minor_status": status, "age": age}})
     before = stored(c)
     assert open_for(c) == []
     refused(answer(c, question), ANSWER_REFUSED)
