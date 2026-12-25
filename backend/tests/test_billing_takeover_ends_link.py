@@ -132,6 +132,30 @@ def test_a_horse_the_rider_only_co_owns_loses_the_ended_guardian(world, field):
     assert not_theirs.get("guardian_user_ids") == [MUM, DAD] and not_theirs.get("guardian_user_id") == MUM
 
 
+def test_a_guardian_stays_on_a_horse_shared_with_a_sibling_they_still_have_a_link_for(world):
+    """The lead on #2307, 8059940132: a guardian who still has an active link at this barn for another rider who owns
+    or co-owns the same horse (a younger sibling) stays on that horse, in both fields: their access there comes from
+    that other link. A link at another barn doesn't count, and a horse the rider owns alone loses them, as before."""
+    sibling, sibling_profile = "sib_bt", "sp_bt_sib"
+    world.student_profiles.insert_one({"id": sibling_profile, "barn_id": BARN, "minor_status": "minor_13_to_17",
+                                       "linked_user_id": sibling, "display_name": "Sky"})
+    world.guardian_links.insert_many([
+        {"id": "gl_bt_sib_mum", "barn_id": BARN, "student_profile_id": sibling_profile, "guardian_user_id": MUM,
+         "status": "active", "version": 1},
+        {"id": "gl_bt_sib_dad", "barn_id": OTHER_BARN, "student_profile_id": sibling_profile, "guardian_user_id": DAD,
+         "status": "active", "version": 1}])
+    world.horses.insert_one({"id": "h_bt_family", "barn_id": BARN, "name": "Bramble", "owner_user_id": RIDER,
+                             "secondary_owner_ids": [sibling], "guardian_user_ids": [MUM, DAD],
+                             "guardian_user_id": MUM})
+    responsibility(world)
+    out = _settle(world)
+    assert sorted(out["ended"]) == sorted(LINKS.values())
+    shared = world.horses.find_one({"id": "h_bt_family"})
+    assert shared.get("guardian_user_ids") == [MUM] and shared.get("guardian_user_id") == MUM
+    alone = world.horses.find_one({"id": "h_bt"})
+    assert alone.get("guardian_user_ids") == [] and alone.get("guardian_user_id") is None
+
+
 def test_a_guardian_who_still_pays_keeps_their_link(world):
     responsibility(world)
     responsibility(world, payer=MUM)
