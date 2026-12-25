@@ -82,7 +82,7 @@ export default function Incidents() {
   return (
     <div data-testid="incidents-page">
       <PendingWrites kinds={["incident"]} testid="incidents-pending-writes" />
-      <SyncConflictsCard title="Incident reports flagged as possible duplicates" />
+      <SyncConflictsCard title="Incident Reports Flagged as Possible Duplicates" />
       {/* G1 WS-E (HLF-115): protected reporting, read by safeguarding leads only */}
       <ProtectedReportCard className="mb-6" />
       <PageHeader
@@ -95,7 +95,7 @@ export default function Incidents() {
             data-testid="incidents-add-btn"
             className="btn-primary inline-flex items-center gap-2"
           >
-            <Plus className="w-4 h-4" /> Report incident
+            <Plus className="w-4 h-4" /> Report Incident
           </button>
         }
       />
@@ -106,7 +106,7 @@ export default function Incidents() {
           <div className="font-display text-2xl text-equine-ivory mb-1">No incidents reported</div>
           <div className="text-sm text-equine-inkMuted mb-4">A clean record is a good thing. Report any safety event — even minor — to build a trustworthy timeline.</div>
           <button onClick={() => setAddOpen(true)} data-testid="incidents-empty-add" className="btn-primary inline-flex items-center gap-2">
-            <Plus className="w-4 h-4" /> Report first incident
+            <Plus className="w-4 h-4" /> Report First Incident
           </button>
         </Empty>
       ) : (
@@ -133,7 +133,7 @@ export default function Incidents() {
               {i.medication_error && <div className="text-sm text-equine-inkMuted mt-1">Medication error: {i.medication_error.medication_name} · given {i.medication_error.dose_given || "?"}{i.medication_error.dose_expected ? `, due ${i.medication_error.dose_expected}` : ""}{i.medication_error.route ? ` · ${i.medication_error.route}` : ""}</div>}
               {i.loose_horse && <div className="text-sm text-equine-inkMuted mt-1">Loose horse: last seen {i.loose_horse.last_seen_location} · {String(i.loose_horse.containment || "unknown").replace(/_/g, " ")}</div>}
               <button type="button" onClick={() => setOpenId(openId === i.id ? null : i.id)} data-testid={`incident-open-${i.id}`} className="btn-secondary text-sm !py-1.5 !px-3 mt-3">
-                {openId === i.id ? "Close" : "Contacts, escalation and evidence"}
+                {openId === i.id ? "Close" : "Contacts, Escalation and Evidence"}
               </button>
               {openId === i.id && <IncidentDetail key={i.id} incidentId={i.id} onChanged={load} />}
             </div>
@@ -144,7 +144,7 @@ export default function Incidents() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Report incident"
+        title="Report Incident"
         eyebrow="Safety"
         fields={fields}
         endpoint="/incidents"
@@ -159,7 +159,7 @@ export default function Incidents() {
             {`${horses.find((h) => h.id === form.horse_id)?.name || "This horse"}'s owner can read this report.`}</p>}
           <IncidentDraft horseId={form.horse_id} fill={fill} />
         </>}
-        submitLabel="Save report"
+        submitLabel="Save Report"
         testidPrefix="incidents-add"
         onCreated={load}
       />
@@ -170,7 +170,7 @@ export default function Incidents() {
         onClick={() => setAddOpen(true)}
         className="fab lg:hidden"
         data-testid="incidents-fab"
-        aria-label="Report incident"
+        aria-label="Report Incident"
       >
         <Plus strokeWidth={1.8} className="w-7 h-7" />
       </button>

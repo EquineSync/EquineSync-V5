@@ -66,7 +66,7 @@ export function OwnerUpdateEditor({ horseId, update, onSuccess, openInitially = 
       {form.sensitive && <p data-testid="composer-sensitive-hint" className="text-sm">Sensitive updates go to a manager for review before owners see them.</p>}
     </fieldset>
     <div className="flex justify-end gap-2">{update && <button type="button" onClick={() => draft.recovery.guardLeave(() => toggle(false))} className="btn-secondary">Close</button>}
-      <button type="submit" disabled={draft.busy || (!draft.pending && !form.body.trim())} className="btn-primary" data-testid={update ? `edit-save-${update.id}` : "composer-submit"}>{draft.busy ? "Working…" : draft.pending ? "Check update" : update ? "Save" : "Save draft"}</button>
+      <button type="submit" disabled={draft.busy || (!draft.pending && !form.body.trim())} className="btn-primary" data-testid={update ? `edit-save-${update.id}` : "composer-submit"}>{draft.busy ? "Working…" : draft.pending ? "Check Update" : update ? "Save" : "Save Draft"}</button>
     </div>
   </form>;
 }
@@ -88,11 +88,11 @@ export function ReviewNoteEditor({ update, open, onOpen, onClose, onSuccess }) {
     if (!update.recoveryOnly || cardDone.current || (draft.recovery.status !== "completed" && !finishedCopy)) return;
     cardDone.current = true; onClose(); onSuccess();
   }, [update.recoveryOnly, draft.recovery.status, finishedCopy, onClose, onSuccess]);
-  if (!open) return <button data-testid={`review-request-changes-${update.id}`} onClick={onOpen} className="btn-secondary !py-1.5 !px-3">Request changes</button>;
+  if (!open) return <button data-testid={`review-request-changes-${update.id}`} onClick={onOpen} className="btn-secondary !py-1.5 !px-3">Request Changes</button>;
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" data-testid="review-note-modal"><div className="w-full max-w-md bg-white rounded-2xl p-6">
-    <h3 className="font-display text-xl">Request changes</h3><p className="text-sm mb-3">Add an optional note for the author. The update returns to draft.</p>
+    <h3 className="font-display text-xl">Request Changes</h3><p className="text-sm mb-3">Add an optional note for the author. The update returns to draft.</p>
     <CommunicationDraftStatus draft={draft} />
     <textarea aria-label="Review note" data-testid="review-note-input" maxLength={500} disabled={draft.busy || draft.pending} value={form.review_note} onChange={e => setForm({ review_note: e.target.value })} rows={4} className="w-full border rounded-lg p-3" />
-    <div className="flex gap-2 justify-end mt-4"><button onClick={() => draft.recovery.guardLeave(onClose)} className="btn-secondary">Close</button><button data-testid="review-note-submit" onClick={draft.submit} disabled={draft.busy} className="btn-primary">{draft.pending ? "Check review" : "Send back"}</button></div>
+    <div className="flex gap-2 justify-end mt-4"><button onClick={() => draft.recovery.guardLeave(onClose)} className="btn-secondary">Close</button><button data-testid="review-note-submit" onClick={draft.submit} disabled={draft.busy} className="btn-primary">{draft.pending ? "Check Review" : "Send Back"}</button></div>
   </div></div>;
 }

@@ -98,7 +98,7 @@ describe("where the switch is off nothing new shows", () => {
     expect(await screen.findByTestId("specialist-reports-error")).toHaveTextContent("Specialist reports could not be read again.");
     expect(screen.getByTestId("specialist-report-sir_1")).toBeInTheDocument();
     expect(within(screen.getByTestId("specialist-observation-form")).getByLabelText("What you saw, in your own words")).toHaveValue("Coughing");
-    fireEvent.click(within(screen.getByTestId("specialist-reports-error")).getByRole("button", { name: "Try again" }));
+    fireEvent.click(within(screen.getByTestId("specialist-reports-error")).getByRole("button", { name: "Try Again" }));
     await waitFor(() => expect(screen.queryByTestId("specialist-reports-error")).toBeNull());
     expect(reads).toBe(3);
   });
@@ -121,7 +121,7 @@ describe("reading a report", () => {
     expect(within(row).getByTestId("specialist-observations")).toHaveTextContent("Nasal discharge on Comet (recorded by Gale Groom)");
     expect(within(row).getByTestId("specialist-instructions"))
       .toHaveTextContent("Start a restriction: Isolate Comet. Given by Dr Vet (Veterinarian), on 2026-12-09T06:30:00+00:00, reference V-12, for Comet. Entered by Morgan Lee as given.");
-    expect(row).toHaveTextContent("Planned moves (a plan records no move; moves made are listed apart)");
+    expect(row).toHaveTextContent("Planned Moves (a plan records no move; moves made are listed apart)");
     expect(within(row).getByTestId("specialist-planned")).toHaveTextContent("Comet: Barn B to Isolation stall, planned for");
     expect(within(row).getByTestId("specialist-planned")).toHaveTextContent("A move recorded below carried it out");
     expect(within(row).getByTestId("specialist-moved"))

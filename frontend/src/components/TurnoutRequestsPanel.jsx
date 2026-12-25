@@ -114,7 +114,7 @@ export default function TurnoutRequestsPanel({ horseId }) {
   if (failed) return (
     <div role="alert" className="text-equine-inkMuted text-sm flex items-center gap-3 mb-6" data-testid="turnout-requests-failed">
       Turnout requests could not be loaded.
-      <button type="button" className="btn-secondary min-h-[44px]" onClick={load}>Try again</button>
+      <button type="button" className="btn-secondary min-h-[44px]" onClick={load}>Try Again</button>
     </div>
   );
   if (!panel) return null;
@@ -149,13 +149,13 @@ export default function TurnoutRequestsPanel({ horseId }) {
           {panel.can_set_authority && (
             <button type="button" className="btn-secondary ml-2" disabled={busy} onClick={() => setAuthority(!authority.granted)}
               data-testid="turnout-authority-toggle">
-              {authority.granted ? "Ask me before each turnout time change" : "Let the barn decide turnout time"}</button>
+              {authority.granted ? "Ask Me Before Each Turnout Time Change" : "Let the Barn Decide Turnout Time"}</button>
           )}
         </div>
       )}
       {panel.may_ask.length > 0 && !form && (
         <button type="button" className="btn-secondary mb-3" onClick={startAsk} data-testid="turnout-request-new">
-          {panel.may_ask.length === 1 && panel.may_ask[0].field === "turnout_schedule" ? "Request a turnout time change" : "Request a turnout change"}
+          {panel.may_ask.length === 1 && panel.may_ask[0].field === "turnout_schedule" ? "Request a Turnout Time Change" : "Request a Turnout Change"}
         </button>
       )}
       {form && (
@@ -181,7 +181,7 @@ export default function TurnoutRequestsPanel({ horseId }) {
                 data-testid="turnout-request-value" />
             )}
           </label>
-          <button type="submit" className="btn-primary" disabled={busy || !form.value.trim()} data-testid="turnout-request-send">Send request</button>
+          <button type="submit" className="btn-primary" disabled={busy || !form.value.trim()} data-testid="turnout-request-send">Send Request</button>
           <button type="button" className="btn-secondary" onClick={() => setForm(null)}>Cancel</button>
         </form>
       )}
