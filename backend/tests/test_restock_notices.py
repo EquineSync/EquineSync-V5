@@ -189,7 +189,7 @@ def test_a_requester_from_another_barn_is_told_which_barn_it_is_about(client, db
     sent = []
     dispatch(sent)
     bell = only(bells(db, "guest_rstn"))
-    assert bell["barn_id"] == BARN
+    assert bell.get("barn_id") == BARN
     assert bell["title"] == "Notice Barn: Restock Request Declined"
     assert bell["summary"] == "Notice Barn: Your request for Broom was declined. Reason: Duplicate"
 
@@ -383,6 +383,9 @@ def test_a_notice_that_cannot_be_written_leaves_the_decision_and_its_reply_as_th
     def broken(*_args, **_kwargs):
         raise RuntimeError("notice words unavailable")
     monkeypatch.setattr(restock_notices, "summary", broken)
+    # A server error comes back as the reply it would be (500), not raised into the test, so this test's own asserts
+    # decide; the session's shared client is restored after the test.
+    monkeypatch.setattr(client._transport, "raise_server_exceptions", False)
     row = raise_(client, MGR2)
     declined = act(client, row, "decline", reason="Duplicate")
     assert declined.status_code == 200 and declined.json()["status"] == "declined"
