@@ -156,6 +156,27 @@ def test_a_guardian_stays_on_a_horse_shared_with_a_sibling_they_still_have_a_lin
     assert alone.get("guardian_user_ids") == [] and alone.get("guardian_user_id") is None
 
 
+@pytest.mark.parametrize("field", ["owner_id", "primary_owner_id"])
+def test_a_horse_the_rider_owns_through_either_other_owner_field_loses_the_ended_guardian(world, field):
+    """The lead on #2307, 8061504833: every owner field counts, the single ones too (leasee_grants.OWNER_FIELDS)."""
+    world.horses.insert_one({"id": "h_bt_owner", "barn_id": BARN, "name": "Ash", field: RIDER,
+                             "guardian_user_ids": [MUM, DAD], "guardian_user_id": MUM})
+    responsibility(world)
+    _settle(world)
+    horse = world.horses.find_one({"id": "h_bt_owner"})
+    assert horse.get("guardian_user_ids") == [] and horse.get("guardian_user_id") is None
+
+
+def test_a_horse_at_another_barn_keeps_its_guardians(world):
+    """The lead on #2307, 8061504833: ending a link at this barn changes only this barn's horses."""
+    world.horses.insert_one({"id": "h_bt_away", "barn_id": OTHER_BARN, "name": "Rook", "owner_user_id": RIDER,
+                             "guardian_user_ids": [MUM, DAD], "guardian_user_id": MUM})
+    responsibility(world)
+    assert sorted(_settle(world)["ended"]) == sorted(LINKS.values())
+    away = world.horses.find_one({"id": "h_bt_away"})
+    assert away.get("guardian_user_ids") == [MUM, DAD] and away.get("guardian_user_id") == MUM
+
+
 def test_a_guardian_who_still_pays_keeps_their_link(world):
     responsibility(world)
     responsibility(world, payer=MUM)
@@ -244,6 +265,35 @@ def test_a_write_that_fails_before_the_link_ends_leaves_it_active_for_the_next_t
     monkeypatch.setattr(collection, "update_many", real)
     assert sorted(_settle(world)["ended"]) == sorted(LINKS.values())
     assert _consent(world, MUM) == _consent(world, DAD) == "revoked"
+
+
+def test_a_notice_that_fails_after_the_revoke_is_sent_by_the_next_sweep_once(world, monkeypatch):
+    """The lead on #2307, 8061504833: the revoke marks the link as owing its notices and audit row; a failure after it
+    leaves the mark, and the sweep finishes it. The notice ids are fixed and the audit row is named at the revoke, so
+    each person is told once and each ended link is audited once."""
+    from core import adulthood
+    _on(monkeypatch)
+    responsibility(world)
+    real = adulthood._notify
+
+    async def broken(*args, **kwargs):
+        raise ConnectionError("notice store down")
+
+    monkeypatch.setattr(adulthood, "_notify", broken)
+    with pytest.raises(ConnectionError):
+        _settle(world)
+    revoked = [guardian for guardian in (MUM, DAD) if _ended(world, guardian)]
+    assert len(revoked) == 1 and _link(world, revoked[0]).get("notice_owed") is True
+    assert _notices(world, MUM) == _notices(world, DAD) == _notices(world, RIDER) == []
+    monkeypatch.setattr(adulthood, "_notify", real)
+    _run(world, lambda m: bt.sweep(m))
+    _run(world, lambda m: bt.sweep(m))
+    assert _ended(world, MUM) and _ended(world, DAD)
+    assert _notices(world, MUM) == _notices(world, DAD) == [(GUARDIAN_TITLE, GUARDIAN_SUMMARY)]
+    assert len(_notices(world, RIDER)) == 2
+    assert all("notice_owed" not in _link(world, guardian) for guardian in (MUM, DAD))
+    rows = list(world.audit_log.find({"action": bt.AUDIT_ACTION}, {"_id": 0}))
+    assert sorted(r["resource_id"] for r in rows) == sorted(LINKS.values())
 
 
 def test_settling_again_changes_nothing_and_tells_nobody_twice(world):
@@ -419,6 +469,21 @@ def test_the_sweep_counts_a_failed_read_and_comes_back_to_it_first(world, monkey
     assert (first["checked"], first["unknown"], first["ended"]) == (2, 1, 0)
     monkeypatch.setattr(rider_billing, "guardian_stops", real)
     assert _run(world, lambda m: bt.sweep(m, limit=1))["ended"] == 2
+    assert _ended(world, MUM) and _ended(world, DAD)
+
+
+def test_a_pass_reaches_an_adult_rider_however_many_minors_have_links(world, monkeypatch):
+    """The lead on #2307, 8061504833: only adult riders' profiles take a place in a pass; an unknown age counts as a
+    minor. The minors' ids sort ahead of the rider's, so a pass that counted them would never reach the rider."""
+    _on(monkeypatch)
+    responsibility(world)
+    for n, status in enumerate(["minor_13_to_17", "under_13", None]):
+        world.student_profiles.insert_one({"id": f"sp_aa_minor{n}", "barn_id": BARN, "minor_status": status,
+                                           "display_name": f"Kid {n}"})
+        world.guardian_links.insert_one({"id": f"gl_aa_minor{n}", "barn_id": BARN, "guardian_user_id": MUM,
+                                         "student_profile_id": f"sp_aa_minor{n}", "status": "active", "version": 1})
+    counts = _run(world, lambda m: bt.sweep(m, limit=2))
+    assert (counts["checked"], counts["ended"]) == (1, 2)
     assert _ended(world, MUM) and _ended(world, DAD)
 
 
