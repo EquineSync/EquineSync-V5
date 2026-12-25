@@ -178,8 +178,10 @@ class _Probe:
             "logging": logging,
             # FF-43-R004: the switch (IDENTITY_FEATURES=audit_context) and the request's server-made correlation id.
             "os": SimpleNamespace(environ=self.env),
+            # No request here passes a platform gate, so no row is filed with the platform.
             "core.logging_config": SimpleNamespace(
-                audit_correlation_var=ContextVar("_dunning_test_audit_correlation", default=None)),
+                audit_correlation_var=ContextVar("_dunning_test_audit_correlation", default=None),
+                platform_gated=lambda: False),
             "core.db": SimpleNamespace(db=self.original_store),
             "core.tenancy": SimpleNamespace(PRIMARY_BARN_ID="synthetic-primary",
                                              resolve_barn_id=lambda user: user.get("barn_id")),

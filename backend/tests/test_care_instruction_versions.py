@@ -150,6 +150,7 @@ def private_sources():
             # audit_context off, so the factory builds exactly the row it built before.
             module.os = SimpleNamespace(environ={})
             module.audit_correlation_var = ContextVar("_w1_audit_correlation", default=None)
+            module.platform_gated = lambda: False   # no platform gate passes here
             replaced = lambda n: ((isinstance(n, ast.Import) and [a.name for a in n.names] == ["os"])
                                   or (isinstance(n, ast.ImportFrom) and n.module == "core.logging_config"))
             for node in tree.body:
