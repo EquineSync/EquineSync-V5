@@ -44,7 +44,7 @@ export const serverText = (error, fallback) => {
 export const newRequestId = () => globalThis.crypto?.randomUUID?.() || `cor-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 
 const Label = ({ children, testid }) => <span data-testid={testid}
-  className="text-sm tracking-[0.06em] uppercase px-2 py-0.5 rounded border border-equine-silver/25 text-equine-inkMuted">{children}</span>;
+  className="text-sm tracking-[0.06em] uppercase px-2 py-0.5 rounded border border-equine-inkMuted/25 text-equine-inkMuted">{children}</span>;
 
 export function StatusLabel({ item }) {
   return <Label testid={`care-request-status-${item.id}`}>{STATUS_LABELS[item.status] || String(item.status || "Status not given")}</Label>;

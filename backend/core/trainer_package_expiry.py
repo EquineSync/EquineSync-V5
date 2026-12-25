@@ -258,7 +258,8 @@ def expired_out(purchase: Dict[str, Any]) -> int:
     return int(purchase.get("forfeited_credits") or 0) + int(purchase.get("refund_due_credits") or 0)
 
 
-def returned_credit(purchase: Dict[str, Any], *, lesson_id: str, at: str) -> Optional[Dict[str, Any]]:
+def returned_credit(purchase: Dict[str, Any], *, lesson_id: str, at: str,
+                    reason: str = "lesson_reopened") -> Optional[Dict[str, Any]]:
     """Where a credit goes when a lesson that spent it is undone after expiry was
     applied: it is an expired credit, so it follows the purchase's own at-expiry
     terms instead of rejoining the balance. Returns the extra update operators, or
@@ -269,7 +270,8 @@ def returned_credit(purchase: Dict[str, Any], *, lesson_id: str, at: str) -> Opt
     for an earlier entry (its single slot is never overwritten; the trainer confirms every held
     entry together anyway). A purchase already settled ("refunded") goes back to the held
     refund-due state, "depleted", never "active": the credit is expired and must not be spent.
-    The caller applies these operators verbatim in its own transaction, merging "$set" keys."""
+    The caller applies these operators verbatim in its own transaction, merging "$set" keys. ``reason`` says why the
+    credit came back: a lesson reopened, or a late cancel's credit returned (FF-14-R007 b)."""
     if (purchase.get("expiry_applied_key") != expiry_key(purchase)
             or purchase.get("expiry_outcome") not in (FORFEITED, REFUND_DUE, NOTHING_LEFT)):
         return None  # before this expiry was applied: the credit rejoins the balance, as always
@@ -279,7 +281,7 @@ def returned_credit(purchase: Dict[str, Any], *, lesson_id: str, at: str) -> Opt
     if terms.get("at_expiry") == "refund":
         ops = {"$inc": {"refund_due_credits": 1},
                "$push": {"refund_due": {**entry, "refund_form": terms.get("refund_form"), "state": "due",
-                                        "reason": "lesson_reopened"}}}
+                                        "reason": reason}}}
         sets = {}
         # A notice still owed for an entry already settled (confirmed before the resend) is
         # moot: the new entry takes the slot. One owed for a held entry, or whose entry cannot
@@ -292,4 +294,4 @@ def returned_credit(purchase: Dict[str, Any], *, lesson_id: str, at: str) -> Opt
         if sets:
             ops["$set"] = sets
         return ops
-    return {"$inc": {"forfeited_credits": 1}, "$push": {"credit_forfeits": {**entry, "actor": "lesson_reopened"}}}
+    return {"$inc": {"forfeited_credits": 1}, "$push": {"credit_forfeits": {**entry, "actor": reason}}}

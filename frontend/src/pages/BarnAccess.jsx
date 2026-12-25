@@ -14,7 +14,7 @@ import { activeBarn } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 const TONE = { pending: "warning", approved: "success", declined: "neutral", withdrawn: "neutral" };
 const STATUS = { pending: "Waiting for the barn", approved: "Approved", declined: "Declined", withdrawn: "Withdrawn" };
 const label = (v) => String(v || "").replace(/_/g, " ");
@@ -97,7 +97,7 @@ function BarnAccessPage() {
       {creationReceipts.filter(notReleased).length>0 && <Card><h3>Facility creation activity</h3>{creationReceipts.filter(notReleased).map(receipt=><p key={receipt.request_id}>{receipt.state==="completed" ? "Creation confirmed. The original private input remains retained." : "Creation outcome is awaiting confirmation; do not create another facility."}</p>)}{access.barn&&creationReceipts.some(receipt=>receipt.state==="completed")&&<button type="button" className="btn-primary" onClick={()=>navigate(SETUP_ROUTE)}>Continue facility setup</button>}</Card>}
       {access.can_create_barn && (
         <Card data-testid="barn-access-create"><CareEditorStatus editor={creation} />
-          <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Building2 className="w-5 h-5 text-equine-lilac" /> Create my barn</h3>
+          <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><Building2 className="w-5 h-5 text-equine-lilac" /> Create my barn</h3>
           <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">You become the barn's manager and set it up from there. You can invite staff, owners and riders once it exists.</p>
           <form onSubmit={create}><fieldset disabled={busy || creation.busy || creation.pending || creation.locked} className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
             <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Barn name</div>
@@ -113,7 +113,7 @@ function BarnAccessPage() {
 
       {access.can_request_to_join && (
         <Card className="mt-6" data-testid="barn-access-join">
-          <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Search className="w-5 h-5 text-equine-lilac" /> Ask to join a barn</h3>
+          <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><Search className="w-5 h-5 text-equine-lilac" /> Ask to join a barn</h3>
           <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">Search by the barn's name. The barn's management approves or declines; you join as {label(user?.role) || "a member"} only once they approve.</p>
           <fieldset disabled={editor.busy || editor.pending || editor.locked}><form onSubmit={search} className="mt-4 flex gap-2 flex-wrap items-end">
             <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Barn name (3 letters or more)</div>
@@ -127,7 +127,7 @@ function BarnAccessPage() {
                 <input value={message} onChange={(e) => setMessage(e.target.value)} maxLength={500} className={input} data-testid="barn-access-message" /></label>
               {results.map((b) => (
                 <div key={b.id} className="py-2.5 hairline flex items-center justify-between gap-3" data-testid={`barn-access-result-${b.id}`}>
-                  <div className="text-[15px] text-equine-ivory">{b.name}{b.facility_type ? <span className="text-equine-inkMuted text-sm"> · {label(b.facility_type)}</span> : null}</div>
+                  <div className="text-[15px] text-equine-ink">{b.name}{b.facility_type ? <span className="text-equine-inkMuted text-sm"> · {label(b.facility_type)}</span> : null}</div>
                   <button type="button" disabled={editor.disabled} onClick={() => ask(b)} className="btn-primary !py-1.5 !px-3 text-sm" data-testid={`barn-access-ask-${b.id}`}>Ask to join</button>
                 </div>
               ))}
@@ -147,7 +147,7 @@ function BarnAccessPage() {
 
       {access.requests.length > 0 && (
         <Card className="mt-6" data-testid="barn-access-requests">
-          <h3 className="font-display text-2xl text-equine-ivory">My requests</h3>
+          <h3 className="font-display text-2xl text-equine-ink">My requests</h3>
           {access.requests.map((r) => (
             <div key={r.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`barn-access-request-${r.id}`}>
               <div className="text-[15px] text-equine-ink">{r.barn_name}{r.decline_reason ? <span className="text-equine-inkMuted"> · {r.decline_reason}</span> : null}

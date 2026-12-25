@@ -85,7 +85,7 @@ test("a roster is for one selected date, with booked and waiting names in separa
   expect(await card.findByRole("list", { name: "Booked riders" })).toHaveTextContent("Ada A.");
   const waiting = within(card.getByRole("list", { name: "Waitlist order" }));
   expect(waiting.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Bea B.", "Cal C."]);
-  expect(card.queryByRole("button", { name: "Hold weekly" })).toBeNull();
+  expect(card.queryByRole("button", { name: "Hold Weekly" })).toBeNull();
   expect(card.queryByText(/For every rider|Amberly|Birch/)).toBeNull();
   readRoster = (requested) => reply({ ...roster, date: requested, booked_count: 0, waitlist_count: 0, booked: [], waitlist: [] });
   await act(async () => { fireEvent.change(field, { target: { value: nextDate } }); });
@@ -153,12 +153,12 @@ test("a failed refresh clears previously visible names until a fresh authorized 
   const { card } = await openDate();
   await card.findByText("Ada A.");
   readRoster = () => Promise.reject(new Error("unavailable"));
-  await userEvent.click(card.getByRole("button", { name: "Refresh roster" }));
+  await userEvent.click(card.getByRole("button", { name: "Refresh Roster" }));
   await card.findByRole("alert");
   expect(card.queryByText("Ada A.")).toBeNull();
   expect(card.queryByText("Cal C.")).toBeNull();
   readRoster = () => reply(roster);
-  await userEvent.click(card.getByRole("button", { name: "Refresh roster" }));
+  await userEvent.click(card.getByRole("button", { name: "Refresh Roster" }));
   expect(await card.findByText("Ada A.")).toBeInTheDocument();
 });
 
@@ -169,7 +169,7 @@ test("an invalid roster response cannot reveal a surname or names for another op
   await card.findByRole("alert");
   expect(card.queryByText(/Amberly/)).toBeNull();
   readRoster = () => reply({ ...roster, opening_id: "another_group" });
-  await userEvent.click(card.getByRole("button", { name: "Refresh roster" }));
+  await userEvent.click(card.getByRole("button", { name: "Refresh Roster" }));
   await card.findByRole("alert");
   expect(card.queryByText("Ada A.")).toBeNull();
 });
@@ -218,7 +218,7 @@ test("an unconfirmed group publish keeps its request separate while the private 
   await userEvent.click(form.getByRole("checkbox", { name: "Bea B." }));
   api.post.mockRejectedValueOnce(new Error("Lost response"));
   await userEvent.click(form.getByRole("button", { name: "Publish" }));
-  await form.findByRole("button", { name: "Send again" });
+  await form.findByRole("button", { name: "Send Again" });
   const first = api.post.mock.calls[0][1];
   const card = within(screen.getByTestId("lesson-opening-lop_group"));
   await userEvent.click(card.getByRole("button", { name: "Change" }));
@@ -231,7 +231,7 @@ test("an unconfirmed group publish keeps its request separate while the private 
   await userEvent.click(form.getByRole("button", { name: "Publish" }));
   await userEvent.selectOptions(await form.findByLabelText("Opening type"), "group");
   expect(form.getByRole("checkbox", { name: "Bea B." })).toBeChecked();
-  await userEvent.click(form.getByRole("button", { name: "Send again" }));
+  await userEvent.click(form.getByRole("button", { name: "Send Again" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
   const [, privateRequest, retry] = api.post.mock.calls.map(([, data]) => data);
   expect(privateRequest.request_id).not.toEqual(first.request_id);
