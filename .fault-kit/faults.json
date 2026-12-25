@@ -1,0 +1,114 @@
+{
+ "head": "c568ab511d69b4d9d2967e42d49c9a213b7af5e5",
+ "controls": [
+  {
+   "id": "C5-screen-real",
+   "file": "frontend/src/features/directory/ProviderDirectoryListingCard.jsx",
+   "old": "disabled={!draft || dirty || Boolean(waiting) || offPlan || Boolean(working)}>",
+   "new": "disabled={!draft || dirty || Boolean(waiting) || Boolean(working)}>",
+   "test": "j_off",
+   "what": "control: a real screen fault (J1's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-screen-comment",
+   "file": "frontend/src/features/directory/ProviderDirectoryListingCard.jsx",
+   "old": "// FF-27-R001 (the founder, 24 Dec 2026): a listing is for providers",
+   "new": "// FF-27-R001 (d1, the founder, 24 Dec 2026): a listing is for providers",
+   "test": "j_off",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "J1_send_offered_off_plan",
+   "file": "frontend/src/features/directory/ProviderDirectoryListingCard.jsx",
+   "old": "disabled={!draft || dirty || Boolean(waiting) || offPlan || Boolean(working)}>",
+   "new": "disabled={!draft || dirty || Boolean(waiting) || Boolean(working)}>",
+   "test": "j_off",
+   "what": "Send for review is offered off the plan"
+  },
+  {
+   "id": "J2_hidden_pill_in_search",
+   "file": "frontend/src/features/directory/ProviderDirectoryListingCard.jsx",
+   "old": "  const [tone, stateLabel] = hiddenOffPlan ? [\"warning\", LISTING_STATE.unlisted[1]]\n    : listing ? labelOf(LISTING_STATE, listing.state) : [\"neutral\", \"No listing\"];",
+   "new": "  const [tone, stateLabel] = listing ? labelOf(LISTING_STATE, listing.state) : [\"neutral\", \"No listing\"];",
+   "test": "j_hidden",
+   "what": "a listing hidden by a lapsed plan reads In search"
+  },
+  {
+   "id": "J3_hidden_state_words",
+   "file": "frontend/src/features/directory/ProviderDirectoryListingCard.jsx",
+   "old": "{hiddenOffPlan ? planWordsOf(own) : stateWords(listing, waiting, stateLabel)}",
+   "new": "{stateWords(listing, waiting, stateLabel)}",
+   "test": "j_hidden",
+   "what": "a hidden listing's state line says it is shown in search"
+  },
+  {
+   "id": "J4_plan_line_gone",
+   "file": "frontend/src/features/directory/ProviderDirectoryListingCard.jsx",
+   "old": "        {offPlan && !hiddenOffPlan && <p className={`${SMALL} mt-1`} data-testid=\"provider-directory-plan\">{planWordsOf(own)}</p>}\n",
+   "new": "",
+   "test": "j_off",
+   "what": "a provider off the plan isn't told a listing needs it"
+  },
+  {
+   "id": "J5_plan_link_gone",
+   "file": "frontend/src/features/directory/ProviderDirectoryListingCard.jsx",
+   "old": "        {offPlan && <ProviderPlanLink testid=\"provider-directory-plan-link\" />}\n",
+   "new": "",
+   "test": "j_off",
+   "what": "no way to the Provider plan from the card"
+  },
+  {
+   "id": "J6_older_server_off",
+   "file": "frontend/src/features/directory/ProviderDirectoryListingCard.jsx",
+   "old": "const offPlanOf = (own) => own?.on_provider_plan === false;",
+   "new": "const offPlanOf = (own) => !own?.on_provider_plan;",
+   "test": "j_older",
+   "what": "an older server's answer reads as off the plan"
+  },
+  {
+   "id": "J7_published_says_shown",
+   "file": "frontend/src/features/directory/ProviderDirectoryListingCard.jsx",
+   "old": "            {hiddenOffPlan ? \"Not shown in search while you're not on the Provider plan.\"\n              : listing.state === \"listed\"",
+   "new": "            {listing.state === \"listed\"",
+   "test": "j_hidden",
+   "what": "the published version of a hidden listing says what search shows"
+  },
+  {
+   "id": "J8_send_hint_gone",
+   "file": "frontend/src/features/directory/ProviderDirectoryListingCard.jsx",
+   "old": "        {offPlan && draft && !dirty && !waiting && (\n          <p className={SMALL} data-testid=\"provider-directory-plan-send\">You can send your draft for review once you're on the Provider plan.</p>\n        )}",
+   "new": "",
+   "test": "j_off",
+   "what": "Send for review waits with no reason beside it"
+  }
+ ],
+ "tests": {
+  "j_off": {
+   "runner": "jest",
+   "file": "src/features/directory/ProviderDirectoryListingCard.plan.test.jsx",
+   "name": "R001 off the plan: the card says a listing needs the Provider plan, links to it, and Send for review waits"
+  },
+  "j_hidden": {
+   "runner": "jest",
+   "file": "src/features/directory/ProviderDirectoryListingCard.plan.test.jsx",
+   "name": "R001 a published listing hidden by a lapsed plan reads Not in search, never In search"
+  },
+  "j_older": {
+   "runner": "jest",
+   "file": "src/features/directory/ProviderDirectoryListingCard.plan.test.jsx",
+   "name": "R001 on the plan, or from a server that doesn't say, the card is as before"
+  }
+ },
+ "jest_files": [
+  "src/features/directory/ProviderDirectoryListingCard.plan.test.jsx",
+  "src/features/directory/ProviderDirectoryListingCard.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ff27_r001_listing_plan.py",
+  "backend/tests/test_provider_directory.py"
+ ]
+}
