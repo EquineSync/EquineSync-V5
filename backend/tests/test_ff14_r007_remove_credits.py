@@ -211,15 +211,15 @@ def test_a_lesson_asked_for_and_not_yet_answered_keeps_its_credit_too(on):
 
 def test_a_purchase_that_expires_before_a_booked_lesson_keeps_no_credit_for_it(on, monkeypatch):
     monkeypatch.setenv("TRAINING_FEATURES", ON + ",credit_expiry")
-    purchase = on.package(credits=2)
+    purchase = on.package(credits=1)  # the last credit, so a lesson that keeps one always refuses the removal
     on.db.trainer_package_purchases.update_one({"id": purchase}, {"$set": {
         "credit_expiry": {"expires": True, "expires_after_days": 30, "at_expiry": "forfeit", "refund_form": None,
                           "terms_version": 1},
         "credit_expires_at": "2098-02-01T00:00:00+00:00"}})  # far ahead: expired credits are never removed
-    after = on.lesson("2098-03-01T10:00:00-06:00")
-    ok(remove(on, purchase, credits=1))  # that lesson can't use this purchase, so it keeps nothing here
-    on.db.lessons.update_one({"id": after}, {"$set": {"start_time": "2098-01-15T10:00:00-06:00"}})
-    refused(remove(on, purchase, credits=1), "package_credits_booked")  # one before the expiry can
+    lesson = on.lesson("2098-01-15T10:00:00-06:00")
+    refused(remove(on, purchase), "package_credits_booked")  # a lesson before the expiry keeps its credit
+    on.db.lessons.update_one({"id": lesson}, {"$set": {"start_time": "2098-03-01T10:00:00-06:00"}})
+    ok(remove(on, purchase))  # one after it can't use this purchase, so it keeps nothing here
 
 
 def _expiring(on, purchase, at_expiry, expires_at):
