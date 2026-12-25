@@ -82,10 +82,11 @@ def keeps_switch(sent: Any, stored: Any) -> Any:
 
 def _rule_allows(rules: Any) -> bool:
     """``inbox_rules["incident.reported"]`` as ``notifications._rule_matches`` reads a rule: "*", or a list holding
-    "*" or "incident"."""
+    "*" or "incident". Members are compared, never hashed, so a malformed saved rule reads as off for its owner
+    alone and never stops anyone else being told (CodeRabbit on 20b5a242)."""
     if rules == "*":
         return True
-    return isinstance(rules, (list, tuple, set)) and bool({"*", "incident"} & set(rules))
+    return isinstance(rules, (list, tuple, set)) and any(c in ("*", "incident") for c in rules)
 
 
 async def wants_other_incidents(db, user_ids: List[str]) -> List[str]:

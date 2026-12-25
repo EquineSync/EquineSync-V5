@@ -1465,7 +1465,16 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             for _ in range(5):
                 row = await db.notification_preferences.find_one({"user_id": user["id"]}, {"_id": 0, "inbox_rules": 1})
                 if row is None:
-                    break
+                    # No row to keep a switch from: insert only. A row another save created meanwhile is a
+                    # duplicate key (user_id is unique, notifications.ensure_indexes), so it is read again.
+                    from pymongo.errors import DuplicateKeyError
+
+                    fresh = {key: value for key, value in _default_prefs(user["id"]).items() if key not in sent}
+                    try:
+                        await db.notification_preferences.insert_one({**fresh, **sent})
+                    except DuplicateKeyError:
+                        continue
+                    return await _get_user_prefs(db, user["id"])
                 stored = row.get("inbox_rules")
                 changed = await db.notification_preferences.update_one(
                     {"user_id": user["id"], "inbox_rules": stored},

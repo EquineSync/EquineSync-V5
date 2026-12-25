@@ -236,3 +236,34 @@ def test_the_route_never_writes_back_a_switch_another_save_changed_meanwhile(cli
     saved = client.put("/api/notifications/preferences", headers=h("owner_c"), json={"inbox_rules": OLDER_CARD_RULES})
     assert saved.status_code == 200, saved.text
     assert _stored_rules(world, "owner_c") == {**OLDER_CARD_RULES, "incident.reported": []}
+
+
+# CodeRabbit on 20b5a242 (6504997977), both confirmed: a malformed saved rule, and a first save racing another.
+@pytest.mark.parametrize("rule", [[{}], [["x"]]], ids=["a_dict_in_the_list", "a_list_in_the_list"])
+def test_a_malformed_saved_rule_never_stops_anyone_else_being_told(client, world, rule):
+    _prefs(world, "owner_c", inbox_rules={"incident.reported": rule})
+    iid = _report(client).json().get("id")
+    assert _told(world, iid) == ["coowner_c", "lessee_c"]
+
+
+def test_a_first_save_never_writes_over_a_row_another_save_created_meanwhile(client, world, monkeypatch):
+    """The route found no row; before it writes, another save creates one with the switch off. The older card's
+    rules must not put the switch back on, and there is still one row."""
+    import notifications
+
+    world.notification_preferences.create_index([("user_id", 1)], unique=True)  # as notifications.ensure_indexes
+    world.notification_preferences.delete_many({"user_id": "owner_c"})
+    real, calls = notifications._default_prefs, []
+
+    def meanwhile(uid):
+        calls.append(uid)
+        if len(calls) == 1:
+            world.notification_preferences.insert_one({"user_id": "owner_c",
+                                                       "inbox_rules": {"incident.reported": []}})
+        return real(uid)
+
+    monkeypatch.setattr(notifications, "_default_prefs", meanwhile)
+    saved = client.put("/api/notifications/preferences", headers=h("owner_c"), json={"inbox_rules": OLDER_CARD_RULES})
+    assert saved.status_code == 200, saved.text
+    assert _stored_rules(world, "owner_c") == {**OLDER_CARD_RULES, "incident.reported": []}
+    assert world.notification_preferences.count_documents({"user_id": "owner_c"}) == 1
