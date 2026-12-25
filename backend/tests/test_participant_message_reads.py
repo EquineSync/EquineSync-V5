@@ -6,8 +6,13 @@ Uses the participant inbox tests' people and records (test_participant_inbox_rea
 """
 from __future__ import annotations
 
+import asyncio
+import os
+
+import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from motor.motor_asyncio import AsyncIOMotorClient
 
 from test_participant_inbox_reads import ACTORS, BARN, guardian_record, headers, list_body, membership, row, seed
 
@@ -141,11 +146,28 @@ def test_a_check_that_fails_is_an_error_not_a_shorter_list(client, db, monkeypat
     assert "guarded" in listed(client, TRAINER)
 
 
+def care_conversation(db, uid):
+    """A care request's messages, by its own route. The app mounts that only when its switch is on as it starts."""
+    from routes.care_owner_requests import build_router
+
+    async def read():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        app = FastAPI()
+        app.include_router(build_router(db=mongo[db.name], get_current_user=lambda: db.users.find_one({"id": uid}, {"_id": 0})), prefix="/api")
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.get("/api/horses/pony/care-requests/asked/messages")
+        finally:
+            mongo.close()
+    response = asyncio.run(read())
+    assert response.status_code == 200, response.text
+    return [item["id"] for item in response.json()["items"]]
+
+
 @pytest.mark.parametrize("change", CHANGES, ids=[c.__name__ for c in CHANGES])
-def test_a_care_requests_messages_follow_the_inbox_for_the_owner_who_asked(client, db, monkeypatch, change):
+def test_a_care_requests_messages_follow_the_inbox_for_the_owner_who_asked(db, change):
     """The person who asked owns the horse with the rider they are a guardian of, so the request stays theirs."""
     from core import care_owner_requests as requests
-    monkeypatch.setenv(requests.ENV, "1")
     db.horses.insert_one({"id": "pony", "barn_id": BARN, "name": "Pony", "status": "active", "owner_id": "guardian",
                           "secondary_owner_ids": ["teen"]})
     db[requests.COLLECTION].insert_one({"_id": "asked", "id": "asked", "barn_id": BARN, "horse_id": "pony", "category": "service",
@@ -153,15 +175,10 @@ def test_a_care_requests_messages_follow_the_inbox_for_the_owner_who_asked(clien
                                         "created_at": "2026-10-19T00:00:00Z"})
     db.messages.insert_one(row("to-the-owner", "guardian", care_owner_request_id="asked", created_at="2026-10-19T00:30:00Z"))
     db.messages.update_one({"id": "guarded"}, {"$set": {"care_owner_request_id": "asked"}})
-
-    def conversation(actor):
-        response = client.get("/api/horses/pony/care-requests/asked/messages", headers=headers(*actor))
-        assert response.status_code == 200, response.text
-        return [item["id"] for item in response.json()["items"]]
-    assert conversation(GUARDIAN) == conversation(MANAGER) == ["to-the-owner", "guarded"]
+    assert care_conversation(db, "guardian") == care_conversation(db, "manager") == ["to-the-owner", "guarded"]
     change(db)
-    assert conversation(GUARDIAN) == ["to-the-owner"]
-    assert conversation(MANAGER) == ["to-the-owner", "guarded"]
+    assert care_conversation(db, "guardian") == ["to-the-owner"]
+    assert care_conversation(db, "manager") == ["to-the-owner", "guarded"]
 
 
 @pytest.mark.parametrize("actor", ACTORS, ids=[role for _, role in ACTORS])
