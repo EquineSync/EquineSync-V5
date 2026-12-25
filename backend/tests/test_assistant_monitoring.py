@@ -63,7 +63,10 @@ def test_a_name_matches_itself_and_its_submodules_only(near):
     assert set(ADDED) <= set(monitoring._NO_LOCALS_MODULES)
 
 
-@pytest.mark.parametrize("url", ["https://api.example/api/assistant/chat", "https://api.example/api/assistant/chat/x"])
+@pytest.mark.parametrize("url", ["https://api.example/api/assistant/chat", "https://api.example/api/assistant/chat/x",
+                                 # step 1d: a reported answer's body, and the staff read of those reports
+                                 "https://api.example/api/assistant/chat/reports",
+                                 "https://api.example/api/admin/assistant/reports?limit=5"])
 def test_a_chat_request_keeps_no_body_and_no_frame_variables_from_any_module(url):
     event = {"request": {"url": url, "data": {"message": QUESTION}},
              "exception": _frames("fastapi.routing", "starlette.middleware.errors", "core.other")}
