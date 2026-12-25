@@ -127,7 +127,8 @@ def test_nobody_is_told_about_a_decision_on_their_own_request(client, db):
     assert db.task_events.count_documents({}) == 0
 
 
-def test_one_decision_is_one_notice_and_one_email_however_often_it_is_written_or_sent(client, db):
+def test_one_decision_is_one_notice_and_one_email_however_often_it_is_written_or_sent(client, db, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "dispatch_ledger")   # the delivery ledger, which makes a second pass safe
     row = raise_(client, MGR2)
     assert act(client, row, "decline", reason="Duplicate").status_code == 200
     saved = db.restock_requests.find_one({"id": row["id"]}, {"_id": 0})
@@ -139,8 +140,52 @@ def test_one_decision_is_one_notice_and_one_email_however_often_it_is_written_or
     assert db.task_events.count_documents({}) == 1
     sent = []
     dispatch(sent)
+    # A second pass over the same event (a retry after a lost claim, say) finds the bell and the email already sent.
+    db.task_events.update_many({}, {"$unset": {"dispatched_at": "", "inbox_delivered_at": ""}})
     dispatch(sent)
     assert len(bells(db, MGR2[0])) == 1 and len(sent) == 1
+
+
+def test_the_dispatcher_never_tells_the_person_who_made_the_decision(client, db):
+    """emit_closed writes no event for a decision on one's own request; the dispatcher also leaves the decider out of
+    an event that names them, however it was written."""
+    row = raise_(client, MGR2)
+    assert act(client, row, "decline", reason="Duplicate").status_code == 200
+    db.task_events.update_many({}, {"$set": {"actor_user_id": MGR2[0]}})
+    sent = []
+    dispatch(sent)
+    assert bells(db, MGR2[0]) == [] and sent == []
+
+
+def test_the_notice_is_kept_out_of_staff_activity(client, db):
+    """Its own tenant, as message and owner-update notices have: the task engine's default-tenant readers (staff
+    activity, the task analytics) never list it."""
+    row = raise_(client, MGR2)
+    assert act(client, row, "decline", reason="Duplicate").status_code == 200
+    event = only(list(db.task_events.find({}, {"_id": 0, "tenant_id": 1})))
+    assert event["tenant_id"] == restock_notices.TENANT != "default"
+    activity = client.get(f"/api/staff/{MGR[0]}/activity", headers=h(*MGR))
+    assert activity.status_code == 200 and activity.json()["items"] == []
+
+
+def test_a_requester_from_another_barn_is_told_which_barn_it_is_about(client, db):
+    """The bell row names the request's barn, so someone who works there as a second barn reads which one."""
+    db.barns.insert_one({"id": "home_rstn", "name": "Home Barn", "status": "active"})
+    db.users.insert_one({"id": "guest_rstn", "email": "guest_rstn@example.test", "full_name": "guest_rstn",
+                         "role": "rider", "barn_id": "home_rstn", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    db.account_memberships.insert_one({"id": "m-rstn", "user_id": "guest_rstn", "barn_id": BARN, "account_id": BARN,
+                                       "account_type": "facility", "membership_status": "active", "source": "invite",
+                                       "role": "groom"})
+    row = raise_(client, MGR2)
+    db.restock_requests.update_one({"id": row["id"]}, {"$set": {"requested_by.user_id": "guest_rstn"}})
+    assert act(client, row, "decline", reason="Duplicate").status_code == 200
+    sent = []
+    dispatch(sent)
+    bell = only(bells(db, "guest_rstn"))
+    assert bell["barn_id"] == BARN
+    assert bell["title"] == "Notice Barn: Restock Request Declined"
+    assert bell["summary"] == "Notice Barn: Your request for Broom was declined. Reason: Duplicate"
 
 
 def test_email_off_sends_only_the_bell_and_a_rule_for_this_notice_still_decides(client, db):
@@ -154,10 +199,12 @@ def test_email_off_sends_only_the_bell_and_a_rule_for_this_notice_still_decides(
     assert [e["to"] for e in sent] == [f"{GROOM[0]}@example.test"]
 
 
-def test_a_requester_who_left_the_barn_before_it_went_out_is_not_told(client, db):
+@pytest.mark.parametrize("change", [{"account_status": "suspended"}, {"role": "owner"}],
+                         ids=["account-suspended", "role-cannot-raise-requests"])
+def test_a_requester_who_left_the_barn_or_can_no_longer_raise_requests_is_not_told(client, db, change):
     row = raise_(client, MGR2)
     assert act(client, row, "decline", reason="Duplicate").status_code == 200
-    db.users.update_one({"id": MGR2[0]}, {"$set": {"account_status": "suspended"}})
+    db.users.update_one({"id": MGR2[0]}, {"$set": change})
     sent = []
     dispatch(sent)
     assert bells(db, MGR2[0]) == [] and sent == []
@@ -196,7 +243,10 @@ def test_a_young_requester_is_told_under_the_full_minor_rules(client, db, monkey
     told = sorted(e["to"] for e in sent)
     assert told == sorted(["mom_rstn@example.test"] + ([f"{GROOM[0]}@example.test"] if teen else []))
     summary = "Your request for Broom was declined. Reason: Duplicate"
-    assert all(summary in e["text"] for e in sent)
+    for e in sent:
+        # A guardian's copy says whose request it was, as their bell copy does; the requester's own reads as theirs.
+        words = (f"For {GROOM[0]}: " if e["to"] == "mom_rstn@example.test" else "") + summary
+        assert e["subject"] == f"EquineSync · {words}" and f"\n\n{words}\n\n" in e["text"]
     own = bells(db, GROOM[0])
     copies = bells(db, "mom_rstn")
     if not c47:
@@ -204,6 +254,66 @@ def test_a_young_requester_is_told_under_the_full_minor_rules(client, db, monkey
     else:
         assert [b["summary"] for b in own] == ([summary] if teen else [])
         assert [(b["guardian_copy_for"], b["summary"]) for b in copies] == [(GROOM[0], summary)]
+
+
+def restrict(db, adult):
+    """A guardian's active restriction on this adult contacting the groom (the shape minor_contact_restrictions stores)."""
+    db.minor_contact_restrictions.insert_one({"id": "mcr-rstn", "barn_id": BARN, "student_profile_id": "sp-rstn",
+                                              "scope": "adult", "adult_user_id": adult, "guardian_user_id": "mom_rstn",
+                                              "status": "active"})
+
+
+@pytest.mark.parametrize("c47", [False, True], ids=["c47-off", "c47-on"])
+@pytest.mark.parametrize("named", [MGR[0], MGR2[0]], ids=["the-decider", "someone-else"])
+def test_a_guardian_s_contact_restriction_holds_the_bell_as_it_holds_the_email(client, db, monkeypatch, named, c47):
+    """A decision by an adult the guardian has restricted from contacting the young requester reaches no one, in the
+    app or by email, and the ledger says why. A restriction on someone else changes nothing."""
+    make_minor(db, "minor_13_to_17")
+    monkeypatch.setenv("COMMS_FEATURES", "dispatch_ledger" + (",minor_sender_policy" if c47 else ""))
+    restrict(db, named)
+    row = raise_(client, GROOM)
+    assert act(client, row, "decline", reason="Duplicate").status_code == 200   # MGR decides
+    sent = []
+    dispatch(sent)
+    if named == MGR[0]:
+        assert bells(db, GROOM[0]) == [] and bells(db, "mom_rstn") == [] and sent == []
+        held = sorted((d["channel"], d["reason"]) for d in db.notification_deliveries.find({"user_id": GROOM[0]}))
+        assert held == [("email", "guardian_contact_restriction"), ("inbox", "guardian_contact_restriction")]
+    else:
+        assert len(bells(db, GROOM[0])) == 1
+        assert sorted(e["to"] for e in sent) == ["groom_rstn@example.test", "mom_rstn@example.test"]
+
+
+def guardian(db, uid, link_id):
+    db.guardian_links.insert_one({"id": link_id, "barn_id": BARN, "student_profile_id": "sp-rstn",
+                                  "guardian_user_id": uid, "status": "active",
+                                  "authority_scopes": ["COMMUNICATION"], "version": 1})
+
+
+@pytest.mark.parametrize("c47", [False, True], ids=["c47-off", "c47-on"])
+@pytest.mark.parametrize("status", ["minor_13_to_17", "under_13"])
+@pytest.mark.parametrize("another", [False, True], ids=["decider-only-guardian", "and-another-guardian"])
+def test_a_decider_who_is_the_requester_s_guardian_gets_no_copy_and_the_requester_keeps_theirs(
+        client, db, monkeypatch, status, c47, another):
+    """The person who decided already knows: as the requester's guardian they get no copy, in the app or by email.
+    They still count as a guardian who was told, so a 13 to 17 requester keeps their own bell and email even when the
+    decider is their only guardian, and any other guardian is copied as always."""
+    make_minor(db, status)
+    if not another:
+        db.guardian_links.delete_many({})
+    guardian(db, MGR[0], "gl-rstn-mgr")
+    if c47:
+        monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    row = raise_(client, GROOM)
+    assert act(client, row, "decline", reason="Duplicate").status_code == 200   # MGR, a guardian, decides
+    sent = []
+    dispatch(sent)
+    teen = status == "minor_13_to_17"
+    assert sorted(e["to"] for e in sent) == sorted(([f"{GROOM[0]}@example.test"] if teen else [])
+                                                   + (["mom_rstn@example.test"] if another else []))
+    assert bells(db, MGR[0]) == []
+    assert len(bells(db, GROOM[0])) == (1 if teen or not c47 else 0)
+    assert [b["guardian_copy_for"] for b in bells(db, "mom_rstn")] == ([GROOM[0]] if c47 and another else [])
 
 
 def test_a_notice_that_cannot_be_written_leaves_the_decision_and_its_reply_as_they_were(client, db, monkeypatch):
