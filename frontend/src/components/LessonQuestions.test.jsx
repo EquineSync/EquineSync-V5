@@ -45,6 +45,14 @@ test("each open question names its lesson, rider and asker, and its answer is se
   expect(screen.queryByTestId("lesson-question-row-q1")).toBeNull();
 });
 
+test("a question from the person who pays for the agreement says so, and nobody else's does", async () => {
+  listed([QUESTION, { ...QUESTION, id: "q2", asked_by: "Sam Payer", relation: "payer" }, { ...QUESTION, id: "q3", asked_by: "Jo Guardian", relation: "guardian" }]);
+  render(<LessonQuestions />);
+  expect(await screen.findByTestId("lesson-question-row-q2")).toHaveTextContent("Rider: Alex Rider · From Sam Payer, who pays for this agreement · 3 Mar");
+  expect(screen.getByTestId("lesson-question-row-q1")).toHaveTextContent("From Alex Rider · 3 Mar");
+  expect(screen.getByTestId("lesson-question-row-q3")).toHaveTextContent("From Jo Guardian · 3 Mar");
+});
+
 test("a refused answer is the server's sentence and keeps the draft", async () => {
   listed([QUESTION]);
   api.post.mockRejectedValue({ response: { status: 403, data: { detail: ANSWER_REFUSED } } });

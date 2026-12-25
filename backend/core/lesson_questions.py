@@ -1,20 +1,24 @@
-"""FF-14-R010 (b): Ask Trainer about one use of a lesson credit or allowance on My Lessons, and the trainer's answer.
+"""FF-14-R010 (b, c): Ask Trainer about one use of a lesson credit or allowance, and the trainer's answer.
 
 Behind ``COMMS_FEATURES=lesson_questions``: off, every route here answers 404 and My Lessons adds nothing.
 
-A question is about one use the reader sees on My Lessons now (core/own_lessons, FF-14-R010 a), read again at send time,
-and goes only to that lesson's trainer: the substitute when there is one, else its trainer, read from the lesson and
-never from the client, while they are a current trainer of the barn with a current facility membership as a trainer
-(the answer's sender check needs it). Who may ask, read at send time:
+A question is about one use the reader sees now on My Lessons (core/own_lessons, FF-14-R010 a) or on the page of an
+agreement they pay for (core/agreement_payer, FF-14-R010 c), read again at send time, and goes only to that lesson's
+trainer: the substitute when there is one, else its trainer, read from the lesson and never from the client, while they
+are a current trainer of the barn with a current facility membership as a trainer (the answer's sender check needs it).
+Who may ask, read at send time:
 - the rider's own login (their student profile is theirs) or the rider's adult account link, the two ways My Lessons
   shows a rider to themselves, when the login and every record of the rider are adult. They write directly and no
   guardian is copied (21 Dec 2026: at 18 a guardian is no longer party to messages between the rider and the trainer).
 - a verified guardian of a minor rider of known age (the same links My Lessons reads), whose link carries the
   communication authority the send's guardian gate needs. The question names the minor's student profile, so the
   minor rules in compose_message decide who else receives it.
+- the person who pays for the agreement the use was counted on, while they pay and the rider is an adult on every
+  record (agreement_payer.pays_for). They write directly, the rider isn't copied and the question names no profile, so
+  neither sees the other's. Once they stop paying, their open question leaves the trainer's list and takes no answer.
 A minor, or anyone whose age is unknown, never asks: the control isn't offered and the send is refused. Nobody
-else asks, a buyer or payer included: My Lessons doesn't show them an adult rider's single uses, and the send refuses
-them.
+else asks, a package's buyer included: My Lessons doesn't show them an adult rider's single uses, and the send refuses
+them. A lesson's own trainer isn't asked by themselves.
 
 Both the question and the answer are ordinary roots written by compose_message through send_message_once, so every
 minor, guardian, safeguarding, block and sender-policy gate runs unchanged. Ask Trainer adds no gate of its own:
@@ -50,7 +54,8 @@ REFUSED = "This question can't be sent here. Your draft is kept."
 ANSWER_REFUSED = "This answer can't be sent here. Your draft is kept."
 PRIVATE = {'Cache-Control': 'no-store, private'}
 OPEN, ANSWERED, NOT_ANSWERED = 'open', 'answered', 'not_answered'
-RELATIONS = frozenset({'rider', 'guardian'})
+PAYER = 'payer'
+RELATIONS = frozenset({'rider', 'guardian', PAYER})
 
 
 def enabled() -> bool:
@@ -90,11 +95,11 @@ async def _current_teacher(db, user, lesson) -> Optional[Dict[str, Any]]:
     """The lesson's trainer while they are a current trainer here and could answer, else None. My Lessons' check
     (own_lessons._trainer_current) reads a trainer at their own barn from their user record; the answer's sender check
     (message_recipients.require_actor) also needs a current facility membership as a trainer. Both are asked, so a
-    question never goes to a trainer who can't answer it."""
+    question never goes to a trainer who can't answer it, nor to its own asker."""
     from core import own_lessons
     from core.message_recipients import current_facility_memberships
     trainer_id = teacher(lesson)
-    if not trainer_id or not await own_lessons._trainer_current(db, user, trainer_id):
+    if not trainer_id or trainer_id == user.get('id') or not await own_lessons._trainer_current(db, user, trainer_id):
         return None
     person = await db.users.find_one({'id': trainer_id}, {'_id': 0})
     if not person:
@@ -127,10 +132,10 @@ async def _guardian_of(db, user, profile: Dict[str, Any]) -> bool:
     return False
 
 
-async def asker(db, user, rider: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """How ``user`` may ask about a lesson of ``rider``, or None:
-    ``{'relation': 'rider' | 'guardian', 'student_profile_id': the profile the question names}``. Paying for the
-    lesson gives no ground, so what the use was counted on isn't read."""
+async def asker(db, user, rider: Dict[str, Any], allowance_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """How ``user`` may ask about a lesson of ``rider`` counted on this allowance, or None:
+    ``{'relation': 'rider' | 'guardian' | 'payer', 'student_profile_id': the profile the question names}``. The rider's
+    own login and a minor's guardian come first; paying is a ground only for an agreement that covers this adult rider."""
     from core import rider_access
     from core.minor_safety import minor_status_for_student
     uid = user.get('id')
@@ -151,19 +156,46 @@ async def asker(db, user, rider: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
     if profile is not None and minor_status_for_student(profile) != 'adult' and await _guardian_of(db, user, profile):
         return {'relation': 'guardian', 'student_profile_id': profile['id']}
+    from core import agreement_payer
+    if await agreement_payer.pays_for(db, user, allowance_id, rider):
+        return {'relation': PAYER, 'student_profile_id': None}
     return None
 
 
+async def _still_asks(db, user, question: Dict[str, Any], lesson: Dict[str, Any]) -> bool:
+    """A payer's question stands only while they pay, by the same rule that let them ask. Any other asker's stands."""
+    if question[QUESTION].get('relation') != PAYER:
+        return True
+    from core import agreement_payer
+    from core.billing_responsibility import member_in_context
+    try:
+        payer = await member_in_context(db, user, question.get('from_user_id'))
+    except HTTPException:
+        return False
+    rider = await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0})
+    return bool(rider) and await agreement_payer.pays_for(db, payer, question[QUESTION].get('allowance_id'), rider)
+
+
+def _use_in(row: Optional[Dict[str, Any]], lesson_id: str) -> Optional[Dict[str, Any]]:
+    return next((use for use in (row or {}).get('uses') or []
+                 if isinstance(use.get('lesson'), dict) and use['lesson'].get('id') == lesson_id), None)
+
+
 async def _shown_use(db, user, allowance_id: str, lesson_id: str):
-    """The use as My Lessons shows it to this reader now, with its row, lesson and rider; else refused."""
+    """The use as My Lessons, or the page of an agreement they pay for, shows it to this reader now, with its row,
+    lesson and rider; else refused."""
+    from core import agreement_payer
     from core.own_lessons import workspace
     try:
         view = await workspace(db, user)
     except HTTPException:
-        _refuse()
+        view = {'allowances': []}   # My Lessons isn't for them; they may still pay for the agreement
     row = next((r for r in view['allowances'] if r.get('id') == allowance_id), None)
-    use = next((u for u in (row or {}).get('uses') or []
-                if isinstance(u.get('lesson'), dict) and u['lesson'].get('id') == lesson_id), None)
+    use = _use_in(row, lesson_id)
+    if use is None and allowance_id.startswith(agreement_payer.ALLOWANCE):
+        paid = await agreement_payer.shown(db, user, allowance_id[len(agreement_payer.ALLOWANCE):])
+        row = paid[0] if paid else None
+        use = _use_in(row, lesson_id)
     lesson = await db.lessons.find_one(barn_filter(user, {'id': lesson_id}), {'_id': 0}) if use else None
     rider = await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0}) if lesson else None
     if not rider or lesson.get('deleted_at'):
@@ -205,7 +237,7 @@ async def ask(db, user, payload: Dict[str, Any], request) -> Dict[str, Any]:
 
     async def compose(db_, user_, doc, request_, *, new_id):
         row, use, lesson, rider = await _shown_use(db_, user_, doc['allowance_id'], doc['lesson_id'])
-        who = await asker(db_, user_, rider)
+        who = await asker(db_, user_, rider, row['id'])
         trainer = await _current_teacher(db_, user_, lesson)
         if who is None or trainer is None:
             _refuse()
@@ -237,7 +269,8 @@ async def _addressed(db, user, question_id: str) -> Dict[str, Any]:
     if not question or barn_scope.role_of(user) != 'trainer':
         _refuse(ANSWER_REFUSED, 404)
     lesson = await db.lessons.find_one(barn_filter(user, {'id': question[QUESTION]['lesson_id']}), {'_id': 0})
-    if not lesson or lesson.get('deleted_at') or teacher(lesson) != user.get('id'):
+    if (not lesson or lesson.get('deleted_at') or teacher(lesson) != user.get('id')
+            or not await _still_asks(db, user, question, lesson)):
         _refuse(ANSWER_REFUSED)
     return question
 
@@ -291,8 +324,8 @@ async def _lessons(db, user, lesson_ids: List[str]) -> Dict[str, Dict[str, Any]]
 
 
 async def mark_uses(db, user, allowances: List[Dict[str, Any]]) -> None:
-    """My Lessons: each use this reader asked about says its latest question's state (``question``), and a use they may
-    ask about now says so (``can_ask``). Only the reader's own questions are read."""
+    """My Lessons and an agreement's payer page: each use this reader asked about says its latest question's state
+    (``question``), and a use they may ask about now says so (``can_ask``). Only the reader's own questions are read."""
     if not enabled():
         return
     shown = [(row, use) for row in allowances for use in row.get('uses') or [] if isinstance(use.get('lesson'), dict)]
@@ -326,10 +359,10 @@ async def mark_uses(db, user, allowances: List[Dict[str, Any]]) -> None:
             else:
                 state = OPEN if here and q.get('to_user_id') == trainer_id else NOT_ANSWERED
             use['question'] = state
-        key = lesson.get('rider_id')
+        key = (lesson.get('rider_id'), row['id'])   # paying is a ground for one agreement's uses only
         if key not in riders:
             rider = await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0})
-            riders[key] = rider and await asker(db, user, rider)
+            riders[key] = rider and await asker(db, user, rider, row['id'])
         if here and riders[key] and state != OPEN:
             use['can_ask'] = True
 
@@ -354,7 +387,8 @@ async def open_for_trainer(db, user) -> List[Dict[str, Any]]:
     out = []
     for q in reversed(rows):
         lesson = lessons.get(q[QUESTION]['lesson_id'])
-        if q['id'] in answered or not lesson or lesson.get('deleted_at') or teacher(lesson) != user['id']:
+        if (q['id'] in answered or not lesson or lesson.get('deleted_at') or teacher(lesson) != user['id']
+                or not await _still_asks(db, user, q, lesson)):
             continue
         out.append({'id': q['id'], 'lesson_id': lesson['id'], 'subject': q.get('subject'), 'body': q.get('body'),
                     'asked_at': q.get('created_at'), 'asked_by': q.get('from_name') or 'Family member',

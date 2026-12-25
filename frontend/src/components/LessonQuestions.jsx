@@ -7,6 +7,8 @@ import { Card } from "./Primitives";
 // FF-14-R010 (b): the questions families asked this trainer about one of their lessons, each with an Answer box. The
 // server lists only questions addressed to this trainer, not yet answered, about lessons they still teach; the answer
 // goes to the asker as a message linked to the question. With the feature off the list answers 404 and nothing shows.
+// FF-14-R010 (c): a question from the person who pays for the agreement says so, since they may be neither the rider
+// nor a guardian.
 export const ANSWER_REFUSED = "This answer can't be sent here. Your draft is kept.";
 export const EMPTY_ANSWER = "Add your answer before sending.";
 
@@ -33,7 +35,7 @@ function Question({ row, requestConfig, onAnswered }) {
   return <li className="py-3 hairline" data-testid={`lesson-question-row-${row.id}`}>
     <p className="font-medium">{row.subject || "Question about a lesson"}</p>
     <p className="text-sm text-equine-inkMuted">
-      {row.rider_name ? `Rider: ${row.rider_name} · ` : ""}From {row.asked_by || "Family member"}{row.asked_at ? ` · ${fmtDate(row.asked_at)}` : ""}
+      {row.rider_name ? `Rider: ${row.rider_name} · ` : ""}From {row.asked_by || "Family member"}{row.relation === "payer" ? ", who pays for this agreement" : ""}{row.asked_at ? ` · ${fmtDate(row.asked_at)}` : ""}
     </p>
     <p className="mt-1 whitespace-pre-line">{row.body}</p>
     <form className="mt-2" onSubmit={send}>

@@ -9,6 +9,7 @@ import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { isMinorAccount } from "../lib/billingAccess";
+import AgreementUses from "../components/AgreementUses";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { resolveDashboardPath } from "../lib/roleLanding";
 
@@ -280,7 +281,9 @@ function Workspace({ user, barnId }) {
     {data && <section>
       <h2 className="font-display text-2xl mt-5">Recorded Agreements</h2>
       {!data.agreements.length && <p>No agreements are available in this context.</p>}
-      {data.agreements.map((row) => <article key={row.id} className="border rounded-xl p-4 my-3">
+      {data.agreements.map((row) => <AgreementUses key={row.id} agreementId={row.id} requestConfig={requestContext}
+        wanted={row.status === "active" && row.versions.some((v) => v.status === "accepted" && v.payer_user_id === user.id
+          && v.allowance_count > 0 && v.beneficiary?.kind !== "horse")}>{(usesUnder, usesFailed) => <article className="border rounded-xl p-4 my-3">
         <h3>{row.program_name} · {row.status}</h3>
         {row.versions.map((v) => {
           const key = `${row.id}:${v.version}`;
@@ -296,6 +299,7 @@ function Workspace({ user, barnId }) {
             <p>Version {v.version}: {v.status} · {v.beneficiary_name}</p>
             {row.current_version === v.version && <p>The proposal follows version {v.version}.</p>}
             <AgreementTerms v={v} ratesOn={data.group_lesson_rates === true} />
+            {usesUnder(v.version)}
             {v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <>
               <label><input type="checkbox" checked={Boolean(checks[key])} onChange={(e) => setChecks((s) => ({ ...s, [key]: e.target.checked }))} /> I reviewed this exact version and am ready to respond.</label>
               <div className="flex gap-2 mt-2">
@@ -317,7 +321,8 @@ function Workspace({ user, barnId }) {
             }}>Withdraw proposal</button>)}
           </div>;
         })}
-      </article>)}
+        {usesFailed}
+      </article>}</AgreementUses>)}
     </section>}
   </main>;
 }
