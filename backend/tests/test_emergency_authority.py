@@ -674,3 +674,18 @@ def test_the_care_editor_review_lists_a_current_record_as_the_authorization_reco
 def test_the_capability_matrix_names_the_authorization_record():
     from core import care_capability_matrix as matrix
     assert matrix.action("emergency_authorization").label == "Save the owner's Authorization Record"
+
+
+def test_the_owner_replaces_an_instruction_a_recorded_change_of_hands_ended(client, world, historical_note):
+    """end_by_recorded_changes ends a legacy instruction in what it returns but leaves it stored, so the save's
+    compare-and-set (the lead's 8061578772 on #1588) pins what is stored, and the owner's new instruction replaces it."""
+    from core.emergency_vet_record import RECORD
+
+    db, hid = world["db"], world["hid"]
+    db.horses.update_one({"id": hid}, {"$unset": {"ownership_transfer_last_id": "", "ownership_transfer_last_at": ""}})
+    assert _instruction_on_every_read(client, world) == ENDED
+    assert db.horses.find_one({"id": hid})[RECORD]["notes"] == "Owner instruction"
+    put = client.put(_url(world), json={**BODY, "max_amount": 800}, headers=world["owner"])
+    assert put.status_code == 200, put.text
+    stored = db.horses.find_one({"id": hid})[RECORD]
+    assert stored["max_amount"] == 800 and stored.get("notes") != "Owner instruction"
