@@ -240,6 +240,12 @@ async def complete_for_guardian(db, wait: Dict[str, Any], minor: Dict[str, Any])
     minor joins its barn as their own accept would have done, and the barn is told as then. Raises
     guardian_first_joins.Refused when the invitation can't be accepted now, with nothing linked."""
     from core import guardian_first_joins as joins
+    if not enabled():
+        # The owner-record routes are behind owner_invitations, and so is a link a guardian's agreement makes: a wait
+        # opened before the switch went off links nothing while it is off. No lapse, so the wait stands for the
+        # switch to come back on.
+        barn = await joins.barn_name(db, wait.get("barn_id"))
+        raise joins.Refused(409, joins.cant_join_sentence(joins.first_name(minor), barn))
     closed = joins.Refused(410, joins.LAPSED_WORDS)
     row = await db[COLLECTION].find_one({"id": wait.get("invitation_id")}, {"_id": 0})
     if not row or not joins._same_link(wait, row):

@@ -744,6 +744,44 @@ def test_an_owner_records_agreement_checks_the_address_again(client, isolated_ap
     assert _waits(db)[0]["lapsed_reason"] == "account_changed"
 
 
+def test_an_owner_records_agreement_links_nothing_while_owner_invitations_is_off(
+        client, isolated_app_database, monkeypatch, sent):
+    """The owner-record routes are behind owner_invitations, and so is the link a guardian's agreement makes. A wait
+    opened with the switch on links nothing while it is off: the guardian is told it can't go ahead now, and the wait
+    stands. With the switch on again, the same agreement links the record."""
+    from core import hlc_features
+    from test_owner_record_invitation import PAT, _accept as accept_owner, _memberships, _world as owner_world
+    on, off = "owner_invitations,identity_authority", "identity_authority"
+    monkeypatch.setenv(hlc_features.ENV_VAR, on)
+    _on(monkeypatch)
+    db = isolated_app_database
+    owner_world(db)
+    db.users.update_one({"id": PAT}, {"$set": {"birthdate": TEEN, "minor_status": "minor_13_to_17"}})
+    db.student_profiles.insert_one({"id": "sp_pat", "barn_id": "pat_home", "display_name": "Pat Owner",
+                                    "linked_user_id": PAT, "birthdate": TEEN})
+    guardian = _adult(db, "pat_parent")
+    db.guardian_links.insert_one({"id": "gl_pat", "guardian_user_id": "pat_parent", "student_profile_id": "sp_pat",
+                                  "barn_id": "pat_home", "status": "active",
+                                  "authority_scopes": ["ACCOUNT_CREATION", "COMMUNICATION"],
+                                  "created_at": "2026-09-01T00:00:00+00:00"})
+    assert accept_owner(client, _owner_token(client, sent)).status_code == 409
+    [ask] = _asks(client, guardian)
+    pat = db.users.find_one({"id": PAT}, {"_id": 0})
+
+    monkeypatch.setenv(hlc_features.ENV_VAR, off)
+    r = _answer(client, guardian, ask["id"], "agree")
+    assert (r.status_code, r.json().get("detail")) == (409, joins.cant_join_sentence(joins.first_name(pat), "R002 Barn")), r.text
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None and _memberships(db) == []
+    assert db.audit_log.find_one({"action": "owner_record.linked"}) is None
+    [wait] = _waits(db)
+    assert wait["status"] == "waiting" and "answering" not in wait and "lapsed_reason" not in wait
+
+    monkeypatch.setenv(hlc_features.ENV_VAR, on)
+    again = _answer(client, guardian, ask["id"], "agree")
+    assert again.status_code == 200, again.text
+    assert db.owners.find_one({"id": "own_rec"})["linked_user_id"] == PAT and _waits(db)[0]["status"] == "agreed"
+
+
 @pytest.mark.parametrize("via", ["own_accept", "link_page", "guardian_list"])
 def test_a_rider_who_turns_18_while_waiting_joins_by_their_own_accept(
         client, isolated_app_database, monkeypatch, sent, via):
