@@ -3,13 +3,12 @@ not ``id(db)``, and conftest forgets every registered cache before each test. Th
 one closing completion per task, and the occurrence index behind one log per dose.
 
 Once a test's database handle is collected, Python may hand its id to the next one. With ``id(db)`` keys that new
-database counts as indexed with no index built, so a second claim is stored where it should conflict. No cache can see
-a database dropped under it either, so conftest forgets every registered cache before each test, and a test that drops
-one during its run and goes on using that database clears them itself, as the drop test here does with
-``core.index_ready.forget_all``.
+database counts as indexed with no index built, so a second claim is stored where it should conflict. Keyed on the
+handle, a database is asked for its indexes once, through whichever client reaches it. No cache can see a database
+dropped under it, so conftest forgets every registered cache before each test.
 
-Real MongoDB. A conflict is checked where it is made: a second row with the same claim, or for the same dose, is refused
-(DuplicateKeyError).
+Real MongoDB, except in the starts-empty test, which reads only the sets. A conflict is checked where it is made: a
+second row with the same claim, or for the same dose, is refused (DuplicateKeyError).
 """
 import asyncio
 import uuid
@@ -75,35 +74,27 @@ def test_a_database_that_takes_an_old_ones_id_still_builds_both_care_indexes(mon
     _run(mongo_url, scenario)
 
 
-def test_after_a_drop_the_same_handle_and_another_clients_each_build_both_again(mongo_url, _require_mongo):
-    """A database dropped under the cache loses its indexes while the cache still holds it. Once the built indexes are
-    forgotten, as conftest does before every test, the handle that built them and a handle to the same name from another
-    client each build them again, and each refuses a second claim and a second dose. So both Care sets must be in the
-    registry. The other client's handle is equal to the first, so without the forgetting it would find them built."""
-    from motor.motor_asyncio import AsyncIOMotorClient
-
-    from core import index_ready
+def test_a_database_built_once_is_not_asked_again_through_another_client(mongo_url, _require_mongo, monkeypatch):
+    """Once both indexes are built, the next claimed write asks MongoDB for neither again: not through the handle that
+    built them, nor through a handle to the same database from another client, since the two are one entry."""
+    from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorCollection
 
     async def scenario(client, name):
         same = client[name]
         await _build_both(same)
-        await client.drop_database(name)
-        index_ready.forget_all()
-        await _build_both(same)
-        await _refuses_a_second_claim(same, "task-same-handle")
-        await _refuses_a_second_dose(same, "order-same:2026-12-24T08:00")
+        asked = []
 
-        await client.drop_database(name)
-        index_ready.forget_all()
+        async def counted(self, *_args, **_kwargs):
+            asked.append(self.name)
+            return "counted"
+        monkeypatch.setattr(AsyncIOMotorCollection, "create_index", counted)
         other = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
         try:
-            theirs = other[name]
-            assert theirs == same and hash(theirs) == hash(same)   # one entry in a set, whichever client made it
-            await _build_both(theirs)
-            await _refuses_a_second_claim(theirs, "task-other-client")
-            await _refuses_a_second_dose(theirs, "order-other:2026-12-24T08:00")
+            for db in (same, other[name]):
+                await _build_both(db)
         finally:
             other.close()
+        assert asked == []
     _run(mongo_url, scenario)
 
 
@@ -119,7 +110,7 @@ def sets_filled_before_the_test():
     outcomes._med_occurrence_index_ready.discard(entry)
 
 
-def test_each_test_starts_with_no_built_index_remembered(client, sets_filled_before_the_test):
+def test_each_test_starts_with_no_built_index_remembered(sets_filled_before_the_test):
     """Both sets hold an entry when the test's function fixtures start. conftest forgets every registered set before
     each test, so the test starts with neither set holding one."""
     assert outcomes._claim_index_ready == set()
