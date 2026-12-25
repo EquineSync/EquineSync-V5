@@ -14,7 +14,8 @@ workflow consents each time:
 * An adult rider (or the adult's linked account) drafts for themselves. Turning 18 doesn't end what their guardian
   does here: one with current EVENT_SIGNUP authority still drafts for them, and reviews a request that was waiting when
   they turned 18, until the rider has taken over the billing and that guardian pays nothing for them
-  (``core.rider_billing``).
+  (``core.rider_billing``). A request still waiting when nobody may review it any longer is the adult rider's own: it
+  reads as waiting for the trainer, who may admit it (``past_review``). What is stored doesn't change.
 * Approved and adult requests wait in ``awaiting_trainer``; they hold no place.
 * The trainer admits through the ordinary admission operation. For a minor
   that admission also needs the guardian's event-signup consent, recorded by
@@ -161,22 +162,53 @@ async def relation(db, user, rider: Dict[str, Any], student: Dict[str, Any], eve
         return None
     if rider.get("account_user_id") == uid:
         return ACCOUNT
-    return GUARDIAN if await _still_acts(db, user, event_id, student) else None
+    return GUARDIAN if await _still_acts(db, user, event_id, student, uid) else None
 
 
-async def _still_acts(db, user, event_id: str, student: Dict[str, Any]) -> bool:
-    """Whether the signed-in person is an adult rider's guardian who still acts for them. When who pays can't be read
-    they are refused (``rider_billing.WhoPaysUnreadable``), not told there is no such rider."""
+async def _still_acts(db, user, event_id: str, student: Dict[str, Any], uid: str) -> bool:
+    """Whether this person is an adult rider's guardian who still acts for them. When who pays can't be read the
+    signed-in person is refused (``rider_billing.WhoPaysUnreadable``), not told there is no such rider."""
     from core import rider_billing
-    return await still_guarded(db, user, event_id, student, guardian_user_id=user["id"]) and \
-        await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, user["id"])
+    return await still_guarded(db, user, event_id, student, guardian_user_id=uid) and \
+        await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, uid)
 
 
 async def may_review(db, user, rider: Dict[str, Any], student: Dict[str, Any], event_id: str) -> bool:
     """Whether the signed-in person reviews this rider's waiting requests as their guardian. A guardian the barn bills for
     an adult rider relates to them as the account; they are still the rider's guardian."""
     how = await relation(db, user, rider, student, event_id)
-    return how == GUARDIAN or (how == ACCOUNT and await _still_acts(db, user, event_id, student))
+    return how == GUARDIAN or (how == ACCOUNT and await _still_acts(db, user, event_id, student, user["id"]))
+
+
+async def past_review(db, user, event_id: str, student: Dict[str, Any]) -> bool:
+    """Whether a request waiting for this rider's guardian has nobody left to review it: the rider is an adult, and no
+    linked guardian with a current account still acts for them (``may_review``'s own check, asked of each). Raises
+    ``rider_billing.WhoPaysUnreadable`` when who pays can't be read. A minor's request always waits for a guardian."""
+    from core.account_memberships import without_terminated_principals
+    if band(student) != MINOR_STATUS_ADULT:
+        return False
+    links, _consents = await load_guardian_minor_authority_rows(
+        db, barn_id=resolve_barn_id(user), student_profile_ids=[student.get("id")], workflow=WORKFLOW_EVENT_SIGNUP)
+    linked = sorted({link["guardian_user_id"] for link in links if isinstance(link.get("guardian_user_id"), str)})
+    for uid in await without_terminated_principals(db, linked):
+        if await _still_acts(db, user, event_id, student, uid):
+            return False
+    return True
+
+
+async def riders_past_review(db, user, event_id: str, rider_ids: Iterable[str]) -> Set[str]:
+    """For a page: of these riders, those whose waiting request is now their own. One whose payer can't be read is left
+    out, so their request goes on reading as it is stored and the rest of the page still loads. Admitting it asks
+    again and is refused."""
+    from core.rider_billing import WhoPaysUnreadable
+    out = set()
+    async for rider in db.riders.find(barn_filter(user, {"id": {"$in": sorted(rider_ids)}}), {"_id": 0}):
+        try:
+            if await past_review(db, user, event_id, await student_for_rider(db, user, rider)):
+                out.add(rider["id"])
+        except WhoPaysUnreadable:
+            continue
+    return out
 
 
 async def still_guarded(db, user, event_id: str, student: Dict[str, Any], *, guardian_user_id: Optional[str] = None) -> bool:

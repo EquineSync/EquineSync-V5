@@ -71,10 +71,9 @@ async def _division_queue(db, event, entry, session):
 async def scoped_preview(db, user, event, *, entry=None, entries=None, session):
     """Review one selected entry or the complete bounded cancellation roster."""
     from core import training_shared_allocations as allocations
-    from core.training_events import ENTERED, _digest, _subject_names
+    from core.training_events import ENTERED, _digest, _subject_names, as_now
 
-    if entry is not None:
-        entries = [entry]
+    entries = await as_now(db, user, event["id"], [entry] if entry is not None else entries)
     names = await _subject_names(db, user, entries, session=session)
     result = _impact(event, entries, names, entry_id=entry["id"] if entry is not None else None)
     if entry is not None and entry["state"] == ENTERED:
