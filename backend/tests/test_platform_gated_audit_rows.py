@@ -182,8 +182,8 @@ def test_an_admin_action_claim_is_filed_with_the_platform_and_a_row_that_names_i
 
 def test_a_refusal_after_the_platform_gate_passed_is_filed_with_the_platform(client, isolated_app_database):
     """Once the gate has passed, a refusal later in the same request is platform activity too: here the step-up that
-    the retention pass's apply run asks for after its gate, from staff whose step-up has lapsed. A gate that refuses
-    marks nothing (above)."""
+    the retention pass's apply run asks for after its gate, from staff whose step-up has lapsed. A role refusal marks
+    nothing (above)."""
     db = isolated_app_database
     _seed(db)
     stale = {"Authorization": "Bearer " + establish_privileged_session(db, STAFF, role="admin", step_up=False)}
@@ -359,6 +359,22 @@ def test_at_a_hand_written_gate_a_role_holders_refusal_goes_to_the_platform_and_
     assert client.post("/api/admin/billing/dunning/tick", headers=_staff(db)).status_code == 200
 
     assert set(_barns(db, action="admin.billing.dunning.tick", actor_user_id=STAFF)) == {PLATFORM}
+
+
+def test_a_lapsed_step_up_on_the_platform_dispute_close_is_filed_with_the_platform(client, isolated_app_database,
+                                                                                   monkeypatch):
+    """The platform dispute close checks the platform billing role itself and asks for a step-up before its closer
+    gate: staff whose step-up has lapsed pass the role check and are refused at the step-up, which is platform
+    activity."""
+    db = isolated_app_database
+    _seed(db)
+    _dispute(db, monkeypatch)
+    stale = {"Authorization": "Bearer " + establish_privileged_session(db, STAFF, role="admin", step_up=False)}
+    closed = client.post("/api/platform/invoice-dispute-reviews/pgate-case/close", headers=stale,
+                         json={"outcome": "no_change", "note": "synthetic close"})
+    assert closed.status_code == 403
+
+    assert _eventually(db, action="permission.denied", actor_user_id=STAFF, resource_id="admin:step_up") == [PLATFORM]
 
 
 def test_a_push_proof_is_filed_with_the_platform_only_when_the_platform_role_let_it_through(
