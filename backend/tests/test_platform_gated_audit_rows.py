@@ -224,10 +224,12 @@ def test_old_rows_of_platform_only_actions_are_not_served_to_a_barn_reader_and_t
         client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
-    # Rows platform requests filed before in the barn of the account that acted, then the barn's own rows. Names are
-    # matched whole: a name that shares a family with a listed one, or that a barn route also writes, is still served.
+    # Rows platform requests filed before in the barn of the account that acted, with the intent rows required_action
+    # writes beside them, then the barn's own rows. Names are matched whole: a name that shares a family with a listed
+    # one, or that a barn route also writes, is still served.
     old = ["admin.portal.me", "admin.portal.read.horses", "identity_duplicate.viewed", "admin.user.suspend",
-           "provider_credential.verify"]
+           "admin.user.suspend.intent", "provider_credential.verify", "admin.billing.dunning.tick.intent",
+           "admin.billing.dunning.tick", "admin.care_reminders.run"]
     own = ["horse.created", "provider_credential.claimed", "testimonial_consent.revoked",
            "notifications.push.proof_send"]
     db.audit_log.insert_many([

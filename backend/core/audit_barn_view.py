@@ -61,7 +61,7 @@ ROWS_HIDDEN_FROM_BARN = (
 # out of a barn reader's query. Exact names only: a name that any other route also writes is not listed. Two are not:
 # testimonial_consent.revoked (written by staff and by the person it names) and notifications.push.proof_send (a barn
 # admin or manager may send the proof to their own device without a platform role).
-PLATFORM_ONLY_ACTIONS = frozenset({
+_PLATFORM_ONLY_NAMES = frozenset({
     # Admin portal reads.
     "admin.portal.me", "admin.platform_roles.listed",
     *("admin.portal.read." + name for name in (
@@ -85,7 +85,18 @@ PLATFORM_ONLY_ACTIONS = frozenset({
     "notifications.sms.proof_send",
     "admin.docusign.sign_in_checked", "admin.pilot_close_scorecard.read",
     *("admin.user." + name for name in ("approve", "reject", "request_info", "suspend", "reactivate")),
+    # Written behind the platform gates written by hand.
+    *("admin.billing." + name for name in (
+        "refund", "void", "credit", "provider_invoice.refund", "provider_invoice.void", "dunning.tick",
+        "barn_credit.application_given_back", "kyc.reminders.manual_run", "comp.grant", "comp.end",
+        "free_period.grant", "free_period.set_up", "free_period.set_up_link", "free_period.end",
+        "trainer_package_purchase.resync")),
+    "admin.provider_invoices.automation_run", "admin.care_reminders.run",
+    "invoice.dispute_review_read", "invoice.dispute_closed_by_platform",
 })
+# core.audit.required_action writes an intent row, "<action>.intent", before each outcome row. The intent row has the
+# outcome's writers, so it is left out with it.
+PLATFORM_ONLY_ACTIONS = _PLATFORM_ONLY_NAMES | frozenset(name + ".intent" for name in _PLATFORM_ONLY_NAMES)
 
 
 async def reason_rows_outside_barn_clause(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
