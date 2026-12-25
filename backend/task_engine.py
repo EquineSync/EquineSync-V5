@@ -1277,12 +1277,11 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         )
         if r.matched_count == 0:
             raise HTTPException(404, "Template not found")
-        # G-092: deleting a plan stops it, so every instance still live (LIVE_TASK_STATUSES: scheduled, set back to due
-        # or overdue by a void, or partly given) is cancelled and offered as work nowhere. First the missed-care sweep
-        # checks those same instances with no grace, since the grace leaves room for a late record and the cancel takes
-        # that room away: each whose window has closed is recorded as missed and its people told, once, by the sweep's
-        # missed_at claim. One still in its window is not. Records already made are left as they are. A failing check is
-        # logged and the cancel still runs.
+        # G-092: deleting a plan cancels every instance still live (LIVE_TASK_STATUSES: scheduled, set back to due or
+        # overdue by a void, or partly given). The missed-care sweep never checks a cancelled task, so first it checks
+        # those same instances with no grace: each whose window has closed is stamped, recorded as missed and its people
+        # told, once. One still in its window, or still to come, is not. Records already made are left as they are. A
+        # failing check is logged and the cancel still runs.
         from core.care_lifecycle import LIVE_TASK_STATUSES, sweep_missed_care
         try:
             await sweep_missed_care(db, tenant_id=DEFAULT_TENANT_ID, now=now_utc(), grace_minutes=0, barn_id=barn_id,
