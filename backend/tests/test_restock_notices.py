@@ -29,6 +29,12 @@ def h(user, role):
 @pytest.fixture
 def db(isolated_app_database, monkeypatch):
     monkeypatch.setenv("FACILITY_FEATURES", "restock_requests")
+
+    async def idle(*_args, **_kwargs):
+        return 0
+    # The app's background dispatcher (notifications.start_dispatcher, every POLL_INTERVAL_SECONDS) would otherwise
+    # take an event between the decision and the test's own dispatch, with the configured mailer, not the recording one.
+    monkeypatch.setattr(N, "drain_once", idle)
     db = isolated_app_database
     db.barns.insert_one({"id": BARN, "name": "Notice Barn", "status": "active"})
     for uid, role in (MGR, MGR2, GROOM):
