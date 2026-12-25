@@ -133,7 +133,7 @@ function Connections({ quiet, silent, isTrainer, loadCaps, onShown }) {
               {l.can_withdraw && <button type="button" className="btn-secondary" disabled={busy} onClick={() => move(l, "withdraw", "Invitation withdrawn.")}
                 data-testid={`trainer-connection-withdraw-${l.id}`}>Withdraw</button>}
               {l.can_end && <button type="button" className="btn-secondary" disabled={busy} onClick={() => move(l, "end", "Connection ended.")}
-                data-testid={`trainer-connection-end-${l.id}`}>End connection</button>}
+                data-testid={`trainer-connection-end-${l.id}`}>End Connection</button>}
             </span>
           </div>
         );
@@ -176,7 +176,7 @@ function InviteForm({ act, busy, round }) {
             {candidates.map((c) => <option key={c.user_id} value={c.user_id}>{c.name}</option>)}
           </select>
         </label>
-        <button type="submit" className="btn-primary" disabled={busy || !pick} data-testid="trainer-connections-send">Send invitation</button>
+        <button type="submit" className="btn-primary" disabled={busy || !pick} data-testid="trainer-connections-send">Send Invitation</button>
       </form>
       {read.status === "failed" && !read.rows && (
         <ReadProblem kind="failed" what="People you can invite" testid="trainer-connections-candidates" onRetry={load} retrying={read.retrying} />
