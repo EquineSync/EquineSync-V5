@@ -45,7 +45,7 @@ function sender(choices) {
 }
 
 test("FF-36-R001 the payer sees an estimate that expired unanswered as expired, with nothing left to answer", async () => {
-  payer({ current: null, history: [expired] });
+  payer({ current: null, history: [expired], can_send_again: true });
   fireEvent.click(await screen.findByRole("button", { name: "View estimate" }));
   const heading = await screen.findByRole("heading", { name: "Expired Estimate · $150.00" });
   const view = within(heading.closest("section"));
@@ -56,6 +56,14 @@ test("FF-36-R001 the payer sees an estimate that expired unanswered as expired, 
   expect(screen.queryByText("Superseded before response")).toBeNull();
   expect(screen.queryByText("There are no current shared estimate lines.")).toBeNull();
   expect(screen.queryByRole("button", { name: /Reviewed for planning|Decline estimate|Share current estimate/ })).toBeNull();
+});
+
+test("FF-36-R001 the payer is not told the family can send an expired estimate again once it can't be sent", async () => {
+  payer({ current: null, history: [expired] });
+  fireEvent.click(await screen.findByRole("button", { name: "View estimate" }));
+  expect(await screen.findByRole("heading", { name: "Expired Estimate · $150.00" })).toBeVisible();
+  expect(screen.getByText("There are no current shared estimate lines.")).toBeVisible();
+  expect(screen.queryByText(/send\s+it again/)).toBeNull();
 });
 
 test("FF-36-R001 an estimate superseded before it expired still reads as superseded", async () => {

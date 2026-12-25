@@ -186,7 +186,7 @@ function Review({ path, assignment, scope, refreshList }) {
       <button className="btn-secondary" onClick={() => command.send(path + "/recover-current", {
         designation_version: assignment.version, previous_estimate_version: prior?.estimate_version ?? null,
       }, "Current estimate shared.")}>Share current estimate</button>
-    </> : history[history.length - 1]?.expired_at ? <p>This estimate expired after 30 days with no answer. The family can send
+    </> : read.rows.can_send_again === true ? <p>This estimate expired after 30 days with no answer. The family can send
       it again.</p> : <p>There are no current shared estimate lines.</p>}
     {current && prior && <p>Previous estimate {eventMoney(prior.total_cents)} · {difference === 0 ? "Same total, revised lines"
       : (difference > 0 ? "Increase " : "Decrease ") + eventMoney(Math.abs(difference))}</p>}
