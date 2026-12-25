@@ -654,7 +654,10 @@ async def _to_say(db, share_id, uid):
     """What this sender's notice says, read now: its names, and whether they could still send the estimate again. A
     sender who couldn't (another nomination or the assignment ended, or no lines are left) is still told it expired.
     None, and they are not told, once they may no longer choose this rider's payer (their link, consent, membership or
-    account ended), or once a newer estimate took this one's place."""
+    account ended), while the rider's notices don't go to them (safeguarding.guardian_notice_exceptions), or once a newer
+    estimate took this one's place."""
+    from core.safeguarding import guardian_notice_exceptions
+
     async def read(store):
         share_row = await store[SHARES].find_one({"_id": share_id}, {"designation": 1})
         row = await store[PARTIES].find_one({"_id": share_row["designation"]})
@@ -667,6 +670,8 @@ async def _to_say(db, share_id, uid):
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
+            return None
+        if uid in await guardian_notice_exceptions(store, auth.student.get("id")):
             return None
         again = row.get("current") == share_id and await may_send_again(auth, row, uid)
         return {"barn_id": row["barn_id"], "again": bool(again), **party_label(auth)}

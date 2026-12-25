@@ -255,6 +255,42 @@ def test_a_sender_whose_own_place_ended_is_not_told_and_the_other_reads_only_tha
     assert db.event_estimate_shares.find_one({"_id": two_senders})["expiry_notices_owed"] == []
 
 
+def _notices_stop(db):
+    """Tia's notices no longer go to Pat, whose link and consent stay as they were."""
+    from core.safeguarding import REPORT_OPEN, REPORTS_COLLECTION
+    db[REPORTS_COLLECTION].insert_one({"id": "about-pat", "student_profile_id": STUDENT.rsplit("/", 1)[-1], "status": REPORT_OPEN,
+                                       "guardian_notice_exception": True, "about_user_id": "pat_tc"})
+
+
+@pytest.mark.parametrize("when", ["before_the_expiry", "before_the_retry"])
+def test_a_sender_the_riders_notices_do_not_go_to_is_not_told_and_the_other_is_told_as_ever(
+        client, show, db, mail, two_senders, when):
+    words, before = WORDS.replace("Ada", "Tia"), 0
+    if when == "before_the_retry":
+        mail.status = "error"
+        assert sweep(db) == {"expired": 1, "notice_pending": 1}
+        mail.status, before = "sent", len(mail.sent)
+        assert before == 2, "both emails were refused, so both are owed"
+    _notices_stop(db)
+    assert sweep(db) == ({} if before else {"expired": 1})
+    assert [(given["to"].split("@")[0], given["text"].split("\n")[0]) for given in mail.sent[before:]] == [("robin_tc", words)]
+    if not before:
+        assert [(n["user_id"], n["summary"]) for n in notices(db)] == [("robin_tc", words)]
+    assert db.event_estimate_shares.find_one({"_id": two_senders})["expiry_notices_owed"] == []
+
+
+def test_a_notice_stays_owed_while_who_the_riders_notices_go_to_cannot_be_read(client, show, db, mail, monkeypatch, two_senders):
+    from core import safeguarding
+    reads = safeguarding.guardian_notice_exceptions
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("who gets the notices could not be read")
+    monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", down)
+    assert sweep(db) == {"expired": 1, "notice_pending": 1} and (mail.sent, notices(db)) == ([], [])
+    monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", reads)
+    assert sweep(db) == {} and each_reader(db, mail) == ONE_EACH
+
+
 def _withdrawn(client, show, db, path, version):
     ok(client.post(nomination_path(show, "r_adult") + "/withdraw", headers=h("ada_tc"),
                    json={"version": version, "request_id": "ada-withdraws"}))
