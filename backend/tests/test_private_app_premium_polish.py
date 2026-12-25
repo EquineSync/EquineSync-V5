@@ -64,7 +64,7 @@ def test_support_form_uses_light_legible_private_app_fields():
     src = _read(FRONTEND / "pages" / "Support.jsx")
 
     assert "const fieldClass =" in src
-    assert "bg-white" in src
+    assert "bg-equine-surface" in src
     assert "text-equine-ink" in src
     assert "placeholder:text-equine-inkMuted" in src     # inkSoft measured under 3:1 (colour rule, 7 Nov 2026)
     assert "equine-cloud" not in src                       # an undefined token: it emitted no CSS

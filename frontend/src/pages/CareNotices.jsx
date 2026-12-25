@@ -150,7 +150,7 @@ export default function CareNotices() {
     }
   }, [capture, requestConfig]);
 
-  // Reads never overlap with the same identity: Try again shows only once a read has failed, and StrictMode's second
+  // Reads never overlap with the same identity: Try Again shows only once a read has failed, and StrictMode's second
   // run of this effect follows an unmount, after which capture() drops the first read's answer.
   useEffect(() => { load(); }, [load]);
 
@@ -166,7 +166,7 @@ export default function CareNotices() {
       {read.state === "failed" && (
         <p role="alert" className="text-[15px] text-equine-ink" data-testid="care-notices-failed">
           The care notice set-up could not be loaded.{" "}
-          <button type="button" className="underline" onClick={load} data-testid="care-notices-retry">Try again</button>
+          <button type="button" className="underline" onClick={load} data-testid="care-notices-retry">Try Again</button>
         </p>
       )}
       {read.state === "answered" && <NoticeConfiguration data={read.data} />}

@@ -42,12 +42,12 @@ test("while its form is busy, no retained copy can be reviewed or chosen", () =>
 test("read-only saved input keeps private-save protection without an available submit", async () => {
   entry.canSubmit = () => false;
   mount(); fireEvent.click(screen.getByText("Leave"));
-  expect(screen.getByRole("alertdialog")).toHaveTextContent("Keep your input");
-  expect(screen.getByRole("button", { name: "Submit changes" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
-  fireEvent.click(screen.getByRole("button", { name: "Submit changes" }));
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Keep Your Input");
+  expect(screen.getByRole("button", { name: "Submit Changes" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Save Draft" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Submit Changes" }));
   expect(entry.submit).not.toHaveBeenCalled(); expect(leave).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Draft" }));
   await waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
   expect(entry.flush).toHaveBeenCalledTimes(1); expect(entry.discard).not.toHaveBeenCalled();
 });
@@ -55,9 +55,9 @@ test("read-only saved input keeps private-save protection without an available s
 test("submit rechecks current availability at the click and retains the open guard", async () => {
   let available = true; entry.canSubmit = () => available;
   mount(); fireEvent.click(screen.getByText("Leave"));
-  expect(screen.getByRole("button", { name: "Submit changes" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Submit Changes" })).toBeEnabled();
   available = false; // A context cut can precede its next visible render.
-  fireEvent.click(screen.getByRole("button", { name: "Submit changes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Submit Changes" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("not available in the current context");
   expect(entry.submit).not.toHaveBeenCalled(); expect(leave).not.toHaveBeenCalled();
   expect(screen.getByRole("alertdialog")).toBeInTheDocument();
@@ -68,16 +68,16 @@ test("a changed submission context after its await cannot finish leaving", async
   entry.canSubmit = () => available;
   entry.submit.mockImplementation(() => new Promise(done => { resolve = done; }));
   mount(); fireEvent.click(screen.getByText("Leave"));
-  fireEvent.click(screen.getByRole("button", { name: "Submit changes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Submit Changes" }));
   expect(entry.submit).toHaveBeenCalledTimes(1);
   available = false;
   await act(async () => resolve(true));
   expect(await screen.findByRole("alert")).toHaveTextContent("not available in the current context");
   expect(leave).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Save Draft" })).toBeEnabled();
 });
 beforeEach(() => { entry = { label: "Draft", dirty: () => true, flush: jest.fn(async () => true), discard: jest.fn(async () => true), submit: jest.fn(async () => true) }; leave = jest.fn(async () => true); });
-test.each([["Save draft", "flush"], ["Submit changes", "submit"], ["Delete draft", "discard"]])("%s awaits its owning action before leaving", async (label, method) => {
+test.each([["Save Draft", "flush"], ["Submit Changes", "submit"], ["Delete Draft", "discard"]])("%s awaits its owning action before leaving", async (label, method) => {
   let resolve; entry[method].mockImplementation(() => new Promise((done) => { resolve = done; }));
   mount(); fireEvent.click(screen.getByText("Leave")); fireEvent.click(screen.getByText(label));
   expect(leave).not.toHaveBeenCalled();
@@ -87,18 +87,18 @@ test.each([["Save draft", "flush"], ["Submit changes", "submit"], ["Delete draft
 });
 test("storage failure keeps the dialog and all input on screen", async () => {
   entry.flush.mockRejectedValue(new Error("Device storage is full"));
-  mount(); fireEvent.click(screen.getByText("Leave")); fireEvent.click(screen.getByText("Save draft"));
+  mount(); fireEvent.click(screen.getByText("Leave")); fireEvent.click(screen.getByText("Save Draft"));
   expect(await screen.findByRole("alert")).toHaveTextContent("Device storage is full");
   expect(leave).not.toHaveBeenCalled();
 });
 test("owner validation refusal does not navigate or discard", async () => {
-  entry.submit.mockResolvedValue(false); mount(); fireEvent.click(screen.getByText("Leave")); fireEvent.click(screen.getByText("Submit changes"));
+  entry.submit.mockResolvedValue(false); mount(); fireEvent.click(screen.getByText("Leave")); fireEvent.click(screen.getByText("Submit Changes"));
   expect(await screen.findByRole("alert")).toHaveTextContent("required validation");
   expect(leave).not.toHaveBeenCalled(); expect(entry.discard).not.toHaveBeenCalled();
 });
 test("Escape stays and restores the original focus", async () => {
   mount(); const button = screen.getByText("Leave"); button.focus(); fireEvent.click(button);
-  expect(screen.getByText("Save draft")).toHaveFocus();
+  expect(screen.getByText("Save Draft")).toHaveFocus();
   fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(); expect(button).toHaveFocus();
   expect(leave).not.toHaveBeenCalled();
@@ -106,7 +106,7 @@ test("Escape stays and restores the original focus", async () => {
 
 test("an asynchronous context-change failure remains visible and does not finish leaving", async () => {
   let reject; leave.mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));
-  mount(); fireEvent.click(screen.getByText("Leave")); fireEvent.click(screen.getByText("Save draft"));
+  mount(); fireEvent.click(screen.getByText("Leave")); fireEvent.click(screen.getByText("Save Draft"));
   await waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
   expect(screen.getByRole("alertdialog")).toBeInTheDocument();
   await act(async () => reject(new Error("Context change could not be completed")));
@@ -131,7 +131,7 @@ test.each(["browser Back", "programmatic go"])("%s uses one indexed popstate gua
   act(() => pop(2)); expect(screen.getByRole("alertdialog")).toBeInTheDocument(); expect(observer).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Stay")); expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   expect(window.history.state.idx).toBe(2);
-  act(() => pop(1)); act(() => pop(2)); fireEvent.click(screen.getByText("Save draft"));
+  act(() => pop(1)); act(() => pop(2)); fireEvent.click(screen.getByText("Save Draft"));
   await waitFor(() => expect(historyGo).toHaveBeenLastCalledWith(-1));
   act(() => pop(1));
   expect(observer).toHaveBeenCalledTimes(1); expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
@@ -173,7 +173,7 @@ test("a local decision does not adopt another editor that becomes dirty while sa
   entry.dirty = () => parentDirty;
   nestedLeave = null;
   localEntry = { ...entry, label: "Local editor", dirty: () => true, flush: jest.fn(() => new Promise(done => { resolve = done; })) };
-  mountLocal(); fireEvent.click(screen.getByText("Close local")); fireEvent.click(screen.getByText("Save draft"));
+  mountLocal(); fireEvent.click(screen.getByText("Close local")); fireEvent.click(screen.getByText("Save Draft"));
   parentDirty = true;
   await act(async () => resolve(true));
   expect(entry.flush).not.toHaveBeenCalled(); expect(leave).toHaveBeenCalledTimes(1);
@@ -183,7 +183,7 @@ test("a local decision does not adopt another editor that becomes dirty while sa
 test("a local continuation cannot bypass the remaining editor's global navigation guard", async () => {
   nestedLeave = jest.fn(async () => true);
   localEntry = { ...entry, label: "Local editor", flush: jest.fn(async () => true) };
-  mountLocal(); fireEvent.click(screen.getByText("Close local")); fireEvent.click(screen.getByText("Save draft"));
+  mountLocal(); fireEvent.click(screen.getByText("Close local")); fireEvent.click(screen.getByText("Save Draft"));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   expect(nestedLeave).not.toHaveBeenCalled(); expect(entry.flush).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Leave"));

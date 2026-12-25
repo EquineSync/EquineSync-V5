@@ -37,7 +37,7 @@ test("the calendar card says the export is one-way before anything is exported",
   const note = await screen.findByTestId("integrations-google-calendar-direction");
   expect(note).toHaveTextContent(/^One-way:/);
   expect(note).toHaveTextContent("don't come back to EquineSync");
-  expect(screen.getByTestId("integrations-google-calendar-export")).toHaveTextContent("Export calendar file");
+  expect(screen.getByTestId("integrations-google-calendar-export")).toHaveTextContent("Export Calendar File");
   expect(screen.queryByText(/two-way|lesson sync|calendar sync/i)).not.toBeInTheDocument();
 });
 

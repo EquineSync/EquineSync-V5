@@ -59,23 +59,23 @@ test("Cancel lesson shows only for a rider the server says this person may cance
   off.unmount();
 });
 
-test("Ask to move it shows only for a rider the server says this person may move lessons for (FF-15-R008 A2a)", async () => {
+test("Ask to Move It shows only for a rider the server says this person may move lessons for (FF-15-R008 A2a)", async () => {
   mockUser = { id: "adult", barn_id: "barn-a", role: "parent", minor_status: "adult" };
   const future = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
   const lessons = [{ id: "lesson", rider_id: "rider", start_time: future, status: "scheduled" }];
   pageRead.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"], movable_rider_ids: ["rider"] } });
   const { unmount } = render(view());
-  expect(await screen.findByRole("button", { name: "Ask to move it" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Ask to Move It" })).toBeInTheDocument();
   unmount();
   pageRead.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"], movable_rider_ids: ["someone else"] } });
   const other = render(view());
   expect(await screen.findByRole("button", { name: "Cancel lesson" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Ask to move it" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ask to Move It" })).not.toBeInTheDocument();
   other.unmount();
   pageRead.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"] } });  // the switch is off
   const off = render(view());
   expect(await screen.findByRole("button", { name: "Cancel lesson" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Ask to move it" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ask to Move It" })).not.toBeInTheDocument();
   off.unmount();
 });
 
@@ -122,7 +122,7 @@ test("a lesson and its preparation show the same barn time", async () => {
   pageRead.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/preparation") ? { preparation: { lesson_id: "lesson", method: "recorded_lesson_checklist", available: true, read_only: true, source: {}, checklist: [], questions: [], message: "",
     facts: { rider_name: "Riley", start_time: data.lessons[0].start_time, duration_min: 45 } } } : { ...data, barn_timezone: "America/New_York" } }));
   render(view());
-  await userEvent.click(await screen.findByRole("button", { name: "Prepare for lesson" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Prepare for Lesson" }));
   await screen.findByText("Riley");
   expect(screen.getAllByText(/6:00\sPM ET/)).toHaveLength(2);
 });
@@ -205,7 +205,7 @@ test("the practice list shows only where the server says practice is on, for eac
     pageRead.mockResolvedValue({ data: { ...data, practice_available: true } });
     const on = render(view());
     expect(await screen.findByRole("heading", { name: "Practice List" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Open practice list" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open Practice List" })).toBeInTheDocument();
     on.unmount();
   }
 });

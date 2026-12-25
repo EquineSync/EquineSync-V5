@@ -22,6 +22,7 @@ ROLES = {VET: ("veterinarian", BARN), FARRIER: ("farrier", BARN), VET3: ("veteri
          ADMIN: ("admin", BARN), RECORD: ("horse_owner", BARN), TRAINER: ("trainer", BARN),
          TRAINER2: ("trainer", BARN), OUT_MANAGER: ("barn_manager", OTHER)}
 SWITCHES = "directory,directory_bookings,service_menu"
+PROVIDER_ROLES = ("veterinarian", "farrier", "service_provider")
 
 
 @pytest.fixture
@@ -49,6 +50,8 @@ def seed(db):
                "email_verified": True, "account_status": "active", "role_status": "active"}
         if uid == ADMIN:
             row["platform_role"] = "platform_admin"
+        if role in PROVIDER_ROLES:   # FF-27-R001: a listing is for providers on the Provider plan
+            row.update(subscription_plan_code="service_provider_premium", subscription_status="active")
         db.users.insert_one(row)
         db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": barn, "barn_id": barn,
                                            "account_type": "facility", "role": role, "role_status": "active",

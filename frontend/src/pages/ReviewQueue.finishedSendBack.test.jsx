@@ -1,7 +1,7 @@
 // FF-11-R005: a send-back that finished leaves only its completed private copy, and the account still lists that copy.
-// The queue's "Unfinished review confirmation" card for it leaves once the journal finds only the completed copy, so a
+// The queue's "Unfinished Review Confirmation" card for it leaves once the journal finds only the completed copy, so a
 // later visit has nothing left to confirm. A copy the journal finds unfinished, or with other copies to review, keeps
-// its card. The owner updates list's "Unfinished update confirmation" card for a saved edit works the same way.
+// its card. The owner updates list's "Unfinished Update Confirmation" card for a saved edit works the same way.
 // The real queue, list, card editors and the listing of kept copies run here; only the journal and the API are stand-ins.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -55,12 +55,12 @@ const queue = () => render(<MemoryRouter><ReviewQueue /></MemoryRouter>);
 
 test("a finished send-back's card leaves once the journal finds only its completed copy", async () => {
   queue();
-  expect(await screen.findByText("Unfinished review confirmation")).toBeInTheDocument();
+  expect(await screen.findByText("Unfinished Review Confirmation")).toBeInTheDocument();
   // The card's editor asks the journal whether the copy it opened was already finished.
   expect(cardOptions("owner_update_review").at(-1)).toEqual(expect.objectContaining({ reviewCompletion: true, recordId: "u1" }));
   const loadsBefore = queueLoads();
   journalFinds(FINISHED);
-  await waitFor(() => expect(screen.queryByText("Unfinished review confirmation")).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByText("Unfinished Review Confirmation")).not.toBeInTheDocument());
   expect(screen.queryByTestId("review-request-changes-u1")).not.toBeInTheDocument();
   await waitFor(() => expect(queueLoads()).toBeGreaterThan(loadsBefore));   // the queue is read again, as after a send-back here
   expect(api.post).not.toHaveBeenCalled();   // nothing is sent
@@ -68,22 +68,22 @@ test("a finished send-back's card leaves once the journal finds only its complet
 
 test("a copy the journal opens without a recorded send-back keeps its card", async () => {
   queue();
-  expect(await screen.findByText("Unfinished review confirmation")).toBeInTheDocument();
+  expect(await screen.findByText("Unfinished Review Confirmation")).toBeInTheDocument();
   journalFinds({ status: "ready", ready: true, completionReviewed: false, retainedCopies: false });
   await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
-  expect(screen.getByText("Unfinished review confirmation")).toBeInTheDocument();
+  expect(screen.getByText("Unfinished Review Confirmation")).toBeInTheDocument();
   expect(screen.getByTestId("review-request-changes-u1")).toBeInTheDocument();
 });
 
 test("a finished send-back with other kept copies still to review keeps its card", async () => {
   queue();
-  expect(await screen.findByText("Unfinished review confirmation")).toBeInTheDocument();
+  expect(await screen.findByText("Unfinished Review Confirmation")).toBeInTheDocument();
   journalFinds({ ...FINISHED, retainedCopies: true });
   await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
-  expect(screen.getByText("Unfinished review confirmation")).toBeInTheDocument();
+  expect(screen.getByText("Unfinished Review Confirmation")).toBeInTheDocument();
 });
 
-test("a live row's Request changes editor does not ask about finished copies", async () => {
+test("a live row's Request Changes editor does not ask about finished copies", async () => {
   api.get.mockImplementation((url) => {
     if (url.startsWith("/recovery-drafts?adapter=")) return Promise.resolve({ data: { drafts: [], has_more: false } });
     if (url === "/owner-updates?status=pending_review") return Promise.resolve({ data: [{ ...SENT_BACK, status: "pending_review" }] });
@@ -96,19 +96,19 @@ test("a live row's Request changes editor does not ask about finished copies", a
 
 test("a saved edit's card on the owner updates list leaves once the journal finds only its completed copy", async () => {
   render(<MemoryRouter><HorseOwnerUpdates horseId="h1" /></MemoryRouter>);
-  expect(await screen.findByText("Unfinished update confirmation")).toBeInTheDocument();
+  expect(await screen.findByText("Unfinished Update Confirmation")).toBeInTheDocument();
   expect(cardOptions("owner_update_edit").at(-1)).toEqual(expect.objectContaining({ reviewCompletion: true, recordId: "u1" }));
   journalFinds(FINISHED);
-  await waitFor(() => expect(screen.queryByText("Unfinished update confirmation")).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByText("Unfinished Update Confirmation")).not.toBeInTheDocument());
   expect(api.patch).not.toHaveBeenCalled();
 });
 
 test("a saved edit's card with words changed in it stays", async () => {
   render(<MemoryRouter><HorseOwnerUpdates horseId="h1" /></MemoryRouter>);
-  expect(await screen.findByText("Unfinished update confirmation")).toBeInTheDocument();
+  expect(await screen.findByText("Unfinished Update Confirmation")).toBeInTheDocument();
   fireEvent.change(screen.getByTestId("edit-body-u1"), { target: { value: "Mercury finished the walk and ate well." } });
   journalFinds(FINISHED);
   await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
-  expect(screen.getByText("Unfinished update confirmation")).toBeInTheDocument();
+  expect(screen.getByText("Unfinished Update Confirmation")).toBeInTheDocument();
   expect(screen.getByTestId("edit-body-u1")).toHaveValue("Mercury finished the walk and ate well.");
 });

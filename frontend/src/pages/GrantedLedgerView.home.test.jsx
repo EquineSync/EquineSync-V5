@@ -89,7 +89,7 @@ test("a provider, who has no horse page of their own, gets no guessed link even 
 });
 
 // FF-07-R009 (i): a provider's own pages had no feature home, so an origin there was dropped and Back did not render.
-// Horse records (ProviderHorses) links to each share ("open ledger view"). Recommendations has no share link today; its
+// Horse records (ProviderHorses) links to each share ("Open Ledger View"). Recommendations has no share link today; its
 // case pins the same home entry, which every page opened from Recommendations relies on.
 test.each(["/service-provider/horses", "/service-provider/recommendations"])(
   "an origin at %s is kept: a page opened from there gets Back to it", async (from) => {
@@ -99,13 +99,13 @@ test.each(["/service-provider/horses", "/service-provider/recommendations"])(
       <MemoryRouter initialEntries={[from]}>
         <NavigationOriginTracker identity="v1:veterinarian" />
         <Routes>
-          <Route path={from} element={<Link to="/horses/h1/ledger-view?grant_id=g1">open ledger view</Link>} />
+          <Route path={from} element={<Link to="/horses/h1/ledger-view?grant_id=g1">Open Ledger View</Link>} />
           <Route path="/horses/:horseId/ledger-view" element={<GrantedLedgerView />} />
         </Routes>
         <Where />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByText("open ledger view"));
+    fireEvent.click(screen.getByText("Open Ledger View"));
     expect(await screen.findByRole("heading", { name: "Bella" })).toBeInTheDocument();
     const back = screen.getByTestId("app-back");
     expect(back).toHaveAttribute("href", from);

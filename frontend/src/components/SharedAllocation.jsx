@@ -7,6 +7,7 @@ import { allocationReceiptLabels, allocationRiderLabels, cleanName } from "../li
 import { Card } from "./Primitives";
 
 const labels = { days: "Inclusive days", fixed: "Fixed amounts", percentages: "Percentages" };
+const approveLabels = { days: "Approve Days Split", fixed: "Approve Fixed Split", percentages: "Approve Percentages Split" };
 const cents = n => Number.isSafeInteger(n) && n >= 0;
 const text = value => typeof value === "string" && value.length > 0;
 const validDate = value => text(value) && Number.isFinite(Date.parse(value));
@@ -239,14 +240,14 @@ export default function SharedAllocation({ event, data, scope }) {
     <fieldset disabled={busy} className="space-y-3">
       {!form && canPlan && <button type="button" className="btn-secondary" onClick={() => {
         reset(); setForm(formFor(parties));
-      }}>Preview shared allocation</button>}
+      }}>Preview Shared Allocation</button>}
       {parties === null && <p>A complete split is unavailable for a roster over 5,000 entries.</p>}
       {!form && saved.map(row => {
         const label = receiptLabels.get(row.id);
         return <div key={row.id} role="group" aria-label={label.label} className="flex gap-2">
           <span id={"split-label-" + row.id}>{label.name}</span><button type="button" className="btn-secondary"
             aria-describedby={"split-label-" + row.id} onClick={() => open(row.id)}>
-            Open approved v{row.version}{label.suffix}</button>
+            Open Approved v{row.version}{label.suffix}</button>
         </div>;
       })}
       {form && <form onSubmit={calculate} className="space-y-3">
@@ -267,15 +268,15 @@ export default function SharedAllocation({ event, data, scope }) {
               : form.method === "fixed" ? field("amount", "fixed amount", "text") : field("percentage", "percentage", "text")}
             </fieldset>;
           })}
-          <button className="btn-secondary" type="submit">Calculate preview</button>
-          <button type="button" onClick={reset}>Close preview</button>
+          <button className="btn-secondary" type="submit">Calculate Preview</button>
+          <button type="button" onClick={reset}>Close Preview</button>
         </fieldset>
       </form>}
       {shown && <section aria-label="Shared allocation preview">
         <h3>Shared allocation preview</h3><SplitTable split={shown.split} />
         <p>Planning only · Preview reference {shown.split.preview_version.slice(0, 12)}</p>
-        <button className="btn-primary" type="button" onClick={approve}>{retry ? "Retry approval" :
-          "Approve " + shown.split.method + " split"}</button>
+        <button className="btn-primary" type="button" onClick={approve}>{retry ? "Retry Approval" :
+          approveLabels[shown.split.method]}</button>
       </section>}
       {view && <section aria-label={"Approved v" + view.receipt.version}>
         <h3>Approved v{view.receipt.version}</h3><SplitTable split={view.receipt} withdrawals={view.withdrawals}
@@ -284,10 +285,10 @@ export default function SharedAllocation({ event, data, scope }) {
         <p>Approved by {view.receipt.approved_by_name || "Trainer"} · <time dateTime={view.receipt.approved_at}>
           {new Date(view.receipt.approved_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time></p>
         {view.receipt.prior_allocation_id && <button type="button" className="btn-secondary"
-          onClick={() => open(view.receipt.prior_allocation_id)}>View previous version</button>}
+          onClick={() => open(view.receipt.prior_allocation_id)}>View Previous Version</button>}
         {canPlan && <button type="button" className="btn-secondary" onClick={() => {
           reset(); setForm(formFor(parties, view.receipt));
-        }}>Revise this split</button>}
+        }}>Revise This Split</button>}
       </section>}
     </fieldset>
   </Card>;

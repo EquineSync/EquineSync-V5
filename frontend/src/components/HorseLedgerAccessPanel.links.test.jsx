@@ -1,4 +1,4 @@
-// FF-07-R009: "open ledger view" goes to the app's page, not the raw API address (no token, so a 401 page).
+// FF-07-R009: "Open Ledger View" goes to the app's page, not the raw API address (no token, so a 401 page).
 import React from "react";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -11,7 +11,7 @@ import { MyLedgerAccessCard } from "./HorseLedgerAccessPanel";
 test("the recipient's link opens the in-app ledger view", async () => {
   api.get.mockResolvedValue({ data: { items: [{ id: "g1", horse_id: "h1", horse: { name: "Bella" }, category_label: "Vet" }] } });
   render(<MemoryRouter><MyLedgerAccessCard /></MemoryRouter>);
-  const link = await screen.findByText("open ledger view");
+  const link = await screen.findByText("Open Ledger View");
   expect(link).toHaveAttribute("href", "/horses/h1/ledger-view?grant_id=g1");
   expect(link).not.toHaveAttribute("target");
 });

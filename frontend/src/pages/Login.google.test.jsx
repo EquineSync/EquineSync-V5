@@ -1,15 +1,24 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { api, tokens } from "../lib/api";
 import Login from "./Login";
+import LoginVerify from "./LoginVerify";
 import { signInWithGoogleOnIOS } from "../native/googleAccountSignIn";
 
 const mockNavigate = jest.fn();
 const mockGoogleLogin = jest.fn();
 const mockLogin = jest.fn();
 const mockVerifyMfa = jest.fn();
-jest.mock("react-router-dom", () => ({ ...jest.requireActual("react-router-dom"), useNavigate: () => mockNavigate }));
+// Navigation is recorded; a test that sets mockFollowNavigation also follows it, so the next page renders.
+let mockFollowNavigation = false;
+jest.mock("react-router-dom", () => {
+  const actual = jest.requireActual("react-router-dom");
+  return { ...actual, useNavigate: () => {
+    const navigate = actual.useNavigate();
+    return mockFollowNavigation ? (...args) => { mockNavigate(...args); return navigate(...args); } : mockNavigate;
+  } };
+});
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, sessionIdentity: { version: () => 1, get: () => null }, tokens: { getAccess: jest.fn(() => null) } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({
   login: mockLogin, loginWithGoogle: mockGoogleLogin, verifyMfa: mockVerifyMfa, user: null,
@@ -21,6 +30,7 @@ const renderLogin = () => render(<MemoryRouter><Login /></MemoryRouter>);
 const chooseGoogle = async () => fireEvent.click(await screen.findByRole("button", { name: "Sign in with Google" }));
 beforeEach(() => {
   jest.clearAllMocks();
+  mockFollowNavigation = false;
   tokens.getAccess.mockReturnValue(null);
   api.get.mockResolvedValue({ data: { client_id: "web-id" } });
   api.post.mockResolvedValue({ data: { client_id: "web-id", nonce: "server-nonce" } });
@@ -32,10 +42,15 @@ beforeEach(() => {
 });
 afterEach(() => { delete window.google; delete window.Capacitor; });
 
-test("web submits an explicit Google credential and nonce, then completes the ordinary MFA step", async () => {
+test("web submits an explicit Google credential and nonce, then lands on the code page for the ordinary MFA step", async () => {
+  mockFollowNavigation = true;
   mockGoogleLogin.mockResolvedValue({ mfa_required: true, challenge: "mfa-challenge" });
   mockVerifyMfa.mockResolvedValue({ id: "one", role: "barn_manager" });
-  renderLogin();
+  render(<MemoryRouter initialEntries={["/login"]}><Routes>
+    <Route path="/login" element={<Login />} />
+    <Route path="/login/verify" element={<LoginVerify />} />
+    <Route path="*" element={<div data-testid="landing">Landing</div>} />
+  </Routes></MemoryRouter>);
   await chooseGoogle();
   await screen.findByText("Mock Google account chooser");
   expect(window.google.accounts.id.initialize).toHaveBeenCalledWith(expect.objectContaining({
@@ -44,12 +59,17 @@ test("web submits an explicit Google credential and nonce, then completes the or
   expect(window.google.accounts.id.prompt).not.toHaveBeenCalled();
   await act(async () => credentialCallback({ credential: "synthetic-token" }));
   expect(mockGoogleLogin).toHaveBeenCalledWith("synthetic-token", "server-nonce", expect.any(AbortSignal));
+  // What the code page needs goes in router state only, never the URL.
+  expect(mockNavigate).toHaveBeenCalledWith("/login/verify", { replace: true, state: { challenge: "mfa-challenge", canRemember: true } });
   expect(await screen.findByTestId("login-mfa")).toBeVisible();
-  expect(screen.getByTestId("login-form").checkValidity()).toBe(true);
+  expect(screen.queryByTestId("login-email")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Sign in with Google" })).toBeNull();
+  expect(screen.getByTestId("login-verify-form").checkValidity()).toBe(true);
   fireEvent.change(screen.getByTestId("login-mfa-code"), { target: { value: "123456" } });
   fireEvent.click(screen.getByTestId("login-submit"));
   await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith("mfa-challenge", "123456", true));
-  expect(mockNavigate).toHaveBeenCalled();
+  expect(await screen.findByTestId("landing")).toBeInTheDocument();
+  expect(mockNavigate).toHaveBeenLastCalledWith(expect.not.stringContaining("/login"), { replace: true });
 });
 
 test("password sign-in retires an open Google chooser even when the password attempt fails", async () => {
