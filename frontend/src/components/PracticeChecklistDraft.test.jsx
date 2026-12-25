@@ -51,7 +51,7 @@ test("nothing is saved until the trainer confirms, and what they confirm is thei
   expect(saves()).toHaveLength(0);
   fireEvent.change(screen.getByTestId("practice-draft-text-0"), { target: { value: "Practise two-point for a full lap." } });
   fireEvent.click(screen.getByTestId("practice-draft-keep-1"));
-  expect(screen.getByTestId("practice-draft-confirm")).toHaveTextContent("add 1 item");
+  expect(screen.getByTestId("practice-draft-confirm")).toHaveTextContent("Add 1 Item");
   fireEvent.click(screen.getByTestId("practice-draft-confirm"));
   expect(await screen.findByTestId("practice-draft-saved")).toHaveTextContent("1 item added");
   expect(saves()).toHaveLength(1);

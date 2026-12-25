@@ -15,7 +15,7 @@ test('the person chooses the horse and confirms before anything is sent', async 
   api.post.mockResolvedValue({ data: { proposal: { status: 'pending' } } });
   render(<BarnWalkCarePanel jobId="job" />);
   await screen.findByText(QUOTE);
-  const send = screen.getByText('Send to a care editor');
+  const send = screen.getByText('Send to a Care Editor');
   expect(send).toBeDisabled();
   fireEvent.change(screen.getByLabelText(`Horse for ${QUOTE}`), { target: { value: 'h1' } });
   expect(send).toBeDisabled();  // the exact passage and horse are confirmed first
@@ -33,7 +33,7 @@ test.each([
   api.get.mockImplementation(answer(view({ status, horse_name: 'June' })));
   render(<BarnWalkCarePanel jobId="job" />);
   await screen.findByText(text);
-  expect(screen.queryByText('Send to a care editor')).toBeNull();
+  expect(screen.queryByText('Send to a Care Editor')).toBeNull();
 });
 
 test('a dismissed observation shows the editor\'s reason', async () => {

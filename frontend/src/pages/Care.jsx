@@ -9,7 +9,7 @@ import useCareRead from "../hooks/useCareRead";
 import { Card, PageHeader } from "../components/Primitives";
 import UnavailableState from "../components/UnavailableState";
 
-const VIEWS = [["horse", "By horse"], ["location", "By location"], ["assignee", "By person"]];
+const VIEWS = [["horse", "By Horse"], ["location", "By Location"], ["assignee", "By Person"]];
 const STATUS = { completed: "Done", skipped: "Not done", overdue: "Overdue", due: "Due", scheduled: "Scheduled",
   in_progress: "In progress", cancelled: "Cancelled" };
 const words = (code) => String(code || "").replace(/_/g, " ");
@@ -75,7 +75,7 @@ export default function Care() {
                                                           className="ml-2 bg-transparent border rounded px-2 py-1" data-testid="care-day" /></label>
       </div>
       {state.failed === "error" && <Card hover={false}><p role="status" className="text-sm">Care work could not be loaded.</p>
-        <button type="button" className="btn-secondary mt-2" onClick={load}>Try again</button></Card>}
+        <button type="button" className="btn-secondary mt-2" onClick={load}>Try Again</button></Card>}
       {(!data || stale) && !state.failed && <div className="text-equine-inkMuted" role="status" data-testid="care-loading">Loading…</div>}
       {data && data.location_basis && current === "location" && <p className="text-sm text-equine-inkMuted mb-2">Grouped by the {data.location_basis}.</p>}
       {data && data.groups.length === 0 && <Card hover={false}><p className="text-sm" role="status">No care work is scheduled for this day.</p></Card>}

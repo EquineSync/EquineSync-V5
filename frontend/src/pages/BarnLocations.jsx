@@ -147,7 +147,7 @@ export default function BarnLocations() {
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
                 placeholder="Note: Please check this board before turning horses out."
-                className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-sm text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
+                className="w-full bg-equine-surface border border-equine-hairline rounded-lg px-3 py-2.5 text-sm text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
                 data-testid="barn-locations-note"
               />
             </div>
@@ -180,7 +180,7 @@ export default function BarnLocations() {
       ) : notShared ? (
         <Empty>
           <MapIcon strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1" data-testid="barn-locations-not-shared">Your barn hasn't shared this yet</div>
+          <div className="font-display text-2xl text-equine-ink mb-1" data-testid="barn-locations-not-shared">Your barn hasn't shared this yet</div>
           <div className="text-sm text-equine-inkMuted">The location board shows here once your barn publishes it.</div>
         </Empty>
       ) : error && !board ? (
@@ -194,7 +194,7 @@ export default function BarnLocations() {
       ) : !board ? (
         <Empty>
           <MapIcon strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No location board yet</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No location board yet</div>
           <div className="text-sm text-equine-inkMuted">A barn owner can publish the shared location board here.</div>
         </Empty>
       ) : (
@@ -288,7 +288,7 @@ export default function BarnLocations() {
                   <div className="font-display text-2xl text-equine-ink mb-3">{pasture}</div>
                   <div className="space-y-3">
                     {rows.map((row) => (
-                      <div key={row.id} className="rounded-lg border border-equine-hairline bg-white/55 p-3">
+                      <div key={row.id} className="rounded-lg border border-equine-hairline bg-equine-surface/55 p-3">
                         <div className="flex items-start justify-between gap-3 mb-1">
                           <div className="text-sm text-equine-ink">{row.group_name || "Group TBD"}</div>
                           <StatusPill tone={toneFor[row.status] || "info"}>{labelFor(row.status)}</StatusPill>
@@ -311,7 +311,7 @@ export default function BarnLocations() {
 }
 
 const Metric = ({ label, value, tone }) => (
-  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="flex items-end justify-between gap-3">
       <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
@@ -321,7 +321,7 @@ const Metric = ({ label, value, tone }) => (
 );
 
 const SoftEmpty = ({ text }) => (
-  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-sm text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-equine-surface/45 py-8 text-center text-sm text-equine-inkMuted">
     {text}
   </div>
 );

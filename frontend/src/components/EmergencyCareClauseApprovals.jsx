@@ -79,7 +79,7 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
           <li key={waitingKey(v)} className="flex items-center justify-between gap-3" data-testid={`emergency-care-clause-waiting-${waitingKey(v)}`}>
             <span className="text-[15px] text-equine-ivory">{whose(v)}, version {v.version}{forChild(v) ? `, for ${childName(v)}` : ""}</span>
             <button type="button" className="btn-secondary text-sm !py-2 !px-3" onClick={() => { setOpen(v); setTicked(false); setError(""); }}
-              data-testid={`emergency-care-clause-read-${waitingKey(v)}`}>Read and approve</button>
+              data-testid={`emergency-care-clause-read-${waitingKey(v)}`}>Read and Approve</button>
           </li>
         ))}
       </ul>
