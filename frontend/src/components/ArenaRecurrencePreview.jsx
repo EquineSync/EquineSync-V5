@@ -123,7 +123,7 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
 
   return (
     <section className="mt-5 pt-4 border-t border-equine-hairline" data-testid="arena-recurrence-preview" aria-labelledby="arena-recurrence-title">
-      <h3 id="arena-recurrence-title" className="label-eyebrow-muted mb-1">Check a weekly booking</h3>
+      <h3 id="arena-recurrence-title" className="label-eyebrow-muted mb-1">Check a Weekly Booking</h3>
       <p className="text-sm text-equine-inkMuted mb-3">
         See each date before booking it: whether the time exists that day and what it would overlap. Nothing is saved.
       </p>
@@ -166,7 +166,7 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
             <option value="later">The later one</option>
           </select>
         </label>
-        <button type="submit" className="btn-secondary" disabled={checking}>{checking ? "Checking..." : "Check these dates"}</button>
+        <button type="submit" className="btn-secondary" disabled={checking}>{checking ? "Checking..." : "Check These Dates"}</button>
         {error && <div className="w-full text-sm text-equine-clay" role="alert">{error}</div>}
       </form>
       <p className="sr-only" role="status" aria-live="polite">{result ? summary : ""}</p>

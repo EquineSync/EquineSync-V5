@@ -26,6 +26,7 @@ from core import horse_ledger_grants
 from core import identity_duplicates
 from core import agreement_texts
 from core import guardian_terms
+from core import guardian_first_joins
 from core import corrections
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
@@ -389,6 +390,12 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await guardian_terms.ensure_indexes(db)
             except Exception:
                 logger.exception("guardian_terms indexes failed; a double press can write a second agreement row")
+            # Founder, 24 Dec 2026: one open wait per invitation (core/guardian_first_joins.py). Its own step, like the
+            # one above: the store is only written with IDENTITY_FEATURES=guardian_first_joins on.
+            try:
+                await guardian_first_joins.ensure_indexes(db)
+            except Exception:
+                logger.exception("guardian_first_joins indexes failed; a double press can open a second wait")
             # FF-43-R004 PR 2: a retried correction writes one record (core/corrections.py). Its own step, like the one
             # above: nothing writes the store yet, so a failure here is logged and skips nothing else.
             try:

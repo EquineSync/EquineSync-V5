@@ -47,7 +47,7 @@ export default function ArenaDecisionNotice({ adapter, action, result }) {
   if (!state) return null;
   return <div className="px-3 py-2 text-sm">
     <p role="status">Request {result.status}. In-app notice: {labels[state] || UNCONFIRMED}</p>
-    <button type="button" className="underline" onClick={() => setCheck(n => n + 1)}>Check notice status</button>
-    {canRetry && <button type="button" className="ml-3 underline" onClick={retry}>Retry failed notice</button>}
+    <button type="button" className="underline" onClick={() => setCheck(n => n + 1)}>Check Notice Status</button>
+    {canRetry && <button type="button" className="ml-3 underline" onClick={retry}>Retry Failed Notice</button>}
   </div>;
 }

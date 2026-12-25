@@ -7,9 +7,11 @@ import { TrainerTackCard } from "../components/TackRecommendationsCard";
 import { StaffSuppliesCard } from "../components/RecurringSuppliesCard";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ArrivalEntryLink } from "./HorseStays";
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { offersProfileEdit } from "./HorseProfileEdit";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useParams, useSearchParams, Link } from "react-router-dom";
 import useHashLanding from "../hooks/useHashLanding";
+import { staffRecordLink } from "../lib/historyRecordLinks";
 import { api, fmtDate, money, activeBarn } from "../lib/api";
 import { Card, StatusPill } from "../components/Primitives";
 import BackLink from "../components/BackLink";
@@ -92,6 +94,7 @@ function HorseProfileBody({id,user}) {
   const [failedLists, setFailedLists] = useState({});
   const retry = () => setAttempt((n) => n + 1);  // reads only: a retry never repeats a write
   const [tab, setTab] = useState("Overview");
+  const [lifeShown, setLifeShown] = useState(false);   // FF-06-R003: the life events panel shows, so the history may open it
   const [publicationRevision, setPublicationRevision] = useState(0);
   // FF-06-R009: the tab is part of the address, replaced in place so Back still returns to where the page was opened from.
   // The address chooses the tab (the effect below), so a navigation the draft guard holds back changes nothing.
@@ -113,6 +116,10 @@ function HorseProfileBody({id,user}) {
   const shareLanded = Boolean(sharing) && shareLandedFor === sharing;
   const shareOpened = Boolean(sharing) && shareOpenedFor === sharing;
   useHashLanding(tab === "Ledger Access" && (Boolean(shareTarget) || shareLanded), ["share-passport"]);
+  useHashLanding(lifeShown, ["life-events"]);
+  // FF-06-R003 (Q8): a history entry opens where this page shows its record to this reader (lib/historyRecordLinks).
+  const recordLink = useCallback((ev) => staffRecordLink(ev, { horseId: id, lifeShown, manages: canManageIdentity }),
+    [id, lifeShown, canManageIdentity]);
   const chooseTab = (t) => {
     const next = new URLSearchParams(query);
     if (t === "Overview") next.delete("tab"); else next.set("tab", tabSlug(t));
@@ -204,6 +211,11 @@ function HorseProfileBody({id,user}) {
               {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">Behavior: {String(f).replace(/_/g, " ")}</StatusPill>)}
             </div>
             <div className="mt-3"><ArrivalEntryLink horseId={horse.id || id} /></div>
+            {/* FF-06-R010 (a): the profile details are edited on their own page, offered by the server's own answer. */}
+            {offersProfileEdit(user, horse) && <div className="mt-2">
+              <Link to={`/horses/${encodeURIComponent(horse.id || id)}/edit`} data-testid="horse-profile-edit-link"
+                className="text-equine-deepIce underline underline-offset-4 text-sm">Edit Profile</Link>
+            </div>}
           </div>
         </Card>
 
@@ -229,7 +241,7 @@ function HorseProfileBody({id,user}) {
 
       {horse.id === id && <ContextualAssistantAvailability lane="horse_intelligence" user={user} horseId={id} />}
 
-      {horse.id === id && <div className="mb-6"><LifeEventsPanel horseId={id} /></div>}
+      {horse.id === id && <div className="mb-6" id="life-events"><LifeEventsPanel horseId={id} onShown={setLifeShown} /></div>}
 
       {/* Admin and barn managers may always share a horse at their barn; a trainer only the horses assigned to them,
           which the Ledger Access tab's own Share Passport button knows (core/horse_ledger_grants.grantor_role). */}
@@ -303,7 +315,7 @@ function HorseProfileBody({id,user}) {
         onCreated={(order) => setMeds((m) => withOrder(m, order))} />}
       {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={[m.dosage, m.frequency, m.route].filter(Boolean).join(" · ")} right={m.prescribing_vet} />} />}
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
-      {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
+      {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} recordLink={recordLink} /></Card>}
       {/* FF-06-R008-A: each entry's label and history, and Correct or Mark where the server allows it. */}
       {tab === "Health" && <StaffCorrectionRequestsProvider><List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => isRemoved(v) ? <Row title={REMOVED_LINE} /> : <Row title={<>{v.title}<CorrectionLabel row={v} /></>} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)}>
         <CorrectionHistory row={v} fields={VET_FIELDS} />

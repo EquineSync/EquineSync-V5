@@ -42,7 +42,7 @@ const stale = (read) => read.status === "failed" && Boolean(read.rows);
 function Frame({ isTrainer, children }) {
   return (
     <Card className="mb-6" data-testid="trainer-connections-card">
-      <h3 className="font-display text-2xl text-equine-ivory mb-1">Trainer Connections</h3>
+      <h3 className="font-display text-2xl text-equine-ink mb-1">Trainer Connections</h3>
       <p className="text-sm text-equine-inkMuted mb-3">
         {isTrainer ? "Clients who accept your invitation let you look after their horses' care and turnout here."
           : "A trainer you connect with can look after your horses' care and turnout here. Either of you can end it."}
@@ -123,7 +123,7 @@ function Connections({ quiet, silent, isTrainer, loadCaps, onShown }) {
         return (
           <div key={l.id} className="rounded-lg border border-equine-graphite/60 p-3 mb-2 flex flex-wrap items-center justify-between gap-2"
             data-testid={`trainer-connection-${l.id}`}>
-            <span className="text-[15px] text-equine-ivory">{l.side === "trainer" ? l.client_name : l.trainer_name}</span>
+            <span className="text-[15px] text-equine-ink">{l.side === "trainer" ? l.client_name : l.trainer_name}</span>
             <span className="flex flex-wrap gap-2 items-center">
               <StatusPill tone={tone}>{label}</StatusPill>
               {l.can_accept && <button type="button" className="btn-primary" disabled={busy} onClick={() => move(l, "accept", "Connected.")}
@@ -133,7 +133,7 @@ function Connections({ quiet, silent, isTrainer, loadCaps, onShown }) {
               {l.can_withdraw && <button type="button" className="btn-secondary" disabled={busy} onClick={() => move(l, "withdraw", "Invitation withdrawn.")}
                 data-testid={`trainer-connection-withdraw-${l.id}`}>Withdraw</button>}
               {l.can_end && <button type="button" className="btn-secondary" disabled={busy} onClick={() => move(l, "end", "Connection ended.")}
-                data-testid={`trainer-connection-end-${l.id}`}>End connection</button>}
+                data-testid={`trainer-connection-end-${l.id}`}>End Connection</button>}
             </span>
           </div>
         );
@@ -176,7 +176,7 @@ function InviteForm({ act, busy, round }) {
             {candidates.map((c) => <option key={c.user_id} value={c.user_id}>{c.name}</option>)}
           </select>
         </label>
-        <button type="submit" className="btn-primary" disabled={busy || !pick} data-testid="trainer-connections-send">Send invitation</button>
+        <button type="submit" className="btn-primary" disabled={busy || !pick} data-testid="trainer-connections-send">Send Invitation</button>
       </form>
       {read.status === "failed" && !read.rows && (
         <ReadProblem kind="failed" what="People you can invite" testid="trainer-connections-candidates" onRetry={load} retrying={read.retrying} />

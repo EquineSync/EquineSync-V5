@@ -97,7 +97,7 @@ function CalendarFile({ scope, user, trainers, onImported, onMutationPending, on
         setFile(chosen || null);
       }} />
     </label>
-    <button type="button" className="btn-secondary" disabled={busy || !file || !trainer} onClick={() => submit(null)}>Preview file</button>
+    <button type="button" className="btn-secondary" disabled={busy || !file || !trainer} onClick={() => submit(null)}>Preview File</button>
     {review && <CalendarImportPreview preview={review.data} busy={busy} onConfirm={submit} />}
     {outcome && <ImportResults outcome={outcome} />}
     {busy && <p className="text-sm" role="status">Reading calendar…</p>}
@@ -139,16 +139,16 @@ export default function CalendarImport(props) {
 
   const importer = <section className="sentry-block mb-6" aria-label="Calendar import" data-sentry-block>
     <Card hover={false}>
-      <h2 className="font-display text-2xl mb-3">Import calendar</h2>
+      <h2 className="font-display text-2xl mb-3">Import Calendar</h2>
       {file && link && <div className="flex flex-wrap items-center gap-2 mb-4" role="group" aria-label="Calendar source">
         <button type="button" className={showFile ? "btn-chosen" : "btn-secondary"} aria-pressed={showFile} disabled={writing}
           onClick={() => setSource("file")}>File</button>
         <button type="button" className={!showFile ? "btn-chosen" : "btn-secondary"} aria-pressed={!showFile} disabled={writing}
-          onClick={() => setSource("link")}>Private link</button>
+          onClick={() => setSource("link")}>Private Link</button>
       </div>}
       {offered.trainerListFailed && <div className="mb-3">
         <p role="status" className="text-sm">The trainer list could not be loaded.</p>
-        <button type="button" className="btn-secondary" onClick={retryTrainers}>Retry trainer list</button>
+        <button type="button" className="btn-secondary" onClick={retryTrainers}>Retry Trainer List</button>
       </div>}
       {unconfirmed && <p role="status" className="mb-3 text-sm">
         An import could not be confirmed. Some rows may have been saved. Check Lessons and Training Sessions before importing again.

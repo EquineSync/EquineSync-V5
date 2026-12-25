@@ -4,8 +4,11 @@
 offering. The trainer is told, and the late mark is an actuals entry, which ``/lessons/{id}/actuals`` can correct with a
 reason as any other. No screen reaches that route yet.
 
-A cancel writes nothing to a credit. The trainer's decision on a late cancel (C53) waits for the Finance plan with FF-14,
-so nothing the family reads says what happens to one.
+A late cancel uses what the completed lesson would have used (FF-14-R002 and R007, EX5), when ``allowance_counting``
+is on: an agreement's unit, or with no unit left and ``packages`` on too, a package credit (core/package_late_cancel).
+The trainer may return either. The cancel itself is never refused for either: a use that needs review is marked for the
+trainer. A group lesson's late cancel uses only its group allowance, and only when the rider is the last one booked
+(GP6b). An early cancel, and a trainer's cancel, use nothing. A no-show is the trainer's decision each time (C53).
 
 Who may: the rule that lets a family ask for a lesson (lesson_booking_requests._asker), so a minor never acts alone, by
 any record. Off unless ``TRAINING_FEATURES`` names ``client_cancel``, ``lessons`` and ``lesson_notices``: the screen says
@@ -171,6 +174,9 @@ async def _apply_cancel(db, row, user, op, request, *, session=None, group=None,
             sets["allowance_state"] = "review_required"
         else:
             sets.update(allowance.outcome(decision))
+        # FF-14-R007-b: with no unit, the package credit the lesson would have used (an individual lesson only).
+        from core import package_late_cancel
+        sets.update(await package_late_cancel.use_credit(db, user, row, decision, now, session))
     if fenced and (lo._now() if group else _clock()) >= start:
         # The allowance work ran after ``moment``: a cancel reaching its write after the start is refused, and the
         # transaction keeps nothing from this attempt.
@@ -184,7 +190,9 @@ async def _apply_cancel(db, row, user, op, request, *, session=None, group=None,
         raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.")
     await db.lesson_training_events.insert_one({
         "id": str(uuid.uuid4()), "barn_id": row["barn_id"], "collection": "lessons", "record_id": lesson_id,
-        "event_type": "lesson.cancelled", "metadata": {"reason": REASON, "cancelled_at": now, "late": late},
+        "event_type": "lesson.cancelled", "metadata": {"reason": REASON, "cancelled_at": now, "late": late,
+            **({"trainer_package_purchase_id": sets["package_credit_purchase_id"],
+                "package_credit_event_id": sets["package_credit_event_id"]} if sets.get("package_credit_event_id") else {})},
         "created_at": now, "created_by_user_id": user["id"]}, **txn)
     audit_fields = dict(action="lesson.cancelled_by_family", user=user, request=request, resource_type="lesson",
                        resource_id=lesson_id, outcome="success", status_code=200, metadata={"late": late})
