@@ -5,7 +5,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import LessonQuestion, { EMPTY, QUESTION_STATE, REFUSED } from "./LessonQuestion";
 import { api } from "../lib/api";
 
-jest.mock("../lib/api", () => ({ api: { post: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 
 const CONFIG = { _expectedUser: "rider-1", _expectedBarn: "barn-1" };
 const use = (extra = {}) => ({ kind: "lesson", credits: 1, returned: false, returned_to: null,
@@ -14,7 +14,7 @@ const show = (row) => render(<LessonQuestion allowanceId="package:p1" use={row} 
 const write = (words) => fireEvent.change(screen.getByLabelText("Your question"), { target: { value: words } });
 const send = () => fireEvent.click(screen.getByRole("button", { name: "Send Question" }));
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => { jest.clearAllMocks(); api.get.mockResolvedValue({ data: { state: "pending" } }); });
 
 test("nothing shows for a use the reader may not ask about and never asked about", () => {
   const { container } = show(use());
@@ -76,6 +76,48 @@ test.each([
   send();
   expect(await screen.findByRole("status")).toHaveTextContent("Question open");
   expect(ids()).toHaveLength(2);
+  expect(new Set(ids()).size).toBe(1);
+});
+
+const PENDING = answers(409, { code: "command_pending", message: "Already attempted." });
+const sendTwice = async (words) => {   // the first try's answer is lost, then the same words are sent again
+  show(use({ can_ask: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Ask Trainer" }));
+  write(words);
+  send();
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^We could not confirm that\./);
+  send();
+};
+
+test("a try the server refused, whose answer was lost, goes once more as a new request, and that answer is shown", async () => {
+  api.post.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(PENDING).mockRejectedValueOnce(answers(403, REFUSED))
+    .mockResolvedValueOnce({ data: { id: "m1" } });
+  api.get.mockResolvedValue({ data: { state: "rejected", message: "The send was declined." } });
+  await sendTwice("Hello?");
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(REFUSED));
+  const [first, second, third] = ids();
+  expect([first === second, second === third, ids().length]).toEqual([true, false, 3]);
+  expect(api.get).toHaveBeenCalledWith(`/messages/send-receipts/${first}`, CONFIG);
+  send();
+  expect(await screen.findByRole("status")).toHaveTextContent("Question open");
+  expect(new Set(ids()).size).toBe(3);  // the refused request is spent too
+});
+
+test("a try stored meanwhile reads as sent, and is not sent again", async () => {
+  api.post.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(PENDING);
+  api.get.mockResolvedValue({ data: { state: "completed", result: { id: "m1" } } });
+  await sendTwice("Hello?");
+  expect(await screen.findByRole("status")).toHaveTextContent("Question open");
+  expect(ids()).toHaveLength(2);
+});
+
+test("a receipt that can't be read leaves the send unconfirmed, under the same request", async () => {
+  api.post.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValue(PENDING);
+  api.get.mockRejectedValue({ response: { status: 404, data: { detail: "Receipt not found" } } });
+  await sendTwice("Hello?");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send Question" })).toBeEnabled());
+  expect(screen.getByRole("alert")).toHaveTextContent(/^We could not confirm that\./);
   expect(new Set(ids()).size).toBe(1);
 });
 

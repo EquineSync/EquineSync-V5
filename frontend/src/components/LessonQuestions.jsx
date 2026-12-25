@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
-import { mayHaveSent, newRequestId, refusalText, SEND_UNCONFIRMED } from "../lib/recordWrites";
+import { mayHaveSent, refusalText, SEND_UNCONFIRMED, sendOnce } from "../lib/recordWrites";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { Card } from "./Primitives";
 
@@ -22,16 +22,12 @@ function Question({ row, requestConfig, onAnswered }) {
   const send = async (event) => {
     event.preventDefault();
     if (!draft.trim()) { setError(EMPTY_ANSWER); return; }
-    requestId.current = requestId.current || newRequestId();
     setBusy(true); setError(null);
     try {
-      await api.post(`/trainer/lesson-questions/${encodeURIComponent(row.id)}/answer`,
-        { request_id: requestId.current, body: draft }, requestConfig);
+      await sendOnce(api, `/trainer/lesson-questions/${encodeURIComponent(row.id)}/answer`, { body: draft }, requestId, requestConfig);
       onAnswered(row.id);
     } catch (err) {
-      const unsure = mayHaveSent(err);
-      if (!unsure) requestId.current = null;
-      setError(unsure ? SEND_UNCONFIRMED : refusalText(err, ANSWER_REFUSED));
+      setError(mayHaveSent(err) ? SEND_UNCONFIRMED : refusalText(err, ANSWER_REFUSED));
       setBusy(false);
     }
   };

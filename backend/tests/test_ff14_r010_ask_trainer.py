@@ -548,6 +548,8 @@ def test_a_refused_question_goes_as_a_new_request_once_it_may_be_sent(on):
     c.db.account_memberships.update_one(membership, {"$set": {"membership_status": "active"}})
     spent = ask(c, lesson, purchase, request_id="ask-spent-0001")
     assert (spent.status_code, spent.json()["detail"]["code"], questions(c)) == (409, "command_pending", [])
+    # The form reads the first try's receipt then: refused, so nothing was stored and the words may go once more.
+    assert c.call("GET", "/messages/send-receipts/ask-spent-0001", role="rider").json()["state"] == "rejected"
     assert ask(c, lesson, purchase, request_id="ask-fresh-0001").status_code == 200
     assert len(questions(c)) == 1
 
@@ -641,7 +643,28 @@ def test_a_question_from_before_the_rider_turned_18_holds_back_no_new_one(on):
     assert (refused.status_code, refused.json().get("detail")) == (403, ANSWER_REFUSED)
     response = ask(c, lesson, purchase, role="guardian")
     assert response.status_code == 200, response.text
-    assert [q[0] for q in open_for(c)] == [response.json()["id"]]
+    # The trainer's list and Messages read both questions together: only the new one can be answered.
+    assert ([q[0] for q in open_for(c)], pointed(c)) == ([response.json()["id"]], [response.json()["id"]])
+
+
+def test_a_use_stays_open_until_every_question_its_trainer_can_answer_is_answered(on):
+    """The lesson goes back to the trainer asked first, after its substitute was asked and answered."""
+    c = on
+    purchase, lesson = used(c)
+    first, second = asked(c, lesson, purchase), login(c, "second", "trainer")
+
+    def taught_by(trainer):
+        moved = c.call("POST", f"/lessons/{lesson}/substitute", {"substitute_trainer_id": trainer, "reason": "Synthetic cover"})
+        assert moved.status_code == 200, moved.text
+    taught_by(second)
+    assert answer(c, asked(c, lesson, purchase, body="Who taught it?"), role="second").status_code == 200
+    assert state(c, purchase) == [("answered", True)]
+    taught_by(c.trainer)
+    assert (state(c, purchase), [q[0] for q in open_for(c)]) == ([("open", None)], [first])
+    refused = ask(c, lesson, purchase, body="And how long was it?")
+    assert (refused.status_code, refused.json().get("detail"), len(questions(c))) == (403, REFUSED, 2)
+    assert answer(c, first).status_code == 200
+    assert (state(c, purchase), open_for(c)) == ([("answered", True)], [])
 
 
 def withheld(c, guardian, profile):
@@ -778,6 +801,39 @@ def test_another_guardians_other_child_takes_the_control_away_as_it_refuses_the_
     refused = ask(c, lesson, purchase, role="guardian")
     assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
     assert questions(c) == []
+
+
+def test_another_guardians_complete_link_does_not_stand_in_for_the_askers_own(on):
+    """The contact check reads the asker and the trainer alone, so the other guardian's link to the sibling doesn't
+    cover the asker's incomplete one there. The control agrees."""
+    c = on
+    guardian, other = login(c, "guardian", "parent"), login(c, "other", "parent")
+    profile, young = minor(c, guardian)
+    link(c, other, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    sibling = c.key + "-sibling-profile"
+    c.db.student_profiles.insert_one({"id": sibling, "barn_id": c.barn, "minor_status": "minor_13_to_17", "status": "active"})
+    for parent, scopes in ((guardian, ["LESSON_PARTICIPATION"]), (other, ["LESSON_PARTICIPATION", "COMMUNICATION"])):
+        c.db.guardian_links.insert_one({"id": f"{c.key}-sibling-link-{parent}", "barn_id": c.barn, "guardian_user_id": parent,
+                                        "student_profile_id": sibling, "status": "active", "consent_status": "granted",
+                                        "authority_scopes": scopes})
+    assert state(c, purchase, "guardian") == [(None, None)]
+    refused = ask(c, lesson, purchase, role="guardian")
+    assert (refused.status_code, refused.json().get("detail"), questions(c)) == (403, REFUSED, [])
+
+
+def test_a_guardian_whose_own_record_has_no_age_is_not_offered_the_question_the_send_refuses(on):
+    """A parent who rides here too, whose own rider profile has no age: the recipient rules read them as unknown age."""
+    c = on
+    guardian = login(c, "guardian", "parent")
+    _profile, young = minor(c, guardian)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    assert state(c, purchase, "guardian") == [(None, True)]
+    c.db.student_profiles.insert_one({"id": c.key + "-parent-rides", "barn_id": c.barn, "linked_user_id": guardian,
+                                      "minor_status": "unknown", "status": "active"})
+    assert state(c, purchase, "guardian") == [(None, None)]
+    refused = ask(c, lesson, purchase, role="guardian")
+    assert (refused.status_code, refused.json().get("detail"), questions(c)) == (403, REFUSED, [])
 
 
 def test_a_trainer_another_guardian_blocked_is_refused_in_the_one_sentence(blocks):

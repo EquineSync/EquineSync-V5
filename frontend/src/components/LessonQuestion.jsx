@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { mayHaveSent, newRequestId, refusalText, SEND_UNCONFIRMED } from "../lib/recordWrites";
+import { mayHaveSent, refusalText, SEND_UNCONFIRMED, sendOnce } from "../lib/recordWrites";
 
 // FF-14-R010 (b): Ask Trainer about one use on My Lessons. The server says whether this reader may ask now (can_ask)
 // and reads their latest question's state (question). A question goes only to the trainer who teaches the lesson; the
@@ -32,16 +32,12 @@ export default function LessonQuestion({ allowanceId, use, requestConfig }) {
   const send = async (event) => {
     event.preventDefault();
     if (!draft.trim()) { setError(EMPTY); return; }
-    requestId.current = requestId.current || newRequestId();
     setBusy(true); setError(null);
     try {
-      await api.post("/my-lessons/questions", { request_id: requestId.current, allowance_id: allowanceId, lesson_id: lessonId,
-        body: draft }, requestConfig);
-      setSent(true); setWriting(false); setDraft(""); requestId.current = null;
+      await sendOnce(api, "/my-lessons/questions", { allowance_id: allowanceId, lesson_id: lessonId, body: draft }, requestId, requestConfig);
+      setSent(true); setWriting(false); setDraft("");
     } catch (err) {
-      const unsure = mayHaveSent(err);
-      if (!unsure) requestId.current = null;
-      setError(unsure ? SEND_UNCONFIRMED : refusalText(err, REFUSED));
+      setError(mayHaveSent(err) ? SEND_UNCONFIRMED : refusalText(err, REFUSED));
     } finally {
       setBusy(false);
     }

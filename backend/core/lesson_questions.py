@@ -32,8 +32,10 @@ never shows whether a block stands. Two additive keys link them:
 ``lesson_question`` on the question and ``lesson_question_answer`` on the answer (an older app shows both as ordinary
 conversations). A trainer can't reply inside a family's conversation (participant_inbox allows participants only), so
 they answer from the question on their Lessons page. A question takes one answer, from the addressed trainer, which
-makes it Answered. Once the addressed trainer no longer teaches the lesson or is no longer a
-current trainer here, the question reads as not answered, and Ask Trainer reaches the lesson's current trainer.
+makes it Answered. A use reads as open while any question its reader asked about it waits for its trainer. A question
+stays open while an incomplete link to another child would refuse its answer, which goes through once that link is put
+right. Once the addressed trainer no longer teaches the lesson or is no longer a current trainer here, the question
+reads as not answered, and Ask Trainer reaches the lesson's current trainer.
 A refusal is one sentence that gives no reason.
 """
 from __future__ import annotations
@@ -191,14 +193,22 @@ async def _other_guardians(db, barn_id: str, who: Dict[str, Any], asker_id: Any)
 
 
 async def _gate_allows(db, user, who: Dict[str, Any], trainer_id: str, others: List[str]) -> bool:
-    """Whether the send's guardian gate would pass this question now, with the ``others`` it carries. It reads every
-    minor linked to anyone on the message, so another child's incomplete link refuses the send too. It reads links and
-    ages only: nothing here says whether a block, a contact restriction or a report stands."""
-    from core.minor_communication import message_guardian_minor_safeguarding_gate
-    gate = await message_guardian_minor_safeguarding_gate(db=db, actor_user=user, message={
-        'to_user_id': trainer_id, 'participant_user_ids': _ids([user.get('id'), trainer_id, *others]),
-        'guardian_user_ids': others, 'student_profile_id': who['student_profile_id']})
-    return gate['decision'] == 'allow'
+    """Whether the send would pass its age and guardian rules now. Both people must read as adults by the recipient rules
+    (their own records in any barn), as the contact check needs. The guardian gate reads every minor linked to anyone on
+    the message, so another child's incomplete link refuses the send too; the contact check asks it about these two
+    alone and the send with the ``others`` it carries, so both are asked. Links and ages only: nothing here says whether
+    a block, a contact restriction or a report stands."""
+    from core import minor_communication as minors
+    pair = _ids([user.get('id'), trainer_id])
+    if await minors.resolve_minor_recipients(db, barn_id=resolve_barn_id(user), user_ids=pair):
+        return False
+    for copied in ([], others) if others else ([],):
+        gate = await minors.message_guardian_minor_safeguarding_gate(db=db, actor_user=user, message={
+            'to_user_id': trainer_id, 'participant_user_ids': _ids([*pair, *copied]),
+            'guardian_user_ids': copied, 'student_profile_id': who['student_profile_id']})
+        if gate['decision'] != 'allow':
+            return False
+    return True
 
 
 def _use_in(row: Optional[Dict[str, Any]], lesson_id: str) -> Optional[Dict[str, Any]]:
@@ -272,9 +282,8 @@ async def ask(db, user, payload: Dict[str, Any], request) -> Dict[str, Any]:
         others = await _other_guardians(db_, resolve_barn_id(user_), who, user_['id'])
         if not await _gate_allows(db_, user_, who, str(trainer['id']), others):
             _refuse()
-        latest, settled = await _latest(db_, user_, [lesson['id']])
-        earlier = latest.get((row['id'], lesson['id']))
-        if earlier and earlier['id'] not in settled and earlier.get('to_user_id') == str(trainer['id']) and _stands(earlier, who):
+        earlier, settled = await _own(db_, user_, [lesson['id']])
+        if _waits(earlier.get((row['id'], lesson['id'])), settled, who, str(trainer['id'])):
             _refuse()  # one open question about a use at a time, as the page offers it
         contact = await contacts.preview_contact(db_, user_, trainer, 'trainer', None)
         if contact is None:
@@ -379,20 +388,28 @@ async def _lessons(db, user, lesson_ids: List[str]) -> Dict[str, Dict[str, Any]]
     return {row['id']: row for row in rows}
 
 
-async def _latest(db, user, lesson_ids: List[str]):
-    """The reader's own latest question about each use, by (allowance, lesson), and the ids of those answered."""
+async def _own(db, user, lesson_ids: List[str]):
+    """The reader's own questions about each use, by (allowance, lesson), oldest first, and the ids of those answered."""
     barn_id = resolve_barn_id(user)
     asked = await db.messages.find(
         {'barn_id': barn_id, 'from_user_id': user['id'], QUESTION + '.lesson_id': {'$in': lesson_ids}},
         {'_id': 0, 'id': 1, 'to_user_id': 1, 'created_at': 1, QUESTION: 1}).to_list(None)
-    latest = {(q[QUESTION].get('allowance_id'), q[QUESTION].get('lesson_id')): q
-              for q in sorted(asked, key=lambda q: str(q.get('created_at') or ''))}
-    return latest, await _answered(db, barn_id, list(latest.values()))
+    uses: Dict[Any, List[Dict[str, Any]]] = {}
+    for q in sorted(asked, key=lambda q: str(q.get('created_at') or '')):
+        uses.setdefault((q[QUESTION].get('allowance_id'), q[QUESTION].get('lesson_id')), []).append(q)
+    return uses, await _answered(db, barn_id, asked)
+
+
+def _waits(questions: Optional[List[Dict[str, Any]]], answered: set, who: Optional[Dict[str, Any]], trainer_id: str) -> bool:
+    """Whether one of these waits for this trainer's answer. Every question counts, not only the latest: a lesson can go
+    back to the trainer asked first after its substitute was asked too, and two sent at the same moment both count."""
+    return any(q['id'] not in answered and q.get('to_user_id') == trainer_id and _stands(q, who) for q in questions or [])
 
 
 async def mark_uses(db, user, allowances: List[Dict[str, Any]]) -> None:
-    """My Lessons and an agreement's payer page: each use this reader asked about says its latest question's state
-    (``question``), and a use they may ask about now says so (``can_ask``). Only the reader's own questions are read."""
+    """My Lessons and an agreement's payer page: each use this reader asked about says it is open while any question of
+    theirs waits for its trainer, else its latest question's state (``question``), and a use they may ask about now says
+    so (``can_ask``). Only the reader's own questions are read."""
     if not enabled():
         return
     shown = [(row, use) for row in allowances for use in row.get('uses') or [] if isinstance(use.get('lesson'), dict)]
@@ -400,7 +417,7 @@ async def mark_uses(db, user, allowances: List[Dict[str, Any]]) -> None:
     if not lesson_ids or not user.get('id'):
         return
     lessons = await _lessons(db, user, lesson_ids)
-    latest, answered = await _latest(db, user, lesson_ids)
+    asked, answered = await _own(db, user, lesson_ids)
     teachers: Dict[str, bool] = {}
     riders: Dict[str, Any] = {}
     passes: Dict[Any, bool] = {}
@@ -416,13 +433,14 @@ async def mark_uses(db, user, allowances: List[Dict[str, Any]]) -> None:
         if key not in riders:
             rider = await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0})
             riders[key] = rider and await asker(db, user, rider, row['id'])
-        q = latest.get((row['id'], lesson['id']))
+        own = asked.get((row['id'], lesson['id'])) or []
         state = None
-        if q is not None:
-            if q['id'] in answered:
-                state = ANSWERED
-            elif _stands(q, riders[key]):
-                state = OPEN if here and q.get('to_user_id') == trainer_id else NOT_ANSWERED
+        if here and _waits(own, answered, riders[key], trainer_id):
+            state = OPEN
+        elif own and own[-1]['id'] in answered:
+            state = ANSWERED
+        elif own and _stands(own[-1], riders[key]):
+            state = NOT_ANSWERED
         if state:
             use['question'] = state
         if here and riders[key] and state != OPEN:
@@ -439,7 +457,7 @@ async def _still_open(db, user, asked: List[Dict[str, Any]]) -> List[Any]:
     barn_id = resolve_barn_id(user)
     answered = await _answered(db, barn_id, asked)
     lessons = await _lessons(db, user, _ids(q[QUESTION]['lesson_id'] for q in asked))
-    askers: Dict[Any, bool] = {}
+    askers: Dict[Any, bool] = {}  # by the ground asked on too: someone may ask as a guardian, then as the adult rider
     out = []
     for q in asked:
         lesson = lessons.get(q[QUESTION]['lesson_id'])
