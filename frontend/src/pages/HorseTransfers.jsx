@@ -191,7 +191,7 @@ export function HorseOwnershipCompletionControls({ editor, onCompleted }) {
     <div aria-label="Ownership completion">
       <button type="button" onClick={act} disabled={Boolean(unavailable)}
         className="min-h-11 px-4 py-2 rounded border border-equine-inkMuted/30 disabled:opacity-40">
-        {completed ? "Ownership completion recorded" : checking ? "Check original acceptance" : "Accept ownership"}
+        {completed ? "Ownership Completion Recorded" : checking ? "Check Original Acceptance" : "Accept Ownership"}
       </button>
       <p role="status" aria-live="polite">
         {locked ? "This acceptance is held in its original context. Reopen it there to check the original outcome."
@@ -260,11 +260,11 @@ function AcceptReview({ review, onConfirm, onClose, working }) {
       <div className="flex gap-2">
         <button type="button" onClick={onConfirm} disabled={working} data-testid="transfer-accept-confirm"
           className="min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/30 bg-equine-inkMuted/10 hover:bg-equine-inkMuted/20 text-equine-ink px-4 py-2 rounded disabled:opacity-40">
-          {working ? "Accepting…" : "Confirm acceptance"}
+          {working ? "Accepting…" : "Confirm Acceptance"}
         </button>
         <button type="button" onClick={onClose} disabled={working}
           className="min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/20 text-equine-inkMuted px-4 py-2 rounded">
-          Not now
+          Not Now
         </button>
       </div>
     </section>
@@ -487,7 +487,7 @@ export default function HorseTransfers() {
           ? <UnavailableState testid="horse-transfers-unavailable" message="These transfers aren't available to you." />
           : <div className="space-y-3">
             <div className="text-equine-ink" role="alert" data-testid="horse-transfers-error">{error.text}</div>
-            <button type="button" className="btn-secondary min-h-11" onClick={refetch} data-testid="horse-transfers-retry">Try again</button>
+            <button type="button" className="btn-secondary min-h-11" onClick={refetch} data-testid="horse-transfers-retry">Try Again</button>
           </div>}
       </div>
     );
