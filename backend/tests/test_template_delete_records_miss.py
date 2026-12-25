@@ -315,13 +315,15 @@ def test_a_partly_given_dose_inside_its_window_is_cancelled_and_never_recorded_m
     assert _records(db, "part_open") == [(part["id"], False)]
 
 
-def test_a_dose_recorded_after_the_sweep_reads_it_is_not_recorded_missed(client, evening_doses):
-    """The sweep reads the live tasks, then claims each one. A dose recorded between the read and the claim is no
-    longer live, so its claim takes nothing: no miss, no stamp and no notice, and the dose reads as given. The other
-    doses read in the same sweep and still live, this plan's 6:35 PM one and the other plan's, are claimed."""
+def test_a_deleted_plans_dose_recorded_after_the_sweep_reads_it_is_not_recorded_missed(client, evening_doses):
+    """The sweep reads the owed tasks, then claims each one. The 6:40 PM dose, cancelled with its plan, is read at
+    7:45 PM, past its hour, and recorded between the read and the claim. Given, it is no longer owed, so its claim takes
+    nothing: no miss, no stamp and no notice, and the dose reads as given. The other doses read in the same sweep and
+    still owed, this plan's 6:35 PM one and the other plan's, are claimed."""
     from core import care_lifecycle
     from core.db import db as app_db
     db, headers, _ = evening_doses
+    _delete_the_plan(client, headers)
 
     async def sweep_with_a_record_after_its_read():
         transport = httpx.ASGITransport(app=client.app)
@@ -360,12 +362,12 @@ def test_a_dose_recorded_after_the_sweep_reads_it_is_not_recorded_missed(client,
                 def __getitem__(self, name):
                     return app_db[name]
 
-            return await care_lifecycle.sweep_missed_care(Database(), tenant_id="default", now=_moment("evening"),
-                                                          grace_minutes=0, barn_id=BARN)
+            return await care_lifecycle.sweep_missed_care(Database(), tenant_id="default", now=_utc(19, 45),
+                                                          barn_id=BARN)
 
     assert client.portal.call(sweep_with_a_record_after_its_read) == 2
     task = db.tasks.find_one({"id": "closed"})
-    assert (task["status"], task.get("missed_at")) == ("completed", None)
+    assert (task["status"], task.get("missed_at"), task[STAMP]) == ("completed", None, DELETED_AT)
     assert (_misses(db, "closed"), _notices(db, "closed")) == ([], [])
     assert (len(_misses(db, "synced")), len(_misses(db, "other_plan"))) == (1, 1)
 
