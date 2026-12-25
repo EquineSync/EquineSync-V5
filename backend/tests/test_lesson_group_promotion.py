@@ -529,6 +529,8 @@ def test_while_who_pays_cannot_be_read_an_adult_rider_never_loses_the_place(clie
         if booked:
             assert recipients(db, booked) == ["rider_a", "trainer_g"]
             assert [owed["op"] for owed in booked["notice_outbox"]] == ["booked"]
+            told = db.lesson_notice_deliveries.find_one({"_id": f"{booked['id']}:booked:{booked['id']}"})["sent"]
+            assert told == {"rider_a": "rider", "trainer_g": "trainer"}  # recorded as told, though no guardian is yet
         else:
             assert db.lessons.find_one({"id": original["id"]})["group_waitlist_promotion_pending"] is True
     assert client.portal.call(lesson_group_vacancies.sweep, server.db, server.operations_router) == 0
