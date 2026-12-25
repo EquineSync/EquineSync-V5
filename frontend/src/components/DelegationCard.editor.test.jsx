@@ -91,7 +91,7 @@ test("a review the person opened themselves is never accepted for them; the answ
   render(<DelegationCard />);
   await waitFor(() => expect(sources).toHaveLength(1));
   await act(async () => { sources[0].d.reject(new Error("offline")); });
-  fireEvent.click(await screen.findByText("Review current saved information"));   // the person's own review
+  fireEvent.click(await screen.findByText("Review Current Saved Information"));   // the person's own review
   await waitFor(() => expect(sources).toHaveLength(2));
   fireEvent.click(screen.getByTestId("delegation-accept-d2"));
   await act(async () => { answer.resolve({ data: {} }); });
@@ -102,7 +102,7 @@ test("a review the person opened themselves is never accepted for them; the answ
   await act(async () => { sources[2].d.resolve({ data: { source_version: "v-after-answer", review: [] } }); });
   expect(base()).toBe("");                                                        // still the person's to accept
   expect(panel()).toBeInTheDocument();
-  fireEvent.click(screen.getByText("Use these reviewed values as the starting version"));
+  fireEvent.click(screen.getByText("Use These Reviewed Values as the Starting Version"));
   expect(base()).toBe("v-after-answer");                                          // the newest record they were shown
 });
 
@@ -116,7 +116,7 @@ test("a review the person asked for stays theirs from the moment they ask, even 
   render(<DelegationCard />);
   await waitFor(() => expect(sources).toHaveLength(1));
   await act(async () => { sources[0].d.reject(new Error("offline")); });
-  fireEvent.click(await screen.findByText("Review current saved information"));   // the person's own review, still loading
+  fireEvent.click(await screen.findByText("Review Current Saved Information"));   // the person's own review, still loading
   await waitFor(() => expect(sources).toHaveLength(2));
   fireEvent.click(screen.getByTestId("delegation-accept-d2"));
   await act(async () => { answer.resolve({ data: {} }); });
@@ -128,7 +128,7 @@ test("a review the person asked for stays theirs from the moment they ask, even 
   expect(panel()).toHaveTextContent("after the answer");                          // the older response does not replace it
   expect(panel()).not.toHaveTextContent("before the answer");
   expect(base()).toBe("");
-  fireEvent.click(screen.getByText("Use these reviewed values as the starting version"));
+  fireEvent.click(screen.getByText("Use These Reviewed Values as the Starting Version"));
   expect(base()).toBe("v-after-answer");                                          // only on their acceptance
   expect(panel()).not.toBeInTheDocument();
 });

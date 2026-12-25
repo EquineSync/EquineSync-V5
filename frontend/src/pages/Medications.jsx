@@ -69,17 +69,17 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
       {rule.amount && (
         <label className="block text-sm text-equine-ink">Amount actually given
           <input value={amount} maxLength={40} disabled={busy} onChange={(e) => setAmount(e.target.value)}
-            className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+            className="mt-1 w-full bg-equine-surface border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
         </label>
       )}
       <label className="block text-sm text-equine-ink">Time given
         <input type="datetime-local" value={given} disabled={busy} onChange={(e) => setGiven(e.target.value)}
-          className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+          className="mt-1 w-full bg-equine-surface border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
       </label>
       {rule.reason && (
         <label className="block text-sm text-equine-ink">Why
           <input value={reason} maxLength={500} disabled={busy} onChange={(e) => setReason(e.target.value)}
-            className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+            className="mt-1 w-full bg-equine-surface border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
         </label>
       )}
       {outcome === "issue" && (
@@ -92,7 +92,7 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
         </p>
       )}
       <div className="flex gap-2">
-        <button className="btn-primary text-sm !py-1.5 !px-3 min-h-11 disabled:opacity-50" disabled={busy || Boolean(problem)}>Save dose</button>
+        <button className="btn-primary text-sm !py-1.5 !px-3 min-h-11 disabled:opacity-50" disabled={busy || Boolean(problem)}>Save Dose</button>
         <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy} onClick={() => onClose()}>Cancel</button>
       </div>
     </form>
@@ -205,7 +205,7 @@ export default function Medications() {
       .then((r) => { if (live) setActiveTemplates(r.data.items || []); })
       // FF-10-R009: a failed read says so; it is never "No active medication templates."
       // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 is "signedOut", the sign-in has ended. The card then says
-      // to sign in again in place of its rows, with no "could not be loaded" and no Try again.
+      // to sign in again in place of its rows, with no "could not be loaded" and no Try Again.
       .catch((err) => { if (live) setTemplatesFailed(readFailure(err)); });
     return () => { live = false; };
   }, [templatesAttempt]);
@@ -270,7 +270,7 @@ export default function Medications() {
           ) : templatesFailed ? (
             <div role="alert" className="text-equine-clay text-sm py-4 flex items-center gap-3 flex-wrap" data-testid="med-prescriptions-failed">
               Active prescriptions could not be loaded. Check your connection before assuming there are none.
-              <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setTemplatesAttempt((n) => n + 1)}>Try again</button>
+              <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setTemplatesAttempt((n) => n + 1)}>Try Again</button>
             </div>
           ) : activeTemplates === undefined ? (
             <div role="status" className="text-equine-inkMuted text-sm py-6 text-center">Loading…</div>

@@ -131,7 +131,7 @@ function ObservationForm({ report, onSaved, onStale, onClose }) {
     return { observed_at: now.shown, observation: "", opened: { observed_at: now } };
   } });
   return (
-    <Shell title="Add an observation" testid="specialist-observation-form" busy={e.busy} error={e.error} onCancel={onClose}
+    <Shell title="Add an Observation" testid="specialist-observation-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={valid(e.form.observed_at) && e.form.observation.trim()}
       onSubmit={() => e.send({ observed_at: fromField(e.form, "observed_at"), observation: e.form.observation.trim() })}>
       <label className={label}>When you saw it
@@ -152,7 +152,7 @@ function PerformedMoveForm({ report, names, onSaved, onStale, onClose }) {
     } });
   const plans = (report.planned_moves || []).filter((p) => p.horse_id === e.form.horse_id);
   return (
-    <Shell title="Record a move you made yourself" testid="specialist-move-form" busy={e.busy} error={e.error} onCancel={onClose}
+    <Shell title="Record a Move You Made Yourself" testid="specialist-move-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={e.form.horse_id && e.form.from_location.trim() && e.form.to_location.trim() && valid(e.form.performed_at)}
       onSubmit={() => e.send({ horse_id: e.form.horse_id, from_location: e.form.from_location.trim(), to_location: e.form.to_location.trim(),
         performed_at: fromField(e.form, "performed_at"), planned_move_id: e.form.planned_move_id || null })}>
@@ -194,7 +194,7 @@ function InstructionForm({ report, names, onSaved, onStale, onClose }) {
   const horses = e.form.horse_ids.filter((id) => choices.includes(id));
   const needsHorses = kind === "restriction_start" || kind === "restriction_end";
   return (
-    <Shell title="Add an instruction you were given" testid="specialist-instruction-form" busy={e.busy} error={e.error} onCancel={onClose}
+    <Shell title="Add an Instruction You Were Given" testid="specialist-instruction-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={e.form.text.trim() && e.form.issued_by_name.trim() && e.form.issued_by_role.trim() && valid(e.form.issued_at) && (!needsHorses || horses.length)}
       hint={needsHorses && !horses.length ? (choices.length ? "A restriction needs at least one horse chosen below."
         : "No horse you can choose fits this kind any more (see the report above). Cancel, or choose another kind.") : null}
@@ -233,7 +233,7 @@ function PlannedMoveForm({ report, names, onSaved, onStale, onClose }) {
         opened: { planned_for: now } };
     } });
   return (
-    <Shell title="Plan a move" testid="specialist-plan-form" busy={e.busy} error={e.error} onCancel={onClose}
+    <Shell title="Plan a Move" testid="specialist-plan-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={e.form.horse_id && e.form.from_location.trim() && e.form.to_location.trim() && valid(e.form.planned_for)}
       onSubmit={() => e.send({ horse_id: e.form.horse_id, from_location: e.form.from_location.trim(), to_location: e.form.to_location.trim(),
         planned_for: fromField(e.form, "planned_for"), instruction_id: e.form.instruction_id || null })}>
@@ -294,7 +294,7 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
   // a restart, perhaps this person's own save whose answer was lost) is not offered for saving.
   const same = Boolean(current) && Object.keys(body).every((k) => sameValue(k, body[k], current[k]));
   return (
-    <Shell title="Record the handoff to the authority" testid="specialist-handoff-form" busy={e.busy} error={e.error} onCancel={onClose}
+    <Shell title="Record the Handoff to the Authority" testid="specialist-handoff-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={ready && !same} hint={same ? "This is the handoff as recorded. Change something to record a new entry." : null}
       onSubmit={() => e.send(body)}>
       <p className="text-sm text-equine-inkMuted">Sent means it actually went, with proof of sending; acknowledged means the authority replied. A handoff never goes back a step.</p>
@@ -387,7 +387,7 @@ function NewReportForm({ incidentId, horseId, horses, operation, onAnswered, onU
     }
   };
   return (
-    <Shell title="Start a specialist report" testid="specialist-new-form" busy={busy} error={error} onCancel={onClose}
+    <Shell title="Start a Specialist Report" testid="specialist-new-form" busy={busy} error={error} onCancel={onClose}
       ready={ready} onSubmit={submit}
       hint={!placesOk ? "Name at most 50 places, each up to 120 characters." : null}>
       <label className={label}>Kind
@@ -419,9 +419,9 @@ function Report({ report, names, namesKnown, canResolve, onSaved, onStale }) {
   const notThese = ["a filing", report.clinical_clearance_recorded === true ? null : "a clinical clearance",
     report.transport_readiness_recorded === true ? null : "a transport clearance"].filter(Boolean);
   const notText = notThese.length > 1 ? `${notThese.slice(0, -1).join(", ")} or ${notThese[notThese.length - 1]}` : notThese[0];
-  const buttons = [["observation", "Add an observation", true], ["move", "Record a move you made", horses],
-    ["instruction", "Add an instruction", canResolve && namesKnown], ["plan", "Plan a move", canResolve && horses],
-    ["handoff", "Record the handoff", canResolve]];
+  const buttons = [["observation", "Add an Observation", true], ["move", "Record a Move You Made", horses],
+    ["instruction", "Add an Instruction", canResolve && namesKnown], ["plan", "Plan a Move", canResolve && horses],
+    ["handoff", "Record the Handoff", canResolve]];
   return (
     <li className="rounded-lg border border-equine-hairline p-3 text-sm" data-testid={`specialist-report-${report.id}`}>
       <div className="text-equine-ivory">{KINDS[report.kind] || report.kind} report</div>
@@ -445,9 +445,9 @@ function Report({ report, names, namesKnown, canResolve, onSaved, onStale }) {
         render={(o) => `${when(o.observed_at)}: ${o.observation} (recorded by ${o.recorded_by?.name || "a team member"})`} />
       <Entries title="Instructions" rows={report.instructions} testid="specialist-instructions"
         render={(i) => `${INSTRUCTION_KINDS[i.kind] || i.kind}: ${i.text}. Given by ${i.issued_by_name} (${i.issued_by_role}), ${when(i.issued_at)}${i.instruction_ref ? `, reference ${i.instruction_ref}` : ""}${(i.horse_ids || []).length ? `, for ${i.horse_ids.map(name).join(", ")}` : ""}. Entered by ${i.recorded_by?.name || "a team member"} as given.`} />
-      <Entries title="Planned moves (a plan records no move; moves made are listed apart)" rows={report.planned_moves} testid="specialist-planned"
+      <Entries title="Planned Moves (a plan records no move; moves made are listed apart)" rows={report.planned_moves} testid="specialist-planned"
         render={(p) => `${name(p.horse_id)}: ${p.from_location} to ${p.to_location}, planned for ${when(p.planned_for)} by ${p.recorded_by?.name || "a team member"}${carried.has(p.id) ? ". A move recorded below carried it out" : ". No move recorded for it yet"}`} />
-      <Entries title="Moves made" rows={report.performed_moves} testid="specialist-moved"
+      <Entries title="Moves Made" rows={report.performed_moves} testid="specialist-moved"
         render={(m) => `${name(m.horse_id)}: ${m.from_location} to ${m.to_location}, ${when(m.performed_at)}, moved by ${m.performed_by?.name || "a team member"}${plans[m.planned_move_id] ? `, carrying out the plan for ${when(plans[m.planned_move_id].planned_for)}` : ""}`} />
       {handoff ? (
         <div className="mt-2 text-equine-inkMuted" data-testid="specialist-handoff">
@@ -519,12 +519,12 @@ export default function SpecialistReportsPanel({ incidentId, horseId }) {
     ? s.rows.map((r) => (r.id === report.id ? report : r)) : [...s.rows, report] }));
   return (
     <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4 lg:col-span-3" data-testid="specialist-reports">
-      <div className="label-eyebrow mb-2">Specialist reports</div>
+      <div className="label-eyebrow mb-2">Specialist Reports</div>
       <p className="text-sm text-equine-inkMuted">Disease, quarantine, fire, weather and evacuation facts for this incident: what was seen, the instructions given, planned and actual moves, and any handoff to an authority.</p>
       {state.error ? (
         <div className="mt-2" data-testid="specialist-reports-error">
           <p role="alert" className="text-sm text-equine-inkMuted">{state.error}</p>
-          <button type="button" className="btn-secondary text-sm !py-2 mt-1" onClick={load}>Try again</button>
+          <button type="button" className="btn-secondary text-sm !py-2 mt-1" onClick={load}>Try Again</button>
         </div>
       ) : null}
       {horses.failed ? (
@@ -548,7 +548,7 @@ export default function SpecialistReportsPanel({ incidentId, horseId }) {
           onClose={() => setStarting(false)} />
       ) : (
         <button type="button" className="btn-secondary text-sm !py-2 mt-3" onClick={() => setStarting(true)}
-          data-testid="specialist-start">Start a specialist report</button>
+          data-testid="specialist-start">Start a Specialist Report</button>
       )}
     </section>
   );

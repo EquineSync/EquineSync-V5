@@ -56,7 +56,7 @@ function MedicationList({ horseId, horseName }) {
       {state.failed && <div className="space-y-2">
         <p className="text-sm" role="status">Medications could not be loaded. They are not shown, not missing.</p>
         <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)} disabled={state.retrying}>
-          {state.retrying ? "Loading…" : "Try loading medications again"}</button>
+          {state.retrying ? "Loading…" : "Try Loading Medications Again"}</button>
       </div>}
       {state.rows && state.rows.length === 0 &&
         <p className="text-sm text-equine-inkMuted" role="status">No medications are recorded for this horse.</p>}

@@ -91,7 +91,7 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return ("/dashboard/service-provider", "Open Home") if role in PROVIDER_ROLES else ("/owner-portal", "Open owner portal")
     if et in HANDOVER_TO_OWNERS:
         return _horse_page(notification, role)
-    if et.startswith(("provider.kyc.", "practice.membership.")):
+    if et.startswith(("provider.kyc.", "practice.membership.", "provider.payout.")):   # payout: FF-33-R007 PR 2
         return "/billing", "Open billing"
     if et.startswith("restock_request."):
         # FF-24-R003: the restock list is on the inventory page, which only these roles open (App.js).

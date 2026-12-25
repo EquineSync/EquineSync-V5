@@ -129,7 +129,7 @@ test("a read that fails for another reason says so and can be tried again", asyn
   api.get.mockRejectedValueOnce(new Error("Network Error")).mockResolvedValueOnce({ data: VIEW });
   mount();
   expect(await screen.findByTestId("ledger-view-failed")).toHaveTextContent("couldn't be loaded");
-  fireEvent.click(screen.getByText("Try again"));
+  fireEvent.click(screen.getByText("Try Again"));
   expect(await screen.findByRole("heading", { name: "Bella" })).toBeInTheDocument();
 });
 

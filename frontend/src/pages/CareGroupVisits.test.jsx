@@ -118,7 +118,7 @@ test("a need that fails to save keeps what was typed", async () => {
   renderAt("/care/group-visits/cgv_1");
   const field = await screen.findByLabelText("What Bella needs");
   fireEvent.change(field, { target: { value: "Coggins" } });
-  fireEvent.click(screen.getByText("Save need"));
+  fireEvent.click(screen.getByText("Save Need"));
   expect(await screen.findByRole("alert")).toHaveTextContent("changed meanwhile");
   await waitFor(() => expect(screen.getByLabelText("What Bella needs")).toHaveValue("Coggins"));
 });

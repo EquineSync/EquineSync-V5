@@ -255,7 +255,7 @@ function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, o
   };
   if (!open) {
     if (refusal) return null;
-    const words = recorded ? "Change" : choices === OUTCOMES ? "Record what happened" : "Answer";
+    const words = recorded ? "Change" : choices === OUTCOMES ? "Record What Happened" : "Answer";
     return (
       <button type="button" className="btn-secondary text-sm mt-1" onClick={() => setOpen(true)} aria-label={`${words}: ${item.label}`}
         data-testid={`${testid}-open`}>

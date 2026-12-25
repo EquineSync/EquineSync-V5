@@ -9,7 +9,15 @@ import { Card, StatusPill } from "./Primitives";
 // places an order or changes stock.
 const NEXT = { requested: ["approve", "decline"], approved: ["order", "cancel"], ordered: ["receive", "cancel"] };
 const LABEL = { approve: "Approve", decline: "Decline", order: "Mark ordered", receive: "Mark received", cancel: "Cancel" };
+// FF-24-R003: a decline or a cancel asks its reason on the page, under the request, and keeps it if refused.
 const REASON = { decline: "Why is this request declined?", cancel: "Why is this request cancelled?" };
+const SEND = { decline: "Decline Request", cancel: "Cancel Request" };
+// A declined or cancelled request leaves the open list; the closed list keeps its reason in view (core/restock_requests
+// _view sends both reasons to everyone who can read the list).
+const CLOSED = { declined: { word: "Declined", reason: "Reason for declining", field: "decline_reason" },
+  cancelled: { word: "Cancelled", reason: "Reason for cancelling", field: "cancel_reason" } };
+const CLOSED_SHOWN = 10;
+const closedAt = (row) => row.updated_at || row.created_at || "";
 const refusal = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   return typeof detail === "string" ? detail : detail?.message || fallback;
@@ -19,13 +27,27 @@ export default function RestockRequestsCard({ items = [] }) {
   const [caps, setCaps] = useState(null);
   const [rows, setRows] = useState(null);
   const [loadError, setLoadError] = useState(false);
+  const [closed, setClosed] = useState(null);
+  const [closedError, setClosedError] = useState(false);
   const [people, setPeople] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(null);   // { id, action, reason }: the request whose reason is being typed
   const [form, setForm] = useState({ item_label: "", inventory_item_id: "", kind: "supply", quantity_text: "", note: "" });
   const attempt = useRef({ key: "", id: "" });
   const live = useRef(true);
   useEffect(() => () => { live.current = false; }, []);
+  const loadClosed = useCallback(async () => {
+    try {
+      const data = (await api.get("/restock-requests", { params: { scope: "all" } })).data;
+      const done = (Array.isArray(data) ? data : []).filter((row) => CLOSED[row.status])
+        .sort((a, b) => closedAt(b).localeCompare(closedAt(a))).slice(0, CLOSED_SHOWN);
+      if (live.current) { setClosed(done); setClosedError(false); }
+    } catch {
+      if (live.current) setClosedError(true);
+    }
+  }, []);
   const load = useCallback(async () => {
+    loadClosed();
     try {
       const data = (await api.get("/restock-requests")).data;
       if (live.current) { setRows(Array.isArray(data) ? data : []); setLoadError(false); }
@@ -33,7 +55,7 @@ export default function RestockRequestsCard({ items = [] }) {
       // A failed read says so; it never claims there are no requests.
       if (live.current) setLoadError(true);
     }
-  }, []);
+  }, [loadClosed]);
   useEffect(() => {
     api.get("/restock-requests/capabilities").then((r) => {
       if (!live.current) return;
@@ -63,17 +85,20 @@ export default function RestockRequestsCard({ items = [] }) {
     }
   };
   const act = async (row, action, extra = {}) => {
-    if (busy) return;
-    if (REASON[action]) {
-      const reason = (window.prompt(REASON[action]) || "").trim();
-      if (!reason) return;
-      extra = { ...extra, reason };
-    }
+    if (busy) return false;
     setBusy(true);
-    try { await api.post(`/restock-requests/${row.id}/actions`, { action, version: row.version, ...extra }); }
+    let done = false;
+    try { await api.post(`/restock-requests/${row.id}/actions`, { action, version: row.version, ...extra }); done = true; }
     catch (err) { toast.error(refusal(err, "That could not be done.")); }
     finally { if (live.current) setBusy(false); }
     load();
+    return done;
+  };
+  const sendReason = async (event, row) => {
+    event.preventDefault();
+    const reason = (asking?.reason || "").trim();
+    if (!reason) return;
+    if (await act(row, asking.action, { reason }) && live.current) setAsking(null);
   };
   const open = rows || [];
   const fromThresholds = async () => {
@@ -125,7 +150,8 @@ export default function RestockRequestsCard({ items = [] }) {
               {row.source === "threshold" && <span className="text-equine-inkMuted">from reorder level</span>}
               {row.assignee && <span className="text-equine-inkMuted">· {row.assignee.name}</span>}
               {caps.can_purchase && (NEXT[row.status] || []).map((action) => (
-                <button key={action} type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => act(row, action)}>{LABEL[action]}</button>
+                <button key={action} type="button" className="btn-secondary text-sm" disabled={busy}
+                  onClick={() => (REASON[action] ? setAsking({ id: row.id, action, reason: "" }) : act(row, action))}>{LABEL[action]}</button>
               ))}
               {caps.can_purchase && people.length > 0 && (
                 <select className="input text-sm" value="" disabled={busy} aria-label={`Assign ${row.item_label}`}
@@ -141,8 +167,43 @@ export default function RestockRequestsCard({ items = [] }) {
                   {open.filter((other) => other.id !== row.id).map((other) => <option key={other.id} value={other.id}>{other.item_label}</option>)}
                 </select>
               )}
+              {caps.can_purchase && asking?.id === row.id && (NEXT[row.status] || []).includes(asking.action) && (
+                <form onSubmit={(event) => sendReason(event, row)} className="w-full mt-1 space-y-2" data-testid={`restock-reason-${row.id}`}>
+                  <label className="block text-sm text-equine-ink">{REASON[asking.action]}
+                    <textarea className="input block w-full mt-1" rows={2} required maxLength={500} value={asking.reason}
+                      onChange={(e) => setAsking({ ...asking, reason: e.target.value })} />
+                  </label>
+                  <div className="flex gap-2">
+                    <button type="submit" className="btn-secondary text-sm min-h-[44px]" disabled={busy || !asking.reason.trim()}>{SEND[asking.action]}</button>
+                    <button type="button" className="btn-secondary text-sm min-h-[44px]" onClick={() => setAsking(null)}>Keep Request</button>
+                  </div>
+                </form>
+              )}
             </div>
           ))}
+        </div>
+      )}
+      {closedError ? (
+        <div className="text-sm text-equine-clay mt-4" role="status" data-testid="restock-closed-error">Closed requests could not be loaded.</div>
+      ) : closed?.length > 0 && (
+        <div className="mt-4" data-testid="restock-closed">
+          <h4 className="label-eyebrow-muted mb-2">Closed Requests</h4>
+          <div className="space-y-2">
+            {closed.map((row) => (
+              <div key={row.id} className="text-sm" data-testid={`restock-closed-${row.id}`}>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-equine-ink font-medium">{row.item_label}</span>
+                  {row.quantity_text && <span className="text-equine-inkMuted">{row.quantity_text}</span>}
+                  <StatusPill tone="neutral">{CLOSED[row.status].word}</StatusPill>
+                </div>
+                {row[CLOSED[row.status].field] && (
+                  <div className="text-equine-inkMuted mt-1 break-words" data-testid={`restock-closed-reason-${row.id}`}>
+                    {CLOSED[row.status].reason}: {row[CLOSED[row.status].field]}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
       <div className="text-sm text-equine-inkMuted mt-3">{Object.values(caps.unavailable || {}).join(" ")}</div>

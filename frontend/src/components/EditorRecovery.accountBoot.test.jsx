@@ -150,7 +150,7 @@ async function signOut({ unsaved }) {
   await interaction.click(screen.getByRole("menuitem", { name: "Sign out" }));
   if (unsaved) {
     expect(await screen.findByRole("alertdialog")).toBeVisible();
-    await interaction.click(screen.getByRole("button", { name: "Save draft", exact: true }));
+    await interaction.click(screen.getByRole("button", { name: "Save Draft", exact: true }));
   }
   expect(await screen.findByRole("heading", { name: "Sign in" }, WAIT)).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Private note" })).toHaveValue("");

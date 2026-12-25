@@ -18,6 +18,18 @@ function offsetOf(el) {
   return scroller ? scroller.scrollTop : (window.scrollY || 0);
 }
 
+// FF-09-R009: every element whose scroll anchoring could move the section's scroll position: each ancestor that scrolls
+// or may come to (the app's <main> scrolls once its content outgrows it), and the page itself.
+function anchorsOf(el) {
+  const out = new Set();
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const overflow = window.getComputedStyle?.(node)?.overflowY;
+    if (overflow === "auto" || overflow === "scroll") out.add(node);
+  }
+  [document.documentElement, document.body].forEach((node) => node && out.add(node));
+  return [...out];
+}
+
 // Where the section sits in the page's content, whatever is scrolled into view: it moves only when content above it
 // grows or shrinks, never because someone scrolled (a wheel, a screen reader, a scrollbar).
 function placeOf(el) {
@@ -31,6 +43,10 @@ function placeOf(el) {
 // once the page is ready, and stays on it while panels above it finish loading, so the page growing above never
 // leaves it off screen (Care's #1612 is what one scroll on load does). Following the same link again lands again.
 // The person's own scrolling ends the hold, and the hold ends by itself once the page has had time to settle.
+// FF-09-R009: while it holds, the browser's scroll anchoring is off on the section's scrollers. Anchoring moves the
+// scroll position by itself as panels above grow, which the check for a scroll this hook didn't make would take for
+// the person (or a screen reader) scrolling, and end the hold early. Each element's own inline value comes back when
+// the hold ends, however it ends.
 export default function useHashLanding(ready, ids, { settleMs = 3000, stepMs = 150 } = {}) {
   const { hash, key } = useLocation();
   const known = ids.join(" ");
@@ -41,9 +57,16 @@ export default function useHashLanding(ready, ids, { settleMs = 3000, stepMs = 1
     const section = () => document.getElementById(id);
     let settled = null;
     let scrolled = null;
+    const kept = new Map();   // each element whose anchoring is off, with its own inline value
+    const anchoringOff = (el) => anchorsOf(el).forEach((node) => {
+      if (kept.has(node)) return;
+      kept.set(node, node.style.overflowAnchor);
+      node.style.overflowAnchor = "none";
+    });
     const land = () => {
       const el = section();
       if (!el?.scrollIntoView) return;
+      anchoringOff(el);
       el.scrollIntoView({ block: "start" });
       settled = placeOf(el);
       scrolled = offsetOf(el);
@@ -54,6 +77,8 @@ export default function useHashLanding(ready, ids, { settleMs = 3000, stepMs = 1
       if (timer !== null) clearInterval(timer);
       timer = null;
       STOPPERS.forEach((type) => window.removeEventListener(type, stop, true));
+      kept.forEach((value, node) => { node.style.overflowAnchor = value || ""; });
+      kept.clear();
     };
     const started = Date.now();
     timer = setInterval(() => {
