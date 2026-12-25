@@ -29,8 +29,8 @@ beforeEach(() => jest.resetAllMocks());
 test.each(["sections", "whole_event"])("FF-17-R009 a plan with work-fee terms and %s attendance names who accepts them", async rule => {
   open("duties", { event_id: event.id, attendance_rule: rule, version: 4, agreements: {}, sections: [], fee_terms: feeTerms });
   await screen.findByText(/Show chores agreement/);
-  expect(screen.queryByText("The rider or their family accepts the work-fee terms.", { exact: false })).not.toBeNull();
-  expect(screen.queryByText("Families cannot accept them on the web yet.", { exact: false })).not.toBeNull();
+  expect(screen.queryByText("The rider or their family accepts the work-fee terms on this page.", { exact: false })).not.toBeNull();
+  expect(screen.queryByText("For a child, that is their guardian. For an adult rider, it is the rider or the account the barn bills for them. A rider whose guardian still agrees for them waits until they have taken over their own billing.", { exact: false })).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Record attendance" })).toBeNull();
 });
 

@@ -17,7 +17,7 @@ const onConfirmed = jest.fn();
 let options, recovery;
 const input = () => screen.getByLabelText("Your date of birth");
 const checkbox = () => screen.getByRole("checkbox");
-const confirm = () => screen.getByRole("button", { name: "Confirm billing eligibility" });
+const confirm = () => screen.getByRole("button", { name: "Confirm Billing Eligibility" });
 const enterDeclaration = () => {
   fireEvent.change(input(), { target: { value: "1990-01-02" } }); fireEvent.click(checkbox());
 };
@@ -86,7 +86,7 @@ test("a lost response checks only the existing receipt, and 404 cannot cause ano
   api.post.mockRejectedValue(new Error("lost response")); api.get.mockRejectedValue({ response: { status: 404 } });
   render(<BillingAgeConfirmation eligibility={needsConfirmation} onConfirmed={onConfirmed} />);
   enterDeclaration(); fireEvent.click(confirm());
-  const check = await screen.findByRole("button", { name: "Check confirmation outcome" });
+  const check = await screen.findByRole("button", { name: "Check Confirmation Outcome" });
   await waitFor(() => expect(check).toBeEnabled()); fireEvent.click(check);
   expect(await screen.findByRole("alert")).toHaveTextContent("No completed confirmation was found");
   expect(api.get).toHaveBeenCalledWith(`/billing/age-confirmation/receipts/${requestId}`, expect.objectContaining({ _expectedUser: "owner", _expectedBarn: "barn" }));
@@ -102,7 +102,7 @@ test("restored pending confirmation can be reconciled even when the current bill
   expect(screen.queryByRole("heading")).not.toBeInTheDocument();
   await act(async () => options.onRestore({ form: { birthdate: "1990-01-02", confirm_accuracy: true }, pendingConfirmation: { request_id: requestId, state: "unknown" } }));
   expect(api.post).not.toHaveBeenCalled(); expect(api.get).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Check confirmation outcome" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Confirmation Outcome" }));
   await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -119,7 +119,7 @@ test("a malformed success receipt leaves the original request pending for review
   api.post.mockResolvedValue({ data: { state: "completed", request_id: "different", eligibility: eligible } });
   render(<BillingAgeConfirmation eligibility={needsConfirmation} onConfirmed={onConfirmed} />);
   enterDeclaration(); fireEvent.click(confirm());
-  await screen.findByRole("button", { name: "Check confirmation outcome" });
+  await screen.findByRole("button", { name: "Check Confirmation Outcome" });
   expect(onConfirmed).not.toHaveBeenCalled(); expect(recovery.complete).not.toHaveBeenCalled();
 });
 
@@ -130,8 +130,8 @@ test("acknowledged confirmation with failed private cleanup remains visible and 
   expect(await screen.findByRole("alert")).toHaveTextContent("confirmation was recorded, but private draft cleanup needs attention");
   expect(screen.getByText("Your age declaration is confirmed for billing. Other billing permissions still apply.")).toBeInTheDocument();
   expect(onConfirmed).not.toHaveBeenCalled(); expect(api.post).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole("button", { name: "Confirm billing eligibility" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Retry private draft cleanup" }));
+  expect(screen.queryByRole("button", { name: "Confirm Billing Eligibility" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Retry Private Draft Cleanup" }));
   await waitFor(() => expect(onConfirmed).toHaveBeenCalledWith(eligible));
   expect(recovery.complete).toHaveBeenCalledTimes(2); expect(api.post).toHaveBeenCalledTimes(1); expect(api.get).not.toHaveBeenCalled();
 });
@@ -141,8 +141,8 @@ test("a later billing refresh failure cannot relabel an acknowledged confirmatio
   render(<BillingAgeConfirmation eligibility={needsConfirmation} onConfirmed={onConfirmed} />);
   enterDeclaration(); fireEvent.click(confirm());
   expect(await screen.findByRole("alert")).toHaveTextContent("Your confirmation was recorded. Billing access could not refresh.");
-  expect(screen.queryByRole("button", { name: "Check confirmation outcome" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Refresh billing access" }));
+  expect(screen.queryByRole("button", { name: "Check Confirmation Outcome" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Billing Access" }));
   await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(2));
   expect(api.post).toHaveBeenCalledTimes(1);
 });

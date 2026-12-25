@@ -26,6 +26,7 @@ import PlannedRidesPanel from "../components/PlannedRidesPanel";
 import ShowApprovalsPanel from "../components/ShowApprovalsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import { ArrivalEntryLink } from "./HorseStays";
+import { OWNER_SIDE } from "./HorseProfileEdit";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import HealthReviewGrantToggle from "../components/HealthReviewGrantToggle";
 import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizationCard";
@@ -99,7 +100,7 @@ const NO_CHANGE_REQUESTS = { list: null, asking: null };
 // Off, it keeps today's words.
 const AskTheBarnWords = createContext(null);
 const ASK_THE_BARN_WORDS = {
-  title: "Sent with Ask the barn",
+  title: "Barn Requests",
   note: "Showing up to 10 recent requests sent with Ask the barn for this horse.",
   empty: "No recent requests sent with Ask the barn were returned for this horse.",
 };
@@ -198,8 +199,8 @@ function RecentOwnerRequests({ requests, showEmpty = false }) {
   const words = useContext(AskTheBarnWords);
   if (!requests?.length && !showEmpty) return null;
   return <section className="rounded-lg border border-equine-hairline bg-equine-card p-4" data-testid="owner-recent-requests">
-    <h2 className="label-eyebrow mb-3">{words?.title || "Recent requests"}</h2>
-    {showEmpty && <p className="text-sm text-equine-inkMuted mb-3">{words?.note || "Showing up to 10 recent care requests for this horse."}</p>}
+    <h2 className="label-eyebrow mb-3">{words?.title || "Recent Requests"}</h2>
+    {(showEmpty || words) && <p className="text-sm text-equine-inkMuted mb-3">{words?.note || "Showing up to 10 recent care requests for this horse."}</p>}
     {requests?.length ? <ul className="space-y-4">{requests.map(request => <li key={request.id} data-testid={`owner-request-row-${request.id}`} className="space-y-2 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">{!request.message && request.sender_deleted_at ? <p className="break-words">{CARE_MESSAGE_REMOVED}</p> : <p className="break-words">{request.message}</p>}<Pill status={request.status} /></div>
       {typeof request.staff_note === "string" && request.staff_note.trim() && <div className="border-l-2 border-equine-hairline pl-3"><div className="text-sm text-equine-inkMuted">Barn team note</div><p className="break-words">{request.staff_note}</p></div>}
@@ -338,11 +339,16 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         className="inline-block underline underline-offset-4 min-h-[44px] py-2" data-testid="owner-care-back">
         {originIsHome ? backLabel : "Back"}</Link>
       <header className="space-y-2">
-        <div className="label-eyebrow">{purpose ? "This horse" : "Care ledger"}</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This horse's care"}</Link></h1>
+        <div className="label-eyebrow">{purpose ? "This Horse" : "Care Ledger"}</div>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This Horse's Care"}</Link></h1>
       {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={() => { refetch(); setPassportRead((n) => n + 1); }} />}
       {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
       <ArrivalEntryLink horseId={horseId} />
+      {/* FF-06-R010 (a): the owner side edits the profile details on their own page. A manager's preview isn't the owner
+          side (they edit from the horse's page). A person the server won't let save is told so there. */}
+      {!purpose && OWNER_SIDE.includes(user?.role)
+        && <Link to={`/horses/${encodeURIComponent(horseId)}/edit`} data-testid="owner-profile-edit-link"
+          className="block underline underline-offset-4 min-h-[44px] py-2">Edit Profile</Link>}
       {!purpose && <HorseHelp horseId={horseId} />}
       </header>
 

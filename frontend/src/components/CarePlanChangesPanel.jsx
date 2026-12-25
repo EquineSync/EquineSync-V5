@@ -23,7 +23,7 @@ const FIELDS = {
 const FIELD_NAMES = { staff_only_warnings: "handling warnings" };
 const humanize = (v) => FIELD_NAMES[v] || String(v || "").replace(/_/g, " ");
 const show = (v) => (v == null || v === "" ? "—" : Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v));
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[15px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-[15px]";
 
 // #1888, the lead's review of 93696836 (items 3, 5 and 7): what a completed save says about the owner, from its answer
 // (the direct answer or, after Check saved action, its receipt): told only when its update was published to someone, and
@@ -280,7 +280,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, planOnl
   return (
     <Card id="care-plan-changes" className={className} data-testid="care-plan-changes">
       <div className="label-eyebrow mb-1">Care Plan</div>
-      <h3 ref={headingRef} tabIndex={-1} data-testid="care-plan-changes-heading" className="font-display text-2xl text-equine-ivory flex items-center gap-2 focus:outline-none"><ClipboardList className="w-5 h-5 text-equine-lilac" /> Care-plan changes</h3>
+      <h3 ref={headingRef} tabIndex={-1} data-testid="care-plan-changes-heading" className="font-display text-2xl text-equine-ink flex items-center gap-2 focus:outline-none"><ClipboardList className="w-5 h-5 text-equine-lilac" /> Care-Plan Changes</h3>
       <p className="text-sm text-equine-inkMuted mt-1 mb-3">{ownerView ? "Changes the barn made to this horse's routine, with the reason and the date they took effect." : "A change with its reason and effective date; what it replaced stays on the record, and the owner can be told."}</p>
       <CareEditorStatus editor={editor} />
       {showHeldExit && <HeldTellExit editor={editor} onEnded={exitEnded} planOnly={heldProbe} />}
@@ -323,9 +323,9 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, planOnl
       {changes.map((c) => (
         <div key={c.id} className="py-3 hairline" data-testid={`care-plan-change-${c.id}`}>
           {ownerView ? (
-            <div className="text-equine-ivory text-[15px]">{Object.entries(c.fields || {}).map(([s, ks]) => `${SECTIONS[s] || humanize(s)}: ${ks.map(humanize).join(", ")}`).join(" · ")}</div>
+            <div className="text-equine-ink text-[15px]">{Object.entries(c.fields || {}).map(([s, ks]) => `${SECTIONS[s] || humanize(s)}: ${ks.map(humanize).join(", ")}`).join(" · ")}</div>
           ) : Object.entries(c.sections || {}).map(([s, body]) => Object.entries(body).map(([k, v]) => (
-            <div key={`${s}.${k}`} className="text-equine-ivory text-[15px]"><span className="text-equine-inkMuted">{SECTIONS[s] || humanize(s)} · {humanize(k)}:</span> <span className="line-through text-equine-inkMuted">{show(c.previous?.[s]?.[k])}</span> → {show(v)}</div>
+            <div key={`${s}.${k}`} className="text-equine-ink text-[15px]"><span className="text-equine-inkMuted">{SECTIONS[s] || humanize(s)} · {humanize(k)}:</span> <span className="line-through text-equine-inkMuted">{show(c.previous?.[s]?.[k])}</span> → {show(v)}</div>
           )))}
           <div className="text-sm text-equine-inkMuted mt-0.5">From {fmtDate(c.effective_date)}{c.reason ? ` · ${c.reason}` : ""}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{!ownerView && c.owner_told ? " · owner told" : ""}</div>
         </div>

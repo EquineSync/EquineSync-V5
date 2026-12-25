@@ -29,6 +29,7 @@ import HorseDocumentsSection from "../../components/HorseDocumentsSection";
 import DocumentRemovalConfirm from "../../components/DocumentRemovalConfirm";
 import { removedToast } from "../../lib/documentRemoval";
 import { readFailure } from "../../lib/readFailure";
+import { readRefusal } from "../../lib/refusalDetail";
 import { useTemporaryRequestsAvailable } from "../../lib/serviceRequestCapabilities";
 import ReadProblem, { ReadRows } from "../../components/ReadProblem";
 import SignInAgain from "../../components/SignInAgain";
@@ -87,8 +88,8 @@ function ProviderWorkspace() {
 
   const counts = data?.counts || {};
   const providerName = data?.provider?.name || "Provider";
-  // Service Provider Premium (founder decision, 8 Sep 2026): the API reports
-  // each capability as granted / locked / disabled_pending_verification.
+  // The Provider plan (founder decision 8 Sep 2026; one paid Provider plan since FD-2026-09-28-38, though the API field
+  // is still entitlements.premium): the API reports each capability as granted / locked / disabled_pending_verification.
   // Only "granted" unlocks anything here; the route enforces the same rule.
   const entitlements = data?.entitlements || {};
   const capabilities = entitlements.capabilities || {};
@@ -100,7 +101,7 @@ function ProviderWorkspace() {
   const careRemindersState = capabilities.care_reminders || "locked";
   const recurringInvoicesState = capabilities.recurring_invoices || "locked";
   const brandedInvoicesState = capabilities.branded_invoices || "locked";
-  const isPremium = Boolean(entitlements.premium);
+  const onProviderPlan = Boolean(entitlements.premium);
 
   return (
     <ProviderCheckoutScope>
@@ -204,8 +205,8 @@ function ProviderWorkspace() {
 
           <div className="flex items-center justify-between gap-3 flex-wrap mb-3" data-testid="provider-plan-row">
             <SectionEyebrow>Provider Notes</SectionEyebrow>
-            <StatusPill tone={isPremium ? "success" : "neutral"} testid="provider-plan-pill">
-              {isPremium ? "Provider plan" : "Invited access"}
+            <StatusPill tone={onProviderPlan ? "success" : "neutral"} testid="provider-plan-pill">
+              {onProviderPlan ? "Provider plan" : "Invited access"}
             </StatusPill>
           </div>
           {!notesGranted && (
@@ -272,7 +273,7 @@ function ProviderWorkspace() {
   );
 }
 
-// Advanced reporting: the second verified Service Provider Premium
+// Advanced reporting: the second verified Provider plan
 // capability. The families come from GET /service-provider/reports; the
 // export route is gated server-side, so a locked state here is a courtesy,
 // not the enforcement. Files are minted by the backend and saved as blobs.
@@ -294,9 +295,20 @@ const filenameFromDisposition = (headers, fallback) => {
   return match ? match[1] : fallback;
 };
 
+// FF-26-R006: what a refused card action says. A page opened while the plan was on is refused premium_required once it
+// lapses, and the server's sentence for that names "Service Provider Premium", so the card says its own locked sentence
+// instead. A premium_required refusal that names no plan (the capability is not yet available to any plan) keeps its own
+// words. Anything else: the route's sentence, then the refusal's message, then the action's own fallback. readRefusal
+// reads a file response's body too (the report export asks for a Blob).
+async function refusalWords(err, copy, fallback) {
+  const { sentence, code, message } = await readRefusal(err);
+  if (code === "premium_required") return message && !/premium/i.test(message) ? message : copy.locked;
+  return sentence || message || fallback;
+}
+
 const REPORTING_COPY = {
   granted: null,
-  locked: "Provider reports are a Service Provider Premium capability.",
+  locked: "Provider reports are part of the Provider plan.",
   upgrade: "Upgrade on My Membership to download your invoices, visit notes, care records, and grants as Excel or PDF files.",
   disabled_pending_verification: "Provider reports are not yet available.",
 };
@@ -336,11 +348,8 @@ export const ProviderReportsCard = ({ state }) => {
       downloadBlob(r.data, filename, r.headers?.["content-type"] || "application/octet-stream");
       toast.success(`${family.label} ${format.toUpperCase()} downloaded.${r.headers?.["x-equinesync-coverage"] === "partial_due_to_source_cap" ? " Partial report: up to 2,000 matching records per source. Narrow the date range for a more specific selection." : " Review file context for selection and coverage."}`);
     } catch (err) {
-      let detail = err?.response?.data?.detail;
-      if (err?.response?.data instanceof Blob) {
-        try { detail = JSON.parse(await err.response.data.text())?.detail; } catch (_) { detail = null; }
-      }
-      if(current())toast.error((detail && (detail.message || detail)) || `Could not export the ${family.label} report`);
+      const words = await refusalWords(err, REPORTING_COPY, `Could not export the ${family.label} report`);
+      if(current())toast.error(words);
     } finally {
       if(current())setBusy(null);
     }
@@ -354,7 +363,7 @@ export const ProviderReportsCard = ({ state }) => {
           <h2 className="font-display text-2xl text-equine-ink">Provider Reports</h2>
         </div>
         <StatusPill tone={granted ? "success" : "neutral"} testid="provider-reports-pill">
-          {granted ? "Included in Premium" : labelFor(state)}
+          {granted ? "Included in the Provider plan" : labelFor(state)}
         </StatusPill>
       </div>
       {granted && <div>
@@ -398,14 +407,14 @@ export const ProviderReportsCard = ({ state }) => {
 };
 
 // Document uploads: behind the document_uploads capability, verified on
-// 19 Sep 2026 after the Gate D bucket proof. Premium providers are granted,
+// 19 Sep 2026 after the Gate D bucket proof. Providers on the Provider plan are granted,
 // free-plan providers see the locked copy, and the disabled copy remains
 // for any build where the capability is pulled from the verified set. Once
 // granted, original bytes are retained privately before an explicit,
 // receipt-backed attachment creates the official provider document.
 const DOCUMENTS_COPY = {
   granted: null,
-  locked: "Provider document uploads are a Service Provider Premium capability.",
+  locked: "Provider document uploads are part of the Provider plan.",
   upgrade: "Upgrade on My Membership to attach reports and results to the horses you hold grants for.",
   disabled_pending_verification: "Provider document uploads are not yet available.",
 };
@@ -415,12 +424,12 @@ const DOCUMENT_KIND_LABEL = {
   treatment_plan: "Treatment plan", invoice_attachment: "Invoice attachment", other: "Other",
 };
 
-// G1 A8 (FD-2026-09-09-17, RF13): Premium messaging, grant- and ID-scoped. A
+// G1 A8 (FD-2026-09-09-17, RF13): Provider plan messaging, grant- and ID-scoped. A
 // provider writes only about a granted horse, only to its owner, trainer or
 // the barn's admin and managers; delivery is in-app until the founder enables
 // email or SMS, and the card says so.
 const MESSAGING_COPY = {
-  locked: "Messaging with a horse's owner and barn staff is a Service Provider Premium capability.",
+  locked: "Messaging with a horse's owner and barn staff is part of the Provider plan.",
   upgrade: "Upgrade on My Membership to write about the horses you hold grants for.",
   disabled_pending_verification: "Provider messaging is not yet available.",
 };
@@ -466,7 +475,8 @@ const ProviderClientsCard = ({ state }) => {
       await api.post(`/service-provider/client-requests/${id}/cancel`,{},scope.requestConfig);
       if(current())load();
     } catch (err) {
-      if(current())toast.error(err?.response?.data?.detail || "Could not cancel the request.");
+      const words = await refusalWords(err, CLIENTS_COPY, "Could not cancel the request.");
+      if(current())toast.error(words);
     }
   };
 
@@ -550,12 +560,12 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
   const serviced = async (id) => {
     const current=scope.capture();
     try { await api.post(`/service-provider/care-schedules/${id}/serviced`, {},scope.requestConfig); if(!current())return; toast.success("Marked serviced today; the next due date has moved on."); load(); }
-    catch (err) { if(current())toast.error(err?.response?.data?.detail || "Could not update the schedule."); }
+    catch (err) { const words = await refusalWords(err, REMINDER_COPY, "Could not update the schedule."); if(current())toast.error(words); }
   };
   const remove = async (id) => {
     const current=scope.capture();
     try { await api.delete(`/service-provider/care-schedules/${id}`,scope.requestConfig); if(current())load(); }
-    catch (err) { if(current())toast.error(err?.response?.data?.detail || "Could not remove the schedule."); }
+    catch (err) { const words = await refusalWords(err, REMINDER_COPY, "Could not remove the schedule."); if(current())toast.error(words); }
   };
 
   const active = items.filter((s) => s.active !== false);
@@ -653,7 +663,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
           <h2 className="font-display text-2xl text-equine-ink">Messages</h2>
         </div>
         <StatusPill tone={granted ? "success" : "neutral"} testid="provider-messages-pill">
-          {granted ? "Included in Premium" : labelFor(state)}
+          {granted ? "Included in the Provider plan" : labelFor(state)}
         </StatusPill>
       </div>
       {!granted && (
@@ -702,7 +712,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
 };
 
 // G1 A9 (D-V11): certificates a provider files on the owner's behalf into the
-// horse's own documents. Not a Premium capability; grant-scoped by the API.
+// horse's own documents. Not a Provider plan capability; grant-scoped by the API.
 const HorseCertificatesCard = ({ horses }) => {
   const recovery=useInputRecovery();
   const [chosen, setHorseId] = useState(horses[0]?.id || "");
@@ -757,7 +767,8 @@ const ProviderDocumentsCard = ({ state, horses }) => {
       toast.success(removedToast("Archive"));
       load();
     } catch (err) {
-      if(current())toast.error(err?.response?.data?.detail || "Could not archive the document.");
+      const words = await refusalWords(err, DOCUMENTS_COPY, "Could not archive the document.");
+      if(current())toast.error(words);
     } finally {
       setArchivingBusy(false);
     }
@@ -771,7 +782,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
           <h2 className="font-display text-2xl text-equine-ink">Provider Documents</h2>
         </div>
         <StatusPill tone={granted ? "success" : "neutral"} testid="provider-documents-pill">
-          {granted ? "Included in Premium" : labelFor(state)}
+          {granted ? "Included in the Provider plan" : labelFor(state)}
         </StatusPill>
       </div>
       {!granted && (

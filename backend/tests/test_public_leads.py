@@ -409,7 +409,8 @@ def test_a_failed_post_is_held_only_for_retry_and_a_later_flush_sends_and_delete
         assert r.json() == {"received": True}
         [held] = await db[attio_leads.OUTBOX].find({}).to_list(5)
         assert held["lead"]["email"] == "dana@example.com" and held["last_error"] == "note:503"
-        assert set(held["lead"]) == {"name", "email", "phone", "barn_name", "role", "horse_count", "message"}
+        assert set(held["lead"]) == {"name", "email", "phone", "barn_name", "role", "horse_count", "message",
+                                     "consent_version", "consent_at", "source_page"}
         attio.fail_on = None
         await make_due(db)
         assert await attio_leads.flush(db, force=True) == 1

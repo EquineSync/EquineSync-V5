@@ -143,11 +143,11 @@ function AdminUsersBody() {
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-users-page">
       <div className="mb-6">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal · Users
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">User management</h1>
-        <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Search and review platform users. Sensitive actions are gated by
           your platform role and require confirmation.
         </p>
@@ -157,45 +157,45 @@ function AdminUsersBody() {
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
            data-testid="admin-users-filters">
         <div className="flex-1 min-w-[220px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Search</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Search</label>
           <input
             type="text"
             value={q}
             onChange={(e) => { generation.current++;setCursor(0); setQ(e.target.value); }}
             placeholder="Email or full name"
             data-testid="admin-users-search"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[13px] focus:outline-none focus:border-equinesync-slate"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[14px] focus:outline-none focus:border-equinesync-slate"
           />
         </div>
         <div className="min-w-[160px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Role</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Role</label>
           <select
             value={role}
             onChange={(e) => { generation.current++;setCursor(0); setRole(e.target.value); }}
             data-testid="admin-users-role-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
           >
             {ROLE_OPTIONS.map((o) => (<option key={o} value={o}>{o || "Any role"}</option>))}
           </select>
         </div>
         <div className="min-w-[160px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Status</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Status</label>
           <select
             value={status}
             onChange={(e) => { generation.current++;setCursor(0); setStatus(e.target.value); }}
             data-testid="admin-users-status-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
           >
             {STATUS_OPTIONS.map((o) => (<option key={o} value={o}>{o ? o.replace(/_/g, " ") : "Any status"}</option>))}
           </select>
         </div>
-        <div className="text-[11.5px] text-equinesync-graphite/55 ml-auto">
+        <div className="text-[14px] text-equinesync-graphite/70 ml-auto">
           {total.toLocaleString()} total
         </div>
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-users-error">
           {err}
         </div>
@@ -211,15 +211,15 @@ function AdminUsersBody() {
           </div>
         )}
         {!loading && items && items.length === 0 && (
-          <div className="p-10 text-center text-[13px] text-equinesync-graphite/50" data-testid="admin-users-empty">
+          <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-users-empty">
             No users match the current filters.
           </div>
         )}
         {items && items.length > 0 && (
           <AdminTableScroll label="Users table">
-          <table className="w-full text-[13px]" data-testid="admin-users-table">
+          <table className="w-full text-[14px]" data-testid="admin-users-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
-              <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+              <tr className="text-left text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">
                 <th className="px-4 py-3 font-medium">Email</th>
                 <th className="px-4 py-3 font-medium">Role</th>
                 <th className="px-4 py-3 font-medium">Status</th>
@@ -238,7 +238,7 @@ function AdminUsersBody() {
                   <td className="px-4 py-3">
                     <AdminRowOpen record={u.id} onOpen={() => setOpenUserId(u.id)}>
                       <span className="block text-equinesync-graphite font-medium">{u.full_name || "—"}</span>{" "}
-                      <span className="block text-equinesync-graphite/55 text-[11.5px]">{u.email}</span>
+                      <span className="block text-equinesync-graphite/70 text-[14px]">{u.email}</span>
                     </AdminRowOpen>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{u.role || "—"}</td>
@@ -252,10 +252,10 @@ function AdminUsersBody() {
                   </td>
                   <td className="px-4 py-3 hidden md:table-cell">
                     {u.platform_role ? <UserStatusBadge value={u.platform_role} kind="platform" /> : (
-                      <span className="text-equinesync-graphite/35">—</span>
+                      <span className="text-equinesync-graphite/70">—</span>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">
+                  <td className="px-4 py-3 text-equinesync-graphite/70 hidden md:table-cell">
                     {formatTs(u.created_at)}
                   </td>
                 </tr>
@@ -267,7 +267,7 @@ function AdminUsersBody() {
 
         {/* Pagination */}
         {items && items.length > 0 && (
-          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
+          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[14px] text-equinesync-graphite/70"
                data-testid="admin-users-pagination">
             <div>
               Showing {cursor + 1}–{cursor + items.length} of {total.toLocaleString()}
