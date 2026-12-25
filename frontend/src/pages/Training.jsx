@@ -148,7 +148,7 @@ function TrainingWorkspace() {
       {sessions.length === 0 ? (
         <Empty>
           <Dumbbell strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No training log entries</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No training log entries</div>
           <div className="text-sm text-equine-inkMuted mb-4">Record exercises, ratings, and homework in the training log.</div>
           {!horsesEmpty && (
             <button onClick={() => setAddOpen(true)} data-testid="training-empty-add" className="btn-primary inline-flex items-center gap-2">
@@ -163,7 +163,7 @@ function TrainingWorkspace() {
             return (
             <div key={t.id} data-testid={`training-${t.id}`} className="py-4 hairline">
               <div className="flex items-center justify-between mb-1 gap-3">
-                <div className="font-display text-xl text-equine-ivory">{t.horse_name || "—"}</div>
+                <div className="font-display text-xl text-equine-ink">{t.horse_name || "—"}</div>
                 <div className="flex items-center gap-2 shrink-0">
                   {t.discipline && <StatusPill tone="neutral">{t.discipline}</StatusPill>}
                   {inactive && <StatusPill tone="critical">cancelled</StatusPill>}
@@ -308,23 +308,23 @@ const TrainingActionSheet = ({ action, horses, staff, onClose, onSubmit }) => {
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="label-eyebrow mb-1">Training Workflow</div>
-            <h2 className="font-display text-2xl text-equine-ivory">{isCancel ? "Cancel Session" : "Record Substitution"}</h2>
+            <h2 className="font-display text-2xl text-equine-ink">{isCancel ? "Cancel Session" : "Record Substitution"}</h2>
           </div>
-          <button type="button" onClick={() => editor.guardLeave(onClose)} className="text-equine-inkMuted hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
+          <button type="button" onClick={() => editor.guardLeave(onClose)} className="text-equine-inkMuted hover:text-equine-ink p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
         </div>
 
         {!isCancel && (
           <div className="grid grid-cols-1 gap-4">
             <label className="block">
               <div className="label-eyebrow mb-1.5">Substitute trainer</div>
-              <select value={substituteTrainerId} onChange={(e) => setSubstituteTrainerId(e.target.value)} data-testid="training-substitute-trainer-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]">
+              <select value={substituteTrainerId} onChange={(e) => setSubstituteTrainerId(e.target.value)} data-testid="training-substitute-trainer-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none text-[15px] min-h-[44px]">
                 <option value="">No trainer change</option>
                 {trainerOptions.map((trainer) => <option key={trainer.v} value={trainer.v}>{trainer.l}</option>)}
               </select>
             </label>
             <label className="block">
               <div className="label-eyebrow mb-1.5">Substitute horse</div>
-              <select value={substituteHorseId || ""} onChange={(e) => setSubstituteHorseId(e.target.value)} data-testid="training-substitute-horse-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]">
+              <select value={substituteHorseId || ""} onChange={(e) => setSubstituteHorseId(e.target.value)} data-testid="training-substitute-horse-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none text-[15px] min-h-[44px]">
                 <option value="">No horse change</option>
                 {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
               </select>
@@ -334,7 +334,7 @@ const TrainingActionSheet = ({ action, horses, staff, onClose, onSubmit }) => {
 
         <label className="block">
           <div className="label-eyebrow mb-1.5">Reason</div>
-          <textarea rows={4} value={reason} onChange={(e) => setReason(e.target.value)} data-testid={`training-${action.type}-reason`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] transition-colors resize-y" />
+          <textarea rows={4} value={reason} onChange={(e) => setReason(e.target.value)} data-testid={`training-${action.type}-reason`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none text-[15px] transition-colors resize-y" />
         </label>
         <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
           <button type="button" onClick={() => editor.guardLeave(onClose)} className="btn-secondary tap-44" data-testid={`training-${action.type}-close`}>Close</button>

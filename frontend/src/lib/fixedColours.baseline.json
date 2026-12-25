@@ -15,12 +15,6 @@
  "components/BackLink.jsx": {
   "name": 1
  },
- "components/BarnGrantsCard.jsx": {
-  "name": 5
- },
- "components/BarnJoinRequestsCard.jsx": {
-  "name": 1
- },
  "components/BarnSwitcher.jsx": {
   "white": 1
  },
@@ -205,9 +199,6 @@
  "components/RiderRideEntriesPanel.jsx": {
   "name": 1
  },
- "components/ScheduleConflictsCard.jsx": {
-  "name": 1
- },
  "components/SentAgreementText.jsx": {
   "white": 2
  },
@@ -220,17 +211,11 @@
  "components/SpecialistReportsPanel.jsx": {
   "name": 5
  },
- "components/StaffNotesPanel.jsx": {
-  "name": 5
- },
  "components/SyncConflictsCard.jsx": {
   "name": 3
  },
  "components/TrainerPackagesPanel.jsx": {
   "name": 9
- },
- "components/TrainingProgramRunnersCard.jsx": {
-  "name": 1
  },
  "components/TurnoutRequestsPanel.jsx": {
   "name": 2
@@ -295,9 +280,6 @@
  "components/onboarding/SetupCompletePanel.jsx": {
   "name": 1
  },
- "components/onboarding/StaffStep.jsx": {
-  "name": 3
- },
  "context/InputRecoveryContext.jsx": {
   "white": 1
  },
@@ -319,14 +301,8 @@
  "pages/AcceptInvite.jsx": {
   "name": 4
  },
- "pages/AddPeople.jsx": {
-  "name": 3
- },
  "pages/AdminBillingDashboard.jsx": {
   "name": 1
- },
- "pages/BarnAccess.jsx": {
-  "name": 5
  },
  "pages/BulkImport.jsx": {
   "name": 3
@@ -339,9 +315,6 @@
  },
  "pages/CareNeedHelp.jsx": {
   "name": 12
- },
- "pages/Competitions.jsx": {
-  "name": 1
  },
  "pages/EmergencyCareClause.jsx": {
   "name": 8
@@ -402,9 +375,6 @@
  "pages/MonitoringProof.jsx": {
   "white": 1
  },
- "pages/MyAssessments.jsx": {
-  "white": 3
- },
  "pages/MyLessons.jsx": {
   "white": 1
  },
@@ -443,21 +413,8 @@
  "pages/ReviewQueue.jsx": {
   "name": 2
  },
- "pages/RideGps.jsx": {
-  "white": 1,
-  "name": 1
- },
- "pages/RiderAssessments.jsx": {
-  "name": 6
- },
  "pages/RiderHealth.jsx": {
-  "hex": 7
- },
- "pages/RiderPractice.jsx": {
-  "name": 6
- },
- "pages/Riders.jsx": {
-  "name": 4
+  "hex": 2
  },
  "pages/RoleIntake.jsx": {
   "white": 9,
@@ -478,18 +435,7 @@
   "white": 1,
   "name": 2
  },
- "pages/StaffScheduling.jsx": {
-  "white": 1,
-  "name": 1
- },
- "pages/StaffTasks.jsx": {
-  "name": 1
- },
  "pages/SubscriptionBilling.jsx": {
-  "name": 1
- },
- "pages/TimeClock.jsx": {
-  "white": 2,
   "name": 1
  },
  "pages/Today.jsx": {
@@ -499,11 +445,7 @@
   "name": 3
  },
  "pages/Training.jsx": {
-  "white": 1,
-  "name": 7
- },
- "pages/TrainingPlans.jsx": {
-  "name": 1
+  "white": 1
  },
  "pages/TurnoutRequests.jsx": {
   "name": 1
