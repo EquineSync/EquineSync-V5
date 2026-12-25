@@ -1,7 +1,7 @@
 // FU-HLC-01 slice 1: the horse profile card's photo, and for someone who may edit the profile, its control.
 // The server's ``photo`` block says where the photo comes from and whether this person may change it; this shows
 // that and nothing more. Choosing a picture draws it afresh on this device as two JPEG copies and shows the display
-// copy with the block's statement; "Save photo" asks for the store's links, sends both copies, then confirms. The card
+// copy with the block's statement; "Save Photo" asks for the store's links, sends both copies, then confirms. The card
 // keeps showing the saved photo until a new one is saved, so a failure leaves the earlier photo where it was.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
@@ -119,12 +119,12 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
             <div className="flex flex-wrap gap-2">
               <button type="button" className={`btn-secondary ${BUTTON}`} disabled={Boolean(busy)}
                 onClick={() => { setError(""); fileInput.current?.click(); }} data-testid="horse-photo-add">
-                {hasPhoto ? "Replace photo" : "Add photo"}
+                {hasPhoto ? "Replace Photo" : "Add Photo"}
               </button>
               {hasPhoto && (
                 <button type="button" className={`btn-secondary ${BUTTON}`} disabled={Boolean(busy)}
                   onClick={() => { setError(""); setRemoving(true); }} data-testid="horse-photo-remove">
-                  Remove photo
+                  Remove Photo
                 </button>
               )}
             </div>
@@ -145,7 +145,7 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
               <div className="flex flex-wrap gap-2">
                 <button type="button" className={`btn-primary ${BUTTON}`} disabled={!agreed || Boolean(busy)} onClick={save}
                   data-testid="horse-photo-save">
-                  Save photo
+                  Save Photo
                 </button>
                 <button type="button" className={`btn-secondary ${BUTTON}`} disabled={Boolean(busy)} onClick={reset}
                   data-testid="horse-photo-cancel">
@@ -160,11 +160,11 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
               <div className="flex flex-wrap gap-2">
                 <button type="button" className={`btn-primary ${BUTTON}`} disabled={Boolean(busy)} onClick={remove}
                   data-testid="horse-photo-remove-confirm">
-                  Remove photo
+                  Remove Photo
                 </button>
                 <button type="button" className={`btn-secondary ${BUTTON}`} disabled={Boolean(busy)} onClick={reset}
                   data-testid="horse-photo-remove-cancel">
-                  Keep the photo
+                  Keep the Photo
                 </button>
               </div>
             </div>
