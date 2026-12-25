@@ -1,6 +1,7 @@
 // Turning 18 (#1672): before accepting a trainer agreement, an adult rider with an active guardian link here is told
-// that accepting can end a guardian's access. Approved by the product owner on 25 December 2026, in the wording recorded on #2341 (8067059827).
-// The server says when the line is true (GET /billing/guardian-access-notice); a failed read hides it.
+// that accepting can end a guardian's access at this barn. Approved by the product owner on 25 December 2026, in the
+// wording recorded on #2341 (8067059827). The server says when the line is true (GET /billing/guardian-access-notice);
+// a failed read hides it.
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
