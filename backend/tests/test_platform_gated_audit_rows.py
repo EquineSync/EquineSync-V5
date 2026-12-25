@@ -243,7 +243,8 @@ def test_old_rows_of_platform_only_actions_are_not_served_to_a_barn_reader_and_t
     old = ["admin.portal.me", "admin.portal.read.horses", "identity_duplicate.viewed", "admin.user.suspend",
            "admin.user.suspend.intent", "provider_credential.verify", "admin.billing.dunning.tick.intent",
            "admin.billing.dunning.tick", "admin.care_reminders.run", "admin.assist.read.account",
-           "admin.assist.read.facility",
+           "admin.assist.read.facility", "admin.assist.read.search", "admin.assist.read.horse",
+           "admin.assist.read.features",
            # Names a gate hands to a shared writer (the action-claims runner, a helper with one gated caller) or builds.
            *("admin.billing." + name for name in (
                "payouts_backfilled", "resync", "webhook_event_note", "fee_tier.assign", "kyc.review",
@@ -265,7 +266,7 @@ def test_old_rows_of_platform_only_actions_are_not_served_to_a_barn_reader_and_t
     db.audit_log.insert_many([
         {"id": f"pgate-row-{n}", "action": name, "barn_id": BARN, "actor_user_id": STAFF if name in old else MANAGER,
          "resource_type": "pgate_row", "resource_id": f"pgate-res-{n}", "outcome": "success",
-         "ts": f"2026-12-{n + 1:02d}T00:00:00+00:00"}
+         "ts": f"2026-12-01T00:{n // 60:02d}:{n % 60:02d}+00:00"}
         for n, name in enumerate(old + own)])
 
     served = _served(client, _member(MANAGER, "barn_manager"), resource_type="pgate_row")

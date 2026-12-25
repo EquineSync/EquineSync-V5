@@ -321,7 +321,9 @@ def test_rr6_the_facilitys_recent_list_shows_what_was_done_and_no_read(actor, mo
     assert actor.db.audit_log.count_documents(
         {"barn_id": PLATFORM, "action": "admin.assist.read.account", "outcome": "success"}) == 1
     assert actor.db.audit_log.count_documents({"barn_id": PLATFORM, "action": PORTAL_ME}) >= 10
-    reads = {"$in": [PORTAL_ME, "admin.assist.read.account"]}
+    assert actor.db.audit_log.count_documents(
+        {"barn_id": PLATFORM, "action": "admin.portal.read.user_detail", "outcome": "success"}) >= 5
+    reads = {"$in": [PORTAL_ME, "admin.portal.read.user_detail", "admin.assist.read.account"]}
     assert actor.db.audit_log.count_documents({"barn_id": actor.barn, "action": reads}) == 0
     # Served reads filed under the barn before they went to the platform stay there, newer than the older rows.
     when = datetime.now(timezone.utc).isoformat()
