@@ -1,0 +1,544 @@
+{
+ "head": "5e01c2840d2b46f162dba2587f1dc78d6952238b",
+ "controls": [],
+ "faults": [
+  {
+   "id": "P01-a-report-credits-a-correction",
+   "file": "backend/core/history_people.py",
+   "old": "    if item.get(\"event_type\") in REPORTED_WORK:\n",
+   "new": "    if True:\n",
+   "test": "a-correction-or-a-void-is-its-makers-own-work",
+   "what": "a report credits a correction"
+  },
+  {
+   "id": "P02-the-member-is-never-credited",
+   "file": "backend/core/history_people.py",
+   "old": "            performer = reported\n",
+   "new": "            performer = recorder\n",
+   "test": "an-accepted-member-report-reads-who-did-it-and-who-recorded",
+   "what": "the member is never credited"
+  },
+  {
+   "id": "P03-two-people-read-as-one",
+   "file": "backend/core/history_people.py",
+   "old": "            return {\"done_by\": done, \"recorded_by\": saved}\n",
+   "new": "            return {\"by\": done}\n",
+   "test": "an-accepted-member-report-reads-who-did-it-and-who-recorded",
+   "what": "two people read as one"
+  },
+  {
+   "id": "P04-the-reviewer-is-credited-with-the-work",
+   "file": "backend/core/history_people.py",
+   "old": "{\"by\": done} if done else ({\"recorded_by\": saved} if saved else None)",
+   "new": "{\"by\": done} if done else ({\"by\": saved} if saved else None)",
+   "test": "a-name-that-cannot-be-read-is-left-out-and-the-other-kept",
+   "what": "the reviewer is credited with the work"
+  },
+  {
+   "id": "P05-a-deleted-account-keeps-its-name",
+   "file": "backend/core/history_people.py",
+   "old": "            out[row[\"id\"]] = DELETED_NAME",
+   "new": "            out[row[\"id\"]] = row.get(\"full_name\") or DELETED_NAME",
+   "test": "attach-names-each-item-and-a-deleted-account-reads-deleted-u",
+   "what": "a deleted account keeps its name"
+  },
+  {
+   "id": "P06-a-notice-is-looked-up",
+   "file": "backend/core/history_people.py",
+   "old": "    records = [i for i in items if i.get(\"category\") in kinds]\n",
+   "new": "    records = list(items)\n",
+   "test": "a-row-outside-the-historys-own-records-is-never-named-or-loo",
+   "what": "a notice is looked up"
+  },
+  {
+   "id": "P07-a-notice-is-named",
+   "file": "backend/core/history_people.py",
+   "old": "    records = [i for i in items if i.get(\"category\") in kinds]\n    completions = sorted({c for c in ((i.get(\"payload_snapshot\") or {}).get(\"completion_id\") for i in records\n                                      if i.get(\"event_type\") in REPORTED_WORK) if isinstance(c, str) and c})\n    reporters = await _reporters(db, barn_id, completions)\n    ids = set()\n    for item in records:\n        ids.update(i for i in performer_and_recorder(item, reporters) if i)\n    names = await _names(db, ids)\n    out = []\n    for item in items:\n        people = people_for(item, reporters, names) if item.get(\"category\") in kinds else None\n",
+   "new": "    records = list(items)\n    completions = sorted({c for c in ((i.get(\"payload_snapshot\") or {}).get(\"completion_id\") for i in records\n                                      if i.get(\"event_type\") in REPORTED_WORK) if isinstance(c, str) and c})\n    reporters = await _reporters(db, barn_id, completions)\n    ids = set()\n    for item in records:\n        ids.update(i for i in performer_and_recorder(item, reporters) if i)\n    names = await _names(db, ids)\n    out = []\n    for item in items:\n        people = people_for(item, reporters, names)\n",
+   "test": "a-row-outside-the-historys-own-records-is-never-named-or-loo",
+   "what": "a notice is named"
+  },
+  {
+   "id": "P08-staff-read-no-names",
+   "file": "backend/core/history_people.py",
+   "old": "    if staff:\n        return True\n",
+   "new": "    if staff:\n        return False\n",
+   "test": "staff-read-who-did-each-thing-and-who-recorded-it",
+   "what": "staff read no names"
+  },
+  {
+   "id": "P09-the-attribution-switch-is-ignored",
+   "file": "backend/core/history_people.py",
+   "old": "return authorship.historical_attribution_on() and await",
+   "new": "return await",
+   "test": "the-owner-side-reads-names-while-attribution-is-on-and-never",
+   "what": "the attribution switch is ignored"
+  },
+  {
+   "id": "P10-a-lessee-reads-names",
+   "file": "backend/core/history_people.py",
+   "old": "    return authorship.historical_attribution_on() and await authorship.reads_as_owner(db, user, horse)\n",
+   "new": "    return True\n",
+   "test": "a-lessee-reads-no-names",
+   "what": "a lessee reads names"
+  },
+  {
+   "id": "T01-staff-items-unnamed",
+   "file": "backend/task_engine.py",
+   "old": "                page[\"items\"] = await history_people.attach(db, page[\"items\"], barn_id=barn_id, kinds=named_kinds)\n",
+   "new": "                pass\n",
+   "test": "staff-read-who-did-each-thing-and-who-recorded-it",
+   "what": "staff items unnamed"
+  },
+  {
+   "id": "T02-the-owner-side-unnamed",
+   "file": "backend/task_engine.py",
+   "old": "            out[\"items\"] = await history_people.attach(db, out[\"items\"], barn_id=barn_id, kinds=named_kinds)\n",
+   "new": "",
+   "test": "the-owner-side-reads-names-while-attribution-is-on-and-never",
+   "what": "the owner side unnamed"
+  },
+  {
+   "id": "T03-the-owner-side-reads-an-identity-account",
+   "file": "backend/task_engine.py",
+   "old": "            out[\"items\"] = [{k: v for k, v in e.items() if k != \"actor_user_id\"} if str(e.get(\"id\") or \"\").startswith(\"identity-\")\n                            else e for e in out[\"items\"]]\n",
+   "new": "",
+   "test": "the-owner-side-reads-names-while-attribution-is-on-and-never",
+   "what": "the owner side reads an identity account"
+  },
+  {
+   "id": "T05-identity-items-unnamed",
+   "file": "backend/task_engine.py",
+   "old": "        named_kinds = (*CATEGORIES, horse_history.CATEGORY)   # the history's own records; any other row stays unnamed\n",
+   "new": "        named_kinds = CATEGORIES\n",
+   "test": "staff-read-who-did-each-thing-and-who-recorded-it",
+   "what": "identity items unnamed"
+  },
+  {
+   "id": "T06-the-owner-sides-identity-items-carry-no-recorder",
+   "file": "backend/task_engine.py",
+   "old": "                                                people=named and owner)",
+   "new": "                                                people=False)",
+   "test": "the-owner-side-reads-names-while-attribution-is-on-and-never",
+   "what": "the owner sides identity items carry no recorder"
+  },
+  {
+   "id": "H01-identity-items-drop-the-recorder",
+   "file": "backend/core/horse_history.py",
+   "old": "    if staff or people:",
+   "new": "    if staff:",
+   "test": "the-owner-side-reads-names-while-attribution-is-on-and-never",
+   "what": "identity items drop the recorder"
+  },
+  {
+   "id": "H02-a-life-fact-drops-the-recorder",
+   "file": "backend/core/horse_history.py",
+   "old": "items.extend(_life_item(f, horse_id, zone, staff, people) for f in facts)",
+   "new": "items.extend(_life_item(f, horse_id, zone, staff) for f in facts)",
+   "test": "a-life-fact-names-who-recorded-it-for-the-owner-side",
+   "what": "a life fact drops the recorder"
+  },
+  {
+   "id": "C01-two-people-read-as-one",
+   "file": "frontend/src/components/CuratedTimeline.jsx",
+   "old": "  if (done && saved) return `Done by ${done} · Recorded by ${saved}`;\n",
+   "new": "",
+   "test": "one-person-reads-by-two-read-done-by-and-recorded-by-and-the",
+   "what": "two people read as one"
+  },
+  {
+   "id": "C02-the-recorder-alone-is-dropped",
+   "file": "frontend/src/components/CuratedTimeline.jsx",
+   "old": "  return saved ? `Recorded by ${saved}` : null;\n",
+   "new": "  return null;\n",
+   "test": "one-person-reads-by-two-read-done-by-and-recorded-by-and-the",
+   "what": "the recorder alone is dropped"
+  },
+  {
+   "id": "C03-the-people-line-is-not-shown",
+   "file": "frontend/src/components/CuratedTimeline.jsx",
+   "old": "  if (people) lines.push(people);\n",
+   "new": "",
+   "test": "one-person-reads-by-two-read-done-by-and-recorded-by-and-the",
+   "what": "the people line is not shown"
+  },
+  {
+   "id": "C04-a-malformed-name-is-shown",
+   "file": "frontend/src/components/CuratedTimeline.jsx",
+   "old": "const named = (value) => (typeof value === \"string\" && value.trim() ? value.trim() : null);",
+   "new": "const named = (value) => (value ? String(value).trim() || null : null);",
+   "test": "a-malformed-people-value-names-nobody-and-the-list-still-rea",
+   "what": "a malformed name is shown"
+  },
+  {
+   "id": "C05-open-record-never-shown",
+   "file": "frontend/src/components/CuratedTimeline.jsx",
+   "old": "{typeof opens === \"string\" && opens && <Link",
+   "new": "{false && <Link",
+   "test": "an-entry-opens-its-record-where-the-page-gives-one-and-only",
+   "what": "open record never shown"
+  },
+  {
+   "id": "C06-open-record-goes-elsewhere",
+   "file": "frontend/src/components/CuratedTimeline.jsx",
+   "old": "<Link to={opens} data-testid=\"timeline-open-record\"",
+   "new": "<Link to=\"/horses\" data-testid=\"timeline-open-record\"",
+   "test": "an-entry-opens-its-record-where-the-page-gives-one-and-only",
+   "what": "open record goes elsewhere"
+  },
+  {
+   "id": "C07-the-link-has-other-words",
+   "file": "frontend/src/components/CuratedTimeline.jsx",
+   "old": ">Open Record</Link>",
+   "new": ">Open</Link>",
+   "test": "an-entry-opens-its-record-where-the-page-gives-one-and-only",
+   "what": "the link has other words"
+  },
+  {
+   "id": "L01-vet-opens-another-tab",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "vet: \"health\"",
+   "new": "vet: \"vet\"",
+   "test": "the-horse-page-opens-a-task-entry-on-its-kind-s-tab-and-any",
+   "what": "vet opens another tab"
+  },
+  {
+   "id": "L02-any-task-opens-a-tab",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "  return slug ? `${base}?tab=${slug}` : null;\n",
+   "new": "  return `${base}?tab=${slug || \"timeline\"}`;\n",
+   "test": "the-horse-page-opens-a-task-entry-on-its-kind-s-tab-and-any",
+   "what": "any task opens a tab"
+  },
+  {
+   "id": "L03-a-hidden-life-panel-is-linked",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "return lifeShown ? `${base}?tab=timeline#life-events` : null;",
+   "new": "return `${base}?tab=timeline#life-events`;",
+   "test": "the-horse-page-opens-a-life-event-only-while-its-panel-shows",
+   "what": "a hidden life panel is linked"
+  },
+  {
+   "id": "L04-identity-opens-for-a-trainer",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "return manages && STAFF_IDENTITY_KINDS.test(kindOf(ev)) ?",
+   "new": "return STAFF_IDENTITY_KINDS.test(kindOf(ev)) ?",
+   "test": "the-horse-page-opens-identity-passport-merge-and-transfer-en",
+   "what": "identity opens for a trainer"
+  },
+  {
+   "id": "L05-any-identity-kind-opens",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "STAFF_IDENTITY_KINDS = /^horse\\.(correction_|identity_request_|passport_recorded$|merge_|transfer_completed$)/;",
+   "new": "STAFF_IDENTITY_KINDS = /^horse\\./;",
+   "test": "the-horse-page-opens-identity-passport-merge-and-transfer-en",
+   "what": "any identity kind opens"
+  },
+  {
+   "id": "L06-a-merge-opens-the-owners-passport",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "OWNER_PASSPORT_KINDS = /^horse\\.(correction_|identity_request_|passport_recorded$)/;",
+   "new": "OWNER_PASSPORT_KINDS = /^horse\\./;",
+   "test": "the-owner-page-opens-a-life-event-on-its-panel-and-identity",
+   "what": "a merge opens the owners passport"
+  },
+  {
+   "id": "L07-a-hidden-passport-is-linked",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "return passportShown && OWNER_PASSPORT_KINDS.test(kindOf(ev)) ?",
+   "new": "return OWNER_PASSPORT_KINDS.test(kindOf(ev)) ?",
+   "test": "the-owner-page-opens-a-life-event-on-its-panel-and-identity",
+   "what": "a hidden passport is linked"
+  },
+  {
+   "id": "L08-vet-opens-with-no-records",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "return ev?.category === \"vet\" && vetShown ?",
+   "new": "return ev?.category === \"vet\" ?",
+   "test": "the-owner-page-opens-a-vet-entry-on-the-health-section-s-rec",
+   "what": "vet opens with no records"
+  },
+  {
+   "id": "L09-a-dose-opens-the-health-section",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "return ev?.category === \"vet\" && vetShown ?",
+   "new": "return [\"vet\", \"medication\"].includes(ev?.category) && vetShown ?",
+   "test": "the-owner-page-opens-a-vet-entry-on-the-health-section-s-rec",
+   "what": "a dose opens the health section"
+  },
+  {
+   "id": "L10-a-hidden-owner-life-panel-is-linked",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "return lifeShown ? `${here}#life-events` : null;",
+   "new": "return `${here}#life-events`;",
+   "test": "the-owner-page-opens-a-life-event-on-its-panel-and-identity",
+   "what": "a hidden owner life panel is linked"
+  },
+  {
+   "id": "Q01-identity-opens-for-a-refused-trainer",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "return manages && STAFF_IDENTITY_KINDS.test(kindOf(ev)) ?",
+   "new": "return STAFF_IDENTITY_KINDS.test(kindOf(ev)) ?",
+   "test": "every-entry-trainer-s-history-opens-asks-false-lands-on-a-pa",
+   "what": "identity opens for a refused trainer"
+  },
+  {
+   "id": "Q02-vet-opens-a-tab-nobody-has",
+   "file": "frontend/src/lib/historyRecordLinks.js",
+   "old": "vet: \"health\"",
+   "new": "vet: \"vet\"",
+   "test": "every-entry-groom-s-history-opens-asks-true-lands-on-a-part",
+   "what": "vet opens a tab nobody has"
+  },
+  {
+   "id": "S01-the-horse-page-never-hears-the-panel",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "<LifeEventsPanel horseId={id} onShown={setLifeShown} />",
+   "new": "<LifeEventsPanel horseId={id} />",
+   "test": "a-trainer-s-history-opens-vet-entries-on-health-and-life-eve",
+   "what": "the horse page never hears the panel"
+  },
+  {
+   "id": "S02-the-horse-page-loses-the-landing",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "<div className=\"mb-6\" id=\"life-events\">",
+   "new": "<div className=\"mb-6\">",
+   "test": "life-events-open-nothing-while-their-panel-is-hidden-and-the",
+   "what": "the horse page loses the landing"
+  },
+  {
+   "id": "S03-management-is-not-passed",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "manages: canManageIdentity }",
+   "new": "manages: false }",
+   "test": "barn-management-s-history-opens-identity-entries-on-the-iden",
+   "what": "management is not passed"
+  },
+  {
+   "id": "S04-the-horse-pages-timeline-has-no-links",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "ownerView={false} recordLink={recordLink} />",
+   "new": "ownerView={false} />",
+   "test": "a-trainer-s-history-opens-vet-entries-on-health-and-life-eve",
+   "what": "the horse pages timeline has no links"
+  },
+  {
+   "id": "O01-the-owner-page-never-hears-the-panel",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "<LifeEventsPanel horseId={horseId} onShown={setLifeShown} />",
+   "new": "<LifeEventsPanel horseId={horseId} />",
+   "test": "the-owner-s-history-opens-vet-life-and-passport-entries-wher",
+   "what": "the owner page never hears the panel"
+  },
+  {
+   "id": "O02-vet-records-always-shown",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "const vetShown = (data?.visible_sections?.health?.vet_records_recent?.length || 0) > 0;",
+   "new": "const vetShown = true;",
+   "test": "nothing-opens-on-a-section-that-isn-t-showing",
+   "what": "vet records always shown"
+  },
+  {
+   "id": "O03-the-owner-pages-timeline-has-no-links",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "limit={40} recordLink={recordLink}/>",
+   "new": "limit={40}/>",
+   "test": "the-owner-s-history-opens-vet-life-and-passport-entries-wher",
+   "what": "the owner pages timeline has no links"
+  },
+  {
+   "id": "O04-the-owner-page-loses-the-landing",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "<div id=\"life-events\"><LifeEventsPanel",
+   "new": "<div><LifeEventsPanel",
+   "test": "the-owner-s-history-opens-vet-life-and-passport-entries-wher",
+   "what": "the owner page loses the landing"
+  },
+  {
+   "id": "E01-a-hidden-panel-says-it-shows",
+   "file": "frontend/src/components/LifeEventsPanel.jsx",
+   "old": "  const shown = Boolean(state);\n",
+   "new": "  const shown = true;\n",
+   "test": "a-hidden-panel-never-says-it-shows",
+   "what": "a hidden panel says it shows"
+  },
+  {
+   "id": "E02-the-panel-never-says",
+   "file": "frontend/src/components/LifeEventsPanel.jsx",
+   "old": "  useEffect(() => { if (typeof onShown === \"function\") onShown(shown); }, [shown, onShown]);\n",
+   "new": "",
+   "test": "the-panel-says-it-shows-once-it-has-a-reading",
+   "what": "the panel never says"
+  },
+  {
+   "id": "D01-the-health-landing-is-lost",
+   "file": "frontend/src/components/OwnerCareDetails.jsx",
+   "old": "<Section name=\"Health\" id=\"care-health\">",
+   "new": "<Section name=\"Health\">",
+   "test": "the-health-section-is-the-care-health-landing",
+   "what": "the health landing is lost"
+  },
+  {
+   "id": "D02-every-section-takes-the-landing",
+   "file": "frontend/src/components/OwnerCareDetails.jsx",
+   "old": "function Section({ name, children, id }) {",
+   "new": "function Section({ name, children, id = \"care-health\" }) {",
+   "test": "no-other-section-takes-the-landing",
+   "what": "every section takes the landing"
+  }
+ ],
+ "tests": {
+  "a-correction-or-a-void-is-its-makers-own-work": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r003_history_people_unit.py",
+   "name": "test_a_correction_or_a_void_is_its_makers_own_work"
+  },
+  "an-accepted-member-report-reads-who-did-it-and-who-recorded": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r003_history_people_unit.py",
+   "name": "test_an_accepted_member_report_reads_who_did_it_and_who_recorded_it"
+  },
+  "a-name-that-cannot-be-read-is-left-out-and-the-other-kept": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r003_history_people_unit.py",
+   "name": "test_a_name_that_cannot_be_read_is_left_out_and_the_other_kept"
+  },
+  "attach-names-each-item-and-a-deleted-account-reads-deleted-u": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r003_history_people_unit.py",
+   "name": "test_attach_names_each_item_and_a_deleted_account_reads_deleted_user"
+  },
+  "a-row-outside-the-historys-own-records-is-never-named-or-loo": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r003_history_people_unit.py",
+   "name": "test_a_row_outside_the_historys_own_records_is_never_named_or_looked_up"
+  },
+  "staff-read-who-did-each-thing-and-who-recorded-it": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r003_history_people.py",
+   "name": "test_staff_read_who_did_each_thing_and_who_recorded_it"
+  },
+  "the-owner-side-reads-names-while-attribution-is-on-and-never": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r003_history_people.py",
+   "name": "test_the_owner_side_reads_names_while_attribution_is_on_and_never_an_identity_account"
+  },
+  "a-lessee-reads-no-names": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r003_history_people.py",
+   "name": "test_a_lessee_reads_no_names"
+  },
+  "a-life-fact-names-who-recorded-it-for-the-owner-side": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r003_history_people.py",
+   "name": "test_a_life_fact_names_who_recorded_it_for_the_owner_side"
+  },
+  "one-person-reads-by-two-read-done-by-and-recorded-by-and-the": {
+   "runner": "jest",
+   "file": "src/components/CuratedTimeline.people.test.jsx",
+   "name": "one person reads By, two read Done by and Recorded by, and the system names nobody"
+  },
+  "a-malformed-people-value-names-nobody-and-the-list-still-rea": {
+   "runner": "jest",
+   "file": "src/components/CuratedTimeline.people.test.jsx",
+   "name": "a malformed people value names nobody and the list still reads"
+  },
+  "an-entry-opens-its-record-where-the-page-gives-one-and-only": {
+   "runner": "jest",
+   "file": "src/components/CuratedTimeline.people.test.jsx",
+   "name": "an entry opens its record where the page gives one, and only there"
+  },
+  "the-horse-page-opens-a-task-entry-on-its-kind-s-tab-and-any": {
+   "runner": "jest",
+   "file": "src/lib/historyRecordLinks.test.js",
+   "name": "the horse page opens a task entry on its kind's tab, and any other task opens nothing"
+  },
+  "the-horse-page-opens-a-life-event-only-while-its-panel-shows": {
+   "runner": "jest",
+   "file": "src/lib/historyRecordLinks.test.js",
+   "name": "the horse page opens a life event only while its panel shows"
+  },
+  "the-horse-page-opens-identity-passport-merge-and-transfer-en": {
+   "runner": "jest",
+   "file": "src/lib/historyRecordLinks.test.js",
+   "name": "the horse page opens identity, passport, merge and transfer entries on the Identity tab for management only"
+  },
+  "the-owner-page-opens-a-life-event-on-its-panel-and-identity": {
+   "runner": "jest",
+   "file": "src/lib/historyRecordLinks.test.js",
+   "name": "the owner page opens a life event on its panel, and identity and passport entries on the passport, while shown"
+  },
+  "the-owner-page-opens-a-vet-entry-on-the-health-section-s-rec": {
+   "runner": "jest",
+   "file": "src/lib/historyRecordLinks.test.js",
+   "name": "the owner page opens a vet entry on the Health section's records only while it shows some"
+  },
+  "every-entry-trainer-s-history-opens-asks-false-lands-on-a-pa": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.recordLinks.test.jsx",
+   "name": "every entry trainer's history opens (asks: false) lands on a part of the page that's theirs, never the refusal"
+  },
+  "every-entry-groom-s-history-opens-asks-true-lands-on-a-part": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.recordLinks.test.jsx",
+   "name": "every entry groom's history opens (asks: true) lands on a part of the page that's theirs, never the refusal"
+  },
+  "a-trainer-s-history-opens-vet-entries-on-health-and-life-eve": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.recordLinks.test.jsx",
+   "name": "a trainer's history opens vet entries on Health and life events above, never identity, never a turnout"
+  },
+  "life-events-open-nothing-while-their-panel-is-hidden-and-the": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.recordLinks.test.jsx",
+   "name": "life events open nothing while their panel is hidden, and the panel is the life-events landing"
+  },
+  "barn-management-s-history-opens-identity-entries-on-the-iden": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.recordLinks.test.jsx",
+   "name": "barn management's history opens identity entries on the Identity tab"
+  },
+  "the-owner-s-history-opens-vet-life-and-passport-entries-wher": {
+   "runner": "jest",
+   "file": "src/pages/OwnerCareLedger.recordLinks.test.jsx",
+   "name": "the owner's history opens vet, life and passport entries where they show, and nothing for a merge or a dose"
+  },
+  "nothing-opens-on-a-section-that-isn-t-showing": {
+   "runner": "jest",
+   "file": "src/pages/OwnerCareLedger.recordLinks.test.jsx",
+   "name": "nothing opens on a section that isn't showing"
+  },
+  "a-hidden-panel-never-says-it-shows": {
+   "runner": "jest",
+   "file": "src/components/LifeEventsPanel.shown.test.jsx",
+   "name": "a hidden panel never says it shows"
+  },
+  "the-panel-says-it-shows-once-it-has-a-reading": {
+   "runner": "jest",
+   "file": "src/components/LifeEventsPanel.shown.test.jsx",
+   "name": "the panel says it shows once it has a reading"
+  },
+  "the-health-section-is-the-care-health-landing": {
+   "runner": "jest",
+   "file": "src/components/OwnerCareDetails.landing.test.jsx",
+   "name": "the Health section is the care-health landing"
+  },
+  "no-other-section-takes-the-landing": {
+   "runner": "jest",
+   "file": "src/components/OwnerCareDetails.landing.test.jsx",
+   "name": "no other section takes the landing"
+  }
+ },
+ "jest_files": [
+  "src/components/CuratedTimeline.people.test.jsx",
+  "src/lib/historyRecordLinks.test.js",
+  "src/pages/HorseProfile.recordLinks.test.jsx",
+  "src/pages/OwnerCareLedger.recordLinks.test.jsx",
+  "src/components/LifeEventsPanel.shown.test.jsx",
+  "src/components/OwnerCareDetails.landing.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ff06_r003_history_people_unit.py",
+  "backend/tests/test_ff06_r003_history_people.py"
+ ]
+}
