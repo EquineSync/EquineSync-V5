@@ -27,6 +27,8 @@ from core.community_help import notify_users
 # The statuses of a task not yet closed or cancelled. The missed-care sweep checks and claims these, and deleting a
 # plan cancels these (G-092): one list for both.
 LIVE_TASK_STATUSES = ["scheduled", "due", "overdue", "in_progress"]
+# G-092: deleting a plan (task_engine.delete_template) cancels each live instance and stamps it here with the moment.
+PLAN_DELETED_FIELD = "plan_deleted_at"
 MISS_GRACE_MINUTES = 60
 STALL_REST_TURNOUT = ("none", "hand_walk", "small_paddock")
 # How a miss names a horse that is no longer in its barn. The Manager pulse uses this word too (core/manager_pulse).
@@ -64,33 +66,42 @@ def _assigned_trainer(horse: Dict[str, Any]) -> Optional[str]:
     return horse.get("trainer_id") or horse.get("trainer_user_id")
 
 
+def _owed() -> Dict[str, Any]:
+    """The tasks a miss can be recorded for: live ones, and (G-092) one its plan's delete cancelled after its window
+    had closed, which is owed as a live one is. A closing record moves a task out of both. Turnout is left out of the
+    second: its own rule refuses a record on a cancelled task (core/turnout_recording.py), so none could close it."""
+    from core.care_task_outcomes import TURNOUT_CATEGORIES
+    return {"$or": [
+        {"status": {"$in": LIVE_TASK_STATUSES}},
+        {"status": "cancelled", PLAN_DELETED_FIELD: {"$exists": True},
+         "category": {"$nin": sorted(TURNOUT_CATEGORIES)},
+         "$expr": {"$lte": ["$window_end", "$" + PLAN_DELETED_FIELD]}},
+    ]}
+
+
 async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = None,
-                            grace_minutes: int = MISS_GRACE_MINUTES, barn_id: Optional[str] = None,
-                            template_id: Optional[str] = None) -> int:
-    """Stamp every live task whose window closed more than `grace_minutes`
-    ago, write its miss row, and tell barn management and each horse's
-    trainer once (C79). Idempotent: a task is stamped once, even by two sweeps
-    at the same time, and only while it is still live. The loop sweeps the
-    tenant; a person running it now sweeps only their own barn (barn_id);
-    deleting a plan sweeps only that plan's live tasks (barn_id and
-    template_id) with no grace, before it cancels them (G-092)."""
+                            grace_minutes: int = MISS_GRACE_MINUTES, barn_id: Optional[str] = None) -> int:
+    """Stamp every owed task (_owed) whose window closed more than
+    `grace_minutes` ago, write its miss row, and tell barn management and
+    each horse's trainer once (C79). Idempotent: a task is stamped once, even
+    by two sweeps at the same time, and only while it is still owed, so a
+    closing record that lands first leaves no miss. The loop sweeps the
+    tenant; a person running it now sweeps only their own barn (barn_id)."""
     now = now or _now()
     cutoff = _iso(now - timedelta(minutes=grace_minutes))
-    query = {"tenant_id": tenant_id, "status": {"$in": LIVE_TASK_STATUSES}, "missed_at": None, "window_end": {"$lt": cutoff}}
+    query = {"tenant_id": tenant_id, "missed_at": None, "window_end": {"$lt": cutoff}, **_owed()}
     if barn_id is not None:
         query["barn_id"] = barn_id
-    if template_id is not None:   # G-092: one plan's own tasks, checked as its plan is deleted
-        query["template_id"] = template_id
     rows = await db.tasks.find(query, {"_id": 0}).sort("scheduled_at", 1).to_list(2000)
     by_barn: Dict[str, List[Dict[str, Any]]] = {}
     stamped = 0
     for task in rows:
         stamp = _iso(now)
         claimed = await db.tasks.update_one(
-            {"id": task["id"], "missed_at": None, "status": {"$in": LIVE_TASK_STATUSES}},
+            {"id": task["id"], "missed_at": None, **_owed()},
             {"$set": {"missed_at": stamp, "updated_at": stamp}})
-        if not claimed.matched_count:   # another sweep stamped it first and told everyone, or it closed since the read
-            continue
+        if not claimed.matched_count:   # another sweep stamped it first and told everyone, or since the read a
+            continue                    # record closed it or it was cancelled other than by its plan's delete
         stamped += 1
         miss = {
             "id": new_id("miss"),

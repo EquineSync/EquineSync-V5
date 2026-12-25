@@ -1277,22 +1277,17 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         )
         if r.matched_count == 0:
             raise HTTPException(404, "Template not found")
-        # G-092: deleting a plan cancels every instance still live (LIVE_TASK_STATUSES: scheduled, set back to due or
-        # overdue by a void, or partly given). The missed-care sweep never checks a cancelled task, so first it checks
-        # those same instances with no grace: each whose window has closed is stamped, recorded as missed and its people
-        # told, once. One still in its window, or still to come, is not. Records already made are left as they are. A
-        # failing check is logged and the cancel still runs.
-        from core.care_lifecycle import LIVE_TASK_STATUSES, sweep_missed_care
-        try:
-            await sweep_missed_care(db, tenant_id=DEFAULT_TENANT_ID, now=now_utc(), grace_minutes=0, barn_id=barn_id,
-                                    template_id=tpl_id)
-        except Exception:
-            logger.exception("missed-care check failed while deleting template %s; cancelling its instances anyway",
-                             tpl_id)
+        # G-092: deleting a plan cancels every instance whose status is live (LIVE_TASK_STATUSES), however it got
+        # there, and stamps each with the moment (PLAN_DELETED_FIELD). Records already made are left as they are, and
+        # nothing is recorded here. One whose window had closed by then is still owed: the missed-care sweep checks it
+        # at the same window end plus grace as a live one, and records it as missed only if no closing record has
+        # landed (core.care_lifecycle._owed).
+        from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
+        stamp = iso(now_utc())
         await db.tasks.update_many(
             {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
              "status": {"$in": LIVE_TASK_STATUSES}},
-            {"$set": {"status": "cancelled", "updated_at": iso(now_utc())}},
+            {"$set": {"status": "cancelled", PLAN_DELETED_FIELD: stamp, "updated_at": stamp}},
         )
         return {"ok": True}
 
