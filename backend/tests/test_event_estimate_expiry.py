@@ -52,6 +52,14 @@ def sweep(db):
     return run(db, reviews.expire_unanswered)
 
 
+def counted(db):
+    """What a pass counted, or the failure that stopped it."""
+    try:
+        return sweep(db)
+    except RuntimeError as stopped:
+        return str(stopped)
+
+
 def current_id(db):
     row, = db.event_estimate_designations.find({})
     return row["current"]
@@ -338,7 +346,7 @@ def test_one_estimate_that_cannot_be_read_never_stops_the_others(client, show, d
             raise RuntimeError("this share could not be written")
         return await works(self, query, *args, **kwargs)
     monkeypatch.setattr(AsyncIOMotorCollection, "update_one", fails)
-    assert sweep(db) == {"error": 1, "expired": 1}
+    assert counted(db) == {"error": 1, "expired": 1}
     assert each_reader(db, mail) == {"ada_tc": (1, 1)}
     monkeypatch.setattr(AsyncIOMotorCollection, "update_one", works)
     assert sweep(db) == {} and "expiry_not_current_at" in db.event_estimate_shares.find_one({"_id": "share-first"})
@@ -358,7 +366,7 @@ def test_one_estimate_whose_owed_notices_cannot_be_read_never_stops_the_others(
             raise RuntimeError("this share could not be read")
         return await works(self, query, *args, **kwargs)
     monkeypatch.setattr(AsyncIOMotorCollection, "find_one", fails)
-    assert sweep(db) == {"notice_pending": 1, "expired": 1}
+    assert counted(db) == {"notice_pending": 1, "expired": 1}
     assert each_reader(db, mail) == {"ada_tc": (1, 1)}
 
 
@@ -376,6 +384,7 @@ def test_a_pass_reads_only_the_estimates_that_are_due(client, show, db, accepted
     old = [{**share, "_id": f"old-{n}", "estimate_version": f"old-{n}", "designation": f"party-{n}",
             **({"expired_at": due} if n % 2 else {"expiry_not_current_at": due})} for n in range(60)]
     db.event_estimate_shares.insert_many(old)
+    db.event_estimate_shares.drop_indexes()  # tests clear rows, not indexes: only what this code builds may serve the read
     run(db, reviews.indexes)
     found = db.event_estimate_shares.find(reviews.due(datetime.now(timezone.utc))).sort("shared_at", 1).explain()
     assert (found["executionStats"]["nReturned"], found["executionStats"]["totalDocsExamined"]) == (1, 1)
