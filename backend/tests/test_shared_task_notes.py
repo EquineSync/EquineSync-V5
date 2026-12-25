@@ -209,6 +209,72 @@ def test_the_given_list_holds_a_shared_doses_medicine_name_and_shows_its_dose(do
     assert staff["notes"] == NOTE and staff["medication"] == PER_HORSE_MEDICINE   # staff read it as before
 
 
+
+NAMES = {"owner-1": "Olive Oakes", "mgr-1": "Mara Manager"}
+
+
+def _given(by, reported_by=None, *, shared=True):
+    """A dose given by ``by``, or reported by ``reported_by`` and approved by ``by`` (the reporter is who gave it),
+    on Bella and Wren's Willow, or on Bella alone; Bella's owner reads the row."""
+    db = dose_world()
+    db.users.rows.append({**WREN, "full_name": "Wren Willowby"})
+    for person in db.users.rows:
+        if person["id"] in NAMES:
+            person["full_name"] = NAMES[person["id"]]
+    if shared:
+        _shared_dose(db, "c1", by=by, payload=dict(SHARED_DOSE))
+    else:
+        _dose(db, "c1", by=by)
+    if reported_by:
+        db[care_dose_list.REPORTS_COLLECTION].rows.append({"id": "rep-1", "barn_id": "barn-1", "completion_id": "c1",
+                                                           "status": "approved", "reported_by_user_id": reported_by})
+    return db, _items(db, OWNER)["c1"]
+
+
+@pytest.mark.parametrize("by, reported_by", [("wren", None), ("mgr-1", "wren")], ids=["gave", "reported"])
+def test_the_given_list_never_names_the_other_family_who_gave_a_shared_dose(doses_on, by, reported_by):
+    """Who gave a dose on a shared task can be the other horse's family, by a save of their own or by an accepted
+    report. On that row only barn staff and the reader are named; anyone else is shown as someone the list cannot
+    name is, with no name and no profile type."""
+    _, row = _given(by, reported_by)
+    assert row["given_by"] == {"name": None, "profile_type": None}
+    assert "wren" not in str(row).lower()
+
+
+@pytest.mark.parametrize("by, reported_by, name", [
+    ("groom-1", None, "Gina Groom"), ("mgr-1", None, "Mara Manager"), ("owner-1", None, "Olive Oakes"),
+    ("mgr-1", "owner-1", "Olive Oakes"),
+], ids=["groom", "manager", "reader", "reader-reported"])
+def test_the_given_list_still_names_barn_staff_and_the_reader_on_a_shared_dose(doses_on, by, reported_by, name):
+    _, row = _given(by, reported_by)
+    assert row["given_by"]["name"] == name
+
+
+def test_a_dose_on_her_horse_alone_names_whoever_gave_it_as_before(doses_on):
+    _, row = _given("wren", shared=False)
+    assert row["given_by"] == {"name": "Wren Willowby", "profile_type": "Horse Owner"}
+
+
+def _values(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _values(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _values(item)
+    else:
+        yield value
+
+
+@pytest.mark.parametrize("by, reported_by", [("wren", None), ("mgr-1", "wren"), ("groom-1", None), ("owner-1", None)],
+                         ids=["other-family", "other-family-reported", "groom", "reader"])
+def test_a_held_given_row_carries_no_account_id(doses_on, by, reported_by):
+    """Named or not, a shared dose's row carries no account id, neither as a key nor as a value."""
+    db, row = _given(by, reported_by)
+    ids = {person["id"] for person in db.users.rows}
+    assert not ids & {v for v in _values(row) if isinstance(v, str)}, row
+
 def test_the_given_list_never_falls_back_to_a_shared_tasks_title(doses_on):
     """With no medicine typed, a dose on one horse reads its task's title; a shared task's title can name the other
     horse, so it reads "Medication", and the dose still stands."""
