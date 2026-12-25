@@ -1,11 +1,11 @@
-"""G-100: a cache of built indexes keeps the database it built them on, not ``id(db)``, and forgets them all around each
-test. The Care pair (core/care_task_outcomes.py) is the first on it: the closing-claim index behind one closing
-completion per task, and the occurrence index behind one log per dose.
+"""G-100: a cache of built indexes keeps the database it built them on, not ``id(db)``, and conftest forgets every
+registered cache around each test. The Care pair (core/care_task_outcomes.py) is the first on it: the closing-claim
+index behind one closing completion per task, and the occurrence index behind one log per dose.
 
-An id outlives nothing: once a test's database handle is collected, Python may hand its id to the next one, and with
-``id(db)`` keys that new database counted as indexed with no index built, so a second claim was stored where it should
-have conflicted. No cache can see a database dropped under it either, so conftest forgets every cache around each test,
-and a test that drops a database and goes on using it forgets them itself (``core.index_ready.forget_all``).
+Once a test's database handle is collected, Python may hand its id to the next one. With ``id(db)`` keys that new
+database counts as indexed with no index built, so a second claim is stored where it should conflict. No cache can see
+a database dropped under it either, so conftest forgets every registered cache around each test, and a test that drops
+a database and goes on using it forgets them itself (``core.index_ready.forget_all``).
 
 Real MongoDB. A conflict is checked where it is made: a second row with the same claim, or for the same dose, is refused
 (DuplicateKeyError).
@@ -60,8 +60,8 @@ async def _refuses_a_second_dose(db, occurrence: str) -> None:
 
 
 def test_a_database_that_takes_an_old_ones_id_still_builds_both_care_indexes(mongo_url, _require_mongo, monkeypatch):
-    """Two databases, one id: Python may give a collected object's id to a later one, and with id(db) keys a fresh
-    database was then counted as indexed. Reuse isn't guaranteed, so the id is pinned here to stand in for it."""
+    """Two databases, one id: Python may give a collected object's id to a later one, and with id(db) keys the later
+    database counts as indexed. Reuse isn't guaranteed, so the id is pinned here to stand in for it."""
     monkeypatch.setattr(outcomes, "id", lambda _obj: 1, raising=False)
 
     async def scenario(client, name):
