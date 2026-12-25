@@ -1,23 +1,24 @@
 """Deleting a care plan stops every instance still live and keeps a dose already missed on record (G-092).
 
-Deleting a template (task_engine.delete_template) stops its plan: every instance still live is cancelled, and a
-cancelled task is offered as work nowhere (G-090). Live means scheduled, set back to due or overdue by a voided record,
-or partly given and so in progress. The missed-care sweep (core.care_lifecycle.sweep_missed_care, every fifteen
-minutes) records a task only an hour after its window closes, the grace that leaves room for a late record, and the
-cancel takes that room away.
+Deleting a template (task_engine.delete_template) stops its plan: every instance still live is cancelled, and Today
+leaves a cancelled task off (G-090). Live means scheduled, set back to due or overdue by a voided record, or partly
+given and so in progress. The missed-care sweep (core.care_lifecycle.sweep_missed_care, every fifteen minutes) records
+a live task only an hour after its window closes, and never sweeps a cancelled one.
 
 So the delete first runs the same sweep over the same instances, with no grace: one definition of live
 (core.care_lifecycle.LIVE_TASK_STATUSES) serves both. Every instance whose window has closed is recorded as missed and
-announced to the same people, once, by the same missed_at claim. One still in its window or still to come is cancelled
-with no record. Records already made stay as they were: a part given and a voided record are kept. A dose already
-recorded as missed is not recorded again, another plan's instances are left to the sweep, and a late record from a
-page opened before the delete is still stored. If the sweep fails, the failure is logged, and the delete still cancels
-every instance and answers success.
+announced to the same people, once, by the same missed_at claim, which takes only a task still live. One still in its
+window or still to come is cancelled with no record. Records already made stay as they were: a part given and a voided
+record are kept. A dose already recorded as missed is not recorded again, another plan's instances are left to the
+sweep, and a late record from a page opened before the delete is still stored. If the sweep fails, the failure is
+logged, and the delete still cancels every instance and answers success.
 Real app, normal JWTs, real MongoDB; the clock is pinned as in test_pulse_today_barn_day_ff01_r003.py.
 """
 from __future__ import annotations
 
 import asyncio
+import functools
+import logging
 
 import httpx
 import pytest
@@ -51,10 +52,13 @@ def _notices(db, task_id):
 
 
 @pytest.fixture
-def evening_doses(isolated_app_database, clock):  # noqa: F811
+def evening_doses(client, isolated_app_database, clock):  # noqa: F811
     """7 PM at the barn. The plan's doses: one whose window closed at 6:40 PM, twenty minutes ago, inside the
-    sweep's hour of grace; one still in its window until 7:15 PM; one the sweep already recorded as missed; and one
-    still to come tonight. Another plan has a dose whose window closed at 4:30 PM, that no sweep has reached yet."""
+    sweep's hour of grace; one still in its window until 7:15 PM; one whose window closed at 2:30 PM, which the
+    barn's sweep recorded as missed at 3:45 PM; and one still to come tonight. Another plan has a dose whose window
+    closed at 4:30 PM, that no sweep has reached yet."""
+    from core import care_lifecycle
+    from core.db import db as app_db
     db = isolated_app_database
     clock(_moment("evening"))
     headers = _world(db)
@@ -68,12 +72,10 @@ def evening_doses(isolated_app_database, clock):  # noqa: F811
                                    ("other_plan", OTHER_PLAN, _at(16), _at(16, 30))):
         _task(db, tid, due, category="medication")
         db.tasks.update_one({"id": tid}, {"$set": {"template_id": plan, "window_end": task_engine.iso(closes)}})
-    stamped = task_engine.iso(_at(15, 45))
-    db.tasks.update_one({"id": "recorded"}, {"$set": {"missed_at": stamped}})
-    db.care_misses.insert_one({"id": "miss_g092_recorded", "tenant_id": "default", "barn_id": BARN,
-                               "task_id": "recorded", "category": "medication", "missed_at": stamped,
-                               "acknowledged_at": None})
-    return db, headers, stamped
+    swept = client.portal.call(functools.partial(
+        care_lifecycle.sweep_missed_care, app_db, tenant_id="default", now=_at(15, 45), barn_id=BARN))
+    assert swept == 1
+    return db, headers, db.tasks.find_one({"id": "recorded"})["missed_at"]
 
 
 def _delete_the_plan(client, headers):
@@ -182,12 +184,14 @@ def test_a_late_record_is_still_stored_and_its_miss_stays_open(client, evening_d
 
 
 def test_a_dose_the_sweep_already_recorded_is_not_recorded_again(client, evening_doses):
-    """Its one miss record and its stamp stay as the sweep left them."""
+    """Its one miss record, its stamp and its one notice stay as the sweep left them."""
     db, headers, stamped = evening_doses
+    [earlier] = _misses(db, "recorded")
+    assert earlier["missed_at"] == stamped
     _delete_the_plan(client, headers)
-    assert [m["id"] for m in _misses(db, "recorded")] == ["miss_g092_recorded"]
+    assert [m["id"] for m in _misses(db, "recorded")] == [earlier["id"]]
     assert _cancelled_with(db, "recorded") == ("cancelled", stamped)
-    assert _notices(db, "recorded") == []
+    assert [n["event_id"] for n in _notices(db, "recorded")] == [earlier["id"]]
 
 
 def test_a_future_dose_is_cancelled_with_no_record(client, evening_doses):
@@ -276,7 +280,7 @@ def test_a_partly_given_dose_inside_its_window_is_cancelled_with_no_record(clien
     assert "part_open" not in _listed_today(client, headers)
 
 
-def test_a_sweep_that_fails_still_cancels_every_instance(client, evening_doses, monkeypatch):
+def test_a_sweep_that_fails_still_cancels_every_instance(client, evening_doses, monkeypatch, caplog):
     """The cancel never depends on the miss check: a failing check is logged, and every instance is still
     cancelled."""
     from core import care_lifecycle
@@ -286,7 +290,64 @@ def test_a_sweep_that_fails_still_cancels_every_instance(client, evening_doses, 
         raise RuntimeError("synthetic sweep failure")
     monkeypatch.setattr(care_lifecycle, "sweep_missed_care", fails)
 
-    _delete_the_plan(client, headers)
+    with caplog.at_level(logging.ERROR, logger="task_engine"):
+        _delete_the_plan(client, headers)
+    [logged] = [r for r in caplog.records if r.name == "task_engine" and PLAN in r.getMessage()]
+    assert logged.getMessage().startswith(f"missed-care check failed while deleting template {PLAN}")
+    assert logged.exc_info[1].args == ("synthetic sweep failure",)
     assert {t["id"]: t["status"] for t in db.tasks.find({"template_id": PLAN})} == {
         "closed": "cancelled", "in_window": "cancelled", "recorded": "cancelled", "future": "cancelled"}
     assert not {"closed", "in_window", "future"} & _listed_today(client, headers)
+
+
+def test_a_dose_recorded_after_the_sweep_reads_it_is_not_recorded_missed(client, evening_doses):
+    """The sweep reads the live tasks, then claims each one. A dose recorded between the read and the claim is no
+    longer live, so the claim takes nothing: no miss, no stamp and no notice, and the dose reads as given."""
+    from core import care_lifecycle
+    from core.db import db as app_db
+    db, headers, _ = evening_doses
+
+    async def sweep_with_a_record_after_its_read():
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as api:
+
+            class Read:
+                """The sweep's read of the live tasks; the dose is recorded once it has returned."""
+                def __init__(self, cursor):
+                    self.cursor = cursor
+
+                def sort(self, *args, **kwargs):
+                    self.cursor = self.cursor.sort(*args, **kwargs)
+                    return self
+
+                async def to_list(self, length):
+                    rows = await self.cursor.to_list(length)
+                    recorded = await api.post("/api/tasks/closed/complete", headers=headers, json={
+                        "client_completion_id": "g092-after-read", "outcome": "done",
+                        "payload_actual": {"amount": "2 g"}})
+                    assert recorded.status_code == 200, recorded.text[:300]
+                    return rows
+
+            class Tasks:
+                def find(self, *args, **kwargs):
+                    return Read(app_db.tasks.find(*args, **kwargs))
+
+                def __getattr__(self, name):
+                    return getattr(app_db.tasks, name)
+
+            class Database:
+                tasks = Tasks()
+
+                def __getattr__(self, name):
+                    return getattr(app_db, name)
+
+                def __getitem__(self, name):
+                    return app_db[name]
+
+            return await care_lifecycle.sweep_missed_care(Database(), tenant_id="default", now=_moment("evening"),
+                                                          grace_minutes=0, barn_id=BARN, template_id=PLAN)
+
+    assert client.portal.call(sweep_with_a_record_after_its_read) == 0
+    task = db.tasks.find_one({"id": "closed"})
+    assert (task["status"], task.get("missed_at")) == ("completed", None)
+    assert (_misses(db, "closed"), _notices(db, "closed")) == ([], [])
