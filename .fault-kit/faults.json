@@ -1,0 +1,441 @@
+{
+ "head": "afc328d3a94a7817c2fbfd1e9b0c3dfe5d79206f",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/core/agreement_payer.py",
+   "old": "    if not version or version.get('payer_user_id') != user.get('id'):",
+   "new": "    if not version:",
+   "test": "never",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment reworded",
+   "file": "backend/core/agreement_payer.py",
+   "old": "# someone My Lessons isn't for follows nobody there",
+   "new": "# someone My Lessons isn't for follows no one there",
+   "test": "same",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "file": "backend/core/own_lessons.py",
+   "old": "from core import barn_clock, billing_responsibility as br, lesson_allowance,",
+   "new": "from core import no_such_module_planted, barn_clock, billing_responsibility as br, lesson_allowance,",
+   "test": "same",
+   "expect": "not run"
+  },
+  {
+   "id": "C6-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/own_lessons.py",
+   "old": "from core import barn_clock, billing_responsibility as br, lesson_allowance,",
+   "new": "from core import barn_clock as _kit_unused, barn_clock, billing_responsibility as br, lesson_allowance,",
+   "test": "same",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-screen-real",
+   "what": "control: a real screen fault (F27's)",
+   "file": "frontend/src/components/LessonQuestions.jsx",
+   "old": "row.relation === \"payer\" ? \", who pays for this agreement\" : \"\"",
+   "new": "\"\"",
+   "test": "s_payer",
+   "expect": "caught"
+  },
+  {
+   "id": "C5-screen-comment",
+   "what": "control: a screen comment",
+   "file": "frontend/src/components/AgreementUses.jsx",
+   "old": "// never hides the terms.",
+   "new": "// never hides those terms.",
+   "test": "s_version",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-anyone-reads",
+   "what": "anyone here reads the uses of any agreement",
+   "file": "backend/core/agreement_payer.py",
+   "old": "    if not version or version.get('payer_user_id') != user.get('id'):",
+   "new": "    if not version:",
+   "test": "never"
+  },
+  {
+   "id": "F2-former-payer-reads",
+   "what": "whoever paid by any version reads",
+   "file": "backend/core/agreement_payer.py",
+   "old": "    if not version or version.get('payer_user_id') != user.get('id'):",
+   "new": "    if not version or user.get('id') not in {v.get('payer_user_id') for v in row['versions']}:",
+   "test": "former"
+  },
+  {
+   "id": "F3-proposal-counts",
+   "what": "a proposal counts as the payer's acceptance",
+   "file": "backend/core/agreement_payer.py",
+   "old": "    version = own_lessons.version_in_force(row, day)\n",
+   "new": "    version = own_lessons.version_in_force(row, day) or {**row['versions'][-1], 'accepted_by': row['versions'][-1]['payer_user_id']}\n",
+   "test": "never"
+  },
+  {
+   "id": "F4-terms-unchecked",
+   "what": "an acceptance of other terms counts",
+   "file": "backend/core/own_lessons.py",
+   "old": "    if not version or version.get('accepted_source_hash') != version.get('source_hash') or not version.get('source_hash'):",
+   "new": "    if not version:",
+   "test": "terms"
+  },
+  {
+   "id": "F5-acceptor-unchecked",
+   "what": "someone else's acceptance counts as the payer's",
+   "file": "backend/core/own_lessons.py",
+   "old": "    if row.get('trainer_user_id') != program.get('trainer_user_id') or version.get('accepted_by') != version.get('payer_user_id'):",
+   "new": "    if row.get('trainer_user_id') != program.get('trainer_user_id'):",
+   "test": "by"
+  },
+  {
+   "id": "F6-ended-agreement",
+   "what": "an ended agreement's payer still counts as paying",
+   "file": "backend/core/agreement_payer.py",
+   "old": "{'id': agreement_id, 'status': 'active'}",
+   "new": "{'id': agreement_id}",
+   "test": "open_ended"
+  },
+  {
+   "id": "F7-another-barn",
+   "what": "another barn's agreement is a ground here",
+   "file": "backend/core/agreement_payer.py",
+   "old": "find_one(barn_filter(user, {'id': agreement_id, 'status': 'active'}), {'_id': 0})",
+   "new": "find_one({'id': agreement_id, 'status': 'active'}, {'_id': 0})",
+   "test": "ground"
+  },
+  {
+   "id": "F8-trainer-unchecked",
+   "what": "the agreement of a trainer who is suspended here still shows",
+   "file": "backend/core/own_lessons.py",
+   "old": "    if not program or not await _trainer_current(db, user, program.get('trainer_user_id')):\n        return None",
+   "new": "    if not program:\n        return None",
+   "test": "trainer"
+  },
+  {
+   "id": "F9-minor-by-paying",
+   "what": "paying alone opens a minor's lesson times",
+   "file": "backend/core/agreement_payer.py",
+   "old": " for row in riders if await rider_access.adult_on_every_record(db, row)}",
+   "new": " for row in riders}",
+   "test": "scope"
+  },
+  {
+   "id": "F10-other-record-named",
+   "what": "a covered record that isn't adult is named one by one",
+   "file": "backend/core/agreement_payer.py",
+   "old": "        named |= followed & {row['id'] for row in riders}",
+   "new": "        named |= {row['id'] for row in riders}",
+   "test": "second"
+  },
+  {
+   "id": "F11-no-second-read",
+   "what": "someone who stops paying during the read still gets it",
+   "file": "backend/core/agreement_payer.py",
+   "old": "    if await _readable(db, user, agreement_id) != found:",
+   "new": "    if False:",
+   "test": "during"
+  },
+  {
+   "id": "F12-counting-switch-ignored",
+   "what": "the page answers with allowance counting off",
+   "file": "backend/core/agreement_payer.py",
+   "old": "    if not lesson_allowance.on():",
+   "new": "    if False:",
+   "test": "switches"
+  },
+  {
+   "id": "F13-rider-id-sent",
+   "what": "the answer carries the rider's record id",
+   "file": "backend/core/agreement_payer.py",
+   "old": "if k not in ('rider_id', 'source')}",
+   "new": "if k != 'source'}",
+   "test": "same"
+  },
+  {
+   "id": "F14-newest-version",
+   "what": "the page names the newest version, not the one in force",
+   "file": "backend/core/agreement_payer.py",
+   "old": "('rider_id', 'source')}, version['version']",
+   "new": "('rider_id', 'source')}, row['versions'][-1]['version']",
+   "test": "proposed"
+  },
+  {
+   "id": "F15-minor-asked-about",
+   "what": "paying is a ground to ask about a rider of 13 to 17",
+   "file": "backend/core/agreement_payer.py",
+   "old": "                and await rider_access.adult_on_every_record(db, rider))",
+   "new": "                and True)",
+   "test": "m17"
+  },
+  {
+   "id": "F16-child-asked-about",
+   "what": "paying is a ground to ask about a rider under 13",
+   "file": "backend/core/agreement_payer.py",
+   "old": "                and await rider_access.adult_on_every_record(db, rider))",
+   "new": "                and rider.get('minor_status') != 'minor_13_to_17')",
+   "test": "m12"
+  },
+  {
+   "id": "F17-unknown-age-is-adult",
+   "what": "a rider of unknown age counts as adult for the payer's ground",
+   "file": "backend/core/agreement_payer.py",
+   "old": "                and await rider_access.adult_on_every_record(db, rider))",
+   "new": "                and rider.get('minor_status') not in ('minor_13_to_17', 'under_13'))",
+   "test": "unknown"
+  },
+  {
+   "id": "F18-any-rider",
+   "what": "an agreement is a ground about riders it doesn't cover",
+   "file": "backend/core/agreement_payer.py",
+   "old": "    return bool(found and rider.get('id') in {row['id'] for row in await _covered(db, user, found[1])}",
+   "new": "    return bool(found",
+   "test": "ground"
+  },
+  {
+   "id": "F19-send-without-ground",
+   "what": "the send goes on without a ground",
+   "file": "backend/core/lesson_questions.py",
+   "old": "        who = await asker(db_, user_, rider, row['id'])\n",
+   "new": "        who = await asker(db_, user_, rider, row['id']) or {'relation': PAYER, 'student_profile_id': None}\n",
+   "test": "m17"
+  },
+  {
+   "id": "F20-button-without-ground",
+   "what": "Ask Trainer is offered to a reader the send refuses",
+   "file": "backend/core/lesson_questions.py",
+   "old": "        if here and riders[key] and state != OPEN:",
+   "new": "        if here and state != OPEN:",
+   "test": "m17"
+  },
+  {
+   "id": "F21-ground-per-rider",
+   "what": "paying for one agreement offers questions about another's uses",
+   "file": "backend/core/lesson_questions.py",
+   "old": "        key = (lesson.get('rider_id'), row['id'])   # paying is a ground for one agreement's uses only",
+   "new": "        key = lesson.get('rider_id')",
+   "test": "two"
+  },
+  {
+   "id": "F22-asks-themselves",
+   "what": "a payer who teaches the lesson is offered a question to themselves",
+   "file": "backend/core/lesson_questions.py",
+   "old": "trainer_id == user.get('id') or ",
+   "new": "",
+   "test": "teaches"
+  },
+  {
+   "id": "F23-rider-copied",
+   "what": "the rider is copied on the payer's question",
+   "file": "backend/core/lesson_questions.py",
+   "old": "'participant_user_ids': contact['recipient_ids'], 'guardian_user_ids': contact['guardian_user_ids'],\n                   'student_profile_id': who['student_profile_id'],",
+   "new": "'participant_user_ids': _ids([*contact['recipient_ids'], rider.get('account_user_id')]), 'guardian_user_ids': contact['guardian_user_ids'],\n                   'student_profile_id': who['student_profile_id'],",
+   "test": "asks"
+  },
+  {
+   "id": "F24-profile-named",
+   "what": "the payer's question names the rider's profile",
+   "file": "backend/core/lesson_questions.py",
+   "old": "        return {'relation': PAYER, 'student_profile_id': None}",
+   "new": "        return {'relation': PAYER, 'student_profile_id': rider.get('student_profile_id')}",
+   "test": "asks"
+  },
+  {
+   "id": "F25-others-questions",
+   "what": "each reader sees the other's question on their own page",
+   "file": "backend/core/lesson_questions.py",
+   "old": "    mine = {'barn_id': barn_id, 'from_user_id': user['id'], ",
+   "new": "    mine = {'barn_id': barn_id, ",
+   "test": "asks"
+  },
+  {
+   "id": "F26-payer-gets-no-answer",
+   "what": "the trainer can't answer the payer, so they never read one",
+   "file": "backend/core/lesson_questions.py",
+   "old": "RELATIONS = frozenset({'rider', 'guardian', PAYER})",
+   "new": "RELATIONS = frozenset({'rider', 'guardian'})",
+   "test": "asks"
+  },
+  {
+   "id": "F27-screen-payer-unsaid",
+   "what": "the trainer's screen leaves out that the asker pays",
+   "file": "frontend/src/components/LessonQuestions.jsx",
+   "old": "row.relation === \"payer\" ? \", who pays for this agreement\" : \"\"",
+   "new": "\"\"",
+   "test": "s_payer"
+  },
+  {
+   "id": "F28-stopped-stays-listed",
+   "what": "a stopped payer's question stays in the trainer's list",
+   "file": "backend/core/lesson_questions.py",
+   "old": "\n                or not await _still_asks(db, user, q, lesson)):",
+   "new": "):",
+   "test": "open_pays"
+  },
+  {
+   "id": "F29-stopped-still-answered",
+   "what": "a stopped payer's question still takes an answer",
+   "file": "backend/core/lesson_questions.py",
+   "old": "\n            or not await _still_asks(db, user, question, lesson)):",
+   "new": "):",
+   "test": "open_pays"
+  },
+  {
+   "id": "F30-screen-any-version",
+   "what": "the uses show under a version that isn't the one in force",
+   "file": "frontend/src/components/AgreementUses.jsx",
+   "old": "found && found.version === version ?",
+   "new": "found ?",
+   "test": "s_version"
+  },
+  {
+   "id": "F31-screen-failure-hidden",
+   "what": "a failed read shows nothing at all",
+   "file": "frontend/src/components/AgreementUses.jsx",
+   "old": "setFound(e?.response?.status === 404 ? null : false)",
+   "new": "setFound(null)",
+   "test": "s_failed"
+  }
+ ],
+ "tests": {
+  "same": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_the_payer_reads_the_same_count_and_uses_as_the_riders_my_lessons"
+  },
+  "former": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_someone_who_does_not_pay_now_is_refused_and_no_lesson_is_read[former]"
+  },
+  "terms": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_someone_who_does_not_pay_now_is_refused_and_no_lesson_is_read[not_these_terms]"
+  },
+  "by": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_someone_who_does_not_pay_now_is_refused_and_no_lesson_is_read[accepted_by_another]"
+  },
+  "trainer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_someone_who_does_not_pay_now_is_refused_and_no_lesson_is_read[trainer_suspended]"
+  },
+  "never": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_a_proposed_payer_and_everyone_who_never_paid_are_refused"
+  },
+  "proposed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_a_proposed_change_leaves_the_version_in_force_on_the_page"
+  },
+  "scope": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_a_minors_payer_sees_uses_only_when_my_lessons_shows_them_that_minor[no_lesson_scope]"
+  },
+  "second": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_another_record_of_the_student_that_is_not_adult_is_only_added_up"
+  },
+  "during": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_a_payer_who_stops_during_the_read_gets_nothing"
+  },
+  "switches": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_with_counting_off_there_is_nothing_to_read_and_with_questions_off_no_ask"
+  },
+  "asks": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_the_payer_asks_reads_the_answer_and_neither_they_nor_the_rider_sees_the_others_question[parent]"
+  },
+  "teaches": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_the_payer_is_offered_the_question_exactly_when_the_send_is_allowed[teaches_it]"
+  },
+  "m17": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_paying_gives_no_ground_to_ask_about_a_minor_or_a_rider_of_unknown_age[minor_13_to_17]"
+  },
+  "m12": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_paying_gives_no_ground_to_ask_about_a_minor_or_a_rider_of_unknown_age[under_13]"
+  },
+  "unknown": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_paying_gives_no_ground_to_ask_about_a_minor_or_a_rider_of_unknown_age[unknown]"
+  },
+  "open_pays": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_when_the_payer_stops_their_open_question_leaves_the_list_and_takes_no_answer[another_pays]"
+  },
+  "open_ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_when_the_payer_stops_their_open_question_leaves_the_list_and_takes_no_answer[agreement_ended]"
+  },
+  "ground": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_an_agreement_id_gives_no_ground_about_a_rider_it_does_not_cover"
+  },
+  "two": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r010_payer_uses.py",
+   "name": "test_paying_for_one_agreement_offers_no_question_about_uses_counted_on_another"
+  },
+  "s_version": {
+   "runner": "jest",
+   "file": "src/components/AgreementUses.test.jsx",
+   "name": "a version that isn't on this page gets no uses"
+  },
+  "s_failed": {
+   "runner": "jest",
+   "file": "src/components/AgreementUses.test.jsx",
+   "name": "refused (404), nothing shows; a failed read says so and the terms stay"
+  },
+  "s_payer": {
+   "runner": "jest",
+   "file": "src/components/LessonQuestions.test.jsx",
+   "name": "a question from the person who pays for the agreement says so, and nobody else's does"
+  }
+ },
+ "jest_files": [
+  "src/components/AgreementUses.test.jsx",
+  "src/components/LessonQuestions.test.jsx",
+  "src/pages/MyLessons.test.jsx",
+  "src/pages/TrainerBillingAgreements.test.jsx",
+  "src/pages/TrainerBillingProposalWithdrawal.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ff14_r010_payer_uses.py",
+  "backend/tests/test_ff14_r010_ask_trainer.py",
+  "backend/tests/test_ff14_r010_usage_detail.py",
+  "backend/tests/test_own_lessons.py",
+  "backend/tests/test_trainer_billing_authority.py",
+  "backend/tests/test_trainer_proposal_withdrawal.py"
+ ]
+}
