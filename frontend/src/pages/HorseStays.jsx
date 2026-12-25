@@ -91,12 +91,12 @@ export function usePrivateDraft(key, base, baseRev) {
 }
 
 const STAGE_COPY = {
-  pre_arrival: "Before arrival",
+  pre_arrival: "Before Arrival",
   arrival: "Arrival",
   days_1_5: "Days 1 to 5",
-  last_week: "Last week",
-  departure_day: "Departure day",
-  after_departure: "After departure",
+  last_week: "Last Week",
+  departure_day: "Departure Day",
+  after_departure: "After Departure",
 };
 
 const STATUS_COPY = {
@@ -123,7 +123,7 @@ const ROLE_COPY = { owner: "Owner", management: "Management", care_staff: "Care 
 const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-inkMuted/10 px-4 py-2 rounded disabled:opacity-40";
 const input = "w-full rounded bg-equine-black/40 border border-equine-inkMuted/20 p-2 text-sm text-equine-inkMuted";
 
-// Horse → Arrival & departure. Hidden where the feature is off.
+// Horse → Arrival & Departure. Hidden where the feature is off.
 export function ArrivalEntryLink({ horseId }) {
   const available = useArrivalsAvailable();
   const location = useLocation();
@@ -131,7 +131,7 @@ export function ArrivalEntryLink({ horseId }) {
   return (
     <Link to={`${HOME}?horse_id=${encodeURIComponent(horseId)}`} state={{ from: `${location.pathname}${location.search}` }}
       data-testid="horse-arrival-departure-link" className="text-equine-deepIce underline underline-offset-4 text-sm">
-      Arrival &amp; departure
+      Arrival &amp; Departure
     </Link>
   );
 }
@@ -183,7 +183,7 @@ export function HorseStaysList() {
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="horse-stays-page">
       {cameFrom ? (
         <Link to={cameFrom} data-testid="horse-stays-back" className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink">
-          <ArrowLeft className="w-4 h-4" /> Back to the horse
+          <ArrowLeft className="w-4 h-4" /> Back to the Horse
         </Link>
       ) : null}
       <header className="space-y-2">
@@ -193,15 +193,15 @@ export function HorseStaysList() {
         </h1>
       </header>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Filter">
-        {[["arrival", "open", "Upcoming arrivals"], ["arrival", "closed", "Past arrivals"],
-          ["departure", "open", "Departures"], ["departure", "closed", "Past departures"]].map(([k, s, label]) => (
+        {[["arrival", "open", "Upcoming Arrivals"], ["arrival", "closed", "Past Arrivals"],
+          ["departure", "open", "Departures"], ["departure", "closed", "Past Departures"]].map(([k, s, label]) => (
           <button key={label} type="button" className={button} aria-pressed={kind === k && status === s}
             data-testid={`horse-stays-filter-${k}-${s}`} onClick={() => setFilter({ kind: k, status: s })}>
             {label}
           </button>
         ))}
         {horseId ? (
-          <button type="button" className={button} onClick={() => setFilter({ horse_id: "" })}>All horses</button>
+          <button type="button" className={button} onClick={() => setFilter({ horse_id: "" })}>All Horses</button>
         ) : null}
       </div>
       {state.loading ? <p className="text-equine-inkMuted">Loading…</p> : null}
@@ -298,7 +298,7 @@ function ItemRow({ stay, item, userId, onSaved }) {
       ))}
       {item.can_update && item.flags.includes("review_after_correction") ? (
         <button type="button" className={button} disabled={working} data-testid={`horse-stay-confirm-${item.key}`}
-          aria-label={`Still right: ${item.title}`}
+          aria-label={`Still Right: ${item.title}`}
           onClick={async () => {
             setWorking(true);
             setError(null);
@@ -312,7 +312,7 @@ function ItemRow({ stay, item, userId, onSaved }) {
             } finally {
               setWorking(false);
             }
-          }}>Still right</button>
+          }}>Still Right</button>
       ) : null}
       {item.can_update ? (
         <div className="grid gap-2 sm:grid-cols-2">
@@ -423,7 +423,7 @@ export function StayCorrections({ stay, userId, onSaved, onReload }) {
         </p>
       ) : null}
       {stay.can_correct && !opened ? (
-        <button type="button" className={button} data-testid="horse-stay-correct-open" onClick={start}>Correct the {noun}</button>
+        <button type="button" className={button} data-testid="horse-stay-correct-open" onClick={start}>Correct the {noun === "departure" ? "Departure" : "Arrival"}</button>
       ) : null}
       {stay.can_correct && opened ? (
         <fieldset className="rounded border border-equine-inkMuted/20 p-3 space-y-2" data-testid="horse-stay-correct-form">
@@ -436,11 +436,11 @@ export function StayCorrections({ stay, userId, onSaved, onReload }) {
           <textarea className={input} rows={2} aria-label="Reason for the correction" placeholder="Why it's being corrected" maxLength={500}
             value={draft.reason} data-testid="horse-stay-correct-reason" onChange={(e) => setDraft({ reason: e.target.value })} />
           <button type="button" className={button} disabled={working || !draft.reason.trim()} data-testid="horse-stay-correct-save" onClick={save}>
-            {working ? "Saving…" : "Save the correction"}
+            {working ? "Saving…" : "Save the Correction"}
           </button>
           {error ? <p role="alert" className="text-sm text-equine-ink">{error}</p> : null}
           {conflict ? (
-            <button type="button" className={button} onClick={onReload} data-testid="horse-stay-correct-reload">Show the current record</button>
+            <button type="button" className={button} onClick={onReload} data-testid="horse-stay-correct-reload">Show the Current Record</button>
           ) : null}
         </fieldset>
       ) : null}
@@ -503,12 +503,12 @@ function ArrivalForm({ stay, userId, onSaved, onReload }) {
         onChange={(e) => setDraft({ belongings_received: e.target.value })} />
       <button type="button" className={button} disabled={working || !draft.actual_at || !draft.location.trim()}
         data-testid="horse-stay-arrival-save" onClick={save}>
-        {working ? "Saving…" : "Record arrival"}
+        {working ? "Saving…" : "Record Arrival"}
       </button>
       {error ? <p role="alert" className="text-sm text-equine-inkMuted">{error}</p> : null}
       {conflict ? (
         <button type="button" className={button} onClick={onReload} data-testid="horse-stay-arrival-reload">
-          Show the current record
+          Show the Current Record
         </button>
       ) : null}
     </fieldset>
@@ -549,7 +549,7 @@ export function HorseStayDetail() {
     return (
       <div className="p-6 space-y-3">
         <p className="text-equine-inkMuted" role="alert">{error}</p>
-        <button type="button" className={button} onClick={reload}>Try again</button>
+        <button type="button" className={button} onClick={reload}>Try Again</button>
       </div>
     );
   }
@@ -563,7 +563,7 @@ export function HorseStayDetail() {
       </button>
       <header className="space-y-1">
         <div className="label-eyebrow"><FeatureHomeTitle>Arrivals and Departures</FeatureHomeTitle></div>
-        <h1 className="text-3xl font-serif text-equine-inkMuted">{stay.horse_name || stay.horse_id}: {stay.kind === "departure" ? "departure" : "arrival"}</h1>
+        <h1 className="text-3xl font-serif text-equine-inkMuted">{stay.horse_name || stay.horse_id}: {stay.kind === "departure" ? "Departure" : "Arrival"}</h1>
         <p className="text-sm text-equine-inkMuted">
           You see this as {stay.my_roles.map((r) => ROLE_COPY[r]).join(" and ")}.
           {stay.status !== "open" ? ` This ${stay.kind === "departure" ? "departure" : "arrival"} is ${stay.status}.` : ""}
@@ -688,7 +688,7 @@ export function OpenStayPanel({ horseId, userId, role, onOpened }) {
       )}
       <button type="button" className={button} onClick={submit} data-testid="horse-stay-open-submit"
         disabled={working || (draft.kind === "departure" && !draft.planned_date)}>
-        {working ? "Opening…" : draft.kind === "arrival" ? "Open arrival" : "Plan departure"}
+        {working ? "Opening…" : draft.kind === "arrival" ? "Open Arrival" : "Plan Departure"}
       </button>
       {error ? <p role="alert" className="text-sm text-equine-inkMuted sm:col-span-2">{error}</p> : null}
     </fieldset>
@@ -746,7 +746,7 @@ function DeparturePanel({ stay, userId, onSaved, onReload }) {
           <button type="button" className={button} data-testid="horse-stay-plan-save"
             disabled={planSubmit.working || !planDraft.planned_date || planDraft.planned_date === plan.planned_date}
             onClick={() => planSubmit.submit(`${HOME}/${stay.id}/plan`, { version: stay.version, planned_date: planDraft.planned_date }, discardPlan)}>
-            Move the date
+            Move the Date
           </button>
           {planSetAside ? <p className="text-sm text-equine-inkMuted">The planned date changed since your unsaved entry, so it was set aside.</p> : null}
           {planSubmit.error ? <p role="alert" className="text-sm text-equine-inkMuted">{planSubmit.error}</p> : null}
@@ -788,11 +788,11 @@ function DeparturePanel({ stay, userId, onSaved, onReload }) {
                 belongings_sent: draft.belongings_sent || null, records_handed: draft.records_handed || null,
               }, discard);
             }}>
-            Record departure
+            Record Departure
           </button>
           {factSubmit.error ? (
             <p role="alert" className="text-sm text-equine-inkMuted">{factSubmit.error}
-              {" "}<button type="button" className="underline" onClick={onReload}>Show the current record</button></p>
+              {" "}<button type="button" className="underline" onClick={onReload}>Show the Current Record</button></p>
           ) : null}
         </fieldset>
       ) : null}
@@ -827,7 +827,7 @@ function FollowUp({ stay, userId, onSaved }) {
           <button type="button" className={button} disabled={add.working || !adding.description.trim()} data-testid="horse-stay-follow-up-add"
             onClick={() => add.submit(`${HOME}/${stay.id}/obligations`, {
               kind: adding.kind, description: adding.description.trim(), responsible_role: ROLE_FOR_KIND[adding.kind],
-            }, discardAdd)}>Add follow-up</button>
+            }, discardAdd)}>Add Follow-up</button>
           {add.error ? <p role="alert" className="text-sm text-equine-inkMuted">{add.error}</p> : null}
         </div>
       ) : null}
@@ -897,7 +897,7 @@ function FinishPanel({ stay, userId, onSaved }) {
         onClick={() => finish.submit(`${HOME}/${stay.id}/finish`, {
           version: stay.version, outcome: happened ? "closed" : "cancelled", ...(happened ? {} : { reason: draft.reason.trim() }),
         }, discard)}>
-        {happened ? `Close this ${noun}` : `Cancel this ${noun}`}
+        {`${happened ? "Close" : "Cancel"} This ${noun === "departure" ? "Departure" : "Arrival"}`}
       </button>
       {finish.error ? <p role="alert" className="text-sm text-equine-inkMuted">{finish.error}</p> : null}
     </section>
