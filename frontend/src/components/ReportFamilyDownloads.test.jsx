@@ -53,7 +53,7 @@ test("source denial and failed load have no download; refresh can load current s
   api.get.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ data: { items: [{ key: "finance", label: "Finance", readable: false }] } });
   render(<ReportFamilyDownloads />); expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
   expect(screen.queryByRole("button", { name: "Download Finance PDF" })).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Refresh report downloads" }));
+  await userEvent.click(screen.getByRole("button", { name: "Refresh Report Downloads" }));
   expect(await screen.findByRole("button", { name: "Download Finance PDF" })).toBeDisabled(); expect(api.post).not.toHaveBeenCalled();
 });
 test.each(["actor", "facility", "age"])("late download is not delivered after changed %s", async (change) => {
@@ -82,7 +82,7 @@ test("failed export is explicit and never creates a download or automatically re
 });
 test.each(["horse_owner", "parent", "trainer", "rider"])("%s does not acquire the existing management Reports route", (role) => {
   mockUser.role = role; render(<ReportFamilyDownloads />);
-  expect(api.get).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled(); expect(screen.queryByRole("heading", { name: "Report downloads" })).not.toBeInTheDocument();
+  expect(api.get).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled(); expect(screen.queryByRole("heading", { name: "Report Downloads" })).not.toBeInTheDocument();
 });
 
 test.each(["pdf", "manifest"])("partial %s report is disclosed and submitted filters are exact", async (format) => {
@@ -96,6 +96,6 @@ test.each(["pdf", "manifest"])("partial %s report is disclosed and submitted fil
   expect(screen.getByRole("status")).toHaveTextContent("partial report");
   expect(screen.getByRole("status")).toHaveTextContent("2,000");
   expect(api.post).toHaveBeenCalledTimes(1);
-  await userEvent.click(screen.getByRole("button", { name: "Clear report filters" }));
+  await userEvent.click(screen.getByRole("button", { name: "Clear Report Filters" }));
   expect(screen.getByLabelText("Status")).toHaveValue(""); expect(screen.getByLabelText("Category")).toHaveValue("");
 });

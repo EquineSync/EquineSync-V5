@@ -97,7 +97,7 @@ export default function ShiftBriefingCard() {
   const sources = context.sources || [];
   return (
     <Card hover={false} className="mb-6" data-testid="shift-briefing">
-      <div className="label-eyebrow-muted mb-1">AI shift briefing (optional)</div>
+      <div className="label-eyebrow-muted mb-1">AI Shift Briefing (optional)</div>
       <div className="text-sm text-equine-inkMuted mb-3">
         A private draft from the handoffs you choose, last {context.window_days} days. It changes no task and sends nothing; the handoffs stay the record.
       </div>
@@ -113,9 +113,9 @@ export default function ShiftBriefingCard() {
       )}
       <div className="flex gap-2 flex-wrap">
         <button type="button" className="btn-primary" disabled={busy || !chosen.length || context.configured === false} onClick={prepare}
-          data-testid="briefing-prepare">{busy ? "Preparing..." : "Prepare briefing"}</button>
+          data-testid="briefing-prepare">{busy ? "Preparing..." : "Prepare Briefing"}</button>
         {attempt.current.id && attempt.current.key === selectionKey && !view && (
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => readReceipt(attempt.current.id).catch((err) => setMessage(refusalText(err, "Not ready yet.")))}>Check again</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => readReceipt(attempt.current.id).catch((err) => setMessage(refusalText(err, "Not ready yet.")))}>Check Again</button>
         )}
       </div>
       {context.configured === false && <div className="text-sm text-equine-inkMuted mt-2">AI drafting is not configured here.</div>}
