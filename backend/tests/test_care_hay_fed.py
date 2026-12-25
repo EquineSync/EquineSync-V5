@@ -582,6 +582,45 @@ def test_two_withdrawals_left_without_their_events_are_both_told(client, morning
     morning.withdraw(client, morning.seven, expect=404)
 
 
+def test_a_record_withdrawn_before_its_event_had_an_id_of_its_own_is_not_told_again(client, morning):
+    """Its event has a random id, as any other task's does. Nor is it the one a later withdrawal took."""
+    old = morning.record(client, morning.seven)["completion"]["id"]
+    morning.withdraw(client, morning.seven)
+    event = morning.db.task_events.find_one({"event_type": "task.voided"}, {"_id": 0})
+    morning.db.task_events.delete_many({"event_type": "task.voided"})
+    morning.db.task_events.insert_one({**event, "id": "a-random-id"})
+    morning.withdraw(client, morning.seven, expect=404)
+    new = morning.record(client, morning.seven, key="the-next-one")["completion"]["id"]
+    assert morning.withdraw(client, morning.seven)["voided_completion_id"] == new
+    morning.withdraw(client, morning.seven, expect=404)
+    assert morning.voided() == [(old, "wrong horse"), (new, "wrong horse")]
+
+
+@pytest.mark.parametrize("when", ["before_the_day_is_put_right", "as_its_event_is_written"])
+def test_two_that_finish_one_withdrawal_at_once_tell_it_once_and_both_name_it(client, morning, monkeypatch, when):
+    """A part of 7:00, then the rest, whose withdrawal stopped. Two people send it again: the first finds it has no
+    event, and the other then goes through whole. The part neither of them meant still stands."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    part = morning.record(client, morning.seven, "partial", key="a-part-of-it")["completion"]["id"]
+    given = morning.record(client, morning.seven)["completion"]["id"]
+    _withdrawn_and_no_more(client, morning, monkeypatch, morning.seven)
+    _, engine, user = _connection(morning)
+    on, name = {"before_the_day_is_put_right": (fed, "_settle_once"),
+                "as_its_event_is_written": (task_engine.TaskEngine, "emit_event")}[when]
+    goes_on, other = getattr(on, name), []
+
+    async def after_the_other(*args, **more):
+        if not other:
+            other.append(None)
+            other[0] = await engine.void_completion(morning.seven, "wrong horse", user)
+        return await goes_on(*args, **more)
+    monkeypatch.setattr(on, name, after_the_other)
+    first = morning.withdraw(client, morning.seven)
+    assert [first["voided_completion_id"], other[0]["voided_completion_id"]] == [given, given]
+    assert morning.voided() == [(given, "wrong horse")] and morning.stands() == [REPLACED, TO_DO]
+    assert [c["id"] for c in morning.db.task_completions.find({"voided": {"$ne": True}})] == [part]
+
+
 def test_a_withdrawal_that_stopped_before_the_day_was_looked_at_is_the_one_finished(client, morning, monkeypatch):
     """A part of 7:00, then the rest. The rest's withdrawal says so on 7:00 and stops, with 8:00 still stood down."""
     monkeypatch.setenv(outcomes.ENV, "true")

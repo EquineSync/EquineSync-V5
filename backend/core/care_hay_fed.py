@@ -152,6 +152,13 @@ async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) ->
     db, scope = engine.db, {"tenant_id": w1.TENANT, "barn_id": task["barn_id"], w1.MARKER: task[w1.MARKER]}
     records = await db.task_completions.find(
         {"barn_id": task["barn_id"], "task_id": task["id"]}, {"_id": 0}).to_list(None)
+    withdrawn = [r for r in records if r.get("voided_by_user_id")]   # one kept as a double was voided by nobody
+    # By the record each names: an event written before this rule has a random id. And now, not once the day is right:
+    # if another request finishes the same withdrawal meanwhile, this one was still about it, and says so.
+    told = {e["payload_snapshot"]["voided_completion_id"] for e in await db.task_events.find(
+        {"tenant_id": w1.TENANT, "event_type": "task.voided", "task_id": task["id"],
+         "payload_snapshot.voided_completion_id": {"$in": [r["id"] for r in withdrawn]}},
+        {"_id": 0, "payload_snapshot.voided_completion_id": 1}).to_list(None)} if withdrawn else set()
     # Read again: a change, or another person's record or withdrawal, may have come between this one's writes.
     row = await db.tasks.find_one({**scope, "id": task["id"]}, {"_id": 0})
     if not row:
@@ -170,22 +177,22 @@ async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) ->
             _log.exception("care_hay_fed: a day's feedings were not put right after task %s was recorded", task["id"])
             raise
     finished = None
-    for record in records:   # a second person's record, kept as a double, is voided by nobody
-        if record.get("voided_by_user_id") and await _tell_withdrawn(engine, row, record):
+    for record in withdrawn:
+        if record["id"] not in told:
+            await _tell_withdrawn(engine, row, record)
             finished = record["id"]
     return finished
 
 
-async def _tell_withdrawn(engine, feeding: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
-    """Write the event of a withdrawn record, which the owners' counts leave it out by, unless it is there under this
-    id. The id is the record's: one request can begin a withdrawal and another finish it."""
+async def _tell_withdrawn(engine, feeding: Mapping[str, Any], record: Mapping[str, Any]) -> None:
+    """Write the event of a withdrawn record, which the owners' counts leave it out by. The id is the record's: one
+    request can begin a withdrawal and another finish it, or two finish it at once."""
     try:
         await engine.emit_event(tenant_id=w1.TENANT, event_type="task.voided", task=feeding,
                                 actor_user_id=record["voided_by_user_id"], event_id=f"evt_voided_{record['id']}",
                                 extra={"reason": record["voided_reason"], "voided_completion_id": record["id"]})
-        return True
     except DuplicateKeyError:
-        return False
+        pass   # the other one has written it
 
 
 async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Optional[str], session) -> None:
