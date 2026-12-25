@@ -47,8 +47,8 @@ function ActionBody({
     // While the action is being sent, nothing closes the window: not Cancel, the X, Escape or the backdrop.
     <AdminDialog testId={testId || "admin-confirm-modal"} onClose={()=>editor.guardLeave(onCancel)} closeDisabled={busy}
       className="fixed inset-0 z-50 flex items-center justify-center px-4"
-      backdropClassName="absolute inset-0 bg-equinesync-graphite/60"
-      panelClassName="relative w-full max-w-md bg-white rounded-xl border border-equinesync-graphite/10 shadow-2xl"
+      backdropClassName="absolute inset-0 bg-equinesync-dark/60"
+      panelClassName="relative w-full max-w-md bg-equine-surface rounded-xl border border-equinesync-graphite/10 shadow-2xl"
       describedBy={description ? "admin-confirm-description" : undefined}
       initialFocus={() => [noteBox.current, cancelButton.current]}>
         <div className="p-5 border-b border-equinesync-graphite/10 flex items-start justify-between">
@@ -117,7 +117,7 @@ function ActionBody({
             onClick={() => editor.execute(action,note.trim() ? {review_note:note.trim()} : {})}
             disabled={!canConfirm}
             data-testid="admin-confirm-submit"
-            className="px-4 py-2 rounded-lg bg-equinesync-slate text-equinesync-frost text-[14px] tracking-wide hover:bg-equinesync-graphite disabled:opacity-50"
+            className="px-4 py-2 rounded-lg bg-equinesync-slate text-equinesync-onAction text-[14px] tracking-wide hover:bg-equinesync-action disabled:opacity-50"
           >
             {busy ? "Working…" : confirmLabel}
           </button>

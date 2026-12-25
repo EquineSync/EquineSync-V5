@@ -238,7 +238,8 @@ def test_future_dated_records_are_not_this_week(on):
 
 @pytest.fixture
 def minor_later(monkeypatch):
-    """A helper for the switch-on moment: the reader is treated as a minor from this call on (C47 on)."""
+    """A helper for the switch-on moment: the reader is treated as a minor from this call on (C47 on), by both reader
+    lookups in core/owner_update_readers.py. Their row names no student profile, so no contact restriction applies."""
     from core import owner_update_readers as readers
 
     def turn_on():
@@ -246,7 +247,11 @@ def minor_later(monkeypatch):
 
         async def minor(_db, _user):
             return True
+
+        async def row(_db, user):
+            return {"user_id": user.get("id"), "guardian_user_ids": []}
         monkeypatch.setattr(readers, "is_minor_reader", minor)
+        monkeypatch.setattr(readers, "minor_row", row, raising=False)
     return turn_on
 
 
