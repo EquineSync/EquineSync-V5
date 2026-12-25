@@ -271,7 +271,7 @@ export default function Equipment() {
       ) : records.length === 0 ? (
         <Empty>
           <Wrench strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No tack or equipment tracked</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No tack or equipment tracked</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add saddles, blankets, vehicles, tools, or repair items.</div>
           <button disabled={!canManage || actionEditor.locked} onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="equipment-empty-add">
             <Plus className="w-4 h-4" /> Add first item

@@ -74,7 +74,7 @@ export default function OwnerUpdates() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="owner-updates-add">
-              <Plus className="w-4 h-4" /> Add update
+              <Plus className="w-4 h-4" /> Add Update
             </button>
           </div>
         }
@@ -118,7 +118,7 @@ export default function OwnerUpdates() {
           <div className="font-display text-2xl text-equine-ivory mb-1">No media updates</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add the first photo/video update for an owner.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="owner-updates-empty-add">
-            <Plus className="w-4 h-4" /> Add first update
+            <Plus className="w-4 h-4" /> Add First Update
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
@@ -164,13 +164,13 @@ export default function OwnerUpdates() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add owner update"
+        title="Add Owner Update"
         eyebrow="Communication"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/owner-updates/records"
         initialValues={{ visibility: "owner_only" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save update"
+        submitLabel="Save Update"
         testidPrefix="owner-updates-add"
         onCreated={load}
       />

@@ -35,7 +35,7 @@ export default function MyAssessments() {
       <h1 className="font-display text-4xl text-equine-ink">Assessments</h1>
       <p className="mt-3 text-equine-inkMuted">What the rider&apos;s trainer recorded. An assessment is not a riding clearance or a safety certificate.</p>
       {/* Staff who are family read here too; My lessons is for the family roles only. */}
-      {FAMILY_ROLES.has(user?.role) && <Link className="btn-secondary mt-4 inline-block" to="/my-lessons">Back to my lessons</Link>}
+      {FAMILY_ROLES.has(user?.role) && <Link className="btn-secondary mt-4 inline-block" to="/my-lessons">Back to My Lessons</Link>}
     </header>
     {state === "loading" ? <p role="status">Loading assessments…</p>
       : state === "none" ? <p role="status">No assessments are available for this rider.</p>
