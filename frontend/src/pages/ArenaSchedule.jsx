@@ -80,7 +80,7 @@ function MoveLessonBooking({ row, disabled, execute }) {
   const unchanged = name.toLowerCase() === String(row.arena_name || "").trim().replace(/\s+/g, " ").toLowerCase();
   if (destination === null) return (
     <button type="button" className="btn-secondary text-sm py-2 px-4" disabled={disabled}
-      onClick={() => setDestination("")}>Move to another arena</button>
+      onClick={() => setDestination("")}>Move to Another Arena</button>
   );
   const move = async (event) => {
     event.preventDefault();
@@ -97,7 +97,7 @@ function MoveLessonBooking({ row, disabled, execute }) {
         <input autoFocus required value={destination} list="arena-destinations" onChange={event => setDestination(event.target.value)}
           className="ml-2 rounded-lg bg-equine-soft border border-equine-graphite/60 px-2 py-2" />
       </label>
-      <button type="submit" className="btn-primary text-sm py-2 px-4" disabled={disabled || !name || unchanged}>Move booking</button>
+      <button type="submit" className="btn-primary text-sm py-2 px-4" disabled={disabled || !name || unchanged}>Move Booking</button>
       <button type="button" className="btn-secondary text-sm py-2 px-4" disabled={disabled} onClick={() => setDestination(null)}>Cancel</button>
     </form>
   );
@@ -272,21 +272,21 @@ export default function ArenaSchedule() {
         action={
           <div className="flex items-center gap-3">
             <button onClick={copyLink} className="btn-secondary inline-flex items-center gap-2" data-testid="arena-copy">
-              <Copy className="w-4 h-4" /> Copy link
+              <Copy className="w-4 h-4" /> Copy Link
             </button>
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="arena-refresh">
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             {canManage && (
               <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="arena-add">
-                <Plus className="w-4 h-4" /> Add block
+                <Plus className="w-4 h-4" /> Add Block
               </button>
             )}
           </div>
         }
       />
 
-      {canPublish && <><OperationalRecoveryStatus editor={editor} />{editor.error && !editor.pending && <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={reviewSource}>I reviewed the board; check current sharing settings</button>}</>}
+      {canPublish && <><OperationalRecoveryStatus editor={editor} />{editor.error && !editor.pending && <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={reviewSource}>I Reviewed the Board; Check Current Sharing Settings</button>}</>}
       {canPublish && (
         <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5" data-testid="arena-share-controls">
           <div className="flex flex-col xl:flex-row xl:items-end gap-4">
@@ -298,7 +298,7 @@ export default function ArenaSchedule() {
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
                 placeholder="Note: Arena use is approved after barn confirmation."
-                className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-sm text-equine-ink outline-none focus:border-equine-lilac"
+                className="w-full bg-equine-surface border border-equine-cloud rounded-lg px-3 py-2.5 text-sm text-equine-ink outline-none focus:border-equine-lilac"
                 data-testid="arena-share-note"
               />
             </div>
@@ -307,7 +307,7 @@ export default function ArenaSchedule() {
                 <Share2 className="w-4 h-4" /> Publish
               </button>
               <button type="button" onClick={() => publish(false)} disabled={sharing || editor.disabled || !baseVersion || !board || !boardCurrent} className="btn-secondary disabled:opacity-60" data-testid="arena-pause">
-                Pause sharing
+                Pause Sharing
               </button>
             </div>
           </div>
@@ -323,7 +323,7 @@ export default function ArenaSchedule() {
             <div className="text-equine-ink mb-2">Arena schedule unavailable</div>
             <div className="text-sm text-equine-inkMuted">{error}</div>
             {/* The rows and their actions are not shown, so none is offered against a list that was not read. Other
-                header actions (Add block, sharing) write on their own and are not affected. The note names actions, so
+                header actions (Add Block, sharing) write on their own and are not affected. The note names actions, so
                 it is said only to people who have them; others get the reason alone (an owner on an unpublished board
                 gets the server's, where Refresh would not help). */}
             {canManage && <div className="text-sm text-equine-inkMuted mt-1" data-testid="arena-load-error">The bookings, and the actions on them, are hidden until the board loads. Use Refresh to try again.</div>}
@@ -341,7 +341,7 @@ export default function ArenaSchedule() {
 
           {board?.share?.note && (
             <Card hover={false} className="mb-6">
-              <div className="label-eyebrow-muted mb-2">Barn note</div>
+              <div className="label-eyebrow-muted mb-2">Barn Note</div>
               <div className="text-[15px] text-equine-inkMuted leading-relaxed">{board.share.note}</div>
             </Card>
           )}
@@ -351,13 +351,13 @@ export default function ArenaSchedule() {
           {rows.length === 0 ? (
             <Empty>
               <CalendarDays strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-              <div className="font-display text-2xl text-equine-ivory mb-1">No arena blocks shared</div>
+              <div className="font-display text-2xl text-equine-ink mb-1">No arena blocks shared</div>
               <div className="text-sm text-equine-inkMuted mb-4">
                 {canManage ? "Add an availability, lesson, rental, or maintenance block." : "The barn has not published arena availability yet."}
               </div>
               {canManage && (
                 <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="arena-empty-add">
-                  <Plus className="w-4 h-4" /> Add first block
+                  <Plus className="w-4 h-4" /> Add First Block
                 </button>
               )}
             </Empty>
@@ -393,7 +393,7 @@ export default function ArenaSchedule() {
                           {row.notes && <div className="text-sm text-equine-ink mt-1">{row.notes}</div>}
                           {canManage && board?.lesson_links && LESSON_ROLES.includes(user?.role) && linking?.id !== row.id && (
                             <button type="button" onClick={() => setLinking({ id: row.id, lesson_id: row.lesson_id || "", was: row.lesson_id || "" })} className="text-sm text-equine-inkMuted underline min-h-[44px]" data-testid={`arena-row-link-lesson-${row.id}`}>
-                              {row.lesson_id ? "Change lesson" : "Link a lesson"}
+                              {row.lesson_id ? "Change Lesson" : "Link a Lesson"}
                             </button>
                           )}
                         </div>
@@ -420,7 +420,7 @@ export default function ArenaSchedule() {
                             {linking.was && !lessons.some((o) => o.v === linking.was) && <option value={linking.was}>Current lesson</option>}
                             {lessons.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
                           </select>
-                          <button type="button" onClick={() => saveLesson(row)} disabled={rowActionsOff || linking.lesson_id === linking.was} className="btn-primary text-sm py-2 px-4 disabled:opacity-40" data-testid={`arena-row-lesson-save-${row.id}`}>Save lesson</button>
+                          <button type="button" onClick={() => saveLesson(row)} disabled={rowActionsOff || linking.lesson_id === linking.was} className="btn-primary text-sm py-2 px-4 disabled:opacity-40" data-testid={`arena-row-lesson-save-${row.id}`}>Save Lesson</button>
                           <button type="button" onClick={() => setLinking(null)} className="btn-secondary text-sm py-2 px-4">Cancel</button>
                         </div>
                       )}
@@ -436,14 +436,14 @@ export default function ArenaSchedule() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add arena block"
+        title="Add Arena Block"
         eyebrow="Operations"
         fields={[...ADD_FIELDS, ...(Array.isArray(board?.resources) ? FOLD_FIELDS : []),
           ...(lessons.length ? [{ key: "lesson_id", label: "Lesson (optional)", kind: "select", opts: lessons, full: true }] : [])]}
         endpoint="/feature-modules/arena-schedule/records"
         initialValues={{ status: "open", visibility: "shared_with_owners" }}
         transform={(form) => ({ data: blockData(form) })}
-        submitLabel="Save block"
+        submitLabel="Save Block"
         testidPrefix="arena-add"
         onCreated={load}
       />

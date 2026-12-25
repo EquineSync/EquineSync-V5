@@ -164,6 +164,13 @@ async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(raw_token, str) or not raw_token:
         raise bad
     row = await db[COLLECTION].find_one({"token_hash": hash_token(raw_token)}, {"_id": 0})
+    return await _accept_row(db, row, user, bad=bad)
+
+
+async def _accept_row(db, row: Optional[Dict[str, Any]], user: Dict[str, Any], *, bad: HTTPException,
+                      guardian_agreed: bool = False) -> Dict[str, Any]:
+    """The checks and the link, for the invitation the token named, or (``guardian_agreed``) the one a minor's
+    accept waited on (core.guardian_first_joins), which is then not held again."""
     if not row or row.get("status") != PENDING:
         raise bad
     if (row.get("expires_at") or "") < _now().isoformat():
@@ -181,6 +188,8 @@ async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
     await refuse_if_works_at_the_barn(db, user=user, invitation=row)
     await refuse_if_guardian_managed(db, user, invitation=row)
     await refuse_if_linked(db, record)
+    if not guardian_agreed:
+        await hold_for_guardian(db, row, user, record=record)
     unlinked = {"$and": [{"$or": [{f: {"$exists": False}}, {f: None}, {f: ""}, {f: []}]} for f in people_fields()]}
     now = _now().isoformat()
     claimed = await db[COLLECTION].update_one({"id": row["id"], "status": PENDING},
@@ -207,6 +216,87 @@ async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
                                                                      "revoked_reason": "membership_failed"}})
         raise
     return {"invitation": row, "record": {**record, LINK_FIELD: user.get("id")}, "membership": membership}
+
+
+async def hold_for_guardian(db, row: Dict[str, Any], user: Dict[str, Any], *, record: Dict[str, Any]) -> None:
+    """Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): a minor's existing login is linked and joins the
+    record's barn only once a parent or guardian agrees. Before the claim, so only the wait is written."""
+    from core import guardian_first_joins as joins
+    stored = await _home(db, user.get("id"))
+    try:
+        await joins.hold(db, kind=joins.OWNER_RECORD, invitation=row, barn_id=record.get("barn_id"), user=stored,
+                         role=OWNER_ROLE)
+    except joins.Held as held:
+        from core import audit
+        # Filed with the platform, as a refused accept is (refuse_if_guardian_managed).
+        await audit.record(action="owner_invitation.accept_held", user=stored, resource_type="owner_invitation",
+                           resource_id=row.get("id"), outcome="denied", status_code=held.status,
+                           barn_id=audit.PLATFORM_AUDIT_BARN_ID, metadata={"reason_code": held.code}, _db=db)
+        raise HTTPException(held.status, {"code": held.code, "message": held.message})
+
+
+async def complete_for_guardian(db, wait: Dict[str, Any], minor: Dict[str, Any]) -> Dict[str, Any]:
+    """A guardian agreed to a minor's waiting accept (core.guardian_first_joins.answer): the record is linked and the
+    minor joins its barn as their own accept would have done, and the barn is told as then. Raises
+    guardian_first_joins.Refused when the invitation can't be accepted now, with nothing linked."""
+    from core import guardian_first_joins as joins
+    if not enabled():
+        # The owner-record routes are behind owner_invitations, and so is a link a guardian's agreement makes: a wait
+        # opened before the switch went off links nothing while it is off. No lapse, so the wait stands for the
+        # switch to come back on.
+        barn = await joins.barn_name(db, wait.get("barn_id"))
+        raise joins.Refused(409, joins.cant_join_sentence(joins.first_name(minor), barn))
+    closed = joins.Refused(410, joins.LAPSED_WORDS)
+    row = await db[COLLECTION].find_one({"id": wait.get("invitation_id")}, {"_id": 0})
+    if not row or not joins._same_link(wait, row):
+        raise closed
+    try:
+        # Every check the minor's own accept ran, as things stand now (the address, a verified inbox, not staff there,
+        # not a managed child's login, the record not linked meanwhile), and then the link.
+        done = await _accept_row(db, row, minor, bad=HTTPException(410, joins.LAPSED_WORDS), guardian_agreed=True)
+    except HTTPException as refusal:
+        if refusal.status_code == 410:
+            raise closed from refusal
+        # Those refusals speak to the minor; the guardian is told only that it can't go ahead now.
+        name = await joins.barn_name(db, row.get("barn_id"))
+        raise joins.Refused(409, joins.cant_join_sentence(joins.first_name(minor), name),
+                            lapse="account_changed") from refusal
+    await after_link(db, done, minor, request=None)
+    return {"barn_id": done["record"].get("barn_id"), "membership_id": done["membership"].get("membership_id")}
+
+
+async def after_link(db, done: Dict[str, Any], user: Dict[str, Any], *, request: Any) -> Dict[str, Any]:
+    """What follows a link, whoever's answer made it: management is told, the link is audited, waiting requests are
+    told again. Returns what the accept answers."""
+    from core import audit
+    invitation, record = done["invitation"], done["record"]
+    # The lead (9 Nov 21:58Z): a second pair of eyes at the barn, recorded on the link's audit row.
+    try:
+        second = await tell_management(db, record=record, invitation=invitation, user=user, now=_now().isoformat())
+    except Exception:  # noqa: BLE001 - the link stands; the audit row says no one was told
+        import logging
+        logging.getLogger(__name__).exception("owner record link: telling management failed")
+        second = {"told": [], "no_second_reviewer": False, "failed": True}
+    told, meant = second.get("told", []), second.get("recipients", [])
+    reviewer = ("no second reviewer at the barn" if second.get("no_second_reviewer")
+                else "telling management failed" if second.get("failed") or not told
+                else "told some of the barn's other management" if len(told) < len(meant)
+                else "told the barn's other management")
+    await audit.record(action="owner_record.linked", user=user, request=request, resource_type="owner_record",
+                       resource_id=record["id"], barn_id=record.get("barn_id"),
+                       metadata={"invitation_id": invitation["id"], "sent_by_user_id": invitation.get("sent_by_user_id"),
+                                 "membership": done["membership"],   # the lead: the barn membership, same row
+                                 "second_reviewer": reviewer, "told_user_ids": second.get("told", [])},
+                       _db=db)
+    try:
+        await renotify_waiting_requests(db, record)
+    except Exception:  # noqa: BLE001 - the link stands; a waiting request can still be retried by its requester
+        import logging
+        logging.getLogger(__name__).exception("owner record link: re-notifying waiting requests failed")
+    barn = await db.barns.find_one({"id": record.get("barn_id")}, {"_id": 0, "name": 1}) or {}
+    return {"owner_record_id": record["id"], "barn_id": record.get("barn_id"), "barn_name": barn.get("name"),
+            "linked": True, "joined_barn": bool(done["membership"].get("attached")),
+            "home_barn": bool(done["membership"].get("home_barn"))}
 
 
 async def join_barn(db, *, user: Dict[str, Any], record: Dict[str, Any], invitation: Dict[str, Any],

@@ -252,6 +252,10 @@ async def project(db, user, context, row, *, include_replies=True, scan_filter=T
         raise HTTPException(409, 'This conversation changed. Reload the current Inbox.', headers=PRIVATE_HEADERS)
     message = {'id': row['id'], 'author': {'name': labels.get(row['from_user_id'], 'Member'), 'is_self': row['from_user_id'] == user['id']},
                'subject': text(row.get('subject')), 'body': text(row.get('body')), 'created_at': row['created_at'], 'state': 'stored', 'attachments': attachments}
+    from core import directory_shares  # FF-27 D5 (switched): the listing it shares, as the directory shows it now
+    shared = await directory_shares.card_for(db, row)
+    if shared:
+        message[directory_shares.CARD] = shared
     correction = correction_lineage(row)
     capabilities = dict(CAPABILITIES)
     if correction:

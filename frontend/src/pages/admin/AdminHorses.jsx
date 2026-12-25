@@ -65,10 +65,10 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
 
   return (
     <AdminDialog testId="admin-horse-drawer" className="fixed inset-0 z-50 flex items-stretch justify-end" onClose={onClose}
-      backdropClassName="flex-1 bg-equinesync-graphite/40"
-      panelAs="aside" panelClassName="h-full max-h-dvh w-full max-w-xl bg-white border-l border-equinesync-graphite/10 flex flex-col"
+      backdropClassName="flex-1 bg-equinesync-dark/40"
+      panelAs="aside" panelClassName="h-full max-h-dvh w-full max-w-xl bg-equine-surface border-l border-equinesync-graphite/10 flex flex-col"
       initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(horseId)}>
-        <header className="shrink-0 sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
+        <header className="shrink-0 sticky top-0 z-10 bg-equine-surface border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
             <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               Horse ledger summary - read-only
@@ -208,7 +208,7 @@ export default function AdminHorses() {
         </p>
       </div>
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
            data-testid="admin-horses-filters">
         <div className="flex-1 min-w-[220px]">
           <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Search</label>
@@ -230,7 +230,7 @@ export default function AdminHorses() {
             value={status}
             onChange={(e) => { setCursor(0); setStatus(e.target.value); }}
             data-testid="admin-horses-status-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
           >
             {STATUS_OPTIONS.map((o) => (<option key={o} value={o}>{o || "Any status"}</option>))}
           </select>
@@ -239,11 +239,11 @@ export default function AdminHorses() {
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-horses-error">{err}</div>
       )}
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
         {loading && !items && (
           <div className="p-6 space-y-3" data-testid="admin-horses-loading">
             {[0,1,2,3,4].map((i) => <div key={i} className="h-9 bg-equinesync-graphite/5 rounded animate-pulse" />)}
@@ -263,7 +263,7 @@ export default function AdminHorses() {
                 onClick={() => setOpenHorseId(h.id)}
                 data-testid={`admin-horses-card-${h.id}`}
                 data-admin-record={h.id}
-                className="w-full text-left p-4 min-h-[96px] bg-white hover:bg-equinesync-frost transition-colors"
+                className="w-full text-left p-4 min-h-[96px] bg-equine-surface hover:bg-equinesync-frost transition-colors"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">

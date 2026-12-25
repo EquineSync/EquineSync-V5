@@ -26,7 +26,7 @@ const STATE_LABEL = { interested: "Interested", entered: "Entered", waitlisted: 
 // FF-17-R005: the server decides who is a guardian; parents are offered the review.
 const GUARDIAN_ROLES = ["parent"];
 const CONFIRMATION_LABEL = { not_recorded: "Show office: not recorded", confirmed: "Show office: confirmed", declined: "Show office: declined" };
-const STATUS_ACTIONS = { draft: [["open", "Open for entries"]], open: [["closed", "Close entries"]], closed: [["open", "Reopen entries"]], cancelled: [] };
+const STATUS_ACTIONS = { draft: [["open", "Open for Entries"]], open: [["closed", "Close Entries"]], closed: [["open", "Reopen Entries"]], cancelled: [] };
 
 const rideText = (ride) => (ride?.at ? ` · rides ${ride.at.replace("T", " ")}${ride.ring ? ` ${ride.ring}` : ""}${ride.source_version ? ` (${ride.source_version})` : ""}` : "");
 
@@ -137,11 +137,11 @@ function NewEventForm({ templates, onCreated }) {
               <label><input type="checkbox" checked={d.waitlist} onChange={(e) => setDivisions((all) => all.map((x, j) => (j === i ? { ...x, waitlist: e.target.checked } : x)))} />Waitlist</label>
             </div>
           ))}
-          <button type="button" onClick={() => setDivisions((all) => [...all, emptyDivision()])}>Add division</button>
+          <button type="button" onClick={() => setDivisions((all) => [...all, emptyDivision()])}>Add Division</button>
         </fieldset>
       )}
       {error && <p role="alert">{error}</p>}
-      <button type="submit" disabled={busy || !form.title.trim()}>Create draft event</button>
+      <button type="submit" disabled={busy || !form.title.trim()}>Create Draft Event</button>
     </form>
   );
 }
@@ -265,7 +265,7 @@ function RequestEntryForm({ event, onChanged, reload, userId }) {
         {event.divisions.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
       </select></label>
       {error && <p role="alert">{error}</p>}
-      <button type="submit" disabled={busy || !form.rider_id || !form.division_id}>Send request</button>
+      <button type="submit" disabled={busy || !form.rider_id || !form.division_id}>Send Request</button>
     </form>
   );
 }
@@ -337,7 +337,7 @@ function AddEntryForm({ event, onChanged, reload }) {
         <option value="interest">Interest only (holds no place)</option>
       </select></label>
       {error && <p role="alert">{error}</p>}
-      <button type="submit" disabled={busy || !form.rider_id || !form.division_id}>Save entry</button>
+      <button type="submit" disabled={busy || !form.rider_id || !form.division_id}>Save Entry</button>
     </form>
   );
 }
@@ -411,7 +411,7 @@ function EventDetailWorkspace({ barn }) {
       {!event && loadState === "missing" && <p role="alert" data-testid="event-unavailable">This event is not available. It may have been removed, or you may not have access to it.</p>}
       {error && <p role="alert">{error}</p>}
       {!event && loadState === "failed" && (
-        <button type="button" onClick={() => { setError(""); setLoadState("loading"); load(); }} data-testid="event-retry">Try again</button>
+        <button type="button" onClick={() => { setError(""); setLoadState("loading"); load(); }} data-testid="event-retry">Try Again</button>
       )}
       {note && <p role="status">{note}</p>}
       {event && (
@@ -446,7 +446,7 @@ function EventDetailWorkspace({ barn }) {
               <ReadinessPanel event={event} staff onChanged={load} />
               {["open", "closed"].includes(event.status) && <RideTimesPanel event={event} onApplied={load} />}
               <label>Template name<input value={templateName} onChange={(e) => setTemplateName(e.target.value)} maxLength={100} /></label>
-              <button type="button" disabled={!templateName.trim()} onClick={saveTemplate}>Save structure as a template</button>
+              <button type="button" disabled={!templateName.trim()} onClick={saveTemplate}>Save Structure as a Template</button>
             </>
           ) : (
             <>
