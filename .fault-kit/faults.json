@@ -1,0 +1,675 @@
+{
+ "head": "a824248f5169bd681f242eb713d22058ebfac845",
+ "tests": {
+  "wait": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_minors_accept_waits_and_the_barn_sees_only_that"
+  },
+  "twice": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_repeated_accept_asks_no_one_twice"
+  },
+  "unknown": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_an_adult_or_an_unknown_age_joins_at_once[unknown_age]"
+  },
+  "unreadable": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_profile_that_cant_be_read_refuses_and_writes_nothing"
+  },
+  "noguardian": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_with_no_guardian_who_counts_the_accept_is_refused[no_link]"
+  },
+  "member": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_minor_already_in_that_barn_is_not_held"
+  },
+  "private": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_minor_in_their_own_workspace_waits_for_a_first_barn"
+  },
+  "agree": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_the_guardian_agrees_and_the_minor_joins"
+  },
+  "two": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_two_guardians_are_both_asked_and_the_first_agreement_settles_it"
+  },
+  "decline": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_decline_closes_the_invitation_and_a_later_agreement_doesnt_reopen_it"
+  },
+  "who": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_only_a_guardian_who_was_asked_and_still_counts_can_answer"
+  },
+  "lease": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_an_answer_being_recorded_holds_off_a_second"
+  },
+  "expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_an_invitation_that_closes_takes_its_request_with_it[expired]"
+  },
+  "resend": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_link_sent_again_starts_a_new_wait"
+  },
+  "owner": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_an_owner_records_invitation_waits_too"
+  },
+  "sendfail": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_send_that_fails_leaves_the_wait_standing"
+  },
+  "chk_current": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_an_agreement_runs_the_minors_own_checks_again_and_grants_nothing_when_one_fails[account_not_current]"
+  },
+  "chk_address": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_an_agreement_runs_the_minors_own_checks_again_and_grants_nothing_when_one_fails[address_moved]"
+  },
+  "chk_barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_an_agreement_runs_the_minors_own_checks_again_and_grants_nothing_when_one_fails[barn_gone]"
+  },
+  "chk_managed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_an_agreement_runs_the_minors_own_checks_again_and_grants_nothing_when_one_fails[guardian_managed]"
+  },
+  "adult_agree": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_rider_no_longer_a_minor_decides_for_themselves[agree]"
+  },
+  "adult_decline": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_rider_no_longer_a_minor_decides_for_themselves[decline]"
+  },
+  "late_unreadable": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_an_age_that_cant_be_read_at_the_agreement_writes_nothing"
+  },
+  "race": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_guardian_whose_link_ends_while_answering_is_refused"
+  },
+  "owner_address": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_an_owner_records_agreement_checks_the_address_again"
+  },
+  "t18_own": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_rider_who_turns_18_while_waiting_joins_by_their_own_accept[own_accept]"
+  },
+  "t18_page": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_rider_who_turns_18_while_waiting_joins_by_their_own_accept[link_page]"
+  },
+  "lapse_once": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_two_lapses_at_once_lapse_the_wait_once_and_tell_the_rider_once"
+  },
+  "list_unreadable": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_an_age_that_cant_be_read_on_a_list_leaves_the_wait_as_it_is"
+  },
+  "held_mail": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_the_asks_email_goes_where_the_delivery_rules_send_it[on]"
+  },
+  "t18_list": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_first_joins.py",
+   "name": "test_a_rider_who_turns_18_while_waiting_joins_by_their_own_accept[guardian_list]"
+  },
+  "j_off": {
+   "runner": "jest",
+   "file": "src/components/GuardianJoinAsks.test.jsx",
+   "name": "with the switch off nothing is read or shown"
+  },
+  "j_decline": {
+   "runner": "jest",
+   "file": "src/components/GuardianJoinAsks.test.jsx",
+   "name": "declining asks once more before it is sent, and Cancel sends nothing"
+  },
+  "j_meanwhile": {
+   "runner": "jest",
+   "file": "src/components/GuardianJoinAsks.test.jsx",
+   "name": "a request answered meanwhile says so above the list, which is read again"
+  },
+  "j_accept409": {
+   "runner": "jest",
+   "file": "src/pages/AcceptInvite.guardian.test.jsx",
+   "name": "an accept that waits for a guardian gives way to the wait"
+  },
+  "j_opens": {
+   "runner": "jest",
+   "file": "src/pages/AcceptInvite.guardian.test.jsx",
+   "name": "a link already waiting opens on the wait"
+  },
+  "j_pill": {
+   "runner": "jest",
+   "file": "src/pages/AddPeople.guardian.test.jsx",
+   "name": "a pending invitation waiting for a guardian says so, and can still be sent again or withdrawn"
+  },
+  "j_ownerwait": {
+   "runner": "jest",
+   "file": "src/components/OwnerAccountLink.guardian.test.jsx",
+   "name": "the owner's accept that waits shows the wait instead of a refusal"
+  },
+  "j_ownerdeclined": {
+   "runner": "jest",
+   "file": "src/components/OwnerAccountLink.guardian.test.jsx",
+   "name": "a declined invitation is said plainly, and a new one can be sent"
+  }
+ },
+ "jest_files": [
+  "src/components/GuardianJoinAsks.test.jsx",
+  "src/components/OwnerAccountLink.guardian.test.jsx",
+  "src/pages/AcceptInvite.guardian.test.jsx",
+  "src/pages/AddPeople.guardian.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_guardian_first_joins.py"
+ ],
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F01's)",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        if not await is_minor(db, user):   # their own accept",
+   "new": "        if not await is_minor(db, user) or True:   # their own accept",
+   "test": "wait",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    # Filed with the platform: under the barn it would say which guardian answered, which the barn isn't told.\n",
+   "new": "    # Filed with the platform (under the barn it would say which guardian answered, which the barn isn't told).\n",
+   "test": "agree",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-an-import-that-exists",
+   "what": "control: an import that exists",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "from core import terms_prompt\n",
+   "new": "from core import terms_prompt\nimport json as _kit_unused  # noqa: F401\n",
+   "test": "wait",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-a-broken-import",
+   "what": "control: an import that does not exist",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "from core import terms_prompt\n",
+   "new": "from core import terms_prompt\nfrom core import no_such_module_for_the_kit  # noqa: F401\n",
+   "test": "wait",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-screen-real",
+   "what": "control: a real screen fault (S1's)",
+   "file": "frontend/src/components/GuardianJoinAsks.jsx",
+   "old": "  const on = Boolean(user?.guardian_first_joins);\n",
+   "new": "  const on = true;\n",
+   "test": "j_off",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-screen-broken-import",
+   "what": "control: a screen import that does not exist",
+   "file": "frontend/src/components/GuardianJoinAsks.jsx",
+   "old": "import { api } from \"../lib/api\";\n",
+   "new": "import { api } from \"../lib/api\";\nimport \"./noSuchModuleForTheKit\";\n",
+   "test": "j_off",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F01-a-minor-is-not-held",
+   "what": "a minor's accept goes ahead",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        if not await is_minor(db, user):   # their own accept",
+   "new": "        if not await is_minor(db, user) or True:   # their own accept",
+   "test": "wait"
+  },
+  {
+   "id": "F02-an-unknown-age-is-a-minor",
+   "what": "an account with no age is held as a minor",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    return not terms_prompt.asked(user)\n",
+   "new": "    return not terms_prompt.asked(user) or not user.get(\"birthdate\")\n",
+   "test": "unknown"
+  },
+  {
+   "id": "F03-an-unreadable-age-goes-ahead",
+   "what": "a profile that can't be read lets the accept go ahead",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    except terms_prompt.LinkedAgeUnreadable:\n        raise Held(503, \"age_unreadable\", UNREADABLE)\n",
+   "new": "    except terms_prompt.LinkedAgeUnreadable:\n        return\n",
+   "test": "unreadable"
+  },
+  {
+   "id": "F04-no-guardian-still-waits",
+   "what": "with no guardian who counts, a wait is opened anyway",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    if not guardians:\n        raise Held(403, \"no_guardian\", no_guardian_sentence(name))\n",
+   "new": "",
+   "test": "noguardian"
+  },
+  {
+   "id": "F05-a-guardian-is-asked-twice",
+   "what": "a repeated accept asks the same guardian again",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "\"status\": WAITING, \"asked\": {\"$ne\": guardian}}",
+   "new": "\"status\": WAITING}",
+   "test": "twice"
+  },
+  {
+   "id": "F06-a-member-is-held",
+   "what": "an account already in that barn is held",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    if await _already_member(db, user, barn_id):\n        await _close_for_own_accept(db, kind, invitation)\n        return\n",
+   "new": "",
+   "test": "member"
+  },
+  {
+   "id": "F07-a-private-workspace-goes-ahead",
+   "what": "a minor in their own workspace joins without waiting",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        return\n    try:\n        if not await is_minor(db, user):",
+   "new": "        return\n    from core import barn_joining\n    if barn_joining.in_private_workspace(user):\n        return\n    try:\n        if not await is_minor(db, user):",
+   "test": "private"
+  },
+  {
+   "id": "F08-a-decline-leaves-the-invitation-open",
+   "what": "a decline leaves the invitation pending",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    closed = await coll.update_one({\"id\": row.get(\"invitation_id\"), \"status\": {\"$in\": statuses},",
+   "new": "    closed = await coll.update_one({\"id\": row.get(\"invitation_id\"), \"status\": \"never\",",
+   "test": "decline"
+  },
+  {
+   "id": "F09-two-answers-at-once",
+   "what": "a second answer is taken while one is being recorded",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        {\"id\": row[\"id\"], \"status\": WAITING,\n         \"$or\": [{\"answering\": {\"$exists\": False}}, {\"answering.until\": {\"$lt\": now.isoformat()}}]},",
+   "new": "        {\"id\": row[\"id\"], \"status\": WAITING},",
+   "test": "lease"
+  },
+  {
+   "id": "F10-a-guardian-who-no-longer-counts-answers",
+   "what": "a guardian whose link ended can still answer",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    if gid not in await guardians_who_count(db, minor):\n        raise Refused(404, NOT_LISTED)\n    name = ",
+   "new": "    name = ",
+   "test": "who"
+  },
+  {
+   "id": "F11-an-expired-link-is-still-open",
+   "what": "a wait outlives its invitation's deadline",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "            and deadline is not None and deadline > now)",
+   "new": "            and deadline is not None)",
+   "test": "expired"
+  },
+  {
+   "id": "F12-a-resent-link-is-the-same-link",
+   "what": "a link sent again keeps the old wait",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    return str(row.get(\"expires_at\") or \"\") == str(invitation.get(\"expires_at\") or \"\")",
+   "new": "    return True",
+   "test": "resend"
+  },
+  {
+   "id": "F13-the-list-never-says-waiting",
+   "what": "the barn's list never says an invitation is waiting",
+   "file": "backend/routes/invites.py",
+   "old": "                    row[\"awaiting_guardian\"] = row.get(\"id\") in waiting\n",
+   "new": "                    row[\"awaiting_guardian\"] = False\n",
+   "test": "wait"
+  },
+  {
+   "id": "F14-verify-never-says-waiting",
+   "what": "the invitation page is never told the link is waiting",
+   "file": "backend/routes/invites.py",
+   "old": "                inv[\"awaiting_guardian\"] = bool(await guardian_first_joins.awaiting_ids(",
+   "new": "                inv[\"awaiting_guardian\"] = False and bool(await guardian_first_joins.awaiting_ids(",
+   "test": "wait"
+  },
+  {
+   "id": "F15-the-barns-record-forgets-the-guardian-step",
+   "what": "the barn's accepted row doesn't say a guardian agreed",
+   "file": "backend/routes/invites.py",
+   "old": "metadata={\"role\": inv[\"role\"], \"existing_user\": True, \"after_guardian\": True},",
+   "new": "metadata={\"role\": inv[\"role\"], \"existing_user\": True},",
+   "test": "agree"
+  },
+  {
+   "id": "F16-the-minor-is-not-told",
+   "what": "the minor isn't told the decline",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    if not agree:\n        await _tell_minor_declined(db, row, minor)\n",
+   "new": "",
+   "test": "decline"
+  },
+  {
+   "id": "F17-the-wait-is-not-a-sentence",
+   "what": "a waiting accept answers with a code instead of a sentence",
+   "file": "backend/routes/invites.py",
+   "old": "                    raise HTTPException(held.status, held.message)\n",
+   "new": "                    raise HTTPException(held.status, {\"code\": held.code, \"message\": held.message})\n",
+   "test": "wait"
+  },
+  {
+   "id": "F18-the-ask-goes-to-the-minor",
+   "what": "the email ask goes to the minor's address",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        person = await db.users.find_one({\"id\": guardian}, {\"_id\": 0, \"email\": 1})",
+   "new": "        person = await db.users.find_one({\"id\": wait.get(\"minor_user_id\")}, {\"_id\": 0, \"email\": 1})",
+   "test": "wait"
+  },
+  {
+   "id": "F19-an-owner-record-is-not-held",
+   "what": "an owner record's invitation is linked without waiting",
+   "file": "backend/core/owner_record_links.py",
+   "old": "    if not guardian_agreed:\n        await hold_for_guardian(db, row, user, record=record)\n",
+   "new": "",
+   "test": "owner"
+  },
+  {
+   "id": "F20-a-declined-link-says-the-status-word",
+   "what": "a declined link opened again gives the general words",
+   "file": "backend/core/invite_acceptance.py",
+   "old": "    if status == DECLINED:   # a parent or guardian declined it (core.guardian_first_joins): no who or why\n        return HTTPException(410, DECLINED_WORDS)\n",
+   "new": "",
+   "test": "decline"
+  },
+  {
+   "id": "F21-a-failed-send-ends-the-accept",
+   "what": "an email that can't be sent fails the accept",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    except Exception:  # noqa: BLE001 - the wait stands, and the ask shows in the guardian's list\n        logger.exception(\"guardian join ask: the email for wait %s failed\", wait.get(\"id\"))\n",
+   "new": "    except Exception:\n        raise\n",
+   "test": "sendfail"
+  },
+  {
+   "id": "F22-an-answered-ask-stays-in-the-app",
+   "what": "an answered request's asks stay in the guardians' notices",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    await _clear_asks(db, row[\"id\"])   # every guardian's ask: this one's is answered, the others' go (Gap 2)\n",
+   "new": "",
+   "test": "two"
+  },
+  {
+   "id": "F23-a-lapsed-ask-stays-in-the-app",
+   "what": "a lapsed request's ask stays in the guardian's notices",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "                                              \"lapsed_reason\": reason}})\n    await _clear_asks(db, row[\"id\"])\n",
+   "new": "                                              \"lapsed_reason\": reason}})\n",
+   "test": "expired"
+  },
+  {
+   "id": "F24-a-suspended-account-joins",
+   "what": "an account no longer current joins on the agreement",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    if agree and not principal_is_current(minor):\n",
+   "new": "    if False:\n",
+   "test": "chk_current"
+  },
+  {
+   "id": "F25-an-adult-joins-on-a-guardians-word",
+   "what": "a rider no longer a minor joins on a guardian's agreement",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    if not still_minor:   # theirs to decide now",
+   "new": "    if False:   # theirs to decide now",
+   "test": "adult_agree"
+  },
+  {
+   "id": "F26-a-guardian-declines-for-an-adult",
+   "what": "a decline is not checked for a rider no longer a minor",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        minor = await _still_theirs_to_answer(db, row, gid, agree=agree)\n",
+   "new": "        minor = await _still_theirs_to_answer(db, row, gid, agree=agree) if agree else live[1]\n",
+   "test": "adult_decline"
+  },
+  {
+   "id": "F27-an-unreadable-age-goes-ahead-at-the-agreement",
+   "what": "an age that can't be read at the agreement lets it go ahead",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        raise Refused(503, UNREADABLE)   # nothing written: the wait stands\n",
+   "new": "        still_minor = True\n",
+   "test": "late_unreadable"
+  },
+  {
+   "id": "F28-another-address-joins",
+   "what": "the invitation's address is not checked at the agreement",
+   "file": "backend/routes/invites.py",
+   "old": "                    if not named or named.get(\"id\") != minor.get(\"id\"):\n",
+   "new": "                    if False:\n",
+   "test": "chk_address"
+  },
+  {
+   "id": "F29-a-managed-login-joins",
+   "what": "a managed child's login is not checked at the agreement",
+   "file": "backend/routes/invites.py",
+   "old": "                        if await guardian_managed(db, minor):\n",
+   "new": "                        if False:\n",
+   "test": "chk_managed"
+  },
+  {
+   "id": "F30-a-gone-barn-is-joined",
+   "what": "the barn is not checked at the agreement",
+   "file": "backend/routes/invites.py",
+   "old": "                    if invite_barn != PRIMARY_BARN_ID and not await find_barn_doc(db, invite_barn, {\"_id\": 0, \"id\": 1}):\n                        raise joins.Refused(409, \"This invitation's barn no longer exists. The barn can send a new invitation.\",\n",
+   "new": "                    if False:\n                        raise joins.Refused(409, \"This invitation's barn no longer exists. The barn can send a new invitation.\",\n",
+   "test": "chk_barn"
+  },
+  {
+   "id": "F31-a-failed-check-leaves-the-wait-open",
+   "what": "a failed check leaves the wait open",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        if isinstance(stopped, Refused) and stopped.lapse:\n",
+   "new": "        if False:\n",
+   "test": "chk_current"
+  },
+  {
+   "id": "F32-the-guardian-gets-the-owners-words",
+   "what": "the guardian is given the owner page's refusal",
+   "file": "backend/core/owner_record_links.py",
+   "old": "        raise joins.Refused(409, joins.cant_join_sentence(joins.first_name(minor), name),\n",
+   "new": "        raise joins.Refused(refusal.status_code, str(refusal.detail),\n",
+   "test": "owner_address"
+  },
+  {
+   "id": "F33-the-rider-is-not-told-of-a-lapse",
+   "what": "a lapsed wait tells the rider nothing",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        await _tell_minor_lapsed(db, row, reason)\n",
+   "new": "        pass\n",
+   "test": "expired"
+  },
+  {
+   "id": "F34-an-adult-hears-it-didnt-go-ahead",
+   "what": "a rider no longer a minor is told it didn't go ahead",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    adult = reason == NO_LONGER_MINOR\n",
+   "new": "    adult = False\n",
+   "test": "adult_agree"
+  },
+  {
+   "id": "F35-the-rider-is-told-of-their-own-accept",
+   "what": "a wait their own accept closed tells the rider it lapsed",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "NOT_TOLD = frozenset({\"account_gone\", \"link_changed\", \"own_accept\"})",
+   "new": "NOT_TOLD = frozenset({\"account_gone\", \"link_changed\"})",
+   "test": "t18_own"
+  },
+  {
+   "id": "F36-their-own-accept-leaves-the-wait-open",
+   "what": "the rider's own accept leaves the wait and its asks open",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "            await _close_for_own_accept(db, kind, invitation)\n            return\n    except terms_prompt.LinkedAgeUnreadable:",
+   "new": "            return\n    except terms_prompt.LinkedAgeUnreadable:",
+   "test": "t18_own"
+  },
+  {
+   "id": "F37-the-link-page-still-says-waiting",
+   "what": "the link's page still says waiting for a rider no longer a minor",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        if _open(row, by_id.get(row[\"invitation_id\"]), now) and await _minor_still_waits(db, row):\n",
+   "new": "        if _open(row, by_id.get(row[\"invitation_id\"]), now):\n",
+   "test": "t18_page"
+  },
+  {
+   "id": "F38-the-guardians-list-keeps-an-adults-request",
+   "what": "a guardian's list keeps the request of a rider no longer a minor",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        if not live or not await _minor_still_waits(db, row, live[1]):\n",
+   "new": "        if not live:\n",
+   "test": "t18_list"
+  },
+  {
+   "id": "F39-a-gone-barns-notice-says-the-barn",
+   "what": "the rider's notice loses the name of a barn gone since",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    if name == \"the barn\":   # the barn is gone: the name it had when the wait opened\n        return str(row.get(\"barn_name\") or \"\").strip() or name\n",
+   "new": "",
+   "test": "chk_barn"
+  },
+  {
+   "id": "F40-a-lapse-is-not-compare-and-set",
+   "what": "a lapse writes whatever the wait's status, so two at once both tell",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    done = await db[COLLECTION].update_one({\"id\": row[\"id\"], \"status\": WAITING},\n",
+   "new": "    done = await db[COLLECTION].update_one({\"id\": row[\"id\"]},\n",
+   "test": "lapse_once"
+  },
+  {
+   "id": "F41-an-unreadable-age-lapses-on-a-list",
+   "what": "an age that can't be read on a list read lapses the wait",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    except terms_prompt.LinkedAgeUnreadable:\n        return True\n    await _lapse(db, row, NO_LONGER_MINOR)\n",
+   "new": "    except terms_prompt.LinkedAgeUnreadable:\n        pass\n    await _lapse(db, row, NO_LONGER_MINOR)\n",
+   "test": "list_unreadable"
+  },
+  {
+   "id": "F42-an-unreadable-age-breaks-the-list",
+   "what": "an age that can't be read on a list read fails the list",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "    except terms_prompt.LinkedAgeUnreadable:\n        return True\n    await _lapse(db, row, NO_LONGER_MINOR)\n",
+   "new": "    except terms_prompt.LinkedAgeUnreadable:\n        raise\n    await _lapse(db, row, NO_LONGER_MINOR)\n",
+   "test": "list_unreadable"
+  },
+  {
+   "id": "F43-the-ask-email-skips-the-delivery-rules",
+   "what": "the join ask is emailed to the stored address without notice_addresses",
+   "file": "backend/core/guardian_first_joins.py",
+   "old": "        routed = await notice_addresses(db, user_id=guardian, address=address, template=ASK_TEMPLATE,\n                                        source={\"kind\": \"guardian_join_wait\", \"id\": wait[\"id\"]})\n",
+   "new": "        routed = {\"deliveries\": [{\"address\": address, \"as\": \"recipient\", \"user_id\": guardian}], \"held\": None}\n",
+   "test": "held_mail"
+  },
+  {
+   "id": "S1-the-card-shows-with-the-switch-off",
+   "what": "the card reads and shows with the switch off",
+   "file": "frontend/src/components/GuardianJoinAsks.jsx",
+   "old": "  const on = Boolean(user?.guardian_first_joins);\n",
+   "new": "  const on = true;\n",
+   "test": "j_off"
+  },
+  {
+   "id": "S2-decline-is-sent-at-once",
+   "what": "Decline is sent without the second press",
+   "file": "frontend/src/components/GuardianJoinAsks.jsx",
+   "old": "onClick={() => setConfirming(true)} data-testid={`guardian-ask-decline-${item.id}`}",
+   "new": "onClick={() => send(\"decline\")} data-testid={`guardian-ask-decline-${item.id}`}",
+   "test": "j_decline"
+  },
+  {
+   "id": "S3-a-refusal-keeps-the-old-list",
+   "what": "an answer refused meanwhile doesn't read the list again",
+   "file": "frontend/src/components/GuardianJoinAsks.jsx",
+   "old": "onRefused={(words) => { setNotice(words); load(); }}",
+   "new": "onRefused={(words) => { setNotice(words); }}",
+   "test": "j_meanwhile"
+  },
+  {
+   "id": "S4-a-409-is-not-read-again",
+   "what": "a waiting accept is shown as an error",
+   "file": "frontend/src/pages/AcceptInvite.jsx",
+   "old": "          if (again.data?.awaiting_guardian === true) { setInvite(again.data); return; }\n",
+   "new": "",
+   "test": "j_accept409"
+  },
+  {
+   "id": "S5-a-waiting-link-shows-the-form",
+   "what": "a link already waiting shows the form too",
+   "file": "frontend/src/pages/AcceptInvite.jsx",
+   "old": "{!error && invite && invite.awaiting_guardian !== true && (",
+   "new": "{!error && invite && (",
+   "test": "j_opens"
+  },
+  {
+   "id": "S6-the-list-never-shows-the-wait",
+   "what": "the barn's list shows pending for a waiting invitation",
+   "file": "frontend/src/pages/AddPeople.jsx",
+   "old": "{inv.status === \"pending\" && inv.awaiting_guardian === true",
+   "new": "{inv.status === \"pending\" && inv.awaiting_guardian === \"never\"",
+   "test": "j_pill"
+  },
+  {
+   "id": "S7-the-owner-wait-is-an-error",
+   "what": "the owner page shows the wait as a refusal",
+   "file": "frontend/src/pages/OwnerInvitation.jsx",
+   "old": "if (detail?.code === \"awaiting_guardian\") {",
+   "new": "if (detail?.code === \"never\") {",
+   "test": "j_ownerwait"
+  },
+  {
+   "id": "S8-a-decline-is-not-shown",
+   "what": "the record doesn't say its last invitation was declined",
+   "file": "frontend/src/components/OwnerAccountLink.jsx",
+   "old": "          : link.invitation_declined_at\n",
+   "new": "          : false\n",
+   "test": "j_ownerdeclined"
+  }
+ ]
+}
