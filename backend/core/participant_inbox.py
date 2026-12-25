@@ -131,19 +131,29 @@ def version_source(row):
     return {key: value for key, value in row.items() if key not in ('read', 'read_by')}
 
 
-async def authorize_minors(db, user, context, row, people, *, ended_adults=False):
+async def minors_among(db, barn_id, people, known=None):
+    """The minors among these people, by their own records. ``known`` keeps what one answer has read of each person, so a
+    list of messages between the same people reads each person's age once. A read that fails is raised, never kept."""
+    if known is None:
+        return await minors.resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(people))
+    for person in sorted(people - known.keys()):
+        known[person] = await minors.resolve_minor_recipients(db, barn_id=barn_id, user_ids=[person])
+    return [item for person in sorted(people) for item in known[person]]
+
+
+async def authorize_minors(db, user, context, row, people, *, ended_adults=False, known=None):
     """What a message asks of its reader because it names a minor, among `people` or as its student: each student's record
     is current, the guardians that messaging requires are all on the message, and a reader who is on it only as a guardian,
     or signs in as a parent, is one of them. A message that names no student asks nothing. Returns those guardians and the
     guard tokens. Also asked outside this inbox (participant_message_reads), where a rider known to be an adult asks nothing
-    once their record has ended either (``ended_adults``)."""
+    once their record has ended either (``ended_adults``), and a list reads each person's age once (``known``)."""
     explicit_students = identifiers(row.get('student_profile_ids'))
     singular = row.get('student_profile_id')
     if singular:
         if not isinstance(singular, str):
             deny()
         explicit_students = sorted(set([*explicit_students, singular]))
-    resolved = await minors.resolve_minor_recipients(db, barn_id=context['barn_id'], user_ids=sorted(people))
+    resolved = await minors_among(db, context['barn_id'], people, known)
     student_ids, resolved_statuses = set(explicit_students), {}
     for item in resolved:
         student_id = item.get('student_profile_id')

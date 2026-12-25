@@ -147,6 +147,73 @@ def test_a_check_that_fails_is_an_error_not_a_shorter_list(client, db, monkeypat
     assert "guarded" in listed(client, TRAINER)
 
 
+def age_corrected(db, uid, age):
+    db.users.update_one({"id": uid}, {"$set": {"minor_status": age}})
+
+
+def test_a_list_reads_each_persons_age_once_however_many_messages_they_are_on(client, db, monkeypatch):
+    """Whether each message passes is still its own: two about the same rider, with and without their guardians."""
+    from core import minor_communication
+    read, reads = minor_communication._age_source, []
+
+    async def counted(*args):
+        reads.append(args[1:])
+        return await read(*args)
+    monkeypatch.setattr(minor_communication, "_age_source", counted)
+
+    def add(number):
+        everyone = ["trainer", "guardian", "teen", "other-guardian"]
+        db.messages.insert_many([
+            row(f"adults-{number}", "guardian", participant_user_ids=["trainer", "guardian", "peer"]),
+            row(f"complete-{number}", "guardian", participant_user_ids=everyone,
+                guardian_user_ids=["guardian", "other-guardian"]),
+            row(f"incomplete-{number}", "guardian", participant_user_ids=everyone[:3], guardian_user_ids=["guardian"])])
+    add(0)
+    first = listed(client, GUARDIAN)
+    assert {"adults-0", "complete-0"} <= first and "incomplete-0" not in first
+    once = len(reads)
+    for number in range(1, 8):
+        add(number)
+    reads.clear()
+    assert listed(client, GUARDIAN) == first | {f"{kind}-{n}" for kind in ("adults", "complete") for n in range(1, 8)}
+    assert once and len(reads) == once, "the list read an age again for another message"
+
+
+def test_the_next_list_follows_an_age_corrected_since_for_every_reader(client, db):
+    """An age is remembered for one list only."""
+    db.messages.insert_one(row("with-peer", "owner", participant_user_ids=["trainer", "owner", "guardian", "peer"]))
+    readers = (OWNER, GUARDIAN)
+    for age, shown in (("adult", True), ("minor_13_to_17", False), ("adult", True)):
+        age_corrected(db, "peer", age)
+        assert [("with-peer" in listed(client, reader)) for reader in readers] == [shown, shown], age
+
+
+@pytest.mark.parametrize("fails", ["once", "always"])
+@pytest.mark.parametrize("status", [404, 503])
+def test_an_age_that_could_not_be_read_is_asked_again_for_the_next_message(client, db, monkeypatch, status, fails):
+    """Both messages are with a minor and without their guardians. An error is the whole list's, "unavailable" one message's."""
+    from core import minor_communication
+    age_corrected(db, "peer", "minor_13_to_17")
+    db.messages.insert_many([row(mid, "owner", participant_user_ids=["trainer", "owner", "peer"]) for mid in ("one", "two")])
+    read, failed = minor_communication.resolve_minor_recipients, []
+
+    async def failing(store, *, barn_id, user_ids):
+        if "peer" in user_ids and (fails == "always" or not failed):
+            failed.append(1)
+            raise HTTPException(status, "Try again.")
+        return await read(store, barn_id=barn_id, user_ids=user_ids)
+    monkeypatch.setattr(minor_communication, "resolve_minor_recipients", failing)
+    if status == 503:
+        assert client.get("/api/messages", headers=headers(*OWNER)).status_code == 503
+        assert len(failed) == 1
+        if fails == "always":
+            assert client.get("/api/messages", headers=headers(*OWNER)).status_code == 503
+            return
+    shown = listed(client, OWNER)
+    assert "incoming-owner" in shown and not {"one", "two"} & shown
+    assert len(failed) == (2 if fails == "always" else 1)
+
+
 def care_conversation(db, uid):
     """A care request's messages, by its own route. The app mounts that only when its switch is on as it starts."""
     from routes.care_owner_requests import build_router
