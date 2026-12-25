@@ -462,11 +462,12 @@ def make_require_active_facility_optional_auth(db, security):
       * Authenticated user with a KNOWN platform_role → pass through.
       * Authenticated user with a disabled facility → generic
         `403 {"detail": "Facility unavailable"}`. The facility is the
-        barn the request works in: ``X-Active-Barn`` is applied first,
-        as get_current_user applies it, so a member working in another
-        barn is judged by that barn, not their home barn. A barn the
-        person doesn't belong to is left to the route's own
-        get_current_user, which refuses it with the membership words.
+        barn the request works in: the home barn is resolved and
+        ``X-Active-Barn`` applied first, as get_current_user does, so a
+        member working in another barn is judged by that barn, not
+        their home barn. A barn the person doesn't belong to is left to
+        the route: a signed-in route's get_current_user refuses it with
+        the membership words.
 
     The dependency reads ONE projected field (`status`) from `barns`
     only when a user is actually decoded (plus the membership read when
@@ -498,9 +499,9 @@ def make_require_active_facility_optional_auth(db, security):
             verdict = await privileged_session.evaluate(db, user, payload, None)
             if verdict.get("ok"):
                 return None
+        user = {**user, "barn_id": resolve_barn_id(user)}   # the home barn as get_current_user resolves it
         requested = (request.headers.get(ACTIVE_BARN_HEADER) or "").strip()
-        if requested and requested != user.get("barn_id"):
-            user = dict(user)
+        if requested and requested != user["barn_id"]:
             try:
                 await apply_active_barn(db, user, requested)
             except HTTPException:
