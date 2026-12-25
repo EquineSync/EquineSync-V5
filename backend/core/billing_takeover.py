@@ -94,8 +94,10 @@ async def settle(db, profile: Dict[str, Any], *, barn_id: Optional[str] = None) 
              "status": CONSENT_GRANTED},
             {"$set": {"status": "revoked", "revoked_at": now, "updated_at": now}, "$inc": {"version": 1}})
         if riders:
-            from core.leasee_grants import OWNER_FIELDS
-            owned = {"barn_id": link_barn, "$or": [{field: {"$in": riders}} for field in OWNER_FIELDS]}
+            from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+            # A co-owner list counts as ownership too ($in matches a list field holding any of the riders).
+            owned = {"barn_id": link_barn,
+                     "$or": [{field: {"$in": riders}} for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)]}
             await db.horses.update_many({**owned, "guardian_user_ids": guardian},
                                         {"$pull": {"guardian_user_ids": guardian}})
             await db.horses.update_many({**owned, "guardian_user_id": guardian}, {"$set": {"guardian_user_id": None}})
