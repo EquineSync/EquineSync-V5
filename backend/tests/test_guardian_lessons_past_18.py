@@ -92,17 +92,21 @@ def test_a_guardian_who_still_pays_keeps_my_lessons_and_one_who_pays_nothing_los
     assert seen(c, "rider") == everything
 
 
-def test_a_guardian_cancels_an_adult_riders_lesson_only_until_the_rider_takes_over_the_billing(on):
+def test_a_guardian_who_still_pays_cancels_an_adult_riders_lesson_and_one_who_stopped_is_refused(on):
     c = on
-    first, second = upcoming(c, 5), upcoming(c, 6)
-    done = cancel(c, first, "dad")
+    before_takeover, after = upcoming(c, 5), upcoming(c, 6)
+    done = cancel(c, before_takeover, "dad")
     assert done.status_code == 200, done.text
-    assert c.stored(first)["status"] == "cancelled"
-    pays(c, c.payer)
-    before = c.stored(second)
-    refused = cancel(c, second, "dad")
+    assert c.stored(before_takeover)["status"] == "cancelled"
+    pays(c, c.mum)
+    pays(c, c.payer)  # the rider takes over the billing, and mum still pays part
+    unchanged = c.stored(after)
+    refused = cancel(c, after, "dad")
     assert (refused.status_code, refused.json()["detail"]) == (404, "Rider not found")
-    assert c.stored(second) == before
+    assert c.stored(after) == unchanged
+    done = cancel(c, after, "mum")
+    assert done.status_code == 200, done.text
+    assert c.stored(after)["status"] == "cancelled"
 
 
 @pytest.mark.parametrize("path", ["/my-lessons", "/lessons", "/riders/{rider}/profile"])

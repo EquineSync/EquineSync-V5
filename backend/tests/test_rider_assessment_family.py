@@ -180,11 +180,99 @@ def test_a_minors_guardian_is_told_once_per_signed_version_with_none_of_the_asse
     notes = _notices(family)
     assert len(notes) == 2 and {n["event_id"] for n in notes} == {row["id"], fixed["id"]}
     assert any(n["title"] == "An assessment of Tia was corrected" for n in notes)
-    # An adult's family is not told, even through a guardian link the adult's profile still has.
-    family.guardian_links.insert_one({"id": "gl_adult", "barn_id": BARN, "guardian_user_id": "stranger_ra", "student_profile_id": "s_adult",
-                                      "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
-    ok(record(client, "fam-n-3", rider="r_adult"))
+    ok(record(client, "fam-n-3", rider="r_adult"))  # an adult rider with no guardian: nobody else is told
     assert not list(family.notifications.find({"event_id": {"$nin": [row["id"], fixed["id"]]}}))
+
+
+def _past_18(family, *guardians):
+    """Ada is an adult, and these guardians are still linked to her from before she turned 18."""
+    family.guardian_links.insert_many([{
+        "id": f"gl_ada_{uid}", "barn_id": BARN, "guardian_user_id": uid, "student_profile_id": "s_adult", "status": "active",
+        "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]} for uid in guardians])
+
+
+def _who_pays_unreadable(monkeypatch):
+    """Who pays can't be read until the returned restore() puts the real read back."""
+    from pymongo.errors import AutoReconnect
+    from core import rider_billing
+    real = rider_billing.accepted_payers
+
+    async def down(*args, **kwargs):
+        raise AutoReconnect("synthetic outage")
+    monkeypatch.setattr(rider_billing, "accepted_payers", down)
+    return lambda: monkeypatch.setattr(rider_billing, "accepted_payers", real)
+
+
+def _told(family, assessment):
+    return sorted(n["user_id"] for n in family.notifications.find({"event_id": assessment["id"]}))
+
+
+def test_an_adult_riders_guardians_are_told_of_an_assessment_until_the_rider_takes_over_the_billing(client, family):
+    """Turning 18 changes only the messages between a rider and their trainer (core/rider_billing). Only the guardians
+    are told of an assessment, as for a minor: a rider's own login gets no notice of one, before 18 or after."""
+    _past_18(family, "guardian_ra", "stranger_ra")
+    signed = ok(record(client, "fam-18-1", rider="r_adult"))
+    assert _told(family, signed) == ["guardian_ra", "stranger_ra"]
+    note = family.notifications.find_one({"event_id": signed["id"], "user_id": "stranger_ra"})
+    assert (note["title"], note["link"]) == ("An assessment of Ada was signed", "/my-assessments/r_adult")
+    assert read(client, "stranger_ra", "r_adult").status_code == 200  # the link opens for whoever is told
+    base._ada_pays(family, "guardian_ra")  # one guardian still pays part
+    base._ada_pays(family, "rider_ra")     # and the rider takes over the billing
+    fixed = ok(base.correct(client, signed, "fam-18-2", reason="Recheck", ratings=rate(3, "developing")))
+    assert _told(family, fixed) == ["guardian_ra"]
+    assert read(client, "stranger_ra", "r_adult").status_code == 404
+    assert _held(family) == []  # an adult rider's notice never waits for a guardian
+
+
+def test_when_who_pays_cannot_be_read_an_adults_guardian_is_not_told_and_the_assessment_stands(client, family, monkeypatch):
+    _past_18(family, "guardian_ra")
+    restore = _who_pays_unreadable(monkeypatch)
+    signed = ok(record(client, "fam-18-3", rider="r_adult"))
+    fixed = ok(base.correct(client, signed, "fam-18-4", reason="Recheck", ratings=rate(3, "developing")))
+    assert _told(family, signed) == _told(family, fixed) == [] and _held(family) == []
+    assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_failed",
+                                             "resource_id": {"$in": [signed["id"], fixed["id"]]}}) == 2
+    restore()
+    again = ok(base.correct(client, fixed, "fam-18-5", reason="Again", ratings=rate(3)))
+    assert _told(family, again) == ["guardian_ra"]
+
+
+def test_an_adult_riders_guardian_links_pass_only_while_that_guardian_acts_for_them(family, monkeypatch):
+    """rider_assessments._guardian_links on its own: what every assessment and lesson notice to a guardian starts from."""
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import rider_assessments
+
+    def links(rider="r_adult"):
+        async def run():
+            mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+            try:
+                store = mongo[family.name]
+                found = await rider_assessments._guardian_links(store, await store.riders.find_one({"id": rider}, {"_id": 0}))
+                return sorted((link["id"], reason) for link, reason in found)
+            finally:
+                mongo.close()
+        return asyncio.run(run())
+    assert links() == []
+    _past_18(family, "guardian_ra", "stranger_ra")
+    family.guardian_links.insert_one({  # a second link of the same guardian, which doesn't stand
+        "id": "gl_ada_a", "barn_id": BARN, "guardian_user_id": "guardian_ra", "student_profile_id": "s_adult",
+        "status": "active", "consent_status": "revoked", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    second, = [reason for link, reason in links() if link == "gl_ada_a"]
+    assert second is not None
+    assert links() == [("gl_ada_a", second), ("gl_ada_guardian_ra", None), ("gl_ada_stranger_ra", None)]
+    unread = rider_assessments.WHO_PAYS_UNREAD
+    restore = _who_pays_unreadable(monkeypatch)
+    # The link that doesn't stand never hides that this guardian may still have to be told.
+    assert links() == [("gl_ada_a", unread), ("gl_ada_guardian_ra", unread), ("gl_ada_stranger_ra", unread)]
+    assert links("r_minor") == [("gl", None)]  # a minor's guardian never waits on who pays
+    restore()
+    base._ada_pays(family, "guardian_ra")
+    base._ada_pays(family, "rider_ra")
+    assert links() == [("gl_ada_a", second), ("gl_ada_guardian_ra", None)]
+    family.guardian_links.update_one({"id": "gl_ada_guardian_ra"}, {"$set": {"status": "suspended"}})
+    assert links() == []  # no link of theirs stands: they are left out, not told why
 
 
 def _lapse(family):
@@ -566,6 +654,38 @@ def test_a_held_notice_for_a_rider_who_is_now_an_adult_is_closed(client, family)
     ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
     held = _held(family)[0]
     assert held["released_at"] and held["outcome"] == "rider_adult" and fixed["id"] not in {n["event_id"] for n in _notices(family)}
+
+
+def _tia_pays(family, payer):
+    family.billing_responsibilities.insert_one({
+        "id": f"br_{payer}", "barn_id": BARN, "payer_user_id": payer, "rider_id": "r_minor", "student_profile_id": None,
+        "horse_id": None, "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01",
+        "effective_through": None})
+
+
+@pytest.mark.parametrize("taken_over", [False, True])
+def test_a_notice_held_before_18_goes_to_a_guardian_who_still_acts_for_the_rider(client, family, monkeypatch, taken_over):
+    """It waited for a verified link. Verified again after the rider turned 18, that guardian is told, unless the rider has
+    taken over the billing: then the notice is closed. While who pays can't be read, it goes on waiting."""
+    row = ok(record(client, "fam-18-h1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-18-h2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    for collection, wanted in ((family.riders, "r_minor"), (family.student_profiles, "s_minor")):
+        collection.update_one({"id": wanted}, {"$set": {"minor_status": "adult"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    if taken_over:
+        _tia_pays(family, "minor_ra")
+    restore = _who_pays_unreadable(monkeypatch)
+    look = lambda: ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    look()
+    held, = _held(family)
+    assert held["released_at"] is None and _told(family, fixed) == []
+    restore()
+    look()
+    look()
+    held, = _held(family)
+    assert held["released_at"] and held["outcome"] == ("rider_adult" if taken_over else "sent")
+    assert _told(family, fixed) == ([] if taken_over else ["guardian_ra"])
 
 
 def test_a_release_that_fails_never_fails_the_guardian_link_change_and_another_barns_rows_wait(client, family, monkeypatch):

@@ -23,6 +23,14 @@ logger = logging.getLogger(__name__)
 UNREADABLE = "Your access to this rider could not be checked. Try again."
 
 
+class WhoPaysUnreadable(HTTPException):
+    """Who pays for an adult rider can't be read, so whether a guardian still acts for them isn't known. The person
+    asking is refused; a notice to them waits."""
+
+    def __init__(self):
+        super().__init__(503, UNREADABLE)
+
+
 async def _live_rows(db, barn_id: str, student: Dict[str, Any], **match) -> list:
     from core.rider_access import is_live_record
     rows = await db.riders.find({"barn_id": barn_id, "student_profile_id": student["id"], **match},
@@ -78,9 +86,9 @@ async def guardian_keeps(db, barn_id: str, student: Dict[str, Any], guardian_use
     between the rider and their trainer): always for a minor, and for an adult rider until ``guardian_stops``. The link
     itself is the caller's to check first.
 
-    When who pays can't be read, the person asking is refused (503) and shown nothing: neither a page with the rider
-    missing nor one that says they have no access. A transaction's own retry error is raised as it is, so the
-    transaction can run again."""
+    When who pays can't be read, the person asking is refused (WhoPaysUnreadable) and shown nothing: neither a page
+    with the rider missing nor one that says they have no access. A transaction's own retry error is raised as it is,
+    so the transaction can run again."""
     from core.minor_safety import minor_status_for_student
     if minor_status_for_student(student) != "adult":
         return True
@@ -90,4 +98,4 @@ async def guardian_keeps(db, barn_id: str, student: Dict[str, Any], guardian_use
         if isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError"):
             raise
         logger.warning("Who pays for an adult rider could not be read (%s)", type(error).__name__)
-        raise HTTPException(503, UNREADABLE) from None
+        raise WhoPaysUnreadable() from None

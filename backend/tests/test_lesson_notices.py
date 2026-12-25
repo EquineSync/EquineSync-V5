@@ -86,6 +86,118 @@ def test_an_adult_riders_booking_tells_the_rider_and_never_the_actor(client, db)
     assert notice["_id"] == f"lesson-{lesson['id']}-booked-{lesson['id']}-rider_br" and notice["link"] == "/my-lessons"
 
 
+def _past_18(db, *guardians):
+    """Ada is an adult, and these guardians are still linked to her from before she turned 18."""
+    db.guardian_links.insert_many([{
+        "id": f"gl_ada_{uid}", "barn_id": BARN, "guardian_user_id": uid, "student_profile_id": "s_a", "status": "active",
+        "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]} for uid in guardians])
+
+
+def _ada_pays(db, payer):
+    """This person has accepted paying for Ada, by a billing responsibility that is current today."""
+    db.billing_responsibilities.insert_one({
+        "id": f"br_{payer}", "barn_id": BARN, "payer_user_id": payer, "rider_id": "r_a", "student_profile_id": None,
+        "horse_id": None, "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01",
+        "effective_through": None})
+
+
+def _who_pays_unreadable(monkeypatch):
+    """Who pays can't be read until the returned restore() puts the real read back."""
+    from pymongo.errors import AutoReconnect
+    from core import rider_billing
+    real = rider_billing.accepted_payers
+
+    async def down(*args, **kwargs):
+        raise AutoReconnect("synthetic outage")
+    monkeypatch.setattr(rider_billing, "accepted_payers", down)
+    return lambda: monkeypatch.setattr(rider_billing, "accepted_payers", real)
+
+
+def _outbox(db, lesson_id):
+    return [owed["op"] for owed in db.lessons.find_one({"id": lesson_id})["notice_outbox"]]
+
+
+def test_an_adult_riders_guardians_are_told_until_the_rider_takes_over_and_the_riders_own_notice_is_unchanged(client, db):
+    """Turning 18 changes only the messages between a rider and their trainer (core/rider_billing)."""
+    def own(lesson):
+        row = db.notifications.find_one({"event_id": lesson["id"], "user_id": "rider_br"})
+        return {k: v for k, v in row.items() if k not in ("_id", "id", "event_id", "occurred_at", "created_at")}
+    alone = _book(client)
+    assert _told(db, alone["id"], "booked") == ["rider_br"]
+    _past_18(db, "guardian_br", "stranger_br")
+    linked = _book(client)
+    assert _told(db, linked["id"], "booked") == ["guardian_br", "rider_br", "stranger_br"]
+    notice = db.notifications.find_one({"event_id": linked["id"], "user_id": "guardian_br"})
+    assert notice["summary"].startswith("Ada's lesson on ") and notice["link"] == "/my-lessons"
+    _ada_pays(db, "guardian_br")  # one guardian still pays part
+    _ada_pays(db, "rider_br")     # and the rider takes over the billing
+    after = _book(client)
+    assert _told(db, after["id"], "booked") == ["guardian_br", "rider_br"]
+    assert own(alone) == own(linked) == own(after)
+    # A guardian who stopped is left out as someone whose link ended is: no skip is recorded about them.
+    assert _record(db, after["id"], "booked")["skipped"] == 1  # the trainer, who booked it
+    assert db.audit_log.count_documents({"action": "lesson.guardian_notice_skipped"}) == 0
+
+
+def test_the_rule_for_an_adult_rider_is_still_their_own_notice_and_the_audience_adds_the_guardians(db):
+    """The rule alone, then who it tells: the stricter of the two records still decides, so a rider row that says 13 to 17
+    keeps the minor's rule (told only beside a guardian)."""
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import lesson_notices
+    from core.minor_communication import RULE_DIRECT, RULE_GUARDIAN_COPY
+
+    def read():
+        async def run():
+            mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+            try:
+                store = mongo[db.name]
+                rider = await store.riders.find_one({"id": "r_a"}, {"_id": 0})
+                return (await lesson_notices._rule(store, rider),
+                        await lesson_notices._rider_audience(store, {"rider_id": "r_a", "barn_id": BARN}))
+            finally:
+                mongo.close()
+        return asyncio.run(run())
+    rider, guardian = {"rider_br": ("rider", None)}, {"guardian_br": ("guardian", None)}
+    assert read() == (RULE_DIRECT, (rider, {}, False, "Ada"))
+    _past_18(db, "guardian_br")
+    assert read() == (RULE_DIRECT, ({**guardian, **rider}, {}, False, "Ada"))
+    _ada_pays(db, "rider_br")
+    assert read() == (RULE_DIRECT, (rider, {}, False, "Ada"))
+    db.riders.update_one({"id": "r_a"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    assert read() == (RULE_GUARDIAN_COPY, ({"rider_br": ("rider", "no_guardian_copy")}, {}, False, "Ada"))
+
+
+def test_when_who_pays_cannot_be_read_the_rider_is_told_at_once_and_the_guardian_by_the_retry(client, db, monkeypatch):
+    _past_18(db, "guardian_br")
+    restore = _who_pays_unreadable(monkeypatch)
+    lesson = _book(client)
+    assert _told(db, lesson["id"], "booked") == ["rider_br"] and _outbox(db, lesson["id"]) == ["booked"]
+    _sweep(db)
+    assert _told(db, lesson["id"], "booked") == ["rider_br"] and _outbox(db, lesson["id"]) == ["booked"]  # still unread
+    restore()
+    _sweep(db)
+    assert _told(db, lesson["id"], "booked") == ["guardian_br", "rider_br"] and _outbox(db, lesson["id"]) == []
+
+
+def test_a_protected_report_withholds_an_adults_guardian_and_never_holds_up_the_rider(client, db, monkeypatch):
+    from core import safeguarding
+    real = safeguarding.notice_cases
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("reports unreadable")
+    monkeypatch.setattr(safeguarding, "notice_cases", down)
+    alone = _book(client)  # an adult with no guardian: who is withheld doesn't matter, so nothing stays owed
+    assert _told(db, alone["id"], "booked") == ["rider_br"] and _outbox(db, alone["id"]) == []
+    monkeypatch.setattr(safeguarding, "notice_cases", real)
+    _past_18(db, "guardian_br", "stranger_br")
+    db.safeguarding_reports.insert_one({"id": "sg_ada", "barn_id": BARN, "student_profile_id": "s_a", "status": "open",
+                                        "guardian_notice_exception": True, "about_user_id": "guardian_br"})
+    lesson = _book(client)
+    assert _told(db, lesson["id"], "booked") == ["rider_br", "stranger_br"] and _outbox(db, lesson["id"]) == []
+
+
 def test_a_managers_booking_tells_the_trainer_and_the_rider(client, db):
     lesson = _book(client, user="manager_br")
     assert _told(db, lesson["id"], "booked") == ["rider_br", "trainer_br"]
