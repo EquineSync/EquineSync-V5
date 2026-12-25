@@ -1,0 +1,41 @@
+{
+ "head": "ca9846b08b79678c939763d621c3a2d0ca42dbac",
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_guardian_reach_past_18.py"
+ ],
+ "tests": {
+  "t1": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_a_parent_whose_link_was_kept_stands_on_the_owner_side_of_the_adult_riders_horse"
+  }
+ },
+ "controls": [
+  {
+   "id": "C-import-unused",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport re as _kit_unused\n",
+   "test": "t1",
+   "expect": "passed"
+  },
+  {
+   "id": "C-import-broken",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport fault_kit_no_such_module\n",
+   "test": "t1",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "N1",
+   "test": "t1",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "    if adults:\n",
+   "new": "    if False:\n"
+  }
+ ]
+}
