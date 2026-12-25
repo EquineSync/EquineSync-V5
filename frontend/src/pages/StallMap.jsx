@@ -153,7 +153,7 @@ export default function StallMap() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="stall-map-add">
-              <Plus className="w-4 h-4" /> Add stall
+              <Plus className="w-4 h-4" /> Add Stall
             </button>
           </div>
         }
@@ -192,7 +192,7 @@ export default function StallMap() {
           <div className="font-display text-2xl text-equine-ink mb-1">No stalls mapped yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add the first stall, then arrange it on the barn grid.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="stall-map-empty-add">
-            <Plus className="w-4 h-4" /> Add first stall
+            <Plus className="w-4 h-4" /> Add First Stall
           </button>
         </Empty>
       ) : (
@@ -240,10 +240,10 @@ export default function StallMap() {
                         </div>
                         <div className="mt-3 flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1">
-                            <MoveButton label="Move up" icon={ArrowUp} onClick={() => moveRecord(record, cell.row - 1, cell.column)} disabled={cell.row === 1} />
-                            <MoveButton label="Move left" icon={ArrowLeft} onClick={() => moveRecord(record, cell.row, cell.column - 1)} disabled={cell.column === 1} />
-                            <MoveButton label="Move right" icon={ArrowRight} onClick={() => moveRecord(record, cell.row, cell.column + 1)} disabled={cell.column === GRID_COLS} />
-                            <MoveButton label="Move down" icon={ArrowDown} onClick={() => moveRecord(record, cell.row + 1, cell.column)} disabled={cell.row === GRID_ROWS} />
+                            <MoveButton label="Move Up" icon={ArrowUp} onClick={() => moveRecord(record, cell.row - 1, cell.column)} disabled={cell.row === 1} />
+                            <MoveButton label="Move Left" icon={ArrowLeft} onClick={() => moveRecord(record, cell.row, cell.column - 1)} disabled={cell.column === 1} />
+                            <MoveButton label="Move Right" icon={ArrowRight} onClick={() => moveRecord(record, cell.row, cell.column + 1)} disabled={cell.column === GRID_COLS} />
+                            <MoveButton label="Move Down" icon={ArrowDown} onClick={() => moveRecord(record, cell.row + 1, cell.column)} disabled={cell.row === GRID_ROWS} />
                           </div>
                           <button
                             type="button"
@@ -267,13 +267,13 @@ export default function StallMap() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add stall"
+        title="Add Stall"
         eyebrow="Operations"
         fields={caps.enabled ? [...ADD_FIELDS, OVERRIDE_FIELD] : ADD_FIELDS}
         endpoint="/feature-modules/stall-map/records"
         initialValues={{ row: 1, column: 1, status: "occupied" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save stall"
+        submitLabel="Save Stall"
         testidPrefix="stall-map-add"
         onCreated={load}
       />
