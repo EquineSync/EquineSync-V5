@@ -116,7 +116,7 @@ test("keep it closes the question with nothing sent", async () => {
   serve();
   render(<ProviderSuccessionPanel />);
   fireEvent.click(await screen.findByTestId(`provider-succession-cancel-${item.id}`));
-  fireEvent.click(screen.getByText("Keep it"));
+  fireEvent.click(screen.getByText("Keep It"));
   expect(screen.queryByTestId(`provider-succession-confirm-${item.id}`)).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -135,7 +135,7 @@ test("a non-404 failure shows a retry, then recovers", async () => {
   render(<ProviderSuccessionPanel />);
   expect(await screen.findByTestId("provider-succession-failed")).toHaveTextContent("couldn't be loaded");
   serve();
-  fireEvent.click(screen.getByText("Try again"));
+  fireEvent.click(screen.getByText("Try Again"));
   expect(await screen.findByTestId("provider-succession")).toBeInTheDocument();
   expect(screen.queryByTestId("provider-succession-failed")).toBeNull();
 });
