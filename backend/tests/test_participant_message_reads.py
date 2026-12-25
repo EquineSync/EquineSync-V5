@@ -154,6 +154,29 @@ def test_a_check_that_fails_is_an_error_not_a_shorter_list(client, db, monkeypat
     assert "guarded" in listed(client, TRAINER)
 
 
+@pytest.mark.parametrize("change", CHANGES, ids=[c.__name__ for c in CHANGES])
+def test_a_care_requests_messages_follow_the_inbox_for_the_owner_who_asked(client, db, monkeypatch, change):
+    """The person who asked owns the horse with the rider they are a guardian of, so the request stays theirs."""
+    from core import care_owner_requests as requests
+    monkeypatch.setenv(requests.ENV, "1")
+    db.horses.insert_one({"id": "pony", "barn_id": BARN, "name": "Pony", "status": "active", "owner_id": "guardian",
+                          "secondary_owner_ids": ["teen"]})
+    db[requests.COLLECTION].insert_one({"_id": "asked", "id": "asked", "barn_id": BARN, "horse_id": "pony", "category": "service",
+                                        "status": "submitted", "requested_by": {"user_id": "guardian"},
+                                        "created_at": "2026-10-19T00:00:00Z"})
+    db.messages.insert_one(row("to-the-owner", "guardian", care_owner_request_id="asked", created_at="2026-10-19T00:30:00Z"))
+    db.messages.update_one({"id": "guarded"}, {"$set": {"care_owner_request_id": "asked"}})
+
+    def conversation(actor):
+        response = client.get("/api/horses/pony/care-requests/asked/messages", headers=headers(*actor))
+        assert response.status_code == 200, response.text
+        return [item["id"] for item in response.json()["items"]]
+    assert conversation(GUARDIAN) == conversation(MANAGER) == ["to-the-owner", "guarded"]
+    change(db)
+    assert conversation(GUARDIAN) == ["to-the-owner"]
+    assert conversation(MANAGER) == ["to-the-owner", "guarded"]
+
+
 @pytest.mark.parametrize("actor", ACTORS, ids=[role for _, role in ACTORS])
 @pytest.mark.parametrize("names", [{"student_profile_id": "student-teen"}, {"student_profile_ids": ["student-teen"]},
                                    {"participant_user_ids": ["trainer", "teen"]}, {"participant_user_ids": "teen"}],
