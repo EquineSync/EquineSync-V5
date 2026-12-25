@@ -1231,7 +1231,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             db, user, barn_id=barn_id,
             horse_ids=[*(existing.get("linked_horse_ids") or []), *(updates.get("linked_horse_ids") or [])],
             category=updates.get("category"), payload=updates.get("payload_defaults"),
-            previous_category=existing.get("category"), previous=existing.get("payload_defaults"))
+            previous_category=existing.get("category"), previous=existing.get("payload_defaults"),
+            horses=updates.get("linked_horse_ids") or [], previous_horses=existing.get("linked_horse_ids") or [])
         updates["updated_at"] = iso(now_utc())
         from core import care_recurrence
         op: Dict[str, Any] = {"$set": updates}

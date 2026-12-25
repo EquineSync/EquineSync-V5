@@ -406,3 +406,70 @@ def test_a_template_edit_that_leaves_its_plan_out_keeps_it(_require_mongo, monke
         stored = await db.task_templates.find_one({"id": "tpl"}, {"_id": 0})
         assert stored["payload_defaults"] == PLAN and stored["title"] == "Daily turnout, west gate"
     run(check)
+
+
+# #1700 8061616819, question 1: which horses go is part of the plan once a task or template has one.
+def test_a_template_edit_that_changes_only_its_horses_is_a_plan_change(_require_mongo, monkeypatch):
+    _switch(monkeypatch, facility="turnout_plans")
+
+    async def check(db):
+        _, app, act = await world(db)
+        await db.task_templates.insert_one({**_template(linked_horse_ids=["juniper"]), "id": "tpl",
+                                            "tenant_id": "default", "barn_id": "barn", "active": True})
+        act("trainer")
+        async with client_for(app) as client:
+            response = await client.patch("/api/task-templates/tpl",
+                                          json=_template(linked_horse_ids=["juniper", "willow"]))
+        _refused(response)
+        assert response.json()["detail"]["fields"] == ["horses"]
+        assert (await db.task_templates.find_one({"id": "tpl"}, {"_id": 0}))["linked_horse_ids"] == ["juniper"]
+    run(check)
+
+
+def test_with_no_stored_plan_a_template_s_horses_change_as_today(_require_mongo, monkeypatch):
+    _switch(monkeypatch, facility="turnout_plans")
+
+    async def check(db):
+        _, app, act = await world(db)
+        await db.task_templates.insert_one({**_template(linked_horse_ids=["juniper"], payload_defaults={}),
+                                            "id": "tpl", "tenant_id": "default", "barn_id": "barn", "active": True})
+        act("trainer")
+        body = _template(linked_horse_ids=["juniper", "willow"], payload_defaults={})
+        async with client_for(app) as client:
+            response = await client.patch("/api/task-templates/tpl", json=body)
+        assert response.status_code == 200, response.text
+        stored = await db.task_templates.find_one({"id": "tpl"}, {"_id": 0})
+        assert stored["linked_horse_ids"] == ["juniper", "willow"]
+    run(check)
+
+
+def test_the_same_horses_in_another_order_are_not_a_change(_require_mongo, monkeypatch):
+    _switch(monkeypatch, facility="turnout_plans,trainer_authority")
+
+    async def check(db):
+        _, app, act = await world(db)
+        await db.task_templates.insert_one({**_template(linked_horse_ids=["juniper", "willow"]), "id": "tpl",
+                                            "tenant_id": "default", "barn_id": "barn", "active": True})
+        act("trainer")
+        body = _template(linked_horse_ids=["willow", "juniper"], title="Daily turnout, both mares")
+        async with client_for(app) as client:
+            response = await client.patch("/api/task-templates/tpl", json=body)
+        assert response.status_code == 200, response.text
+    run(check)
+
+
+def test_a_task_edit_never_changes_its_horses(_require_mongo, monkeypatch):
+    """PATCH /tasks/{id} has no linked_horse_ids field (TaskPatch drops what it doesn't name), so a groom can't
+    change which horses a planned turnout takes. Pinned, so a field added later meets this gate."""
+    _switch(monkeypatch)
+
+    async def check(db):
+        _, app, act = await world(db)
+        act("groom")
+        async with client_for(app) as client:
+            response = await client.patch("/api/tasks/turnout", json={"notes": "Gate latch is stiff",
+                                                                      "linked_horse_ids": ["willow"]})
+        assert response.status_code == 200, response.text
+        stored = await db.tasks.find_one({"id": "turnout"}, {"_id": 0})
+        assert stored["linked_horse_ids"] == ["juniper"] and stored["payload"] == PLAN
+    run(check)
