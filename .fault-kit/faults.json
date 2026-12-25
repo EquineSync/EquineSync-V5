@@ -1,0 +1,35 @@
+{
+ "head": "9ec59bb43c5e96bd572514edfe26e190c702ea0d",
+ "controls": [
+  {
+   "id": "C4-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/rider_billing.py",
+   "old": "from fastapi import HTTPException\n",
+   "new": "from fastapi import HTTPException\nimport re as _kit_unused  # noqa\n",
+   "test": "cancel",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-stopped-guardian-cancels",
+   "what": "a guardian who stopped still acts: they cancel the adult rider's lesson",
+   "file": "backend/core/own_lessons.py",
+   "old": "                and await rider_billing.guardian_keeps(db, resolve_barn_id(current), student, current['id'])):",
+   "new": "                and True):",
+   "test": "cancel"
+  }
+ ],
+ "tests": {
+  "cancel": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_lessons_past_18.py",
+   "name": "test_a_guardian_who_still_pays_cancels_an_adult_riders_lesson_and_one_who_stopped_is_refused"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_guardian_lessons_past_18.py"
+ ]
+}
