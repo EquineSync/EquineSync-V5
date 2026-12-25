@@ -34,8 +34,8 @@ MAX_CURSOR = 4096
 
 # G-096: a service provider's message about a horse, and an owner's question to a visit's provider. Like every row
 # here they read only for someone they name, past the guardian rules (authorize_row), never by barn or role. They can't
-# be replied to here: replies hold any row with a horse (core/participant_replies.authority). And Block isn't offered
-# on a provider's message (core/contact_block_routes).
+# be replied to here: replies hold any row with a horse (core/participant_replies.authority). Block is offered on a
+# provider's message as on any other (core/contact_block_routes; decided 25 Dec 2026).
 PROVIDER_VISIBILITY = 'provider'
 HELD_CLASSES = ('announcement_id', 'broadcast_id', 'group_message_id',
                 'protected_report_id', 'safeguarding_report_id', 'formal_notice_id')
