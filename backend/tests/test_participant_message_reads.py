@@ -71,10 +71,10 @@ def student_ended(db):
     db.student_profiles.update_one({"id": "student-teen"}, {"$set": {"status": "archived"}})
 
 
-def notices_held(db):
+def notices_held(db, guardian="guardian"):
     from core.safeguarding import REPORTS_COLLECTION, REPORT_OPEN
     db[REPORTS_COLLECTION].insert_one({"id": "source", "student_profile_id": "student-teen", "status": REPORT_OPEN,
-                                       "guardian_notice_exception": True, "about_user_id": "guardian"})
+                                       "guardian_notice_exception": True, "about_user_id": guardian})
 
 
 # Reasons the participant inbox stops showing a guardian a message that names a minor.
@@ -208,3 +208,17 @@ def test_a_person_named_only_as_a_guardian_reads_it_only_while_they_are_one(clie
     assert "about-the-rider" in listed(client, owner)
     db.guardian_links.update_one({"id": "new-link"}, {"$set": {"status": "revoked"}})
     assert "about-the-rider" not in listed(client, owner) and "about-the-rider" in listed(client, GUARDIAN)
+
+
+def test_a_guardian_the_riders_message_rules_dont_copy_isnt_given_it_though_they_take_part(client, db):
+    """An owner's login that takes part, so nothing else refuses them. For a parent's login the guardians' check would too."""
+    everyone, owner = ["guardian", "other-guardian", "owner"], ACTORS[0]
+    new_guardian(db)
+    db.messages.insert_one(row("about-the-rider", "teen", guardian_user_ids=everyone, participant_user_ids=["trainer", "teen", *everyone],
+                               student_profile_id="student-teen"))
+    file = attach(db, "about-the-rider")
+    assert "about-the-rider" in listed(client, owner) and opened(client, owner, "about-the-rider", file).status_code == 200
+    notices_held(db, "owner")
+    assert "about-the-rider" not in listed(client, owner)
+    assert opened(client, owner, "about-the-rider", file).status_code == 404
+    assert "about-the-rider" in listed(client, MANAGER)
