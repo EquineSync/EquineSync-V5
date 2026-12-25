@@ -2,8 +2,9 @@
 
 Changing an instruction cancels the feedings it replaces and keeps their rows, since a row holds its time's one slot and
 is reopened if the time comes back. So no list of the day's work offers one, no count reads it as work done or to do,
-and one that is recorded all the same, from a page read before the change, keeps its record. A task cancelled for any
-other reason reads as it always has: the turnout page shows a cancelled move on purpose.
+and one that is recorded all the same, from a page read before the change, keeps its record. Nor is a feeding or a dose
+cancelled for any other reason in the dashboard's count or on the old barn board (G-093); the turnout page shows a
+cancelled move on purpose.
 Real app, normal JWTs, real MongoDB; the clock is pinned as in test_pulse_today_barn_day_ff01_r003.py.
 """
 from __future__ import annotations
@@ -32,6 +33,8 @@ def evening(isolated_app_database, clock):  # noqa: F811
         if reason:
             db.tasks.update_one({"id": tid}, {"$set": {"cancel_reason": reason}})
     _task(db, "move", at(20), "cancelled", category="turnout_out")
+    _task(db, "dose", at(20), category="medication")
+    _task(db, "no-dose", at(20), "cancelled", category="medication")
     return db, headers
 
 
@@ -57,15 +60,15 @@ def corrected(client, db, task_id, completion_id, outcome, n=0):
 
 def test_no_list_of_the_day_offers_it(client, evening):
     _, headers = evening
-    assert sorted(t["id"] for t in _today(client, headers)[1]) == ["double", "dropped", "fed", "move", "tonight"]
-    assert _listed(client, headers, category="feed") == ["double", "dropped", "fed", "tonight"]
+    assert sorted(t["id"] for t in _today(client, headers)[1]) == ["dose", "fed", "tonight"]
+    assert _listed(client, headers, category="feed") == ["fed", "tonight"]
     assert _listed(client, headers, category="turnout_out") == ["move"]   # the turnout page's cancelled moves
-    assert _listed(client, headers, open_only=True) == ["tonight"]
+    assert _listed(client, headers, open_only=True) == ["dose", "tonight"]
 
 
 def test_asked_for_by_its_status_or_its_id_it_is_still_found(client, evening):
     _, headers = evening
-    assert _listed(client, headers, status="cancelled") == ["double", "dropped", "ended", "move", "replaced"]
+    assert _listed(client, headers, status="cancelled") == ["double", "dropped", "ended", "move", "no-dose", "replaced"]
     assert _listed(client, headers, task_id="replaced") == ["replaced"]
 
 
@@ -74,21 +77,20 @@ def test_no_count_reads_it_as_work(client, evening):
     _, done, total = _work(client, headers)
     db.tasks.delete_many({"id": {"$in": ["replaced", "ended"]}})
     assert (done, total) == _work(client, headers)[1:]   # the same with their rows gone
-    db.tasks.update_one({"id": "double"}, {"$set": {"cancel_reason": CANCEL_REASON}})
-    assert _work(client, headers)[1] == done - 1
 
 
-def test_the_dashboard_tile_counts_the_feedings_the_day_lists(client, evening, monkeypatch):
+def test_the_dashboard_counts_and_the_old_board_lists_no_cancelled_feeding_or_dose(client, evening, monkeypatch):
     from routes import dashboard
     import task_engine
     db, headers = evening
     monkeypatch.setattr(dashboard, "_now_utc", lambda: task_engine.now_utc())
     tile = client.get("/api/dashboard/summary", headers=headers)
     assert tile.status_code == 200, tile.text[:300]
-    assert tile.json()["feed_today_total"] == len(_listed(client, headers, category="feed")) == 4
+    assert tile.json()["feed_today_total"] == len(_listed(client, headers, category="feed")) == 2
     board = client.get("/api/dashboard/barn-board", headers=headers)   # by the UTC day, which holds this evening's
     assert board.status_code == 200, board.text[:300]
-    assert sorted(t["id"] for t in board.json()["feed"]) == ["double", "dropped", "tonight"]
+    assert [t["id"] for t in board.json()["feed"]] == ["tonight"]
+    assert [t["id"] for t in board.json()["medications"]] == ["dose"]
 
 
 @pytest.mark.parametrize("outcomes", [["done"], ["partial", "done"], ["partial"]], ids="+".join)
@@ -132,4 +134,4 @@ def test_a_partial_record_or_a_correction_to_one_never_puts_it_back_as_work(clie
     for task_id, now in (("ended", "cancelled"), ("tonight", outcomes.OPEN_STATUS)):
         corrected(client, db, task_id, recorded(task_id, "done"), "partial")
         assert status(task_id) == now, task_id
-    assert _listed(client, headers, category="feed") == ["double", "dropped", "fed", "tonight"]
+    assert _listed(client, headers, category="feed") == ["fed", "tonight"]

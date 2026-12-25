@@ -51,14 +51,11 @@ CANCEL_REASON = "replaced by a changed hay instruction"
 END_REASON = "the hay instruction ended"
 FED_REASON = "that day's hay was already given"   # core/care_hay_fed.py
 OURS = frozenset({CANCEL_REASON, END_REASON, FED_REASON})
-# Every task but a feeding this writer took off the plan: what a list of the day's work, or a count of it, asks for.
-# One cancelled for another reason reads as it always has. One recorded as done all the same is completed, so it stays;
-# with CARE_TASK_OUTCOMES_ENABLED on, a partial record leaves it off the plan, and is read where the horse's records are.
-STILL_PLANNED = {"$or": [{"status": {"$ne": "cancelled"}}, {"cancel_reason": {"$nin": sorted(OURS)}}]}
 
 
 def off_the_plan(task: Mapping[str, Any]) -> bool:
-    """The feedings ``STILL_PLANNED`` leaves out, for a list already read."""
+    """Whether this writer took that feeding off the plan. One recorded as done all the same is completed, so it isn't;
+    with CARE_TASK_OUTCOMES_ENABLED on, a partial record leaves it off, and is read where the horse's records are."""
     return task.get("status") == "cancelled" and task.get("cancel_reason") in OURS
 
 
