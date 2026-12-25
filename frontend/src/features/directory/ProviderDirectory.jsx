@@ -20,6 +20,16 @@ const ORDERING_WORDS = "Every listing that matches the filters is shown in the s
 const NO_FILTERS = { category: "", state: "" };
 const EMPTY_REVIEW = { rating: "", text: "" };
 const SHOWN = FIELDS.filter((field) => field.name !== "display_name");
+// FF-27-R002 (the founder, 24 Dec 2026): a listing's badge shows only credentials a platform reviewer checked, as
+// GET /directory/providers gives them (core/provider_directory.py reviewed_credentials). A result without the field is
+// an older server's and shows no badge.
+const BADGE_WORDS = "A credential shows on a listing only after a platform reviewer checked it against the licensing authority. A credential a provider only claimed isn't shown.";
+const badgesOf = (item) => (Array.isArray(item?.reviewed_credentials) ? item.reviewed_credentials : [])
+  .filter((badge) => badge && typeof badge === "object" && typeof badge.label === "string" && badge.label.trim());
+const badgeWords = (badge) => {
+  const place = typeof badge.jurisdiction === "string" && badge.jurisdiction.trim() ? `, ${badge.jurisdiction.trim().toUpperCase()}` : "";
+  return `Reviewed: ${badge.label.trim()}${place}${badge.restricted === true ? ", with restrictions" : ""}`;
+};
 
 // A person, barn or role change remounts the page, so it reads afresh (useOperationalContext seals it otherwise).
 export default function ProviderDirectory() {
@@ -175,6 +185,9 @@ function DirectorySearch({ role }) {
       </Card>
 
       <p className={`${SMALL} mb-4`} data-testid="directory-ordering">{ordering}</p>
+      {items.some((item) => Array.isArray(item?.reviewed_credentials)) && (
+        <p className={`${SMALL} mb-4`} data-testid="directory-badge-words">{BADGE_WORDS}</p>
+      )}
       {failed && (
         <p className="text-sm text-equine-clay mb-4" data-testid="directory-failed">
           The directory could not be searched. <button type="button" className="underline" onClick={() => search(tried.current.wanted, tried.current.after)}>Try Again</button>
@@ -199,6 +212,13 @@ function DirectorySearch({ role }) {
                   <h2 className="font-display text-2xl text-equine-ink break-words">{valueWords(item.display_name)}</h2>
                   <span className={SMALL}>{CATEGORY_LABEL[item.category] || "Unknown"}</span>
                 </div>
+                {badgesOf(item).length > 0 && (
+                  <ul className="flex flex-wrap gap-2 mt-2" aria-label="Reviewed credentials" data-testid={`directory-result-${item.listing_id}-credentials`}>
+                    {badgesOf(item).map((badge, index) => (
+                      <li key={`${badge.kind}-${badge.jurisdiction}-${index}`}><StatusPill tone="success">{badgeWords(badge)}</StatusPill></li>
+                    ))}
+                  </ul>
+                )}
                 <dl className="grid gap-1 mt-3">
                   {SHOWN.map((field) => (
                     <div key={field.name} className="text-sm break-words">

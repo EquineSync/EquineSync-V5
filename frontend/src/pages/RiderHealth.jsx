@@ -50,7 +50,7 @@ function collectingNow(states) {
   return { workout, heart_rate: workout && Boolean(states.heart_rate), active_energy: workout && Boolean(states.active_energy) };
 }
 
-// One series: a navy line (#2E3448, 11.5:1 on the card) over hairline guides, a new line for each part of the ride so
+// One series: a line in the navy look setting over hairline guides, a new line for each part of the ride so
 // pauses are not drawn through. Strokes keep their width at any size; the numbers are in words and a table beside it.
 function HeartRateLine({ parts, words }) {
   const [hover, setHover] = useState(null);
@@ -88,16 +88,16 @@ function HeartRateLine({ parts, words }) {
           <line key={i} x1={pad} x2={width - pad} y1={yy} y2={yy} stroke="#E0DCEC" strokeWidth="1" vectorEffect="non-scaling-stroke" />
         ))}
         {geometry.path && (
-          <path d={geometry.path} fill="none" stroke="#2E3448" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"
+          <path d={geometry.path} fill="none" className="stroke-equine-navy" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"
             vectorEffect="non-scaling-stroke" />
         )}
         {geometry.singles.map((p, i) => (
-          <circle key={`${i}-${p.at}`} data-testid="rider-health-hr-dot" cx={p.cx} cy={p.cy} r="3" fill="#2E3448" />
+          <circle key={`${i}-${p.at}`} data-testid="rider-health-hr-dot" cx={p.cx} cy={p.cy} r="3" className="fill-equine-navy" />
         ))}
         {hover && (
           <g>
             <line x1={hover.cx} x2={hover.cx} y1={pad} y2={height - pad} stroke="#828292" strokeWidth="1" vectorEffect="non-scaling-stroke" />
-            <circle cx={hover.cx} cy={hover.cy} r="5" fill="#2E3448" stroke="#FDFBFF" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+            <circle cx={hover.cx} cy={hover.cy} r="5" className="fill-equine-navy stroke-equine-card" strokeWidth="2" vectorEffect="non-scaling-stroke" />
           </g>
         )}
       </svg>

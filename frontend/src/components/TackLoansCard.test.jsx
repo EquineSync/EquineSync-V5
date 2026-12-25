@@ -37,7 +37,7 @@ test("lends a lendable item to a barn member", async () => {
   await waitFor(() => expect(screen.getAllByRole("option", { name: "Rae" }).length).toBeGreaterThan(0));
   fireEvent.change(screen.getByLabelText("To"), { target: { value: "r1" } });
   fireEvent.change(screen.getByLabelText("Where it is used"), { target: { value: "Indoor" } });
-  fireEvent.click(screen.getByText("Record loan"));
+  fireEvent.click(screen.getByText("Record Loan"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/tack-loans", expect.objectContaining({
     item_id: "eq1", holder_user_id: "r1", use_location: "Indoor", expected_return_at: null })));
 });
@@ -57,7 +57,7 @@ test.each([
   expect(label).toHaveAttribute("data-tone", tone);
 });
 
-test("records a return with its condition and points a damaged one to Report a problem", async () => {
+test("records a return with its condition and points a damaged one to Report a Problem", async () => {
   const out = { id: "l1", item_id: "eq1", item_name: "Spare bridle", holder: { name: "Rae" }, lender: { name: "Mo" },
     checked_out_at: "2026-10-27T10:00:00+00:00", state: "out", may_record_return: true };
   api.get.mockImplementation(reply({ items: [], loans: [out, { ...out, id: "l2", state: "returned", may_record_return: false,
@@ -65,13 +65,13 @@ test("records a return with its condition and points a damaged one to Report a p
   api.post.mockResolvedValue({ data: {} });
   ui();
   expect(await screen.findByTestId("tack-loan-l2")).toHaveTextContent("Damaged");
-  expect(screen.getByTestId("tack-loan-l2")).toHaveTextContent("Report a problem");
-  fireEvent.click(screen.getByText("Record return"));
+  expect(screen.getByTestId("tack-loan-l2")).toHaveTextContent("Report a Problem");
+  fireEvent.click(screen.getByText("Record Return"));
   fireEvent.change(screen.getByLabelText("Condition"), { target: { value: "damaged" } });
-  fireEvent.click(screen.getAllByText("Record return").at(-1));
+  fireEvent.click(screen.getAllByText("Record Return").at(-1));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/tack-loans/l1/return", expect.objectContaining({ condition: "damaged", returned_at: null })));
   window.confirm = jest.fn(() => true);
-  fireEvent.click(screen.getByText("Ready to lend"));
+  fireEvent.click(screen.getByText("Ready to Lend"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/tack-loans/l2/review", { outcome: "ready" }));
 });
 
@@ -91,9 +91,9 @@ test("corrects a recorded return with a reason and shows the original", async ()
   api.post.mockResolvedValue({ data: {} });
   ui();
   expect(await screen.findByTestId("tack-loan-correction-l3-0")).toHaveTextContent("was As lent, now Damaged");
-  fireEvent.click(screen.getByText("Correct return"));
+  fireEvent.click(screen.getByText("Correct Return"));
   fireEvent.change(screen.getByLabelText("Why"), { target: { value: "Checked again" } });
-  fireEvent.click(screen.getByText("Record correction"));
+  fireEvent.click(screen.getByText("Record Correction"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/tack-loans/l3/corrections",
     expect.objectContaining({ version: 2, reason: "Checked again" })));
 });
@@ -124,7 +124,7 @@ test("a client claim the item's record does not carry is shown, not lent", async
     ownership_unresolved: true, lend_blocked: "its owner is not recorded on the item" }));
   ui();
   expect(await screen.findByTestId("tack-loan-item-eq1")).toHaveTextContent("Owner not recorded on the item");
-  expect(screen.queryByText("Allow lending")).toBeNull();
+  expect(screen.queryByText("Allow Lending")).toBeNull();
 });
 
 // The Equipment page asks for a new reading when its own list changes (9 Dec 2026, B24/B26 re-check).

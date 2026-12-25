@@ -46,7 +46,7 @@ export default function HorseRelationshipsPanel({ horseId, showUnavailable = fal
     return (
       <p className="text-sm text-equine-inkMuted" data-testid="horse-relationships-failed">
         This horse&apos;s relationships couldn&apos;t be loaded.{" "}
-        <button type="button" className="underline min-h-[44px]" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+        <button type="button" className="underline min-h-[44px]" onClick={() => setAttempt((n) => n + 1)}>Try Again</button>
       </p>
     );
   }

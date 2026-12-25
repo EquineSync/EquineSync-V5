@@ -23,16 +23,16 @@ export default function Account() {
     () => activeBarn.get() || user?.barn_id || user?.primary_barn_id);
   return (
     <div data-testid="account-page">
-      <PageHeader eyebrow="Your account" title="Account" subtitle="Manage your sign-in and security." />
+      <PageHeader eyebrow="Your Account" title="Account" subtitle="Manage your sign-in and security." />
       <Card>
-        <h2 className="font-display text-2xl">Sign-in details</h2>
+        <h2 className="font-display text-2xl">Sign-In Details</h2>
         <p className="mt-2 break-words">{user?.email || "Email not provided"}</p>
         <p className="mt-2 text-sm text-equine-inkMuted">View your identity and role details in <Link to="/profile" className="underline">My Profile</Link>.</p>
       </Card>
       <Card className="mt-6">
-        <h2 className="font-display text-2xl">Private drafts</h2>
+        <h2 className="font-display text-2xl">Private Drafts</h2>
         <p className="mt-2 text-sm text-equine-inkMuted">Export saved input or recover a recently discarded draft.</p>
-        <Link to="/account/private-drafts" className="btn-secondary inline-flex mt-4">Review private drafts</Link>
+        <Link to="/account/private-drafts" className="btn-secondary inline-flex mt-4">Review Private Drafts</Link>
       </Card>
       {user?.id && <GoogleAccountAction key={user.id} accountId={user.id} />}
       <SessionsCard />
@@ -40,10 +40,10 @@ export default function Account() {
       <ReferralCard />
       <CalendarConnectionCleanup key={JSON.stringify([user?.id, barn, user?.role, user?.platform_role])} />
       {!isMinorAccount(user) && !riderAgeUnknown(user) && <Card className="mt-6" data-testid="account-subscription">
-        <h2 className="font-display text-2xl">EquineSync subscription</h2>
+        <h2 className="font-display text-2xl">EquineSync Subscription</h2>
         {canAccessSubscriptionBilling(user) ? <>
           <p className="mt-2 text-sm text-equine-inkMuted">View your current plan and available subscription management options.</p>
-          <Link to="/billing/subscription" className="btn-primary inline-flex mt-4">Manage EquineSync subscription</Link>
+          <Link to="/billing/subscription" className="btn-primary inline-flex mt-4">Manage EquineSync Subscription</Link>
         </> : <p className="mt-2 text-sm text-equine-inkMuted">Subscription management is not available for your current role. <Link to="/support" className="underline">Contact support</Link> for help with your account.</p>}
       </Card>}
     </div>

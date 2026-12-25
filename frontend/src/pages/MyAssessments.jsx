@@ -45,7 +45,7 @@ export default function MyAssessments() {
 }
 
 function LevelsAchieved({ data }) {
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-6" aria-label="Levels Achieved">
+  return <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-6" aria-label="Levels Achieved">
     <h2 className="font-display text-2xl text-equine-ink">Levels Achieved</h2>
     {data.levels_achieved.length === 0 ? <p className="mt-3">No levels achieved yet.</p>
       : <ul className="mt-3 space-y-2">{data.levels_achieved.map((row) =>
@@ -58,7 +58,7 @@ function LevelsAchieved({ data }) {
 function FullRecord({ data }) {
   const current = (data?.assessments || []).filter((row) => row.current);
   return <>
-    <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Standing">
+    <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Standing">
       <h2 className="font-display text-2xl text-equine-ink">Standing</h2>
       {(data?.standing || []).length === 0 ? <p className="mt-3">Nothing has been assessed yet.</p>
         : <ul className="mt-3 space-y-2">{data.standing.map((row) =>
@@ -70,7 +70,7 @@ function FullRecord({ data }) {
             </ul>}
           </li>)}</ul>}
     </section>
-    <section className="bg-white border border-equine-hairline rounded-2xl p-6" aria-label="Assessments">
+    <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-6" aria-label="Assessments">
       <h2 className="font-display text-2xl text-equine-ink">Assessments</h2>
       {current.length === 0 ? <p className="mt-3">No assessments yet.</p> : <ul className="mt-3 space-y-4">
         {current.map((row) => <li key={row.id} className="border border-equine-hairline rounded-xl p-4">

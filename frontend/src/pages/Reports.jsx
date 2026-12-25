@@ -81,8 +81,8 @@ export default function Reports() {
             <Card hover={false} className="lg:col-span-3">
               <div className="flex items-center justify-between mb-4">
                 <div>
-                  <div className="label-eyebrow">Step funnel</div>
-                  <h3 className="font-display text-2xl text-equine-ink mt-1">Where users complete & where they stall</h3>
+                  <div className="label-eyebrow">Step Funnel</div>
+                  <h3 className="font-display text-2xl text-equine-ink mt-1">Where Users Complete & Where They Stall</h3>
                 </div>
               </div>
               <Funnel funnel={health.funnel} totalSetups={Math.max(1, health.total_setups)} />
@@ -98,8 +98,8 @@ export default function Reports() {
             <Card hover={false} className="lg:col-span-2">
               <div className="flex items-start justify-between gap-3 mb-4">
                 <div>
-                  <div className="label-eyebrow">Automated outreach</div>
-                  <h3 className="font-display text-2xl text-equine-ink mt-1">Nudge stalled users</h3>
+                  <div className="label-eyebrow">Automated Outreach</div>
+                  <h3 className="font-display text-2xl text-equine-ink mt-1">Nudge Stalled Users</h3>
                   <p className="text-sm text-equine-inkMuted mt-1">Auto-runs daily. Manual override below.</p>
                 </div>
               </div>
@@ -144,12 +144,12 @@ export default function Reports() {
 
               <button onClick={runNudges} disabled={running || loading || candidates.length === 0} data-testid="run-nudges"
                 className="btn-primary w-full inline-flex items-center justify-center gap-2 disabled:opacity-50">
-                <Send className="w-4 h-4" /> {running ? "Sending…" : `Send reminder${candidates.length === 1 ? "" : "s"}`}
+                <Send className="w-4 h-4" /> {running ? "Sending…" : `Send Reminder${candidates.length === 1 ? "" : "s"}`}
               </button>
 
               {lastRun && (
                 <div className="mt-4 p-3 rounded-lg bg-equine-soft border border-equine-graphite/40" data-testid="last-run">
-                  <div className="label-eyebrow mb-2">Last run</div>
+                  <div className="label-eyebrow mb-2">Last Run</div>
                   <div className="text-sm text-equine-inkMuted space-y-0.5">
                     <div className="flex justify-between"><span>Sent</span><span className="text-equine-ink font-medium">{lastRun.sent}</span></div>
                     <div className="flex justify-between"><span>Skipped (cooldown / sandbox)</span><span className="text-equine-inkMuted">{lastRun.skipped}</span></div>
@@ -171,7 +171,7 @@ export default function Reports() {
 
           {/* Invite breakdown */}
           <Card hover={false} className="mt-6">
-            <h3 className="font-display text-2xl text-equine-ink mb-4">Invitation pipeline</h3>
+            <h3 className="font-display text-2xl text-equine-ink mb-4">Invitation Pipeline</h3>
             <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
               <InviteStat label="Total sent" value={health.invites.total} />
               <InviteStat label="Accepted" value={health.invites.accepted} tone="sage" />

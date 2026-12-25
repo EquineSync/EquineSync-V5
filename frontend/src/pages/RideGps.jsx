@@ -106,7 +106,7 @@ export default function RideGps() {
       ) : records.length === 0 ? (
         <Empty>
           <Route strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No rides logged yet</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No rides logged yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Type in a ride's distance and time. You can add a link to it too.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="ride-gps-empty-add">
             <Plus className="w-4 h-4" /> Add First Ride
@@ -163,7 +163,7 @@ export default function RideGps() {
 }
 
 const Metric = ({ label, value, compact }) => (
-  <div className={`${compact ? "p-3" : "p-4"} rounded-lg border border-equine-cloud bg-white/70`}>
+  <div className={`${compact ? "p-3" : "p-4"} rounded-lg border border-equine-cloud bg-equine-surface/70`}>
     <div className="label-eyebrow-muted mb-1">{label}</div>
     <div className={`${compact ? "text-2xl" : "text-4xl"} font-display text-equine-ink leading-none`}>{value}</div>
   </div>

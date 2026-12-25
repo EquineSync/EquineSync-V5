@@ -65,7 +65,7 @@ function DownloadWorkspace() {
           if (!current()) return;
           if (!Array.isArray(list?.items)) throw new Error("Invalid settings list");
           setSaved(list.items); setListSettled(true);
-        }).catch(() => { if (current()) { setSaved(null); setListSettled(true); setError("Saved report settings could not be loaded. Refresh report downloads."); } });
+        }).catch(() => { if (current()) { setSaved(null); setListSettled(true); setError("Saved report settings could not be loaded. Refresh Report Downloads."); } });
       }
     }).catch(() => { if (current()) setError("Report downloads could not be loaded. Try again."); });
     return () => { mounted = false; };
@@ -88,7 +88,7 @@ function DownloadWorkspace() {
       try { detail = JSON.parse(await blobText(data))?.detail; } catch { detail = undefined; }
     }
     if (err?.response?.status === 404 && offOn404 && (detail === undefined || detail === "Not found")) {
-      return "Report settings are not available right now. Refresh report downloads.";
+      return "Report settings are not available right now. Refresh Report Downloads.";
     }
     return typeof detail === "string" && detail.length <= 200 ? detail : fallback;
   };
@@ -169,15 +169,15 @@ function DownloadWorkspace() {
   };
 
   return <section className="mb-8 rounded-2xl border border-equine-hairline bg-white p-5" aria-labelledby="report-downloads-title">
-    <h2 id="report-downloads-title" className="font-display text-3xl text-equine-ink">Report downloads</h2>
+    <h2 id="report-downloads-title" className="font-display text-3xl text-equine-ink">Report Downloads</h2>
     <p className="mt-2 text-sm text-equine-inkMuted">Download records for the current facility. Each file includes only sources your account can read.</p>
     {locked ? <p role="status" className="mt-3">Report downloads are locked. Reopen after signing in.</p>
       : <>
         <p>Use a status or category to narrow the records in your file.</p>
         <label>Status <input value={status} maxLength={120} disabled={Boolean(busy)} onChange={(event) => { setStatus(event.target.value); clearPreviews(); }} /></label>
         <label>Category <input value={category} maxLength={120} disabled={Boolean(busy)} onChange={(event) => { setCategory(event.target.value); clearPreviews(); }} /></label>
-        <button type="button" disabled={Boolean(busy)} onClick={() => { setStatus(""); setCategory(""); clearPreviews(); }}>Clear report filters</button>
-        <button type="button" className="btn-secondary mt-3" disabled={Boolean(busy)} onClick={() => setReload((value) => value + 1)}>Refresh report downloads</button>
+        <button type="button" disabled={Boolean(busy)} onClick={() => { setStatus(""); setCategory(""); clearPreviews(); }}>Clear Report Filters</button>
+        <button type="button" className="btn-secondary mt-3" disabled={Boolean(busy)} onClick={() => setReload((value) => value + 1)}>Refresh Report Downloads</button>
         {error && <p role="alert" className="mt-3">{error}</p>}
         {message && <p role="status" className="mt-3">{message}</p>}
         {!families && !error && <p role="status" className="mt-3">Loading report downloads…</p>}

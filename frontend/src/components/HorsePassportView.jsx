@@ -11,7 +11,7 @@ import { Card, StatusPill } from "./Primitives";
 // a passport section on screen, so a link to it is never offered for nothing.
 // A change of `reread` reads again in place: the passport on screen stays until
 // the new answer, so the section, its link and a #passport landing hold. A new
-// horse, purpose or Try again starts empty.
+// horse, purpose or Try Again starts empty.
 const REFUSED = new Set([403, 404, 422]);
 
 const LABELS = {
@@ -62,7 +62,7 @@ export default function HorsePassportView({ horseId, purpose = "owner_view", onS
       <div role="alert" className="text-sm text-equine-inkMuted flex items-center gap-3 flex-wrap">
         The passport could not be loaded.
         <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setAttempt((n) => n + 1)}
-          data-testid="horse-passport-retry">Try again</button>
+          data-testid="horse-passport-retry">Try Again</button>
       </div>
     </Card>
   );

@@ -11,7 +11,7 @@ import { dayLabel, errorText, useRequestIds } from "../lib/riderAssessments";
 // archive items, and reply to what the family reports. The server decides who may keep which rider's list. A reply
 // goes to the family only when the person ticks the box, each time.
 const TEXT_LIMIT = 1000;
-const input = "block mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-sm min-h-[40px]";
+const input = "block mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink text-sm min-h-[40px]";
 const CHANGED = new Set(["item_changed", "response_changed", "no_change"]);
 const UNCONFIRMED = "We couldn't confirm this was saved. Check the list before saving again.";
 const lostAnswer = (err) => !err?.response || err.response.status >= 500;
@@ -120,7 +120,7 @@ function List({ view, riderId, reload, requestConfig }) {
   return <div className="space-y-5">
     <AddItem riderId={riderId} onSaved={reload} requestConfig={requestConfig} />
     <Card>
-      <h2 className="font-display text-2xl text-equine-ivory">On the List</h2>
+      <h2 className="font-display text-2xl text-equine-ink">On the List</h2>
       {notice && <p role="status" className="mt-2 text-sm">{notice}</p>}
       {active.length === 0 && <p className="mt-2 text-sm">No practice items are on the list.</p>}
       {/* One flat list for both groups: an item archived or restored by someone else keeps an open edit or reply. */}
@@ -135,7 +135,7 @@ function List({ view, riderId, reload, requestConfig }) {
           </Item>
         </li>),
         ...(archived.length > 0 ? [<li key="archived-heading">
-          <h2 className="font-display text-2xl text-equine-ivory">Archived</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Archived</h2>
           <p className="mt-1 text-sm text-equine-inkMuted">The family's list doesn't show these items. Their earlier reports still show the words they were made against.</p>
         </li>] : []),
         ...archived.map((item) => <li key={item.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`practice-item-${item.id}`}>
@@ -146,7 +146,7 @@ function List({ view, riderId, reload, requestConfig }) {
       ]}</ul>
     </Card>
     {(view.observed_lessons || []).length > 0 && <Card>
-      <h2 className="font-display text-2xl text-equine-ivory">Completed Lessons</h2>
+      <h2 className="font-display text-2xl text-equine-ink">Completed Lessons</h2>
       <ul className="mt-2 text-sm list-disc pl-5">{view.observed_lessons.map((lesson) => <li key={lesson.id}>
         {barnTime(lesson.start_time, view.barn_timezone, LESSON_TIME, "Not recorded")}{lesson.trainer_name ? ` with ${lesson.trainer_name}` : ""}
       </li>)}</ul>
@@ -180,7 +180,7 @@ function Item({ media, item, reports, busy, change, reload, setNotice, requestCo
         <button type="button" className="btn-secondary" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
       </div>
     </div> : <>
-      <p className="text-equine-ivory">{item.text}</p>
+      <p className="text-equine-ink">{item.text}</p>
       <button type="button" className="underline text-sm" disabled={busy} onClick={open}>Edit</button>
     </>}
     {item.ai_drafted && <p className="text-sm text-equine-inkMuted" data-testid={`practice-ai-${item.id}`}>
@@ -274,7 +274,7 @@ function AddItem({ riderId, onSaved, requestConfig }) {
     } finally { setBusy(false); }
   };
   return <Card>
-    <h2 className="font-display text-2xl text-equine-ivory">Add an Item</h2>
+    <h2 className="font-display text-2xl text-equine-ink">Add an Item</h2>
     <label className="text-sm block mt-2">Item<textarea className={input} rows={2} maxLength={TEXT_LIMIT} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
     <button type="button" className="btn-primary mt-3" disabled={busy || !text.trim()} onClick={save}>Add to the List</button>
     {message && <p role="status" className="mt-2 text-sm">{message}</p>}

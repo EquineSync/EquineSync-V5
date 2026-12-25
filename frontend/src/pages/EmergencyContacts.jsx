@@ -100,7 +100,7 @@ export default function EmergencyContacts() {
       ) : records.length === 0 ? (
         <Empty>
           <ShieldAlert strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No emergency contacts</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No emergency contacts</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add a contact, phone number, and horse association.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="emergency-empty-add">
             <Plus className="w-4 h-4" /> Add First Contact
