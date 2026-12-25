@@ -11,9 +11,10 @@ manager) and each horse's assigned trainer (C79), never anyone the horse's
 owner removed (FD-27). Barn management or a trainer acknowledges a miss with
 what was done about it.
 
-G-122: a task is recorded missed only while no closing record is stored for it, even one whose task's status is not
-yet written; the stamp and the miss row are one transaction. A miss owes its notices until everyone is told: a sweep
-that stops part way leaves the rest to a later sweep, which tells each person not yet told, once.
+G-122: a task is recorded missed only while no closing record is stored for it when the claim reads, even one whose
+task's status is not yet written; the stamp, the miss row and its notices-owed row are one transaction. A miss owes its
+notices until everyone is told: a sweep that stops part way leaves the rest to a later sweep, which tells each person
+not yet told, once, unless the miss has been acknowledged since.
 
 Stall rest: an order with a reason, restrictions and a review date; the
 horse's status becomes stall_rest for its duration and the order is history
@@ -39,8 +40,9 @@ LIVE_TASK_STATUSES = ["scheduled", "due", "overdue", "in_progress"]
 # G-092: deleting a plan (task_engine.delete_template) cancels each live instance and stamps it here with the moment.
 PLAN_DELETED_FIELD = "plan_deleted_at"
 MISS_GRACE_MINUTES = 60
-# G-122: a miss whose notices are not all written carries this mark, cleared once everyone is told.
-NOTICES_OWED_FIELD = "notices_owed"
+# G-122: a miss whose notices are not all written has a row in care_miss_notices_owed (its id, barn, tenant and
+# moment), removed once everyone is told. The mark is kept off the miss row, which its readers and the acknowledge
+# editor hold whole (core/care_editor_commands), so telling never changes the miss row.
 # G-122: a later sweep takes up a miss still owing notices once it is this old. Sooner, the sweep that recorded it may
 # still be telling, and two sweeps must never both tell one miss.
 RESUME_AFTER_MINUTES = 10
@@ -78,8 +80,9 @@ def miss_id(task_id: str) -> str:
 
 
 def _notice_id(barn_id: str, user_id: str, missed_at: str, ids: List[str]) -> str:
-    """One notice's id, fixed by its reader and the misses it tells (G-122): writing it again finds it stored."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, "|".join(["care.missed", barn_id, user_id, missed_at, *ids])))
+    """One notice's id, fixed by its reader and the misses it tells, in any order (G-122): writing it again finds it
+    stored."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "|".join(["care.missed", barn_id, user_id, missed_at, *sorted(ids)])))
 
 
 # C79 (founder, 3 Nov 2026): who hears that care was missed, besides each horse's assigned trainer. The same set as
@@ -108,10 +111,11 @@ def _owed() -> Dict[str, Any]:
 
 
 async def _claim(db, task: Dict[str, Any], tenant_id: str, stamp: str) -> Optional[Dict[str, Any]]:
-    """Stamp a task missed and write its miss row, in one transaction (G-122), while it is still owed (_owed) and no
-    closing record is stored for it. A closing record is stored before its task's status is written
-    (task_engine.TaskEngine.complete_task), so the status alone can still read owed. A part-given record or a voided
-    one closes nothing (care_task_outcomes.canonical_filter, as the status is settled). None: not claimed."""
+    """Stamp a task missed and write its miss row and notices-owed row, in one transaction (G-122), while it is still
+    owed (_owed) and no closing record is stored for it when the claim reads. A closing record is stored before its
+    task's status is written (task_engine.TaskEngine.complete_task), so the status alone can still read owed. A
+    part-given record or a voided one closes nothing (care_task_outcomes.canonical_filter, as the status is settled).
+    None: not claimed."""
     from core.care_task_outcomes import canonical_filter
     miss = {
         "id": miss_id(task["id"]),
@@ -126,7 +130,6 @@ async def _claim(db, task: Dict[str, Any], tenant_id: str, stamp: str) -> Option
         "assignee_user_id": task.get("assignee_user_id"),
         "missed_at": stamp,
         "acknowledged_at": None,
-        NOTICES_OWED_FIELD: True,
     }
 
     async def work(session):
@@ -141,6 +144,9 @@ async def _claim(db, task: Dict[str, Any], tenant_id: str, stamp: str) -> Option
         if not claimed.matched_count:   # another sweep stamped it first, or since the read it is no longer owed
             return None
         await db.care_misses.insert_one({"_id": miss["id"], **miss}, session=session)
+        await db.care_miss_notices_owed.insert_one(
+            {"_id": miss["id"], "id": miss["id"], "tenant_id": tenant_id, "barn_id": task.get("barn_id"),
+             "missed_at": stamp}, session=session)
         return miss
 
     async with await db.client.start_session() as session:
@@ -148,19 +154,21 @@ async def _claim(db, task: Dict[str, Any], tenant_id: str, stamp: str) -> Option
             return await session.with_transaction(work, read_concern=ReadConcern("snapshot"),
                                                   write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
         except DuplicateKeyError:   # its miss row is already written
+            _log.warning("care: a task owed care already has its miss row; it is left as it is")
             return None
 
 
 async def _told(db, people: List[str], ids: List[str]) -> Dict[str, set]:
-    """Which of these misses each person was already told of, by an earlier sweep's notices (miss_ids); a guardian's
-    copy counts for the person it is for."""
+    """Which of these misses each person was already told of, by their own notice from an earlier sweep (miss_ids).
+    A guardian's copy (C47) does not count: it is written before the person's own row, so a copy can be stored while
+    their own row is not, and telling them again writes the same copy, by its fixed id, not a second one."""
     rows = await db.notifications.find(
-        {"event_type": "care.missed", "miss_ids": {"$in": ids},
-         "$or": [{"user_id": {"$in": people}}, {"guardian_copy_for": {"$in": people}}]},
-        {"_id": 0, "user_id": 1, "guardian_copy_for": 1, "miss_ids": 1}).to_list(None)
+        {"event_type": "care.missed", "miss_ids": {"$in": ids}, "user_id": {"$in": people},
+         "guardian_copy_for": {"$exists": False}},
+        {"_id": 0, "user_id": 1, "miss_ids": 1}).to_list(None)
     told: Dict[str, set] = {}
     for row in rows:
-        told.setdefault(row.get("guardian_copy_for") or row.get("user_id"), set()).update(row.get("miss_ids") or [])
+        told.setdefault(row["user_id"], set()).update(row.get("miss_ids") or [])
     return told
 
 
@@ -223,41 +231,57 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
     `grace_minutes` ago, write its miss row, and tell barn management and
     each horse's trainer once (C79). Idempotent: a task is stamped once, even
     by two sweeps at the same time, and only while it is still owed and no
-    closing record is stored, so a closing record that lands first leaves no
-    miss (G-122). A miss earlier sweeps did not finish telling, and at least
-    RESUME_AFTER_MINUTES old, is told first, to each person not yet told. The
-    loop sweeps the tenant; a person running it now sweeps only their own barn
-    (barn_id). A write that fails is left to the next sweep; the first such
-    failure is raised once the rest is done."""
+    closing record is stored when its claim reads, so a closing record stored
+    first leaves no miss (G-122). A miss earlier sweeps did not finish telling,
+    and at least RESUME_AFTER_MINUTES old, is told first, to each person not
+    yet told; one acknowledged since owes nothing more. The loop sweeps the
+    tenant; a person running it now sweeps only their own barn (barn_id). A
+    write that fails is left to the next sweep, and the first such failure is
+    raised once the rest is done; a read that fails raises at once."""
     now = now or _now()
     cutoff = _iso(now - timedelta(minutes=grace_minutes))
     query = {"tenant_id": tenant_id, "missed_at": None, "window_end": {"$lt": cutoff}, **_owed()}
-    owed = {"tenant_id": tenant_id, NOTICES_OWED_FIELD: True,
-            "missed_at": {"$lt": _iso(now - timedelta(minutes=RESUME_AFTER_MINUTES))}}
+    owed = {"tenant_id": tenant_id, "missed_at": {"$lt": _iso(now - timedelta(minutes=RESUME_AFTER_MINUTES))}}
     if barn_id is not None:
         query["barn_id"] = barn_id
         owed["barn_id"] = barn_id
     failures: List[BaseException] = []
-    try:   # its rows are written in a transaction, which needs the collection to exist first
-        await db.create_collection("care_misses", check_exists=False)
-    except CollectionInvalid:
-        pass
-    except OperationFailure as error:
-        if error.code != 48:   # NamespaceExists
-            raise
-    earlier = await db.care_misses.find(owed, {"_id": 0}).sort([("missed_at", 1), ("scheduled_at", 1)]).to_list(2000)
+    for name in ("care_misses", "care_miss_notices_owed"):   # written in a transaction: each must exist first
+        try:
+            await db.create_collection(name, check_exists=False)
+        except CollectionInvalid:
+            pass
+        except OperationFailure as error:
+            if error.code != 48:   # NamespaceExists
+                raise
+    marks = await db.care_miss_notices_owed.find(owed, {"_id": 0, "id": 1}).sort("missed_at", 1).to_list(2000)
+    earlier: List[Dict[str, Any]] = []
+    if marks:
+        found = await db.care_misses.find({"id": {"$in": [m["id"] for m in marks]}}, {"_id": 0}).to_list(len(marks))
+        # A miss acknowledged since owes nothing more: its notice would ask for an acknowledgement already given.
+        earlier = sorted((m for m in found if not m.get("acknowledged_at")),
+                         key=lambda m: (m["missed_at"], m.get("scheduled_at") or ""))
+        settled = sorted({m["id"] for m in marks} - {m["id"] for m in earlier})
+        if settled:
+            try:
+                await db.care_miss_notices_owed.delete_many({"id": {"$in": settled}})
+            except PyMongoError as error:
+                failures.append(error)
     rows = await db.tasks.find(query, {"_id": 0}).sort("scheduled_at", 1).to_list(2000)
     claimed: List[Dict[str, Any]] = []
     stamp = _iso(now)
+    unclaimed = 0
     for task in rows:
         try:
             miss = await _claim(db, task, tenant_id, stamp)
         except PyMongoError as error:
-            _log.warning("care: the missed-care claim of a task failed; the next sweep tries it again")
             failures.append(error)
+            unclaimed += 1
             continue
         if miss is not None:
             claimed.append(miss)
+    if unclaimed:
+        _log.warning("care: %d missed-care claims failed; the next sweep tries them again", unclaimed)
     batches: Dict[tuple, List[Dict[str, Any]]] = {}
     for resumed, misses in ((True, earlier), (False, claimed)):   # earlier sweeps' first
         for miss in misses:
@@ -265,8 +289,7 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
     for (barn, missed_at, resumed), misses in batches.items():
         if await _tell(db, barn, missed_at, misses, now, resumed=resumed, failures=failures):
             try:
-                await db.care_misses.update_many({"id": {"$in": [m["id"] for m in misses]}},
-                                                 {"$set": {NOTICES_OWED_FIELD: False}})
+                await db.care_miss_notices_owed.delete_many({"id": {"$in": [m["id"] for m in misses]}})
             except PyMongoError as error:
                 failures.append(error)
         else:
