@@ -43,8 +43,10 @@ async def adults(db, *uids):
 
 async def published(db, uid="vet-1", name=NAME):
     """The provider's listing, published the way the directory publishes one: their draft, their submit, a reviewer's
-    decision. Its phone is kept private."""
+    decision. Its phone is kept private. The provider is on the Provider plan, as a listing needs (FF-27-R001)."""
     from core import provider_directory as pd
+    await db.users.update_one({"id": uid}, {"$set": {"subscription_plan_code": "service_provider_premium",
+                                                     "subscription_status": "active"}})
     provider = await db.users.find_one({"id": uid}, {"_id": 0})
     fields = {"display_name": {"value": name, "public": True}, "services": {"value": ["Lameness exams"], "public": True},
               "phone": {"value": PRIVATE_PHONE, "public": False}}
@@ -174,6 +176,41 @@ def test_a_listing_the_directory_does_not_show_is_refused_and_nothing_is_stored(
         r = await send(api, request_id="share-0005", to_user_id="owner-1")
         assert r.status_code == 200, r.text
         assert "shared_listing_id" not in (await stored(db))[0]
+    on(scenario)
+
+
+def test_a_share_follows_the_providers_plan_as_the_directory_does(on):
+    """FF-27-R001 (#2316): the directory shows a listing only while its provider is on the Provider plan, the trial
+    included. A share follows: off the plan, a new share is refused and a stored one reads the sentence; on a trial it
+    shows again."""
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        lid = await published(db)
+        api = as_("trainer-1")
+        sent = await send(api, request_id="share-plan1", to_user_id="owner-1", participant_user_ids=["owner-1"],
+                          visibility="owner_visible", shared_listing_id=lid)
+        assert sent.status_code == 200, sent.text
+        mid = sent.json()["id"]
+
+        async def card():
+            owner = await read_as(as_("owner-1"), "/api/messages/conversation", conversation_id=mid)
+            return owner["messages"][0]["shared_listing"]
+        assert await card() == shown(lid)
+        # The plan lapses: the stored share reads the one sentence, and a new one is refused with nothing stored.
+        await db.users.update_one({"id": "vet-1"}, {"$set": {"subscription_status": "canceled"}})
+        assert await card() == HIDDEN
+        assert (await staff_row(as_("trainer-1"), mid))["shared_listing"] == HIDDEN
+        refused = await send(api, request_id="share-plan2", to_user_id="owner-1", shared_listing_id=lid)
+        assert (refused.status_code, refused.json()) == (
+            422, {"detail": "That listing isn't in the directory now, so it can't be shared."}), refused.text
+        assert [m["id"] for m in await stored(db)] == [mid]
+        # On a trial of the plan the directory shows the listing again, and so does the share.
+        await db.users.update_one({"id": "vet-1"}, {"$unset": {"subscription_plan_code": "", "subscription_status": ""}})
+        await db.subscriptions.insert_one({"id": "sub-d5-trial", "owner_user_id": "vet-1",
+                                           "plan_tier_code": "service_provider_premium", "status": "trialing"})
+        assert await card() == shown(lid)
+        again = await send(api, request_id="share-plan3", to_user_id="owner-1", shared_listing_id=lid)
+        assert again.status_code == 200, again.text
     on(scenario)
 
 
