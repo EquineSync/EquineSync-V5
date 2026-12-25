@@ -547,3 +547,9 @@ def test_a_shared_task_still_names_barn_staff_and_the_reader(monkeypatch, named_
 def test_a_task_on_her_horse_alone_names_whoever_did_it_as_before(monkeypatch, named_history):
     seen = _timeline(monkeypatch, _done_by("wren", horses=("h-olive",)), OLIVE, "h-olive")["done"]
     assert seen["people"] == {"by": "Wren Willowby"} and seen["actor_user_id"] == "wren"
+
+
+def test_a_lessee_reads_no_names_and_no_account_id_on_a_shared_task(monkeypatch, named_history):
+    db = _done_by("mgr-1")
+    seen = _timeline(monkeypatch, db, _as(db, "lessee"), "h-olive")["done"]
+    assert "people" not in seen and "actor_user_id" not in seen
