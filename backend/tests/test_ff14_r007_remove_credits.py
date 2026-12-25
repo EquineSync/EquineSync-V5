@@ -65,6 +65,60 @@ def test_the_trainer_removes_credits_and_the_buyer_reads_the_reason(on):
     assert audit["metadata"]["remaining_after"] == 2
 
 
+def my_lessons_row(c, purchase):
+    """The purchase as the rider's My Lessons shows it, and the whole answer's text."""
+    response = c.call("GET", "/my-lessons", role="rider")
+    rows = [row for row in ok(response)["allowances"] if row["id"] == "package:" + purchase]
+    assert len(rows) == 1, rows
+    return rows[0], response.text
+
+
+def test_my_lessons_says_how_many_credits_were_removed_and_never_why(on):
+    purchase, untouched = on.package(credits=4), on.package(credits=4)
+    ok(remove(on, purchase, credits=1))
+    row, _text = my_lessons_row(on, purchase)
+    assert (row["total"], row["remaining"], row["removed_credits"]) == (4, 3, 1)
+    ok(remove(on, purchase, credits=2))
+    row, text = my_lessons_row(on, purchase)
+    assert (row["total"], row["remaining"], row["removed_credits"]) == (4, 1, 3)
+    # Taken out, not used: no use is listed for them, and none is counted as one from before uses were listed.
+    assert row["uses"] == [] and "unlisted_credits" not in row
+    # The number alone: the reason is on the purchase, for its buyer.
+    assert REASON not in text and "credit_corrections" not in text and "credit_removals" not in text
+    assert "removed_credits" not in my_lessons_row(on, untouched)[0]
+
+
+def test_a_reader_who_did_not_buy_the_package_reads_the_same_number_and_no_reason(on):
+    purchase = on.package(credits=4)
+    ok(remove(on, purchase, credits=2))
+    on.db.trainer_package_purchases.update_one({"id": purchase}, {"$set": {"purchased_by_user_id": on.key + "-other"}})
+    row, text = my_lessons_row(on, purchase)
+    assert row["removed_credits"] == 2 and row["source"]["can_open"] is False
+    assert REASON not in text
+
+
+def test_my_lessons_still_says_it_when_every_credit_left_was_removed(on):
+    purchase = on.package(credits=2)
+    ok(remove(on, purchase, credits=2))
+    row, _text = my_lessons_row(on, purchase)
+    assert (row["remaining"], row["removed_credits"]) == (0, 2)
+
+
+def test_my_lessons_says_nothing_of_removals_while_packages_are_off(on, monkeypatch):
+    purchase = on.package(credits=4)
+    ok(remove(on, purchase, credits=2))
+    assert my_lessons_row(on, purchase)[0]["removed_credits"] == 2
+    monkeypatch.setenv("TRAINING_FEATURES", COUNTING_ON)
+    assert "removed_credits" not in my_lessons_row(on, purchase)[0]
+
+
+@pytest.mark.parametrize("held", [0, None, -1, "2", True, 1.5])
+def test_a_count_of_removals_that_is_not_a_number_of_credits_is_not_shown(on, held):
+    purchase = on.package(credits=4)
+    on.db.trainer_package_purchases.update_one({"id": purchase}, {"$set": {"removed_credits": held}})
+    assert "removed_credits" not in my_lessons_row(on, purchase)[0]
+
+
 @pytest.mark.parametrize("left, uses, unlisted", [(5, 2, 0), (4, 2, 1)], ids=["all_listed", "one_spent_before_listing"])
 def test_removed_credits_are_taken_out_and_never_counted_as_used(left, uses, unlisted):
     # Ten credits, three removed by the trainer, two uses listed. Only one spent before uses were listed is unlisted.
@@ -303,7 +357,9 @@ def test_a_notice_that_could_not_be_written_is_owed_and_written_once_later(on, m
     purchase = on.package(credits=3)
     answer = ok(remove(on, purchase, credits=1, request_id="rm-owed-once"))
     assert answer["notice"] == "owed" and notices(on) == []
-    [owed] = stored(on, purchase)["account_credit_notices_owed"]
+    held = stored(on, purchase)["account_credit_notices_owed"]
+    assert len(held) == 1, held
+    owed = held[0]
     assert owed == {"kind": "credits_removed", "correction_id": answer["correction_id"], "purchase_id": purchase,
                     "payer_user_id": on.payer, "credits": 1, "reason": REASON, "at": owed["at"]}
     counts = sweep(on)

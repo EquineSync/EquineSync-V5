@@ -74,6 +74,23 @@ def test_current_participant_and_guardian_get_only_safe_own_records(actor, expec
     asyncio.run(scenario(run))
 
 
+def test_a_guardian_who_did_not_buy_the_package_reads_how_many_credits_were_removed_and_never_why(monkeypatch):
+    monkeypatch.setenv('TRAINING_FEATURES', 'lessons,packages')
+
+    async def run(c, db, actors, holder):
+        await db.trainer_package_purchases.update_one({'id': 'p-minor'}, {'$set': {'removed_credits': 3, 'credit_corrections': [
+            {'id': 'c1', 'kind': 'removed', 'credits': 3, 'reason': 'SECRET-REASON', 'by_user_id': 'trainer', 'request_id': 'SECRET-REQUEST',
+             'at': '2026-10-01T12:00:00+00:00', 'remaining_before': 10, 'remaining_after': 7}]}})
+        holder['actor'] = actors['guardian']
+        result = await c.get('/api/my-lessons')
+        assert result.status_code == 200, result.text
+        packages = [r for r in result.json()['allowances'] if r['kind'] == 'package_credits']
+        assert [(r['id'], r['total'], r['remaining'], r.get('removed_credits')) for r in packages] == [('package:p-minor', 10, 7, 3)]
+        assert packages[0]['source']['can_open'] is False
+        assert 'SECRET' not in result.text and 'credit_corrections' not in result.text
+    asyncio.run(scenario(run))
+
+
 @pytest.mark.parametrize('actor', ['other', 'foreign', 'payer'])
 def test_unrelated_account_or_barn_or_payer_alone_has_no_operational_record(actor):
     async def run(c, db, actors, holder):

@@ -133,6 +133,9 @@ function MyLessonsWorkspace() {
                 {allowances.map((row) => <li key={row.id} className="border border-equine-hairline rounded-xl p-4">
                   <p className="font-medium">{row.label}</p>
                   {row.kind === "package_credits" ? <><p>Package credits: {row.remaining} remaining of {row.total}.</p>
+                    {/* FF-14-R007 (b): the number alone; the reason is on the purchase, for its buyer. */}
+                    {Number.isInteger(row.removed_credits) && row.removed_credits > 0 && <p className="text-sm text-equine-inkMuted" data-testid={`my-lessons-removed-${row.id}`}>
+                      {`${row.removed_credits} lesson credit${row.removed_credits === 1 ? "" : "s"} removed by your trainer.`}</p>}
                     {expiry(row) && <p className={expiry(row).expired ? "text-sm text-equine-clay" : "text-sm text-equine-inkMuted"} data-testid={`my-lessons-expiry-${row.id}`}>{expiry(row).text}</p>}</>
                     : <><p>Contract allowance: {row.count} {row.unit} {row.period === "weekly" ? "per week" : row.period === "monthly" ? "per month" : "for the contract term"}.</p>
                       {row.current_period ? <>

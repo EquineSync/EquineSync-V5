@@ -194,6 +194,18 @@ test("an expiring package says when its credits expire, and an expired one says 
   expect(screen.getByText("Package credits: 2 remaining of 5.")).toBeInTheDocument();  // the balance stays shown
 });
 
+test("a package says how many credits the trainer removed, under its count, and one with none removed says nothing", async () => {
+  const pack = (id, removed_credits) => ({ id, rider_id: "rider", kind: "package_credits", label: id, total: 10, remaining: 5, removed_credits });
+  pageRead.mockResolvedValue({ data: { ...data, allowances: [pack("two", 2), pack("one", 1), pack("none"), pack("zero", 0), pack("below", -1),
+    pack("half", 1.5), pack("words", "2")] } });
+  render(view());
+  const two = await screen.findByTestId("my-lessons-removed-two");
+  expect(two.textContent).toBe("2 lesson credits removed by your trainer.");
+  expect(two.previousElementSibling.textContent).toBe("Package credits: 5 remaining of 10.");
+  expect(screen.getByTestId("my-lessons-removed-one").textContent).toBe("1 lesson credit removed by your trainer.");
+  expect(screen.getAllByText(/removed by your trainer/)).toHaveLength(2);
+});
+
 test("the practice list shows only where the server says practice is on, for each role that reaches this page", async () => {
   for (const role of ["rider", "parent", "horse_owner"]) {
     mockUser = { id: "adult", barn_id: "barn-a", role, minor_status: "adult" };

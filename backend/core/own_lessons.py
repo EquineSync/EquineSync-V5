@@ -244,7 +244,11 @@ def _package_uses(user, row) -> Dict[str, Any]:
     # list still adds up. Counted as the purchase lists count them; None means the counts can't be read.
     unlisted = history.unlisted_credits(row, uses)
     listed = [{k: v for k, v in use.items() if k != 'at'} for use in uses] if unlisted is not None else None
+    # FF-14-R007 (b): how many credits the trainer removed, and never why. The reason is for the buyer, on the purchase
+    # (package_credit_removal.removals), and this reader may not be the buyer.
+    removed = row.get('removed_credits')
     return {'uses': listed, **({'unlisted_credits': unlisted} if unlisted else {}),
+            **({'removed_credits': removed} if type(removed) is int and removed > 0 else {}),
             'source': {'kind': 'purchase', 'name': row.get('package_name') or 'Lesson package', 'can_open': can_open,
                        **({'purchase_id': row['id']} if can_open else {})}}
 
