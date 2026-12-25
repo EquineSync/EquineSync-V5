@@ -434,8 +434,8 @@ def isolated_app_database(app_database):
 @pytest.fixture(autouse=True)
 def forget_built_indexes():
     """G-100: no set of built indexes can see an index, collection or database dropped under it, and tests drop them.
-    Forget every set registered in core/index_ready.py around each test, so no test finds an index a registered set
-    remembers for a database without it."""
+    Forget every set registered in core/index_ready.py before and after each test, so a test starts with no index a
+    registered set remembers. A test that drops one of those indexes during its run clears the sets itself."""
     from core import index_ready
 
     index_ready.forget_all()

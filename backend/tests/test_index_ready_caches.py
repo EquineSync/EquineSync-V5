@@ -1,11 +1,12 @@
 """G-100: a cache of built indexes keeps the database it built them on, not ``id(db)``, and conftest forgets every
-registered cache around each test. The Care pair (core/care_task_outcomes.py) is the first on it: the closing-claim
-index behind one closing completion per task, and the occurrence index behind one log per dose.
+registered cache around each test. The Care pair (core/care_task_outcomes.py) is registered: the closing-claim index
+behind one closing completion per task, and the occurrence index behind one log per dose.
 
 Once a test's database handle is collected, Python may hand its id to the next one. With ``id(db)`` keys that new
 database counts as indexed with no index built, so a second claim is stored where it should conflict. No cache can see
 a database dropped under it either, so conftest forgets every registered cache around each test, and a test that drops
-a database and goes on using it forgets them itself (``core.index_ready.forget_all``).
+one during its run and goes on using that database clears them itself, as the drop test here does with
+``core.index_ready.forget_all``.
 
 Real MongoDB. A conflict is checked where it is made: a second row with the same claim, or for the same dose, is refused
 (DuplicateKeyError).
@@ -107,8 +108,8 @@ def test_after_a_drop_the_same_handle_and_another_clients_each_build_both_again(
 
 
 def test_each_test_starts_with_no_built_index_remembered(client):
-    """The app's startup built both Care indexes on its own database before any test ran (TaskEngine.ensure_indexes).
-    conftest forgets them around each test, so no test finds an index remembered for a database that may no longer
-    have it."""
+    """The app's startup builds both Care indexes on its own database before the first test
+    (TaskEngine.ensure_indexes), so both sets hold that database. conftest forgets them around each test, so a test
+    starts with neither set holding a database."""
     assert outcomes._claim_index_ready == set()
     assert outcomes._med_occurrence_index_ready == set()
