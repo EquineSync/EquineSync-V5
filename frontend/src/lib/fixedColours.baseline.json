@@ -361,16 +361,8 @@
  "pages/AdminBillingDashboard.jsx": {
   "name": 1
  },
- "pages/ArenaSchedule.jsx": {
-  "white": 1,
-  "name": 1
- },
  "pages/BarnAccess.jsx": {
   "name": 5
- },
- "pages/BarnLocations.jsx": {
-  "white": 4,
-  "name": 2
  },
  "pages/BulkImport.jsx": {
   "name": 3
@@ -401,9 +393,6 @@
   "white": 3,
   "name": 7
  },
- "pages/Equipment.jsx": {
-  "name": 1
- },
  "pages/FeatureWorkspace.jsx": {
   "name": 1
  },
@@ -430,8 +419,7 @@
   "name": 1
  },
  "pages/Inventory.jsx": {
-  "white": 1,
-  "name": 4
+  "white": 1
  },
  "pages/Landing.jsx": {
   "white": 9,
@@ -443,9 +431,6 @@
  },
  "pages/Login.jsx": {
   "name": 7
- },
- "pages/Maintenance.jsx": {
-  "name": 5
  },
  "pages/MobileReadiness.jsx": {
   "white": 9
@@ -480,9 +465,6 @@
  },
  "pages/Owners.jsx": {
   "name": 5
- },
- "pages/PastureSchedule.jsx": {
-  "name": 1
  },
  "pages/PressPage.jsx": {
   "white": 3,
@@ -542,15 +524,8 @@
  "pages/StaffTasks.jsx": {
   "name": 1
  },
- "pages/StallMap.jsx": {
-  "name": 1
- },
  "pages/SubscriptionBilling.jsx": {
   "name": 1
- },
- "pages/SupplyInventory.jsx": {
-  "white": 3,
-  "name": 2
  },
  "pages/TimeClock.jsx": {
   "white": 2,

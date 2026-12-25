@@ -188,7 +188,7 @@ export default function Inventory() {
         <Card hover={false}>
           <div className="py-8 text-center" role="alert" data-testid="inventory-load-error">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
-            <div className="text-equine-ivory mb-2">Inventory unavailable</div>
+            <div className="text-equine-ink mb-2">Inventory unavailable</div>
             <div className="text-sm text-equine-inkMuted mb-3">{String(loadError)}</div>
             <button type="button" onClick={load} className="btn-secondary">Try again</button>
           </div>
@@ -196,7 +196,7 @@ export default function Inventory() {
       ) : items.length === 0 ? (
         <Empty>
           <Package strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No inventory yet</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No inventory yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add your first item to start tracking stock + reorder alerts.</div>
           <button onClick={openAdd} data-testid="inventory-empty-add" className="btn-primary inline-flex items-center gap-2">
             <Plus className="w-4 h-4" /> Add first item
@@ -218,7 +218,7 @@ export default function Inventory() {
                     className="py-3 flex items-center gap-4"
                   >
                     <div className="flex-1 min-w-0">
-                      <div className="text-equine-ivory text-[15px] truncate">{it.name}</div>
+                      <div className="text-equine-ink text-[15px] truncate">{it.name}</div>
                       <div className="text-sm text-equine-inkMuted mt-0.5 truncate">
                         {it.vendor ? `${it.vendor} · ` : ""}
                         {it.reorder_at > 0 ? `Reorder at ${fmtQuantity(it.reorder_at, it.unit)}` : "No reorder threshold"}
@@ -234,7 +234,7 @@ export default function Inventory() {
                         : <button type="button" className="text-sm underline" onClick={() => setCounting(it.id)} data-testid={`inventory-count-${it.id}`}>Record count</button>)}
                     </div>
                     <div className="text-right">
-                      <div className="font-display text-xl text-equine-ivory leading-none">
+                      <div className="font-display text-xl text-equine-ink leading-none">
                         {stockQuantityParts(it.quantity, it.unit).quantity}
                         {" "}
                         <span className="text-sm text-equine-inkMuted ml-1" data-testid={`inventory-unit-${it.id}`}>{stockQuantityParts(it.quantity, it.unit).unit}</span>
