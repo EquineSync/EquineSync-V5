@@ -12,7 +12,7 @@ import AdminTableScroll from "./AdminTableScroll";
 
 const SIGNAL_TONE = {
   healthy: "border border-equinesync-graphite/40 bg-equinesync-frost text-equinesync-graphite",
-  failing: "border border-transparent bg-equinesync-graphite text-equinesync-frost",
+  failing: "border border-transparent bg-equinesync-action text-equinesync-onAction",
   support_load: "border border-transparent bg-equinesync-lilac/40 text-equinesync-graphite",
   no_activity: "border border-transparent bg-equinesync-graphite/5 text-equinesync-graphite/75",
 };

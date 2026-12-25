@@ -38,11 +38,11 @@ export default function StepUpDialog({ onClose, onVerified, requestConfig }) {
   return (
     <AdminDialog panelTestId="admin-step-up" onClose={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center px-4"
-      backdropClassName="absolute inset-0 bg-equinesync-graphite/60"
+      backdropClassName="absolute inset-0 bg-equinesync-dark/60"
       panelClassName="relative w-full max-w-md rounded-2xl bg-equinesync-frost p-6 text-equinesync-graphite shadow-xl"
       initialFocus={() => codeBox.current}>
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-full bg-equinesync-slate flex items-center justify-center" aria-hidden="true">
+          <div className="w-10 h-10 rounded-full bg-equinesync-darkLift flex items-center justify-center" aria-hidden="true">
             <ShieldCheck className="w-5 h-5 text-equinesync-lilac" strokeWidth={1.6} />
           </div>
           <AdminDialogTitle className="font-display text-xl">Confirm your authenticator code</AdminDialogTitle>
@@ -75,7 +75,7 @@ export default function StepUpDialog({ onClose, onVerified, requestConfig }) {
               <button type="button" onClick={onClose} data-testid="admin-step-up-cancel"
                       className="rounded-full px-4 py-2 text-[14px] text-equinesync-graphite/70 hover:text-equinesync-graphite">Not now</button>
               <button type="submit" disabled={!code.trim() || busy} data-testid="admin-step-up-submit"
-                      className="rounded-full bg-equinesync-slate px-5 py-2 text-[14px] text-equinesync-frost disabled:opacity-50">
+                      className="rounded-full bg-equinesync-slate px-5 py-2 text-[14px] text-equinesync-onAction disabled:opacity-50">
                 {busy ? "Verifying…" : "Verify"}
               </button>
             </div>
@@ -84,7 +84,7 @@ export default function StepUpDialog({ onClose, onVerified, requestConfig }) {
         {verified && (
           <div className="mt-4 flex justify-end">
             <button type="button" onClick={onClose} data-testid="admin-step-up-done"
-                    className="rounded-full bg-equinesync-slate px-5 py-2 text-[14px] text-equinesync-frost">Done</button>
+                    className="rounded-full bg-equinesync-slate px-5 py-2 text-[14px] text-equinesync-onAction">Done</button>
           </div>
         )}
     </AdminDialog>

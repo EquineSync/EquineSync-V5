@@ -74,13 +74,14 @@ It does not wait for the new menu. Each step is its own pull request, or a few.
    `bg-white` or hex color in signed-in screens. Proof: every existing test and the screen-by-screen comparison
    show no visible change in Lilac, Blue-gray and Lagoon.
 
-   The Admin Portal's last piece of this step is its own color family. Its text, borders and menu use the
-   `equinesync-*` names (graphite, slate, frost, lilac), fixed hex values in `tailwind.config.js` that no look sets.
-   Counted 25 Dec 2026, with test files left out: 1,367 uses in 47 admin files, and 11 in `MonitoringProof.jsx` and
-   `PrivacyNudge.jsx`. After the white panels, split the family by role (text, ground, border, accent) with today's
-   hex as each fallback, so nothing changes on screen. Graphite is both text and a dark ground, so each needs its own
-   setting: at night the menu can stay dark while the text turns light. The same change makes the fixed-color test
-   count these names.
+   The Admin Portal's last piece of this step is its own color family, the `equinesync-*` names in
+   `tailwind.config.js` (1,378 uses in 49 files on 25 Dec 2026, with test files left out). One dark gray did several
+   jobs, so the names are now roles, each a look setting with its own variable (`--look-adminGraphite` and so on):
+   graphite is words, borders and faint tints; frost the page; slate the accent; lilac the quiet accent. `action`
+   and `onAction` are buttons and their words. `dark`, `darkLift` and `onDark` (the menu, the sign-in pages and the
+   shade behind a drawer) and `onLilac` stay the same in every look. `lib/adminColourRoles.test.js` refuses a name used
+   for another role's job, such as a solid graphite ground or frost words, and says which role to use. Its baseline
+   holds only `AdminLayout.jsx` and `AdminAssist.jsx`, which another open change holds; they move when it lands.
 2. **Add the Night look, not yet offered.**
    An `html[data-look="night"]` block with the colors above, and the on-dark logo in the menu. Extend
    `lib/looks.test.js` so every Night color pair is measured (4.5:1 text, 3:1 large text, icons and controls).

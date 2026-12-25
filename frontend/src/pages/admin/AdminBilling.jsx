@@ -81,7 +81,7 @@ function TabHeader({ active, onChange }) {
           data-testid={`admin-billing-tab-${key}`}
           className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[14px] tracking-wide transition-colors ${
             active === key
-              ? "bg-equinesync-graphite text-equinesync-frost"
+              ? "bg-equinesync-action text-equinesync-onAction"
               : "bg-equinesync-frost text-equinesync-graphite/70 hover:text-equinesync-graphite"
           }`}
         >
@@ -368,7 +368,7 @@ function EventsTab() {
 function StagePill({ label, value, tone }) {
   const toneCls =
     tone === "danger"
-      ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite"
+      ? "bg-equinesync-action text-equinesync-onAction border-equinesync-action"
       : tone === "warn"
       ? "bg-equinesync-lilac/40 text-equinesync-graphite border-equinesync-graphite/30"
       : "bg-equinesync-graphite/5 text-equinesync-graphite/70 border-equinesync-graphite/10";

@@ -69,7 +69,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
 
   return (
     <AdminDialog testId="admin-support-drawer" className="fixed inset-0 z-50 flex" onClose={()=>editor.guardLeave(onClose)}
-      backdropClassName="flex-1 bg-equinesync-graphite/40"
+      backdropClassName="flex-1 bg-equinesync-dark/40"
       panelAs="aside" panelClassName="w-full max-w-xl bg-equine-surface border-l border-equinesync-graphite/10 overflow-y-auto"
       initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(ticketRef)}>
         <CareEditorStatus editor={editor} /><CareEditorStatus editor={assignment} /><CareEditorStatus editor={statusEditor} />
@@ -131,7 +131,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
                             data-testid={`admin-support-status-${s}`}
                             className={`px-3 py-1.5 rounded-lg text-[14px] border ${
                               s === ticket.status
-                                ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite"
+                                ? "bg-equinesync-action text-equinesync-onAction border-equinesync-action"
                                 : "border-equinesync-graphite/15 text-equinesync-graphite/80 hover:bg-equinesync-frost disabled:opacity-40"
                             }`}>{s}</button>
                   ))}
@@ -150,7 +150,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
                          className="flex-1 px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]" />
                   <button type="button" onClick={assign} disabled={held || assignment.disabled}
                           data-testid="admin-support-assign-btn"
-                          className="px-3 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] disabled:opacity-40">
+                          className="px-3 py-2 rounded-lg bg-equinesync-action text-equinesync-onAction text-[14px] disabled:opacity-40">
                     {busy ? "…" : "Update"}
                   </button>
                 </div>
@@ -181,7 +181,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
                 <div className="mt-2 flex justify-end">
                   <button type="button" onClick={addNote} disabled={held || editor.disabled || !note.trim()}
                           data-testid="admin-support-note-submit"
-                          className="px-3 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] disabled:opacity-40">
+                          className="px-3 py-2 rounded-lg bg-equinesync-action text-equinesync-onAction text-[14px] disabled:opacity-40">
                     {busy ? "…" : "Add note"}
                   </button>
                 </div>

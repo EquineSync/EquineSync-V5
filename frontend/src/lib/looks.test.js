@@ -10,7 +10,9 @@ const css = fs.readFileSync(path.resolve(__dirname, "../index.css"), "utf8");
 const blocks = Object.fromEntries([...css.matchAll(/html\[data-look="([a-z-]+)"\] \{([^}]*)\}/g)]
   .map(([, id, body]) => [id, Object.fromEntries([...body.matchAll(/--look-([A-Za-z]+): (\d+) (\d+) (\d+);/g)]
     .map(([, name, ...channels]) => [name, channels.map(Number)]))]));
-const themed = Object.entries(colors.equine).filter(([, value]) => value.startsWith("rgb(var(--look-")).map(([name]) => name);
+const settings = (palette) => Object.values(palette).map((value) => value.match(/^rgb\(var\(--look-([A-Za-z]+),/)?.[1]).filter(Boolean);
+const ADMIN = settings(colors.equinesync);
+const themed = [...settings(colors.equine), ...ADMIN];
 // A colour as its three channels: from "#RRGGBB", or from a look setting's fallback ("rgb(var(--look-ink, 42 42 50) / ...").
 const hex = (value) => (value.startsWith("#")
   ? [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16))
@@ -96,6 +98,16 @@ test("every day look sets cards, inks, borders, navy and status colours to the s
     card: [253, 251, 255], graphite: [184, 189, 201], navy: [46, 52, 72] };
   for (const id of LOOKS.map((look) => look.id)) {
     for (const [name, channels] of Object.entries(day)) expect([id, name, blocks[id][name]]).toEqual([id, name, channels]);
+  }
+});
+
+test("every day look sets the Admin Portal's roles to the colours the portal has with no look (Night look, step 1)", () => {
+  const today = Object.fromEntries(Object.values(colors.equinesync).map((value) => [value.match(/--look-([A-Za-z]+)/)[1], hex(value)]));
+  expect(today).toEqual({ adminGraphite: [35, 39, 52], adminSlate: [46, 52, 72], adminFrost: [247, 248, 250], adminLilac: [184, 174, 207],
+    adminAction: [35, 39, 52], adminOnAction: [247, 248, 250], adminDark: [35, 39, 52], adminDarkLift: [46, 52, 72],
+    adminOnDark: [247, 248, 250], adminOnLilac: [35, 39, 52] });
+  for (const id of LOOKS.map((look) => look.id)) {
+    expect([id, Object.fromEntries(ADMIN.map((name) => [name, blocks[id][name]]))]).toEqual([id, today]);
   }
 });
 

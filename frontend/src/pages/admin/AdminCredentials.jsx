@@ -237,7 +237,7 @@ function Review({ id, onChanged }) {
             <textarea className={FIELD} rows={2} maxLength={1000} value={reopenReason} onChange={(event) => setReopenReason(event.target.value)} />
           </label>
           <button type="submit" disabled={reopenReason.trim().length < REOPEN_REASON_MIN || busy} data-testid="admin-credential-reopen-save"
-            className="px-4 py-2 rounded-lg text-[14px] bg-equinesync-graphite text-equinesync-frost disabled:opacity-50">
+            className="px-4 py-2 rounded-lg text-[14px] bg-equinesync-action text-equinesync-onAction disabled:opacity-50">
             {busy ? "Saving..." : "Reopen"}
           </button>
         </form>
@@ -247,7 +247,7 @@ function Review({ id, onChanged }) {
           {actions.map((action) => (
             <button key={action} type="button" data-testid={`admin-credential-action-${action}`}
               onClick={() => choose(action)}
-              className={`px-3 py-1.5 rounded-lg text-[14px] border ${form.action === action ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
+              className={`px-3 py-1.5 rounded-lg text-[14px] border ${form.action === action ? "bg-equinesync-action text-equinesync-onAction border-equinesync-action" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
               {ACTION_LABEL[action]}
             </button>
           ))}
@@ -288,7 +288,7 @@ function Review({ id, onChanged }) {
             </label>
           )}
           <button type="submit" disabled={!ready(form) || busy} data-testid="admin-credential-save"
-            className="px-4 py-2 rounded-lg text-[14px] bg-equinesync-graphite text-equinesync-frost disabled:opacity-50">
+            className="px-4 py-2 rounded-lg text-[14px] bg-equinesync-action text-equinesync-onAction disabled:opacity-50">
             {busy ? "Saving..." : "Save"}
           </button>
         </form>
