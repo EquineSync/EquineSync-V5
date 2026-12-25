@@ -110,12 +110,13 @@ async def settle(db, profile: Dict[str, Any], *, barn_id: Optional[str] = None) 
                                     title=f"{rider_name}'s guardian access has ended",
                                     summary=f"{rider_name} has taken over their own billing, so your guardian access "
                                             "has ended.")
-        guardian_name = _name(guardians.get(guardian), "A guardian")
+        guardian_name = _name(guardians.get(guardian), "")
+        # With no name stored (or the account gone), a sentence of its own, never "A guardian's guardian access".
+        rider_summary = (f"You've taken over your own billing, so {guardian_name}'s guardian access has ended."
+                         if guardian_name else "You've taken over your own billing, so a guardian's access has ended.")
         for rider in riders:
             await adulthood._notify(db, rider, case_id=link["id"], event_type=RIDER_EVENT, barn_id=link_barn,
-                                    title="A guardian's access has ended",
-                                    summary=f"You've taken over your own billing, so {guardian_name}'s guardian "
-                                            "access has ended.")
+                                    title="A guardian's access has ended", summary=rider_summary)
         await audit.record(action=AUDIT_ACTION, actor_email="(system)", actor_role="(system)", barn_id=link_barn,
                            resource_type="guardian_link", resource_id=link["id"],
                            metadata={"reason": REASON, "student_profile_id": profile["id"]}, _db=db)
