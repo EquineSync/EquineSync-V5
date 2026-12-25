@@ -99,6 +99,19 @@ test("C99: the preview says when the duplicate's owner comes across", async () =
   expect(await screen.findByTestId("merge-owner-comes-across")).toBeInTheDocument();
 });
 
+test("the preview names a meal whose hay instruction stays on the old profile, so nobody feeds it twice", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  const same_work = { will_end: [], older_feed_tasks: 0, check: [
+    { kind: "recurring", why: "hay_instruction_stays", meal: "morning" }, { kind: "recurring", why: "differs", title: "Hose" }] };
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [], version: "v1", same_work } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  expect(await screen.findByTestId("merge-hay-instruction-stays")).toHaveTextContent(
+    "Both profiles have a feed task for the morning meal, and one of them follows a hay instruction. The other "
+    + "profile's stays where it is, with its planned feedings. After the merge, check how this horse is fed at that meal.");
+});
+
 test("C81: the merge waits for the preview, and goes ahead if the server offers none", async () => {
   mockLoads(identity());
   const real = api.get.getMockImplementation();
@@ -181,7 +194,7 @@ test("C81: choosing a duplicate shows what the merge would move and refuse, and 
 });
 
 
-const CARE_PLAN_STAYS = "The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from \"Reconciled into this profile\" on this page.";
+const CARE_PLAN_STAYS = "The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from \"Merged Profiles\" on this page.";
 
 test.each([
   ["case B (both have a plan and history)", ["horse_care_profiles", "care_instruction_heads"]],

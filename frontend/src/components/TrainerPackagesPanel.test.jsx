@@ -1,7 +1,7 @@
 // FD-2026-09-27-37: the trainer enters what they receive and sees the
 // buyer-facing Package Price as they type; the API gets proceeds in cents.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -10,6 +10,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import TrainerPackagesPanel from "./TrainerPackagesPanel";
+import { creditLine } from "./PackageCreditHistory";
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "author", barn_id: "barn", role: "trainer" } }) }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),guardLeave:action=>action()}) }));
 
@@ -399,4 +400,25 @@ describe("expired credits held for the trainer's confirmation", () => {
     expect(screen.queryByTestId("trainer-package-sale-due-tpp_h")).toBeNull();
     expect(screen.queryByTestId("trainer-package-due-review-tpp_h")).toBeNull();
   });
+});
+
+// FF-14-R007 (a): the trainer reads, on each purchase, the lesson each credit was used on and any credit given back.
+test("each purchase opens its credit history on the purchase's barn clock", async () => {
+  const uses = [{ lesson_id: "l1", kind: "lesson", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null, returned_to: null },
+    { lesson_id: "l2", kind: "lesson", lesson_start: "2026-12-09T16:00:00+00:00", used_at: "2026-12-09T17:30:00+00:00", returned: true, returned_at: "2026-12-10T09:00:00+00:00", returned_to: "balance" }];
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"source-v1"}});
+    if (url === "/trainer/packages") return Promise.resolve({ data: [legacyPkg] });
+    if (url === "/trainer/package-purchases") return Promise.resolve({ data: [
+      { id: "tpp_h", package_name: "Consult", price: 1, status: "active", lesson_credits_total: 4, lesson_credits_remaining: 3, barn_timezone: "America/Denver", credit_uses: uses },
+      { id: "tpp_none", package_name: "Consult", price: 1, status: "active", lesson_credits_total: 4, lesson_credits_remaining: 4 },
+    ] });
+    return Promise.resolve({ data: [] });
+  });
+  render(<TrainerPackagesPanel />);
+  const history = await screen.findByTestId("trainer-package-sale-history-tpp_h");
+  expect(history).toHaveTextContent("1 credit used, 1 returned");
+  await userEvent.click(within(history).getByRole("button", { name: "Credit History" }));
+  expect(within(history).getAllByRole("listitem").map((item) => item.textContent)).toEqual(uses.map((use) => creditLine(use, "America/Denver")));
+  expect(screen.queryByTestId("trainer-package-sale-history-tpp_none")).toBeNull();
 });

@@ -32,8 +32,8 @@ test.each([[false, NOT_STARTED], [true, HELD]])("a trainer payment whose record 
    :[payable]}));
  api.post.mockRejectedValue(notRecorded(held));
  render(<TrainerPayerInvoices/>);
- await userEvent.click(await screen.findByRole('button',{name:'Review payment'}));
- await userEvent.click(await screen.findByRole('button',{name:'Continue to secure payment'}));
+ await userEvent.click(await screen.findByRole('button',{name:'Review Payment'}));
+ await userEvent.click(await screen.findByRole('button',{name:'Continue to Secure Payment'}));
  expect(await screen.findByRole('alert')).toHaveTextContent(said);
  expect(screen.getByRole('alert').textContent).toBe(said);
 });
