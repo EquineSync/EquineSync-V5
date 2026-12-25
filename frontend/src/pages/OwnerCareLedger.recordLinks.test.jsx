@@ -61,6 +61,7 @@ test("the owner's history opens vet, life and passport entries where they show, 
   expect(opens("passport")).toBe("/owner/horses/Juniper#passport");
   expect(opens("merge")).toBe("null");
   expect(opens("meds")).toBe("null");
+  expect(container.querySelector("#life-events")).not.toBeNull();
   expect(within(container.querySelector("#life-events")).getByTestId("stub-life-events")).toBeInTheDocument();
   expect(container.querySelector("#care-health")).not.toBeNull();
 });

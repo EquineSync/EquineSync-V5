@@ -90,6 +90,7 @@ test("life events open nothing while their panel is hidden, and the panel is the
   mockLifeShows = true;
   const { container } = mount();
   await screen.findByTestId("stub-life-events");
+  expect(container.querySelector("#life-events")).not.toBeNull();
   expect(within(container.querySelector("#life-events")).getByTestId("stub-life-events")).toBeInTheDocument();
 });
 

@@ -92,9 +92,9 @@ def test_staff_read_who_did_each_thing_and_who_recorded_it(client, isolated_app_
     notice = _message_notice(monkeypatch)
     assert db.task_events.count_documents({"id": notice, "subject_horse_ids": "h_star"}) == 1   # it was written
     items = _by_id(client.get(URL, headers=_headers(ADMIN, "admin")))
-    assert items["fed"]["people"] == {"by": "Ada Admin"}
-    assert items["reported"]["people"] == {"done_by": "Max Member", "recorded_by": "Ada Admin"}
-    assert items["identity-e-passport"]["people"] == {"by": "Ada Admin"}
+    assert items["fed"].get("people") == {"by": "Ada Admin"}
+    assert items["reported"].get("people") == {"done_by": "Max Member", "recorded_by": "Ada Admin"}
+    assert items["identity-e-passport"].get("people") == {"by": "Ada Admin"}
     assert "people" not in items["system"]
     assert notice not in items   # never on the staff list, so nobody on it is looked up or named
     assert items["fed"]["actor_user_id"] == ADMIN   # staff keep the account, as before
@@ -133,8 +133,8 @@ def test_the_owner_side_reads_names_while_attribution_is_on_and_never_an_identit
     _task_event(db, "fed", "2026-10-23T15:00:00+00:00")
     monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.HISTORICAL_ATTRIBUTION)
     items = _by_id(client.get(URL, headers=_headers(OWNER, "horse_owner")))
-    assert items["fed"]["people"] == {"by": "Ada Admin"}
-    assert items["identity-e-passport"]["people"] == {"by": "Ada Admin"}
+    assert items["fed"].get("people") == {"by": "Ada Admin"}
+    assert items["identity-e-passport"].get("people") == {"by": "Ada Admin"}
     assert "actor_user_id" not in items["identity-e-passport"]
     assert items["identity-e-passport"]["payload_snapshot"] == {"title": "Passport recorded"}
 
@@ -165,5 +165,5 @@ def test_a_life_fact_names_who_recorded_it_for_the_owner_side(client, isolated_a
                                     "recorded_by_user_id": OWNER})
     monkeypatch.setenv(hlc_features.ENV_VAR, f"{hlc_features.HISTORICAL_ATTRIBUTION},lifecycle_facts")
     items = _by_id(client.get(URL, headers=_headers(OWNER, "horse_owner")))
-    assert items["identity-f-birth"]["people"] == {"by": "Olive Owner"}
+    assert items["identity-f-birth"].get("people") == {"by": "Olive Owner"}
     assert "actor_user_id" not in items["identity-f-birth"]
