@@ -80,7 +80,7 @@ export default function Riders() {
                 {r.skill_level && <StatusPill tone="neutral">{r.skill_level}</StatusPill>}
               </div>
               <a href={`/rider-profile-links?rider=${encodeURIComponent(r.id)}`} className="text-sm underline">
-                Student profile link · Rider reference {r.id}
+                Student Profile Link · Rider reference {r.id}
               </a>
               {r.goals && <div className="text-sm text-equine-ink mt-1">Goal: {r.goals}</div>}
               {r.emergency_contact && <div className="text-sm text-equine-inkMuted mt-2">Emergency: {r.emergency_contact}</div>}

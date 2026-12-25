@@ -11,7 +11,7 @@ function EnrollmentForm({ programs, current, enroll }) {
   const [levelId, setLevelId] = useState("");
   const program = programs.find(p => p.program_id === pid);
   return <fieldset className="space-y-2"><legend>{current ? "Change enrollment" : "Enroll rider"}</legend>
-    <Link className="underline" to="/rider-profiles?view=programs">Create or edit rider programs</Link>
+    <Link className="underline" to="/rider-profiles?view=programs">Create or Edit Rider Programs</Link>
     {programs.length ? <>
       <label className="block">Program revision <select value={pid} onChange={e => { select(e.target.value); setLevelId(""); }}>
         <option value="">Choose a program</option>

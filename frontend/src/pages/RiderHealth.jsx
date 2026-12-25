@@ -296,7 +296,7 @@ export default function RiderHealth() {
   // after Cancel or closing the ride, so it is never made twice (FF-48-R005 PR C).
   const pending = useRef(new Map());
   // Each ride's wait for a read-back, after a saved correction, a refusal because the ride changed, or a correction with
-  // no clear answer: its "Correct the times" stays disabled until a read of that ride started after it has landed, so
+  // no clear answer: its "Correct the Times" stays disabled until a read of that ride started after it has landed, so
   // the form never pre-fills times from before (the server takes no baseline, so they could undo the change). Kept here,
   // by ride, so it outlasts the ride's draft (a failed read hides it) and its detail (closing and opening the ride makes
   // a new one). Reads of every ride are numbered from one counter as they start, so a read already on its way never

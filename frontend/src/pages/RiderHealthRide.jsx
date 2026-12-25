@@ -106,7 +106,7 @@ function Corrections({ ride }) {
   if (!list.length) return null;
   return (
     <div className="mt-3" data-testid="rider-health-corrections">
-      <p className="text-[15px] text-equine-ink font-medium">Your corrections</p>
+      <p className="text-[15px] text-equine-ink font-medium">Your Corrections</p>
       <p className="text-sm text-equine-inkMuted">The times your device recorded are kept. The ride uses your corrections, in order.</p>
       <ul className="text-sm text-equine-ink mt-1 space-y-1">
         {list.map((c) => (
@@ -339,7 +339,7 @@ export function RideDraft({ ride, canChange, onChanged, pending, readingBack, on
   return (
     <section className="mt-4 border-t border-equine-hairline pt-3" aria-labelledby={`rider-health-draft-${ride.id}`}>
       <p id={`rider-health-draft-${ride.id}`} ref={heading} tabIndex={-1} className="text-[15px] text-equine-ink font-medium">
-        Your ride, from these readings
+        Your Ride, From These Readings
       </p>
       {draftError && (
         <div className="mt-2 flex items-center gap-3 flex-wrap">
