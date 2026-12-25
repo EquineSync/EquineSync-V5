@@ -37,7 +37,7 @@ async function openPanel() {
 }
 
 const selector = () => screen.queryByRole("combobox", { name: /Select a lesson horse/ });
-const askAda = () => screen.getByRole("button", { name: "Ask for this time for Ada" });
+const askAda = () => screen.getByRole("button", { name: "Ask for This Time for Ada" });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -211,7 +211,7 @@ test("with two riders the selector follows the rider being asked for", async () 
   await user.selectOptions(screen.getByRole("combobox", { name: "Rider" }), "r2");
   expect(selector()).not.toBeInTheDocument();                     // Bea has no list with this trainer
   api.post.mockResolvedValue({ data: {} });
-  await user.click(screen.getByRole("button", { name: "Ask for this time" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][1]).toEqual(expect.objectContaining({ rider_id: "r2" }));
   expect(api.post.mock.calls[0][1]).not.toHaveProperty("horse_id");
@@ -225,7 +225,7 @@ test("a pick for one rider is not sent for another", async () => {
   await user.selectOptions(screen.getByRole("combobox", { name: "Rider" }), "r2");
   expect(screen.getByRole("combobox", { name: /Select a lesson horse/ })).toHaveValue("");
   api.post.mockResolvedValue({ data: {} });
-  await user.click(screen.getByRole("button", { name: "Ask for this time" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][1]).not.toHaveProperty("horse_id");
 });
@@ -277,7 +277,7 @@ test("a pick is cleared once its request is sent, so asking again starts with th
   await user.click(askAda());
   await screen.findByText("You've asked for this time.");
   requests = [];
-  await user.click(screen.getByRole("button", { name: "Withdraw request" }));
+  await user.click(screen.getByRole("button", { name: "Withdraw Request" }));
   await screen.findByText("Request withdrawn.");
   expect(await screen.findByRole("combobox", { name: /Select a lesson horse/ })).toHaveValue("");
 });

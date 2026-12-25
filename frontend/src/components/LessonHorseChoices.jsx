@@ -113,7 +113,7 @@ export default function LessonHorseChoices({ riders = [], horses = [] }) {
     </label>
     {notice && <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "mt-3 text-equine-ink" : "mt-3 text-equine-clay"}>{notice.text}</p>}
     {gone ? <p role="status" className="mt-3 text-equine-inkMuted">This rider is no longer current, so they have no lesson horses.</p>
-      : failed ? <div role="alert" className="mt-3">This rider's lesson horses could not be loaded. <button className="underline" type="button" onClick={() => load(chosen)}>Try again</button></div>
+      : failed ? <div role="alert" className="mt-3">This rider's lesson horses could not be loaded. <button className="underline" type="button" onClick={() => load(chosen)}>Try Again</button></div>
         : !view || !form ? <p role="status" className="mt-3">Loading lesson horses…</p>
           : <form className="mt-4" aria-label={`Lesson horses for ${riderName(view.rider_id)}`} onSubmit={(event) => { event.preventDefault(); save(); }}>
             <fieldset disabled={busy}>
@@ -135,7 +135,7 @@ export default function LessonHorseChoices({ riders = [], horses = [] }) {
               </fieldset>
               {!form.enabled && form.horse_ids.length > 0 && <p className="text-sm text-equine-inkMuted mt-2">While this is off the list is kept, and the family doesn't see it.</p>}
               {empty && <p className="text-sm text-equine-clay mt-2">Choose at least one horse, or turn this off.</p>}
-              <button className="btn-primary mt-4" type="submit" disabled={!changed || empty}>Save lesson horses</button>
+              <button className="btn-primary mt-4" type="submit" disabled={!changed || empty}>Save Lesson Horses</button>
             </fieldset>
           </form>}
   </section>;
