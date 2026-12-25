@@ -230,6 +230,7 @@ def build_router(
                         "ttl_days": ttl_days,
                     },
                 )
+                invite_holds.raise_if_render_failed(mail, send_id, invite["id"])   # C47: settled as a send that raised (unknown)
                 if mail.get("status") == "error":
                     await outbound_invites.release(db, claim)   # the provider refused it: nothing went, nothing counts
                 await invite_holds.write_send(db.invites, invite_scope, send_id, {
@@ -316,6 +317,7 @@ def build_router(
                         "ttl_days": ttl_days,
                     },
                 )
+                invite_holds.raise_if_render_failed(mail, send_id, inv["id"])   # C47: settled as a send that raised (unknown)
                 if mail.get("status") == "error":
                     await outbound_invites.release(db, claim)
                 await invite_holds.write_send(db.invites, scope, send_id, {

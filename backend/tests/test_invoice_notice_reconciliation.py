@@ -143,3 +143,30 @@ def test_actual_mailer_legacy_caller_contract_unchanged(monkeypatch):
     monkeypatch.setattr(resend.Emails,'send',timeout)
     result=asyncio.run(mailer.send('x@example.invalid','Synthetic',text='Synthetic'))
     assert result['status']=='error'
+
+
+def test_actual_mailer_render_failure_is_failed_render_failed_on_the_stored_dispatch_row(setup, monkeypatch):
+    """FF-29-R007 PR 1: a notice whose template fails to render reaches no provider and is recorded failed /
+    render_failed, never unknown. The stored dispatch row is read itself: the list view fills a pending or unknown row
+    from the saved outcomes, so a row left wrong would not show there (D02 in the first build)."""
+    import resend
+    monkeypatch.setenv('RESEND_API_KEY', 'synthetic-not-a-real-key')
+    handed = []
+    monkeypatch.setattr(resend.Emails, 'send', lambda params: handed.append(params) or {'id': 'synthetic-never-used'})
+    real = mailer._load_template
+    monkeypatch.setattr(mailer, '_load_template',
+                        lambda name: '<style>p { color: red }</style>' if name == 'barn_invoice_notice' else real(name))
+    monkeypatch.setattr(billing, 'mailer_send', mailer.send)
+    db, client, _ = setup
+    draft = create_draft(client)
+    response = client.post(f"/api/invoices/{draft['id']}/send", json={'request_id': 'render-failed'})
+    assert response.status_code == 200, response.text
+    assert [row['transport_status'] for row in db.invoice_email_dispatches.rows] == ['failed']
+    email = response.json()['delivery']['email']
+    assert (email['status'], email['failed'], email['unknown'], email['provider_accepted']) == ('failed', 1, 0, 0)
+    assert email['outcomes'] == [{'user_id': 'owner-1', 'status': 'failed', 'reason': 'render_failed'}]
+    assert db.invoice_notice_attempts.rows[0]['original_delivery']['email']['status'] == 'failed'
+    assert handed == []
+    row = client.get('/api/invoices').json()[0]
+    assert row['email_delivery']['status'] == 'not_sent' and row['last_delivery']['email']['status'] == 'failed'
+    assert row['delivery_state'] == 'sent'   # Q3: the in-app notice was made; the list pill adds "Email not sent"

@@ -4,6 +4,8 @@ which addresses those are: create and resend answer the same for every address, 
 reads "saved". A real failed send still reads as failed. With the switch off, nothing changes. Real MongoDB."""
 import uuid
 
+import pytest
+
 from core import invite_holds
 from test_c47_notice_templates import BARN, _invite_app, _world
 
@@ -252,6 +254,97 @@ def test_the_guardian_invitation_route_holds_a_minors_address_through_the_real_a
     assert minor_again["id"] == minor["id"] and adult_again["id"] == adult["id"]
     assert "held_for_guardian" not in str(minor_again)
     assert [s["status"] for s in minor_again["sends"]] == ["saved"]
+
+
+@pytest.mark.parametrize("route", ["create", "resend", "guardian"])
+def test_a_template_that_fails_to_render_reads_saved_and_stays_counted_for_an_adult_as_for_a_held_minor(
+        client, isolated_app_database, monkeypatch, caplog, route):
+    """FF-29-R007 review: the mailer answers a template that fails to render as "error" (render_failed) instead of
+    raising. A render failure meets every address the policy does not hold, so settled as a failure it would read "Not
+    delivered" with its send given back for an adult, while a held minor's reads "saved" and stays counted: the sender
+    could tell the two apart. While the policy is on it is settled as a send that raised is (as on main, where the render
+    raised): unknown, which reads "saved", with its send still counted. Nothing reaches the provider either way. With the
+    policy off, test_outbound_invite_limits keeps "error" and the send given back."""
+    import time
+    import mailer
+    import resend
+    from core import minor_communication, outbound_invites as oi
+    from test_c103_minor_owner_writes import BARN as C103_BARN
+    from test_invite_existence_answers import KNOWN, MANAGER, _seed_known
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")   # sends are counted only with limits on
+    monkeypatch.setenv("RESEND_API_KEY", "")   # the seed mails nothing
+    db = isolated_app_database
+    _seed_known(db, client)
+    minor = "minor-person@example.com"
+    db.users.update_one({"id": "minor"}, {"$set": {"email": minor}})
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_placeholder")
+    handed = []
+    monkeypatch.setattr(resend.Emails, "send", lambda params: handed.append(params["to"]) or {"id": "recorded"})
+    told = []
+
+    async def tell(*_a, **kwargs):   # the guardians' notice is html, not this template: kept off the provider here
+        told.append((kwargs.get("email"), bool(kwargs.get("held"))))
+        return 0
+    monkeypatch.setattr(minor_communication, "tell_guardians_of_invite", tell)
+
+    def invite(email):
+        if route == "guardian":
+            return client.post("/api/student-profiles/stu_minor/guardian-invites", headers=MANAGER,
+                               json={"email": email, "relationship": "parent"})
+        return client.post("/api/invites", headers=MANAGER, json={"email": email, "role": "horse_owner",
+                                                                   "barn_id": C103_BARN})
+
+    def settled(answers):   # each entry written before the answer is settled by the task after it
+        ids = {email: r.json()["id"] for email, r in answers.items()}
+        deadline = time.time() + 10
+        while time.time() < deadline and any(s.get("status") == invite_holds.QUEUED for i in ids.values()
+                                             for s in db.invites.find_one({"id": i}).get("sends") or []):
+            time.sleep(0.1)
+        return ids
+
+    def break_template():
+        real = mailer._load_template
+        monkeypatch.setattr(mailer, "_load_template",
+                            lambda name: "<style>p { color: red }</style>" if name == "onboarding_invite" else real(name))
+
+    if route == "resend":   # both made with the template intact (the adult's mailed), then reminded with it broken
+        made = {email: invite(email) for email in (KNOWN, minor)}
+        ids = settled(made)
+        assert handed == [[KNOWN]]
+        handed.clear()
+        told.clear()
+        break_template()
+        answers = {email: client.post(f"/api/invites/{ids[email]}/resend", headers=MANAGER) for email in (KNOWN, minor)}
+    else:
+        break_template()
+        answers = {email: invite(email) for email in (KNOWN, minor)}
+    assert all(r.status_code == 200 for r in answers.values()), [r.text for r in answers.values()]
+    ids = settled(answers)
+
+    rows = {r["id"]: r for r in client.get("/api/invites", headers=MANAGER).json()}
+    sends = 2 if route == "resend" else 1
+    for email in (KNOWN, minor):
+        assert [s["status"] for s in rows[ids[email]]["sends"]] == ["saved"] * sends, (email, rows[ids[email]]["sends"])
+        key = dict(oi._keys({"id": "manager"}, C103_BARN, email))["address"]
+        hits = len(((db.outbound_invite_limits.find_one({"_id": key})) or {}).get("hits") or [])
+        assert hits == sends, (email, hits)   # the broken send stays counted, for the adult as for the held minor
+    stored = {email: [s["status"] for s in db.invites.find_one({"id": ids[email]})["sends"]] for email in (KNOWN, minor)}
+    assert stored[KNOWN][-1] == "unknown" and stored[minor][-1] == invite_holds.HELD
+    assert handed == [] and told == [(minor, True)]
+
+    # The Care and Safety owner's condition 1 on Q1 (8055676453): a broken template doesn't fail silently. It logs one
+    # error line for operators, with the send's ids and the reason only: never an address, a name or the template's
+    # text, and no second line (a traceback) for the same send. The held minor's send never rendered, so it has none.
+    import logging
+    send_id = db.invites.find_one({"id": ids[KNOWN]})["sends"][-1][invite_holds.SEND_ID]
+    lines = [r.getMessage() for r in caplog.records if r.name == "core.invite_holds" and r.levelno >= logging.ERROR]
+    assert lines == [f"invite hold: a template failed to render under the minor sender policy, settled as unknown; "
+                     f"invite_id={ids[KNOWN]} send_id={send_id} reason=render_failed"], lines
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR and r.exc_info], "no traceback for this send"
+    everything = "\n".join(r.getMessage() for r in caplog.records if r.name == "core.invite_holds")
+    for private in (KNOWN, minor, "color: red", "invited"):
+        assert private not in everything, private
 
 
 def test_every_row_has_its_one_send_before_the_answer_and_keeps_it_after():

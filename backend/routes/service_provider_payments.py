@@ -807,12 +807,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
             for d in resolved.get("deliveries") or []:
                 owner = await db.users.find_one({"id": d.get("user_id")}, {"_id": 0, "full_name": 1}) or {}
-                await mailer_send(
+                sent = await mailer_send(
                     d["address"], text["title"], template="provider_invoice_notice",
                     variables={"provider_name": _display_name(invoice), "title": text["title"],
                                "summary": text["summary"], "owner_name": owner.get("full_name") or "there",
                                "invoice_url": f"{base_url}/billing/provider-invoices/{invoice['id']}"},
                 )
+                if isinstance(sent, dict) and sent.get("status") == "error":
+                    # FF-29-R007 (lead, Q7): a template that fails to render is answered, no longer raised, so each
+                    # mail that did not go is logged here, a provider refusal included. Ids only: no address, no name.
+                    logger.warning("provider invoice notice mail failed invoice=%s stage=%s recipient=%s reason=%s",
+                                   invoice.get("id"), stage, d.get("user_id"), sent.get("reason") or "send_failed")
         except Exception:
             logger.exception("provider invoice notice mail failed invoice=%s stage=%s", invoice.get("id"), stage)
 

@@ -514,6 +514,7 @@ def build_router(
                     "ttl_days": ttl_days,
                 },
             )
+            invite_holds.raise_if_render_failed(mail, send_id, invite["id"])   # C47: settled as a send that raised (unknown)
             if mail.get("status") == "error":
                 await outbound_invites.release(db, claim)
             await invite_holds.write_send(db.invites, {"id": invite["id"]}, send_id, {
