@@ -48,7 +48,7 @@ export default function HorseIdentityPanel({ horseId, onChanged, refresh = 0 }) 
         <Card hover={false} data-testid="horse-identity-merged-banner">
           <div className="text-equine-ink">This profile was reconciled into another horse{data.merged_into?.target_horse_name ? `: ${data.merged_into.target_horse_name}` : ""}.</div>
           <div className="text-sm text-equine-inkMuted mt-1">Reason: {data.merged_into?.reason || "—"} · {fmtDate(data.merged_into?.created_at)}{data.merged_into?.created_by_name ? ` · by ${data.merged_into.created_by_name}` : ""}</div>
-          {data.merged_into?.target_horse_id && <Link to={`/horses/${data.merged_into.target_horse_id}`} className="text-equine-deepIce text-sm mt-2 inline-block">Open the surviving profile</Link>}
+          {data.merged_into?.target_horse_id && <Link to={`/horses/${data.merged_into.target_horse_id}`} className="text-equine-deepIce text-sm mt-2 inline-block">Open the Surviving Profile</Link>}
         </Card>
       )}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -113,7 +113,7 @@ function PassportCard({ horseId, passport, onSaved, disabled }) {
     <Card data-testid="horse-passport-card">
       <div className="flex items-start justify-between gap-3">
         <div><div className="label-eyebrow mb-1">Passport</div><h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><BookOpen className="w-5 h-5 text-equine-lilac" /> Passport</h3></div>
-        {!editing && !disabled && <button type="button" onClick={begin} data-testid="horse-passport-edit" className="btn-secondary text-sm !py-2 !px-3">{passport ? "Update" : "Record passport"}</button>}
+        {!editing && !disabled && <button type="button" onClick={begin} data-testid="horse-passport-edit" className="btn-secondary text-sm !py-2 !px-3">{passport ? "Update" : "Record Passport"}</button>}
       </div>
       <CareEditorStatus editor={editor} />
       {!editing ? (
@@ -133,7 +133,7 @@ function PassportCard({ horseId, passport, onSaved, disabled }) {
             <label key={k} className="block"><div className="label-eyebrow mb-1.5">{l}</div><input disabled={editor.busy || editor.pending || editor.locked} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} data-testid={`horse-passport-input-${k}`} className={input} /></label>
           ))}
           <label className="block"><div className="label-eyebrow mb-1.5">Notes</div><textarea disabled={editor.busy || editor.pending || editor.locked} rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className={input} /></label>
-          <div className="flex gap-2 justify-end"><button type="button" onClick={() => editor.guardLeave(() => setEditing(false))} className="btn-secondary">Cancel</button><button type="submit" disabled={busy || editor.disabled} data-testid="horse-passport-save" className="btn-primary disabled:opacity-50">{busy ? "Saving…" : "Save passport"}</button></div>
+          <div className="flex gap-2 justify-end"><button type="button" onClick={() => editor.guardLeave(() => setEditing(false))} className="btn-secondary">Cancel</button><button type="submit" disabled={busy || editor.disabled} data-testid="horse-passport-save" className="btn-primary disabled:opacity-50">{busy ? "Saving…" : "Save Passport"}</button></div>
         </form>
       )}
     </Card>
@@ -175,7 +175,7 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
           <label className="block"><div className="label-eyebrow mb-1.5">Corrected value</div><input disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={(e) => setValue(e.target.value)} data-testid="horse-correction-value" placeholder={field === "registry_numbers" ? "Comma-separated" : ""} className={input} /></label>
           <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="horse-correction-reason" className={input} /></label>
           <label className="block md:col-span-3"><div className="label-eyebrow mb-1.5">Evidence link (optional)</div><input disabled={editor.busy || editor.pending || editor.locked} value={evidence} onChange={(e) => setEvidence(e.target.value)} data-testid="horse-correction-evidence" className={input} /></label>
-          <div className="flex items-end"><button type="submit" disabled={!canSubmit} data-testid="horse-correction-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Saving…" : "Record correction"}</button></div>
+          <div className="flex items-end"><button type="submit" disabled={!canSubmit} data-testid="horse-correction-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Saving…" : "Record Correction"}</button></div>
         </form>
       )}
       {corrections.length === 0 ? <div className="text-sm text-equine-inkMuted" data-testid="horse-corrections-empty">No corrections recorded.</div> : corrections.map((c) => (
@@ -270,7 +270,7 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
 function OtherPlanLink({ sourceId }) {
   // #care-plan-changes is CarePlanChangesPanel's card, where the change is listed; it scrolls itself into view once loaded.
   const to = `/horses/${encodeURIComponent(sourceId)}?tab=care#care-plan-changes`;
-  const label = "Open the other profile's care plan";
+  const label = "Open the Other Profile's Care Plan";
   if (isNativeShell()) return <Link to={to} data-testid="merge-urgent-change-open-plan" className="underline">{label}</Link>;
   return <><a href={to} target="_blank" rel="noopener noreferrer" data-testid="merge-urgent-change-open-plan" className="underline">{label}</a> (opens in a new tab)</>;
 }
@@ -352,7 +352,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
           {/* The preview (and its tick) comes before the button, so a keyboard user ticks and then reaches Merge. It is
               a grid child only when shown, so without one the button keeps its place beside the two fields. */}
           <MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={previewed} readAgain={readAgain} urgentRead={urgentRead} onUrgentRead={setUrgentRead} />
-          <div className="flex items-end md:col-start-3"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge into ${horse.name || "this profile"}`}</button></div>
+          <div className="flex items-end md:col-start-3"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge Into ${horse.name || "This Profile"}`}</button></div>
         </form>
       )}
       {mergedFrom.length > 0 && (

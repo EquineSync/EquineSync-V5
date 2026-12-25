@@ -107,7 +107,8 @@ test('a ride shows plain numbers, its gap in words, one heart-rate line per part
   expect(within(ride).getByTestId('rider-health-ride-summary')).toHaveTextContent('Active energy: 19.8 kcal in total');
   expect(within(ride).getByRole('img')).toHaveAttribute('aria-label',words);
   const path=ride.querySelector('path');
-  expect(path).toHaveAttribute('stroke','#2E3448');
+  expect(path).toHaveClass('stroke-equine-navy');   // the look's navy, not a fixed colour
+  expect(path).not.toHaveAttribute('stroke');
   expect(path.getAttribute('d').match(/M/g)).toHaveLength(1);   // part 1 is a line; the pause is not drawn through
   expect(within(ride).getAllByTestId('rider-health-hr-dot')).toHaveLength(1);   // part 2 has one reading: a dot
   expect(ride.querySelector('figcaption')).toHaveAttribute('aria-hidden','true');

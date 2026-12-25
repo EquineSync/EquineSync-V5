@@ -21,7 +21,7 @@ const fill = () => {
   fireEvent.change(field("Until"), { target: { value: "2026-11-16" } });
   fireEvent.click(screen.getByLabelText("Monday"));
 };
-const submit = () => fireEvent.click(screen.getByRole("button", { name: "Check these dates" }));
+const submit = () => fireEvent.click(screen.getByRole("button", { name: "Check These Dates" }));
 
 test.each([
   [{ local_time: { start: "nonexistent", end: "ok" }, would_save: false, conflict: clear }, "critical", "Time doesn't exist"],
@@ -133,7 +133,7 @@ test("an answer for fields changed since is dropped", async () => {
   submit();
   expect(screen.getByRole("button", { name: "Checking..." })).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Ends"), { target: { value: "11:00" } });
-  expect(screen.getByRole("button", { name: "Check these dates" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Check These Dates" })).toBeEnabled();
   await act(async () => { answer({ data: { occurrences: [{ date: "2026-11-02", local_time: ok, conflict: clear, would_save: true }],
     count: 1, truncated: false, preview_limit: 60, timezone: "UTC", timezone_configured: true } }); });
   expect(screen.queryByTestId("arena-recurrence-result")).toBeNull();

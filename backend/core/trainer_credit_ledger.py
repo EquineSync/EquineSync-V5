@@ -40,7 +40,11 @@ _indexed: set = set()
 # (core/package_expiry_sweep.py -> trainer_package_expiry.apply_expiry). That sweep runs only
 # while TRAINING_FEATURES names packages; an expiry itself, the only way credit is ever held for
 # confirmation, also needs credit_expiry. A notice owed while packages is off waits for it to be on again.
+# The list holds two kinds: a record with no ``kind`` is an account-credit notice, keyed on its ledger
+# ``entry_id``; one with kind ``credits_removed`` is a lesson credit removal's notice (FF-14-R007 b,
+# core/package_credit_removal), keyed on its ``correction_id``. Any other kind is never read as either.
 NOTICES_OWED = "account_credit_notices_owed"
+CREDITS_REMOVED = "credits_removed"
 
 # ---- C14 seam: refused until the founder answers ----
 # What a credit confirmed from a refund due is worth: "proceeds" (C14 a, the
@@ -141,6 +145,9 @@ def owed_notice(*, purchase_id: str, entry: Dict[str, Any], credits: int, packag
 
 
 def _notice_doc(owed: Dict[str, Any], at: str) -> Dict[str, Any]:
+    if owed.get("kind") == CREDITS_REMOVED:
+        from core import package_credit_removal
+        return package_credit_removal.notice_doc(owed, at)
     cents, credits = owed["credit_cents"], owed["credits"]
     return {
         "id": f"trainer-package-account-credit-{owed['entry_id']}",
@@ -161,6 +168,11 @@ def _notice_doc(owed: Dict[str, Any], at: str) -> Dict[str, Any]:
 
 
 def _readable(owed: Any) -> bool:
+    if isinstance(owed, dict) and owed.get("kind") == CREDITS_REMOVED:
+        from core import package_credit_removal
+        return package_credit_removal.notice_readable(owed)
+    if isinstance(owed, dict) and "kind" in owed:
+        return False  # a kind this module doesn't know is never sent as account credit
     return (isinstance(owed, dict) and all(isinstance(owed.get(k), str) and owed[k]
                                            for k in ("entry_id", "purchase_id", "payer_user_id"))
             and type(owed.get("credit_cents")) is int and type(owed.get("credits")) is int)
@@ -172,25 +184,31 @@ async def _write_notice(db, notice: Dict[str, Any]) -> None:
     await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
 
 
-async def _pull_owed(db, purchase_id: str, entry_id: str) -> None:
-    await db.trainer_package_purchases.update_one({"id": purchase_id}, {"$pull": {NOTICES_OWED: {"entry_id": entry_id}}})
+def _owed_key(owed: Dict[str, Any]) -> str:
+    """The field an owed record is keyed on: its correction for a credit removal, else its ledger entry."""
+    return "correction_id" if owed.get("kind") == CREDITS_REMOVED else "entry_id"
+
+
+async def _pull_owed(db, purchase_id: str, owed: Dict[str, Any]) -> None:
+    key = _owed_key(owed)
+    await db.trainer_package_purchases.update_one({"id": purchase_id}, {"$pull": {NOTICES_OWED: {key: owed[key]}}})
 
 
 async def send_notice(db, owed: Dict[str, Any], *, at: str) -> bool:
-    """Tell the buyer about one issued credit, once: the notice is keyed on the ledger entry,
-    so a resend after a lost write never duplicates it. Then the purchase's owed record for
-    that entry is pulled. False (logged) when either write fails or the record is unreadable;
+    """Tell the buyer about one issued credit, or one credit removal, once: the notice is keyed on
+    the ledger entry (or the removal's correction), so a resend after a lost write never duplicates
+    it. Then the purchase's owed record is pulled by that same key. False (logged) when either write fails or the record is unreadable;
     the record stays for the next resend."""
     if not _readable(owed):
-        logger.error("account-credit notice owed on a purchase is unreadable and needs review: %r", owed)
+        logger.error("a buyer notice owed on a purchase is unreadable and needs review: %r", owed)
         return False
     notice = _notice_doc(owed, at)
     try:
         await _write_notice(db, notice)
-        await _pull_owed(db, owed["purchase_id"], owed["entry_id"])
+        await _pull_owed(db, owed["purchase_id"], owed)
     except Exception:
-        logger.exception("trainer package %s: account-credit notice for %s not written; it is retried",
-                         owed["purchase_id"], owed["entry_id"])
+        logger.exception("trainer package %s: buyer notice for %s not written; it is retried",
+                         owed["purchase_id"], owed[_owed_key(owed)])
         return False
     return True
 

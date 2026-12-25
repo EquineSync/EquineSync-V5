@@ -4,7 +4,7 @@
 // the barn's owner, manager and trainers, and the alternate contact.
 import React from "react";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[15px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-[15px]";
 
 export const APPROVER_ROLES = [["owner", "Barn Owner"], ["manager", "Barn Manager"], ["trainers", "Trainers"]];
 const ROLE_WORDS = { owner: "owner", manager: "manager", trainers: "trainers" };
@@ -85,7 +85,7 @@ export function ProceduresView({ data, testid = "emergency-authorization-procedu
   if (!who && !rows.length) return null;
   return (
     <div className={className} data-testid={testid}>
-      {who && <div className="text-equine-ivory" data-testid="emergency-authorization-approvers">{who}</div>}
+      {who && <div className="text-equine-ink" data-testid="emergency-authorization-approvers">{who}</div>}
       {rows.map(([id, title, text]) => (
         <div key={id} className="text-equine-inkMuted mt-1" data-testid={`emergency-authorization-procedure-${id}`}>
           <span className="label-eyebrow mr-1">{title}:</span>{text}
@@ -145,12 +145,12 @@ export function ProceduresFields({ form, setForm, disabled }) {
   );
   return (
     <fieldset className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="emergency-authorization-procedures-form">
-      <legend className="font-semibold text-equine-ivory mb-1">Procedure Approvals</legend>
+      <legend className="font-semibold text-equine-ink mb-1">Procedure Approvals</legend>
       <div className="md:col-span-2">
         <div className="label-eyebrow mb-1.5">Who May Approve Up to Your Amount</div>
         <div className="flex flex-wrap gap-4">
           {APPROVER_ROLES.map(([role, text]) => (
-            <label key={role} className="flex items-center gap-2 text-[15px] text-equine-ivory">
+            <label key={role} className="flex items-center gap-2 text-[15px] text-equine-ink">
               <input disabled={disabled} type="checkbox" checked={roles.includes(role)} onChange={() => toggle(role)}
                 data-testid={`emergency-authorization-approver-${role}`} /> {text}
             </label>

@@ -61,7 +61,7 @@ export default function HorseDocumentsSection(props) {
   const {user}=useAuth();const barn=activeBarn?.get?.()||user?.barn_id||user?.primary_barn_id;
   return <HorseDocumentsWorkspace key={JSON.stringify([user?.id,barn,props.horseId,user?.role])} {...props} />;
 }
-function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = "Horse documents" }) {
+function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = "Horse Documents" }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [pending, setPending] = useState(Boolean(horseId));   // a read is in flight: the first says loading, a retry says so
@@ -229,7 +229,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
           <div className="label-eyebrow">{title}</div>
         </div>
         <span className="flex items-center gap-3">
-          {data?.can_export && <button type="button" onClick={exportAll} data-testid={`${testid}-export`} className="text-sm underline text-equine-ink">Export documents</button>}
+          {data?.can_export && <button type="button" onClick={exportAll} data-testid={`${testid}-export`} className="text-sm underline text-equine-ink">Export Documents</button>}
           <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">Owner's documents</span>
         </span>
       </div>
@@ -245,11 +245,11 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
 
       {openRequests.length > 0 && (
         <div className="mb-3 rounded-lg border border-equine-amber/30 bg-equine-amber/5 p-3" data-testid={`${testid}-requests`}>
-          <div className="text-sm uppercase tracking-[0.06em] text-equine-clay mb-1">{data?.viewer === "owner" || data?.viewer === "minor_owner" ? "The barn asked for" : "Asked of the owner"}</div>
+          <div className="text-sm uppercase tracking-[0.06em] text-equine-clay mb-1">{data?.viewer === "owner" || data?.viewer === "minor_owner" ? "The Barn Asked For" : "Asked of the Owner"}</div>
           {openRequests.map((r) => (
             <div key={r.id} className="flex items-center justify-between gap-2 text-sm py-1" data-testid={`${testid}-request-${r.id}`}>
               <div className="text-equine-ink">{r.kind_label || labels[r.kind] || r.kind}{r.due_date ? ` · by ${fmtDate(r.due_date)}` : ""}{r.note ? <span className="text-equine-inkMuted"> · {r.note}</span> : null}</div>
-              {data?.can_upload && <button type="button" onClick={() => { setCorrecting(null); setForm((f) => ({ ...f, kind: r.kind })); }} data-testid={`${testid}-request-upload-${r.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/15 rounded">Upload it</button>}
+              {data?.can_upload && <button type="button" onClick={() => { setCorrecting(null); setForm((f) => ({ ...f, kind: r.kind })); }} data-testid={`${testid}-request-upload-${r.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/15 rounded">Upload It</button>}
               {data?.can_request && <button type="button" onClick={() => cancelAsk(r)} data-testid={`${testid}-request-cancel-${r.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase text-equine-inkMuted border border-equine-inkMuted/15 rounded">Cancel</button>}
             </div>
           ))}
@@ -263,7 +263,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
           </select>
           <input value={askNote} onChange={(e) => setAskNote(e.target.value)} placeholder="Note to the owner (optional)" className="input-luxe" data-testid={`${testid}-ask-note`} />
           <label className="text-sm text-equine-inkMuted">Needed by<input type="date" value={askDue} onChange={(e) => setAskDue(e.target.value)} className="input-luxe mt-1" data-testid={`${testid}-ask-due`} /></label>
-          <div className="flex items-end"><button type="submit" className="btn-secondary text-sm" disabled={requestEditor.disabled} data-testid={`${testid}-ask`}>Ask the owner</button></div>
+          <div className="flex items-end"><button type="submit" className="btn-secondary text-sm" disabled={requestEditor.disabled} data-testid={`${testid}-ask`}>Ask the Owner</button></div>
         </form></fieldset>
       )}
 
@@ -271,7 +271,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
         <div className="mb-2 text-sm text-equine-ink" data-testid={`${testid}-correcting`}>
           Correcting {correcting.title || labels[correcting.kind] || correcting.kind}: the new file replaces it; the previous one stays as history.
           <input disabled={uploadEditor.disabled} value={correctionReason} onChange={(e) => setCorrectionReason(e.target.value)} placeholder="Why (required)" className="input-luxe mt-1" data-testid={`${testid}-correction-reason`} />
-          <button type="button" onClick={() => { setCorrecting(null); setCorrectionReason(""); }} className="ml-2 text-sm underline">cancel</button>
+          <button type="button" onClick={() => { setCorrecting(null); setCorrectionReason(""); }} className="ml-2 text-sm underline">Cancel</button>
         </div>
       )}
 
@@ -298,7 +298,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
         </form></fieldset>
       )}
 
-      {files.files.length>0&&<div className="text-sm" data-testid={`${testid}-held-files`}>{files.files.map((item,index)=><div key={item.attachment_id}>{item.name} · {item.state==="ready"?"Privately preserved":"Device copy; synchronization pending"}{(file?file.attachment_id===item.attachment_id:index===0)?<span className="ml-2" data-testid={`${testid}-file-to-add`}>Add will use this file</span>:<button type="button" className="ml-2 underline" onClick={()=>setFile(item)}>Use this file</button>}</div>)}</div>}
+      {files.files.length>0&&<div className="text-sm" data-testid={`${testid}-held-files`}>{files.files.map((item,index)=><div key={item.attachment_id}>{item.name} · {item.state==="ready"?"Privately preserved":"Device copy; synchronization pending"}{(file?file.attachment_id===item.attachment_id:index===0)?<span className="ml-2" data-testid={`${testid}-file-to-add`}>Add will use this file</span>:<button type="button" className="ml-2 underline" onClick={()=>setFile(item)}>Use This File</button>}</div>)}</div>}
       {!data ? null : items.length === 0 ? (
         <div className="text-sm text-equine-inkMuted italic" data-testid={`${testid}-empty`}>No documents on file.</div>
       ) : (
@@ -329,7 +329,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                 {d.status === "uploaded" && (
                   <>
                     <button type="button" onClick={() => open(d)} aria-label={`Open ${docName(d)}`} data-testid={`${testid}-open-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/15 rounded inline-flex items-center gap-1"><Download className="w-3 h-3" />Open</button>
-                    {data?.viewer !== "minor_owner" && <button type="button" onClick={() => share(d)} aria-label={`Share link to ${docName(d)}`} data-testid={`${testid}-share-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/15 rounded inline-flex items-center gap-1"><LinkIcon className="w-3 h-3" />Share link</button>}
+                    {data?.viewer !== "minor_owner" && <button type="button" onClick={() => share(d)} aria-label={`Share Link to ${docName(d)}`} data-testid={`${testid}-share-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/15 rounded inline-flex items-center gap-1"><LinkIcon className="w-3 h-3" />Share Link</button>}
                   </>
                 )}
                 {data?.can_review && d.status === "uploaded" && d.review?.state !== "accepted" && !d.filed_by_viewer && (
@@ -362,7 +362,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
         <div className="mt-3 flex gap-2 items-center" data-testid={`${testid}-reason-box`}>
           <input disabled={reasonEditor.disabled} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={reasonFor.action === "decline" ? "Why it is declined (the owner will read this)" : "Why it is revoked"} className="input-luxe flex-1" data-testid={`${testid}-reason`} />
           <button type="button" disabled={!reason.trim() || reasonEditor.disabled} onClick={withReason} data-testid={`${testid}-reason-confirm`} className="btn-primary text-sm disabled:opacity-40">{reasonFor.action === "decline" ? "Decline" : "Revoke"}</button>
-          <button type="button" onClick={() => setReasonFor(null)} className="text-sm underline">cancel</button>
+          <button type="button" onClick={() => setReasonFor(null)} className="text-sm underline">Cancel</button>
         </div>
       )}
 
