@@ -101,7 +101,7 @@ export default function SupplyInventory() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="supply-inventory-add">
-              <Plus className="w-4 h-4" /> Add supply
+              <Plus className="w-4 h-4" /> Add Supply
             </button>
           </div>
         }
@@ -157,7 +157,7 @@ export default function SupplyInventory() {
           <div className="font-display text-2xl text-equine-ink mb-1">No supply records</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add hay, feed, bedding, or supplement stock.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="supply-inventory-empty-add">
-            <Plus className="w-4 h-4" /> Add first supply
+            <Plus className="w-4 h-4" /> Add First Supply
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
@@ -209,13 +209,13 @@ export default function SupplyInventory() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add supply"
+        title="Add Supply"
         eyebrow="Operations"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/supply-inventory/records"
         initialValues={{ category: "hay", status: "in_stock" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save supply"
+        submitLabel="Save Supply"
         testidPrefix="supply-inventory-add"
         onCreated={load}
       />
