@@ -81,7 +81,7 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onOrder, o
               <input id={`recommendation-route-${item.id}`} aria-describedby={`recommendation-route-hint-${item.id}`} className="input block w-full" maxLength={200} value={route} onChange={(e) => setRoute(e.target.value)} data-testid={`recommendation-route-${item.id}`} />
             </>
           )}
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => onOrder(item, route)} aria-label={saving ? "Saving" : `Add the ${item.medication?.name || "medication"} recommendation to the barn's medication list`} data-testid={`recommendation-order-yes-${item.id}`}>{saving ? "Saving..." : "Add to the medication list"}</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => onOrder(item, route)} aria-label={saving ? "Saving" : `Add the ${item.medication?.name || "medication"} recommendation to the barn's medication list`} data-testid={`recommendation-order-yes-${item.id}`}>{saving ? "Saving..." : "Add to the Medication List"}</button>
         </div>
       )}
       {item.can_decide && declining && (
@@ -90,8 +90,8 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onOrder, o
           <p id={`recommendation-why-hint-${item.id}`} className="text-sm text-equine-inkMuted" data-testid={`recommendation-why-hint-${item.id}`}>The provider will read exactly what you write here. It won't show who declined, so leave out your name and anything else you don't want them to see.</p>
           <textarea id={`recommendation-why-${item.id}`} aria-describedby={`recommendation-why-hint-${item.id}`} autoFocus className="input block w-full" rows={3} maxLength={1000} value={why} onChange={(e) => setWhy(e.target.value)} />
           <div className="flex gap-2 flex-wrap">
-            <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onDecide(item, "decline", why)) { setDeclining(false); setWhy(""); } }} data-testid={`recommendation-decline-yes-${item.id}`}>{saving ? "Saving..." : "Decline it"}</button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setDeclining(false); onClear(); }}>Not now</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onDecide(item, "decline", why)) { setDeclining(false); setWhy(""); } }} data-testid={`recommendation-decline-yes-${item.id}`}>{saving ? "Saving..." : "Decline It"}</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setDeclining(false); onClear(); }}>Not Now</button>
           </div>
         </div>
       )}
@@ -177,10 +177,10 @@ export default function ProviderRecommendationsPanel({ horseId, side, className 
   if (!items?.length) return null;
   return (
     <section id={`provider-recommendations-${side}`} data-testid={`provider-recommendations-${side}`} className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20 ${className}`}>
-      <div className="label-eyebrow mb-2">Recommendations from providers</div>
+      <div className="label-eyebrow mb-2">Recommendations From Providers</div>
       {failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="provider-recommendations-stale">
-          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>
+          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try Again</button>
         </p>
       )}
       <ul className="space-y-3">

@@ -34,7 +34,7 @@ test("resending the same text keeps its id; changed text and a new message get n
   api.post.mockResolvedValueOnce({ data: THREAD });
   openBroadcast();
   const box = await screen.findByLabelText("Reply privately");
-  const send = () => fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+  const send = () => fireEvent.click(screen.getByRole("button", { name: "Send Reply" }));
   fireEvent.change(box, { target: { value: "First words" } });
   send();
   await screen.findByRole("alert");
@@ -83,7 +83,7 @@ test("a handler opens the reply thread from the bell link and answers it", async
   api.post.mockResolvedValueOnce({ data: { ...THREAD, messages: [...THREAD.messages, { id: "m2", author_name: "Pat", body: "You are welcome", created_at: "2026-11-03" }] } });
   at("/broadcast-threads/t1", "/broadcast-threads/:threadId", <BroadcastThread />);
   fireEvent.change(await screen.findByLabelText("Reply"), { target: { value: "You are welcome" } });
-  fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+  fireEvent.click(screen.getByRole("button", { name: "Send Reply" }));
   await screen.findByText("You are welcome", { selector: "p" });
   expect(api.post.mock.calls[0][0]).toBe("/broadcast-threads/t1/messages");
 });
@@ -93,7 +93,7 @@ test("a minor's contact refusal shows its message and hint, and none of its ids"
   api.post.mockRejectedValueOnce({ response: { status: 403, data: { detail: { code: "x", message: "A guardian asked for no contact.", hint: "Speak to the barn.", student_profile_id: "sp-secret" } } } });
   at("/broadcast-threads/t1", "/broadcast-threads/:threadId", <BroadcastThread />);
   fireEvent.change(await screen.findByLabelText("Reply"), { target: { value: "Hello" } });
-  fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+  fireEvent.click(screen.getByRole("button", { name: "Send Reply" }));
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("A guardian asked for no contact. Speak to the barn.");
   expect(alert).not.toHaveTextContent("sp-secret");

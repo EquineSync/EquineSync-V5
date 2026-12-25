@@ -86,10 +86,14 @@ test("without a look the colours are the ones the public site has always had", (
   expect(colors.equine.surface).toBe("rgb(var(--look-surface, 255 255 255) / <alpha-value>)");
   expect(hex(colors.equine.ink)).toEqual([42, 42, 50]);
   expect(hex(colors.equine.inkMuted)).toEqual([102, 102, 116]);
+  expect(colors.equine.card).toBe("rgb(var(--look-card, 253 251 255) / <alpha-value>)");
+  expect(colors.equine.graphite).toBe("rgb(var(--look-graphite, 184 189 201) / <alpha-value>)");
+  expect(colors.equine.navy).toBe("rgb(var(--look-navy, 46 52 72) / <alpha-value>)");
 });
 
-test("every day look sets cards, inks and status colours to the same day colours (Night look, step 1)", () => {
-  const day = { surface: [255, 255, 255], ink: [42, 42, 50], inkMuted: [102, 102, 116], sage: [122, 160, 138], amber: [181, 137, 74], clay: [139, 94, 107] };
+test("every day look sets cards, inks, borders, navy and status colours to the same day colours (Night look, step 1)", () => {
+  const day = { surface: [255, 255, 255], ink: [42, 42, 50], inkMuted: [102, 102, 116], sage: [122, 160, 138], amber: [181, 137, 74], clay: [139, 94, 107],
+    card: [253, 251, 255], graphite: [184, 189, 201], navy: [46, 52, 72] };
   for (const id of LOOKS.map((look) => look.id)) {
     for (const [name, channels] of Object.entries(day)) expect([id, name, blocks[id][name]]).toEqual([id, name, channels]);
   }
