@@ -1,10 +1,11 @@
-import React, { useId, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { newRequestId, refusalText } from "../lib/recordWrites";
+import { mayHaveSent, newRequestId, refusalText, SEND_UNCONFIRMED } from "../lib/recordWrites";
 
 // FF-14-R010 (b): Ask Trainer about one use on My Lessons. The server says whether this reader may ask now (can_ask)
 // and reads their latest question's state (question). A question goes only to the trainer who teaches the lesson; the
-// server decides who else receives it by the minor and guardian rules. A refusal is one sentence and keeps the draft.
+// server decides who else receives it by the minor and guardian rules. A refusal is one sentence and keeps the draft; a
+// send whose answer was lost says so, and the same words sent again are stored once.
 export const QUESTION_STATE = {
   open: "Question open",
   answered: "Answered",
@@ -19,8 +20,10 @@ export default function LessonQuestion({ allowanceId, use, requestConfig }) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  const requestId = useRef(null);   // one id per draft: a send retried after a lost answer is stored once
+  const requestId = useRef(null);   // kept only while a send may have been stored, so its retry is stored once
+  const field = useRef(null);
   const fieldId = useId();
+  useEffect(() => { if (writing) field.current?.focus(); }, [writing]);
   const lessonId = use?.lesson?.id;
   const words = QUESTION_STATE[sent ? "open" : use?.question];
   const canAsk = !sent && use?.can_ask === true && typeof lessonId === "string" && typeof allowanceId === "string";
@@ -36,7 +39,9 @@ export default function LessonQuestion({ allowanceId, use, requestConfig }) {
         body: draft }, requestConfig);
       setSent(true); setWriting(false); setDraft(""); requestId.current = null;
     } catch (err) {
-      setError(refusalText(err, REFUSED));
+      const unsure = mayHaveSent(err);
+      if (!unsure) requestId.current = null;
+      setError(unsure ? SEND_UNCONFIRMED : refusalText(err, REFUSED));
     } finally {
       setBusy(false);
     }
@@ -50,7 +55,7 @@ export default function LessonQuestion({ allowanceId, use, requestConfig }) {
     {canAsk && writing && <form className="mt-2" onSubmit={send}>
       <label className="block text-sm font-medium" htmlFor={fieldId}>Your question</label>
       <p className="text-sm text-equine-inkMuted" id={`${fieldId}-hint`}>It goes to the trainer who teaches this lesson.</p>
-      <textarea id={fieldId} aria-describedby={`${fieldId}-hint`} className="input block w-full mt-1" rows={3} maxLength={4000}
+      <textarea ref={field} id={fieldId} aria-describedby={`${fieldId}-hint`} className="input block w-full mt-1" rows={3} maxLength={4000}
         value={draft} onChange={(event) => { setDraft(event.target.value); requestId.current = null; }} />
       {error && <p role="alert" className="mt-1 text-sm">{error}</p>}
       <div className="mt-2 flex items-center gap-3">

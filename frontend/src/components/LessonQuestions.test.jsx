@@ -1,7 +1,7 @@
 // FF-14-R010 (b): the trainer's Lesson Questions list on the Lessons page, each question with an Answer box.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import LessonQuestions, { ANSWER_REFUSED, EMPTY_ANSWER } from "./LessonQuestions";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import LessonQuestions, { ANSWER_REFUSED, EMPTY_ANSWER, UNREAD } from "./LessonQuestions";
 import { api } from "../lib/api";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: () => "3 Mar", activeBarn: { get: () => "barn-1" } }));
@@ -18,8 +18,17 @@ test("off (the list answers 404), nothing shows", async () => {
   api.get.mockRejectedValue({ response: { status: 404 } });
   render(<LessonQuestions />);
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer/lesson-questions", expect.anything()));
+  await act(async () => {});
   expect(screen.queryByTestId("lesson-questions")).toBeNull();
 });
+
+test.each([["no answer", new Error("Network Error")], ["a server error", { response: { status: 500 } }]])(
+  "a list that can't be read (%s) says so and never looks like no questions", async (_why, error) => {
+    api.get.mockRejectedValue(error);
+    render(<LessonQuestions />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(UNREAD);
+    expect(screen.getByRole("heading", { name: "Lesson Questions" })).toBeVisible();
+  });
 
 test("with no open questions, nothing shows", async () => {
   listed([]);
@@ -54,6 +63,23 @@ test("a refused answer is the server's sentence and keeps the draft", async () =
   expect(await screen.findByRole("alert")).toHaveTextContent(ANSWER_REFUSED);
   expect(screen.getByLabelText("Your answer")).toHaveValue("Yes.");
   expect(screen.getByTestId("lesson-question-row-q1")).toBeVisible();
+  api.post.mockResolvedValue({ data: { id: "a1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send Answer" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Answer sent.");
+  expect(new Set(api.post.mock.calls.map(([, body]) => body.request_id)).size).toBe(2);  // the refused request is spent
+});
+
+test("an answer whose send got no answer isn't called refused, and is sent again as the same request", async () => {
+  listed([QUESTION]);
+  api.post.mockRejectedValueOnce(new Error("Network Error")).mockResolvedValueOnce({ data: { id: "a1" } });
+  render(<LessonQuestions />);
+  fireEvent.change(await screen.findByLabelText("Your answer"), { target: { value: "Yes." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send Answer" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^We could not confirm that\. Try again; it will not be sent twice\.$/);
+  fireEvent.click(screen.getByRole("button", { name: "Send Answer" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Answer sent.");
+  expect(api.post).toHaveBeenCalledTimes(2);
+  expect(new Set(api.post.mock.calls.map(([, body]) => body.request_id)).size).toBe(1);
 });
 
 test("an empty answer is not sent", async () => {

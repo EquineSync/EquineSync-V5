@@ -9,6 +9,19 @@ export const versionConfig = (record) => (
 export const newRequestId = () => (globalThis.crypto?.randomUUID?.()
   || `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
 
+// A message sent once per request id: whether this failure may have stored it. A refusal, or a send known to have stored
+// nothing, spends the id, so the next try carries a new one. With no answer, a server error, or an earlier try still
+// being settled, the next try carries the same id, so it is stored at most once.
+const NOT_STORED = new Set(["message_not_sent", "attachment_busy"]);
+export const mayHaveSent = (err) => {
+  const status = err?.response?.status;
+  const code = err?.response?.data?.detail?.code;
+  if (code === "command_pending") return true;
+  const refused = status >= 400 && status < 500 && ![408, 429].includes(status);
+  return !refused && !NOT_STORED.has(code);
+};
+export const SEND_UNCONFIRMED = "We could not confirm that. Try again; it will not be sent twice.";
+
 export const refusalText = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   if (typeof detail === "string") return detail;
