@@ -176,9 +176,6 @@
  "components/OwnerDigestCard.jsx": {
   "white": 1
  },
- "components/OwnerDormantProvidersPanel.jsx": {
-  "name": 6
- },
  "components/OwnerIncidentsPanel.jsx": {
   "name": 1
  },
@@ -199,21 +196,6 @@
  },
  "components/ProtectedReportCard.jsx": {
   "name": 3
- },
- "components/ProviderAccessPanel.jsx": {
-  "white": 1
- },
- "components/ProviderDocumentsList.jsx": {
-  "name": 4
- },
- "components/ProviderPredecessorRecords.jsx": {
-  "name": 7
- },
- "components/ProviderRecommendationsPanel.jsx": {
-  "name": 7
- },
- "components/ProviderSuccessionPanel.jsx": {
-  "name": 11
  },
  "components/QualityGatePanel.jsx": {
   "white": 1
@@ -471,9 +453,6 @@
   "name": 13
  },
  "pages/ProviderInvoices.jsx": {
-  "white": 1
- },
- "pages/ProviderRecommendations.jsx": {
   "white": 1
  },
  "pages/Reports.jsx": {
