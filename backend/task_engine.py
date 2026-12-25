@@ -1328,6 +1328,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             q["assignee_user_id"] = assignee_user_id
         if priority:
             q["priority"] = priority
+        if not (open_only or task_id or status_ == "cancelled"):
+            # G-091: a cancelled task is no work, and the feed, medication and rehab pages offer what this lists. A
+            # cancelled move stays, its status unchanged: the turnout page shows it on purpose. Asked for by its status
+            # or its id, any cancelled task is found. Under $and, so no other clause of the query can replace it.
+            from core.recovery_turnout import CATEGORIES as TURNOUT_CATEGORIES   # the turnout writer's categories
+            q.setdefault("$and", []).append(
+                {"$or": [{"status": {"$ne": "cancelled"}}, {"category": {"$in": sorted(TURNOUT_CATEGORIES)}}]})
         from core.horse_scope import fence_clause   # FD-27: nothing for a horse whose owner removed the reader
         fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
         if fence:
@@ -1448,6 +1455,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 "tenant_id": DEFAULT_TENANT_ID,
                 "barn_id": barn_id,
                 "scheduled_at": {"$gte": iso(start), "$lt": iso(end)},
+                # G-090: a cancelled task is no work, as the earlier days' read below says too. The grouping has no
+                # branch for it, so it would read as upcoming with Complete offered.
+                "status": {"$ne": "cancelled"},
                 **fence,
             },
             {"_id": 0},

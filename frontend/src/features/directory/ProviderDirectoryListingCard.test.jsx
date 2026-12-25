@@ -123,18 +123,18 @@ test("shows the published version, the waiting version, the reviewer's feedback 
   ]));
   show();
   const published = await screen.findByTestId("provider-directory-published");
-  expect(published).toHaveTextContent("Published version (version 1)");
+  expect(published).toHaveTextContent("Published Version (Version 1)");
   expect(published).toHaveTextContent("What search shows: the fields you marked public, and nothing else.");
   expect(screen.getByTestId("provider-directory-published-fields")).toHaveTextContent("Display name: Avery Equine Vet");
   expect(screen.getByTestId("provider-directory-published-fields")).toHaveTextContent("Services: Dentistry");
   expect(published).not.toHaveTextContent("Avery Vet Draft");
   const waiting = screen.getByTestId("provider-directory-submitted");
-  expect(waiting).toHaveTextContent("Sent for review (version 3)");
+  expect(waiting).toHaveTextContent("Sent for Review (Version 3)");
   expect(waiting).toHaveTextContent("Waiting for review");
   expect(waiting).toHaveTextContent("Waiting since date:2026-12-05T09:00:00+00:00. A version sent for review can't be changed.");
   expect(screen.getByTestId("provider-directory-submitted-fields")).toHaveTextContent("Email: a@example.com (private)");
   const feedback = screen.getByTestId("provider-directory-feedback");
-  expect(feedback).toHaveTextContent("Reviewer's feedback (version 2)");
+  expect(feedback).toHaveTextContent("Reviewer's Feedback (Version 2)");
   expect(feedback).toHaveTextContent("Not published");
   expect(feedback).toHaveTextContent("The phone number is not a business line.");
   expect(screen.getByLabelText("Display name")).toHaveValue("Avery Vet Draft");   // the form is the draft
@@ -188,7 +188,7 @@ test("withdrawn, and a version sent since: says both, never asks to send again b
   expect(words).toHaveTextContent(
     "Withdrawn, so it is not shown in search. You opted in again by sending a version for review: it is shown again once a reviewer publishes it.");
   expect(screen.getByTestId("provider-directory-listing")).not.toHaveTextContent("Send a version for review to opt in again");
-  expect(screen.getByTestId("provider-directory-submitted")).toHaveTextContent("Sent for review (version 3)");
+  expect(screen.getByTestId("provider-directory-submitted")).toHaveTextContent("Sent for Review (Version 3)");
   expect(screen.getByTestId("provider-directory-published")).toHaveTextContent("Not shown in search now: the listing is withdrawn.");
 });
 
@@ -202,7 +202,7 @@ test("withdrawn, and the version sent since was not published: says it opted in 
     "Withdrawn, so it is not shown in search. You opted in again by sending a version for review; it is shown again once a reviewer publishes a version you send.");
 });
 
-test("just withdrawn from search: the published version is hidden, and Send for review says why it can't be pressed", async () => {
+test("just withdrawn from search: the published version is hidden, and Send for Review says why it can't be pressed", async () => {
   api.get.mockResolvedValue(own({ state: "withdrawn", withdrawn: true, ...PUBLISHED }, [
     version({ id: "plv_2", number: 2, status: "withdrawn" }),
     version({ status: "published" }),
@@ -360,12 +360,12 @@ test("withdrawing asks first, says what it does, then posts once and reloads", a
   expect(toast.success).toHaveBeenCalledWith("Your listing is withdrawn from search.");
 });
 
-test("Keep it closes the question, sends nothing, and offers Withdraw from search again", async () => {
+test("Keep It closes the question, sends nothing, and offers Withdraw From Search again", async () => {
   api.get.mockResolvedValue(own({ state: "listed", ...PUBLISHED }, [version({ status: "published" })]));
   show();
   fireEvent.click(await screen.findByTestId("provider-directory-withdraw"));
   const box = screen.getByTestId("provider-directory-withdraw-confirm-box");
-  fireEvent.click(within(box).getByRole("button", { name: "Keep it" }));
+  fireEvent.click(within(box).getByRole("button", { name: "Keep It" }));
   expect(screen.queryByTestId("provider-directory-withdraw-confirm-box")).toBeNull();
   expect(screen.getByTestId("provider-directory-withdraw")).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();

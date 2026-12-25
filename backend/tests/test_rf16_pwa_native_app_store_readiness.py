@@ -190,3 +190,23 @@ def test_rf16_only_the_approved_testflight_workflow_may_name_the_app_store_conne
     approved.write_text("# App Store Connect API key\n" + guard)
     (workflows / "another.yml").write_text("# App Store Connect API key")
     assert _evaluate_absence_check(tmp_path, check)["status"] == "present"  # only the approved workflow
+
+
+def test_the_lost_device_clear_is_excused_only_while_it_deletes_and_opens_nothing():
+    """FF-39-R009: deviceClear.js deletes the app's IndexedDB databases on a lost-device clear, so the three IndexedDB
+    guards (RF15, RF16, BN18D) list it beside the draft journal. The exception holds only while it opens and creates
+    nothing: a store opened there would be storage the guards no longer see."""
+    from core.field_reliability_proof import CAPABILITY_PROBES
+    from core.rf15_offline_lock_screen_field_reliability import ABSENCE_CHECKS as RF15_ABSENCE_CHECKS
+    from core.rf16_pwa_native_app_store_readiness import ABSENCE_CHECKS
+
+    path = "frontend/src/lib/deviceClear.js"
+    text = (ROOT / path).read_text(encoding="utf-8")
+    assert "indexedDB.deleteDatabase(" in text
+    assert [term for term in ("openDB", "createObjectStore", ".open(") if term in text] == []
+    guards = [
+        next(row for row in RF15_ABSENCE_CHECKS if row.key == "indexeddb_universal_outbox"),
+        next(row for row in CAPABILITY_PROBES if row.key == "indexeddb_outbox"),
+        next(row for row in ABSENCE_CHECKS if row.key == "broad_offline_native_absent"),
+    ]
+    assert all(path in guard.bounded_paths for guard in guards)

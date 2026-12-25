@@ -9,6 +9,7 @@ import { PasswordInput } from "../components/PasswordInput";
 import { api } from "../lib/api";
 import { resolveLoginReturnPath } from "../lib/roleLanding";
 import { GUARDIAN_MANAGED_MESSAGE } from "../lib/guardianManaged";
+import { LOST_DEVICE_NOTICE } from "../lib/deviceClear";
 import { SIGN_IN_PANEL } from "../lib/landingContent";
 import { recentLinkSentence, tooManyMessage } from "../lib/tooManyRequests";
 import { LOGIN_VERIFY_PATH, challengeEndedNotice } from "../lib/signInCodeStep";
@@ -20,9 +21,11 @@ export default function Login() {
   const requestedPath = location.state?.returnTo;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  // A session that ended because a guardian now manages this child's login says so here (lib/guardianManaged.js),
-  // and so does a code step whose challenge expired, was spent or locked (LoginVerify.jsx, lib/signInCodeStep.js).
-  const [err, setErr] = useState(location.state?.notice === GUARDIAN_MANAGED_MESSAGE ? GUARDIAN_MANAGED_MESSAGE : challengeEndedNotice(location.state));
+  // A session that ended because a guardian now manages this child's login says so here (lib/guardianManaged.js), and
+  // so does a device cleared because its owner reported it lost (lib/deviceClear.js) and a code step whose challenge
+  // expired, was spent or locked (LoginVerify.jsx, lib/signInCodeStep.js).
+  const [err, setErr] = useState([GUARDIAN_MANAGED_MESSAGE, LOST_DEVICE_NOTICE].includes(location.state?.notice)
+    ? location.state.notice : challengeEndedNotice(location.state));
   const [loading, setLoading] = useState(false);
   const [chooserGeneration, setChooserGeneration] = useState(0);
   const signingIn = useRef(false);
