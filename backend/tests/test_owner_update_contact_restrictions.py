@@ -8,7 +8,8 @@ one standing at the publish keeps the minor a recorded reader, who reads it once
 C47 on, the minor's guardians still read the update in their own view of the horse, since that is not contact with
 the minor; with it off there is no guardian view. Nobody is told in the minor's place. An adult co-owner of the same
 horse, and anyone else the update reaches, is unaffected, and a withdrawn restriction, or one naming another adult,
-hides nothing. An update with no recorded author is held from the minor while any restriction protects them.
+hides nothing. An update with no recorded author, or one migrated without it, is held from the minor while a
+restriction naming any adult, or one on the update's barn, protects them.
 
 Real Mongo, private database: the owner-update router in process, and the reads, audiences and digest called directly.
 """
@@ -41,6 +42,15 @@ async def _restrict(db, barn, *, scope="adult", adult="tr", status="active"):
         "id": f"restriction-{scope}-{adult}-{status}", "student_profile_id": "sp-kid", "barn_id": barn, "scope": scope,
         "adult_user_id": adult if scope == "adult" else None, "guardian_user_id": "mom", "status": status,
         "created_at": "2026-12-25T00:00:00+00:00"})
+
+
+def _words(value):
+    """Every string in a stored row, nested ones too."""
+    if isinstance(value, dict):
+        return {word for item in value.values() for word in _words(item)}
+    if isinstance(value, list):
+        return {word for item in value for word in _words(item)}
+    return {value} if isinstance(value, str) else set()
 
 
 async def _ids(as_, uid):
@@ -113,6 +123,9 @@ def test_a_restricted_authors_training_update_is_not_shown_to_the_minor(c47):
         assert [i["id"] for i in (await tpu.owner_updates(db, _user("kid"), "h1"))["items"]] == ["t-tr2"]
         adult = await tpu.owner_updates(db, _user("adult"), "h1")          # the co-owner's history is as before
         assert sorted(i["id"] for i in adult["items"]) == ["t-tr", "t-tr2"]
+        counted = await db.audit_log.find({"metadata.kind": "training"}, {"_id": 0, "action": 1, "metadata": 1}).to_list(5)
+        assert counted == [{"action": "minor_communication.owner_update_restricted",
+                            "metadata": {"kind": "training", "restricted": 1, "shown": 1}}]
         if c47:   # the guardian's own view is as before
             mom = await tpu.owner_updates(db, _user("mom"), "h1")
             assert sorted(i["id"] for i in mom["items"]) == ["t-tr", "t-tr2"]
@@ -154,12 +167,16 @@ def test_a_failed_restriction_read_withholds_the_update(monkeypatch, unreadable)
 
 
 @pytest.mark.parametrize("scope", ["adult", "organization"])
-def test_an_update_with_no_recorded_author_is_held_from_a_minor_any_restriction_protects(scope):
-    """It can't be shown not to be the restricted adult's, so one naming any adult holds it too. C47 is off: with it
-    on, the sender rule already hides an update with no author."""
+@pytest.mark.parametrize("author", ["none", "migrated"])
+def test_an_update_with_no_recorded_author_is_held_from_a_minor_any_restriction_protects(scope, author):
+    """It can't be shown not to be the restricted adult's, so one naming any adult holds it too. So does one on the
+    update's barn. The launch migration records a row that had no author as core/launch_migrations.ACTOR. C47 is off:
+    with it on, the sender rule already hides an update with no author."""
     async def check(db, as_):
         by_tr = await _publish(as_, "tr")
-        await db.owner_updates.update_one({"id": by_tr["id"]}, {"$unset": {"author_user_id": ""}})
+        change = ({"$unset": {"author_user_id": ""}} if author == "none"
+                  else {"$set": {"author_user_id": "system:launch_migration"}})
+        await db.owner_updates.update_one({"id": by_tr["id"]}, change)
         assert await _ids(as_, "kid") == [by_tr["id"]]
         await _restrict(db, BARN, scope=scope, adult="mgr")
         assert (await as_("kid").get("/api/owner-updates")).json() == []
@@ -170,17 +187,19 @@ def test_an_update_with_no_recorded_author_is_held_from_a_minor_any_restriction_
 @pytest.mark.parametrize("c47", [True, False])
 def test_a_restriction_hide_is_counted_apart_from_the_sender_rule(c47):
     """Each read that hides any leaves ids-free rows: the sender rule's count (C47 on: the manager's update) and the
-    restriction's (the trainer's update), each in its own row."""
+    restriction's (the trainer's update), each in its own row. The list counts them, and so does a single read."""
     async def check(db, as_):
         by_mgr = await _publish(as_, "mgr")
-        await _publish(as_, "tr")
+        by_tr = await _publish(as_, "tr")
         await _restrict(db, BARN)
         assert await _ids(as_, "kid") == ([] if c47 else [by_mgr["id"]])
+        assert (await as_("kid").get(f"/api/owner-updates/{by_tr['id']}")).status_code == 404
         hidden = await db.audit_log.find({"action": "minor_communication.owner_update_hidden"}, {"_id": 0}).to_list(5)
         held = await db.audit_log.find({"action": "minor_communication.owner_update_restricted"}, {"_id": 0}).to_list(5)
         assert [r["metadata"] for r in hidden] == ([{"kind": "care", "hidden": 1, "shown": 0}] if c47 else [])
-        assert [r["metadata"] for r in held] == [{"kind": "care", "restricted": 1, "shown": 0 if c47 else 1}]
-        assert not any(p in str(held) for p in ("kid", "tr", "sp-kid"))                     # ids-free
+        assert [r["metadata"] for r in held] == [{"kind": "care", "restricted": 1, "shown": 0 if c47 else 1},
+                                                {"kind": "care", "restricted": 1, "shown": 0}]
+        assert not _words(hidden + held) & {"kid", "tr", "mgr", "sp-kid", by_tr["id"], by_mgr["id"]}   # ids-free
     _scenario(check, c47=c47)
 
 
@@ -203,21 +222,22 @@ def test_the_minor_is_left_out_of_the_updates_dispatcher_event_and_nobody_is_tol
 
 @pytest.mark.parametrize("c47", [True, False])
 def test_each_minor_is_judged_on_their_own_restrictions(c47):
-    """Two minors co-own the horse and a restriction protects one, Tia: only she is left out."""
+    """Two minors co-own the horse and a restriction protects one, Tia: only she is left out. The other is judged
+    first, so an answer kept for one minor and reused for the next would tell Tia."""
     async def check(db):
-        await db.users.insert_one({"id": "sib", "barn_id": mail.BARN, "email": "sib@example.test",
+        await db.users.insert_one({"id": "bro", "barn_id": mail.BARN, "email": "bro@example.test",
                                    "account_status": "active", "role_status": "active", "full_name": "Sam Rider",
                                    "role": "horse_owner", "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"})
-        await db.student_profiles.insert_one({"id": "sp-sib", "barn_id": mail.BARN, "user_id": "sib",
+        await db.student_profiles.insert_one({"id": "sp-bro", "barn_id": mail.BARN, "user_id": "bro",
                                               "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"})
-        await db.guardian_links.insert_one({"id": "gl-mom-sib", "barn_id": mail.BARN, "student_profile_id": "sp-sib",
+        await db.guardian_links.insert_one({"id": "gl-mom-bro", "barn_id": mail.BARN, "student_profile_id": "sp-bro",
                                             "guardian_user_id": "mom", "status": "active", "version": 1,
                                             "authority_scopes": ["COMMUNICATION"]})
-        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["adult", "sib"]}})
-        doc = mail._care("u-tr", "tr", author_may_reach_minors=True, audience_user_ids=["adult", "kid", "sib"])
-        assert await oue.care_update_audience(db, doc) == ["adult", "kid", "sib"]
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["adult", "bro"]}})
+        doc = mail._care("u-tr", "tr", author_may_reach_minors=True, audience_user_ids=["adult", "bro", "kid"])
+        assert await oue.care_update_audience(db, doc) == ["adult", "bro", "kid"]
         await _restrict(db, mail.BARN)
-        assert await oue.care_update_audience(db, doc) == ["adult", "sib"]
+        assert await oue.care_update_audience(db, doc) == ["adult", "bro"]
     mail._run(check, c47=c47)
 
 

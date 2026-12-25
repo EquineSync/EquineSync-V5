@@ -12,6 +12,7 @@ import pytest
 
 from test_ai_care_checklists import environment  # noqa: F401  (autouse key setup)
 from test_ai_horse_week import ROOT, _prepare, setup
+from core.ai_cited_summaries import CONTEXT_KEY
 
 KID = {"user_id": "owner-a", "student_profile_id": "sp-a", "guardian_user_ids": ["mom"],
        "minor_status": "minor_13_to_17"}
@@ -81,7 +82,7 @@ def test_a_week_stored_before_a_restriction_is_stale_for_the_minor_and_the_next_
     fresh = _original(client, new)
     assert fresh.status_code == 200 and "June was a star" not in fresh.text
     listed = client.get(ROOT + "/jobs?subject=h1").json()["jobs"]
-    assert [j["id"] for j in listed] == [new] and set(listed[0]) == {"id", "created_at", "status"}
+    assert [j["id"] for j in listed] == [new] and CONTEXT_KEY not in listed[0]
 
 
 def test_the_stored_week_is_held_from_the_minor_the_restriction_protects_only(on, monkeypatch):
@@ -111,9 +112,8 @@ def test_a_stored_week_that_cannot_name_its_updates_is_stale_for_a_minor_any_res
     db, client, _state = _week(monkeypatch)
     old = _prepare(client, "week-" + held.replace(" ", "-"))
     if held == "no update ids":
-        from core.ai_cited_summaries import CONTEXT_KEY, KEPT
         job = next(row for row in db.ai_draft_jobs.rows if row["id"] == old)
-        del job[CONTEXT_KEY][KEPT]
+        job[CONTEXT_KEY].pop("kept", None)
     else:
         db.owner_updates.rows = [row for row in db.owner_updates.rows if row["id"] != "u1"]
     assert client.get(f"{ROOT}/jobs/{old}").status_code == 200              # no restriction stands

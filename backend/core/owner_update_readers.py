@@ -18,8 +18,9 @@ off, they change no read. A guardian's contact restriction (G-113, last below) i
   - Each read that hides any leaves one ids-free audit row with the count, so the switch-on read can size it.
 - **A minor does not read an author a guardian's contact restriction keeps from them** (G-113,
   core.minor_contact_restrictions), with C47 on or off: one naming the author, or one on the update's barn as a whole.
-  It is read when the update is read, never stamped. An update with no author is held from a minor any active
-  restriction protects, since it can't be shown not to be the restricted adult's. Nobody is told in the minor's place
+  It is read when the update is read, never stamped. An update with no author (or one the launch migration
+  recorded without its author) is held from a minor while a restriction naming any adult, or one on the update's
+  barn, protects them, since it can't be shown not to be the restricted adult's. Nobody is told in the minor's place
   unless C47 hides the update from them too. A read that hides any this way leaves its own ids-free audit row
   (``owner_update_restricted``), so the sender rule's count above stays its own.
 """
@@ -73,8 +74,10 @@ async def author_restricted(db, minor: Dict[str, Any], doc: Dict[str, Any], auth
     stamped, since a restriction can come after the publish, and whether or not the minor sender policy is on. The
     update is the author's word in its own barn, so a barn-wide restriction is read for that barn.
 
-    The minor's active restrictions are read once per ``cache``; with none, no author is looked up. An update with no
-    author is withheld while any restriction naming an adult, or one on its barn, stands. A failed read withholds."""
+    Whether any restriction protects the minor is read once per ``cache``, and with none no author is looked up;
+    find_violations reads the minor's restrictions again for each author it judges. An update with no author, or one
+    the launch migration recorded without its author (core/launch_migrations.ACTOR), is withheld while a restriction
+    naming any adult, or one on its barn, stands. A failed read withholds."""
     student = str(minor.get("student_profile_id") or "")
     if not student:
         return False
@@ -83,6 +86,7 @@ async def author_restricted(db, minor: Dict[str, Any], doc: Dict[str, Any], auth
     if key not in cache:
         try:
             from core import minor_contact_restrictions as mcr
+            from core.launch_migrations import ACTOR as MIGRATED_WITHOUT_AUTHOR
             rules_key = ("restrictions", student)
             if rules_key not in cache:
                 cache[rules_key] = await mcr.active_for_students(db, [student])
@@ -90,7 +94,7 @@ async def author_restricted(db, minor: Dict[str, Any], doc: Dict[str, Any], auth
             barn = doc.get("barn_id") or "primary"
             if not rules:
                 cache[key] = False
-            elif not author:
+            elif not author or author == MIGRATED_WITHOUT_AUTHOR:
                 cache[key] = any(rule.get("scope") == mcr.SCOPE_ADULT or (
                     rule.get("scope") == mcr.SCOPE_ORGANIZATION and (rule.get("barn_id") or "primary") == barn)
                     for rule in rules)
