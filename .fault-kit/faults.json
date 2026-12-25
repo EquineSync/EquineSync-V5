@@ -1,0 +1,94 @@
+{
+ "head": "a43a97d6e83f42c849bf3f6fda9b7215f087581f",
+ "pytest_files": [
+  "backend/tests/test_c47_invite_silent_hold.py"
+ ],
+ "jest_files": [],
+ "tests": {
+  "render_create": {
+   "runner": "pytest",
+   "file": "backend/tests/test_c47_invite_silent_hold.py",
+   "name": "test_a_template_that_fails_to_render_reads_saved_and_stays_counted_for_an_adult_as_for_a_held_minor[create]"
+  },
+  "render_resend": {
+   "runner": "pytest",
+   "file": "backend/tests/test_c47_invite_silent_hold.py",
+   "name": "test_a_template_that_fails_to_render_reads_saved_and_stays_counted_for_an_adult_as_for_a_held_minor[resend]"
+  },
+  "render_guardian": {
+   "runner": "pytest",
+   "file": "backend/tests/test_c47_invite_silent_hold.py",
+   "name": "test_a_template_that_fails_to_render_reads_saved_and_stays_counted_for_an_adult_as_for_a_held_minor[guardian]"
+  }
+ },
+ "controls": [
+  {
+   "id": "LC1",
+   "what": "control: the same line, its reason passed as an argument",
+   "file": "backend/core/invite_holds.py",
+   "old": "\"invite_id=%s send_id=%s reason=render_failed\", invite_id, send_id)",
+   "new": "\"invite_id=%s send_id=%s reason=%s\", invite_id, send_id, \"render_failed\")",
+   "test": "render_create",
+   "expect": "passed"
+  },
+  {
+   "id": "LCI",
+   "what": "control: a broken import in core/invite_holds.py",
+   "file": "backend/core/invite_holds.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport equinesync_kit_no_such_module  # broken-import control\n",
+   "test": "render_create",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "L1-NO-LINE",
+   "what": "no error line at all",
+   "file": "backend/core/invite_holds.py",
+   "old": "        logger.error(\"invite hold: a template failed to render under the minor sender policy, settled as unknown; \"\n                     \"invite_id=%s send_id=%s reason=render_failed\", invite_id, send_id)\n",
+   "new": "",
+   "test": "render_create"
+  },
+  {
+   "id": "L2-NO-INVITE-ID",
+   "what": "the line names no invitation id",
+   "file": "backend/core/invite_holds.py",
+   "old": "invite_id, send_id)\n",
+   "new": "None, send_id)\n",
+   "test": "render_create"
+  },
+  {
+   "id": "L3-TRACEBACK-TOO",
+   "what": "a traceback line too (the error re-raised past the settle)",
+   "file": "backend/core/invite_holds.py",
+   "old": "        await record_unknown()   # logged once already, with its ids (raise_if_render_failed): no traceback line too\n",
+   "new": "        await record_unknown()   # logged once already, with its ids (raise_if_render_failed): no traceback line too\n        raise\n",
+   "test": "render_create"
+  },
+  {
+   "id": "L4-ADDRESS-IN-LINE",
+   "what": "create passes the address in place of the invitation id",
+   "file": "backend/routes/invites.py",
+   "old": "invite_holds.raise_if_render_failed(mail, send_id, invite[\"id\"])",
+   "new": "invite_holds.raise_if_render_failed(mail, send_id, email_l)",
+   "test": "render_create"
+  },
+  {
+   "id": "L5-GUARDIAN-NO-ID",
+   "what": "the guardian send passes no invitation id",
+   "file": "backend/routes/student_guardians.py",
+   "old": "invite_holds.raise_if_render_failed(mail, send_id, invite[\"id\"])",
+   "new": "invite_holds.raise_if_render_failed(mail, send_id)",
+   "test": "render_guardian"
+  },
+  {
+   "id": "L6-RESEND-NO-ID",
+   "what": "the resend passes no invitation id",
+   "file": "backend/routes/invites.py",
+   "old": "invite_holds.raise_if_render_failed(mail, send_id, inv[\"id\"])",
+   "new": "invite_holds.raise_if_render_failed(mail, send_id)",
+   "test": "render_resend"
+  }
+ ]
+}
