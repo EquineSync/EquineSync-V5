@@ -162,6 +162,7 @@ def test_a_held_in_horses_copied_reason_reaches_each_owner_as_before(monkeypatch
     for seen in (olive, wren):
         assert seen["payload_snapshot"].get("notes") == COPIED and "notes_state" not in seen
         assert seen["subject_horse_ids"] == ["h-olive", "h-willow"] and "turnout_held_horse_ids" not in str(seen)
+        assert seen["payload_snapshot"]["title"] is None
 
 
 def test_a_turnout_on_her_horse_alone_still_shows_its_note(monkeypatch, released):
@@ -577,11 +578,11 @@ def named_history(monkeypatch):
     monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.HISTORICAL_ATTRIBUTION)
 
 
-def _done_by(actor, *, reported_by=None, horses=("h-olive", "h-willow")):
-    """A feed done on Bella (and Willow), saved by ``actor``; with ``reported_by``, from that member's accepted
-    report, which makes the member the one who did it and ``actor`` the one who recorded it."""
+def _done_by(actor, *, reported_by=None, horses=("h-olive", "h-willow"), category="feed"):
+    """A feed (or ``category``) done on Bella (and Willow), saved by ``actor``; with ``reported_by``, from that
+    member's accepted report, which makes the member the one who did it and ``actor`` the one who recorded it."""
     snap = {"title": "AM feed", "outcome": "done", **({"completion_id": "c-shared"} if reported_by else {})}
-    db = _world([{**_ev("done", "task.completed", "feed", AT, **snap), "actor_user_id": actor,
+    db = _world([{**_ev("done", "task.completed", category, AT, **snap), "actor_user_id": actor,
                   "subject_horse_ids": list(horses)}])
     next(u for u in db.users.rows if u["id"] == "wren")["full_name"] = "Wren Willowby"
     db.users.rows += [{**MANAGER, "full_name": "Mara Manager"}, {**OLIVE, "full_name": "Olive Oakes"}]
@@ -616,6 +617,18 @@ def test_a_shared_task_still_names_barn_staff_and_the_reader(monkeypatch, named_
 def test_a_task_on_her_horse_alone_names_whoever_did_it_as_before(monkeypatch, named_history):
     seen = _timeline(monkeypatch, _done_by("wren", horses=("h-olive",)), OLIVE, "h-olive")["done"]
     assert seen["people"] == {"by": "Wren Willowby"} and seen["actor_user_id"] == "wren"
+
+
+@pytest.mark.parametrize("category", ["turnout_out", "turnout_in"])
+@pytest.mark.parametrize("actor, reported_by, people", [
+    ("wren", None, {"by": "Wren Willowby"}),
+    ("mgr-1", "wren", {"done_by": "Wren Willowby", "recorded_by": "Mara Manager"}),
+])
+def test_a_shared_turnout_names_whoever_did_it_as_before(monkeypatch, named_history, category, actor, reported_by,
+                                                         people):
+    """A turnout is not held: its names, the other family's too, and its account id read as before this rule."""
+    seen = _timeline(monkeypatch, _done_by(actor, reported_by=reported_by, category=category), OLIVE, "h-olive")["done"]
+    assert seen.get("people") == people and seen.get("actor_user_id") == actor
 
 
 def test_a_lessee_reads_no_names_and_no_account_id_on_a_shared_task(monkeypatch, named_history):
