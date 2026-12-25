@@ -58,7 +58,7 @@ function Proposal({ row, scope, onDone }) {
     </fieldset>
     <label className="flex items-start gap-2 mt-2"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
       I reviewed this exact passage and the horse. Record it now as a daily check; the time it was seen is not known. No task is completed and no care plan or medication changes.</label>
-    <button type="button" className="btn-primary mt-2" disabled={!checked || !status || busy} onClick={() => decide("record", { status, confirm_exact_item: true })}>Record on the horse's daily checks</button>
+    <button type="button" className="btn-primary mt-2" disabled={!checked || !status || busy} onClick={() => decide("record", { status, confirm_exact_item: true })}>Record on the Horse's Daily Checks</button>
     <label className="block mt-3">Reason to dismiss<textarea className="input-field block w-full" maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></label>
     <button type="button" className="btn-secondary mt-2" disabled={reason.trim().length < 3 || busy} onClick={() => decide("dismiss", { reason: reason.trim() })}>Dismiss</button>
     {error && <p role="alert">{error}</p>}

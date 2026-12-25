@@ -60,7 +60,7 @@ const WORK = {
 function Item({ item, timezone }) {
   const ack = item.acknowledged;
   return (
-    <li className="py-2 border-t border-equine-silver/15 text-sm text-equine-ink" data-testid={`manager-pulse-item-${item.id}`}>
+    <li className="py-2 border-t border-equine-inkMuted/15 text-sm text-equine-ink" data-testid={`manager-pulse-item-${item.id}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <span className="font-medium">
           {item.title}
@@ -181,7 +181,7 @@ export default function ManagerPulse({ className = "", timezone, careVersion = 0
 
   if (!allowed || locked || state.phase === "hidden" || state.phase === "first") return null;
   return (
-    <div className={`rounded-xl border border-equine-silver/20 bg-white p-4 ${className}`} data-testid="manager-pulse">
+    <div className={`rounded-xl border border-equine-inkMuted/20 bg-equine-surface p-4 ${className}`} data-testid="manager-pulse">
       <h2 className="text-[16px] font-semibold text-equine-ink">Manager Pulse</h2>
       {state.phase === "loading" && <p className="text-sm text-equine-inkMuted" role="status">Checking…</p>}
       {state.phase === "signedOut" && <SignInAgain testid="manager-pulse" />}

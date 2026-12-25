@@ -10,11 +10,11 @@ export default function LessonPrep({ lessonId }) {
     <div className="basis-full" data-testid={`lesson-prep-${lessonId}`}>
       <button type="button" className="text-sm text-equine-deepIce underline underline-offset-2" onClick={() => setOpen((now) => !now)}
         aria-expanded={open} data-testid={`lesson-prep-toggle-${lessonId}`}>
-        {open ? "Hide AI prep note" : "AI prep note (optional)"}
+        {open ? "Hide AI Prep Note" : "AI Prep Note (optional)"}
       </button>
       {open && (
         <div className="mt-2">
-          <CitedSummary kind="lesson-prep" subject={lessonId} prepareLabel="Prepare note"
+          <CitedSummary kind="lesson-prep" subject={lessonId} prepareLabel="Prepare Note"
             describe={(ctx) => `Private, from this lesson's records${ctx.scope?.horse ? ` and ${ctx.scope.horse}'s recent work` : ""}. Nothing is changed or sent.`} />
         </div>
       )}

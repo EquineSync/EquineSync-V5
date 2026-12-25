@@ -32,7 +32,7 @@ export default function EmergencyCareClausePrompt({ className = "" }) {
         </p>
       )}
       <Link to={CLAUSE_PAGE} className="btn-secondary text-sm !py-2 !px-3 mt-3 inline-block" data-testid="emergency-care-clause-prompt-open">
-        {current ? "Review or change it" : "Fill it in"}
+        {current ? "Review or Change It" : "Fill It In"}
       </Link>
     </Card>
   );

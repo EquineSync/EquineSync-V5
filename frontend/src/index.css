@@ -98,9 +98,9 @@
      The person's own choice of colours for the signed-in app: lib/looks.js puts data-look on <html> while the app shell
      is on screen, so the public site, sign-in and the admin portal, which never set it, keep the fallbacks written in
      tailwind.config.js. Channels, not hex, so `/55` opacity classes still work. Every look sets the same names, and
-     lib/looks.test.js holds the words and controls in each to their contrast. Meanings never change with the look: text
-     inks, status labels, sage, amber and clay are not here. A night look would be another block, but it also needs the
-     inks, white surfaces, charts and icons this list leaves alone (NAV-REQ-014), so there isn't one. */
+     lib/looks.test.js holds the words and controls in each to their contrast. Meanings never change with the look: a
+     status keeps its word and its meaning. Since Night look step 1 (docs/brand/night-look-plan.md) each block also sets
+     surface, ink, inkMuted, sage, amber and clay, all to the same day colours, so a Night block can lift them later. */
   /* Glacier Silver Blue, Ice Steel, Ice Mist, Ice Blue, Deep Ice */
   html[data-look="blue-grey"] {
     --look-black: 247 248 250;
@@ -129,6 +129,15 @@
     --look-menuEdge: 227 230 235;
     --look-menuPanel: 255 255 255;
     --look-menuActive: 220 234 244;
+    --look-surface: 255 255 255;
+    --look-ink: 42 42 50;
+    --look-inkMuted: 102 102 116;
+    --look-sage: 122 160 138;
+    --look-amber: 181 137 74;
+    --look-clay: 139 94 107;
+    --look-card: 253 251 255;
+    --look-graphite: 184 189 201;
+    --look-navy: 46 52 72;
     --es-lilac: #8EADC2;
     --es-lavender: #BCC9D6;
     --es-ice: #DCEAF4;
@@ -170,6 +179,15 @@
     --look-menuEdge: 227 230 235;
     --look-menuPanel: 255 255 255;
     --look-menuActive: 206 228 229;
+    --look-surface: 255 255 255;
+    --look-ink: 42 42 50;
+    --look-inkMuted: 102 102 116;
+    --look-sage: 122 160 138;
+    --look-amber: 181 137 74;
+    --look-clay: 139 94 107;
+    --look-card: 253 251 255;
+    --look-graphite: 184 189 201;
+    --look-navy: 46 52 72;
     --es-lilac: #73B2B4;
     --es-lavender: #9DC9CB;
     --es-ice: #CEE4E5;
@@ -211,6 +229,15 @@
     --look-menuEdge: 224 220 236;
     --look-menuPanel: 255 255 255;
     --look-menuActive: 232 227 239;
+    --look-surface: 255 255 255;
+    --look-ink: 42 42 50;
+    --look-inkMuted: 102 102 116;
+    --look-sage: 122 160 138;
+    --look-amber: 181 137 74;
+    --look-clay: 139 94 107;
+    --look-card: 253 251 255;
+    --look-graphite: 184 189 201;
+    --look-navy: 46 52 72;
     --es-lilac: #B8AECF;
     --es-lavender: #D8D2E3;
     --es-ice: #E8E3EF;
@@ -616,7 +643,7 @@
     box-shadow: 0 1px 2px rgba(30,33,40,0.14);
   }
   html[data-look] .btn-primary:hover { background: rgb(var(--look-actionHover)); }
-  /* The chosen one of a set of buttons (tabs, File / Private link): deep with white words, so it stands apart from a pale
+  /* The chosen one of a set of buttons (tabs, File / Private Link): deep with white words, so it stands apart from a pale
      .btn-secondary in every look. Never .btn-primary, which is pale in a look. */
   .btn-chosen {
     @apply rounded-full px-5 py-2.5 font-medium transition-all duration-200 active:scale-[0.97];
@@ -759,7 +786,7 @@
   /* Edge draws its own show button; ours is already there. */
   .es-password-input::-ms-reveal { display: none; }
   .input-field:focus { border-color: var(--icy); box-shadow: 0 0 0 3px rgba(167,183,231,0.2); }
-  .input-field::placeholder { color: theme('colors.equine.inkMuted'); }
+  .input-field::placeholder { color: rgb(var(--look-inkMuted, 102 102 116)); }
   /* `input-luxe` (86 fields) and `input` (120) were used before any stylesheet defined them, so they drew with no
      border or padding. Field border, rounded-lg, ink value, inkMuted placeholder. Width and margins stay with each
      caller; a utility a caller adds (border, padding) wins over this. */
@@ -790,6 +817,7 @@
 :is(input, select, textarea):is(
   .border-equine-hairline, .border-equine-graphite, .border-equine-graphite\/40, .border-equine-graphite\/50,
   .border-equine-graphite\/60, .border-equine-silver\/10, .border-equine-silver\/15, .border-equine-silver\/20,
+  .border-equine-inkMuted\/10, .border-equine-inkMuted\/15, .border-equine-inkMuted\/20,
   .border-equinesync-graphite\/10, .border-equinesync-graphite\/15, .border-equinesync-graphite\/20
 ) {
   border-color: var(--field-border);

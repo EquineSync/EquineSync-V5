@@ -1351,6 +1351,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             q["assignee_user_id"] = assignee_user_id
         if priority:
             q["priority"] = priority
+        if not (open_only or task_id or status_ == "cancelled"):
+            # G-091: a cancelled task is no work, and the feed, medication and rehab pages offer what this lists. A
+            # cancelled move stays, its status unchanged: the turnout page shows it on purpose. Asked for by its status
+            # or its id, any cancelled task is found. Under $and, so no other clause of the query can replace it.
+            from core.recovery_turnout import CATEGORIES as TURNOUT_CATEGORIES   # the turnout writer's categories
+            q.setdefault("$and", []).append(
+                {"$or": [{"status": {"$ne": "cancelled"}}, {"category": {"$in": sorted(TURNOUT_CATEGORIES)}}]})
         from core.horse_scope import fence_clause   # FD-27: nothing for a horse whose owner removed the reader
         fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
         if fence:
@@ -1471,6 +1478,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 "tenant_id": DEFAULT_TENANT_ID,
                 "barn_id": barn_id,
                 "scheduled_at": {"$gte": iso(start), "$lt": iso(end)},
+                # G-090: a cancelled task is no work, as the earlier days' read below says too. The grouping has no
+                # branch for it, so it would read as upcoming with Complete offered.
+                "status": {"$ne": "cancelled"},
                 **fence,
             },
             {"_id": 0},
@@ -1823,15 +1833,22 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         care_dose_outcomes.decorate_events(items)
         # Founder C82: identity, passport and lifecycle events join the history, for staff and the owner side. Staff
         # get the reason; a lessee or a rider on the curated view does not get these (core/horse_history).
-        from core import horse_history
+        from core import horse_history, history_people
         staff_read = barn_scope.is_barn_staff(user)
+        # FF-06-R003 (Q6): who did each thing and who recorded it, for staff and the owner side only.
+        named = await history_people.reads_names(db, user, horse, staff=staff_read)
+        named_kinds = (*CATEGORIES, horse_history.CATEGORY)   # the history's own records; any other row stays unnamed
         joined = []
         if horse and (not owner or speaks or staff_read):   # only a horse of this barn: staff reach here for any id
             joined = await horse_history.events(db, horse_id=horse_id, barn_id=barn_id, zone=zone, staff=not owner,
-                                                passport_reader=barn_scope.is_barn_management(user))
+                                                passport_reader=barn_scope.is_barn_management(user),
+                                                people=named and owner)
         # "Show notes" is the owner side's (founder Q2); a rider who only rides keeps the curated view.
         if not owner:
-            return {**_page(timeline_order([*items, *joined]), span, cap, unread), "barn_timezone": zone.key}
+            page = _page(timeline_order([*items, *joined]), span, cap, unread)
+            if named:   # on the page's items only: a filtered read takes up to 5000 rows and returns at most one page
+                page["items"] = await history_people.attach(db, page["items"], barn_id=barn_id, kinds=named_kinds)
+            return {**page, "barn_timezone": zone.key}
         from core import care_note_release
         # A task's own text can name horses and people (core/task_event_scope; lead, 16 Nov 2026): on an event naming a
         # horse this reader may not read, the category's label stands in for the title, as it does for a category
@@ -1848,6 +1865,11 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 seen["subject_horse_ids"] = scope.readable_ids(e, may, horse_field="subject_horse_ids")
             views.append(seen)
         out = _page(timeline_order([*views, *joined]), span, cap, unread)
+        if named:
+            out["items"] = await history_people.attach(db, out["items"], barn_id=barn_id, kinds=named_kinds)
+            # The owner side reads a name, never the account: a history item gave its recorder only to be named.
+            out["items"] = [{k: v for k, v in e.items() if k != "actor_user_id"} if str(e.get("id") or "").startswith("identity-")
+                            else e for e in out["items"]]
         out["barn_timezone"] = zone.key   # days and times read on the barn's clock, as the dates are filtered (C82)
         if wide and care_note_release.enabled():
             out["notes_available"] = True  # said only when true: a dormant response is shaped as before

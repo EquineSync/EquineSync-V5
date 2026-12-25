@@ -122,7 +122,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align={compact ? "end" : "start"} side={compact ? "bottom" : "top"} collisionPadding={12}
-        aria-label="Profile menu" className="w-72 max-w-[calc(100vw-24px)] bg-white text-equine-navy border-equine-graphite/40 p-2 shadow-xl">
+        aria-label="Profile menu" className="w-72 max-w-[calc(100vw-24px)] bg-equine-surface text-equine-navy border-equine-graphite/40 p-2 shadow-xl">
         <DropdownMenuLabel className="px-3 py-2 font-normal break-words">
           <span className="block font-semibold">{user.full_name || "My profile"}</span>
           <span className="block text-sm text-equine-inkMuted mt-1">Active context: {currentName} · <span className="capitalize">{currentRole}</span></span>
@@ -147,7 +147,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
               <Building2 aria-hidden="true" />Switch role/facility
             </DropdownMenuSubTrigger>
             <DropdownMenuPortal>
-            <DropdownMenuSubContent collisionPadding={12} className="w-64 max-w-[calc(100vw-24px)] max-h-[60vh] overflow-y-auto bg-white text-equine-navy p-2">
+            <DropdownMenuSubContent collisionPadding={12} className="w-64 max-w-[calc(100vw-24px)] max-h-[60vh] overflow-y-auto bg-equine-surface text-equine-navy p-2">
               {contextChoices}
             </DropdownMenuSubContent>
             </DropdownMenuPortal>

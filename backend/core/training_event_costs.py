@@ -39,6 +39,7 @@ BASES = ("per_rider", "per_horse", "shared")
 MAX_ITEMS, MAX_CENTS = 30, 10_000_000
 ROSTER_LIMIT = 5000
 LABEL = "Estimate only: not an invoice, a charge or a promised price."
+PAYS, NEEDS_OWN_BILLING, NOT_PAYER = "pays", "needs_own_billing", "not_payer"
 
 
 def _te():
@@ -139,20 +140,38 @@ async def _entries(db, event, limit):
     return await db[te.ENTRIES].find(query, {"_id": 0}).limit(limit).to_list(limit)
 
 
-async def adult_payer_riders(db, user, event_id: str) -> List[str]:
-    """Riders whose money this account may see: its own adult rider record(s),
-    or a minor it is the current event-signup guardian of. Never a minor's own login."""
+async def payer_standing(db, user, event_id: str) -> Dict[str, str]:
+    """For each of this account's riders, whether it speaks for the rider's money (PAYS), is the adult rider's own login
+    before they take over their own billing (NEEDS_OWN_BILLING), or neither (NOT_PAYER).
+
+    A rider's current event-signup guardian speaks for it, and a minor's own login never does. Turning 18 doesn't change
+    that: the guardian goes on until the rider has taken over the billing (``core.rider_billing``). An adult rider with
+    no such guardian speaks for themselves, and so does the account the barn bills for an adult rider."""
     te = _te()
-    from core import training_event_guardians as guardians
-    out = []
+    from core import rider_billing, training_event_guardians as guardians
+    from core.tenancy import resolve_barn_id
+    out: Dict[str, str] = {}
     for rider_id in sorted(await te._own_rider_ids(db, user)):
         rider = await te._rider(db, user, rider_id)
         student = await guardians.student_for_rider(db, user, rider)
         how = await guardians.relation(db, user, rider, student, event_id)
-        adult = guardians.band(student) == guardians.MINOR_STATUS_ADULT
-        if (adult and how in (guardians.SELF, guardians.ACCOUNT)) or (not adult and how == guardians.GUARDIAN):
-            out.append(rider_id)
+        if guardians.band(student) != guardians.MINOR_STATUS_ADULT:
+            out[rider_id] = PAYS if how == guardians.GUARDIAN else NOT_PAYER
+        elif how == guardians.SELF:
+            waits = await guardians.still_guarded(db, user, event_id, student) and \
+                not await rider_billing.taken_over(db, resolve_barn_id(user), student)
+            out[rider_id] = NEEDS_OWN_BILLING if waits else PAYS
+        else:
+            speaks = how == guardians.ACCOUNT or (
+                await guardians.still_guarded(db, user, event_id, student, guardian_user_id=user["id"])
+                and not await rider_billing.guardian_stops(db, resolve_barn_id(user), student, user["id"]))
+            out[rider_id] = PAYS if speaks else NOT_PAYER
     return out
+
+
+async def adult_payer_riders(db, user, event_id: str) -> List[str]:
+    """Riders whose money this account may see and decide (``payer_standing``)."""
+    return [rider_id for rider_id, standing in (await payer_standing(db, user, event_id)).items() if standing == PAYS]
 
 
 async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:

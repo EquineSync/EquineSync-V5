@@ -5,6 +5,9 @@ const LOOK_COLOURS = [
   'icy', 'icyLight', 'steel', 'brass', 'brassLight', 'saddle', 'saddleDeep', 'champagne',
   'ice', 'deepIce', 'action', 'actionHover', 'onAction', 'chosen', 'menu', 'menuEdge',
   'menuPanel', 'menuActive',
+  // Night look, step 1 (docs/brand/night-look-plan.md): cards, inks and status colours become look settings. Each
+  // look sets them to today's colours, so nothing changes on screen until a Night block sets its own.
+  'surface', 'ink', 'inkMuted', 'sage', 'amber', 'clay', 'card', 'graphite', 'navy',
 ];
 const withLooks = (palette) => Object.fromEntries(Object.entries(palette).map(([name, hex]) => {
   if (!LOOK_COLOURS.includes(name)) return [name, hex];
@@ -30,6 +33,7 @@ module.exports = {
           soft:        '#EAE7F2',  // secondary surface — lavender mist
           card:        '#FDFBFF',  // elevated card — pearl white
           elevated:    '#FFFFFF',  // top elevation
+          surface:     '#FFFFFF',  // a card or panel: white in every day look; replaces bg-white, area by area
           tertiary:    '#F0EDF5',
           hairline:    '#E0DCEC',
           field:       '#828292',  // form-control border: 3.78:1 on white, 3.10:1 on soft (WCAG 1.4.11)

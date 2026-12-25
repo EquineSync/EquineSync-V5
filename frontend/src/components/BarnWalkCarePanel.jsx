@@ -66,7 +66,7 @@ function Observation({ view, item, horses, scope, onSent }) {
       </select></label>
       {horseId && <label className="flex items-start gap-2 mt-2"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
         I checked this exact passage and the horse. Send it to a care editor to record or dismiss.</label>}
-      <button type="button" className="btn-secondary mt-2" disabled={!horseId || !checked || busy} onClick={send}>Send to a care editor</button>
+      <button type="button" className="btn-secondary mt-2" disabled={!horseId || !checked || busy} onClick={send}>Send to a Care Editor</button>
     </>}
     {error && <p role="alert">{error}</p>}
   </article>;

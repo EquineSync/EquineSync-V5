@@ -314,7 +314,7 @@ def test_group_message_custom_audience_applies_the_rule_and_sent_is_logged_and_h
 
 def test_page_labels_say_logged_and_held_and_docs_record_both_decisions():
     page = (ROOT / "frontend" / "src" / "pages" / "GroupMessaging.jsx").read_text(encoding="utf-8")
-    assert 'sent: "logged locally, held"' in page and "Log locally and hold" in page
+    assert 'sent: "logged locally, held"' in page and "Log Locally and Hold" in page
     assert "logged locally and held until a live delivery provider is active" in page
     assert "group-message-minor-policy" in page
     assert "delivered" not in page.replace("(not delivered)", "")  # no delivery claim anywhere else on the page

@@ -14,6 +14,7 @@ import { can } from "../lib/permissions";
 import { VET_LISTS, authorizationSummary, effectiveAuthorization, vetLine as listedVet } from "./EmergencyVetAuthorizationCard";
 import SpecialistReportsPanel from "./SpecialistReportsPanel";
 import VetDisclaimerGate from "./VetDisclaimerGate";
+import { ProceduresView } from "./EmergencyProcedures";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px]";
 const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}` : "");
@@ -119,6 +120,9 @@ export default function IncidentDetail({ incidentId, onChanged }) {
             frame={(inner) => <div className="text-sm mb-2 rounded-lg px-2.5 py-2 bg-equine-soft/60" data-testid="incident-vet-authorization-gated">{inner}</div>}>
             {vetLine(authorization)}
             {vetLists(authorization)}
+            {/* #1588: the owner's procedure approvals and instructions, in the card's own words, where staff act. They
+                show whatever CARE_EMERGENCY_PROCEDURES_ENABLED says; a lapsed or earlier owner's never do (set is false). */}
+            <ProceduresView data={authorization} testid="incident-vet-procedures" className="text-sm mb-2" />
           </VetDisclaimerGate>
         ) : vetLine(authorization))}
         {data.emergency_contacts.length === 0 ? (
@@ -143,6 +147,14 @@ export default function IncidentDetail({ incidentId, onChanged }) {
               {s.note && <div className="text-equine-inkMuted">{s.note}</div>}
             </div>
           ))}
+        {/* FF-41-R003 PR 2: who on the owner side was told, and when (told, never whether they read it). */}
+        {Array.isArray(data.owners_told) && <div className="mt-3 text-sm" data-testid="incident-owners-told">
+          <div className="label-eyebrow mb-1">Owners told</div>
+          {data.owners_told.length === 0 ? <div className="text-equine-inkMuted">No owner has been told.</div>
+            : data.owners_told.map((t) => <div key={`${t.why}-${t.user_id}`} className="py-1 hairline">
+              {t.name || "An owner"}, told {when(t.told_at)}{" "}
+              {t.why === "escalated" ? "when it was escalated to the owner" : "when it was reported"}</div>)}
+        </div>}
         {!resolved && canEscalate && (
           <div className="mt-2 space-y-2">
             <select disabled={editor.busy || editor.pending || editor.locked} value={level} onChange={(e) => setLevel(e.target.value)} data-testid="incident-escalate-level" className={input}>
