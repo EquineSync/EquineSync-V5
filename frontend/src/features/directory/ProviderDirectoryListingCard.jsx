@@ -118,7 +118,7 @@ export default function ProviderDirectoryListingCard() {
   const [notice, setNotice] = useState(null);
   const loaded = useRef(false);   // the card shows only after the server has answered once
   // One request at a time, even between two taps in the same frame: a save, a send, a withdrawal (each with the read
-  // that follows it) or Try again's read. Every read after the first is sent inside that turn, and the first is alone
+  // that follows it) or Try Again's read. Every read after the first is sent inside that turn, and the first is alone
   // because the card shows nothing until it answers. So no two of the listing's reads are out together, and none can
   // answer after a later one. A new caller of load() must hold the turn too.
   const busy = useRef(false);
@@ -180,7 +180,7 @@ export default function ProviderDirectoryListingCard() {
     }
   };
 
-  // Try again takes the same turn a write takes. It keeps the notice: a refusal may be waiting for this read.
+  // Try Again takes the same turn a write takes. It keeps the notice: a refusal may be waiting for this read.
   const again = async () => {
     if (busy.current) return;
     const current = capture();
@@ -227,7 +227,7 @@ export default function ProviderDirectoryListingCard() {
       <div className="flex items-center justify-between gap-3 flex-wrap mb-2">
         <div className="flex items-center gap-2">
           <BookUser className="w-4 h-4 text-equine-lilac" />
-          <h2 className="font-display text-2xl text-equine-ink">Directory listing</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Directory Listing</h2>
         </div>
         <StatusPill tone={tone} data-testid="provider-directory-listing-state">{stateLabel}</StatusPill>
       </div>
@@ -238,7 +238,7 @@ export default function ProviderDirectoryListingCard() {
       </p>
       {failed && (
         <p className="text-sm text-equine-clay mb-4" data-testid="provider-directory-listing-failed">
-          Your listing could not be loaded. <button type="button" className="underline" disabled={Boolean(working)} onClick={again}>Try again</button>
+          Your listing could not be loaded. <button type="button" className="underline" disabled={Boolean(working)} onClick={again}>Try Again</button>
         </p>
       )}
 
@@ -274,7 +274,7 @@ export default function ProviderDirectoryListingCard() {
 
       {listing?.published_version_id && (
         <section className="mb-4 border-t border-equine-graphite/30 pt-4" data-testid="provider-directory-published">
-          <h3 className="text-sm text-equine-ink">Published version{published ? ` (version ${published.number})` : ""}</h3>
+          <h3 className="text-sm text-equine-ink">Published Version{published ? ` (Version ${published.number})` : ""}</h3>
           <p className={`${SMALL} mt-1`}>
             {listing.state === "listed"
               ? "What search shows: the fields you marked public, and nothing else."
@@ -287,7 +287,7 @@ export default function ProviderDirectoryListingCard() {
       {waiting && (
         <section className="mb-4 border-t border-equine-graphite/30 pt-4" data-testid="provider-directory-submitted">
           <div className="flex items-center justify-between gap-3 flex-wrap">
-            <h3 className="text-sm text-equine-ink">Sent for review (version {waiting.number})</h3>
+            <h3 className="text-sm text-equine-ink">Sent for Review (Version {waiting.number})</h3>
             <StatusPill tone="warning">{VERSION_STATUS.submitted[1]}</StatusPill>
           </div>
           {waiting.submitted_at && <p className={`${SMALL} mt-1`}>Waiting since {fmtDate(waiting.submitted_at)}. A version sent for review can't be changed.</p>}
@@ -298,7 +298,7 @@ export default function ProviderDirectoryListingCard() {
       {decided && (
         <section className="mb-4 border-t border-equine-graphite/30 pt-4" data-testid="provider-directory-feedback">
           <div className="flex items-center justify-between gap-3 flex-wrap">
-            <h3 className="text-sm text-equine-ink">Reviewer's feedback (version {decided.number})</h3>
+            <h3 className="text-sm text-equine-ink">Reviewer's Feedback (Version {decided.number})</h3>
             <StatusPill tone={decided.decision.decision === "publish" ? "success" : "critical"}>
               {decided.decision.decision === "publish" ? "Published" : "Not published"}
             </StatusPill>
@@ -310,7 +310,7 @@ export default function ProviderDirectoryListingCard() {
 
       <form onSubmit={save} className="border-t border-equine-graphite/30 pt-4 grid gap-3" data-testid="provider-directory-draft-form">
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <h3 className="text-sm text-equine-ink">Your private draft</h3>
+          <h3 className="text-sm text-equine-ink">Your Private Draft</h3>
           {draft && <StatusPill tone="neutral">{VERSION_STATUS.draft[1]}</StatusPill>}
         </div>
         <p className={SMALL}>
@@ -349,11 +349,11 @@ export default function ProviderDirectoryListingCard() {
         )}
         <div className="flex gap-3 flex-wrap items-center">
           <button type="submit" className="btn-primary" disabled={!fields.display_name || Boolean(working)} data-testid="provider-directory-save">
-            {working === "save" ? "Saving..." : "Save draft"}
+            {working === "save" ? "Saving..." : "Save Draft"}
           </button>
           <button type="button" className="btn-secondary" onClick={submit} data-testid="provider-directory-submit"
             disabled={!draft || dirty || Boolean(waiting) || Boolean(working)}>
-            {working === "submit" ? "Sending..." : "Send for review"}
+            {working === "submit" ? "Sending..." : "Send for Review"}
           </button>
         </div>
         {draft && dirty && !waiting && <p className={SMALL} data-testid="provider-directory-unsaved">Save your changes before sending the draft for review.</p>}
@@ -372,7 +372,7 @@ export default function ProviderDirectoryListingCard() {
           {!confirmWithdraw ? (
             <button type="button" className="text-sm underline text-equine-inkMuted" disabled={Boolean(working)}
               onClick={() => setConfirmWithdraw(true)} data-testid="provider-directory-withdraw">
-              Withdraw from search
+              Withdraw From Search
             </button>
           ) : (
             <div className="grid gap-2" data-testid="provider-directory-withdraw-confirm-box">
@@ -383,10 +383,10 @@ export default function ProviderDirectoryListingCard() {
               </p>
               <div className="flex gap-3 items-center">
                 <button type="button" className="btn-secondary" disabled={Boolean(working)} onClick={withdraw} data-testid="provider-directory-withdraw-confirm">
-                  {working === "withdraw" ? "Withdrawing..." : "Withdraw now"}
+                  {working === "withdraw" ? "Withdrawing..." : "Withdraw Now"}
                 </button>
                 <button type="button" className="text-sm underline text-equine-inkMuted" disabled={Boolean(working)}
-                  onClick={() => setConfirmWithdraw(false)}>Keep it</button>
+                  onClick={() => setConfirmWithdraw(false)}>Keep It</button>
               </div>
             </div>
           )}

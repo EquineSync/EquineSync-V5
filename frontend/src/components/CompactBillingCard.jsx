@@ -40,7 +40,7 @@ export default function CompactBillingCard() {
   const current = result?.context === context ? result : null;
   const data = current?.data;
   return (
-    <section className="rounded-2xl border border-equine-hairline bg-white p-6" aria-labelledby="compact-billing-heading" data-testid="compact-billing-card">
+    <section className="rounded-2xl border border-equine-hairline bg-equine-surface p-6" aria-labelledby="compact-billing-heading" data-testid="compact-billing-card">
       <h2 id="compact-billing-heading" className="font-display text-2xl text-equine-ink">Billing</h2>
       {!current && <p className="mt-3 text-sm" role="status">Loading your balance…</p>}
       {current?.error && <div className="mt-3" role="alert"><p>Your balance is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((n) => n + 1)}>Try Again</button></div>}
