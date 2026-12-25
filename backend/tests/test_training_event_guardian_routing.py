@@ -569,6 +569,7 @@ def test_when_who_pays_cannot_be_read_a_waiting_request_is_not_admitted_and_the_
     from core import rider_billing
     event = open_event(client)
     ok(request(client, event, "teen_gr", "r_teen", "x18-req"))
+    ok(request(client, event, "owner_gr", "r_adult", "x18-other"))  # another family's, which nothing holds back
     turns_18(db)
     pays(db, "teen_gr")
     entry = staff_entry(client, event, "r_teen")
@@ -580,9 +581,10 @@ def test_when_who_pays_cannot_be_read_a_waiting_request_is_not_admitted_and_the_
     monkeypatch.setattr(rider_billing, "accepted_payers", unreadable)
     assert refusal(admit(client, event, entry, "x18-admit")) == (503, AT_18_UNREADABLE)
     assert list(db[te.ENTRIES].find({}, {"_id": 0})) == before
-    page = client.get(f"{ROOT}/{event['id']}", headers=h("trainer_gr"))
-    assert page.status_code == 200, page.text
-    assert [e["state"] for e in page.json()["entries"]] == ["requested"]
+    page, listed = client.get(f"{ROOT}/{event['id']}", headers=h("trainer_gr")), client.get(ROOT, headers=h("trainer_gr"))
+    assert (page.status_code, listed.status_code) == (200, 200), (page.text, listed.text)
+    for entries in (page.json()["entries"], listed.json()["items"][0]["entries"]):
+        assert {e["rider_id"]: e["state"] for e in entries} == {"r_teen": "requested", "r_adult": "awaiting_trainer"}
     monkeypatch.setattr(rider_billing, "accepted_payers", reads)
     admitted = admit(client, event, entry, "x18-again")
     assert admitted.status_code == 200, admitted.text
