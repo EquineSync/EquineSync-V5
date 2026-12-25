@@ -4,8 +4,9 @@ one closing completion per task, and the occurrence index behind one log per dos
 
 Once a test's database handle is collected, Python may hand its id to the next one. With ``id(db)`` keys that new
 database counts as indexed with no index built, so a second claim is stored where it should conflict. Keyed on the
-handle, a database is asked for its indexes once, through any client built with the same URL. No cache can see a
-database dropped under it, so conftest forgets every registered cache before each test.
+handle, a database is asked for its indexes once, through any client built with the same URL and keyword options (an
+SRV URL aside). No cache can see a database dropped under it, so conftest forgets every registered cache before each
+test.
 
 Real MongoDB, except in the starts-empty test, which reads only the sets. A conflict is checked where it is made: a
 second row with the same claim, or for the same dose, is refused (DuplicateKeyError).
