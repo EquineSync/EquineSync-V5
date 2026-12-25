@@ -1,14 +1,15 @@
 """Audit rows written by a request that passed a platform gate.
 
-core/permissions.require_platform_role, and each platform gate written by hand, marks the request when it passes
-(core.logging_config.mark_platform_gated). The mark holds the request's own audit correlation id, which
-RequestContextMiddleware makes fresh for every request: a later request never carries it, and work the request starts
-(a task made with create_task, a background task) keeps it.
+core/permissions.require_platform_role, and each platform gate written by hand, marks the request once its platform
+role check passes, before its privileged-session step (core.logging_config.mark_platform_gated). The mark holds the
+request's own audit correlation id, which RequestContextMiddleware makes fresh for every request: a later request never
+carries it, and work the request starts (a task made with create_task, a background task) keeps it.
 core.audit.build_entry files a marked request's row that names no barn with the platform
-(core.audit.PLATFORM_AUDIT_BARN_ID). A row that names its barn keeps it, and a request that never passed the gate, or
-failed it, files in the barn of the account that acted, as before. Rows of the actions that only platform-gated
-requests write (core/audit_barn_view.PLATFORM_ONLY_ACTIONS), filed before this in the barn of the account that acted,
-are left out of a barn reader's ``GET /api/audit-logs``; the barn's own rows of any other name are still served.
+(core.audit.PLATFORM_AUDIT_BARN_ID). A row that names its barn keeps it. A refusal at the session step, after the role
+check passed, is filed with the platform; a role refusal, or a request that reached no gate, files in the barn of the
+account that acted, as before. Rows of the actions that only platform-gated requests write
+(core/audit_barn_view.PLATFORM_ONLY_ACTIONS), filed before this in the barn of the account that acted, are left out of
+a barn reader's ``GET /api/audit-logs``; the barn's own rows of any other name are still served.
 
 Real app and Mongo, except the test of started work: no platform route starts audited work today, so that test runs the
 real middleware, gate and entry builder in a small app of its own. The last test reads the source: every function that
@@ -121,9 +122,11 @@ def test_a_platform_read_is_filed_with_the_platform_and_the_barn_requests_after_
     assert client.get("/api/admin/portal/me", headers=manager).status_code == 403
     assert _denials(db, MANAGER) == {BARN}
     # Staff whose session is not a proven privileged one fail the gate at its session step, and set no mark either.
+    # Staff who hold the role but are on no proven session pass the role check and are refused at the session step:
+    # that refusal is platform activity.
     unproven = {"Authorization": "Bearer " + create_token(STAFF, "admin", BARN)}
     assert client.get("/api/admin/portal/me", headers=unproven).status_code == 403
-    assert _denials(db, STAFF) == {BARN}
+    assert _denials(db, STAFF) == {PLATFORM}
 
 
 def test_a_platform_read_by_staff_with_no_barn_is_filed_with_the_platform_not_the_primary_barn(
@@ -176,6 +179,17 @@ def test_an_admin_action_claim_is_filed_with_the_platform_and_a_row_that_names_i
     # The review decision names the barn of the account it decides, and keeps it.
     assert _barns(db, action="admin.review_queue.approved") == [OTHER]
 
+
+def test_a_refusal_after_the_platform_gate_passed_is_filed_with_the_platform(client, isolated_app_database):
+    """Once the gate has passed, a refusal later in the same request is platform activity too: here the step-up that
+    the retention pass's apply run asks for after its gate, from staff whose step-up has lapsed. A gate that refuses
+    marks nothing (above)."""
+    db = isolated_app_database
+    _seed(db)
+    stale = {"Authorization": "Bearer " + establish_privileged_session(db, STAFF, role="admin", step_up=False)}
+    assert client.post("/api/admin/retention/run", json={"apply": True}, headers=stale).status_code == 403
+
+    assert _eventually(db, action="permission.denied", actor_user_id=STAFF, resource_id="admin:step_up") == [PLATFORM]
 
 def test_work_a_platform_request_starts_is_filed_with_the_platform_and_the_next_request_is_not():
     staff = proven({"id": STAFF, "role": "admin", "barn_id": BARN, "platform_role": "super_admin"})
@@ -324,16 +338,24 @@ def test_a_hand_written_platform_gate_that_passes_files_its_requests_unnamed_row
     assert set(_barns(db, action=action, actor_user_id=STAFF)) == {PLATFORM}
 
 
-def test_a_hand_written_platform_gate_that_refuses_leaves_its_denial_in_the_barn(
+def test_at_a_hand_written_gate_a_role_holders_refusal_goes_to_the_platform_and_a_role_refusal_stays_in_the_barn(
         client, isolated_app_database, monkeypatch):
-    """Staff whose session is not a proven privileged one hold the role but fail the billing gate at its session step,
-    before the mark: the denial stays in the barn of the account that acted. The same staff, proven, then pass it."""
+    """The billing gate marks the request once its role check passes, before the session step. A barn manager, with no
+    platform role, is refused at the role check and stays in the barn. Staff whose step-up has lapsed pass the role
+    check and are refused at the session step: platform activity. The same staff refused on an MFA route, which checks
+    a session but is no platform gate, stay in the barn. With a fresh step-up they pass."""
     db = isolated_app_database
     _seed(db)
     _dunning(db, monkeypatch)
+    assert client.post("/api/admin/billing/dunning/tick", headers=_member(MANAGER, "barn_manager")).status_code == 403
+    assert _barns(db, action="permission.denied", actor_user_id=MANAGER) == [BARN]
+    stale = {"Authorization": "Bearer " + establish_privileged_session(db, STAFF, role="admin", step_up=False)}
+    assert client.post("/api/admin/billing/dunning/tick", headers=stale).status_code == 403
+    assert _eventually(db, action="permission.denied", actor_user_id=STAFF, resource_id="admin:step_up") == [PLATFORM]
     unproven = {"Authorization": "Bearer " + create_token(STAFF, "admin", BARN)}
-    assert client.post("/api/admin/billing/dunning/tick", headers=unproven).status_code == 403
-    assert _denials(db, STAFF) == {BARN}
+    assert client.post("/api/auth/mfa/step-up", headers=unproven, json={"code": "000000"}).status_code == 403
+    assert _eventually(db, action="permission.denied", actor_user_id=STAFF,
+                       resource_id="admin:privileged_session") == [BARN]
     assert client.post("/api/admin/billing/dunning/tick", headers=_staff(db)).status_code == 200
 
     assert set(_barns(db, action="admin.billing.dunning.tick", actor_user_id=STAFF)) == {PLATFORM}
@@ -371,21 +393,24 @@ def test_a_push_proof_is_filed_with_the_platform_only_when_the_platform_role_let
 
 
 def _own_calls(function):
-    """The names a function calls in its own body, leaving out the functions defined inside it."""
-    names, todo = set(), list(function.body)
+    """The names a function calls in its own body, leaving out the functions defined inside it, each with the line of
+    its first call."""
+    lines, todo = {}, list(function.body)
     while todo:
         node = todo.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
             continue
         if isinstance(node, ast.Call):
-            names.add(node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None))
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+            lines[name] = min(lines.get(name, node.lineno), node.lineno)
         todo.extend(ast.iter_child_nodes(node))
-    return names
+    return lines
 
 
-def test_every_function_that_checks_a_platform_role_and_a_privileged_session_marks_the_request():
+def test_every_function_that_checks_a_platform_role_and_a_privileged_session_marks_the_request_between_them():
     """A platform gate is a function that checks a platform role (has_platform_role) and a privileged session
-    (privileged_session.enforce or enforce_step_up). Each calls the mark, or a gate that does."""
+    (privileged_session.enforce or enforce_step_up). Each calls the mark after its role check and before its session
+    step, so a refusal at the session step is filed with the platform and a role refusal is not."""
     backend = pathlib.Path(__file__).resolve().parents[1]
     gates = []
     for path in sorted(backend.rglob("*.py")):
@@ -394,12 +419,15 @@ def test_every_function_that_checks_a_platform_role_and_a_privileged_session_mar
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 calls = _own_calls(node)
-                if "has_platform_role" in calls and calls & {"enforce", "enforce_step_up"}:
+                if "has_platform_role" in calls and calls.keys() & {"enforce", "enforce_step_up"}:
                     gates.append((f"{path.relative_to(backend)}:{node.lineno} {node.name}", node.name, calls))
-    marking = {"mark_platform_gated"} | {name for _, name, calls in gates if "mark_platform_gated" in calls}
 
     assert {name for _, name, _ in gates} >= {
         "require_platform_role", "_require_platform_billing_authority", "_require_comp_authority",
         "require_platform_closer", "platform_close_dispute", "resync_purchase_from_stripe", "run_automation_now",
         "run_now", "send_push_proof_to_self"}
-    assert [where for where, _, calls in gates if not calls & marking] == []
+    def placed(calls):
+        session = min(calls[name] for name in ("enforce", "enforce_step_up") if name in calls)
+        return calls["has_platform_role"] < calls.get("mark_platform_gated", 0) < session
+
+    assert [where for where, _, calls in gates if not placed(calls)] == []

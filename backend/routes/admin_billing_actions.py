@@ -138,10 +138,10 @@ def _require_platform_billing_authority(user: Dict[str, Any],
             "Platform billing authority required "
             f"({', '.join(roles)}).",
         )
+    mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
     # P01-D (D-03): the role alone is not a privileged session.
     privileged_session.enforce(user)
     privileged_session.touch_activity(user)
-    mark_platform_gated()  # this request passed a platform gate: its unnamed audit rows go to the platform
 
 
 def _require_billing_read(user: Dict[str, Any], key: str) -> None:
@@ -194,9 +194,9 @@ def _require_comp_authority(user: Dict[str, Any]) -> None:
     only (APG-01 matrix, financial_policy), with a privileged session."""
     if not has_platform_role(user, "super_admin"):
         raise HTTPException(403, "Comping a plan is super_admin authority.")
+    mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
     privileged_session.enforce(user)
     privileged_session.touch_activity(user)
-    mark_platform_gated()  # this request passed a platform gate: its unnamed audit rows go to the platform
 
 
 def _require_live_billing_action_guard(action_kind: str) -> bool:

@@ -148,6 +148,10 @@ def require_platform_role(user: Dict[str, Any], *allowed: str) -> None:
     "billing_admin").
     """
     if has_platform_role(user, *allowed):
+        # The role check passed: this request's audit rows that name no barn, a refusal from the session step below
+        # included, are filed with the platform (core.audit.build_entry).
+        from core.logging_config import mark_platform_gated
+        mark_platform_gated()
         # P01-D (D-03): the role is necessary, not sufficient. The request must
         # be on an ok privileged session (enrolled, MFA proven on this session,
         # within the idle and absolute windows, not revoked); refused otherwise
@@ -156,9 +160,6 @@ def require_platform_role(user: Dict[str, Any], *allowed: str) -> None:
         from core import privileged_session
         privileged_session.enforce(user)
         privileged_session.touch_activity(user)
-        # Passed: this request's audit rows that name no barn are filed with the platform (core.audit.build_entry).
-        from core.logging_config import mark_platform_gated
-        mark_platform_gated()
         return
     message = (
         PLATFORM_DENIAL_MESSAGE_PREFIXES[0]

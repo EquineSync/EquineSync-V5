@@ -1585,9 +1585,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                          ("super_admin", "platform_admin", "billing_admin"))
         if not has_platform_role(user, *roles):
             raise HTTPException(403, f"Platform billing authority required ({', '.join(roles)}).")
+        mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
         privileged_session.enforce(user)  # P01-D (D-03)
         privileged_session.touch_activity(user)
-        mark_platform_gated()  # this request passed a platform gate: its unnamed audit rows go to the platform
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): financial repair, step-up
         purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         if not purchase:

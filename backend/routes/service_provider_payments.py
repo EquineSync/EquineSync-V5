@@ -1079,9 +1079,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "POST /api/admin/provider-invoices/run",
                 ("super_admin", "platform_admin", "billing_admin", "ops_admin"))):
             raise HTTPException(403, "Platform authority required.")
+        mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
         privileged_session.enforce(user)  # P01-D (D-03)
         privileged_session.touch_activity(user)
-        mark_platform_gated()  # this request passed a platform gate: its unnamed audit rows go to the platform
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): messaging / materialisation, step-up
         result = await run_invoice_automation()
         await audit.record(action="admin.provider_invoices.automation_run", user=user, request=request,
