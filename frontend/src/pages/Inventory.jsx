@@ -70,7 +70,7 @@ function CountForm({ item, onSaved, onCancel, onStale }) {
       <label className="block">Counted at<input type="datetime-local" required value={form.observed_at} onChange={(e) => setForm((f) => ({ ...f, observed_at: e.target.value }))} /></label>
       <label className="block">Why the number changed<input required maxLength={500} value={form.reason} onChange={(e) => setForm((f) => ({ ...f, reason: e.target.value }))} /></label>
       {error && <p role="alert">{error}</p>}
-      <button type="submit" className="btn-primary">Save count</button> <button type="button" onClick={onCancel}>Cancel</button>
+      <button type="submit" className="btn-primary">Save Count</button> <button type="button" onClick={onCancel}>Cancel</button>
     </form>
   );
 }
@@ -176,7 +176,7 @@ export default function Inventory() {
               data-testid="inventory-add-btn"
               className="btn-primary inline-flex items-center gap-2"
             >
-              <Plus className="w-4 h-4" /> Add item
+              <Plus className="w-4 h-4" /> Add Item
             </button>
           </div>
         }
@@ -190,7 +190,7 @@ export default function Inventory() {
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Inventory unavailable</div>
             <div className="text-sm text-equine-inkMuted mb-3">{String(loadError)}</div>
-            <button type="button" onClick={load} className="btn-secondary">Try again</button>
+            <button type="button" onClick={load} className="btn-secondary">Try Again</button>
           </div>
         </Card>
       ) : items.length === 0 ? (
@@ -199,7 +199,7 @@ export default function Inventory() {
           <div className="font-display text-2xl text-equine-ink mb-1">No inventory yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add your first item to start tracking stock + reorder alerts.</div>
           <button onClick={openAdd} data-testid="inventory-empty-add" className="btn-primary inline-flex items-center gap-2">
-            <Plus className="w-4 h-4" /> Add first item
+            <Plus className="w-4 h-4" /> Add First Item
           </button>
         </Empty>
       ) : (
@@ -231,7 +231,7 @@ export default function Inventory() {
                       )}
                       {caps.counts && (counting === it.id
                         ? <CountForm item={it} onCancel={() => setCounting(null)} onStale={() => load({ quiet: true })} onSaved={() => { setCounting(null); load(); }} />
-                        : <button type="button" className="text-sm underline" onClick={() => setCounting(it.id)} data-testid={`inventory-count-${it.id}`}>Record count</button>)}
+                        : <button type="button" className="text-sm underline" onClick={() => setCounting(it.id)} data-testid={`inventory-count-${it.id}`}>Record Count</button>)}
                     </div>
                     <div className="text-right">
                       <div className="font-display text-xl text-equine-ink leading-none">
@@ -253,7 +253,7 @@ export default function Inventory() {
                     <button
                       onClick={() => remove(it.id)}
                       data-testid={`inventory-remove-${it.id}`}
-                      aria-label="Archive item"
+                      aria-label="Archive Item"
                       title="Archive: the item leaves this list and its record is kept"
                       className="text-equine-inkMuted hover:text-equine-clay p-1.5 rounded-md hover:bg-white/[0.04] tap-44"
                     >
@@ -271,8 +271,8 @@ export default function Inventory() {
       <InventoryOperationsCard items={items} onStockChanged={() => load({ quiet: true })} />
 
       {Object.keys(caps.unavailable).length > 0 && (
-        <section aria-label="Not available yet" className="mt-6 text-sm text-equine-inkMuted" data-testid="inventory-unavailable">
-          <div className="label-eyebrow mb-1">Not available yet</div>
+        <section aria-label="Not Available Yet" className="mt-6 text-sm text-equine-inkMuted" data-testid="inventory-unavailable">
+          <div className="label-eyebrow mb-1">Not Available Yet</div>
           <ul className="list-disc ml-5">{Object.entries(caps.unavailable).map(([k, v]) => <li key={k}>{v}</li>)}</ul>
         </section>
       )}
@@ -281,11 +281,11 @@ export default function Inventory() {
         open={addOpen}
         returnFocusRef={addOpener}
         onClose={() => setAddOpen(false)}
-        title="Add inventory item"
+        title="Add Inventory Item"
         eyebrow="Operations"
         fields={ADD_FIELDS}
         endpoint="/inventory"
-        submitLabel="Add item"
+        submitLabel="Add Item"
         testidPrefix="inventory-add"
         renderWarnings={renderWarnings}
         onCreated={load}
@@ -297,7 +297,7 @@ export default function Inventory() {
         onClick={openAdd}
         className="fab lg:hidden"
         data-testid="inventory-fab"
-        aria-label="Add inventory item"
+        aria-label="Add Inventory Item"
       >
         <Plus strokeWidth={1.8} className="w-7 h-7" />
       </button>

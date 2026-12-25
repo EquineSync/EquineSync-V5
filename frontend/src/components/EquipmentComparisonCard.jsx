@@ -123,12 +123,12 @@ export default function EquipmentComparisonCard({ horseId }) {
   const shown = q ? sources.filter((s) => chosen.includes(s.id) || s.label.toLowerCase().includes(q)) : sources;
   return (
     <Card hover={false} className="mt-4" data-testid="equipment-comparison">
-      <div className="label-eyebrow-muted mb-1">Compare equipment (AI, optional)</div>
+      <div className="label-eyebrow-muted mb-1">Compare Equipment (AI, optional)</div>
       <div className="text-sm text-equine-inkMuted mb-3">
         A private draft comparing equipment you may use. It reserves nothing, orders nothing and changes no setup; you check fit.
       </div>
       {!open ? (
-        <button type="button" className="btn-secondary" onClick={start} data-testid="comparison-open">Compare equipment</button>
+        <button type="button" className="btn-secondary" onClick={start} data-testid="comparison-open">Compare Equipment</button>
       ) : (
         <>
           <label className="block text-sm mb-2">
@@ -164,7 +164,7 @@ export default function EquipmentComparisonCard({ horseId }) {
               onClick={prepare} data-testid="comparison-prepare">{busy ? "Comparing..." : "Compare"}</button>
             {attempt.current.id && attempt.current.key === selectionKey && !view && (
               <button type="button" className="btn-secondary" disabled={busy}
-                onClick={() => readReceipt(attempt.current.id).catch((err) => setMessage(refusalText(err, "Not ready yet.")))}>Check again</button>
+                onClick={() => readReceipt(attempt.current.id).catch((err) => setMessage(refusalText(err, "Not ready yet.")))}>Check Again</button>
             )}
           </div>
           {caps.configured === false && <div className="text-sm text-equine-inkMuted mt-2">AI drafting is not configured here.</div>}

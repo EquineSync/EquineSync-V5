@@ -151,7 +151,7 @@ export default function TrainingPlans() {
       ) : records.length === 0 ? (
         <Empty>
           <ClipboardList strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No training plans</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No training plans</div>
           <div className="text-sm text-equine-inkMuted mb-4">Create a plan and attach it to a horse, trainer, and target date.</div>
           {canWriteTrainingPlan && (
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="training-plans-empty-add">

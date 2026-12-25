@@ -132,13 +132,13 @@ test("an approved arena decision exposes one notice retry through service_decisi
   await userEvent.click(approve);
   expect(await screen.findByText("Request approved. In-app notice: Delivery failed.")).toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: "Check notice status" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Notice Status" }));
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === fixture.receiptPath())).toHaveLength(2));
-  const retry = await screen.findByRole("button", { name: "Retry failed notice" });
+  const retry = await screen.findByRole("button", { name: "Retry Failed Notice" });
   expect(api.post.mock.calls.map(([url]) => url)).toEqual([fixture.command]);
   await userEvent.click(retry);
   expect(await screen.findByText("Request approved. In-app notice: Delivered to the requester.")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Retry failed notice" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Retry Failed Notice" })).not.toBeInTheDocument();
 
   const [[, decisionBody]] = api.post.mock.calls;
   expect(fixture.receiptPath().endsWith("/approve/" + decisionBody.request_id)).toBe(true);
@@ -160,7 +160,7 @@ test.each([["off", 0], ["unreadable", 1]])("with arena notices off, an approved 
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   expect(api.get.mock.calls.filter(([url]) => url.startsWith("/arena-decision-notices/"))).toHaveLength(reads);
   expect(screen.queryByText(/In-app notice/)).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Check notice status" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Retry failed notice" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Check Notice Status" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Retry Failed Notice" })).not.toBeInTheDocument();
   expect(api.post.mock.calls.map(([url]) => url)).toEqual([fixture.command]);
 });
