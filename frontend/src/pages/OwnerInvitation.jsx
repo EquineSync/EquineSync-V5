@@ -24,14 +24,23 @@ export default function OwnerInvitation() {
       setState("done");
     }
     catch (err) {
-      setError(err?.response?.data?.detail?.message || "This invitation couldn't be accepted. Ask the barn to send a new one.");
+      const detail = err?.response?.data?.detail;
+      // Founder, 24 Dec 2026 (guardian_first_joins): a minor's accept waits for a parent or guardian. An older page
+      // shows the same sentence as a refusal.
+      if (detail?.code === "awaiting_guardian") { setError(detail.message); setState("waiting"); return; }
+      setError(detail?.message || "This invitation couldn't be accepted. Ask the barn to send a new one.");
       setState("ready");
     }
   };
   return (
     <main className="max-w-xl mx-auto p-4 space-y-4" data-testid="owner-invitation">
       <h1 className="font-display text-3xl">Your horse at the barn</h1>
-      {state === "done"
+      {state === "waiting"
+        ? <div role="status" className="space-y-2" data-testid="owner-invitation-awaiting-guardian">
+          <p>{error}</p>
+          <Link to="/" className="underline">Go to EquineSync</Link>
+        </div>
+        : state === "done"
         ? <div role="status" className="space-y-2" data-testid="owner-invitation-done">
           <p>You're now linked to your owner record{joined?.barn_name ? ` at ${joined.barn_name}` : ""}. You decide as the horse's owner, including changes the barn asks you to review.</p>
           {joined?.home_barn === false && joined?.barn_id

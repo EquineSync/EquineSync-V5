@@ -14,6 +14,7 @@ import { can } from "../lib/permissions";
 import { VET_LISTS, authorizationSummary, effectiveAuthorization, vetLine as listedVet } from "./EmergencyVetAuthorizationCard";
 import SpecialistReportsPanel from "./SpecialistReportsPanel";
 import VetDisclaimerGate from "./VetDisclaimerGate";
+import { ProceduresView } from "./EmergencyProcedures";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px]";
 const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}` : "");
@@ -119,6 +120,9 @@ export default function IncidentDetail({ incidentId, onChanged }) {
             frame={(inner) => <div className="text-sm mb-2 rounded-lg px-2.5 py-2 bg-equine-soft/60" data-testid="incident-vet-authorization-gated">{inner}</div>}>
             {vetLine(authorization)}
             {vetLists(authorization)}
+            {/* #1588: the owner's procedure approvals and instructions, in the card's own words, where staff act. They
+                show whatever CARE_EMERGENCY_PROCEDURES_ENABLED says; a lapsed or earlier owner's never do (set is false). */}
+            <ProceduresView data={authorization} testid="incident-vet-procedures" className="text-sm mb-2" />
           </VetDisclaimerGate>
         ) : vetLine(authorization))}
         {data.emergency_contacts.length === 0 ? (

@@ -16,6 +16,11 @@ import { SETUP_ROUTE } from "../lib/roleLanding";
 import { toast } from "sonner";
 import { ShieldCheck, AlertTriangle } from "lucide-react";
 
+// Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): a rider under 18 with a login joins another barn only once
+// a parent or guardian agrees. The server's own sentence when the accept waits (core/guardian_first_joins.py).
+export const guardianWaitWords = (barnName) => `We've asked your parent or guardian to agree before you join `
+  + `${barnName || "the barn"}. You'll join as soon as one of them agrees.`;
+
 export default function AcceptInvite() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
@@ -111,6 +116,16 @@ export default function AcceptInvite() {
           : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: `/accept-invite?token=${encodeURIComponent(token || "")}` });
         return;
       }
+      // A minor's accept waiting for a parent or guardian answers 409 with a sentence, which an older page shows as
+      // it is. This page reads the link again, and a link that is waiting shows the wait instead of the form.
+      if (e?.response?.status === 409 && typeof detail === "string") {
+        try {
+          const again = await api.get(`/invites/verify?token=${encodeURIComponent(token)}`);
+          if (opening.current !== submittedIn) return;
+          if (again.data?.awaiting_guardian === true) { setInvite(again.data); return; }
+        } catch { /* the sentence below says what happened */ }
+        if (opening.current !== submittedIn) return;
+      }
       toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");
     } finally { if (opening.current === submittedIn) setSubmitting(false); }
   };
@@ -140,7 +155,16 @@ export default function AcceptInvite() {
 
           {!error && !invite && <div className="text-equine-inkMuted">Verifying your invitation…</div>}
 
-          {!error && invite && (
+          {!error && invite?.awaiting_guardian === true && (
+            <div className="equine-card p-8 text-center" data-testid="invite-awaiting-guardian">
+              <ShieldCheck className="mx-auto text-equine-ink mb-3" />
+              <h2 className="font-display text-2xl text-equine-ink mb-2">Awaiting Guardian</h2>
+              <p className="text-equine-inkMuted text-[15px]">{guardianWaitWords(invite.barn?.name)}</p>
+              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Sign In</button>
+            </div>
+          )}
+
+          {!error && invite && invite.awaiting_guardian !== true && (
             <>
               <div className="label-eyebrow mb-4">Welcome to {invite.barn?.name || <span className="normal-case">EquineSync</span>}</div>
               <h1 className="font-display text-4xl text-equine-ivory leading-none">Set your password</h1>

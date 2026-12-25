@@ -78,7 +78,7 @@ describe("staff read and record preparations", () => {
     const save = screen.getByTestId("care-prep-save");
     expect(save).toBeDisabled();
     fill(0, { kind: "feed", item: "Senior feed", quantity: "1.5", unit: "scoops" });
-    fireEvent.click(screen.getByRole("button", { name: "Add a check" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add a Check" }));
     fireEvent.change(within(screen.getByTestId("care-prep-check-0")).getByLabelText("Check"), { target: { value: "Bucket clean" } });
     fireEvent.change(screen.getByTestId("care-prep-when"), { target: { value: "2026-12-09T06:15" } });
     fireEvent.click(save);
@@ -158,7 +158,7 @@ describe("staff read and record preparations", () => {
     show();
     fireEvent.click(await screen.findByTestId("care-prep-add"));
     fill(0, { item: "Hay", quantity: "3", unit: "flakes" });
-    fireEvent.click(screen.getByRole("button", { name: "Add a check" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add a Check" }));
     expect(screen.getByTestId("care-prep-save")).toBeDisabled();   // an empty check is not saved
     fireEvent.click(screen.getByRole("button", { name: "Remove check 1" }));
     expect(screen.queryByTestId("care-prep-check-0")).toBeNull();

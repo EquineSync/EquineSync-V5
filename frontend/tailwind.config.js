@@ -7,7 +7,7 @@ const LOOK_COLOURS = [
   'menuPanel', 'menuActive',
   // Night look, step 1 (docs/brand/night-look-plan.md): cards, inks and status colours become look settings. Each
   // look sets them to today's colours, so nothing changes on screen until a Night block sets its own.
-  'surface', 'ink', 'inkMuted', 'sage', 'amber', 'clay',
+  'surface', 'ink', 'inkMuted', 'sage', 'amber', 'clay', 'card', 'graphite', 'navy',
 ];
 const withLooks = (palette) => Object.fromEntries(Object.entries(palette).map(([name, hex]) => {
   if (!LOOK_COLOURS.includes(name)) return [name, hex];
