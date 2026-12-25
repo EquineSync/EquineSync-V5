@@ -117,11 +117,10 @@ def test_a_platform_read_is_filed_with_the_platform_and_the_barn_requests_after_
     manager = _member(MANAGER, "barn_manager")
     assert "admin.portal.me" not in {row["action"] for row in _served(client, manager)["items"]}
     # The barn's own requests on the same client, after the platform one, file in the barn as before: the manager's
-    # read of the log, and the denial of the manager's try at the platform route (a gate that fails sets no mark).
+    # read of the log, and the denial of the manager's try at the platform route (a role refusal sets no mark).
     assert _barns(db, action="audit_logs.view", actor_user_id=MANAGER) == [BARN]
     assert client.get("/api/admin/portal/me", headers=manager).status_code == 403
     assert _denials(db, MANAGER) == {BARN}
-    # Staff whose session is not a proven privileged one fail the gate at its session step, and set no mark either.
     # Staff who hold the role but are on no proven session pass the role check and are refused at the session step:
     # that refusal is platform activity.
     unproven = {"Authorization": "Bearer " + create_token(STAFF, "admin", BARN)}
@@ -243,7 +242,8 @@ def test_old_rows_of_platform_only_actions_are_not_served_to_a_barn_reader_and_t
     # one, or that a barn route also writes, is still served.
     old = ["admin.portal.me", "admin.portal.read.horses", "identity_duplicate.viewed", "admin.user.suspend",
            "admin.user.suspend.intent", "provider_credential.verify", "admin.billing.dunning.tick.intent",
-           "admin.billing.dunning.tick", "admin.care_reminders.run"]
+           "admin.billing.dunning.tick", "admin.care_reminders.run", "admin.assist.read.account",
+           "admin.assist.read.facility"]
     own = ["horse.created", "provider_credential.claimed", "testimonial_consent.revoked",
            "notifications.push.proof_send"]
     db.audit_log.insert_many([
@@ -260,8 +260,8 @@ def test_old_rows_of_platform_only_actions_are_not_served_to_a_barn_reader_and_t
     assert sorted(row["action"] for row in everyone["items"]) == sorted(old + own)
 
 
-# The platform gates written by hand: each calls the same mark at the same point, once privileged_session.enforce and
-# touch_activity have passed. Each case below reaches its route's own unnamed audit row with the least it needs: the
+# The platform gates written by hand: each calls the same mark at the same point, after its role check and before its
+# session step. Each case below reaches its route's own unnamed audit row with the least it needs: the
 # batch passes and Stripe are stand-ins, and the comp's end finds the plan changed, so it writes nothing to the plan.
 
 async def _ran(*_args, **_kwargs):

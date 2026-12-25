@@ -70,6 +70,8 @@ _PLATFORM_ONLY_NAMES = frozenset({
         "integrations", "integration_detail", "reports.usage", "reports.subscriptions", "reports.facilities",
         "reports.export", "settings", "subscriptions", "subscription_detail", "support", "support_detail", "users",
         "user_detail", "approvals")),
+    # Assist's reads: core/platform_assist.record_access, called only by routes/admin_portal/assist.py after its gate.
+    *("admin.assist.read." + scope for scope in ("search", "account", "horse", "facility", "features")),
     # Platform operations.
     "admin.break_glass.opened", "admin.break_glass.closed", "admin.break_glass.reviewed",
     *("identity_duplicate." + name for name in (

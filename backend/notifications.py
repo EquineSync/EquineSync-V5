@@ -1729,11 +1729,11 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         # role is horse_owner and their platform role is super_admin, so the
         # platform roles may fire it as well as a barn's admin or manager. It
         # only ever sends to the caller's own registered device.
+        from core.logging_config import mark_platform_gated
         from core.permissions import has_platform_role
         if user.get("role") not in ("admin", "barn_manager"):
             if not has_platform_role(user, "super_admin", "platform_admin"):
                 raise HTTPException(403, "Admin/Manager or platform role only")
-            from core.logging_config import mark_platform_gated
             mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
             # P01-D (D-03; R-465-02): when the authority comes from the platform
             # role, the request must be on a privileged session. No step-up: the
