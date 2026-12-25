@@ -45,7 +45,6 @@ NOT_ALLOWED = {"code": "CONTACT_BLOCK_NOT_ALLOWED",
                "message": "Barn owners and managers, and trainers who have an agreement with you or are assigned to "
                           "your horse, can't be blocked."}
 LISTED = 500   # the most blocks one list shows; ``complete`` says whether there are more
-PROVIDER_NOT_BLOCKABLE = {"code": "CONTACT_BLOCK_NOT_ALLOWED", "message": "Service providers can't be blocked."}
 UNCONFIRMED = {"code": "CONTACT_BLOCK_UNCONFIRMED",
                "message": "We couldn't confirm that change. Check your blocked list before trying again."}
 
@@ -126,8 +125,8 @@ async def mark_thread(db, user: Dict[str, Any], context: Dict[str, Any], convers
     try:
         if not await adult_here(db, user):
             return
-        # G-096: whether an owner may block a service provider isn't decided, so Block isn't offered on a provider's
-        # message (and POST refuses it).
+        # G-096: Block isn't offered on a provider's message, and POST answers one as it answers a message the thread
+        # doesn't offer.
         root = await db.messages.find_one({"id": conversation["conversation_id"], "barn_id": context["barn_id"]},
                                           {"_id": 0, "visibility": 1, "provider_message": 1})
         if root and inbox.provider_sent(root):
@@ -182,8 +181,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         shown = await inbox.project(db, user, context, roots[0])
         if body.message_id not in {m.get("id") for m in shown.get("messages") or []}:
             inbox.deny()
-        if inbox.provider_sent(roots[0]):   # G-096: as the thread view offers it, no Block on a provider's message
-            raise HTTPException(409, PROVIDER_NOT_BLOCKABLE, headers=PRIVATE)
+        if inbox.provider_sent(roots[0]):   # G-096: not offered on a provider's message, as the thread view shows
+            inbox.deny()
         found = await db.messages.find({"id": body.message_id, "barn_id": barn},
                                        {"_id": 0, "from_user_id": 1}).to_list(2)
         if len(found) != 1:

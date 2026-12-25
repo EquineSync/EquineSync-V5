@@ -14,7 +14,8 @@ Real MongoDB, private database, the real send paths. Here:
 * an owner's own question to a visit's provider, and the provider's answer, both list for that owner;
 * only a provider's own send or an owner's question to a visit's provider is one: a sender choosing visibility
   "provider" for another message makes no provider's message;
-* it can't be replied to here, and Block isn't offered on it (whether an owner may block a provider isn't decided).
+* it can't be replied to here, and Block isn't offered on it: POST answers one as it answers a message the thread
+  doesn't offer.
 """
 import asyncio
 import uuid
@@ -276,7 +277,9 @@ def test_block_is_neither_offered_nor_accepted_on_a_provider_message(on_mongo, m
         assert all("blocked" not in m["author"] for m in opened["messages"])
         r = await app["call"]("owner", "POST", "/api/contact-blocks",
                               json={"conversation_id": "m-no-block", "message_id": "m-no-block"})
-        assert r.status_code == 409, r.text
-        assert r.json()["detail"] == {"code": "CONTACT_BLOCK_NOT_ALLOWED", "message": "Service providers can't be blocked."}
+        elsewhere = await app["call"]("owner", "POST", "/api/contact-blocks",
+                                      json={"conversation_id": "m-no-block", "message_id": "m-not-in-it"})
+        assert (r.status_code, r.json()) == (elsewhere.status_code, elsewhere.json()) == (
+            404, {"detail": "This conversation is unavailable."}), r.text
         assert await db[contact_blocks.BLOCKS].count_documents({}) == 0
     on_mongo(scenario)
