@@ -1,8 +1,8 @@
 """Turning 18 (#1672): before accepting, a rider is told that accepting can end a guardian's access.
 
-Approved by the product owner on 25 December 2026, after #2307's 8055807356 asked: the billing-responsibility and
+Approved by the product owner on 25 December 2026 (recorded on #2341, 8067059827): the billing-responsibility and
 trainer-agreement acceptance screens show "If you accept, you'll be paying for yourself here. A guardian who pays
-nothing for you will lose their guardian access to your account." The line is shown only when it is true of today's
+nothing for you here will lose their guardian access at this barn." The line is shown only when it is true of today's
 code: IDENTITY_FEATURES names billing_takeover_ends_link, and the signed-in login is an adult rider with an active
 guardian link at this barn. Real app and MongoDB, synthetic people only."""
 from __future__ import annotations

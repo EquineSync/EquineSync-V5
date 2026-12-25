@@ -1,6 +1,7 @@
 // Turning 18 (#1672): before accepting a billing responsibility, an adult rider with an active guardian link here is
-// told that accepting can end a guardian's access. Approved by the product owner on 25 December 2026 (#2307,
-// 8055807356). The server says when the line is true (GET /billing/guardian-access-notice); a failed read hides it.
+// told that accepting can end a guardian's access at this barn. Approved by the product owner on 25 December 2026, in
+// the wording recorded on #2341 (8067059827). The server says when the line is true (GET
+// /billing/guardian-access-notice); a failed read hides it.
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -12,7 +13,7 @@ jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({
   status: "ready", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true),
 }) }));
-const LINE = "If you accept, you'll be paying for yourself here. A guardian who pays nothing for you will lose their guardian access to your account.";
+const LINE = "If you accept, you'll be paying for yourself here. A guardian who pays nothing for you here will lose their guardian access at this barn.";
 const NOTICE = "/billing/guardian-access-notice";
 const row = { id: "r1", version: 3, status: "pending", issuer_id: "barn", effective_from: "2026-10-01", source_reference: "Contract 7", source_version: "v2", reviewed_terms: "Monthly lessons at the agreed rate." };
 const view = () => <MemoryRouter initialEntries={["/my-bills"]}><MyBills /></MemoryRouter>;
