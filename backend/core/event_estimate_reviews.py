@@ -760,9 +760,9 @@ async def _emailed(db, notice, again):
     try:
         await rows.insert_one({**key, **claim, "barn_id": notice["barn_id"], "attempts": 1})
     except DuplicateKeyError:
-        again = await rows.update_one({**key, "outcome": "error", "attempts": {"$lt": EMAIL_ATTEMPTS}},
+        taken = await rows.update_one({**key, "outcome": "error", "attempts": {"$lt": EMAIL_ATTEMPTS}},
                                       {"$set": claim, "$inc": {"attempts": 1}})
-        if not again.modified_count:
+        if not taken.modified_count:
             held = await rows.find_one(key)
             if held["outcome"] is not None:
                 return True
