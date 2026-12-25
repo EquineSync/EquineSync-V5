@@ -136,7 +136,7 @@ function TrainingWorkspace() {
             className="btn-primary inline-flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
             title={horsesEmpty ? "Add a horse first" : ""}
           >
-            <Plus className="w-4 h-4" /> Log session
+            <Plus className="w-4 h-4" /> Log Session
           </button>
         }
       />
@@ -152,7 +152,7 @@ function TrainingWorkspace() {
           <div className="text-sm text-equine-inkMuted mb-4">Record exercises, ratings, and homework in the training log.</div>
           {!horsesEmpty && (
             <button onClick={() => setAddOpen(true)} data-testid="training-empty-add" className="btn-primary inline-flex items-center gap-2">
-              <Plus className="w-4 h-4" /> Add first log entry
+              <Plus className="w-4 h-4" /> Add First Log Entry
             </button>
           )}
         </Empty>
@@ -189,7 +189,7 @@ function TrainingWorkspace() {
                     aria-pressed={!!t.owner_visible}
                   >
                     {t.owner_visible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    {t.owner_visible ? "Unshare from owner" : "Share with owner"}
+                    {t.owner_visible ? "Unshare From Owner" : "Share With Owner"}
                   </button>
                   <button
                     type="button"
@@ -240,7 +240,7 @@ function TrainingWorkspace() {
             <TrainingLogDraft horseId={form.horse_id} fill={fill} />
           </>
         )}
-        submitLabel="Save session"
+        submitLabel="Save Session"
         testidPrefix="training-add"
         onCreated={load}
       />
@@ -252,7 +252,7 @@ function TrainingWorkspace() {
           onClick={() => setAddOpen(true)}
           className="fab lg:hidden"
           data-testid="training-fab"
-          aria-label="Log training session"
+          aria-label="Log Training Session"
         >
           <Plus strokeWidth={1.8} className="w-7 h-7" />
         </button>
@@ -339,7 +339,7 @@ const TrainingActionSheet = ({ action, horses, staff, onClose, onSubmit }) => {
         <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
           <button type="button" onClick={() => editor.guardLeave(onClose)} className="btn-secondary tap-44" data-testid={`training-${action.type}-close`}>Close</button>
           <button type="submit" disabled={!canSubmit} className="btn-primary tap-44" data-testid={`training-${action.type}-submit`}>
-            {saving ? "Saving..." : isCancel ? "Cancel session" : "Save substitution"}
+            {saving ? "Saving..." : isCancel ? "Cancel Session" : "Save Substitution"}
           </button>
         </div>
         </fieldset>
