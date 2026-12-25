@@ -109,7 +109,7 @@ const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (
     data-testid={testid}
     className={`rounded-xl border p-5 ${
       accent
-        ? "border-equinesync-slate/30 bg-equinesync-slate text-equinesync-frost"
+        ? "border-equinesync-darkLift/30 bg-equinesync-darkLift text-equinesync-onDark"
         : "border-equinesync-graphite/10 bg-equine-surface text-equinesync-graphite"
     }`}
   >
@@ -130,7 +130,7 @@ const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (
       data-testid={testid ? `${testid}-value` : undefined}
       data-unavailable={value === UNAVAILABLE ? "true" : undefined}
       className={`mt-3 font-display ${value === UNAVAILABLE ? "text-lg italic" : "text-3xl"} font-medium ${
-        accent ? "text-equinesync-frost" : "text-equinesync-graphite"
+        accent ? "text-equinesync-onDark" : "text-equinesync-graphite"
       } ${value === UNAVAILABLE ? "opacity-70" : ""}`}
     >
       {value}

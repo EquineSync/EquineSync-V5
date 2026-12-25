@@ -34,7 +34,7 @@ const StatusPill = ({ label, value, tone }) => {
   //   default (informational) → Smoky Lilac highlight
   const toneCls =
     tone === "danger"
-      ? "bg-equinesync-slate text-equinesync-frost border-equinesync-slate"
+      ? "bg-equinesync-slate text-equinesync-onAction border-equinesync-slate"
       : tone === "warn"
       ? "bg-equinesync-lilac/40 text-equinesync-graphite border-equinesync-slate/30"
       : tone === "muted"

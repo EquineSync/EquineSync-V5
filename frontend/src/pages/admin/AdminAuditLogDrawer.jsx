@@ -38,7 +38,7 @@ export default function AdminAuditLogDrawer({ auditRef, open, onClose }) {
 
   return (
     <AdminDialog testId="admin-audit-log-drawer" className="fixed inset-0 z-50 flex" onClose={onClose}
-      backdropClassName="flex-1 bg-equinesync-graphite/40"
+      backdropClassName="flex-1 bg-equinesync-dark/40"
       panelAs="aside" panelClassName="w-full max-w-xl bg-equine-surface border-l border-equinesync-graphite/10 overflow-y-auto"
       initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(auditRef)}>
         <header className="sticky top-0 z-10 bg-equine-surface border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">

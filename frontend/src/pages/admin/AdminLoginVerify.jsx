@@ -98,13 +98,13 @@ export default function AdminLoginVerify() {
 
   return (
     <div
-      className="min-h-screen bg-equinesync-graphite text-equinesync-frost flex items-center justify-center px-4"
+      className="min-h-screen bg-equinesync-dark text-equinesync-onDark flex items-center justify-center px-4"
       data-testid="admin-login-verify-page"
     >
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
           <div
-            className="w-12 h-12 mx-auto rounded-full bg-equinesync-slate flex items-center justify-center"
+            className="w-12 h-12 mx-auto rounded-full bg-equinesync-darkLift flex items-center justify-center"
             aria-hidden="true"
           >
             <ShieldCheck className="w-5 h-5 text-equinesync-lilac" strokeWidth={1.6} />
@@ -113,10 +113,10 @@ export default function AdminLoginVerify() {
             Admin Portal
           </div>
           {/* Its own colour: the global h1 rule sets --ink (dark), which measured 1.08:1 on this graphite page. */}
-          <h1 className="mt-2 font-display text-3xl tracking-tight font-medium text-equinesync-frost">
+          <h1 className="mt-2 font-display text-3xl tracking-tight font-medium text-equinesync-onDark">
             Enter Your Code
           </h1>
-          <p className="mt-3 text-[14px] text-equinesync-frost/60 max-w-sm mx-auto">
+          <p className="mt-3 text-[14px] text-equinesync-onDark/60 max-w-sm mx-auto">
             Open your authenticator app and enter the code it shows.
           </p>
         </div>
@@ -124,12 +124,12 @@ export default function AdminLoginVerify() {
         <form
           onSubmit={submit}
           data-testid="admin-login-verify-form"
-          className="rounded-2xl bg-equinesync-slate/40 backdrop-blur p-6 border border-white/5 space-y-4"
+          className="rounded-2xl bg-equinesync-darkLift/40 backdrop-blur p-6 border border-white/5 space-y-4"
         >
           <div data-testid="admin-login-mfa">
             <label
               htmlFor="admin-login-mfa-code"
-              className="text-[14px] tracking-[0.22em] uppercase text-equinesync-frost/60"
+              className="text-[14px] tracking-[0.22em] uppercase text-equinesync-onDark/60"
             >
               Authenticator code
             </label>
@@ -146,14 +146,14 @@ export default function AdminLoginVerify() {
               className={ADMIN_INPUT_CLASS}
               placeholder="6 digits, or a recovery code"
             />
-            <div className="mt-2 text-[14px] text-equinesync-frost/60">
+            <div className="mt-2 text-[14px] text-equinesync-onDark/60">
               Lost the app? A recovery code works once.{" "}
               <button
                 type="button"
                 onClick={startOver}
                 disabled={submitting}
                 data-testid="admin-login-mfa-back"
-                className="underline text-equinesync-lilac hover:text-equinesync-frost disabled:opacity-60 disabled:no-underline"
+                className="underline text-equinesync-lilac hover:text-equinesync-onDark disabled:opacity-60 disabled:no-underline"
               >
                 Start over
               </button>
@@ -163,7 +163,7 @@ export default function AdminLoginVerify() {
           {err && (
             <div
               data-testid="admin-login-error"
-              className="rounded-lg border border-white/10 bg-equinesync-graphite/60 px-3.5 py-2.5 text-[14px] text-equinesync-frost/85 inline-flex items-center gap-2"
+              className="rounded-lg border border-white/10 bg-equinesync-dark/60 px-3.5 py-2.5 text-[14px] text-equinesync-onDark/85 inline-flex items-center gap-2"
             >
               <AlertOctagon className="w-3.5 h-3.5 text-equinesync-lilac" />
               {err}
@@ -174,7 +174,7 @@ export default function AdminLoginVerify() {
             type="submit"
             disabled={submitting || !code.trim()}
             data-testid="admin-login-submit"
-            className="w-full rounded-lg bg-equinesync-lilac text-equinesync-graphite font-medium px-4 py-2.5 text-[14px] tracking-wide hover:bg-equinesync-lilac/90 disabled:opacity-60"
+            className="w-full rounded-lg bg-equinesync-lilac text-equinesync-onLilac font-medium px-4 py-2.5 text-[14px] tracking-wide hover:bg-equinesync-lilac/90 disabled:opacity-60"
           >
             {submitting ? "Signing in…" : "Verify code"}
           </button>
