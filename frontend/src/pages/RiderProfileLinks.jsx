@@ -111,15 +111,15 @@ function LinkEditor({ rider, scope, onClose, onRefresh }) {
       </label>}
       <p className="text-sm">Match both references to the barn’s records. If you cannot confirm the child, cancel.</p>
       {options.error && <p role="alert">{options.error}</p>}
-      {options.error && <button type="button" className="btn-secondary" onClick={() => options.load(options.next)}>Retry profiles</button>}
+      {options.error && <button type="button" className="btn-secondary" onClick={() => options.load(options.next)}>Retry Profiles</button>}
       {options.next && !options.error && <button type="button" className="btn-secondary" disabled={options.loading}
-        onClick={() => options.load(options.next)}>More profiles</button>}
+        onClick={() => options.load(options.next)}>More Profiles</button>}
       {options.loading && <p role="status">Reading student profiles…</p>}
       <p className="text-sm">Eligible guardians receive an in-app notice when you change this link.</p>
       {error && <p role="alert">{error}</p>}
       <div className="flex flex-wrap gap-2">
         <button type="submit" className="btn-primary" disabled={saving || same || options.loading || Boolean(options.error)}>
-          {attempt && !saving ? "Retry same change" : choice ? "Save link" : "Remove link"}
+          {attempt && !saving ? "Retry Same Change" : choice ? "Save Link" : "Remove Link"}
         </button>
         <button type="button" className="btn-secondary" onClick={onClose} disabled={saving || Boolean(attempt)}>Cancel</button>
       </div>
@@ -138,7 +138,7 @@ function Directory({ scope, riderId }) {
       <PageHeader title="Rider Profile Links" subtitle="Student profiles linked to this barn’s rider records." />
       {message && <p role="status">{message}</p>}
       {page.error && <p role="alert">{page.error}</p>}
-      {page.error && <button className="btn-secondary" onClick={() => page.load(page.next)}>Retry rider records</button>}
+      {page.error && <button className="btn-secondary" onClick={() => page.load(page.next)}>Retry Rider Records</button>}
       {page.loading && <p role="status">Reading rider records…</p>}
       {!page.error && !page.loading && page.rows.length === 0 && <p>No current rider records.</p>}
       <div className="grid gap-4 md:grid-cols-2">
@@ -155,14 +155,14 @@ function Directory({ scope, riderId }) {
               {manager && (editing === rider.id
                 ? <LinkEditor rider={rider} scope={scope} onClose={() => setEditing(null)} onRefresh={refresh} />
                 : <button className="btn-secondary mt-3" disabled={editing !== null} onClick={() => { setEditing(rider.id); setMessage(""); }}>
-                  {rider.profile ? "Edit link" : "Link student profile"}
+                  {rider.profile ? "Edit Link" : "Link Student Profile"}
                 </button>)}
             </section>
           </Card>
         ))}
       </div>
       {page.next && !page.error && <button className="btn-secondary mt-4" disabled={page.loading}
-        onClick={() => page.load(page.next)}>More rider records</button>}
+        onClick={() => page.load(page.next)}>More Rider Records</button>}
     </div>
   );
 }

@@ -121,7 +121,7 @@ export default function SupplyInventory() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search item, vendor, location..."
-              className="w-full bg-white border border-equine-hairline rounded-lg pl-9 pr-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
+              className="w-full bg-equine-surface border border-equine-hairline rounded-lg pl-9 pr-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
               data-testid="supply-inventory-search"
             />
           </div>
@@ -131,7 +131,7 @@ export default function SupplyInventory() {
                 key={item}
                 type="button"
                 onClick={() => setCategory(item)}
-                className={`px-3 py-2 rounded-lg text-sm border capitalize ${category === item ? "bg-equine-chosen text-white border-equine-chosen" : "bg-white text-equine-inkMuted border-equine-hairline"}`}
+                className={`px-3 py-2 rounded-lg text-sm border capitalize ${category === item ? "bg-equine-chosen text-white border-equine-chosen" : "bg-equine-surface text-equine-inkMuted border-equine-hairline"}`}
                 data-testid={`supply-category-${item}`}
               >
                 {labelFor(item)}
@@ -154,7 +154,7 @@ export default function SupplyInventory() {
       ) : records.length === 0 ? (
         <Empty>
           <Package strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No supply records</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No supply records</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add hay, feed, bedding, or supplement stock.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="supply-inventory-empty-add">
             <Plus className="w-4 h-4" /> Add first supply
@@ -163,7 +163,7 @@ export default function SupplyInventory() {
       ) : filtered.length === 0 ? (
         <Empty>
           <Package strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No matching supplies</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No matching supplies</div>
           <div className="text-sm text-equine-inkMuted">Try another category or search term.</div>
         </Empty>
       ) : (
@@ -224,7 +224,7 @@ export default function SupplyInventory() {
 }
 
 const Metric = ({ label, value, tone }) => (
-  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="flex items-end justify-between gap-3">
       <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>

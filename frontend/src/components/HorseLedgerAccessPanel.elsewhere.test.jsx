@@ -44,8 +44,8 @@ test("a grant still in effect from the previous barn reads by name and can be en
   expect(row).toHaveTextContent("Vic");
   expect(row).toHaveTextContent("given at a previous barn · until 2026-12-01 · redacted: billing identity");
   expect(within(row).getByTestId("ledger-grant-revoke-g-live")).toBeInTheDocument();
-  expect(within(row).queryByText("preview")).toBeNull();
-  expect(within(row).queryByText("history")).toBeNull();
+  expect(within(row).queryByText("Preview")).toBeNull();
+  expect(within(row).queryByText("History")).toBeNull();
 });
 
 test("an ended grant and a removal from the previous barn say what they were and when, and offer nothing", async () => {

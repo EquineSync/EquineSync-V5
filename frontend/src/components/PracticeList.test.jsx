@@ -19,11 +19,11 @@ beforeEach(() => { jest.resetAllMocks(); api.get.mockResolvedValue({ data: pract
 const open = async () => {
   render(<PracticeList riderId="r1" zone="UTC" />);
   expect(api.get).not.toHaveBeenCalled(); // nothing is read until it is opened
-  fireEvent.click(screen.getByRole("button", { name: "Open practice list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open Practice List" }));
   await screen.findByTestId("practice-item-i1");
 };
-const logFirst = () => fireEvent.click(within(screen.getByTestId("practice-item-i1")).getByRole("button", { name: "Log practice" }));
-const save = () => fireEvent.click(screen.getByRole("button", { name: "Save report" }));
+const logFirst = () => fireEvent.click(within(screen.getByTestId("practice-item-i1")).getByRole("button", { name: "Log Practice" }));
+const save = () => fireEvent.click(screen.getByRole("button", { name: "Save Report" }));
 
 test("items, the AI note only where the server sent one, reports, replies and completed lessons stay distinct", async () => {
   await open();
@@ -78,7 +78,7 @@ test("a lost answer keeps the request id on retry, and a changed report gets a n
   logFirst();
   save();
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Save report" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save Report" })).toBeEnabled());
   fireEvent.change(screen.getByLabelText("Note (optional)"), { target: { value: "Changed" } });
   save();
   await screen.findByText("Practice logged.");
@@ -138,9 +138,9 @@ test("the list holds still while a save is out, so its answer always has somewhe
   let answer;
   api.post.mockReturnValueOnce(new Promise((_, reject) => { answer = reject; }));
   save();
-  const stuck = () => [screen.getByRole("button", { name: "Refresh practice list" }), screen.getByRole("button", { name: "Close practice list" }),
+  const stuck = () => [screen.getByRole("button", { name: "Refresh Practice List" }), screen.getByRole("button", { name: "Close Practice List" }),
     within(screen.getByTestId("practice-item-i1")).getByRole("button", { name: "Cancel" }),
-    within(screen.getByTestId("practice-item-i2")).getByRole("button", { name: "Log practice" })];
+    within(screen.getByTestId("practice-item-i2")).getByRole("button", { name: "Log Practice" })];
   expect(await screen.findByRole("button", { name: "Saving…" })).toBeDisabled();
   stuck().forEach((button) => expect(button).toBeDisabled());
   await act(async () => { answer({ response: { status: 422, data: { detail: "Refused." } } }); });
@@ -168,7 +168,7 @@ test("after a lost answer an unchanged report goes again as first sent, even if 
   save();
   await screen.findByRole("alert");
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Save report" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save Report" })).toBeEnabled());
   save();
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   const [first, second] = api.post.mock.calls.map(([, body]) => body);
@@ -203,7 +203,7 @@ test("a failed refresh keeps the list and the form on screen", async () => {
   logFirst();
   fireEvent.change(screen.getByLabelText("Note (optional)"), { target: { value: "Keep me" } });
   api.get.mockRejectedValueOnce({ response: { status: 500 } });
-  fireEvent.click(screen.getByRole("button", { name: "Refresh practice list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Practice List" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
   expect(screen.getByLabelText("Note (optional)")).toHaveValue("Keep me");
 });
@@ -224,7 +224,7 @@ test("a refused date shows the server's reason and keeps the form", async () => 
 test("a minor's own login sees who keeps the list, and nothing else", async () => {
   api.get.mockRejectedValue({ response: { status: 403, data: { detail: "A guardian keeps the practice list and reports for a rider who is a minor." } } });
   render(<PracticeList riderId="r1" zone="UTC" />);
-  fireEvent.click(screen.getByRole("button", { name: "Open practice list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open Practice List" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("A guardian keeps the practice list");
   expect(screen.queryByText("Two-point")).toBeNull();
 });
@@ -232,10 +232,10 @@ test("a minor's own login sees who keeps the list, and nothing else", async () =
 test("an empty list says so without claiming nothing was ever added, and a stale answer for another rider is not shown", async () => {
   api.get.mockResolvedValueOnce({ data: { ...practice, items: [], self_reports: [], observed_lessons: [] } });
   render(<PracticeList riderId="r1" zone="UTC" />);
-  fireEvent.click(screen.getByRole("button", { name: "Open practice list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open Practice List" }));
   expect(await screen.findByText("No practice items are on the list right now.")).toBeInTheDocument();
   api.get.mockResolvedValueOnce({ data: { ...practice, rider_id: "other" } });
-  fireEvent.click(screen.getByRole("button", { name: "Refresh practice list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Practice List" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
 });
 
