@@ -1,0 +1,496 @@
+{
+ "head": "c813b4c1de8aae257015a29bc91b532cb05a5363",
+ "pytest_files": [
+  "backend/tests/test_phone_notifications.py"
+ ],
+ "jest_files": [
+  "src/components/PhoneNotificationsCard.test.jsx"
+ ],
+ "tests": {
+  "py_urgent_help_pushes_routine_help_does_not_and_the_row_says_it": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_urgent_help_pushes_routine_help_does_not_and_the_row_says_it_is_urgent"
+  },
+  "py_a_safety_push_goes_at_once_inside_quiet_hours": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_a_safety_push_goes_at_once_inside_quiet_hours"
+  },
+  "py_a_row_older_than_thirty_minutes_at_its_first_pickup_is_never": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_a_row_older_than_thirty_minutes_at_its_first_pickup_is_never_pushed"
+  },
+  "py_an_account_that_is_not_active_gets_no_push": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_an_account_that_is_not_active_gets_no_push[standing0]"
+  },
+  "py_a_same_day_category_turned_off_records_turned_off_and_a_safe": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_a_same_day_category_turned_off_records_turned_off_and_a_safety_one_still_goes"
+  },
+  "py_two_passes_at_once_push_each_notice_once_with_one_delivery_r": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_two_passes_at_once_push_each_notice_once_with_one_delivery_row_each"
+  },
+  "py_turning_off_a_safety_event_is_refused_with_a_sentence": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_turning_off_a_safety_event_is_refused_with_a_sentence[body1]"
+  },
+  "py_an_event_whose_dispatch_stops_does_not_close_its_waiting_pus": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_an_event_whose_dispatch_stops_does_not_close_its_waiting_push"
+  },
+  "py_switch_off_nothing_is_sent_or_written_and_the_rows_are_as_be": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_switch_off_nothing_is_sent_or_written_and_the_rows_are_as_before"
+  },
+  "py_a_visit_moved_later_today_pushes_and_an_earlier_or_another_d": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_a_visit_moved_later_today_pushes_and_an_earlier_or_another_day_move_does_not"
+  },
+  "py_unregistered_and_invalid_tokens_are_disabled_with_their_reas": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_unregistered_and_invalid_tokens_are_disabled_with_their_reason_and_skipped_after"
+  },
+  "py_every_push_carries_only_the_fixed_title_its_class_preview_an": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_every_push_carries_only_the_fixed_title_its_class_preview_and_generic_data"
+  },
+  "py_the_readers_own_quiet_hours_beat_the_barns": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_the_readers_own_quiet_hours_beat_the_barns"
+  },
+  "py_each_event_pushes_its_rows_reader_once_and_nobody_else": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_each_event_pushes_its_rows_reader_once_and_nobody_else[incident_escalated]"
+  },
+  "py_a_row_written_before_the_switch_went_on_is_never_pushed_even": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_a_row_written_before_the_switch_went_on_is_never_pushed_even_after_a_restart"
+  },
+  "py_the_phone_pass_and_the_email_drain_keep_their_own_rounds": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_the_phone_pass_and_the_email_drain_keep_their_own_rounds"
+  },
+  "py_an_error_before_any_send_gives_the_push_back_and_never_stops": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_an_error_before_any_send_gives_the_push_back_and_never_stops_the_rest_of_the_pass"
+  },
+  "py_an_error_before_any_send_puts_a_released_push_back_to_deferr": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_an_error_before_any_send_puts_a_released_push_back_to_deferred_and_the_next_pass_sends_it"
+  },
+  "py_a_utility_failure_pushes_only_the_leads_among_the_contacts_i": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_a_utility_failure_pushes_only_the_leads_among_the_contacts_it_tells"
+  },
+  "py_the_service_account_token_is_fetched_once_per_push_off_the_e": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_the_service_account_token_is_fetched_once_per_push_off_the_event_loop_and_sent_as_the_bearer"
+  },
+  "py_an_error_after_the_request_may_have_gone_out_is_not_called_n": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_an_error_after_the_request_may_have_gone_out_is_not_called_not_sent[it_may_have_reached_fcm]"
+  },
+  "py_each_row_in_a_pass_is_decided_at_its_own_time": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_each_row_in_a_pass_is_decided_at_its_own_time"
+  },
+  "py_a_deferred_push_whose_notice_is_gone_is_not_sent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_a_deferred_push_whose_notice_is_gone_is_not_sent"
+  },
+  "py_a_push_left_sending_past_its_lease_is_outcome_unknown_and_ne": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_a_push_left_sending_past_its_lease_is_outcome_unknown_and_never_sent"
+  },
+  "py_a_stuck_email_drain_never_holds_up_the_phone_pass_and_cancel": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_a_stuck_email_drain_never_holds_up_the_phone_pass_and_cancelling_stops_both"
+  },
+  "py_failed_not_configured_and_no_device_are_each_recorded": {
+   "runner": "pytest",
+   "file": "backend/tests/test_phone_notifications.py",
+   "name": "test_failed_not_configured_and_no_device_are_each_recorded[raised-failed]"
+  },
+  "js_own_change": {
+   "runner": "jest",
+   "file": "src/components/PhoneNotificationsCard.test.jsx",
+   "name": "a switch sends only its own change, and shows what the server kept"
+  },
+  "js_contrast": {
+   "runner": "jest",
+   "file": "src/components/PhoneNotificationsCard.test.jsx",
+   "name": "the card says a push is a short message only, and never uses the low-contrast text colours"
+  },
+  "js_always_on": {
+   "runner": "jest",
+   "file": "src/components/PhoneNotificationsCard.test.jsx",
+   "name": "each safety event reads Always on in words, with no control"
+  },
+  "js_read_500": {
+   "runner": "jest",
+   "file": "src/components/PhoneNotificationsCard.test.jsx",
+   "name": "a read that fails with a 500 shows nothing, with no alert"
+  },
+  "js_title_case": {
+   "runner": "jest",
+   "file": "src/components/PhoneNotificationsCard.test.jsx",
+   "name": "the titles are in Title Case; sentences and the On, Off and Always on labels are not"
+  },
+  "js_save_fails": {
+   "runner": "jest",
+   "file": "src/components/PhoneNotificationsCard.test.jsx",
+   "name": "a save that fails without a sentence says it was not saved"
+  }
+ },
+ "controls": [
+  {
+   "id": "PFC0-comment",
+   "what": "control: a server comment",
+   "file": "backend/core/phone_notifications.py",
+   "old": "# The notification dispatcher (notifications.start_dispatcher) runs this pass in a loop of its own, beside the email",
+   "new": "# The notification dispatcher (notifications.start_dispatcher) runs this pass in a loop of its own, beside the email (kit control)",
+   "test": "py_each_event_pushes_its_rows_reader_once_and_nobody_else",
+   "expect": "passed"
+  },
+  {
+   "id": "PYC-real",
+   "what": "control: a real server fault (PF7's)",
+   "file": "backend/core/phone_notifications.py",
+   "old": "        raise SafetyLocked(SAFETY_REFUSAL)",
+   "new": "        pass",
+   "test": "py_turning_off_a_safety_event_is_refused_with_a_sentence",
+   "expect": "caught"
+  },
+  {
+   "id": "PYC-unused-import",
+   "what": "control: an unused import that exists",
+   "file": "backend/core/phone_notifications.py",
+   "old": "import logging\n",
+   "new": "import logging\nimport re as _kit_unused  # noqa: F401\n",
+   "test": "py_each_event_pushes_its_rows_reader_once_and_nobody_else",
+   "expect": "passed"
+  },
+  {
+   "id": "PYC-broken-import",
+   "what": "control: a broken import in backend/notifications.py, which the app imports at start (server.py:69)",
+   "file": "backend/notifications.py",
+   "old": "import hmac\n",
+   "new": "import hmac\nimport equinesync_kit_no_such_module  # noqa: F401\n",
+   "test": "py_each_event_pushes_its_rows_reader_once_and_nobody_else",
+   "expect": "not run"
+  },
+  {
+   "id": "PYC-syntax",
+   "what": "control: a syntax break in core/phone_notifications.py",
+   "file": "backend/core/phone_notifications.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\ndef broken(:\n",
+   "test": "py_each_event_pushes_its_rows_reader_once_and_nobody_else",
+   "expect": "not run"
+  },
+  {
+   "id": "PFC1B",
+   "what": "control: a log line's words",
+   "file": "backend/core/phone_notifications.py",
+   "old": "logger.warning(\"phone notification push: no connection to FCM for one device (%s)\", type(exc).__name__)",
+   "new": "logger.warning(\"phone notification push: FCM could not be reached for one device (%s)\", type(exc).__name__)",
+   "test": "py_failed_not_configured_and_no_device_are_each_recorded",
+   "expect": "passed"
+  },
+  {
+   "id": "FEC-real",
+   "what": "control: a real screen fault (FE1's)",
+   "file": "frontend/src/components/PhoneNotificationsCard.jsx",
+   "old": "{ same_day: { [event]: on } }",
+   "new": "{ same_day: { ...view.same_day, [event]: on } }",
+   "test": "js_own_change",
+   "expect": "caught"
+  },
+  {
+   "id": "FEC-comment",
+   "what": "control: a screen comment",
+   "file": "frontend/src/components/PhoneNotificationsCard.jsx",
+   "old": "// core/phone_notifications.SAME_DAY_EVENTS.",
+   "new": "// core/phone_notifications.SAME_DAY_EVENTS, in its order.",
+   "test": "js_own_change",
+   "expect": "passed"
+  },
+  {
+   "id": "FEC-import",
+   "what": "control: a broken import in the card",
+   "file": "frontend/src/components/PhoneNotificationsCard.jsx",
+   "old": "import { Switch } from \"./ui/switch\";\n",
+   "new": "import { Switch } from \"./ui/switch\";\nimport \"./equinesync-kit-no-such-module\";\n",
+   "test": "js_own_change",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "PF1",
+   "what": "routine Need Help is pushed as safety",
+   "file": "backend/core/phone_notifications.py",
+   "old": "if event_type == HELP_REQUESTED and row.get(\"urgent\") is True:",
+   "new": "if event_type == HELP_REQUESTED:",
+   "test": "py_urgent_help_pushes_routine_help_does_not_and_the_row_says_it"
+  },
+  {
+   "id": "PF2",
+   "what": "safety pushes wait out quiet hours",
+   "file": "backend/core/phone_notifications.py",
+   "old": "    if cls == SAME_DAY:\n        from notifications import _get_user_prefs",
+   "new": "    if True:\n        from notifications import _get_user_prefs",
+   "test": "py_a_safety_push_goes_at_once_inside_quiet_hours"
+  },
+  {
+   "id": "PF3",
+   "what": "the first-pickup window is 5 hours",
+   "file": "backend/core/phone_notifications.py",
+   "old": "FIRST_PICKUP = timedelta(minutes=30)",
+   "new": "FIRST_PICKUP = timedelta(minutes=300)",
+   "test": "py_a_row_older_than_thirty_minutes_at_its_first_pickup_is_never"
+  },
+  {
+   "id": "PF4",
+   "what": "an inactive account is pushed",
+   "file": "backend/core/phone_notifications.py",
+   "old": "    if not principal_is_current(user):\n        return await _settle(db, record, NOT_SENT, now, reason=ACCOUNT_NOT_ACTIVE)",
+   "new": "    if False and not principal_is_current(user):\n        return await _settle(db, record, NOT_SENT, now, reason=ACCOUNT_NOT_ACTIVE)",
+   "test": "py_an_account_that_is_not_active_gets_no_push"
+  },
+  {
+   "id": "PF5",
+   "what": "a same-day change turned off is still pushed",
+   "file": "backend/core/phone_notifications.py",
+   "old": "        if not choice(prefs)[SAME_DAY].get(event, True):",
+   "new": "        if False:",
+   "test": "py_a_same_day_category_turned_off_records_turned_off_and_a_safe"
+  },
+  {
+   "id": "PF6",
+   "what": "a first pickup is taken by upsert, so two passes both send",
+   "file": "backend/core/phone_notifications.py",
+   "old": "        await _deliveries(db).insert_one(record)\n    except DuplicateKeyError:",
+   "new": "        await _deliveries(db).replace_one({\"_id\": record[\"_id\"]}, record, upsert=True)\n    except DuplicateKeyError:",
+   "test": "py_two_passes_at_once_push_each_notice_once_with_one_delivery_r"
+  },
+  {
+   "id": "PF7",
+   "what": "a safety key is not refused with the sentence",
+   "file": "backend/core/phone_notifications.py",
+   "old": "        raise SafetyLocked(SAFETY_REFUSAL)",
+   "new": "        pass",
+   "test": "py_turning_off_a_safety_event_is_refused_with_a_sentence"
+  },
+  {
+   "id": "PF8",
+   "what": "the dispatch cap closes a waiting push",
+   "file": "backend/notifications.py",
+   "old": "{\"event_id\": ev[\"id\"], \"channel\": \"email\", \"state\": EMAIL_DEFERRED}",
+   "new": "{\"event_id\": ev[\"id\"], \"state\": EMAIL_DEFERRED}",
+   "test": "py_an_event_whose_dispatch_stops_does_not_close_its_waiting_pus"
+  },
+  {
+   "id": "PF10",
+   "what": "notice rows get new fields while the switch is off",
+   "file": "backend/core/phone_notifications.py",
+   "old": "if value} if enabled() else {}",
+   "new": "if value}",
+   "test": "py_switch_off_nothing_is_sent_or_written_and_the_rows_are_as_be"
+  },
+  {
+   "id": "PF11",
+   "what": "a visit moved earlier counts as moved later",
+   "file": "backend/core/provider_visits.py",
+   "old": "if before is None or after is None or after <= before:",
+   "new": "if before is None or after is None or after == before:",
+   "test": "py_a_visit_moved_later_today_pushes_and_an_earlier_or_another_d"
+  },
+  {
+   "id": "PF12",
+   "what": "an invalid token stays enabled",
+   "file": "backend/core/phone_notifications.py",
+   "old": "_DROP = {\"UNREGISTERED\": UNREGISTERED, \"INVALID_ARGUMENT\": INVALID}",
+   "new": "_DROP = {\"UNREGISTERED\": UNREGISTERED}",
+   "test": "py_unregistered_and_invalid_tokens_are_disabled_with_their_reas"
+  },
+  {
+   "id": "PF13",
+   "what": "a safety push carries the same-day preview",
+   "file": "backend/core/phone_notifications.py",
+   "old": "    body = SAFETY_PREVIEW if cls == SAFETY else SAME_DAY_PREVIEW",
+   "new": "    body = SAME_DAY_PREVIEW",
+   "test": "py_every_push_carries_only_the_fixed_title_its_class_preview_an"
+  },
+  {
+   "id": "PF14",
+   "what": "the reader's own quiet hours are ignored",
+   "file": "backend/core/phone_notifications.py",
+   "old": "        settings = rqh.effective(prefs if rqh.enabled() else {}, ",
+   "new": "        settings = rqh.effective({}, ",
+   "test": "py_the_readers_own_quiet_hours_beat_the_barns"
+  },
+  {
+   "id": "PF15B",
+   "what": "the first-seen-on time bounds neither the read nor the row check",
+   "file": "backend/core/phone_notifications.py",
+   "old": "    since = max(first_on, now - FIRST_PICKUP)\n    rows = await db.notifications.find(\n        {\"event_type\": {\"$in\": EVENT_TYPES}, \"created_at\": {\"$gte\": _iso(since - timedelta(seconds=1))}},\n        {\"_id\": 0}).sort(\"created_at\", 1).to_list(None)\n    fresh = []\n    for row in rows:\n        created = _parse(row.get(\"created_at\"))\n        if (created is None or created < first_on or ",
+   "new": "    since = now - FIRST_PICKUP\n    rows = await db.notifications.find(\n        {\"event_type\": {\"$in\": EVENT_TYPES}, \"created_at\": {\"$gte\": _iso(since - timedelta(seconds=1))}},\n        {\"_id\": 0}).sort(\"created_at\", 1).to_list(None)\n    fresh = []\n    for row in rows:\n        created = _parse(row.get(\"created_at\"))\n        if (created is None or ",
+   "test": "py_a_row_written_before_the_switch_went_on_is_never_pushed_even"
+  },
+  {
+   "id": "PF9B",
+   "what": "the pass interval is not capped at 60 s",
+   "file": "backend/core/phone_notifications.py",
+   "old": "    return min(poll_seconds, PASS_INTERVAL_MAX_SECONDS)",
+   "new": "    return poll_seconds",
+   "test": "py_the_phone_pass_and_the_email_drain_keep_their_own_rounds"
+  },
+  {
+   "id": "PN1",
+   "what": "an error before a first-pickup send leaves the push taken",
+   "file": "backend/core/phone_notifications.py",
+   "old": "            await _deliveries(db).delete_one(held)",
+   "new": "            pass",
+   "test": "py_an_error_before_any_send_gives_the_push_back_and_never_stops"
+  },
+  {
+   "id": "PN2",
+   "what": "a released push given back loses when it was due",
+   "file": "backend/core/phone_notifications.py",
+   "old": "\"state\": DEFERRED, \"until\": record.get(\"until\"), \"window\": record.get(\"window\"),",
+   "new": "\"state\": DEFERRED, \"until\": None, \"window\": record.get(\"window\"),",
+   "test": "py_an_error_before_any_send_puts_a_released_push_back_to_deferr"
+  },
+  {
+   "id": "PN3",
+   "what": "a utility failure pushes a contact who isn't a lead",
+   "file": "backend/core/phone_notifications.py",
+   "old": "    if event == \"utility_failure\" and not await _is_lead(db, row, user):",
+   "new": "    if False:",
+   "test": "py_a_utility_failure_pushes_only_the_leads_among_the_contacts_i"
+  },
+  {
+   "id": "PN4",
+   "what": "the token is fetched for every device",
+   "file": "backend/core/phone_notifications.py",
+   "old": "data=dict(DATA),\n                                                 bearer=bearer)",
+   "new": "data=dict(DATA),\n                                                 bearer=await asyncio.to_thread(fcm_push.access_token))",
+   "test": "py_the_service_account_token_is_fetched_once_per_push_off_the_e"
+  },
+  {
+   "id": "PN5",
+   "what": "an error after the request may have gone out reads as failed",
+   "file": "backend/core/phone_notifications.py",
+   "old": "        except _NOTHING_SENT as exc:",
+   "new": "        except Exception as exc:",
+   "test": "py_an_error_after_the_request_may_have_gone_out_is_not_called_n"
+  },
+  {
+   "id": "PN6",
+   "what": "every row uses the pass's start time",
+   "file": "backend/core/phone_notifications.py",
+   "old": "            state = await step(db, item, at())",
+   "new": "            state = await step(db, item, now)",
+   "test": "py_each_row_in_a_pass_is_decided_at_its_own_time"
+  },
+  {
+   "id": "PN7",
+   "what": "a deferred push whose notice is gone is still sent",
+   "file": "backend/core/phone_notifications.py",
+   "old": "        if row is None:\n            return await _settle(db, record, NOT_SENT, now, reason=NOTICE_GONE)",
+   "new": "        if row is None:\n            row = {}",
+   "test": "py_a_deferred_push_whose_notice_is_gone_is_not_sent"
+  },
+  {
+   "id": "PN8",
+   "what": "a push still within its lease is closed as unknown",
+   "file": "backend/core/phone_notifications.py",
+   "old": "{\"channel\": CHANNEL, \"state\": SENDING, \"lease_until\": {\"$lte\": _iso(now)}},",
+   "new": "{\"channel\": CHANNEL, \"state\": SENDING},",
+   "test": "py_a_push_left_sending_past_its_lease_is_outcome_unknown_and_ne"
+  },
+  {
+   "id": "PN9",
+   "what": "no phone loop of its own",
+   "file": "backend/notifications.py",
+   "old": "    phone_loop = asyncio.create_task(_phone_loop(db, sleep, poll))",
+   "new": "    phone_loop = asyncio.create_task(asyncio.sleep(0))",
+   "test": "py_a_stuck_email_drain_never_holds_up_the_phone_pass_and_cancel"
+  },
+  {
+   "id": "FE1",
+   "what": "a switch sends every same-day choice, not only its own",
+   "file": "frontend/src/components/PhoneNotificationsCard.jsx",
+   "old": "{ same_day: { [event]: on } }",
+   "new": "{ same_day: { ...view.same_day, [event]: on } }",
+   "test": "js_own_change"
+  },
+  {
+   "id": "FE2",
+   "what": "a low-contrast class on the safety list's text",
+   "file": "frontend/src/components/PhoneNotificationsCard.jsx",
+   "old": "<span className=\"text-[15px] text-equine-ink\">{SAFETY_LABELS[event]}</span>",
+   "new": "<span className=\"text-[15px] text-equine-platinum\">{SAFETY_LABELS[event]}</span>",
+   "test": "js_contrast"
+  },
+  {
+   "id": "FE3",
+   "what": "\"Always on\" replaced by a word-less pill",
+   "file": "frontend/src/components/PhoneNotificationsCard.jsx",
+   "old": "<StatusPill tone=\"info\">Always on</StatusPill>",
+   "new": "<StatusPill tone=\"info\" />",
+   "test": "js_always_on"
+  },
+  {
+   "id": "FE4",
+   "what": "a read that fails shows an empty card instead of nothing",
+   "file": "frontend/src/components/PhoneNotificationsCard.jsx",
+   "old": ".catch(() => { if (live.current) setView(null); })",
+   "new": ".catch(() => { if (live.current) setView({ same_day: {}, safety: [] }); })",
+   "test": "js_read_500"
+  },
+  {
+   "id": "FE5",
+   "what": "the card's title in sentence case",
+   "file": "frontend/src/components/PhoneNotificationsCard.jsx",
+   "old": "/> Phone Notifications",
+   "new": "/> Phone notifications",
+   "test": "js_title_case"
+  },
+  {
+   "id": "FE6",
+   "what": "a failed save without a sentence says it was saved",
+   "file": "frontend/src/components/PhoneNotificationsCard.jsx",
+   "old": "\"Your choice was not saved. Try again.\"",
+   "new": "\"Your choice was saved.\"",
+   "test": "js_save_fails"
+  }
+ ]
+}
