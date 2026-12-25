@@ -1,0 +1,319 @@
+{
+ "head": "47d38c1d23a048860c6fbb206261bfe13389f8b4",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (R07's)",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "refusalText(err, `The ${what.toLowerCase()} wasn\u2019t returned.`)",
+   "new": "refusalText(err, \"The unit wasn\u2019t returned.\")",
+   "test": "bare_refusal",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment reworded",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "// action. Its answer is confirmed by the lesson's package state, never by a unit's.",
+   "new": "// action. Its answer is confirmed by the lesson's package state and never by a unit's.",
+   "test": "once",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import of a file that does not exist, in the component Lessons.jsx imports, so the suite fails to run",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "import { toast } from \"sonner\";\n",
+   "new": "import { toast } from \"sonner\";\nimport \"./no_such_module_for_the_kit\";\n",
+   "test": "once",
+   "expect": "not run"
+  },
+  {
+   "id": "C6-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "import { toast } from \"sonner\";\n",
+   "new": "import { toast } from \"sonner\";\nimport { useMemo as _kitUnused } from \"react\";\n",
+   "test": "once",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-a-real-gate-fault",
+   "what": "control: a real fault (L01's)",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "const lateCredit = isTrainer && !lateUse && l.completion_state?.allocation === \"used_by_late_cancel\";",
+   "new": "const lateCredit = !lateUse && l.completion_state?.allocation === \"used_by_late_cancel\";",
+   "test": "no_manager",
+   "expect": "caught"
+  },
+  {
+   "id": "C5-page-comment",
+   "what": "control: a page comment reworded",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "// FF-14-R007-b: with no unit, the package credit a late cancel used. The list's state is the server's check that",
+   "new": "// FF-14-R007-b: with no unit, the package credit a late cancel used; the list's state is the server's check that",
+   "test": "no_stored",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "L01-manager-offered",
+   "what": "a manager is offered the credit return",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "const lateCredit = isTrainer && !lateUse && l.completion_state?.allocation === \"used_by_late_cancel\";",
+   "new": "const lateCredit = !lateUse && l.completion_state?.allocation === \"used_by_late_cancel\";",
+   "test": "no_manager"
+  },
+  {
+   "id": "L02-beside-a-unit",
+   "what": "a lesson with a unit to return also offers the credit's",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "const lateCredit = isTrainer && !lateUse && l.completion_state?.allocation === \"used_by_late_cancel\";",
+   "new": "const lateCredit = isTrainer && l.completion_state?.allocation === \"used_by_late_cancel\";",
+   "test": "unit_only"
+  },
+  {
+   "id": "L03-stored-state-trusted",
+   "what": "the lesson's stored state is trusted, not the server's check of the purchase",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "const lateCredit = isTrainer && !lateUse && l.completion_state?.allocation === \"used_by_late_cancel\";",
+   "new": "const lateCredit = isTrainer && !lateUse && l.package_allocation_state === \"late_cancel\";",
+   "test": "no_stored"
+  },
+  {
+   "id": "L04-review-offered",
+   "what": "a credit the server holds for review is offered",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "const lateCredit = isTrainer && !lateUse && l.completion_state?.allocation === \"used_by_late_cancel\";",
+   "new": "const lateCredit = isTrainer && !lateUse && [\"used_by_late_cancel\", \"review_required\"].includes(l.completion_state?.allocation);",
+   "test": "no_review"
+  },
+  {
+   "id": "L05-any-credit-event",
+   "what": "any lesson that names a credit event is offered, a returned one too",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "const lateCredit = isTrainer && !lateUse && l.completion_state?.allocation === \"used_by_late_cancel\";",
+   "new": "const lateCredit = isTrainer && !lateUse && Boolean(l.package_credit_event_id);",
+   "test": "no_returned"
+  },
+  {
+   "id": "L06-any-late-cancel",
+   "what": "any late cancel is offered, one that used no credit too",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "const lateCredit = isTrainer && !lateUse && l.completion_state?.allocation === \"used_by_late_cancel\";",
+   "new": "const lateCredit = isTrainer && !lateUse && l.cancel_late === true;",
+   "test": "no_unused"
+  },
+  {
+   "id": "L07-no-refresh",
+   "what": "the credit return never reads the lesson again",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "lesson={l} credit scope={scope} refresh={load} />",
+   "new": "lesson={l} credit scope={scope} refresh={() => {}} />",
+   "test": "refusal"
+  },
+  {
+   "id": "R01-says-unit",
+   "what": "the credit return is labelled as a unit's",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "const what = credit ? \"Credit\" : \"Unit\";",
+   "new": "const what = \"Unit\";",
+   "test": "once"
+  },
+  {
+   "id": "R02-unit-says-credit",
+   "what": "the unit return is labelled as a credit's",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "const what = credit ? \"Credit\" : \"Unit\";",
+   "new": "const what = \"Credit\";",
+   "test": "unit_once"
+  },
+  {
+   "id": "R03-confirmed-by-unit",
+   "what": "a credit return is confirmed only by a unit's state",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "(credit ? data?.package_allocation_state : data?.allowance_state) !== \"returned\"",
+   "new": "data?.allowance_state !== \"returned\"",
+   "test": "once"
+  },
+  {
+   "id": "R04-either-confirms",
+   "what": "an answer that a unit was returned confirms a credit's return",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "(credit ? data?.package_allocation_state : data?.allowance_state) !== \"returned\"",
+   "new": "(data?.package_allocation_state || data?.allowance_state) !== \"returned\"",
+   "test": "unit_answer"
+  },
+  {
+   "id": "R05-unit-confirmed-by-credit",
+   "what": "a unit return is confirmed only by a package state",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "(credit ? data?.package_allocation_state : data?.allowance_state) !== \"returned\"",
+   "new": "data?.package_allocation_state !== \"returned\"",
+   "test": "unit_lost"
+  },
+  {
+   "id": "R06-toast-says-unit",
+   "what": "a returned credit is announced as a unit",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "toast.success(`${what} returned`);",
+   "new": "toast.success(\"Unit returned\");",
+   "test": "once"
+  },
+  {
+   "id": "R07-fallback-says-unit",
+   "what": "a refusal with no words says a unit wasn't returned",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "refusalText(err, `The ${what.toLowerCase()} wasn\u2019t returned.`)",
+   "new": "refusalText(err, \"The unit wasn\u2019t returned.\")",
+   "test": "bare_refusal"
+  },
+  {
+   "id": "R08-unit-sentence",
+   "what": "the credit return explains a unit's allowance",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "      {credit\n        ? <p",
+   "new": "      {false\n        ? <p",
+   "test": "once"
+  },
+  {
+   "id": "R09-no-expiry-clause",
+   "what": "the sentence leaves out what happens after the credits expire",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": " If the package\u2019s credits have already expired, it follows the package\u2019s expiry terms instead. It can\u2019t\n          be undone",
+   "new": " It can\u2019t\n          be undone",
+   "test": "once"
+  },
+  {
+   "id": "R10-aria-says-unit",
+   "what": "the button is announced as a unit's return",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "aria-label={`Return ${what} for ${who}`}",
+   "new": "aria-label={`Return Unit for ${who}`}",
+   "test": "close"
+  },
+  {
+   "id": "R11-send-says-unit",
+   "what": "the send button says Return Unit",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "{sent ? \"Check Again\" : `Return ${what}`}",
+   "new": "{sent ? \"Check Again\" : \"Return Unit\"}",
+   "test": "refusal"
+  },
+  {
+   "id": "R12-retry-is-a-new-request",
+   "what": "a lost answer is asked again as a new request",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "const body = sent || { request_id: newRequestId(), reason: note.trim() || null };",
+   "new": "const body = { request_id: newRequestId(), reason: note.trim() || null };",
+   "test": "lost"
+  },
+  {
+   "id": "R13-refusal-no-reread",
+   "what": "a refusal does not read the lesson again",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "wasn\u2019t returned.`));\n        refresh();\n",
+   "new": "wasn\u2019t returned.`));\n",
+   "test": "refusal"
+  },
+  {
+   "id": "R14-server-words-dropped",
+   "what": "a refusal hides the server's words",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "setError(retry ? UNKNOWN : refusalText(err, `The ${what.toLowerCase()} wasn\u2019t returned.`));",
+   "new": "setError(retry ? UNKNOWN : `The ${what.toLowerCase()} wasn\u2019t returned.`);",
+   "test": "refusal"
+  },
+  {
+   "id": "R15-unit-testid",
+   "what": "the credit return's area is marked as a unit's",
+   "file": "frontend/src/components/LateCancelReturn.jsx",
+   "old": "data-testid={`lesson-${credit ? \"credit\" : \"allowance\"}-return-${lesson.id}`}",
+   "new": "data-testid={`lesson-allowance-return-${lesson.id}`}",
+   "test": "once"
+  }
+ ],
+ "tests": {
+  "once": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b a trainer returns a late cancel\u2019s package credit once, and the lesson is read again"
+  },
+  "no_review": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b a credit the server holds for review offers no credit return"
+  },
+  "no_returned": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b a credit already returned offers no credit return"
+  },
+  "no_unused": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b a late cancel that used no credit offers no credit return"
+  },
+  "no_stored": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b a lesson whose stored state says used but the list does not offers no credit return"
+  },
+  "no_manager": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b a manager offers no credit return"
+  },
+  "unit_only": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b a late cancel an agreement unit covered offers the unit\u2019s return, never a credit\u2019s"
+  },
+  "unit_answer": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b an answer that says a unit was returned is not taken as the credit returned"
+  },
+  "lost": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b a lost answer is checked with the same request, never sent as a second return"
+  },
+  "refusal": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b a refusal shows the server\u2019s words, reads the lesson again and can be tried afresh"
+  },
+  "bare_refusal": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b a refusal with no words of its own says the credit was not returned"
+  },
+  "close": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.creditReturn.test.jsx",
+   "name": "FF-14-R007-b closing the credit return sends nothing"
+  },
+  "unit_once": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.coverage.test.jsx",
+   "name": "FF-14-R002 a trainer returns a late-cancelled unit once, and the lesson then says returned"
+  },
+  "unit_lost": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.coverage.test.jsx",
+   "name": "FF-14-R002 a lost answer is checked with the same request, never sent as a second return"
+  }
+ },
+ "jest_files": [
+  "src/pages/Lessons.creditReturn.test.jsx",
+  "src/pages/Lessons.coverage.test.jsx",
+  "src/pages/Lessons.lateCancelHeld.test.jsx",
+  "src/components/TrainerPackagesPanel.test.jsx",
+  "src/lib/fixedColours.test.js"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ff14_r007_late_cancel_credit.py"
+ ]
+}
