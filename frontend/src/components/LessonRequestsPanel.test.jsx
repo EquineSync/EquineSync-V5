@@ -47,7 +47,7 @@ test("a family sees open times, and that a request is not a booking", async () =
   await openPanel();
   expect(screen.getByText("A request is not a booking.")).toBeInTheDocument();
   expect(screen.getByText("45 minutes with Tess")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Ask for this time for Ada" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Ask for This Time for Ada" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /book/i })).not.toBeInTheDocument();
 });
 
@@ -55,7 +55,7 @@ test("asking sends one request for the time and rider, and the list refreshes", 
   const user = await openPanel();
   api.post.mockResolvedValue({ data: {} });
   requests = [pending];
-  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time for Ada" }));
   await screen.findByText(/isn't booked until they confirm/);
   const [url, body] = api.post.mock.calls[0];
   expect(url).toBe("/my-lessons/booking-requests");
@@ -70,7 +70,7 @@ test("with two riders the family chooses which one", async () => {
   const user = await openPanel();
   await user.selectOptions(screen.getByLabelText("Rider"), "r2");
   api.post.mockResolvedValue({ data: {} });
-  await user.click(screen.getByRole("button", { name: "Ask for this time" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time" }));
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0][1].rider_id).toBe("r2");
 });
@@ -79,18 +79,18 @@ test("a standing time is shown as theirs, with nothing to ask", async () => {
   times = [standing];
   await openPanel();
   expect(screen.getByText("Your Standing Times")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /Ask for this time/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Ask for This Time/ })).not.toBeInTheDocument();
   expect(screen.getByText(/No open lesson times/)).toBeInTheDocument();
 });
 
 test("a refusal shows the server's reason and the next try is a new request", async () => {
   const user = await openPanel();
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "time_taken", message: "That time is no longer open." } } } });
-  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time for Ada" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("That time is no longer open.");
   const first = api.post.mock.calls[0][1].request_id;
   api.post.mockResolvedValue({ data: {} });
-  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time for Ada" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].request_id).not.toBe(first);
 });
@@ -98,10 +98,10 @@ test("a refusal shows the server's reason and the next try is a new request", as
 test("a lost reply retries with the same request id, so it is never asked twice", async () => {
   const user = await openPanel();
   api.post.mockRejectedValueOnce(new Error("Network Error"));
-  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time for Ada" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("it will not be sent twice");
   api.post.mockResolvedValue({ data: {} });
-  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time for Ada" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].request_id).toBe(api.post.mock.calls[0][1].request_id);
 });
@@ -113,7 +113,7 @@ test("a pending request can be withdrawn with its version; an answered one canno
   const rows = screen.getAllByRole("listitem").filter((row) => within(row).queryByText(/Declined|Waiting/));
   expect(within(rows[1]).queryByRole("button")).not.toBeInTheDocument();
   api.post.mockResolvedValue({ data: {} });
-  await user.click(within(rows[0]).getByRole("button", { name: "Withdraw request" }));
+  await user.click(within(rows[0]).getByRole("button", { name: "Withdraw Request" }));
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0][0]).toBe("/my-lessons/booking-requests/q1/withdraw");
   expect(api.post.mock.calls[0][1]).toEqual({ request_id: expect.any(String), version: 1 });
@@ -129,7 +129,7 @@ test.each([["America/Chicago", /4:00\sAM CT/], ["America/New_York", /5:00\sAM ET
 test("a request that landed ends its attempt, so asking again after it is answered is a new request", async () => {
   const user = await openPanel();
   api.post.mockRejectedValueOnce(new Error("Network Error"));
-  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time for Ada" }));
   await screen.findByRole("alert");
   const lost = api.post.mock.calls[0][1].request_id;
   requests = [{ ...pending, opening_id: "o1", date: "2026-11-10", status: "declined", outside_limits: false }];
@@ -137,7 +137,7 @@ test("a request that landed ends its attempt, so asking again after it is answer
   await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
   await screen.findByText("Declined");
   api.post.mockResolvedValue({ data: { status: "pending" } });
-  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time for Ada" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].request_id).not.toBe(lost);
 });
@@ -167,7 +167,7 @@ test.each([
 test("reopening the panel clears an old notice", async () => {
   const user = await openPanel();
   api.post.mockRejectedValueOnce(new Error("Network Error"));
-  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time for Ada" }));
   await screen.findByRole("alert");
   const button = screen.getByRole("button", { name: "Find a lesson time" });
   await user.click(button);
@@ -178,7 +178,7 @@ test("reopening the panel clears an old notice", async () => {
 test("a reply carrying a settled request is not reported as sent", async () => {
   const user = await openPanel();
   api.post.mockResolvedValue({ data: { status: "declined" } });
-  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time for Ada" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("already answered");
   expect(screen.queryByText(/isn't booked until/)).not.toBeInTheDocument();
 });
@@ -226,12 +226,12 @@ test("a rider already waiting on a time has nothing more to ask, and another rid
   requests = [{ ...pending, opening_id: "o1", date: "2026-11-10", outside_limits: false }];
   await openPanel();
   expect(screen.getByText("You've asked for this time.")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /Ask for this time/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Ask for This Time/ })).not.toBeInTheDocument();
   document.body.innerHTML = "";
   times = [both];
   requests = [{ ...pending, opening_id: "o2", date: "2026-11-10", outside_limits: false }];
   await openPanelAgain();
-  expect(screen.getByRole("button", { name: "Ask for this time for Bea" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Ask for This Time for Bea" })).toBeInTheDocument();
 });
 
 test("times that cannot be loaded say so and can be retried", async () => {
@@ -241,6 +241,6 @@ test("times that cannot be loaded say so and can be retried", async () => {
   await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
   serve();
-  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await user.click(screen.getByRole("button", { name: "Try Again" }));
   expect(await screen.findByText("Your Requests")).toBeInTheDocument();
 });

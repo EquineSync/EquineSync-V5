@@ -222,7 +222,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const history = data?.history || [];
 
   return (
-    <section ref={sectionRef} tabIndex={-1} id={testid} data-testid={testid} data-viewer={data?.viewer || ""} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+    <section ref={sectionRef} tabIndex={-1} id={testid} data-testid={testid} data-viewer={data?.viewer || ""} className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4">
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <FileText className="w-4 h-4 text-equine-lilac" />
@@ -248,9 +248,9 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
           <div className="text-sm uppercase tracking-[0.06em] text-equine-clay mb-1">{data?.viewer === "owner" || data?.viewer === "minor_owner" ? "The barn asked for" : "Asked of the owner"}</div>
           {openRequests.map((r) => (
             <div key={r.id} className="flex items-center justify-between gap-2 text-sm py-1" data-testid={`${testid}-request-${r.id}`}>
-              <div className="text-equine-ivory">{r.kind_label || labels[r.kind] || r.kind}{r.due_date ? ` · by ${fmtDate(r.due_date)}` : ""}{r.note ? <span className="text-equine-inkMuted"> · {r.note}</span> : null}</div>
-              {data?.can_upload && <button type="button" onClick={() => { setCorrecting(null); setForm((f) => ({ ...f, kind: r.kind })); }} data-testid={`${testid}-request-upload-${r.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-silver/15 rounded">Upload it</button>}
-              {data?.can_request && <button type="button" onClick={() => cancelAsk(r)} data-testid={`${testid}-request-cancel-${r.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase text-equine-inkMuted border border-equine-silver/15 rounded">Cancel</button>}
+              <div className="text-equine-ink">{r.kind_label || labels[r.kind] || r.kind}{r.due_date ? ` · by ${fmtDate(r.due_date)}` : ""}{r.note ? <span className="text-equine-inkMuted"> · {r.note}</span> : null}</div>
+              {data?.can_upload && <button type="button" onClick={() => { setCorrecting(null); setForm((f) => ({ ...f, kind: r.kind })); }} data-testid={`${testid}-request-upload-${r.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/15 rounded">Upload it</button>}
+              {data?.can_request && <button type="button" onClick={() => cancelAsk(r)} data-testid={`${testid}-request-cancel-${r.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase text-equine-inkMuted border border-equine-inkMuted/15 rounded">Cancel</button>}
             </div>
           ))}
         </div>
@@ -304,9 +304,9 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       ) : (
         <ul className="space-y-1.5">
           {items.map((d) => (
-            <li key={d.id} data-testid={`${testid}-row-${d.id}`} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm py-2.5 border-b border-equine-silver/5 last:border-b-0">
+            <li key={d.id} data-testid={`${testid}-row-${d.id}`} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm py-2.5 border-b border-equine-inkMuted/5 last:border-b-0">
               <div className="min-w-0">
-                <div className="text-equine-ivory">
+                <div className="text-equine-ink">
                   {d.title || d.kind_label}
                   {d.status === "declined" && <span className="ml-2 text-sm uppercase tracking-[0.06em] text-equine-clay" data-testid={`${testid}-declined-${d.id}`}>declined</span>}
                   {d.expiry_state === "expiring_soon" && <span className="ml-2 text-sm uppercase tracking-[0.06em] text-equine-clay" data-testid={`${testid}-expiring-${d.id}`}>expires soon</span>}
@@ -328,24 +328,24 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
               <div className="flex gap-2 shrink-0">
                 {d.status === "uploaded" && (
                   <>
-                    <button type="button" onClick={() => open(d)} aria-label={`Open ${docName(d)}`} data-testid={`${testid}-open-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><Download className="w-3 h-3" />Open</button>
-                    {data?.viewer !== "minor_owner" && <button type="button" onClick={() => share(d)} aria-label={`Share link to ${docName(d)}`} data-testid={`${testid}-share-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><LinkIcon className="w-3 h-3" />Share link</button>}
+                    <button type="button" onClick={() => open(d)} aria-label={`Open ${docName(d)}`} data-testid={`${testid}-open-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/15 rounded inline-flex items-center gap-1"><Download className="w-3 h-3" />Open</button>
+                    {data?.viewer !== "minor_owner" && <button type="button" onClick={() => share(d)} aria-label={`Share link to ${docName(d)}`} data-testid={`${testid}-share-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/15 rounded inline-flex items-center gap-1"><LinkIcon className="w-3 h-3" />Share link</button>}
                   </>
                 )}
                 {data?.can_review && d.status === "uploaded" && d.review?.state !== "accepted" && !d.filed_by_viewer && (
                   <button type="button" disabled={Boolean(accepting)} onClick={() => accept(d)} aria-label={`Accept ${docName(d)}`} data-testid={`${testid}-accept-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase text-equine-ink border border-equine-sage/30 rounded disabled:opacity-40">Accept</button>
                 )}
                 {data?.can_decline && d.status === "uploaded" && !d.filed_by_viewer && (
-                  <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "decline" }); setReason(""); }} aria-label={`Decline ${docName(d)}`} data-testid={`${testid}-decline-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase text-equine-clay border border-equine-silver/15 rounded">Decline</button>
+                  <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "decline" }); setReason(""); }} aria-label={`Decline ${docName(d)}`} data-testid={`${testid}-decline-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase text-equine-clay border border-equine-inkMuted/15 rounded">Decline</button>
                 )}
                 {data?.can_revoke && (d.status === "uploaded" || d.status === "declined") && (
-                  <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "revoke" }); setReason(""); }} aria-label={`Revoke ${docName(d)}`} data-testid={`${testid}-revoke-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase text-equine-inkMuted border border-equine-silver/15 rounded">Revoke</button>
+                  <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "revoke" }); setReason(""); }} aria-label={`Revoke ${docName(d)}`} data-testid={`${testid}-revoke-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase text-equine-inkMuted border border-equine-inkMuted/15 rounded">Revoke</button>
                 )}
                 {data?.can_correct && (d.status === "uploaded" || d.status === "declined") && (!data.can_correct_staff_filed_only || d.staff_may_correct) && (
-                  <button type="button" onClick={() => { setCorrecting(d); setCorrectionReason(""); }} aria-label={`Correct ${docName(d)}`} data-testid={`${testid}-correct-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-silver/15 rounded">Correct</button>
+                  <button type="button" onClick={() => { setCorrecting(d); setCorrectionReason(""); }} aria-label={`Correct ${docName(d)}`} data-testid={`${testid}-correct-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/15 rounded">Correct</button>
                 )}
                 {data?.can_archive && (
-                  <button type="button" onClick={() => setRemoving(d)} aria-label={`Remove ${docName(d)}`} data-testid={`${testid}-archive-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase text-equine-inkMuted border border-equine-silver/10 rounded inline-flex items-center gap-1"><Trash2 className="w-3 h-3" />Remove</button>
+                  <button type="button" onClick={() => setRemoving(d)} aria-label={`Remove ${docName(d)}`} data-testid={`${testid}-archive-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase text-equine-inkMuted border border-equine-inkMuted/10 rounded inline-flex items-center gap-1"><Trash2 className="w-3 h-3" />Remove</button>
                 )}
               </div>
             </li>

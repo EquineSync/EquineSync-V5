@@ -10,6 +10,7 @@ from core.auth import create_token
 BARN = "pd-barn"
 VET, VET2, FARRIER, OWNER, ADMIN = "pd-vet", "pd-vet2", "pd-farrier", "pd-owner", "pd-admin"
 ROLES = {VET: "veterinarian", VET2: "veterinarian", FARRIER: "farrier", OWNER: "horse_owner", ADMIN: "admin"}
+PROVIDER_ROLES = ("veterinarian", "farrier", "service_provider")
 
 
 @pytest.fixture
@@ -38,6 +39,8 @@ def seed(db):
                "email_verified": True, "account_status": "active", "role_status": "active"}
         if uid == ADMIN:
             row["platform_role"] = "platform_admin"
+        if role in PROVIDER_ROLES:   # FF-27-R001: a listing is for providers on the Provider plan
+            row.update(subscription_plan_code="service_provider_premium", subscription_status="active")
         db.users.insert_one(row)
         db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
                                            "account_type": "facility", "role": role, "role_status": "active",

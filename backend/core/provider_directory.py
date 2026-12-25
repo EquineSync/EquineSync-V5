@@ -23,9 +23,15 @@ placement needs separate founder authorization (none exists, so none here).
 * **Revisions.** Versions are draft, submitted, published, rejected or
   superseded. A submitted version is never edited. A platform reviewer
   publishes or rejects it (never their own); publishing a new version
-  supersedes the old one. *What* makes a listing eligible is the founder's
-  rule and is not invented here: the reviewer's decision is recorded with a
-  reason.
+  supersedes the old one. The reviewer's decision is recorded with a reason.
+* **Listed only on the Provider plan** (FF-27-R001; the founder, 24 Dec 2026:
+  "A listing is for Provider plan holders, trial included"). The plan is what
+  ``core/provider_entitlements.py`` resolves (``premium``: active, trialing or
+  past due, a held comp too); invited access is the free plan and is never
+  listed. It is checked when a version is sent, again when it is published, and
+  on every read of a shown listing, so a lapsed plan hides a published listing
+  at once and the plan's return shows it again as published. A draft can be
+  saved off the plan.
 * **Neutral, explained search.** Signed-in users only while dormant (anonymous
   access is a switch-on decision). Filters: category and service-area state.
   One ordering, the case-folded display name in character-code order, then
@@ -46,6 +52,7 @@ placement needs separate founder authorization (none exists, so none here).
 """
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from datetime import datetime, timezone
@@ -81,6 +88,14 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _WEBSITE = re.compile(r"^https?://[^\s/$.?#][^\s]*$", re.I)
 _PRINCIPAL = {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "account_status": 1, "status": 1,
               "role_status": 1, "disabled": 1}
+# What core/provider_entitlements.py reads from a user row to resolve the Provider plan.
+_PLAN_FIELDS = {"subscription_plan_code": 1, "membership_tier": 1, "subscription_status": 1}
+# FF-27-R001 (the founder, 24 Dec 2026): a listing is for Provider plan holders, the trial included.
+NOT_ON_PLAN = ("A directory listing is for providers on the Provider plan, the trial included. You can save a draft now "
+               "and send it for review once you're on the plan.")
+HIDDEN_OFF_PLAN = ("Hidden from search while you're not on the Provider plan. It shows again as published once you're "
+                   "back on the plan.")
+PUBLISH_OFF_PLAN = "The provider is not on the Provider plan, so this version can't be published. It stays waiting."
 
 
 def enabled(env=None) -> bool:
@@ -194,6 +209,19 @@ def _require_provider(user) -> None:
         raise HTTPException(403, "Service provider account required")
 
 
+async def on_plan(db, provider: Optional[Dict[str, Any]]) -> bool:
+    """FF-27-R001: whether this provider's user row (read with ``_PLAN_FIELDS``) holds the Provider plan now."""
+    if not provider:
+        return False
+    from core.provider_entitlements import resolve_provider_entitlements
+    return bool((await resolve_provider_entitlements(db, provider)).get("premium"))
+
+
+async def _plan_holder(db, user_id: Any) -> bool:
+    row = await db.users.find_one({"id": user_id}, {**_PRINCIPAL, **_PLAN_FIELDS})
+    return await on_plan(db, row)
+
+
 async def save_draft(db, user, raw_fields: Any) -> Dict[str, Any]:
     _require_provider(user)
     fields = _fields(raw_fields)
@@ -226,6 +254,8 @@ async def submit(db, user) -> Dict[str, Any]:
         raise HTTPException(409, "There is no draft to submit.")
     if await db[VERSIONS].find_one({"listing_id": listing["id"], "status": "submitted"}, {"_id": 1}):
         raise HTTPException(409, "A version is already waiting for review.")
+    if not await _plan_holder(db, user.get("id")):
+        raise HTTPException(403, NOT_ON_PLAN)
     from core.provider_client_decisions import _transaction
 
     async def send(session):
@@ -295,7 +325,11 @@ async def own(db, user) -> Dict[str, Any]:
                     for r in listing.get("restrictions") or [] if isinstance(r, dict)]
     shown = {k: listing.get(k) for k in ("id", "category", "state", "published_version_id", "public_fields",
                                          "withdrawn")}
-    return {"listing": {**shown, "restrictions": restrictions}, "versions": versions}
+    # FF-27-R001: added fields, so an older app's card reads the listing as before.
+    planned = await _plan_holder(db, user.get("id"))
+    words = None if planned else (HIDDEN_OFF_PLAN if listing.get("state") == "listed" else NOT_ON_PLAN)
+    return {"listing": {**shown, "restrictions": restrictions}, "versions": versions,
+            "on_provider_plan": planned, "plan_words": words}
 
 
 async def decide(db, reviewer, version_id: str, *, decision: str, reason: Any) -> Dict[str, Any]:
@@ -319,9 +353,11 @@ async def decide(db, reviewer, version_id: str, *, decision: str, reason: Any) -
         if result.matched_count != 1:
             raise HTTPException(409, "Only a submitted version is decided.")
         return await db[VERSIONS].find_one({"id": version_id}, {"_id": 0})
-    provider = await db.users.find_one({"id": version.get("provider_user_id")}, _PRINCIPAL)
+    provider = await db.users.find_one({"id": version.get("provider_user_id")}, {**_PRINCIPAL, **_PLAN_FIELDS})
     if not principal_is_current(provider) or not is_provider_user(provider):
         raise HTTPException(409, "The provider's account is not a current provider account.")
+    if not await on_plan(db, provider):
+        raise HTTPException(409, PUBLISH_OFF_PLAN)
     from core.provider_client_decisions import _transaction
     previous = listing.get("published_version_id")
 
@@ -411,16 +447,19 @@ async def lift(db, reviewer, listing_id: str, *, reason: Any) -> Dict[str, Any]:
 
 async def shown_listing(db, listing_id: Any) -> Optional[Dict[str, Any]]:
     """The listing if search shows it right now, else None: listed, with a published version, and its provider a
-    current provider account (the same rule as ``search``). Booking requests (core/provider_booking_requests.py)
-    name only such a listing."""
+    current provider account on the Provider plan (the same rule as ``search``). Booking requests
+    (core/provider_booking_requests.py) and reviews name only such a listing."""
     if not isinstance(listing_id, str):
         return None
     row = await db[LISTINGS].find_one({"id": listing_id, "state": "listed", "published_version_id": {"$ne": None}},
                                       {"_id": 0})
     if not row:
         return None
-    provider = await db.users.find_one({"id": row.get("provider_user_id")}, {**_PRINCIPAL, **PRINCIPAL_STATUS_PROJECTION})
+    provider = await db.users.find_one({"id": row.get("provider_user_id")},
+                                       {**_PRINCIPAL, **PRINCIPAL_STATUS_PROJECTION, **_PLAN_FIELDS})
     if not provider or not principal_is_current(provider) or not is_provider_user(provider):
+        return None
+    if not await on_plan(db, provider):
         return None
     return row
 
@@ -443,11 +482,14 @@ async def search(db, *, category: Optional[str] = None, state: Optional[str] = N
     size = max(1, min(limit, 100))
     rows = await db[LISTINGS].find(query, {"_id": 0}).sort([("sort_key", 1), ("id", 1)]).to_list(size)
     nxt = f"{rows[-1].get('sort_key')}|{rows[-1].get('id')}" if len(rows) == size else None
-    # A provider who is no longer a current account is not shown (filtered after the page, so a page may be short).
+    # A provider who is no longer a current account, or not on the Provider plan, is not shown (filtered after the
+    # page, so a page may be short).
     current = set(await without_terminated_principals(db, [r.get("provider_user_id") for r in rows]))
-    providers = {u["id"] for u in await db.users.find(
-        {"id": {"$in": sorted(current)}}, {"_id": 0, "id": 1, "role": 1}).to_list(len(current) or 1)
-        if is_provider_user(u)}
+    users = [u for u in await db.users.find(
+        {"id": {"$in": sorted(current)}}, {"_id": 0, "id": 1, "role": 1, **_PLAN_FIELDS}).to_list(len(current) or 1)
+        if is_provider_user(u)]
+    planned = await asyncio.gather(*(on_plan(db, u) for u in users))
+    providers = {u["id"] for u, yes in zip(users, planned) if yes}
     rows = [r for r in rows if r.get("provider_user_id") in providers]
     return {"items": [public_view(r) for r in rows], "ordering": ORDERING,
             "filters": {"category": category, "state": state}, "next": nxt}
@@ -457,7 +499,7 @@ async def leave_review(db, user, listing_id: str, *, rating: Any, text: Any) -> 
     if isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 5:
         raise HTTPException(422, "rating is a whole number from 1 to 5.")
     body = _text(text, 2000)
-    listing = await db[LISTINGS].find_one({"id": listing_id, "state": "listed"}, {"_id": 0})
+    listing = await shown_listing(db, listing_id)   # FF-27-R001: a listing hidden from search takes no review
     if not listing:
         raise HTTPException(404, "Listing not found")
     if listing.get("provider_user_id") == user.get("id"):

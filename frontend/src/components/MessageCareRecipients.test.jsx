@@ -39,15 +39,15 @@ test("selecting a minor shows required guardian identity with no private fallbac
 });
 test("a recovered selected audience requires explicit review of its fresh context", async () => {
   render(<Harness initial={{ horse_id: "horse", selected_recipient_ids: ["owner"], recipient_context_version: "old-version" }} />);
-  await screen.findByRole("button", { name: "Confirm current recipients" });
+  await screen.findByRole("button", { name: "Confirm Current Recipients" });
   expect(screen.getByTestId("ready")).toHaveTextContent("false"); expect(screen.getByTestId("form")).toHaveTextContent("Retained text");
-  fireEvent.click(screen.getByRole("button", { name: "Confirm current recipients" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Current Recipients" }));
   expect(screen.getByTestId("ready")).toHaveTextContent("true"); expect(api.post).not.toHaveBeenCalled();
 });
 test("unavailable selected contact remains held without being replaced by a similar person", async () => {
   render(<Harness initial={{ horse_id: "horse", selected_recipient_ids: ["missing"], recipient_context_version: "old-version" }} />);
   await screen.findByText("Previously selected contact unavailable");
-  expect(screen.getByRole("button", { name: "Confirm current recipients" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Confirm Current Recipients" })).toBeDisabled();
   expect(screen.getByTestId("ready")).toHaveTextContent("false"); expect(api.post).not.toHaveBeenCalled();
 });
 test("late contacts from an old horse cannot repaint the new context or select recipients", async () => {
