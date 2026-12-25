@@ -75,7 +75,7 @@ test.each(["close", "cancel", "Escape"])("empty Quick Add %s leaves the retained
   expect(screen.getByRole("alertdialog")).toHaveTextContent("Invoice has input to preserve");
   expect(mockLeave).toHaveBeenCalledTimes(1);
 });
-test.each([["Save draft", "flush"], ["Delete draft", "discard"], ["Submit changes", "complete"]])("local %s acts only on Quick Add", async (choice, method) => {
+test.each([["Save Draft", "flush"], ["Delete Draft", "discard"], ["Submit Changes", "complete"]])("local %s acts only on Quick Add", async (choice, method) => {
   await mount(); fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Quick owner name" } });
   fireEvent.click(screen.getByTestId("owners-add-close"));
   expect(screen.getByRole("alertdialog")).toHaveTextContent("Quick owner has input to preserve");
@@ -83,19 +83,19 @@ test.each([["Save draft", "flush"], ["Delete draft", "discard"], ["Submit change
   fireEvent.click(screen.getByText(choice));
   await waitFor(() => expect(screen.queryByTestId("owners-add-sheet")).not.toBeInTheDocument());
   expect(session("quick_add_owner")[method]).toHaveBeenCalled(); parentUnchanged();
-  expect(api.post).toHaveBeenCalledTimes(choice === "Submit changes" ? 1 : 0);
+  expect(api.post).toHaveBeenCalledTimes(choice === "Submit Changes" ? 1 : 0);
 });
 test("local save failure keeps both drafts and never flushes the Invoice", async () => {
   await mount(); fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Keep quick input" } });
   session("quick_add_owner").flush.mockRejectedValue(new Error("Private storage unavailable"));
-  fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Save draft"));
+  fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Save Draft"));
   expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("Private storage unavailable");
   expect(screen.getByLabelText("Name")).toHaveValue("Keep quick input"); parentUnchanged();
 });
 test("local submit validation refusal keeps Quick Add and never submits the Invoice", async () => {
   await mount(); fireEvent.change(screen.getByLabelText("Name"), { target: { value: "temporary" } });
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "" } });
-  fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Submit changes"));
+  fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Submit Changes"));
   expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("required validation");
   expect(screen.getByTestId("owners-add-sheet")).toBeInTheDocument(); parentUnchanged(); expect(api.post).not.toHaveBeenCalled();
 });
@@ -103,10 +103,10 @@ test("an unresolved local submission cannot be deleted or retried through the le
   mockQuickRestore = { form: { name: "Uncertain owner" }, submission: { state: "unknown", request_id: "original-request" } };
   render(<InputRecoveryProvider><Workspace /></InputRecoveryProvider>);
   await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("Uncertain owner"));
-  fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Delete draft"));
+  fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Delete Draft"));
   expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("unresolved outcome");
   expect(session("quick_add_owner").discard).not.toHaveBeenCalled(); parentUnchanged();
-  fireEvent.click(screen.getByText("Submit changes"));
+  fireEvent.click(screen.getByText("Submit Changes"));
   await waitFor(() => expect(within(screen.getByRole("alertdialog")).getByRole("alert")).toHaveTextContent("required validation"));
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -116,7 +116,7 @@ test("unscoped navigation still handles both dirty entries", async () => {
   fireEvent.click(screen.getByText("Navigate away"));
   expect(screen.getByRole("alertdialog")).toHaveTextContent("Invoice");
   expect(screen.getByRole("alertdialog")).toHaveTextContent("Quick owner");
-  fireEvent.click(screen.getByText("Save draft"));
+  fireEvent.click(screen.getByText("Save Draft"));
   await waitFor(() => expect(mockLeave).toHaveBeenCalledTimes(1));
   expect(session("finance_invoice").flush).toHaveBeenCalledTimes(1);
   expect(session("quick_add_owner").flush).toHaveBeenCalledTimes(1);
@@ -133,19 +133,19 @@ test("deferred close focuses the recovery prompt, then Stay returns to the sheet
   const close = screen.getByTestId("owners-add-close");
   close.focus();
   fireEvent.keyDown(close, { key: "Escape" });
-  let prompt = await screen.findByRole("alertdialog", { name: "Keep your input" });
-  expect(within(prompt).getByRole("button", { name: "Save draft" })).toHaveFocus();
+  let prompt = await screen.findByRole("alertdialog", { name: "Keep Your Input" });
+  expect(within(prompt).getByRole("button", { name: "Save Draft" })).toHaveFocus();
   expect(screen.getByTestId("owners-add-sheet")).not.toHaveAttribute("aria-modal");
 
-  fireEvent.keyDown(within(prompt).getByRole("button", { name: "Save draft" }), { key: "Escape" });
+  fireEvent.keyDown(within(prompt).getByRole("button", { name: "Save Draft" }), { key: "Escape" });
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   expect(close).toHaveFocus();
   expect(screen.getByTestId("owners-add-sheet")).toHaveAttribute("aria-modal", "true");
   expect(input).toHaveValue("Keep this private draft");
 
   fireEvent.click(close);
-  prompt = await screen.findByRole("alertdialog", { name: "Keep your input" });
-  fireEvent.click(within(prompt).getByRole("button", { name: "Save draft" }));
+  prompt = await screen.findByRole("alertdialog", { name: "Keep Your Input" });
+  fireEvent.click(within(prompt).getByRole("button", { name: "Save Draft" }));
   await waitFor(() => expect(opener).toHaveFocus());
   expect(screen.queryByRole("dialog", { name: "Quick owner" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
@@ -165,8 +165,8 @@ test("the editing modal rejects background focus and backdrop Stay returns to th
 
   input.blur();
   fireEvent.click(screen.getByTestId("owners-add-backdrop"));
-  const prompt = await screen.findByRole("alertdialog", { name: "Keep your input" });
-  const save = within(prompt).getByRole("button", { name: "Save draft" });
+  const prompt = await screen.findByRole("alertdialog", { name: "Keep Your Input" });
+  const save = within(prompt).getByRole("button", { name: "Save Draft" });
   expect(save).toHaveFocus();
   expect(screen.getByTestId("owners-add-sheet")).toContainElement(prompt);
   fireEvent.click(within(prompt).getByRole("button", { name: "Stay" }));

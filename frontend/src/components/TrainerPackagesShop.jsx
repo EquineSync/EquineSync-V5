@@ -130,7 +130,7 @@ export default function TrainerPackagesShop({ className = "", showDescription = 
               <div className="text-right shrink-0">
                 <div className="font-display text-xl text-equine-ivory mb-1">{money(p.price)}</div>
                 <button type="button" disabled={buying === p.id || riders.length === 0} onClick={() => startBuy(p)} className="btn-primary text-sm !py-2 !px-3 inline-flex items-center gap-1.5 disabled:opacity-40" data-testid={`shop-package-buy-${p.id}`} title={riders.length === 0 ? "No rider on record to buy for" : ""}>
-                  <ShoppingBag className="w-3.5 h-3.5" /> {buying === p.id ? "Opening checkout…" : "Buy"}
+                  <ShoppingBag className="w-3.5 h-3.5" /> {buying === p.id ? "Opening Checkout…" : "Buy"}
                 </button>
               </div>
               {choosing === p.id && bankTransfer && (
@@ -202,7 +202,7 @@ function RailChooser({ pkg, bankTransfer, rail, setRail, busy, onConfirm }) {
         `shop-rail-bank-${pkg.id}`,
       )}
       <button type="button" disabled={busy} onClick={onConfirm} className="btn-primary text-sm !py-2 !px-3 inline-flex items-center gap-1.5 disabled:opacity-40" data-testid={`shop-rail-continue-${pkg.id}`}>
-        {busy ? "Opening checkout…" : "Continue to payment"}
+        {busy ? "Opening Checkout…" : "Continue to Payment"}
       </button>
     </div>
   );
