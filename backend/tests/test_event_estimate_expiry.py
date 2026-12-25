@@ -312,7 +312,7 @@ def test_the_payer_is_told_the_family_can_send_it_again_only_while_it_can(client
 # ---------------- The sweep itself ----------------
 
 def test_one_estimate_that_cannot_be_read_never_stops_the_others(client, show, db, mail, monkeypatch, accepted_personal_review):
-    """The first due estimate fails at its assignment's read, the write that passes it over, and its owed notices' read."""
+    """The first due estimate can't be written: it is counted, logged and retried, and the next one is still settled."""
     sid, _ = age(db, timedelta(days=31))
     first = {**db.event_estimate_shares.find_one({"_id": sid}), "_id": "share-first", "estimate_version": "share-first",
              "designation": "another", "shared_at": (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()}
@@ -329,6 +329,24 @@ def test_one_estimate_that_cannot_be_read_never_stops_the_others(client, show, d
     assert each_reader(db, mail) == {"ada_tc": (1, 1)}
     monkeypatch.setattr(AsyncIOMotorCollection, "update_one", works)
     assert sweep(db) == {} and "expiry_not_current_at" in db.event_estimate_shares.find_one({"_id": "share-first"})
+
+
+def test_one_estimate_whose_owed_notices_cannot_be_read_never_stops_the_others(
+        client, show, db, mail, monkeypatch, accepted_personal_review):
+    sid, _ = age(db, timedelta(days=31))
+    db.event_estimate_shares.insert_one({
+        **db.event_estimate_shares.find_one({"_id": sid}), "_id": "share-first", "estimate_version": "share-first",
+        "designation": "another", "expired_at": "2026-11-01T00:00:00+00:00", "expiry_notices_owed": [{"user_id": "robin_tc"}]})
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    works = AsyncIOMotorCollection.find_one
+
+    async def fails(self, query=None, *args, **kwargs):
+        if (query or {}).get("_id") == "share-first":
+            raise RuntimeError("this share could not be read")
+        return await works(self, query, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", fails)
+    assert sweep(db) == {"notice_pending": 1, "expired": 1}
+    assert each_reader(db, mail) == {"ada_tc": (1, 1)}
 
 
 def test_an_expiry_is_written_with_the_event_as_every_change_to_an_estimate_is(client, show, db, accepted_personal_review):
