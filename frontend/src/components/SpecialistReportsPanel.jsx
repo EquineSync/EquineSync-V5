@@ -16,7 +16,7 @@ const INSTRUCTION_KINDS = { restriction_start: "Start a restriction", restrictio
 const HANDOFF = { draft: "Draft, not sent", sent: "Sent, not yet acknowledged", acknowledged: "Acknowledged by the authority" };
 const HANDOFF_ORDER = ["draft", "sent", "acknowledged"];
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px]";
 const label = "grid gap-1 text-sm text-equine-inkMuted";
 const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}`.trim() : "");
 const errorText = (e, fallback) => {
@@ -98,7 +98,7 @@ function Shell({ title, onSubmit, busy, ready, error, onCancel, children, testid
   return (
     <form className="mt-3 grid gap-2 rounded-lg border border-equine-hairline p-3" aria-label={title} data-testid={testid}
       onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
-      <div className="text-sm text-equine-ivory">{title}</div>
+      <div className="text-sm text-equine-ink">{title}</div>
       {children}
       {hint && !ready ? <p className="text-sm text-equine-inkMuted" data-testid={`${testid}-hint`}>{hint}</p> : null}
       {error ? <p role="alert" className="text-sm text-equine-inkMuted">{error}</p> : null}
@@ -424,7 +424,7 @@ function Report({ report, names, namesKnown, canResolve, onSaved, onStale }) {
     ["handoff", "Record the Handoff", canResolve]];
   return (
     <li className="rounded-lg border border-equine-hairline p-3 text-sm" data-testid={`specialist-report-${report.id}`}>
-      <div className="text-equine-ivory">{KINDS[report.kind] || report.kind} report</div>
+      <div className="text-equine-ink">{KINDS[report.kind] || report.kind} report</div>
       <div className="text-equine-inkMuted">Started by {report.reported_by?.name || "a team member"}, {when(report.created_at)}</div>
       <div className="text-equine-inkMuted" data-testid="specialist-filing">Filing: {report.filing_status}</div>
       <div className="text-sm text-equine-inkMuted" data-testid="specialist-not-clearance">
@@ -436,7 +436,7 @@ function Report({ report, names, namesKnown, canResolve, onSaved, onStale }) {
       {restrictions.length ? (
         <ul className="mt-2" data-testid="specialist-restrictions" aria-label="Restrictions">
           {restrictions.map(([id, r]) => (
-            <li key={id} className="text-equine-ivory">{name(id)}: {r.restricted ? `under restriction since ${when(r.since)}` : `restriction ended ${when(r.since)}`}</li>
+            <li key={id} className="text-equine-ink">{name(id)}: {r.restricted ? `under restriction since ${when(r.since)}` : `restriction ended ${when(r.since)}`}</li>
           ))}
           <li className="text-sm text-equine-inkMuted">Only an entered instruction starts or ends a restriction; time passing changes nothing.</li>
         </ul>
@@ -479,7 +479,7 @@ function Entries({ title, rows, render, testid }) {
     <div className="mt-2">
       <div className="text-sm text-equine-inkMuted">{title}</div>
       <ul className="grid gap-1" data-testid={testid}>
-        {rows.map((row) => <li key={row.id} className="text-equine-ivory">{render(row)}</li>)}
+        {rows.map((row) => <li key={row.id} className="text-equine-ink">{render(row)}</li>)}
       </ul>
     </div>
   );

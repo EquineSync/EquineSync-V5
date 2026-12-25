@@ -83,7 +83,7 @@ export default function Care() {
         {(data?.groups || []).map((g) => (
           <Card key={g.key} hover={false} data-testid={`care-group-${g.key}`}>
             <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
-              <h2 className="font-display text-xl text-equine-ivory">{g.label}</h2>
+              <h2 className="font-display text-xl text-equine-ink">{g.label}</h2>
               {g.horse_id && (
                 <span className="flex gap-3 text-sm">
                   <Link to={`/horses/${encodeURIComponent(g.horse_id)}?tab=care#care-plan`} data-testid={`care-plan-link-${g.horse_id}`}>Care plan</Link>
@@ -95,7 +95,7 @@ export default function Care() {
               {g.occurrence_ids.map((id) => data.occurrences[id]).filter(Boolean).map((o) => (
                 <li key={o.id} className="py-1.5 flex flex-wrap gap-x-3" data-testid={`care-occurrence-${o.id}`}>
                   <span className="text-equine-inkMuted w-16">{o.scheduled_at ? fmtTime(o.scheduled_at) : ""}</span>
-                  <span className="text-equine-ivory">{o.title || words(o.category)}</span>
+                  <span className="text-equine-ink">{o.title || words(o.category)}</span>
                   <span className="text-equine-inkMuted">{STATUS[o.status] || words(o.status)}{o.outcome && o.outcome !== "done" ? ` · ${words(o.outcome)}` : ""}</span>
                   {!g.horse_id && (o.linked_horse_ids || []).filter((hid) => names[hid]).map((hid) => (
                     <span key={hid} className="basis-full sm:basis-auto">
