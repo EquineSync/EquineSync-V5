@@ -3,9 +3,9 @@
 
 Missed care: the task engine derives "overdue" on read and nothing records
 that a horse's care was missed or tells anyone. The sweep (run from the
-materialize loop) stamps `missed_at` on a live task, or on one its plan's
-delete cancelled after its window had closed (G-092), once its window has
-closed plus a grace period, writes one `care_misses` row per task, and puts
+materialize loop) stamps `missed_at` on a live task, or on one outside
+turnout that its plan's delete cancelled after its window had closed
+(G-092), once its window has closed plus a grace period, writes one `care_misses` row per task, and puts
 an inbox notification in front of barn management (admin, barn owner, barn
 manager) and each horse's assigned trainer (C79), never anyone the horse's
 owner removed (FD-27). Barn management or a trainer acknowledges a miss with
