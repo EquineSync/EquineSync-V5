@@ -1,6 +1,7 @@
 // Phone notifications PR 1 (COMMS_FEATURES=phone_notifications): which of the reader's notices reach their phone.
 // GET /notifications/phone (backend/core/phone_notifications.py) answers 404 while the switch is off, so the card shows
-// nothing until it has answered with the reader's choice. The safety, welfare and emergency events always reach the
+// nothing until it has answered with the reader's choice. Any read that fails shows nothing too (the lead at ea998c12): a
+// feature that may be off never puts an alert on Settings. A save that fails still says so. The safety, welfare and emergency events always reach the
 // phone, at any hour, and have no control; each same-day change has its own switch, saved on its own
 // (PUT /notifications/phone). A push shows only a short generic message on the lock screen; the details are in the app.
 import React, { useEffect, useRef, useState } from "react";
@@ -30,7 +31,6 @@ const isChoice = (data) => Boolean(data && typeof data.same_day === "object" && 
 
 export default function PhoneNotificationsCard({ className = "" }) {
   const [view, setView] = useState(null);
-  const [loadError, setLoadError] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(null);
   const live = useRef(true);
@@ -38,18 +38,10 @@ export default function PhoneNotificationsCard({ className = "" }) {
   useEffect(() => {
     live.current = true;
     api.get(ROUTE).then((r) => { if (live.current) setView(isChoice(r?.data) ? r.data : null); })
-      .catch((err) => {
-        if (!live.current) return;
-        // Not offered (the switch is off) hides the card; any other failure says so.
-        if (err?.response?.status === 404) setView(null);
-        else setLoadError("Your phone notification choices could not be loaded. Try again later.");
-      });
+      .catch(() => { if (live.current) setView(null); });   // not offered, or not read: no card, no alert
     return () => { live.current = false; };
   }, []);
 
-  if (loadError) {
-    return <Card className={`mt-6 ${className}`} data-testid="phone-notifications-card"><p role="alert" className="text-equine-ink">{loadError}</p></Card>;
-  }
   if (!view) return null;
 
   const save = async (event, on) => {
@@ -72,13 +64,13 @@ export default function PhoneNotificationsCard({ className = "" }) {
     <Card className={`mt-6 ${className}`} data-testid="phone-notifications-card">
       <div className="label-eyebrow">Your notifications</div>
       <h3 className="font-display text-2xl text-equine-ink mt-1 flex items-center gap-2">
-        <Smartphone className="w-5 h-5 text-equine-lilac" aria-hidden="true" /> Phone notifications
+        <Smartphone className="w-5 h-5 text-equine-lilac" aria-hidden="true" /> Phone Notifications
       </h3>
       <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">
         Your phone shows only a short message, never what happened or who it is about. Open EquineSync to see the details.
       </p>
       <section className="mt-5" aria-labelledby="phone-safety-heading">
-        <h4 id="phone-safety-heading" className="text-equine-ink text-[15px] font-semibold">Safety, welfare and emergency</h4>
+        <h4 id="phone-safety-heading" className="text-equine-ink text-[15px] font-semibold">Safety, Welfare and Emergency</h4>
         <p className="text-sm text-equine-inkMuted mt-1">These reach your phone at any hour, even during quiet hours. They can&apos;t be turned off.</p>
         <ul className="mt-2 space-y-2" data-testid="phone-safety-list">
           {safety.map((event) => (
@@ -90,7 +82,7 @@ export default function PhoneNotificationsCard({ className = "" }) {
         </ul>
       </section>
       <section className="mt-5" aria-labelledby="phone-same-day-heading">
-        <h4 id="phone-same-day-heading" className="text-equine-ink text-[15px] font-semibold">Same-day changes</h4>
+        <h4 id="phone-same-day-heading" className="text-equine-ink text-[15px] font-semibold">Same-Day Changes</h4>
         <p className="text-sm text-equine-inkMuted mt-1">These wait until your quiet hours end. Turn off any you don&apos;t want on your phone.</p>
         <ul className="mt-2 space-y-2">
           {sameDay.map((event) => {
