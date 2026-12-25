@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { Eye, EyeOff, RotateCcw, Upload } from "lucide-react";
 import NotificationPrefsCard from "../components/NotificationPrefsCard";
 import MyQuietHoursCard from "../components/MyQuietHoursCard";
+import PhoneNotificationsCard from "../components/PhoneNotificationsCard";
 import BlockedPeopleCard from "../components/BlockedPeopleCard";
 import OwnerUpdateEmailCard from "../components/OwnerUpdateEmailCard";
 import LookCard from "../components/LookCard";
@@ -187,6 +188,8 @@ export default function Settings() {
       <NotificationPrefsCard />
       {/* FF-29-R002: the reader's own quiet hours (dormant until the server offers them) */}
       <MyQuietHoursCard />
+      {/* Phone notifications PR 1: what reaches this person's phone (dormant until the server offers it) */}
+      <PhoneNotificationsCard />
       {/* FF-28-R008: who may message you, beside your own messaging controls (adults; dormant until offered) */}
       <BlockedPeopleCard />
       {/* FF-29-R009: routine owner-update email cadence (owners; dormant until offered) */}
