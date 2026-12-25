@@ -55,6 +55,37 @@ ROWS_HIDDEN_FROM_BARN = (
     {"action": "provider_service_menu.request_closed"},
 )
 
+# Actions that only a request that passed the platform-role gate (core/permissions.require_platform_role) writes, each
+# with no barn named. Such a row is filed with the platform now (core.audit.build_entry); one written before that was
+# filed in the barn of the account that acted, and is left out of a barn reader's query. Exact names only: a name that
+# any other route also writes is not listed (testimonial_consent.revoked, written by staff and by the person it names,
+# is one).
+PLATFORM_ONLY_ACTIONS = frozenset({
+    # Admin portal reads.
+    "admin.portal.me", "admin.platform_roles.listed",
+    *("admin.portal.read." + name for name in (
+        "alerts", "audit_logs", "audit_log_detail", "billing_events", "payments", "dunning", "kpis",
+        "subscription_health", "activity", "facilities", "facility_detail", "horses", "horse_ledger_summary",
+        "integrations", "integration_detail", "reports.usage", "reports.subscriptions", "reports.facilities",
+        "reports.export", "settings", "subscriptions", "subscription_detail", "support", "support_detail", "users",
+        "user_detail", "approvals")),
+    # Platform operations.
+    "admin.break_glass.opened", "admin.break_glass.closed", "admin.break_glass.reviewed",
+    *("identity_duplicate." + name for name in (
+        "queue_read", "opened", "viewed", "evidence_added", "keep_separate", "plan_alias", "uphold", "reverse",
+        "challenged", "withdrawn")),
+    *("provider_credential." + name for name in (
+        "verify", "reject", "suspend", "revoke", "reinstate", "restrict", "reopened")),
+    "provider_directory.version_published", "provider_directory.version_rejected", "provider_directory.restricted",
+    "provider_directory.restriction_lifted",
+    "testimonial_consent.requested", "testimonial_consent.withdrawn",
+    "owner_digest.pass", "owner_weekly_recap.pass", "provider_dormancy.pass", "referral.trigger_pass",
+    "provider_succession.handover_pass",
+    "notifications.sms.proof_send", "notifications.push.proof_send",
+    "admin.docusign.sign_in_checked", "admin.pilot_close_scorecard.read",
+    *("admin.user." + name for name in ("approve", "reject", "request_info", "suspend", "reactivate")),
+})
+
 
 async def reason_rows_outside_barn_clause(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The ``$nor`` entry that serves a barn reader a dormancy revoke row only when its grant's barn is the reader's own
@@ -79,9 +110,11 @@ async def reason_rows_outside_barn_clause(db, user: Dict[str, Any]) -> List[Dict
 
 
 def hidden_rows_clause(user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The ``$nor`` entries that leave out ROWS_HIDDEN_FROM_BARN for a barn reader; none for a platform reader. In
-    the query, so the total counts only what the reader is served."""
-    return [] if is_platform_admin(user) else [dict(row) for row in ROWS_HIDDEN_FROM_BARN]
+    """The ``$nor`` entries that leave out ROWS_HIDDEN_FROM_BARN and PLATFORM_ONLY_ACTIONS for a barn reader; none for a
+    platform reader. In the query, so the total counts only what the reader is served."""
+    if is_platform_admin(user):
+        return []
+    return [dict(row) for row in ROWS_HIDDEN_FROM_BARN] + [{"action": {"$in": sorted(PLATFORM_ONLY_ACTIONS)}}]
 
 
 def _shown(value: Any) -> Any:

@@ -32,6 +32,13 @@ request_id_var: contextvars.ContextVar = contextvars.ContextVar("request_id", de
 # a header: X-Request-ID is chosen by the caller, which is fine for logs, but in an audit row it would let a caller
 # link its own rows to someone else's request.
 audit_correlation_var: contextvars.ContextVar = contextvars.ContextVar("audit_correlation_id", default=None)
+# The audit correlation id of a request that passed core.permissions.require_platform_role (mark_platform_gated). A row
+# such a request writes that names no barn is filed with the platform (core.audit.build_entry). It holds the
+# request's own correlation id, never a flag, so it needs no clearing: RequestContextMiddleware makes a fresh id for
+# every request, a mark left by an earlier request on the same task never matches the next one's, and outside a request
+# there is no id to mark. Work the request starts keeps it: a background task runs in the request's context, and a task
+# made with create_task in a copy of it.
+platform_gated_var: contextvars.ContextVar = contextvars.ContextVar("platform_gated", default=None)
 user_id_var: contextvars.ContextVar = contextvars.ContextVar("user_id", default=None)
 barn_id_var: contextvars.ContextVar = contextvars.ContextVar("barn_id", default=None)
 # F-28-2: the caller's role, so a log read can answer "which role called this route".
@@ -82,6 +89,22 @@ def set_user_context(user_id=None, barn_id=None, role=None) -> None:
             user_role_var.set(str(role)[:40])
     except Exception:
         pass
+
+
+def mark_platform_gated() -> None:
+    """Mark the current request as one that passed the platform-role gate (platform_gated_var). Never raises."""
+    try:
+        correlation = audit_correlation_var.get()
+        if correlation is not None:
+            platform_gated_var.set(correlation)
+    except Exception:
+        pass
+
+
+def platform_gated() -> bool:
+    """True in a request that passed the platform-role gate, and in work that request started."""
+    correlation = audit_correlation_var.get()
+    return correlation is not None and platform_gated_var.get() == correlation
 
 
 # ---------------------------------------------------------------- redaction

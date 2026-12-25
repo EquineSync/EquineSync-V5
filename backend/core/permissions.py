@@ -156,6 +156,9 @@ def require_platform_role(user: Dict[str, Any], *allowed: str) -> None:
         from core import privileged_session
         privileged_session.enforce(user)
         privileged_session.touch_activity(user)
+        # Passed: this request's audit rows that name no barn are filed with the platform (core.audit.build_entry).
+        from core.logging_config import mark_platform_gated
+        mark_platform_gated()
         return
     message = (
         PLATFORM_DENIAL_MESSAGE_PREFIXES[0]
