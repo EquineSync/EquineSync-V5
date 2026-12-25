@@ -41,8 +41,9 @@ LIVE_TASK_STATUSES = ["scheduled", "due", "overdue", "in_progress"]
 PLAN_DELETED_FIELD = "plan_deleted_at"
 MISS_GRACE_MINUTES = 60
 # G-122: a miss whose notices are not all written has a row in care_miss_notices_owed (its id, barn, tenant and
-# moment), removed once everyone is told. The mark is kept off the miss row, which its readers and the acknowledge
-# editor hold whole (core/care_editor_commands), so telling never changes the miss row.
+# moment), removed once everyone is told, or by a later sweep once the miss is acknowledged or gone. The mark is kept
+# off the miss row, which its readers and the acknowledge editor hold whole (core/care_editor_commands), so telling
+# never changes the miss row.
 # G-122: a later sweep takes up a miss still owing notices once it is this old. Sooner, the sweep that recorded it may
 # still be telling, and two sweeps must never both tell one miss.
 RESUME_AFTER_MINUTES = 10
@@ -161,7 +162,9 @@ async def _claim(db, task: Dict[str, Any], tenant_id: str, stamp: str) -> Option
 async def _told(db, people: List[str], ids: List[str]) -> Dict[str, set]:
     """Which of these misses each person was already told of, by their own notice from an earlier sweep (miss_ids).
     A guardian's copy (C47) does not count: it is written before the person's own row, so a copy can be stored while
-    their own row is not, and telling them again writes the same copy, by its fixed id, not a second one."""
+    their own row is not. Telling them again writes the same copy, by its fixed id, while the misses they are told of
+    are the same; if one was acknowledged since, or the person's horses changed, the copy names the misses it now
+    covers and is a new one."""
     rows = await db.notifications.find(
         {"event_type": "care.missed", "miss_ids": {"$in": ids}, "user_id": {"$in": people},
          "guardian_copy_for": {"$exists": False}},
@@ -237,7 +240,13 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
     yet told; one acknowledged since owes nothing more. The loop sweeps the
     tenant; a person running it now sweeps only their own barn (barn_id). A
     write that fails is left to the next sweep, and the first such failure is
-    raised once the rest is done; a read that fails raises at once."""
+    raised once the rest is done. A failed claim, its re-check included, is
+    counted with the failed claims, and a failed notice write, the writer's
+    guardian-routing reads included (C47), with the failed writes. The
+    writer's barn-name read fails open: the notice is written without the
+    barn's name (core.in_app_notices._named). A failed read of the marks, the
+    misses or the owed tasks, or of a batch's horses, members or earlier
+    notices, raises at once."""
     now = now or _now()
     cutoff = _iso(now - timedelta(minutes=grace_minutes))
     query = {"tenant_id": tenant_id, "missed_at": None, "window_end": {"$lt": cutoff}, **_owed()}
