@@ -140,10 +140,11 @@ async def email_audience(db, doc: Dict[str, Any], audience: List[str], *, author
     A minor reader to whom this update is hidden is not told, and their guardians are told in their place exactly
     where the app shows it to them (``guardian_horses``: a standing COMMUNICATION link, the guardian's own barn, and
     for care a ward whose role is horse_owner). A minor it is not hidden from stays: the delivery rules already copy
-    their guardians (or reach them instead), so nobody is told twice. Unchanged with C47 off.
+    their guardians (or reach them instead), so nobody is told twice. With C47 off, none of that applies.
 
     G-113, with C47 on or off: a minor whom a contact restriction keeps from the update's author (author_restricted)
-    is not told either, and nobody is told in their place."""
+    is not told either. Where C47 does not hide the update from them, nobody is told in their place; where it does,
+    their guardians are told as above."""
     if not audience:
         return audience
     from core.minor_communication import resolve_minor_recipients
@@ -161,15 +162,13 @@ async def email_audience(db, doc: Dict[str, Any], audience: List[str], *, author
     if ok is True:
         return [uid for uid in audience if uid not in restricted]
     hidden = {item["user_id"] for item in resolved}
-    in_place = hidden - restricted   # the hidden minors whose guardians are told instead
-    candidates = sorted({str(g) for item in resolved if item["user_id"] in in_place
-                         for g in item.get("guardian_user_ids") or []} - hidden)
+    candidates = sorted({str(g) for item in resolved for g in item.get("guardian_user_ids") or []} - hidden)
     guardians = set()
     for gid in candidates:
         guardian = await db.users.find_one({"id": gid}, {"_id": 0})
         wards = (await guardian_horses(db, guardian, care=care, horse_ids=[doc.get("horse_id")])).get(
             doc.get("horse_id"), []) if guardian else []
-        if any(uid in in_place for uid, _name in wards):   # the app shows it to them for one of those minors
+        if any(uid in hidden for uid, _name in wards):   # the app shows it to them for one of the hidden minors
             guardians.add(gid)
     return sorted((set(audience) - hidden) | guardians)
 

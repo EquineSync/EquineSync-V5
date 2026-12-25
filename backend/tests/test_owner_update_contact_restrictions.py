@@ -84,7 +84,8 @@ def test_a_restricted_authors_training_update_is_not_shown_to_the_minor(c47):
     _scenario(check, c47=c47)
 
 
-def test_the_horse_week_summary_does_not_take_a_restricted_authors_update():
+@pytest.mark.parametrize("c47", [True, False])
+def test_the_horse_week_summary_does_not_take_a_restricted_authors_update(c47):
     async def check(db, as_):
         from core import ai_horse_week
         by_tr = await _publish(as_, "tr")
@@ -93,7 +94,21 @@ def test_the_horse_week_summary_does_not_take_a_restricted_authors_update():
         await _restrict(db, BARN)
         after = await ai_horse_week.sources(db, _user("kid"), "h1")
         assert "update:" + by_tr["id"] not in {row["id"] for row in after["sources"]}
-    _scenario(check)
+    _scenario(check, c47=c47)
+
+
+def test_a_failed_restriction_read_withholds_the_update(monkeypatch):
+    async def check(db, as_):
+        from core import minor_contact_restrictions
+        by_tr, for_adult = await _publish(as_, "tr"), await _publish(as_, "tr", horse="h2")
+
+        async def broken(*_args, **_kwargs):
+            raise RuntimeError("restrictions unreadable")
+        monkeypatch.setattr(minor_contact_restrictions, "find_violations", broken)
+        assert (await as_("kid").get("/api/owner-updates")).json() == []
+        assert (await as_("kid").get(f"/api/owner-updates/{by_tr['id']}")).status_code == 404
+        assert [u["id"] for u in (await as_("adult").get("/api/owner-updates")).json()] == [for_adult["id"]]
+    _scenario(check, c47=False)
 
 
 @pytest.mark.parametrize("c47", [True, False])
