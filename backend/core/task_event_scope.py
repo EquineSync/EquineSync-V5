@@ -18,7 +18,8 @@ horse page's own check is not used: it admits every member of the barn, with a s
 
 The same reader never gets the event's note or reason either: they were typed once for every horse on the task and can
 be about another horse, its owner or its vet. Where the owner side would have read them (the horse timeline and the
-medication-given list) it is told that there is a note, never what it says (care_note_release.SHARED_TASK).
+medication-given list) it is told that there is a note, never what it says (care_note_release.SHARED_TASK). A turnout
+is not held on the timeline: each owner side reads its note and every horse on it, as before (task_engine).
 """
 from __future__ import annotations
 

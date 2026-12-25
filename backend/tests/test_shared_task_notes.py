@@ -1,6 +1,7 @@
 """What an owner reads of a task on several horses, when they may not read every one of them (core/task_event_scope).
 The note, the reason and the visit's cost are the whole task's, so the timeline and the medication-given list say that
-there is a note, and never what it says.
+there is a note, and never what it says. A turnout is not held: each owner side reads its note and every horse on it,
+as before, since the owners of horses out together are to know it.
 
 Fake DB, no network, no Mongo.
 """
@@ -119,7 +120,7 @@ def test_a_shared_note_follows_the_release_rules_first(monkeypatch):
     assert "notes_state" not in seen["m"] and "PRIVATE" not in str(seen)
 
 
-# ---------------- every category, turnout too ----------------
+# ---------------- turnout, and a category nobody listed ----------------
 
 def _out(eid="t", category="turnout_out", event_type="task.completed", horses=("h-olive", "h-willow"), **snap):
     event = _ev(eid, event_type, category, AT, title="PRIVATE Bella and Wren's mare", outcome="done", **snap)
@@ -137,19 +138,20 @@ COPIED = ("Determination: PRIVATE Willow is lame\nAction taken: PRIVATE kept in 
     ("task.skipped", {"reason": "PRIVATE vet's orders", "notes": COPIED}),
     ("task.voided", {"reason": NOTE}),
 ])
-def test_a_turnout_with_another_familys_horse_says_there_is_a_note(monkeypatch, released, category, event_type,
-                                                                   typed):
-    """Why a horse stayed in can be its treatment, and the Turnout screen copies that into the note. Until each owner
-    can be told which horses were out together, a turnout is read as any other task on several horses."""
+def test_a_turnout_with_another_familys_horse_shows_its_note_and_both_horses_as_before(monkeypatch, released, category,
+                                                                                      event_type, typed):
+    """A turnout is not held: the owner side reads its note and every horse on it, as before this rule. Its title is
+    not read, as for any category owners never saw."""
     seen = _timeline(monkeypatch, _world([_out(category=category, event_type=event_type, **typed)]), OLIVE, "h-olive",
                      notes=1)["t"]
-    assert seen["notes_state"] == SHARED and "PRIVATE" not in str(seen) and "Both fed" not in str(seen)
+    assert {k: seen["payload_snapshot"].get(k) for k in typed} == typed and "notes_state" not in seen
+    assert seen["subject_horse_ids"] == ["h-olive", "h-willow"] and seen["payload_snapshot"]["title"] is None
 
 
-def test_a_held_in_horses_copied_reason_never_reaches_another_familys_owner(monkeypatch, released):
+def test_a_held_in_horses_copied_reason_reaches_each_owner_as_before(monkeypatch, released):
     """The record a turnout writes when one horse was held inside and the other went out (FF-09-R004): one event, the
-    held horses on it, and the reason copied into its note. Each owner reads their own horse's result, and that there
-    is a note, never what it says."""
+    held horses on it, and the reason copied into its note. Each owner reads their own horse's result and the note, as
+    before this rule: a turnout is not held."""
     event = {**_ev("t", "task.completed", "turnout_out", AT, title="PRIVATE Bella and Wren's mare", outcome="partial",
                    notes=COPIED, turnout_held_horse_ids=["h-willow"]), "subject_horse_ids": ["h-olive", "h-willow"]}
     db = _world([event])
@@ -158,8 +160,8 @@ def test_a_held_in_horses_copied_reason_never_reaches_another_familys_owner(monk
     assert (olive["event_type"], olive["payload_snapshot"]["outcome"]) == ("task.completed", "done")
     assert (wren["event_type"], wren["payload_snapshot"]["outcome"]) == ("task.skipped", "skipped")
     for seen in (olive, wren):
-        assert seen["notes_state"] == SHARED and "PRIVATE" not in str(seen) and "Both fed" not in str(seen)
-        assert "turnout_held_horse_ids" not in str(seen)
+        assert seen["payload_snapshot"].get("notes") == COPIED and "notes_state" not in seen
+        assert seen["subject_horse_ids"] == ["h-olive", "h-willow"] and "turnout_held_horse_ids" not in str(seen)
 
 
 def test_a_turnout_on_her_horse_alone_still_shows_its_note(monkeypatch, released):
@@ -465,9 +467,10 @@ def test_a_completed_shared_note_moved_to_a_staff_note_says_nothing(monkeypatch,
     assert "notes_state" not in seen and "PRIVATE" not in str(seen)
 
 
-@pytest.mark.parametrize("category", sorted(task_engine.CATEGORIES))
+@pytest.mark.parametrize("category", sorted(set(task_engine.CATEGORIES) - {"turnout_out", "turnout_in"}))
 def test_every_category_the_timeline_serves_holds_a_shared_note(monkeypatch, released, category):
-    """Through the route, for every category it reads; one it doesn't read is held by the view itself (above)."""
+    """Through the route, for every category it reads but turnout (above); one it doesn't read is held by the view
+    itself (above)."""
     seen = _read(monkeypatch, _ev("e", "task.skipped", category, AT, title="PRIVATE", notes=NOTE), notes=1)["e"]
     assert seen["notes_state"] == SHARED and "PRIVATE" not in str(seen)
 
