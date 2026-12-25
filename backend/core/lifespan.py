@@ -30,6 +30,7 @@ from core import corrections
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
+from core.lost_device import ensure_lost_device_indexes
 from notifications import (
     start_dispatcher as start_notification_dispatcher,
     ensure_indexes as ensure_notification_indexes,
@@ -289,6 +290,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             engine = TaskEngine(db, _track)
             await engine.ensure_indexes()
             await ensure_refresh_indexes(db)
+            await ensure_lost_device_indexes(db)   # FF-39-R009, beside the sign-in indexes it reads
             await ensure_notification_indexes(db)
             await ensure_auth_token_indexes(db)
             await ensure_privileged_session_indexes(db)
@@ -587,6 +589,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             # event from several Connect endpoints must not write it twice.
             await db.provider_payouts.create_index("id", unique=True)
             await db.provider_payouts.create_index("account_id")
+            # The failed-payout alert's first read: the accounts with a failed payout (FF-33-R007 PR 2).
+            await db.provider_payouts.create_index([("status", 1), ("account_id", 1)])
             await db.provider_practices.create_index("stripe_connect_account_id")
             await db.provider_practice_memberships.create_index(
                 [("practice_id", 1), ("user_id", 1)], unique=True

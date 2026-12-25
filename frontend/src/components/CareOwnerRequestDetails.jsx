@@ -87,7 +87,9 @@ export function RequestMessages({ state, viewerId }) {
 // whether the reader asked: an owner who reads more than their own (a co-owner who also holds a barn role) sees who did.
 export default function CareOwnerRequestDetails({ item, audience = "owner", mine = true }) {
   const state = item.temporary_state;
-  const phase = state ? PHASES[state.phase] : null;
+  // A withdrawn or cancelled request is over: its dates stay as what was asked, with no phase (G-079).
+  const over = item.status === "withdrawn" || item.status === "cancelled";
+  const phase = state && !over ? PHASES[state.phase] : null;
   const review = state?.end_review;
   const closed = item.closed;
   const lessee = item.requested_as === "lessee";
@@ -108,7 +110,7 @@ export default function CareOwnerRequestDetails({ item, audience = "owner", mine
       <p data-testid={`care-request-dates-${item.id}`}>For set dates: {fmtDate(item.temporary.start_date)} to {fmtDate(item.temporary.end_date)}, in the time zone {item.temporary.timezone}</p>
       <p>Asked for afterward: {AFTERWARD_LABELS[item.temporary.afterward] || item.temporary.afterward}</p>
       {phase?.[1] && <p className="text-equine-inkMuted">{phase[1]}</p>}
-      {state?.note && <p className="text-equine-inkMuted">{state.note}</p>}
+      {state?.note && !over && <p className="text-equine-inkMuted">{state.note}</p>}
     </>}
     {item.category === "service" && item.service && <>
       {item.service.description ? <p>Service: {item.service.description}{item.service.kind === "custom" ? " (described by the person who asked)" : ""}</p>

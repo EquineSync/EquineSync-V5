@@ -69,7 +69,7 @@ export default function MessageCareRecipients({ form, onChange, requestContext, 
       </select>
     </label>
     {form.horse_id && <>
-      <button type="button" disabled={disabled || loading} className="text-sm underline min-h-[44px]" onClick={() => setRetry(value => value + 1)}>Refresh care contacts</button>
+      <button type="button" disabled={disabled || loading} className="text-sm underline min-h-[44px]" onClick={() => setRetry(value => value + 1)}>Refresh Care Contacts</button>
       <label className="block text-sm">Search current name, role or horse
         <input aria-label="Search care contacts" value={query} disabled={disabled || !scope} onChange={event => setQuery(event.target.value)} className="w-full mt-1 rounded border p-2 min-h-[44px] text-equine-ink bg-white" />
       </label>
@@ -94,10 +94,10 @@ export default function MessageCareRecipients({ form, onChange, requestContext, 
         Ask each person to acknowledge it
       </label>}
       {stale && <p role="status">Care contacts changed or this draft needs a fresh review. Confirm the visible recipients before sending.
-        <button type="button" disabled={disabled || missing.length > 0} className="ml-2 underline min-h-[44px]" onClick={() => onChange({ recipient_context_version: scope.context_version })}>Confirm current recipients</button>
+        <button type="button" disabled={disabled || missing.length > 0} className="ml-2 underline min-h-[44px]" onClick={() => onChange({ recipient_context_version: scope.context_version })}>Confirm Current Recipients</button>
       </p>}
     </>}
-    {error && <p role="alert">{error} <button type="button" disabled={disabled} className="underline" onClick={() => setRetry(value => value + 1)}>Retry care contacts</button></p>}
+    {error && <p role="alert">{error} <button type="button" disabled={disabled} className="underline" onClick={() => setRetry(value => value + 1)}>Retry Care Contacts</button></p>}
     <p className="text-sm">Only current care relationships are offered. Selecting or restoring contacts does not send a message.</p>
   </div>;
 }
