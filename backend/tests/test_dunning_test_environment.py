@@ -178,8 +178,10 @@ class _Probe:
             "logging": logging,
             # FF-43-R004: the switch (IDENTITY_FEATURES=audit_context) and the request's server-made correlation id.
             "os": SimpleNamespace(environ=self.env),
+            # No request here passes a platform gate, so no row is filed with the platform.
             "core.logging_config": SimpleNamespace(
-                audit_correlation_var=ContextVar("_dunning_test_audit_correlation", default=None)),
+                audit_correlation_var=ContextVar("_dunning_test_audit_correlation", default=None),
+                platform_gated=lambda: False),
             "core.db": SimpleNamespace(db=self.original_store),
             "core.tenancy": SimpleNamespace(PRIMARY_BARN_ID="synthetic-primary",
                                              resolve_barn_id=lambda user: user.get("barn_id")),
@@ -274,6 +276,9 @@ class _Probe:
                                # #1587 PR 4: one agreement per guardian, child and pair of versions.
                                guardian_terms=SimpleNamespace(
                                    ensure_indexes=ensure("guardian_terms")),
+                               # Founder, 24 Dec 2026: one open wait per invitation (core/guardian_first_joins).
+                               guardian_first_joins=SimpleNamespace(
+                                   ensure_indexes=ensure("guardian_first_joins")),
                                # FF-43-R004 PR 2: a retried correction writes one record (core/corrections).
                                corrections=SimpleNamespace(
                                    ensure_indexes=ensure("corrections")),
@@ -362,6 +367,7 @@ class _Probe:
         assert "barn_ids" in self.dependency_calls  # startup builds the barns.id unique index
         assert "corrections" in self.dependency_calls  # FF-43-R004 PR 2: the correction records' indexes
         assert "core.lost_device" in self.dependency_calls  # FF-39-R009: startup makes the lost-device indexes
+        assert "guardian_first_joins" in self.dependency_calls  # one open wait per invitation
         assert ("database", "ping") in self.db.operations
 
     def install_memory_store(self):

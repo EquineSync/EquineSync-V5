@@ -75,7 +75,7 @@ function Review({ draft, onDone, onDiscard }) {
       <div className="flex gap-2 flex-wrap">
         <button type="button" className="btn-primary text-sm !py-2 !px-3" disabled={busy || !chosen.length} onClick={confirm}
           data-testid="practice-draft-confirm">
-          {busy ? "Adding..." : `Confirm and add ${chosen.length} item${chosen.length === 1 ? "" : "s"}`}
+          {busy ? "Adding..." : `Confirm and Add ${chosen.length} Item${chosen.length === 1 ? "" : "s"}`}
         </button>
         <button type="button" className="btn-secondary text-sm !py-2 !px-3" disabled={busy} onClick={onDiscard}
           data-testid="practice-draft-discard">Discard</button>
@@ -128,8 +128,8 @@ function Draft({ lessonId, riderId }) {
           </label>
         ))}
       </fieldset>
-      <CitedSummary key={picked.join("|")} kind={KIND} subject={lessonId} selected={picked} prepareLabel="Draft items"
-        useLabel="Edit and confirm" onUse={use} describe={() => "Only what you pick is sent. Nothing is saved or sent to the rider yet."} />
+      <CitedSummary key={picked.join("|")} kind={KIND} subject={lessonId} selected={picked} prepareLabel="Draft Items"
+        useLabel="Edit and Confirm" onUse={use} describe={() => "Only what you pick is sent. Nothing is saved or sent to the rider yet."} />
     </div>
   );
 }
@@ -140,7 +140,7 @@ export default function PracticeChecklistDraft({ lessonId, riderId }) {
     <div className="basis-full" data-testid={`practice-draft-${lessonId}`}>
       <button type="button" className="text-sm text-equine-deepIce underline underline-offset-2" onClick={() => setOpen((now) => !now)}
         aria-expanded={open} data-testid={`practice-draft-toggle-${lessonId}`}>
-        {open ? "Hide AI practice checklist" : "AI practice checklist (optional)"}
+        {open ? "Hide AI Practice Checklist" : "AI Practice Checklist (optional)"}
       </button>
       {open && <Draft lessonId={lessonId} riderId={riderId} />}
     </div>

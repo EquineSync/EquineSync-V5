@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from core.ai_cited_summaries import Spec, fail
+from core.ai_cited_summaries import KEPT, Spec, fail
 from core.ai_features import ASSISTANT_HORSE_WEEK
 from core.ai_minor_names import barn_minor_names, day, redactor, scrub
 from core.barn_scope import role_of
@@ -101,6 +101,37 @@ async def _minor_filter(db, reader) -> bool:
     return owner_update_readers.in_effect() and await owner_update_readers.is_minor_reader(db, reader)
 
 
+def _kept(current) -> dict:
+    """G-113: the published updates a week holds, by id, so a later read can check their authors."""
+    return {"update_ids": sorted(row["id"].split(":", 1)[1] for row in current["sources"] if row.get("kind") == "owner_update")}
+
+
+async def _held_from_reader(db, reader, stored, cache) -> bool:
+    """G-113: a stored week holds an update whose author a guardian's contact restriction now keeps from this minor
+    reader, read now whether or not C47 is on. A week stored without its update ids, or holding an update no longer
+    found, is stale for a minor any active restriction protects. A failed read is stale. ``cache`` is shared by the
+    weeks of one listing: the reader is resolved as a minor once."""
+    from core import minor_contact_restrictions
+    from core import owner_update_readers
+    try:
+        if ("minor", reader.get("id")) not in cache:
+            cache[("minor", reader.get("id"))] = await owner_update_readers.minor_row(db, reader)
+        minor = cache[("minor", reader.get("id"))]
+        if minor is None or not minor.get("student_profile_id"):
+            return False
+        ids = (stored.get(KEPT) or {}).get("update_ids")
+        found = await db.owner_updates.find({"id": {"$in": list(ids)}}, {"_id": 0, "id": 1, "barn_id": 1, "author_user_id": 1}
+                                            ).to_list(len(ids)) if ids else []
+        if ids is None or len(found) < len(set(ids)):
+            return bool(await minor_contact_restrictions.active_for_students(db, [minor["student_profile_id"]]))
+        for doc in found:
+            if await owner_update_readers.author_restricted(db, minor, doc, "author_user_id", cache):
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - an unknown restriction leaves the stored week unserved
+        return True
+
+
 async def sources(db, reader, horse_id):
     from core.barn_clock import barn_zone
     from core.tenancy import barn_filter, resolve_barn_id
@@ -134,10 +165,13 @@ async def sources(db, reader, horse_id):
 
     updates = await db.owner_updates.find(barn_filter(reader, {"horse_id": horse["id"], "status": "published", "visibility": "owner_facing",
                                                               "published_at": {"$gte": since}}), {"_id": 0}).sort([("published_at", -1), ("id", 1)]).to_list(100)
-    if await _minor_filter(db, reader):  # C47 row 13: a minor's summary uses only the updates the app shows them
-        from core import owner_update_readers
+    from core import owner_update_readers
+    # C47 row 13 and G-113: a minor's summary uses only the updates the app shows them, a contact restriction included
+    # whether or not C47 is on.
+    minor = await owner_update_readers.minor_row(db, reader)
+    if minor is not None:
         updates = await owner_update_readers.visible_to_minor(db, updates, author_field="author_user_id", kind="ai_week",
-                                                              barn_id=horse.get("barn_id"))
+                                                              barn_id=horse.get("barn_id"), minor=minor)
     from core import ownership_period   # FF-31-R009 (F5a-1, founder 3e-3): not the previous owner's billing or incident notes
     updates = await ownership_period.owner_updates_readable(db, updates, reader_ids=[reader["id"]])
     from core import owner_update_publication as publication   # FF-11-R005, FF11-1: only updates published to them
@@ -191,7 +225,7 @@ async def sources(db, reader, horse_id):
 
 SPEC = Spec(
     kind="horse-week", feature=FEATURE, label="Your horse's week", actor=actor, sources=sources, subject=True,
-    notice=NOTICE, sensitive_kinds=HEALTH_KINDS, reader_filtered=_minor_filter,
+    notice=NOTICE, sensitive_kinds=HEALTH_KINDS, reader_filtered=_minor_filter, keep=_kept, stale_for=_held_from_reader,
     # FF-11-R005, FF11-1: a week built before updates were limited to the readers they were published to may hold
     # another reader's update, so it is stale and the next ask rebuilds it.
     source_rule="ff11-r005-published-audience",

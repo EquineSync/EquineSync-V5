@@ -70,6 +70,11 @@ _OWNER_SNAPSHOT_FACTS = ("title", "priority", "scheduled_at", "outcome", "comple
                          "voided_completion_id", "evidence_attachment_count")  # media ids are client-typed strings
 
 
+# What a completed event passes to a reader who may not read every horse on its task (core.task_event_scope.in_part).
+# A list, so a fact added later is held until it is named here. Not the cost: it is the whole visit's.
+_OWNER_PART_FACTS = tuple(k for k in _OWNER_SNAPSHOT_FACTS if k != "title") + ("vet_name", "farrier_name")
+
+
 # What "Show notes" adds to an event: only text typed when it happened (core.care_note_release.event_texts). The
 # task's title and payload were written when the task was made, often long before, so they keep the held view's rules.
 
@@ -148,18 +153,33 @@ def _page(items: List[Dict[str, Any]], span: Optional[tuple], cap: int, unread: 
     return page
 
 
-def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict[str, Any]:
+def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False, *, in_part: bool = False) -> Dict[str, Any]:
     """One task event as the owner side sees it. show_notes: the owner side tapped "Show notes" (owner transparency
     T4, founder Q1-Q4, 31 Oct 2026 18:21Z): the event's note and reason as written when core.care_note_release
     releases them; under review otherwise. The earliest of the server time and the time the text was typed (a
-    device's completed_at, a recovered reassignment or a replayed correction) dates it."""
+    device's completed_at, a recovered reassignment or a replayed correction) dates it.
+
+    in_part: the task names a horse this reader may not read (core.task_event_scope.in_part). Its title, payload, note
+    and reason were typed once for every horse on it, so none of them passes: where the note would have been shown,
+    the view says there is one (care_note_release.SHARED_TASK)."""
+    if in_part:
+        from core import task_event_scope
+        event = task_event_scope.without_title(event)
     # The barn's review of a legacy note is staff-side: the owner is never told a note was released or kept as a
     # staff note (founder, 1 Nov 2026 05:14Z). The rule below reads the marker; the view never carries it.
     shown = {k: v for k, v in event.items() if k != "notes_review"}
     already = event.get("event_type") == "task.completed" and event.get("category") in OWNER_VISIBLE_CATEGORIES
-    if already:
+    if already and not in_part:
         return shown
     raw = event.get("payload_snapshot") or {}
+    if already:   # shown whole to a reader of every horse on it, its note with no tap
+        snap = {k: raw[k] for k in _OWNER_PART_FACTS if k in raw}
+        if _instant(raw.get("completed_at")):   # client-typed: passes only as the time it dates the work by
+            snap["completed_at"] = raw["completed_at"]
+        from core import care_note_release
+        if care_note_release.event_texts(event) and care_note_release.held_state(event):   # None: a staff note now
+            shown["notes_state"] = care_note_release.SHARED_TASK
+        return {**shown, "payload_snapshot": snap}
     snap = {k: raw[k] for k in _OWNER_SNAPSHOT_FACTS if k in raw}
     if event.get("category") not in OWNER_VISIBLE_CATEGORIES:
         snap["title"] = None  # a title owners never saw may name people; the category label stands in
@@ -168,7 +188,10 @@ def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict
         texts = care_note_release.event_texts(event)
         if texts and care_note_release.enabled():
             if care_note_release.releasable(event, care_note_release.event_written_at(event)):
-                snap.update(texts)
+                if in_part:
+                    shown["notes_state"] = care_note_release.SHARED_TASK
+                else:
+                    snap.update(texts)
             elif care_note_release.held_state(event):
                 shown["notes_state"] = care_note_release.held_state(event)
     return {**shown, "payload_snapshot": snap}
@@ -1298,11 +1321,18 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         )
         if r.matched_count == 0:
             raise HTTPException(404, "Template not found")
-        # cancel future scheduled instances
+        # G-092: deleting a plan cancels every instance whose status is live (LIVE_TASK_STATUSES), however it got
+        # there, and stamps each with the moment (PLAN_DELETED_FIELD). Records already made are left as they are, and
+        # nothing is recorded here. One outside turnout whose window had closed by then is still owed: the missed-care
+        # sweep checks it at the same window end plus grace as a live one, and records it as missed only if no closing
+        # record has landed (core.care_lifecycle._owed). A turnout one is never checked, since turnout refuses a
+        # record on a cancelled task.
+        from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
+        stamp = iso(now_utc())
         await db.tasks.update_many(
             {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
-             "status": "scheduled"},
-            {"$set": {"status": "cancelled", "updated_at": iso(now_utc())}},
+             "status": {"$in": LIVE_TASK_STATUSES}},
+            {"$set": {"status": "cancelled", PLAN_DELETED_FIELD: stamp, "updated_at": stamp}},
         )
         return {"ok": True}
 
@@ -1831,25 +1861,51 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         care_dose_outcomes.decorate_events(items)
         # Founder C82: identity, passport and lifecycle events join the history, for staff and the owner side. Staff
         # get the reason; a lessee or a rider on the curated view does not get these (core/horse_history).
-        from core import horse_history
+        from core import horse_history, history_people
         staff_read = barn_scope.is_barn_staff(user)
+        # FF-06-R003 (Q6): who did each thing and who recorded it, for staff and the owner side only.
+        named = await history_people.reads_names(db, user, horse, staff=staff_read)
+        named_kinds = (*CATEGORIES, horse_history.CATEGORY)   # the history's own records; any other row stays unnamed
         joined = []
         if horse and (not owner or speaks or staff_read):   # only a horse of this barn: staff reach here for any id
             joined = await horse_history.events(db, horse_id=horse_id, barn_id=barn_id, zone=zone, staff=not owner,
-                                                passport_reader=barn_scope.is_barn_management(user))
+                                                passport_reader=barn_scope.is_barn_management(user),
+                                                people=named and owner)
         # "Show notes" is the owner side's (founder Q2); a rider who only rides keeps the curated view.
         if not owner:
-            return {**_page(timeline_order([*items, *joined]), span, cap, unread), "barn_timezone": zone.key}
+            page = _page(timeline_order([*items, *joined]), span, cap, unread)
+            if named:   # on the page's items only: a filtered read takes up to 5000 rows and returns at most one page
+                page["items"] = await history_people.attach(db, page["items"], barn_id=barn_id, kinds=named_kinds)
+            return {**page, "barn_timezone": zone.key}
         from core import care_note_release
-        # A task's own title is free text that can name horses and people (core/task_event_scope; lead, 16 Nov 2026):
-        # an event naming a horse this reader may not read loses it, and the category's label stands in, as it does
-        # for a category owners never saw.
-        from core import task_event_scope
-        items = await task_event_scope.strip_unreadable(db, user["id"], barn_id, items, horse_field="subject_horse_ids",
-                                                        own=await barn_scope.own_horse_ids(db, user, barn_id))
+        # A task's own text can name horses and people (core/task_event_scope; lead, 16 Nov 2026): on an event naming a
+        # horse this reader may not read, the category's label stands in for the title, as it does for a category
+        # owners never saw, and its note is only said to be there. A turnout is not held: each owner side reads its note
+        # and every horse on it, as before, since the owners of horses out together are to know it. Its title is never
+        # read here: turnout is not a category owners see whole (OWNER_VISIBLE_CATEGORIES).
+        from core import task_event_scope as scope
+        from core.care_task_outcomes import TURNOUT_CATEGORIES
+        may = await scope.may_read(db, user["id"], barn_id, items, horse_field="subject_horse_ids",
+                                   own=await barn_scope.own_horse_ids(db, user, barn_id))
         # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
-        out = _page(timeline_order([*(owner_timeline_view(e, show_notes=notes and wide) for e in items), *joined]),
-                    span, cap, unread)
+        views, held = [], set()
+        for e in items:
+            turnout = e.get("category") in TURNOUT_CATEGORIES
+            part = not turnout and scope.in_part(e, may, horse_field="subject_horse_ids")
+            seen = owner_timeline_view(e, show_notes=notes and wide, in_part=part)
+            if part:   # the other family's horses go unnamed, by id too (core/task_event_scope)
+                seen["subject_horse_ids"] = scope.readable_ids(e, may, horse_field="subject_horse_ids")
+                held.add(e.get("id"))
+            views.append(seen)
+        out = _page(timeline_order([*views, *joined]), span, cap, unread)
+        if named:
+            out["items"] = await history_people.attach(db, out["items"], barn_id=barn_id, kinds=named_kinds)
+            # The owner side reads a name, never the account: a history item gave its recorder only to be named.
+            out["items"] = [{k: v for k, v in e.items() if k != "actor_user_id"} if str(e.get("id") or "").startswith("identity-")
+                            else e for e in out["items"]]
+        if held:   # who did and who recorded a shared task can be the other family: only staff and the reader are named
+            out["items"] = await scope.part_people(db, out["items"], held, barn_id=barn_id, reader_id=user.get("id"),
+                                                   kinds=named_kinds if named else ())
         out["barn_timezone"] = zone.key   # days and times read on the barn's clock, as the dates are filtered (C82)
         if wide and care_note_release.enabled():
             out["notes_available"] = True  # said only when true: a dormant response is shaped as before

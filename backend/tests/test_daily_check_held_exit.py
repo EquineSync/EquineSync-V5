@@ -2,8 +2,8 @@
 
 A daily check saves its private draft holding the queued command (`submission`), hands the command to the device's write
 queue, then completes the draft. If the tab closes after the queue sent it but before the draft completed, the draft
-reopens holding the command. The queue has by then retired it (a synced item, after 60 seconds), so Record check is
-refused ("already completed or dismissed"), and Delete draft is refused while the draft holds a submission. The person
+reopens holding the command. The queue has by then retired it (a synced item, after 60 seconds), so Record Check is
+refused ("already completed or dismissed"), and Delete Draft is refused while the draft holds a submission. The person
 could only save the draft or stay.
 
 The exit, asked by the drawer's own context, says what is known of the command from the server's records:

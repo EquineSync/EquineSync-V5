@@ -44,7 +44,7 @@ export default function CareWatch({ recoveryMissId, onAcknowledged }) {
   const [settled, setSettled] = useState(NONE);   // the list's first read has answered, one way or another
   const [slow, setSlow] = useState(false);
   const [sealed, setSealed] = useState(false);
-  const [pending, setPending] = useState(NONE);   // a read of the list is out: a retry says "Trying again…"
+  const [pending, setPending] = useState(NONE);   // a read of the list is out: a retry says "Trying Again…"
   const epoch = useRef(0);
   const latest = useRef({ missed: 0, rest: 0 });
   const read=useCareRead(()=>{epoch.current+=1;setSealed(true);setMisses([]);setOrders([]);setFailed(NONE);setSettled(NONE);setPending(NONE);setAckFor(null);});
@@ -92,7 +92,7 @@ export default function CareWatch({ recoveryMissId, onAcknowledged }) {
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6" data-testid="care-watch">
       {(misses.length > 0 || failed.missed) && (
         <Card hover={false} data-testid="care-missed-card">
-          <div className="label-eyebrow mb-1 flex items-center gap-2"><AlertOctagon className="w-3.5 h-3.5 text-equine-clay" /> Missed care</div>
+          <div className="label-eyebrow mb-1 flex items-center gap-2"><AlertOctagon className="w-3.5 h-3.5 text-equine-clay" /> Missed Care</div>
           <div className="text-sm text-equine-inkMuted mb-2">Tasks whose window closed without being done. Barn management or a trainer records why and what was done about it.</div>
           {failed.missed && <ReadFailure testid={misses.length ? "care-missed-stale" : "care-missed-failed"} onRetry={load} retrying={pending.missed}>
             {misses.length ? "Missed care could not be refreshed, so this list may be out of date."
@@ -115,7 +115,7 @@ export default function CareWatch({ recoveryMissId, onAcknowledged }) {
       )}
       {(orders.length > 0 || failed.rest || checking) && (
         <Card hover={false} data-testid="care-stall-rest-card">
-          <div className="label-eyebrow mb-1 flex items-center gap-2"><BedDouble className="w-3.5 h-3.5 text-equine-lilac" /> On stall rest</div>
+          <div className="label-eyebrow mb-1 flex items-center gap-2"><BedDouble className="w-3.5 h-3.5 text-equine-lilac" /> On Stall Rest</div>
           {checking && <div role="status" className="text-sm text-equine-inkMuted py-2" data-testid="care-stall-rest-checking">Checking which horses are on stall rest…</div>}
           {failed.rest && <ReadFailure testid={orders.length ? "care-stall-rest-stale" : "care-stall-rest-failed"} onRetry={load} retrying={pending.rest}>
             {orders.length ? "Stall rest could not be refreshed, so this list may be out of date. Check each horse's page before turnout."
@@ -136,14 +136,14 @@ export default function CareWatch({ recoveryMissId, onAcknowledged }) {
   );
 }
 
-// The care screens' shape for a read that didn't answer (FF-10-R009): said in words, as an alert, with Try again.
+// The care screens' shape for a read that didn't answer (FF-10-R009): said in words, as an alert, with Try Again.
 // While a retry is out the words stay (nothing new is known yet) and the button says so and waits.
 function ReadFailure({ testid, onRetry, retrying = false, children }) {
   return (
     <div role="alert" className="text-equine-clay text-sm py-2 flex items-center gap-3 flex-wrap" data-testid={testid}>
       <span>{children}</span>
       <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry} disabled={retrying} aria-busy={retrying || undefined}>
-        {retrying ? "Trying again…" : "Try again"}
+        {retrying ? "Trying Again…" : "Try Again"}
       </button>
     </div>
   );

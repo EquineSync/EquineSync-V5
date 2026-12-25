@@ -8,7 +8,7 @@ import { requestRecoveryLeave } from "../lib/recoveryLifecycle";
 import useSetupPageScope from "../hooks/useSetupPageScope";
 
 /**
- * Bulk import — every CSV kind in one place, for the records that have no
+ * Bulk Import — every CSV kind in one place, for the records that have no
  * setup step of their own (medications, training logs, service providers)
  * and for re-importing after setup. The kinds and their columns come from
  * the API, so this page never disagrees with what the import accepts.
@@ -61,11 +61,11 @@ function ImportWorkspace({ user, barn }) {
     <div data-testid="bulk-import-page">
       <PageHeader
         eyebrow="Records"
-        title="Bulk import"
+        title="Bulk Import"
         subtitle="Load a spreadsheet of records. Private recovery preserves your CSV input; review the preview before importing official records."
       />
       {switchError && <p role="alert">{switchError}</p>}
-      {loadError && <p role="alert">Import types could not be loaded.<button className="btn-secondary ml-3" onClick={() => setRetry((n) => n + 1)}>Retry import types</button></p>}
+      {loadError && <p role="alert">Import types could not be loaded.<button className="btn-secondary ml-3" onClick={() => setRetry((n) => n + 1)}>Retry Import Types</button></p>}
       <Card>
         <label className="label-eyebrow block mb-2" htmlFor="bulk-import-kind">Record type</label>
         <select
@@ -109,7 +109,7 @@ function ImportWorkspace({ user, barn }) {
       </Card>
       {deferred.length > 0 && (
         <Card className="mt-6" hover={false}>
-          <div className="label-eyebrow mb-2">Not imported in bulk</div>
+          <div className="label-eyebrow mb-2">Not Imported in Bulk</div>
           {deferred.map((k) => (
             <div key={k.kind} className="text-sm text-equine-inkMuted">
               <span className="text-equine-silver">{k.label}.</span> {k.note}

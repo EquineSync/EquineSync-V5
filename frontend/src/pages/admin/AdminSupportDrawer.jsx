@@ -69,11 +69,11 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
 
   return (
     <AdminDialog testId="admin-support-drawer" className="fixed inset-0 z-50 flex" onClose={()=>editor.guardLeave(onClose)}
-      backdropClassName="flex-1 bg-equinesync-graphite/40"
-      panelAs="aside" panelClassName="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto"
+      backdropClassName="flex-1 bg-equinesync-dark/40"
+      panelAs="aside" panelClassName="w-full max-w-xl bg-equine-surface border-l border-equinesync-graphite/10 overflow-y-auto"
       initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(ticketRef)}>
         <CareEditorStatus editor={editor} /><CareEditorStatus editor={assignment} /><CareEditorStatus editor={statusEditor} />
-        <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
+        <header className="sticky top-0 z-10 bg-equine-surface border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
             <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               Support ticket
@@ -131,7 +131,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
                             data-testid={`admin-support-status-${s}`}
                             className={`px-3 py-1.5 rounded-lg text-[14px] border ${
                               s === ticket.status
-                                ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite"
+                                ? "bg-equinesync-action text-equinesync-onAction border-equinesync-action"
                                 : "border-equinesync-graphite/15 text-equinesync-graphite/80 hover:bg-equinesync-frost disabled:opacity-40"
                             }`}>{s}</button>
                   ))}
@@ -147,10 +147,10 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
                          onChange={(e) => setAssignee(e.target.value)}
                          placeholder="Platform admin user id (blank to clear)"
                          data-testid="admin-support-assign-input"
-                         className="flex-1 px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]" />
+                         className="flex-1 px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]" />
                   <button type="button" onClick={assign} disabled={held || assignment.disabled}
                           data-testid="admin-support-assign-btn"
-                          className="px-3 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] disabled:opacity-40">
+                          className="px-3 py-2 rounded-lg bg-equinesync-action text-equinesync-onAction text-[14px] disabled:opacity-40">
                     {busy ? "…" : "Update"}
                   </button>
                 </div>
@@ -177,11 +177,11 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
                 <textarea disabled={held || editor.disabled} value={note} onChange={(e) => setNote(e.target.value)}
                           rows={3} placeholder="Add a note (visible to admins only; not logged to audit metadata)…"
                           data-testid="admin-support-note-input"
-                          className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px] resize-none" />
+                          className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px] resize-none" />
                 <div className="mt-2 flex justify-end">
                   <button type="button" onClick={addNote} disabled={held || editor.disabled || !note.trim()}
                           data-testid="admin-support-note-submit"
-                          className="px-3 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] disabled:opacity-40">
+                          className="px-3 py-2 rounded-lg bg-equinesync-action text-equinesync-onAction text-[14px] disabled:opacity-40">
                     {busy ? "…" : "Add note"}
                   </button>
                 </div>

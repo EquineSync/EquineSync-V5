@@ -35,7 +35,7 @@ function notHanded(item, horse) {
 function Terms({ item }) {
   const successor = item.successor_name || "The new provider";
   return (
-    <div className="mt-2 space-y-2 text-sm text-equine-ivory" data-testid={`owner-handover-terms-${item.id}`}>
+    <div className="mt-2 space-y-2 text-sm text-equine-ink" data-testid={`owner-handover-terms-${item.id}`}>
       <div>
         <div>If it's accepted, {successor} gets:</div>
         <ul className="list-disc pl-5">{item.successor_gets.map((line) => <li key={line}>{line}</li>)}</ul>
@@ -81,44 +81,44 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
   };
   const name = found?.name || "this provider";
   return (
-    <li className="border-t border-equine-silver/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-handover-${item.id}`}>
+    <li className="border-t border-equine-inkMuted/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-handover-${item.id}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
-          <div className="text-equine-ivory break-words">{pending ? `${predecessor} is leaving` : `Handover from ${predecessor}`}</div>
+          <div className="text-equine-ink break-words">{pending ? `${predecessor} is leaving` : `Handover from ${predecessor}`}</div>
           {item.handover_on && <div className="text-sm text-equine-inkMuted">Handover date {dayLabel(item.handover_on)}</div>}
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>
       </div>
-      {item.note && <p className="mt-2 text-sm text-equine-ivory whitespace-pre-wrap break-words">{item.note}</p>}
+      {item.note && <p className="mt-2 text-sm text-equine-ink whitespace-pre-wrap break-words">{item.note}</p>}
       {pending && (
-        <p className="mt-2 text-sm text-equine-ivory" data-testid={`owner-handover-unnamed-${item.id}`}>
+        <p className="mt-2 text-sm text-equine-ink" data-testid={`owner-handover-unnamed-${item.id}`}>
           {notHanded(item, horse)}{item.can_name ? " You can name a provider, now or later." : ""}
           {item.access_ends_on ? ` ${predecessor}'s own access to ${horse} is set to end on ${dayLabel(item.access_ends_on)}.` : ""}
         </p>
       )}
-      {(item.cannot_decide_reason || item.cannot_name_reason) && <p className="mt-2 text-sm text-equine-ivory" data-testid={`owner-handover-why-${item.id}`}>{item.cannot_decide_reason || item.cannot_name_reason}</p>}
+      {(item.cannot_decide_reason || item.cannot_name_reason) && <p className="mt-2 text-sm text-equine-ink" data-testid={`owner-handover-why-${item.id}`}>{item.cannot_decide_reason || item.cannot_name_reason}</p>}
       {notice && <p className="mt-2 text-sm text-equine-clay break-words" role="status" data-testid="owner-handover-notice">{notice}</p>}
       {item.can_decide && pending && !open && (
         <div className="mt-2 flex gap-2 flex-wrap items-center">
           {item.chose_later && <span className="text-sm text-equine-inkMuted" data-testid={`owner-handover-later-note-${item.id}`}>You chose to name one later.</span>}
-          {item.can_name && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpen(true)} data-testid={`owner-handover-name-${item.id}`}>Name a provider</button>}
+          {item.can_name && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpen(true)} data-testid={`owner-handover-name-${item.id}`}>Name a Provider</button>}
           {!item.chose_later && <button type="button" className="btn-secondary" disabled={busy} onClick={() => onLater(item)} data-testid={`owner-handover-later-${item.id}`}>{saving ? "Saving..." : "Later"}</button>}
         </div>
       )}
       {item.can_name && open && !found && (
         <form className="mt-2 space-y-2 max-w-md" onSubmit={find} data-testid={`owner-handover-find-${item.id}`}>
-          <label className="block text-sm text-equine-ivory" htmlFor={`owner-handover-email-${item.id}`}>The provider's email</label>
+          <label className="block text-sm text-equine-ink" htmlFor={`owner-handover-email-${item.id}`}>The provider's email</label>
           <input id={`owner-handover-email-${item.id}`} type="email" className="input w-full" value={email} maxLength={320}
             onChange={(event) => { lookups.current += 1; setEmail(event.target.value); setWhy(null); setFinding(false); }} />
           {why && <p className="text-sm text-equine-clay break-words" role="status" data-testid={`owner-handover-find-why-${item.id}`}>{why}</p>}
           <div className="flex gap-2 flex-wrap">
             <button type="submit" className="btn-secondary" disabled={busy || finding || !email.trim()} data-testid={`owner-handover-find-go-${item.id}`}>{finding ? "Checking..." : "Find"}</button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Not now</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Not Now</button>
           </div>
         </form>
       )}
       {item.can_name && open && found && (
-        <div className="mt-2 space-y-2 text-sm text-equine-ivory" data-testid={`owner-handover-confirm-${item.id}`}>
+        <div className="mt-2 space-y-2 text-sm text-equine-ink" data-testid={`owner-handover-confirm-${item.id}`}>
           <p>Name {name} for {horse}? They get, now:</p>
           <ul className="list-disc pl-5">{item.successor_gets.map((line) => <li key={line}>{line}</li>)}</ul>
           <div>They don't get:</div>
@@ -128,10 +128,10 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
           <p className="text-sm text-equine-inkMuted">One decision stands for every owner, and the others who can decide are told.</p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onName(item, found)) close(); }} data-testid={`owner-handover-name-yes-${item.id}`}>
-              {saving ? "Saving..." : `Yes, name ${name}`}
+              {saving ? "Saving..." : `Yes, Name ${found.name || "This Provider"}`}
             </button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setFound(null); onClear(); }}>Use a different email</button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Not now</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setFound(null); onClear(); }}>Use a Different Email</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Not Now</button>
           </div>
         </div>
       )}
@@ -149,17 +149,17 @@ function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
   useEffect(() => { setAsking((open) => (!item.can_decide || (open === "accept" && !item.can_accept) ? null : open)); }, [item.can_decide, item.can_accept]);
   const answer = async (decision) => { if (await onDecide(item, decision)) setAsking(null); };
   return (
-    <li className="border-t border-equine-silver/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-handover-${item.id}`}>
+    <li className="border-t border-equine-inkMuted/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-handover-${item.id}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
-          <div className="text-equine-ivory break-words">{pending || item.status === "accepting" ? `${predecessor} is handing over to ${successor}` : `Handover from ${predecessor} to ${successor}`}</div>
+          <div className="text-equine-ink break-words">{pending || item.status === "accepting" ? `${predecessor} is handing over to ${successor}` : `Handover from ${predecessor} to ${successor}`}</div>
           {item.handover_on && <div className="text-sm text-equine-inkMuted">Handover date {dayLabel(item.handover_on)}</div>}
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>
       </div>
-      {item.note && <p className="mt-2 text-sm text-equine-ivory whitespace-pre-wrap break-words">{item.note}</p>}
+      {item.note && <p className="mt-2 text-sm text-equine-ink whitespace-pre-wrap break-words">{item.note}</p>}
       {pending && !item.cannot_accept_reason && <Terms item={item} />}
-      {(item.cannot_decide_reason || item.cannot_accept_reason) && <p className="mt-2 text-sm text-equine-ivory" data-testid={`owner-handover-why-${item.id}`}>{item.cannot_decide_reason || item.cannot_accept_reason}</p>}
+      {(item.cannot_decide_reason || item.cannot_accept_reason) && <p className="mt-2 text-sm text-equine-ink" data-testid={`owner-handover-why-${item.id}`}>{item.cannot_decide_reason || item.cannot_accept_reason}</p>}
       {["accepted", "declined"].includes(item.status) && (
         <div className="mt-2 text-sm text-equine-inkMuted" data-testid={`owner-handover-decided-${item.id}`}>
           {label}{item.decided_by_name ? ` by ${item.decided_by_name}` : ""}{item.decided_at ? ` on ${decidedOn(item.decided_at)}` : ""}.
@@ -168,22 +168,22 @@ function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
       {notice && <p className="mt-2 text-sm text-equine-clay break-words" role="status" data-testid="owner-handover-notice">{notice}</p>}
       {item.can_decide && !asking && (
         <div className="mt-2 flex gap-2 flex-wrap">
-          {item.can_accept && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setAsking("accept")} data-testid={`owner-handover-accept-${item.id}`}>Accept handover</button>}
+          {item.can_accept && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setAsking("accept")} data-testid={`owner-handover-accept-${item.id}`}>Accept Handover</button>}
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => setAsking("decline")} data-testid={`owner-handover-decline-${item.id}`}>Decline</button>
         </div>
       )}
       {item.can_decide && asking && (
         <div className="mt-2 space-y-2" data-testid={`owner-handover-confirm-${item.id}`}>
-          <p className="text-sm text-equine-ivory">
+          <p className="text-sm text-equine-ink">
             {asking === "accept"
               ? `${successor} gets this access to ${item.horse_name || "this horse"} now, on the terms above.`
               : `${successor} won't get access through this handover.${item.can_accept ? " You can still grant them access yourself under Ledger Access." : ""}`}
           </p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => answer(asking)} data-testid={`owner-handover-yes-${item.id}`}>
-              {saving ? "Saving..." : asking === "accept" ? "Yes, accept" : "Yes, decline"}
+              {saving ? "Saving..." : asking === "accept" ? "Yes, Accept" : "Yes, Decline"}
             </button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(null); onClear(); }}>Not now</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(null); onClear(); }}>Not Now</button>
           </div>
         </div>
       )}
@@ -275,19 +275,19 @@ export default function OwnerHandoverPanel({ horseId, onDecided }) {
   // A notice's link lands here, so a failed read says so; anyone else just doesn't get the panel yet.
   if (failed && !ready && landing !== null) {
     return (
-      <section id="provider-handover" data-testid="owner-handover-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
-        <p className="text-sm text-equine-ivory">This handover could not be loaded.</p>
-        <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try again</button>
+      <section id="provider-handover" data-testid="owner-handover-failed" className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4">
+        <p className="text-sm text-equine-ink">This handover could not be loaded.</p>
+        <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try Again</button>
       </section>
     );
   }
   if (!ready) return null;
   return (
-    <section ref={panel} id="provider-handover" data-testid="owner-handover" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
+    <section ref={panel} id="provider-handover" data-testid="owner-handover" className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 scroll-mt-20">
       <div className="label-eyebrow mb-2">Provider Handover</div>
       {failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="owner-handover-stale">
-          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>
+          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try Again</button>
         </p>
       )}
       <ul className="space-y-3">

@@ -59,7 +59,7 @@ test("a failed refresh keeps what was loaded and says when it was loaded", async
   api.get.mockResolvedValueOnce({ data: pulse() }).mockRejectedValueOnce({ response: { status: 500 } });
   render(<OwnerWellnessPulse horseId="h1" />);
   await screen.findByTestId("wellness-pulse-window");
-  fireEvent.click(screen.getByRole("button", { name: "Refresh observations" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Observations" }));
   expect(await screen.findByTestId("wellness-pulse-refresh-failed")).toHaveTextContent("Showing what was loaded Nov 10");
   expect(screen.getByTestId("wellness-pulse-source-recorded_care")).toHaveTextContent("Feeding: 3 recorded");
 });
@@ -98,6 +98,6 @@ test("a 404 after a successful load hides the panel", async () => {
   api.get.mockResolvedValueOnce({ data: pulse() }).mockRejectedValueOnce({ response: { status: 404 } });
   const { container } = render(<OwnerWellnessPulse horseId="h1" />);
   await screen.findByTestId("wellness-pulse-window");
-  fireEvent.click(screen.getByRole("button", { name: "Refresh observations" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Observations" }));
   await waitFor(() => expect(container).toBeEmptyDOMElement());
 });

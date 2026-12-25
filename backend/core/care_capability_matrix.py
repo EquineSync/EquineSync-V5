@@ -234,7 +234,7 @@ ACTIONS: Tuple[Action, ...] = (
            "the same for the care editor's source, receipt and private recovery drafts; the sweep, which names no "
            "horse and which the task loop also runs every fifteen minutes (unless DISABLE_TASK_MATERIALIZER is set), "
            "is unchanged",
-           ("care_misses", "tasks", "notifications")),
+           ("care_misses", "care_miss_notices_owed", "tasks", "notifications")),
     Action("community_help", "FF-09", ("FF-09-R008",), "Community help reports, review and alerts", CURRENT,
            _r("PUT /api/community-help/settings/facility", "PUT /api/community-help/settings/trainer",
               "PUT /api/community-help/membership", "POST /api/community-help/tasks/{task_id}/report",

@@ -63,7 +63,7 @@ function Scorecard() {
 
   if (!answer) return null;
   return (
-    <section className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-white p-6" data-testid="admin-pilot-scorecard">
+    <section className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-6" data-testid="admin-pilot-scorecard">
       <div className={CAPTION}>Pilot-close scorecard</div>
       <Body body={answer.body} />
     </section>
