@@ -1,0 +1,470 @@
+{
+ "head": "1f648a29f7124b87b10b3d36ebe5408261ce02e8",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F3's)",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "    if not reason:\n        raise _refuse(422, \"reason_required\", \"Give the reason the buyer will read.\")\n",
+   "new": "",
+   "test": "blank_reason",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment reworded",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "# a buyer who can't be told is never removed from",
+   "new": "# a buyer who cannot be told is never removed from",
+   "test": "blank_reason",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start (server.py:200), so the app never starts",
+   "file": "backend/routes/trainer_billing_packages.py",
+   "old": "import stripe\nimport uuid\n",
+   "new": "import stripe\nimport uuid\nfrom core import no_such_module_for_the_kit  # noqa: F401\n",
+   "test": "blank_reason",
+   "expect": "not run"
+  },
+  {
+   "id": "C6-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/routes/trainer_billing_packages.py",
+   "old": "import stripe\nimport uuid\n",
+   "new": "import stripe\nimport uuid\nimport re as _kit_unused  # noqa\n",
+   "test": "blank_reason",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-screen-real",
+   "what": "control: a real screen fault (F31's)",
+   "file": "frontend/src/components/TrainerPackagesPanel.jsx",
+   "old": "{(refunding || confirming || removing) && <p role=\"status\"",
+   "new": "{(refunding || confirming) && <p role=\"status\"",
+   "test": "s_wait",
+   "expect": "caught"
+  },
+  {
+   "id": "C5-screen-comment",
+   "what": "control: a screen comment",
+   "file": "frontend/src/components/TrainerPackagesPanel.jsx",
+   "old": "{/* One purchase action at a time: each button above waits while another is open, and this says why. */}",
+   "new": "{/* One purchase action at a time: each button above waits while another is open; this says why. */}",
+   "test": "s_wait",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F2-switch-ignored",
+   "what": "remove: the packages switch is ignored",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "    if not on():\n        raise HTTPException(404, \"Not found\")",
+   "new": "    if False:\n        raise HTTPException(404, \"Not found\")",
+   "test": "switch_off"
+  },
+  {
+   "id": "F3-no-reason-needed",
+   "what": "remove: the reason_required refusal is gone",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "    if not reason:\n        raise _refuse(422, \"reason_required\", \"Give the reason the buyer will read.\")\n",
+   "new": "",
+   "test": "blank_reason"
+  },
+  {
+   "id": "F4-any-trainers-purchase",
+   "what": "remove: the first read drops the trainer",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "row = await db.trainer_package_purchases.find_one({\"id\": purchase_id, \"trainer_user_id\": user[\"id\"]}, {\"_id\": 0})",
+   "new": "row = await db.trainer_package_purchases.find_one({\"id\": purchase_id}, {\"_id\": 0})",
+   "test": "another"
+  },
+  {
+   "id": "F5-pending-counts-as-active",
+   "what": "remove: a pending payment passes the status check",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "    if row.get(\"status\") != \"active\":",
+   "new": "    if row.get(\"status\") not in (\"active\", \"pending\"):",
+   "test": "pending"
+  },
+  {
+   "id": "F6-refund-claim-ignored",
+   "what": "remove: a claimed financial effect is hidden from both checks that hold it",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "if (row.get(\"financial_effect\") is not None or project_package_purchase(row)[\"hold\"]",
+   "new": "if (project_package_purchase({**row, \"financial_effect\": None})[\"hold\"]",
+   "test": "refund_claimed"
+  },
+  {
+   "id": "F7-no-buyer-check",
+   "what": "remove: a purchase with no buyer to tell is not held",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "            or not (isinstance(payer, str) and payer)):",
+   "new": "            ):",
+   "test": "no_buyer"
+  },
+  {
+   "id": "F8-no-stale-balance-check",
+   "what": "remove: the remaining_seen refusal is gone",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "    if remaining != remaining_seen:\n        raise _refuse(409, \"package_balance_changed\", \"The credits left on this purchase changed. Read it again.\")\n    if credits > remaining:",
+   "new": "    if credits > remaining:",
+   "test": "stale"
+  },
+  {
+   "id": "F9-more-than-left",
+   "what": "remove: the credits > remaining refusal is gone",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "    if credits > remaining:\n",
+   "new": "    if False:\n",
+   "test": "more_than_left"
+  },
+  {
+   "id": "F10-floor-ignored",
+   "what": "remove: the floor is zero (a removal dips under a booked lesson's credit)",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "    if remaining - credits < floor:",
+   "new": "    if remaining - credits < 0:",
+   "test": "booked"
+  },
+  {
+   "id": "F11-requests-not-counted",
+   "what": "booked_floor: pending lesson requests are not counted",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "    lessons += await db[booking.REQUESTS].find(",
+   "new": "    _kit_requests_not_counted = await db[booking.REQUESTS].find(",
+   "test": "requested"
+  },
+  {
+   "id": "F12-a-move-request-counts",
+   "what": "booked_floor: the requests query drops the kind filter",
+   "file": "backend/core/package_credit_removal.py",
+   "old": ",\n         \"kind\": {\"$in\": [\"opening\", \"extra\"]}}",
+   "new": "}",
+   "test": "requested"
+  },
+  {
+   "id": "F13-cancelled-lessons-count",
+   "what": "booked_floor: the lessons query keeps only completed != True",
+   "file": "backend/core/package_credit_removal.py",
+   "old": " \"cancelled\": {\"$ne\": True}, \"status\": {\"$nin\": [\"completed\", \"cancelled\"]},\n         \"deleted_at\": {\"$exists\": False}}",
+   "new": "}",
+   "test": "cancelled"
+  },
+  {
+   "id": "F14-expiry-ignored-for-lessons",
+   "what": "booked_floor: usable drops package_terms.usable_for",
+   "file": "backend/core/package_credit_removal.py",
+   "old": " and package_terms.usable_for(p, lesson.get(\"start_time\"), now)]",
+   "new": "]",
+   "test": "expires_before"
+  },
+  {
+   "id": "F15-latest-purchase-chosen",
+   "what": "booked_floor: max in place of min",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "        chosen = min(usable, key=package_terms.selection_key)",
+   "new": "        chosen = max(usable, key=package_terms.selection_key)",
+   "test": "each_purchase"
+  },
+  {
+   "id": "F16-no-compare-and-set",
+   "what": "the write's filter drops the balance",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "\"status\": \"active\", \"lesson_credits_remaining\": remaining,\n         \"financial_effect\": None,",
+   "new": "\"status\": \"active\",\n         \"financial_effect\": None,",
+   "test": "cas"
+  },
+  {
+   "id": "F17-request-id-reuse-allowed",
+   "what": "recorded: the request_id_reused refusal is gone",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "            raise _refuse(409, \"request_id_reused\", \"This request was already used for a different change.\")",
+   "new": "            continue",
+   "test": "replay"
+  },
+  {
+   "id": "F18-no-notice-owed",
+   "what": "the write pushes only credit_corrections",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "\"$push\": {\"credit_corrections\": entry, ledger.NOTICES_OWED: owed}}",
+   "new": "\"$push\": {\"credit_corrections\": entry}}",
+   "test": "owed_later"
+  },
+  {
+   "id": "F19-replay-never-resends",
+   "what": "_tell_buyer: always written",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "    owed = _owed(row, correction_id)\n    if owed is None:",
+   "new": "    owed = _owed(row, correction_id)\n    if True:",
+   "test": "not_twice"
+  },
+  {
+   "id": "F20-trainer-told",
+   "what": "the owed record names the trainer, not the buyer",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "            \"payer_user_id\": payer, \"credits\": credits,",
+   "new": "            \"payer_user_id\": user[\"id\"], \"credits\": credits,",
+   "test": "told_once"
+  },
+  {
+   "id": "F21-no-reason-in-notice",
+   "what": "notice_doc: the summary drops the reason",
+   "file": "backend/core/package_credit_removal.py",
+   "old": " removed by your trainer. Reason: {owed['reason']}\",",
+   "new": " removed by your trainer.\",",
+   "test": "told_once"
+  },
+  {
+   "id": "F22-kind-ignored",
+   "what": "_readable: the credits_removed branch is gone",
+   "file": "backend/core/trainer_credit_ledger.py",
+   "old": "    if isinstance(owed, dict) and owed.get(\"kind\") == CREDITS_REMOVED:\n        from core import package_credit_removal\n        return package_credit_removal.notice_readable(owed)\n",
+   "new": "",
+   "test": "told_once"
+  },
+  {
+   "id": "F23-unknown-kind-read",
+   "what": "_readable: the unknown-kind refusal is gone",
+   "file": "backend/core/trainer_credit_ledger.py",
+   "old": "    if isinstance(owed, dict) and \"kind\" in owed:\n        return False  # a kind this module doesn't know is never sent as account credit\n",
+   "new": "",
+   "test": "unknown_kind"
+  },
+  {
+   "id": "F24-wrong-owed-key",
+   "what": "_pull_owed: a removal's owed record is looked up by the account credit's key",
+   "file": "backend/core/trainer_credit_ledger.py",
+   "old": "    key = _owed_key(owed)\n",
+   "new": "    key = \"entry_id\"\n",
+   "test": "told_once"
+  },
+  {
+   "id": "F25-says-written",
+   "what": "the sheet says written whatever the server said",
+   "file": "frontend/src/components/RemoveCreditsSheet.jsx",
+   "old": "const told = [\"written\", \"owed\"].includes(data?.notice) ? ` ${NOTICE[data.notice]}` : \"\";",
+   "new": "const told = ` ${NOTICE.written}`;",
+   "test": "s_owed"
+  },
+  {
+   "id": "F26-removed-counted-as-used",
+   "what": "refund_plan: removed credits left out of what is taken out",
+   "file": "backend/core/trainer_billing_packages.py",
+   "old": "    taken_out = expired_out + int(purchase.get(\"removed_credits\") or 0)",
+   "new": "    taken_out = expired_out",
+   "test": "taken_out"
+  },
+  {
+   "id": "F27-full-against-the-pool",
+   "what": "a refund held at expiry is full against the credits left, not the total",
+   "file": "backend/core/trainer_billing_packages.py",
+   "old": "int(purchase.get(\"forfeited_credits\") or 0) == 0 and credits_to_refund == total)",
+   "new": "int(purchase.get(\"forfeited_credits\") or 0) == 0 and credits_to_refund == pool)",
+   "test": "full_unused"
+  },
+  {
+   "id": "F28-expired-credits-removable",
+   "what": "remove: no expiry refusal",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "    if not package_terms.usable_for(row, None, now):",
+   "new": "    if False:",
+   "test": "expired"
+  },
+  {
+   "id": "F29-unreadable-as-expired",
+   "what": "remove: an unreadable expiry is refused as expired",
+   "file": "backend/core/package_credit_removal.py",
+   "old": "        if package_terms._instant(row.get(\"credit_expires_at\")) is None:",
+   "new": "        if False:",
+   "test": "unreadable"
+  },
+  {
+   "id": "F30-buyer-reads-corrections",
+   "what": "the buyer's list keeps credit_corrections",
+   "file": "backend/routes/trainer_billing_packages.py",
+   "old": "        return [{k: v for k, v in row.items() if k != \"credit_corrections\"} for row in shown]",
+   "new": "        return shown",
+   "test": "reads_reason"
+  },
+  {
+   "id": "F31-panel-gives-no-reason",
+   "what": "the panel's status ignores an open removal",
+   "file": "frontend/src/components/TrainerPackagesPanel.jsx",
+   "old": "{(refunding || confirming || removing) && <p role=\"status\"",
+   "new": "{(refunding || confirming) && <p role=\"status\"",
+   "test": "s_wait"
+  },
+  {
+   "id": "H1-2212-expiry-read-as-returned",
+   "what": "#2212: an expiry's credit read as returned",
+   "file": "backend/core/package_credit_history.py",
+   "old": "            return where",
+   "new": "            return \"balance\"",
+   "test": "h1"
+  },
+  {
+   "id": "F32-removed-not-taken-out",
+   "what": "after main: a removed credit counted as spent before uses were listed",
+   "file": "backend/core/package_credit_history.py",
+   "old": "TAKEN_OUT = (\"refunded_credits\", \"forfeited_credits\", \"refund_due_credits\", \"removed_credits\")",
+   "new": "TAKEN_OUT = (\"refunded_credits\", \"forfeited_credits\", \"refund_due_credits\")",
+   "test": "removed_out"
+  }
+ ],
+ "tests": {
+  "switch_off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_refused_removal_changes_nothing[switch_off]"
+  },
+  "blank_reason": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_refused_removal_changes_nothing[blank_reason]"
+  },
+  "another": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_refused_removal_changes_nothing[another_trainers_purchase]"
+  },
+  "pending": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_refused_removal_changes_nothing[pending_payment]"
+  },
+  "refund_claimed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_refused_removal_changes_nothing[refund_claimed]"
+  },
+  "no_buyer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_refused_removal_changes_nothing[no_buyer]"
+  },
+  "stale": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_refused_removal_changes_nothing[stale_balance]"
+  },
+  "more_than_left": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_refused_removal_changes_nothing[more_than_left]"
+  },
+  "booked": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_booked_lessons_keep_the_credits_they_will_use"
+  },
+  "requested": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_lesson_asked_for_and_not_yet_answered_keeps_its_credit_too"
+  },
+  "cancelled": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_cancelled_lesson_keeps_no_credit"
+  },
+  "expires_before": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_purchase_that_expires_before_a_booked_lesson_keeps_no_credit_for_it"
+  },
+  "each_purchase": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_each_booked_lesson_keeps_a_credit_on_the_purchase_it_would_use"
+  },
+  "cas": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_balance_that_changes_during_the_removal_is_not_written_over"
+  },
+  "replay": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_the_same_request_twice_removes_once_and_another_change_under_it_is_refused"
+  },
+  "owed_later": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_notice_that_could_not_be_written_is_owed_and_written_once_later"
+  },
+  "not_twice": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_notice_written_but_still_owed_is_not_written_twice"
+  },
+  "told_once": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_the_buyer_is_told_in_their_notices_once"
+  },
+  "unknown_kind": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_an_account_credit_notice_owed_alongside_still_sends_and_an_unknown_kind_never_does"
+  },
+  "expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_credits_that_have_expired_are_never_removed_before_the_expiry_is_applied[refund]"
+  },
+  "unreadable": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_a_purchase_whose_expiry_cannot_be_read_needs_review_before_any_removal"
+  },
+  "reads_reason": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_the_trainer_removes_credits_and_the_buyer_reads_the_reason"
+  },
+  "taken_out": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_billing_packages.py",
+   "name": "test_credits_the_trainer_removed_are_taken_out_never_counted_as_used"
+  },
+  "full_unused": {
+   "runner": "pytest",
+   "file": "backend/tests/test_trainer_billing_packages.py",
+   "name": "test_a_removal_never_makes_a_refund_held_at_expiry_a_full_unused_one"
+  },
+  "removed_out": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_remove_credits.py",
+   "name": "test_removed_credits_are_taken_out_and_never_counted_as_used[all_listed]"
+  },
+  "h1": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_credit_history.py",
+   "name": "test_a_lesson_reopened_after_the_credits_expired_is_never_shown_as_a_credit_returned[credit_forfeits-forfeited]"
+  },
+  "s_owed": {
+   "runner": "jest",
+   "file": "src/components/TrainerPackagesPanel.test.jsx",
+   "name": "FF-14-R007 (b) removing unused credits a notice of owed says only what the server confirmed"
+  },
+  "s_wait": {
+   "runner": "jest",
+   "file": "src/components/TrainerPackagesPanel.test.jsx",
+   "name": "FF-14-R007 (b) removing unused credits while a removal is open, the other purchase actions say why they wait"
+  }
+ },
+ "jest_files": [
+  "src/components/TrainerPackagesPanel.test.jsx",
+  "src/components/PackageCreditHistory.test.jsx",
+  "src/lib/fixedColours.test.js"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ff14_r007_remove_credits.py",
+  "backend/tests/test_trainer_billing_packages.py",
+  "backend/tests/test_ff14_r007_credit_history.py",
+  "backend/tests/test_trainer_credit_ledger.py"
+ ]
+}
