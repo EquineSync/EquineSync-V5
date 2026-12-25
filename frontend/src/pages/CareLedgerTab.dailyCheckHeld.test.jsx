@@ -66,14 +66,14 @@ test("a restored check the queue already sent or dismissed says so and offers to
   expect(screen.queryByText(/awaiting a durable queue handoff/)).toBeNull();
   expect(screen.getByRole("button", { name: "Check Recorded Check" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Clear Held Check" })).toBeNull();
-  expect(lastOptions().canSubmit).toBe(false);   // the leave dialog's Submit changes can't send it again either
+  expect(lastOptions().canSubmit).toBe(false);   // the leave dialog's Submit Changes can't send it again either
 });
 
 test("a restored check still in the queue keeps the handoff notice, and no exit", async () => {
   await drawer();
   expect(screen.getByText(/awaiting a durable queue handoff/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Check Recorded Check" })).toBeNull();
-  expect(lastOptions().canSubmit).not.toBe(false);   // Retry, and Submit changes, still send it
+  expect(lastOptions().canSubmit).not.toBe(false);   // Retry, and Submit Changes, still send it
 });
 
 test("Record Check refused by the queue as already sent or dismissed offers the exit", async () => {
