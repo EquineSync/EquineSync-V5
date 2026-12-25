@@ -87,7 +87,7 @@ test.each(PAGES)("%s: after the source failed, reviewing it loads the stored not
                                        pastures: [], stats: {}, horse_locations: [] } });
     });
     render(<MemoryRouter><Page /></MemoryRouter>);
-    const review = await screen.findByText("I reviewed the board; check current sharing settings");
+    const review = await screen.findByText("I Reviewed the Board; Check Current Sharing Settings");
     await waitFor(() => expect(sourceReads).toBe(1));
     expect(screen.getByPlaceholderText(/^Note:/)).toBeDisabled();
     fireEvent.click(review);
@@ -112,7 +112,7 @@ test.each(PAGES)("%s: a second click while the review is loading starts no secon
                                      pastures: [], stats: {}, horse_locations: [] } });
   });
   render(<MemoryRouter><Page /></MemoryRouter>);
-  const review = await screen.findByText("I reviewed the board; check current sharing settings");
+  const review = await screen.findByText("I Reviewed the Board; Check Current Sharing Settings");
   await waitFor(() => expect(sourceReads).toBe(1));
   fireEvent.click(review);
   fireEvent.click(review);
