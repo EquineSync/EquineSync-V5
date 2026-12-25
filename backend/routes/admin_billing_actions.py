@@ -96,6 +96,7 @@ from core import provider_practices as practices
 from core.dunning import run_dunning_tick
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core import privileged_session
+from core.logging_config import mark_platform_gated
 from core.permissions import has_platform_role, platform_role
 from core.provider_access import PROVIDER_ROLES
 from core.provider_payments import (
@@ -140,6 +141,7 @@ def _require_platform_billing_authority(user: Dict[str, Any],
     # P01-D (D-03): the role alone is not a privileged session.
     privileged_session.enforce(user)
     privileged_session.touch_activity(user)
+    mark_platform_gated()  # this request passed a platform gate: its unnamed audit rows go to the platform
 
 
 def _require_billing_read(user: Dict[str, Any], key: str) -> None:
@@ -194,6 +196,7 @@ def _require_comp_authority(user: Dict[str, Any]) -> None:
         raise HTTPException(403, "Comping a plan is super_admin authority.")
     privileged_session.enforce(user)
     privileged_session.touch_activity(user)
+    mark_platform_gated()  # this request passed a platform gate: its unnamed audit rows go to the platform
 
 
 def _require_live_billing_action_guard(action_kind: str) -> bool:

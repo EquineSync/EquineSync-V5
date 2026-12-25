@@ -1,8 +1,9 @@
-"""Audit rows written by a request that passed the platform-role gate.
+"""Audit rows written by a request that passed a platform gate.
 
-core/permissions.require_platform_role marks the request when it passes (core.logging_config.mark_platform_gated). The
-mark holds the request's own audit correlation id, which RequestContextMiddleware makes fresh for every request: a later
-request never carries it, and work the request starts (a task made with create_task, a background task) keeps it.
+core/permissions.require_platform_role, and each platform gate written by hand, marks the request when it passes
+(core.logging_config.mark_platform_gated). The mark holds the request's own audit correlation id, which
+RequestContextMiddleware makes fresh for every request: a later request never carries it, and work the request starts
+(a task made with create_task, a background task) keeps it.
 core.audit.build_entry files a marked request's row that names no barn with the platform
 (core.audit.PLATFORM_AUDIT_BARN_ID). A row that names its barn keeps it, and a request that never passed the gate, or
 failed it, files in the barn of the account that acted, as before. Rows of the actions that only platform-gated
@@ -10,14 +11,18 @@ requests write (core/audit_barn_view.PLATFORM_ONLY_ACTIONS), filed before this i
 are left out of a barn reader's ``GET /api/audit-logs``; the barn's own rows of any other name are still served.
 
 Real app and Mongo, except the test of started work: no platform route starts audited work today, so that test runs the
-real middleware, gate and entry builder in a small app of its own.
+real middleware, gate and entry builder in a small app of its own. The last test reads the source: every function that
+checks a platform role and a privileged session calls the mark, so a gate written later cannot leave it out.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextvars
+import pathlib
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from fastapi import BackgroundTasks, FastAPI
@@ -31,8 +36,8 @@ from core.permissions import require_platform_role
 from privileged_session_support import establish_privileged_session, proven
 
 BARN, OTHER = "pgate-barn", "pgate-other"
-STAFF, NOBARN, MANAGER, VET, CUSTOMER, PENDING = (
-    "pgate-staff", "pgate-nobarn", "pgate-manager", "pgate-vet", "pgate-customer", "pgate-pending")
+STAFF, NOBARN, MANAGER, VET, CUSTOMER, PENDING, PROOF = (
+    "pgate-staff", "pgate-nobarn", "pgate-manager", "pgate-vet", "pgate-customer", "pgate-pending", "pgate-proof")
 PLATFORM = audit.PLATFORM_AUDIT_BARN_ID
 
 CLAIM = {"kind": "veterinary_license", "credential_label": "Veterinary licence", "issuer": "Synthetic State Board",
@@ -59,6 +64,8 @@ def _seed(db):
         _person(VET, "veterinarian", BARN),
         _person(CUSTOMER, "horse_owner", OTHER),
         _person(PENDING, "trainer", OTHER, role_status="pending_review"),
+        # A barn role that is not admin or manager, with a platform role: the push proof lets it through on the latter.
+        _person(PROOF, "horse_owner", BARN, platform_role="super_admin"),
     ])
     db.account_memberships.insert_one({"id": f"member-{VET}", "user_id": VET, "account_id": BARN, "barn_id": BARN,
                                        "account_type": "facility", "role": "veterinarian", "role_status": "active",
@@ -85,6 +92,14 @@ def _eventually(db, **query):
     return _barns(db, **query)
 
 
+def _denials(db, uid):
+    """The barns of every permission.denied row the account caused. The gate's own row is written by a task the gate
+    schedules, so it is waited for; a route that records its 403s (core.audit_route.AuditedRoute) adds a row of its own
+    for a refusal that is not about the platform role."""
+    _eventually(db, action="permission.denied", actor_user_id=uid, resource_id={"$not": {"$regex": "^route:"}})
+    return set(_barns(db, action="permission.denied", actor_user_id=uid))
+
+
 def _served(client, headers, **params):
     got = client.get("/api/audit-logs", headers=headers, params={"limit": 200, **params})
     assert got.status_code == 200, got.text
@@ -104,11 +119,11 @@ def test_a_platform_read_is_filed_with_the_platform_and_the_barn_requests_after_
     # read of the log, and the denial of the manager's try at the platform route (a gate that fails sets no mark).
     assert _barns(db, action="audit_logs.view", actor_user_id=MANAGER) == [BARN]
     assert client.get("/api/admin/portal/me", headers=manager).status_code == 403
-    assert _eventually(db, action="permission.denied", actor_user_id=MANAGER) == [BARN]
+    assert _denials(db, MANAGER) == {BARN}
     # Staff whose session is not a proven privileged one fail the gate at its session step, and set no mark either.
     unproven = {"Authorization": "Bearer " + create_token(STAFF, "admin", BARN)}
     assert client.get("/api/admin/portal/me", headers=unproven).status_code == 403
-    assert _eventually(db, action="permission.denied", actor_user_id=STAFF) == [BARN]
+    assert _denials(db, STAFF) == {BARN}
 
 
 def test_a_platform_read_by_staff_with_no_barn_is_filed_with_the_platform_not_the_primary_barn(
@@ -213,7 +228,8 @@ def test_old_rows_of_platform_only_actions_are_not_served_to_a_barn_reader_and_t
     # matched whole: a name that shares a family with a listed one, or that a barn route also writes, is still served.
     old = ["admin.portal.me", "admin.portal.read.horses", "identity_duplicate.viewed", "admin.user.suspend",
            "provider_credential.verify"]
-    own = ["horse.created", "provider_credential.claimed", "testimonial_consent.revoked"]
+    own = ["horse.created", "provider_credential.claimed", "testimonial_consent.revoked",
+           "notifications.push.proof_send"]
     db.audit_log.insert_many([
         {"id": f"pgate-row-{n}", "action": name, "barn_id": BARN, "actor_user_id": STAFF if name in old else MANAGER,
          "resource_type": "pgate_row", "resource_id": f"pgate-res-{n}", "outcome": "success",
@@ -226,3 +242,162 @@ def test_old_rows_of_platform_only_actions_are_not_served_to_a_barn_reader_and_t
     # A platform reader is still served every row.
     everyone = _served(client, _staff(db), resource_type="pgate_row")
     assert sorted(row["action"] for row in everyone["items"]) == sorted(old + own)
+
+
+# The platform gates written by hand: each calls the same mark at the same point, once privileged_session.enforce and
+# touch_activity have passed. Each case below reaches its route's own unnamed audit row with the least it needs: the
+# batch passes and Stripe are stand-ins, and the comp's end finds the plan changed, so it writes nothing to the plan.
+
+async def _ran(*_args, **_kwargs):
+    return {"stats": {"ran": 1}}
+
+
+async def _found_it_changed(*_args, **_kwargs):
+    return None
+
+
+def _open_checkout(*_args, **_kwargs):
+    """Stripe as the resync reads it: an open Checkout with nothing paid, which the resync records as unchanged."""
+    sessions = SimpleNamespace(retrieve=lambda sid: {"id": sid, "status": "open", "payment_status": "unpaid"})
+    return SimpleNamespace(v1=SimpleNamespace(checkout=SimpleNamespace(sessions=sessions)))
+
+
+def _dunning(db, monkeypatch):
+    from routes import admin_billing_actions
+    monkeypatch.setattr(admin_billing_actions, "run_dunning_tick", _ran)
+
+
+def _comp(db, monkeypatch):
+    from core import comped_plans
+    db.subscriptions.insert_one({"id": "pgate-comp", "billing_provider": comped_plans.PROVIDER, "status": "active",
+                                 "barn_id": OTHER, "plan_tier_code": "synthetic"})
+    monkeypatch.setattr(comped_plans, "apply_end", _found_it_changed)
+
+
+def _dispute(db, monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "invoice_disputes")
+    db.dispute_cases.insert_one({"id": "pgate-case", "source": "barn_invoice", "kind": "unauthorized_payment_report",
+                                 "barn_invoice_id": "pgate-invoice", "barn_id": OTHER, "status": "open", "version": 0})
+
+
+def _resync(db, monkeypatch):
+    from routes import trainer_billing_packages
+    db.trainer_package_purchases.insert_one({"id": "pgate-purchase", "status": "pending",
+                                             "stripe_checkout_session_id": "cs_pgate"})
+    monkeypatch.setattr(trainer_billing_packages, "stripe_client", _open_checkout)
+
+
+def _no_setup(db, monkeypatch):
+    return None
+
+
+def _care(db, monkeypatch):
+    from core import provider_care_reminders
+    monkeypatch.setattr(provider_care_reminders, "run_reminder_pass", _ran)
+
+
+@pytest.mark.parametrize("route, body, status, action, setup", [
+    pytest.param("POST /api/admin/billing/dunning/tick", None, 200, "admin.billing.dunning.tick", _dunning,
+                 id="billing-authority"),
+    pytest.param("POST /api/admin/billing/comps/pgate-comp/end", {"reason": "Synthetic end for the gate test"}, 409,
+                 "admin.billing.comp.end", _comp, id="comp-authority"),
+    pytest.param("GET /api/platform/invoice-dispute-reviews/pgate-case", None, 200, "invoice.dispute_review_read",
+                 _dispute, id="dispute-closer"),
+    pytest.param("POST /api/admin/billing/trainer-package-purchases/pgate-purchase/resync", None, 200,
+                 "admin.billing.trainer_package_purchase.resync", _resync, id="trainer-package-resync"),
+    pytest.param("POST /api/admin/provider-invoices/run", None, 200, "admin.provider_invoices.automation_run",
+                 _no_setup, id="provider-invoice-run"),
+    pytest.param("POST /api/admin/care-reminders/run", None, 200, "admin.care_reminders.run", _care,
+                 id="care-reminder-run"),
+])
+def test_a_hand_written_platform_gate_that_passes_files_its_requests_unnamed_rows_with_the_platform(
+        client, isolated_app_database, monkeypatch, route, body, status, action, setup):
+    db = isolated_app_database
+    _seed(db)
+    setup(db, monkeypatch)
+    method, path = route.split(" ", 1)
+    got = client.request(method, path, json=body, headers={**_staff(db), "Idempotency-Key": uuid.uuid4().hex})
+    assert got.status_code == status, got.text
+
+    assert set(_barns(db, action=action, actor_user_id=STAFF)) == {PLATFORM}
+
+
+def test_a_hand_written_platform_gate_that_refuses_leaves_its_denial_in_the_barn(
+        client, isolated_app_database, monkeypatch):
+    """Staff whose session is not a proven privileged one hold the role but fail the billing gate at its session step,
+    before the mark: the denial stays in the barn of the account that acted. The same staff, proven, then pass it."""
+    db = isolated_app_database
+    _seed(db)
+    _dunning(db, monkeypatch)
+    unproven = {"Authorization": "Bearer " + create_token(STAFF, "admin", BARN)}
+    assert client.post("/api/admin/billing/dunning/tick", headers=unproven).status_code == 403
+    assert _denials(db, STAFF) == {BARN}
+    assert client.post("/api/admin/billing/dunning/tick", headers=_staff(db)).status_code == 200
+
+    assert set(_barns(db, action="admin.billing.dunning.tick", actor_user_id=STAFF)) == {PLATFORM}
+
+
+def test_a_push_proof_is_filed_with_the_platform_only_when_the_platform_role_let_it_through(
+        client, isolated_app_database, monkeypatch, tmp_path):
+    """A barn admin or manager may send the proof to their own device on that barn role; anyone else needs a platform
+    role and a privileged session, and only that branch is a platform gate."""
+    from core import fcm_push
+    key = tmp_path / "sa.json"
+    key.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("FCM_PROJECT_ID", "pgate-project")
+    monkeypatch.setenv("FCM_SERVICE_ACCOUNT_FILE", str(key))
+
+    async def delivered(*_args, **_kwargs):
+        return {"provider": fcm_push.PROVIDER, "http_status": 200, "provider_ok": True, "message_id_present": True}
+    monkeypatch.setattr(fcm_push, "send_message", delivered)
+    db = isolated_app_database
+    _seed(db)
+    for uid, role, letter in ((PROOF, "horse_owner", "p"), (STAFF, "admin", "s")):
+        headers = {"Authorization": "Bearer " + establish_privileged_session(db, uid, role=role)}
+        token = "cGdhdGUtcHJvb2Y:APA91bF" + letter * 120
+        assert client.post("/api/notifications/push-token", headers=headers,
+                           json={"provider": "fcm", "push_token": token, "platform": "ios"}).status_code == 200
+        sent = client.post("/api/notifications/push-proof/send-me", headers=headers)
+        assert sent.status_code == 200, sent.text
+
+    assert _barns(db, action="notifications.push.proof_send", actor_user_id=PROOF) == [PLATFORM]
+    # Staff who are also the barn's admin send it on the barn role: no platform gate ran, so it stays in the barn, and
+    # the barn's manager is served it (the action is written by barn admins too, so it is not hidden).
+    assert _barns(db, action="notifications.push.proof_send", actor_user_id=STAFF) == [BARN]
+    served = _served(client, _member(MANAGER, "barn_manager"), action="notifications.push.proof_send")
+    assert [row["actor_user_id"] for row in served["items"]] == [STAFF]
+
+
+def _own_calls(function):
+    """The names a function calls in its own body, leaving out the functions defined inside it."""
+    names, todo = set(), list(function.body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Call):
+            names.add(node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None))
+        todo.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def test_every_function_that_checks_a_platform_role_and_a_privileged_session_marks_the_request():
+    """A platform gate is a function that checks a platform role (has_platform_role) and a privileged session
+    (privileged_session.enforce or enforce_step_up). Each calls the mark, or a gate that does."""
+    backend = pathlib.Path(__file__).resolve().parents[1]
+    gates = []
+    for path in sorted(backend.rglob("*.py")):
+        if {"tests", ".venv", "site-packages", "node_modules"} & set(path.relative_to(backend).parts):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                calls = _own_calls(node)
+                if "has_platform_role" in calls and calls & {"enforce", "enforce_step_up"}:
+                    gates.append((f"{path.relative_to(backend)}:{node.lineno} {node.name}", node.name, calls))
+    marking = {"mark_platform_gated"} | {name for _, name, calls in gates if "mark_platform_gated" in calls}
+
+    assert {name for _, name, _ in gates} >= {
+        "require_platform_role", "_require_platform_billing_authority", "_require_comp_authority",
+        "require_platform_closer", "platform_close_dispute", "resync_purchase_from_stripe", "run_automation_now",
+        "run_now", "send_push_proof_to_self"}
+    assert [where for where, _, calls in gates if not calls & marking] == []

@@ -1738,8 +1738,10 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             # proof goes only to the caller's own registered device
             # (privileged_session.VERDICT_ONLY_PLATFORM_BRANCHES).
             from core import privileged_session
+            from core.logging_config import mark_platform_gated
             privileged_session.enforce(user)
             privileged_session.touch_activity(user)
+            mark_platform_gated()  # this request passed a platform gate: its unnamed audit rows go to the platform
         token_doc = await db[PUSH_TOKEN_COLLECTION].find_one(
             {"user_id": user["id"], "enabled": True},
             sort=[("updated_at", -1)],

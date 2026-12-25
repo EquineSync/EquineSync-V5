@@ -46,6 +46,7 @@ from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core import platform_authority
 from core import privileged_session
+from core.logging_config import mark_platform_gated
 from core.permissions import has_platform_role
 from core.minor_safety import (
     DECISION_ALLOW,
@@ -1586,6 +1587,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, f"Platform billing authority required ({', '.join(roles)}).")
         privileged_session.enforce(user)  # P01-D (D-03)
         privileged_session.touch_activity(user)
+        mark_platform_gated()  # this request passed a platform gate: its unnamed audit rows go to the platform
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): financial repair, step-up
         purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         if not purchase:

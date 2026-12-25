@@ -730,6 +730,8 @@ def build_router(*, db, get_current_user, payment_guard):
             raise HTTPException(403, 'A platform billing role is required')
         privileged_session.enforce(user)  # P01-D (D-03): an MFA-proven platform session
         privileged_session.touch_activity(user)
+        from core.logging_config import mark_platform_gated
+        mark_platform_gated()  # this request passed a platform gate: its unnamed audit rows go to the platform
 
     @router.get("/platform/invoice-dispute-reviews")
     async def dispute_reviews(response: Response, user=Depends(get_current_user)):

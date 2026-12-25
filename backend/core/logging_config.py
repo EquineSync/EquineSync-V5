@@ -32,8 +32,9 @@ request_id_var: contextvars.ContextVar = contextvars.ContextVar("request_id", de
 # a header: X-Request-ID is chosen by the caller, which is fine for logs, but in an audit row it would let a caller
 # link its own rows to someone else's request.
 audit_correlation_var: contextvars.ContextVar = contextvars.ContextVar("audit_correlation_id", default=None)
-# The audit correlation id of a request that passed core.permissions.require_platform_role (mark_platform_gated). A row
-# such a request writes that names no barn is filed with the platform (core.audit.build_entry). It holds the
+# The audit correlation id of a request that passed a platform gate (mark_platform_gated, which
+# core.permissions.require_platform_role and each hand-written platform gate call when they pass). A row such a request
+# writes that names no barn is filed with the platform (core.audit.build_entry). It holds the
 # request's own correlation id, never a flag, so it needs no clearing: RequestContextMiddleware makes a fresh id for
 # every request, a mark left by an earlier request on the same task never matches the next one's, and outside a request
 # there is no id to mark. Work the request starts keeps it: a background task runs in the request's context, and a task
@@ -92,7 +93,9 @@ def set_user_context(user_id=None, barn_id=None, role=None) -> None:
 
 
 def mark_platform_gated() -> None:
-    """Mark the current request as one that passed the platform-role gate (platform_gated_var). Never raises."""
+    """Mark the current request as one that passed a platform gate (platform_gated_var). Every platform gate calls this
+    once it passes, after privileged_session.enforce and touch_activity; a gate that refuses never reaches it. Never
+    raises."""
     try:
         correlation = audit_correlation_var.get()
         if correlation is not None:
@@ -102,7 +105,7 @@ def mark_platform_gated() -> None:
 
 
 def platform_gated() -> bool:
-    """True in a request that passed the platform-role gate, and in work that request started."""
+    """True in a request that passed a platform gate, and in work that request started."""
     correlation = audit_correlation_var.get()
     return correlation is not None and platform_gated_var.get() == correlation
 

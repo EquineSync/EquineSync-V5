@@ -55,11 +55,12 @@ ROWS_HIDDEN_FROM_BARN = (
     {"action": "provider_service_menu.request_closed"},
 )
 
-# Actions that only a request that passed the platform-role gate (core/permissions.require_platform_role) writes, each
-# with no barn named. Such a row is filed with the platform now (core.audit.build_entry); one written before that was
-# filed in the barn of the account that acted, and is left out of a barn reader's query. Exact names only: a name that
-# any other route also writes is not listed (testimonial_consent.revoked, written by staff and by the person it names,
-# is one).
+# Actions that only a request that passed a platform gate writes (core/permissions.require_platform_role, or a gate
+# that calls core.logging_config.mark_platform_gated), each with no barn named. Such a row is filed with the platform
+# now (core.audit.build_entry); one written before that was filed in the barn of the account that acted, and is left
+# out of a barn reader's query. Exact names only: a name that any other route also writes is not listed. Two are not:
+# testimonial_consent.revoked (written by staff and by the person it names) and notifications.push.proof_send (a barn
+# admin or manager may send the proof to their own device without a platform role).
 PLATFORM_ONLY_ACTIONS = frozenset({
     # Admin portal reads.
     "admin.portal.me", "admin.platform_roles.listed",
@@ -81,7 +82,7 @@ PLATFORM_ONLY_ACTIONS = frozenset({
     "testimonial_consent.requested", "testimonial_consent.withdrawn",
     "owner_digest.pass", "owner_weekly_recap.pass", "provider_dormancy.pass", "referral.trigger_pass",
     "provider_succession.handover_pass",
-    "notifications.sms.proof_send", "notifications.push.proof_send",
+    "notifications.sms.proof_send",
     "admin.docusign.sign_in_checked", "admin.pilot_close_scorecard.read",
     *("admin.user." + name for name in ("approve", "reject", "request_info", "suspend", "reactivate")),
 })
