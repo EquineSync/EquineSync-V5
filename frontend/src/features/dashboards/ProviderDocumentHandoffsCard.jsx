@@ -5,6 +5,7 @@ import { Card } from "../../components/Primitives";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { PURPOSE_LABEL } from "../../components/DocumentHandoffsReceived";
 import useProviderRecipients, { nameable, personLabel } from "./useProviderRecipients";
+import { newRequestId } from "../../lib/recordWrites";
 
 // FF-26-R006, the provider's side: hand chosen documents on a shared horse to named people, with what they are for
 // (routes/provider_documents.py, core/provider_document_handoffs.py). Making a handoff needs the document uploads
@@ -195,6 +196,10 @@ function HandoffForm({ scope, horses, messagingGranted, recipients, onCreated, o
   const [to, setTo] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  // One request id per form contents: the same choices sent again (after an answer was lost, say) carry the same id,
+  // so the server answers from the handoff it stored and tells nobody twice. Any change, or a saved handoff, starts a
+  // new one.
+  const attempt = useRef(null);
   const readDocuments = async (id) => {
     const mine = ++docsRead.current;
     if (!id) { setOnHorse(null); return; }
@@ -219,11 +224,14 @@ function HandoffForm({ scope, horses, messagingGranted, recipients, onCreated, o
     event.preventDefault();
     if (!ready || busy) return;
     const current = scope.capture();
+    const contents = JSON.stringify([horseId, chosen, to, purpose, note.trim()]);
+    if (attempt.current?.contents !== contents) attempt.current = { contents, id: newRequestId() };
     setBusy(true); setError(null);
     try {
       const { data } = await api.post(HANDOFFS, { horse_id: horseId, document_ids: chosen, recipient_user_ids: to, purpose,
-        purpose_note: note.trim() || null }, scope.requestConfig);
+        purpose_note: note.trim() || null, request_id: attempt.current.id }, scope.requestConfig);
       if (!current()) return;
+      attempt.current = null;
       onCreated(data);
       setHorseId(""); setChosen([]); setPurpose(""); setNote(""); setTo([]); readDocuments("");
       toast.success(`Documents handed off for ${data?.horse_name || "the horse"}.`);

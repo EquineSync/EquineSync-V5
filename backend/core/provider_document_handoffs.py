@@ -39,11 +39,14 @@ its people, and no id of any of them.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from core import provider_documents as pdocs
 from core import provider_features
@@ -108,8 +111,38 @@ def ended_view(row: Dict[str, Any]) -> Dict[str, Any]:
     return view
 
 
+# A create sent again with the same request id (its answer was lost, say) is answered from the handoff the first one
+# stored, and tells nobody again. The key is the provider's and the request id's, kept as the row's _id, so two sends
+# racing each other meet at the insert. The same id on a different handoff is refused.
+REPLAYED = "replayed_openable"
+OTHER_REQUEST = "That request id belongs to a different handoff."
+
+
+def _request_key(user: Dict[str, Any], request_id: Optional[str]) -> Optional[str]:
+    if not request_id:
+        return None
+    raw = json.dumps(["document_handoff", user.get("id"), request_id], separators=(",", ":"))
+    return "pdh_req_" + hashlib.sha256(raw.encode()).hexdigest()
+
+
+async def _prior(db, key: str, user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    return await db[COLLECTION].find_one({"_id": key, "provider_user_id": user.get("id")}, {"_id": 0})
+
+
+async def _replayed(db, prior: Dict[str, Any], user: Dict[str, Any], asked: Dict[str, Any]) -> Dict[str, Any]:
+    """The stored handoff a replay is answered with, and how many of its documents still open (as the list counts
+    them); a 409 when the same request id named a different handoff."""
+    if any(prior.get(k) != v for k, v in asked.items()):
+        raise HTTPException(409, OTHER_REQUEST)
+    ids = prior.get("document_ids") or []
+    found = await db[pdocs.COLLECTION].find({"id": {"$in": ids}, "provider_user_id": user.get("id")},
+                                            {"_id": 0}).to_list(len(ids))
+    docs = {d["id"]: d for d in found}
+    return {**prior, REPLAYED: sum(1 for did in ids if _sendable(docs.get(did), prior))}
+
+
 async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[str], recipient_user_ids: List[str],
-                 purpose: str, purpose_note: Optional[str]) -> Dict[str, Any]:
+                 purpose: str, purpose_note: Optional[str], request_id: Optional[str] = None) -> Dict[str, Any]:
     if purpose not in PURPOSES:
         raise HTTPException(422, f"purpose must be one of: {', '.join(PURPOSES)}")
     note = (purpose_note or "").strip() or None
@@ -122,6 +155,11 @@ async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[
     # The grant, the horse and the permitted recipients, from the messaging rule.
     scope = await pm.recipients_for_horse(db, user, horse_id)
     horse = scope["horse"]
+    key = _request_key(user, request_id)
+    asked = {"horse_id": horse["id"], "document_ids": doc_ids, "recipient_user_ids": to_ids, "purpose": purpose,
+             "purpose_note": note}
+    if key and (prior := await _prior(db, key, user)) is not None:
+        return await _replayed(db, prior, user, asked)
     allowed = set(scope["recipient_ids"])
     if any(uid not in allowed for uid in to_ids):
         raise HTTPException(403, "A recipient is not connected to this horse.")
@@ -147,7 +185,7 @@ async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[
             raise HTTPException(409, "This document has no stored file to hand off.")
     ts = _now()
     doc = {
-        "id": f"pdh_{uuid.uuid4().hex[:24]}",
+        "id": f"pdh_{key[8:32] if key else uuid.uuid4().hex[:24]}",
         "provider_user_id": user.get("id"),
         "provider_name": user.get("full_name") or user.get("email"),
         "horse_id": horse["id"], "horse_name": horse.get("name"), "barn_id": horse.get("barn_id"),
@@ -156,7 +194,19 @@ async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[
         "status": STATUS_ACTIVE, "created_at": ts, "withdrawn_at": None,
         "history": [{"at": ts, "event": "handed_off", "actor_user_id": user.get("id")}],
     }
-    await db[COLLECTION].insert_one(dict(doc))
+    try:
+        await db[COLLECTION].insert_one({**doc, "_id": key} if key else dict(doc))
+    except DuplicateKeyError:
+        if not key:
+            raise
+        prior = await _prior(db, key, user)   # the other send of this request stored it first, and told its readers
+        if prior is None:
+            raise
+        return await _replayed(db, prior, user, asked)
+    # Each named recipient who can read it is told, in the app and by email (core/document_handoff_notices). That
+    # never raises, so the handoff stands whatever a notice or an email does.
+    from core import document_handoff_notices  # call time: it imports this module
+    await document_handoff_notices.tell(db, doc, user)
     return doc
 
 
