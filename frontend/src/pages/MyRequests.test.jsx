@@ -54,7 +54,7 @@ test('with the switch off (404) there is nothing to show, and a failure says so 
   unmount();
   byUrl(()=>Promise.reject({response:{status:500}}),off);
   open();
-  expect(await screen.findByTestId('my-requests-failed')).toHaveTextContent('Try again');
+  expect(await screen.findByTestId('my-requests-failed')).toHaveTextContent('Try Again');
   expect(screen.queryByTestId('clinical-receipts-failed')).toBeNull();   // the clinical switch off says nothing
 });
 

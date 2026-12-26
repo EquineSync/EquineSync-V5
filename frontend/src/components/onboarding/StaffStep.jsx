@@ -138,7 +138,7 @@ const StaffStep = ({ onAnyChange }) => {
                 testid="staff-role" options={ROLE_OPTIONS} />
         <div className="md:col-span-3">
           <button disabled={editor.disabled} className="btn-primary inline-flex items-center gap-2" data-testid="staff-invite">
-            <Send className="w-4 h-4" /> {editor.busy ? "Sending…" : "Send invitation"}
+            <Send className="w-4 h-4" /> {editor.busy ? "Sending…" : "Send Invitation"}
           </button>
         </div>
         </fieldset>
@@ -149,7 +149,7 @@ const StaffStep = ({ onAnyChange }) => {
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-4 h-4 text-equine-clay mt-0.5 flex-shrink-0" />
             <div className="flex-1 min-w-0">
-              <div className="text-sm text-equine-clay font-medium mb-1">Invite link available</div>
+              <div className="text-sm text-equine-clay font-medium mb-1">Invite Link Available</div>
               <div className="text-sm text-equine-inkMuted mb-2">
                 Email delivery is not available for this invite. Copy this secure accept link and share it directly with{" "}
                 <strong className="text-equine-ink">{lastDevLink.email}</strong>:

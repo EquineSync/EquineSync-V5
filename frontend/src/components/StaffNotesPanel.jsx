@@ -99,15 +99,15 @@ export default function StaffNotesPanel({ horseId, userId, role, className = "" 
   const mayChange = (note) => note.written_by?.user_id === userId || MANAGEMENT.has(role);
   return (
     <Card id="staff-notes" className={className} data-testid="staff-notes">
-      <div className="label-eyebrow mb-1">Staff only</div>
-      <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><LockKeyhole className="w-5 h-5 text-equine-lilac" /> Staff notes (the owner never sees these)</h3>
+      <div className="label-eyebrow mb-1">Staff Only</div>
+      <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><LockKeyhole className="w-5 h-5 text-equine-lilac" /> Staff Notes (the owner never sees these)</h3>
       <p className="text-sm text-equine-inkMuted mt-1 mb-3">Care notes are the owner's to read. Write here only what the barn keeps from the owner.</p>
       {state.failed && <div className="mb-3"><p className="text-sm text-equine-inkMuted" role="status">Staff notes could not be loaded. They are not shown, not missing.</p>
-        <button type="button" className="text-sm text-equine-ink underline" onClick={load}>Try loading staff notes again</button></div>}
+        <button type="button" className="text-sm text-equine-ink underline" onClick={load}>Try Loading Staff Notes Again</button></div>}
       {state.rows && <form onSubmit={write} className="mb-4 space-y-2" data-testid="staff-note-form">
         <label className="block"><div className="label-eyebrow mb-1.5">New staff note</div>
           <textarea className={input} rows={2} maxLength={2000} value={draft} disabled={busy} onChange={(e) => setDraft(e.target.value)} data-testid="staff-note-text" /></label>
-        <button type="submit" className="btn-primary disabled:opacity-40" disabled={busy || !draft.trim()} data-testid="staff-note-save">Save staff note</button>
+        <button type="submit" className="btn-primary disabled:opacity-40" disabled={busy || !draft.trim()} data-testid="staff-note-save">Save Staff Note</button>
       </form>}
       <p className={message ? "text-sm text-equine-ink mb-3" : "sr-only"} role="status" data-testid="staff-note-message">{message}</p>
       {state.rows && state.rows.length === 0 && <p className="text-sm text-equine-inkMuted" role="status">No staff notes for this horse.</p>}

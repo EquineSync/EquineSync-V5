@@ -136,31 +136,31 @@ test("a request whose renewal the server refuses ends at sign-in, and is not sen
 async function decide() {
   render(<StaffTemporaryRequests horses={[{ id: "fern", name: "Fern", barn_id: "b1" }]} />);
   fireEvent.change(screen.getByLabelText("Horse"), { target: { value: "fern" } });
-  fireEvent.click(screen.getByRole("button", { name: "View pending requests" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Review request" }));
+  fireEvent.click(screen.getByRole("button", { name: "View Pending Requests" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Review Request" }));
   const form = screen.getByRole("form", { name: "Decide temporary service request" });
   fireEvent.change(within(form).getByLabelText("Decision"), { target: { value: "approve" } });
   fireEvent.change(within(form).getByLabelText("Approved arrangement"), { target: { value: "Use east aisle" } });
   return form;
 }
 
-test("a decision refused with a 401: one renewal, nothing sent again, and Record decision records it once more", async () => {
+test("a decision refused with a 401: one renewal, nothing sent again, and Record Decision records it once more", async () => {
   signIn(staff);
   listed = [pending];
   const refreshing = renewal(renewed);
   serve((config, n) => { if (n === 1) throw unauthorized(config); listed = [approved]; return answer(config, approved); });
   const form = await decide();
-  const pressed = within(form).getByRole("button", { name: "Record decision" });
+  const pressed = within(form).getByRole("button", { name: "Record Decision" });
   pressed.focus();
   // A browser drops focus from the button when its fieldset is disabled for the send. jsdom keeps it there, and blur()
   // does nothing to a disabled button, so focus leaves it just before the press, as it would just after.
   act(() => pressed.blur());
   fireEvent.submit(form);
   expect(document.body).toHaveFocus();
-  expect(await screen.findByText("Your sign-in was renewed and the decision was not recorded. Select Record decision again.")).toBeInTheDocument();
+  expect(await screen.findByText("Your sign-in was renewed and the decision was not recorded. Select Record Decision again.")).toBeInTheDocument();
   expect(refreshing).toHaveBeenCalledTimes(1);
   expect(writes).toHaveLength(1);
-  const button = screen.getByRole("button", { name: "Record decision" });
+  const button = screen.getByRole("button", { name: "Record Decision" });
   await waitFor(() => expect(button).toHaveFocus());
   expect(within(form).getByLabelText("Approved arrangement")).toHaveValue("Use east aisle");
   fireEvent.submit(form);

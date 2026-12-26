@@ -321,9 +321,9 @@ describe('the move expects the person the task had when the form opened',()=>{
     expect(api.post.mock.calls[0][1].expected_assignee_user_id).toBe('groom-1');
     expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent('This task was moved since you opened it; reload it.');
     expect(screen.getByTestId('reassign-hay-reason')).toHaveValue('Covering');   // the form stays open
-    expect(screen.getByTestId('reassign-hay-send')).toHaveTextContent('Try again');
+    expect(screen.getByTestId('reassign-hay-send')).toHaveTextContent('Try Again');
   });
-  test('after a 409, the board read again is shown, and only Try again sends the task as it is now',async()=>{
+  test('after a 409, the board read again is shown, and only Try Again sends the task as it is now',async()=>{
     api.post.mockImplementationOnce(()=>refuse(409,STALE))
       .mockImplementationOnce(()=>Promise.resolve({data:{task:{},reassignment:{id:'trs_5'},replayed:false}}));
     await show();await openForm();
@@ -416,10 +416,10 @@ describe('a form outlives its card',()=>{
 });
 
 describe('the staff list',()=>{
-  test('a failed read says so, lists only roles, and Try again reads it again',async()=>{
+  test('a failed read says so, lists only roles, and Try Again reads it again',async()=>{
     staffAnswer=()=>Promise.reject({response:{status:500}});
     await show();await openForm();
-    expect(screen.getByTestId('reassign-hay-staff-failed')).toHaveTextContent('The staff list could not be loaded, so only staff roles are listed. Try again');
+    expect(screen.getByTestId('reassign-hay-staff-failed')).toHaveTextContent('The staff list could not be loaded, so only staff roles are listed. Try Again');
     const people=()=>Array.from(screen.getByTestId('reassign-hay-target').querySelectorAll('option')).filter(o=>o.value.startsWith('person:'));
     expect(people()).toEqual([]);
     staffAnswer=()=>Promise.resolve({data:STAFF});

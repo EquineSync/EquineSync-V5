@@ -140,7 +140,7 @@ function MyReviews({ areas, round }) {
   const mine = read.rows;
   return (
     <div className="mb-4" data-testid="staff-reviews-mine">
-      <div className="label-eyebrow-muted mb-2">My performance reviews</div>
+      <div className="label-eyebrow-muted mb-2">My Performance Reviews</div>
       {!mine ? <Unread read={read} what="Reviews shared with you" testid="staff-reviews-mine" onRetry={load} />
         : mine.length === 0 ? <div className="text-sm text-equine-inkMuted">No reviews have been shared with you.</div>
         : mine.map((r) => (
@@ -233,7 +233,7 @@ function Manage({ caps, round, busy, act }) {
 
   return (
     <div data-testid="staff-reviews-manage">
-      <div className="label-eyebrow-muted mb-2">Performance reviews</div>
+      <div className="label-eyebrow-muted mb-2">Performance Reviews</div>
       {staffRead.status !== "refused" && staffRead.status !== "signedOut" && (
         <div className="flex flex-wrap gap-2 items-end mb-3">
           <label className="text-sm text-equine-inkMuted">Staff member
@@ -243,7 +243,7 @@ function Manage({ caps, round, busy, act }) {
             </select>
           </label>
           <button type="button" className="btn-secondary" disabled={!subject || busy} onClick={() => setForm(blank(subject))}
-            data-testid="staff-review-new">Write a review</button>
+            data-testid="staff-review-new">Write a Review</button>
         </div>
       )}
       <Unread read={staffRead} what="Staff members you review" testid="staff-reviews-staff" onRetry={loadStaff} />
@@ -286,7 +286,7 @@ function Manage({ caps, round, busy, act }) {
             </label>
           )}
           <div className="flex gap-2">
-            <button type="submit" className="btn-primary" disabled={busy} data-testid="staff-review-save">Save draft</button>
+            <button type="submit" className="btn-primary" disabled={busy} data-testid="staff-review-save">Save Draft</button>
             <button type="button" className="btn-secondary" onClick={() => setForm(null)}>Cancel</button>
           </div>
         </form>
@@ -320,9 +320,9 @@ function Manage({ caps, round, busy, act }) {
                 {r.state === "shared" && canAct && <>
                   {r.can_set_visibility && <button type="button" className="btn-secondary" disabled={busy} data-testid={`staff-review-visibility-${r.id}`}
                     onClick={() => visible(r, !r.visible_to_employee)}>
-                    {r.visible_to_employee ? `Hide from ${r.subject_name}` : `Make visible to ${r.subject_name}`}</button>}
+                    {r.visible_to_employee ? `Hide From ${r.subject_name}` : `Make Visible to ${r.subject_name}`}</button>}
                   {r.can_set_visibility && <button type="button" className="btn-secondary" disabled={busy} data-testid={`staff-review-replace-${r.id}`}
-                    onClick={() => { setSubject(r.subject_user_id); setForm(blank(r.subject_user_id, r.id)); }}>Write a replacement</button>}
+                    onClick={() => { setSubject(r.subject_user_id); setForm(blank(r.subject_user_id, r.id)); }}>Write a Replacement</button>}
                 </>}
               </div>
             </div>

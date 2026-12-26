@@ -1,7 +1,7 @@
 // FF-21-R003 follow-up, on the board itself: a task held by a staff role (no person) that another lead moves to
 // another role while this lead's form is open. The move carries the role the board showed when the form opened
 // (expected_assignee_role), so the server's stale check refuses it (core/care_task_reassignment.py); the board is read
-// again and shows the role the task has now, and only "Try again" sends the move from there.
+// again and shows the role the task has now, and only "Try Again" sends the move from there.
 import React from 'react';
 import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
@@ -76,10 +76,10 @@ test('a poll that shows another lead changed the role does not change what the m
   expect(api.post.mock.calls[0][1].expected_assignee_user_id).toBeNull();
   expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent('This task was moved since you opened it; reload it.');
   expect(screen.getByTestId('reassign-hay-reason')).toHaveValue('Students cover');   // the form stays open
-  expect(screen.getByTestId('reassign-hay-send')).toHaveTextContent('Try again');
+  expect(screen.getByTestId('reassign-hay-send')).toHaveTextContent('Try Again');
 });
 
-test('after the 409 the board is read again and shows the new role, and only Try again sends the move from it',async()=>{
+test('after the 409 the board is read again and shows the new role, and only Try Again sends the move from it',async()=>{
   api.post.mockImplementationOnce(()=>Promise.reject({response:{status:409,data:{detail:STALE}}}))
     .mockImplementationOnce(()=>Promise.resolve({data:{task:{},reassignment:{id:'trs_2'},replayed:false}}));
   await show();await openForm();

@@ -1,7 +1,7 @@
 // FF-21-R003 follow-up: the move also names the staff role the task had when the form opened (expected_assignee_role),
 // beside the person. A task held by a role has no person, so the role is what lets the server's stale check
 // (core/care_task_reassignment.py) see that another lead moved it. A board read while the form is open never changes
-// what the move expects; after the server's 409, only "Try again" takes the task as the board now shows it.
+// what the move expects; after the server's 409, only "Try Again" takes the task as the board now shows it.
 import React from 'react';
 import {act,fireEvent,render,screen} from '@testing-library/react';
 jest.mock('../../lib/api',()=>({api:{get:jest.fn(),post:jest.fn()}}));
@@ -73,7 +73,7 @@ test('a task with a person and a role expects both',async()=>{
   expect(bodies()[0].expected_assignee_role).toBe('groom');
 });
 
-test('after the stale 409 the form stays open with the server\'s words, and Try again names the role the board now shows',async()=>{
+test('after the stale 409 the form stays open with the server\'s words, and Try Again names the role the board now shows',async()=>{
   api.post.mockImplementationOnce(()=>refuse(409,STALE)).mockImplementationOnce(landed);
   const {onChanged,boardNowShows}=mount();
   await openForm();
@@ -81,7 +81,7 @@ test('after the stale 409 the form stays open with the server\'s words, and Try 
   await send();
   expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent(WORDS);
   expect(screen.getByTestId('reassign-hay-reason')).toHaveValue('Students cover');
-  expect(screen.getByTestId('reassign-hay-send')).toHaveTextContent('Try again');
+  expect(screen.getByTestId('reassign-hay-send')).toHaveTextContent('Try Again');
   expect(onChanged).toHaveBeenCalledTimes(1);   // the board is read again
   boardNowShows({...byRole,assignee_role:'trainer'});
   expect(api.post).toHaveBeenCalledTimes(1);   // the board's new row sends nothing by itself
@@ -117,7 +117,7 @@ test('a resend after no clear answer names the same role and carries the same id
   expect(bodies()[1].client_reassign_id).toBe(bodies()[0].client_reassign_id);
 });
 
-test('a Try again that gets no clear answer is resent from the role it was sent from',async()=>{
+test('a Try Again that gets no clear answer is resent from the role it was sent from',async()=>{
   api.post.mockImplementationOnce(()=>refuse(409,STALE))
     .mockImplementationOnce(()=>Promise.reject(new Error('Network Error'))).mockImplementationOnce(landed);
   const {boardNowShows}=mount();
@@ -125,7 +125,7 @@ test('a Try again that gets no clear answer is resent from the role it was sent 
   fill('role:working_student','Students cover');
   await send();
   boardNowShows({...byRole,assignee_role:'trainer'});
-  await send();   // Try again, from the trainer role; no clear answer
+  await send();   // Try Again, from the trainer role; no clear answer
   boardNowShows({...byRole,assignee_role:'barn_manager'});
   await send();   // the same move again
   expect(bodies().map(body=>body.expected_assignee_role)).toEqual(['groom','trainer','trainer']);
