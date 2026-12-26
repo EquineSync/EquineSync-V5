@@ -89,7 +89,7 @@ export default function TrainingLogDraft({ horseId, fill }) {
       <textarea className="w-full" rows={3} maxLength={6000} value={words} onChange={e => setWords(e.target.value)}
         placeholder="Flatwork 40 min, worked on transitions…" />
     </label>
-    <button type="button" disabled={busy || words.trim().length < 3} onClick={draft}>{busy ? "Drafting…" : "Draft the form"}</button>
+    <button type="button" disabled={busy || words.trim().length < 3} onClick={draft}>{busy ? "Drafting…" : "Draft the Form"}</button>
     <p className="text-sm">A young rider's name is left out of what is sent. Nothing is saved until you save the session.</p>
     {message && <p role="status">{message}</p>}
   </div>;

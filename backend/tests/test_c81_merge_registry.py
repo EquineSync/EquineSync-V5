@@ -50,6 +50,7 @@ NOT_HORSE_RECORDS = {
     # Finance stores rider-party designations, versioned estimates and command receipts.
     # Horse IDs from Training entries are used to calculate fees and omitted from the stored lines.
     "event_estimate_designations", "event_estimate_shares", "event_estimate_commands",
+    "event_estimate_expiry_emails",   # one row per expiry notice: whether it was emailed
     "owner_record_invitations",   # core/owner_record_links: keyed by the owner record, never by a horse
     # core/facility_maintenance: its teams, routes, visits, contacts and memberships hold no horse; the module names a
     # horse id only to fence the incident a ticket links to (FD-27, #1705).

@@ -190,7 +190,7 @@ function GrantForm({ entry, onWrite, onChanged }) {
   };
 
   return (
-    <form className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-free-periods-grant"
+    <form className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-free-periods-grant"
           onSubmit={(event) => event.preventDefault()}>
       <div className="text-[14px] text-equinesync-graphite mb-1">Give a Free Period</div>
       <div className="text-[14px] text-equinesync-graphite/70 mb-3">
@@ -275,7 +275,7 @@ function SetUpForm({ entry, onWrite, onChanged }) {
   };
 
   return (
-    <form className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-free-periods-set-up"
+    <form className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-free-periods-set-up"
           onSubmit={(event) => event.preventDefault()}>
       <div className="text-[14px] text-equinesync-graphite mb-1">Set Up Account</div>
       <div className="text-[14px] text-equinesync-graphite/70 mb-3">
@@ -473,7 +473,7 @@ function Record({ id, writer, writes, onWrite, changes, onChanged, onClose }) {
   const td = "px-3 py-2 text-[14px] text-equinesync-graphite/85 align-top";
 
   return (
-    <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-free-periods-detail">
+    <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-free-periods-detail">
       <div className="flex items-center justify-between mb-2">
         <h2 ref={title} tabIndex={-1} className="text-[14px] font-medium text-equinesync-graphite outline-none">
           {period ? `${planLabel(period.plan_tier_code)} · ${holderOf(period)}` : id}
@@ -575,7 +575,7 @@ export default function FreePeriodsTab({ writes, onWrite, changes, onChanged }) 
 
   if (list?.off) {
     return (
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 text-[14px] text-equinesync-graphite/85"
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 text-[14px] text-equinesync-graphite/85"
            data-testid="admin-billing-free-periods-off">
         Free periods are switched off on this server (FINANCE_FEATURES=free_period). Nothing here can be read or given.
       </div>
@@ -587,10 +587,10 @@ export default function FreePeriodsTab({ writes, onWrite, changes, onChanged }) 
 
   return (
     <div data-testid="admin-billing-free-periods">
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[180px]">
           <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1" htmlFor="free-period-state">State</label>
-          <select id="free-period-state" value={state} className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
+          <select id="free-period-state" value={state} className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
                   onChange={(event) => { setPages([null]); setState(event.target.value); }}>
             {STATES.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
           </select>
@@ -623,7 +623,7 @@ export default function FreePeriodsTab({ writes, onWrite, changes, onChanged }) 
       {!list && <div className="text-[14px] text-equinesync-graphite/70 mb-4">Loading…</div>}
 
       {list && !list.error && (
-        <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden mb-4">
+        <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden mb-4">
           {items.length === 0 ? (
             <div className="p-10 text-center text-[14px] text-equinesync-graphite/70">No free periods match.</div>
           ) : (

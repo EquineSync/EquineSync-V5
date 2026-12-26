@@ -140,7 +140,7 @@ test.each([
   expect(screen.queryByText(/USD 300|Former vet|Private instructions/)).toBeNull();
   expect(screen.queryByText(/^authorized$/i)).toBeNull();
   expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Set authorization" }));
+  fireEvent.click(screen.getByRole("button", { name: "Set Authorization" }));
   expect(screen.getByTestId("emergency-authorization-amount")).toHaveValue("");
 });
 
@@ -161,7 +161,7 @@ test("with the switch on, a setter no longer named reads as such, and nothing se
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No Authorization Record on file");
   expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
   expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
-  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Set authorization");
+  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Set Authorization");
 });
 
 // FF-10-R009: a failed read says the authorization may still be on file; a refusal or the editor's own context change

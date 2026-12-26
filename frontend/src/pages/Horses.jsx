@@ -96,7 +96,7 @@ function HorseDirectory({ user }) {
               data-testid="horses-add-btn"
               className="btn-primary inline-flex items-center gap-2"
             >
-              <Plus className="w-4 h-4" /> Add horse
+              <Plus className="w-4 h-4" /> Add Horse
             </button>
           </div>
         }
@@ -111,17 +111,17 @@ function HorseDirectory({ user }) {
             placeholder="Search by name, breed, discipline…"
             value={q} onChange={(e) => setQ(e.target.value)}
             data-testid="horse-search"
-            className="flex-1 border-0 bg-transparent outline-none text-equine-ivory placeholder:text-equine-inkMuted px-0 py-1"
+            className="flex-1 border-0 bg-transparent outline-none text-equine-ink placeholder:text-equine-inkMuted px-0 py-1"
           />
         </Card>
       )}
 
       {horses.length === 0 ? (
         <Empty>
-          <div className="font-display text-2xl text-equine-ivory mb-1">No horses yet</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No horses yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add your first horse — or use guided setup to bulk-import via CSV.</div>
           <button onClick={() => setAddOpen(true)} data-testid="horses-empty-add" className="btn-primary inline-flex items-center gap-2">
-            <Plus className="w-4 h-4" /> Add first horse
+            <Plus className="w-4 h-4" /> Add First Horse
           </button>
         </Empty>
       ) : (
@@ -151,7 +151,7 @@ function HorseDirectory({ user }) {
                   )}
                 </div>
                 <div className="absolute bottom-3 left-4 right-4">
-                  <div className="font-display text-2xl text-equine-ivory leading-none">{h.name}</div>
+                  <div className="font-display text-2xl text-equine-ink leading-none">{h.name}</div>
                   <div className="text-sm text-equine-ink mt-1.5">
                     {[h.breed, h.age ? `${h.age}yrs` : null, h.height_hands ? `${h.height_hands}hh` : null]
                       .filter(Boolean).join(" · ")}
@@ -166,12 +166,12 @@ function HorseDirectory({ user }) {
                 <div className="mt-3 pt-3 hairline flex justify-between items-end">
                   <div>
                     <div className="label-eyebrow text-sm">Wellness</div>
-                    <div className="font-display text-2xl text-equine-ivory">{h.wellness_score ?? "Not recorded"}</div>
+                    <div className="font-display text-2xl text-equine-ink">{h.wellness_score ?? "Not recorded"}</div>
                   </div>
                   <div className="text-right">
                     <div className="label-eyebrow text-sm">Turnout</div>
-                    <div className="text-sm text-equine-silver">{h.turnout_group || "—"}</div>
-                    {h.turnout_schedule && <div className="text-sm text-equine-silver" data-testid={`horse-turnout-schedule-${h.id}`}>
+                    <div className="text-sm text-equine-inkMuted">{h.turnout_group || "—"}</div>
+                    {h.turnout_schedule && <div className="text-sm text-equine-inkMuted" data-testid={`horse-turnout-schedule-${h.id}`}>
                       {h.turnout_schedule === "night" ? "Night turnout" : "Day turnout"}</div>}
                   </div>
                 </div>
@@ -184,12 +184,12 @@ function HorseDirectory({ user }) {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add horse"
+        title="Add Horse"
         eyebrow="Roster"
         fields={addFields}
         transform={(payload) => newHorsePayload(payload, turnoutCaps)}
         endpoint="/horses"
-        submitLabel="Add horse"
+        submitLabel="Add Horse"
         testidPrefix="horses-add"
         onCreated={async () => { await load(); await refreshUsage(); }}
         // Phase 15.F — render the soft-warn card meter at the TOP of the

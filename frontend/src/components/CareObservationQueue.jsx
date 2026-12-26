@@ -24,7 +24,7 @@ export default function CareObservationQueue() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, []);
   if (!allowed || scope.locked) return null;
-  return <section className="mb-6 rounded-lg border border-equine-cloud bg-white p-4 text-equine-ink" aria-label="Observations to Review">
+  return <section className="mb-6 rounded-lg border border-equine-cloud bg-equine-surface p-4 text-equine-ink" aria-label="Observations to Review">
     <h2 className="font-display text-2xl">Observations to Review</h2>
     <p className="text-sm">Staff sent these from their barn walk notes. Each reaches the horse's care log, its alerts and the owner's view only when you record it. Dismissing keeps it for staff, with your reason.</p>
     {error && <p role="alert">{error}</p>}
@@ -58,7 +58,7 @@ function Proposal({ row, scope, onDone }) {
     </fieldset>
     <label className="flex items-start gap-2 mt-2"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
       I reviewed this exact passage and the horse. Record it now as a daily check; the time it was seen is not known. No task is completed and no care plan or medication changes.</label>
-    <button type="button" className="btn-primary mt-2" disabled={!checked || !status || busy} onClick={() => decide("record", { status, confirm_exact_item: true })}>Record on the horse's daily checks</button>
+    <button type="button" className="btn-primary mt-2" disabled={!checked || !status || busy} onClick={() => decide("record", { status, confirm_exact_item: true })}>Record on the Horse's Daily Checks</button>
     <label className="block mt-3">Reason to dismiss<textarea className="input-field block w-full" maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></label>
     <button type="button" className="btn-secondary mt-2" disabled={reason.trim().length < 3 || busy} onClick={() => decide("dismiss", { reason: reason.trim() })}>Dismiss</button>
     {error && <p role="alert">{error}</p>}

@@ -17,9 +17,9 @@ test("a stale preview is replaced by the current one the server returns", async 
   api.get.mockResolvedValue({ data: first });
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "preview_changed", message: "The event or its entries changed.", current } } } });
   render(<CancelPanel event={event} onChanged={jest.fn()} />);
-  fireEvent.click(screen.getByText("Cancel event"));
+  fireEvent.click(screen.getByText("Cancel Event"));
   fireEvent.change(await screen.findByLabelText("Reason"), { target: { value: "Rain" } });
-  fireEvent.click(screen.getByText("Cancel and withdraw these entries"));
+  fireEvent.click(screen.getByText("Cancel and Withdraw These Entries"));
   expect(await screen.findByText(/Late Rider/)).toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent("The event or its entries changed.");
 });
@@ -65,12 +65,12 @@ test("ride-time rows are parsed, reviewed, and only the selected matched rows ap
   fireEvent.change(screen.getByLabelText("Source"), { target: { value: "Office" } });
   fireEvent.change(screen.getByLabelText("Source version"), { target: { value: "v2" } });
   fireEvent.change(screen.getByLabelText(/Rows/), { target: { value: "Ada, Bramble, Hunter, 2026-11-14T09:10, Ring 1" } });
-  fireEvent.click(screen.getByText("Review rows"));
+  fireEvent.click(screen.getByText("Review Rows"));
   expect(await screen.findByText(/No entered pair matches — held/)).toBeInTheDocument();
   expect(screen.getByText(/was 2026-11-14T08:00 from v1/)).toBeInTheDocument();
   expect(screen.queryByLabelText("Apply row 2")).not.toBeInTheDocument();
   fireEvent.click(screen.getByLabelText("Apply row 3"));
-  fireEvent.click(screen.getByText("Apply selected rows"));
+  fireEvent.click(screen.getByText("Apply Selected Rows"));
   await waitFor(() => expect(onApplied).toHaveBeenCalled());
   expect(api.post.mock.calls[1]).toEqual(["/training-events/tev_1/ride-time-imports/trt_1/apply", expect.objectContaining({ import_version: "iv1", rows: [1] })]);
 });
@@ -104,14 +104,14 @@ test("after a stale import, only rows still matched stay selected", async () => 
   fireEvent.change(screen.getByLabelText("Source"), { target: { value: "O" } });
   fireEvent.change(screen.getByLabelText("Source version"), { target: { value: "v" } });
   fireEvent.change(screen.getByLabelText(/Rows/), { target: { value: "Ada, B, H, 2026-11-14T09:10" } });
-  fireEvent.click(screen.getByText("Review rows"));
-  fireEvent.click(await screen.findByText("Apply selected rows"));
+  fireEvent.click(screen.getByText("Review Rows"));
+  fireEvent.click(await screen.findByText("Apply Selected Rows"));
   expect(await screen.findByRole("alert")).toHaveTextContent("Entries changed.");
-  fireEvent.click(screen.getByText("Apply selected rows"));
+  fireEvent.click(screen.getByText("Apply Selected Rows"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
   expect(api.post.mock.calls[2][1]).toMatchObject({ import_version: "iv2", rows: [1] });
-  fireEvent.click(screen.getByText("Start a new import"));
-  expect(screen.getByText("Review rows")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Start a New Import"));
+  expect(screen.getByText("Review Rows")).toBeInTheDocument();
 });
 
 test("tab-separated rows keep commas in names; empty fields become empty", () => {

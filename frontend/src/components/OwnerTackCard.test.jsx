@@ -29,8 +29,8 @@ test("an owner adds tack kept at this barn and moves an item here", async () => 
   fireEvent.click(screen.getByTestId("owner-tack-add"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/owner-tack", expect.objectContaining({
     name: "Spare bridle", category: "bridle", kept_at_barn_id: "barn-1", request_id: expect.stringMatching(/^tack-/) })));
-  await waitFor(() => expect(screen.getByText("Keep at this barn")).not.toBeDisabled());  // the add has finished
-  fireEvent.click(screen.getByText("Keep at this barn"));
+  await waitFor(() => expect(screen.getByText("Keep at This Barn")).not.toBeDisabled());  // the add has finished
+  fireEvent.click(screen.getByText("Keep at This Barn"));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/owner-tack/otk_1", { version: 1, kept_at_barn_id: "barn-1" }));
 });
 

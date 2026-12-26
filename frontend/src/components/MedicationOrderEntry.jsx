@@ -44,7 +44,7 @@ const USED_COPY = "The copy the move carried is in the medication list. Nothing 
 export const withOrder = (list, order) => [order, ...(list || []).filter((o) => !order?.id || o?.id !== order.id)];
 const newRequestId = () => globalThis.crypto?.randomUUID?.() || `order-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-const FIELD = "mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink";
+const FIELD = "mt-1 w-full bg-equine-surface border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink";
 
 function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClose }) {
   const operations = answer.operations === true;
@@ -214,7 +214,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
         {times.map((t, i) => (   // a time's place in the list is its identity: nothing else names it
           <div key={i} className="flex gap-2 items-center">
             <input type="time" aria-label={`Time ${i + 1}`} value={t} disabled={busy || Boolean(waiting)} onChange={(e) => setTime(i, e.target.value)}
-              className="bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+              className="bg-equine-surface border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
             <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy || Boolean(waiting)}
               onClick={() => { setTouched(true); setTimes((all) => all.filter((_, j) => j !== i)); }}>Remove</button>
           </div>

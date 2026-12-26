@@ -2,7 +2,7 @@
 // say "Sign in again to see this." A 403 or 404 and a plain failure stay exactly as each screen has them today."
 // The read is the active prescriptions (GET /task-templates?category=medication&active=true). A 403 and no response are
 // in Medications.loadStates.test.jsx ("a refusal of the prescriptions is said in neutral words, with nothing to try
-// again", "a failed read of the prescriptions says so, and Try again reads them again").
+// again", "a failed read of the prescriptions says so, and Try Again reads them again").
 import React from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import Medications from "./Medications";
@@ -40,9 +40,9 @@ test("a 401 on the prescriptions read clears what the card showed and says to si
   const retry = held();
   templates = [() => Promise.reject({ response: { status: 500 } }), () => retry.promise];
   await act(async () => { render(<Medications />); });
-  // The failed read's line and its button are there; Try again starts the read that is held open.
+  // The failed read's line and its button are there; Try Again starts the read that is held open.
   expect(screen.getByTestId("med-prescriptions-failed")).toHaveTextContent("Active prescriptions could not be loaded");
-  await act(async () => { fireEvent.click(within(prescriptions()).getByRole("button", { name: "Try again" })); });
+  await act(async () => { fireEvent.click(within(prescriptions()).getByRole("button", { name: "Try Again" })); });
   // Just before the 401: the card says it is loading.
   expect(within(prescriptions()).getByRole("status")).toHaveTextContent("Loading…");
   expect(screen.queryByTestId("med-prescriptions-read-signed-out")).toBeNull();
@@ -56,7 +56,7 @@ test("a 401 on the prescriptions read clears what the card showed and says to si
   expect(screen.queryByTestId("med-prescriptions-refused")).toBeNull();
   expect(prescriptions()).not.toHaveTextContent("could not be loaded");
   expect(screen.queryByText("No active medication templates.")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
   expect(within(prescriptions()).queryByRole("alert")).toBeNull();
   // The card's own heading stays, the other card is as it was, and no further read is started.
   expect(within(prescriptions()).getByRole("heading", { name: "Active Prescriptions" })).toBeInTheDocument();
@@ -69,16 +69,16 @@ test("a 404 on the prescriptions read is still said in the refusal's words, as a
   templates = [() => Promise.reject({ response: { status: 404 } })];
   await act(async () => { render(<Medications />); });
   expect(screen.getByTestId("med-prescriptions-refused")).toHaveTextContent(/^Active prescriptions aren't available to you\.$/);
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
   expect(screen.queryByTestId("med-prescriptions-read-signed-out")).toBeNull();
 });
 
-test("a 500 on the prescriptions read is still 'could not be loaded' with Try again, never the sign-in line", async () => {
+test("a 500 on the prescriptions read is still 'could not be loaded' with Try Again, never the sign-in line", async () => {
   templates = [() => Promise.reject({ response: { status: 500 } })];
   await act(async () => { render(<Medications />); });
   expect(screen.getByTestId("med-prescriptions-failed")).toHaveTextContent(
     "Active prescriptions could not be loaded. Check your connection before assuming there are none.");
-  expect(within(prescriptions()).getByRole("button", { name: "Try again" })).toBeEnabled();
+  expect(within(prescriptions()).getByRole("button", { name: "Try Again" })).toBeEnabled();
   expect(screen.queryByText("No active medication templates.")).toBeNull();
   expect(screen.queryByTestId("med-prescriptions-read-signed-out")).toBeNull();
 });

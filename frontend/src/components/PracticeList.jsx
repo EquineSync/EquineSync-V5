@@ -93,7 +93,7 @@ function ReportForm({ item, media, zone, requestConfig, attempts, saving, setSav
     </label>
     {media && <PracticeFileChoice item={item} requestConfig={requestConfig} disabled={saving} selection={selection} onChange={setSelection} />}
     {message && <p role="alert" className="text-sm">{message}</p>}
-    <button type="submit" className="btn-secondary" disabled={saving || !day}>{saving ? "Saving…" : "Save report"}</button>
+    <button type="submit" className="btn-secondary" disabled={saving || !day}>{saving ? "Saving…" : "Save Report"}</button>
   </form>;
 }
 
@@ -143,8 +143,8 @@ export default function PracticeList({ riderId, zone }) {
   return <section aria-label="Practice List" className="mt-6" data-testid={`practice-list-${riderId}`}>
     <h3 className="font-semibold mb-3">Practice List</h3>
     <div className="flex gap-3">
-      <button type="button" className="btn-secondary" disabled={view?.loading || saving} onClick={read}>{view ? "Refresh practice list" : "Open practice list"}</button>
-      {view && <button type="button" className="underline" disabled={saving} onClick={close}>Close practice list</button>}
+      <button type="button" className="btn-secondary" disabled={view?.loading || saving} onClick={read}>{view ? "Refresh Practice List" : "Open Practice List"}</button>
+      {view && <button type="button" className="underline" disabled={saving} onClick={close}>Close Practice List</button>}
     </div>
     {view?.loading && <p role="status">Reading the practice list…</p>}
     {view?.error && <p role="alert" className="mt-2">{view.error}</p>}
@@ -156,7 +156,7 @@ export default function PracticeList({ riderId, zone }) {
           {item.ai_note && <p className="text-sm text-equine-inkMuted" data-testid={`practice-ai-note-${item.id}`}>{item.ai_note}</p>}
           <button type="button" className="underline text-sm mt-1" aria-expanded={logging === item.id} disabled={saving}
             onClick={() => { setLogging((now) => (now === item.id ? null : item.id)); setMessage(""); }}>
-            {logging === item.id ? "Cancel" : "Log practice"}
+            {logging === item.id ? "Cancel" : "Log Practice"}
           </button>
           {logging === item.id && <ReportForm media={result.private_media_enabled} item={item} zone={zone} requestConfig={requestConfig} attempts={attempts} saving={saving} setSaving={setSaving}
             onDone={() => { setLogging(null); setMessage("Practice logged."); again(); }}
