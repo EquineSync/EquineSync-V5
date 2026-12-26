@@ -145,7 +145,7 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
             <Megaphone strokeWidth={1.5} className="w-4 h-4 text-equine-lilac" />
           </div>
           <div>
-            <h3 className="font-display text-xl text-equine-ivory">New Owner Update</h3>
+            <h3 className="font-display text-xl text-equine-ink">New Owner Update</h3>
             <div className="text-sm text-equine-inkMuted">
               A note for this horse&apos;s owner. Drafts stay private until published.
             </div>
@@ -239,7 +239,7 @@ const RowBtn = ({ testid, onClick, icon: Icon, label, busy, primary }) => (
     className={`inline-flex items-center gap-1.5 !py-1.5 !px-3 text-sm rounded-lg transition-colors disabled:opacity-50 ${
       primary
         ? "btn-primary"
-        : "border border-equine-steel/40 text-equine-inkMuted hover:text-equine-ivory hover:border-equine-lilac"
+        : "border border-equine-steel/40 text-equine-inkMuted hover:text-equine-ink hover:border-equine-lilac"
     }`}
   >
     {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Icon className="w-3.5 h-3.5" />} {label}

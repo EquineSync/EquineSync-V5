@@ -52,14 +52,14 @@ export default function Owners() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             data-testid="owner-search"
-            className="flex-1 border-0 bg-transparent outline-none text-equine-ivory placeholder:text-equine-inkMuted px-0 py-1"
+            className="flex-1 border-0 bg-transparent outline-none text-equine-ink placeholder:text-equine-inkMuted px-0 py-1"
           />
         </Card>
       )}
 
       {owners.length === 0 ? (
         <Empty>
-          <div className="font-display text-2xl text-equine-ivory mb-1">No owners yet</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No owners yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add your first client to start associating horses & invoices.</div>
           <button onClick={() => setAddOpen(true)} data-testid="owners-empty-add" className="btn-primary inline-flex items-center gap-2">
             <Plus className="w-4 h-4" /> Add first owner
@@ -69,8 +69,8 @@ export default function Owners() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {filtered.map((o) => (
             <Card key={o.id} data-testid={`owner-${o.id}`}>
-              <div className="font-display text-2xl text-equine-ivory">{o.full_name}</div>
-              <div className="text-sm text-equine-silver/80 mt-1">{o.email}</div>
+              <div className="font-display text-2xl text-equine-ink">{o.full_name}</div>
+              <div className="text-sm text-equine-inkMuted/80 mt-1">{o.email}</div>
               <div className="text-sm text-equine-inkMuted mt-0.5">{o.phone}</div>
               {manages && <OwnerAccountLink ownerId={o.id} />}
             </Card>
