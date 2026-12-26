@@ -14,8 +14,12 @@ Real MongoDB, private database, the real send paths. Here:
 * an owner's own question to a visit's provider, and the provider's answer, both list for that owner;
 * only a provider's own send or an owner's question to a visit's provider is one: a sender choosing visibility
   "provider" for another message makes no provider's message;
-* it can't be replied to here, and Block isn't offered on it: POST answers one as it answers a message the thread
-  doesn't offer;
+* it can't be replied to here;
+* Block is offered on it, and blocks the provider as any member (decided 25 Dec 2026): the provider's next message to
+  the blocker is refused with the words every refused send gets, and their messages to anyone else, the barn's manager
+  included, still go, and their visit and invoice notices still reach the blocker's bell. A minor owner's guardian,
+  who reads for them, may block too. A provider who is also a trainer assigned to the blocker's horse can't be
+  blocked, as any such trainer;
 * a listing the provider shares in it (FF-27 D5, core/directory_shares) shows its card, as the directory shows it now,
   to the owner it names, and an owner it doesn't name reads nothing of it.
 """
@@ -263,27 +267,157 @@ def test_no_reply_is_offered_on_a_provider_message(on_mongo):
     on_mongo(scenario)
 
 
-def test_block_is_neither_offered_nor_accepted_on_a_provider_message(on_mongo, monkeypatch):
+REFUSED = {"code": "NO_ELIGIBLE_RECIPIENT", "message": "No one you chose can receive this message. Choose another recipient."}
+
+
+@pytest.fixture
+def blocks_on(monkeypatch):
+    from core import contact_blocks
+    monkeypatch.setattr(contact_blocks, "enabled", lambda *a, **k: True)
+    return contact_blocks
+
+
+async def refused(db, mid, to):
+    """The provider's send to ``to``, refused with the words every refused send gets, and nothing stored for it."""
+    from fastapi import HTTPException
+    try:
+        await from_vet(db, mid, to)
+    except HTTPException as caught:
+        refusal = (caught.status_code, caught.detail)
+    else:
+        refusal = "sent"
+    assert refusal == (422, REFUSED)
+    assert await db.messages.count_documents({"id": mid}) == 0
+
+
+async def goes(db, mid, to):
+    """The provider's send to ``to`` goes: stored, not refused. Returns the stored message."""
+    from fastapi import HTTPException
+    try:
+        stored = await from_vet(db, mid, to)
+    except HTTPException as caught:
+        stored = None
+        refusal = (caught.status_code, caught.detail)
+    else:
+        refusal = None
+    assert refusal is None
+    return stored
+
+
+async def blocks(app, uid, mid):
+    r = await app["call"](uid, "POST", "/api/contact-blocks", json={"conversation_id": mid, "message_id": mid})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_an_owner_blocks_a_provider_from_the_providers_message(on_mongo, blocks_on):
     async def scenario(db, app):
-        from core import contact_blocks
-        monkeypatch.setattr(contact_blocks, "enabled", lambda *a, **k: True)
-        await from_vet(db, "m-no-block", "owner")
-        # Block is offered on a message from another owner here, so blocking is on for this reader.
-        await db.messages.insert_one({"id": "m-from-peer", "barn_id": BARN, "from_user_id": "peer",
-                                      "to_user_id": "owner", "subject": "Hay", "body": "Spare bales in the loft.",
-                                      "visibility": "direct", "created_at": "2026-12-01T08:00:00+00:00",
-                                      "read": False, "read_by": []})
-        assert (await app["opens"]("owner", "m-from-peer"))["capabilities"].get("block") is True
-        opened = await app["opens"]("owner", "m-no-block")
-        assert opened and "block" not in opened["capabilities"]
+        await from_vet(db, "m-block", "owner")
+        opened = await app["opens"]("owner", "m-block")
+        assert opened and opened["capabilities"].get("block") is True
         assert all("blocked" not in m["author"] for m in opened["messages"])
+        made = await blocks(app, "owner", "m-block")
+        # The answer says it was a provider, so the screen adds that their visit and invoice updates still come.
+        assert made.get("provider") is True
+        assert made["block"]["name"] == "Val Vet" and made["block"]["in_effect"] is True
+        rows = await db[blocks_on.BLOCKS].find({}, {"_id": 0}).to_list(None)
+        assert [(r["barn_id"], r["blocker_user_id"], r["blocked_user_id"]) for r in rows] == [(BARN, "owner", "vet")]
+        again = await app["opens"]("owner", "m-block")
+        assert [m["author"].get("blocked") for m in again["messages"]] == [True]
+        listed = await app["call"]("owner", "GET", "/api/contact-blocks")
+        assert [(b["name"], b["in_effect"]) for b in listed.json()["blocks"]] == [("Val Vet", True)]
+    on_mongo(scenario)
+
+
+def test_a_blocked_providers_send_to_the_owner_is_refused_and_everyone_else_still_gets_theirs(on_mongo, blocks_on):
+    async def scenario(db, app):
+        await from_vet(db, "m-before", "owner")
+        await blocks(app, "owner", "m-before")
+        await refused(db, "m-after", "owner")
+        # One pair in one barn: the barn's manager, and a co-owner of the same horse, still hear from the provider.
+        from core import barn_scope
+        to_manager = await goes(db, "m-to-manager", "manager")
+        await goes(db, "m-to-coowner", "coowner")
+        # What was sent before the block still reads.
+        assert (await app["opens"]("owner", "m-before"))["messages"][0]["body"] == BODY
+        assert await app["lists"]("coowner", "m-to-coowner")
+        # The manager reads theirs on Messaging (management reads the barn's whole inbox) and is told of it.
+        manager = {**await db.users.find_one({"id": "manager"}, {"_id": 0}), "barn_id": BARN}
+        assert barn_scope.message_visible_to(manager, to_manager)
+        assert await told(db, "m-to-manager") == ["manager"]
+    on_mongo(scenario)
+
+
+def test_a_minor_owners_guardian_blocks_a_provider_and_still_reaches_everyone_else(on_mongo, blocks_on):
+    """A minor owner's guardian reads the provider's messages about the horse for them: the provider is offered the
+    guardian, never the minor (OFFERED). The guardian may block the provider like any owner. An outside provider's
+    message never names the minor: with the minor sender rule off, the guardian guard refuses it (it reads guardian
+    links in the sender's barn); with it on, only a trainer or barn management may name a minor."""
+    async def scenario(db, app):
+        await from_vet(db, "m-to-mom", "mom")
+        made = await blocks(app, "mom", "m-to-mom")
+        assert made.get("provider") is True and made["block"]["name"] == "Val Vet"
+        await refused(db, "m-to-mom-2", "mom")
+        for mid, to in (("m-to-owner", "owner"), ("m-to-manager", "manager")):
+            await from_vet(db, mid, to)
+    on_mongo(scenario)
+
+
+def test_unblocking_a_provider_lets_them_write_again(on_mongo, blocks_on):
+    async def scenario(db, app):
+        await from_vet(db, "m-first", "owner")
+        made = await blocks(app, "owner", "m-first")
+        await refused(db, "m-held", "owner")
+        r = await app["call"]("owner", "DELETE", f"/api/contact-blocks/{made['block']['id']}")
+        assert r.status_code == 200, r.text
+        listed = await app["call"]("owner", "GET", "/api/contact-blocks")
+        assert listed.json()["blocks"] == [], listed.text
+        await from_vet(db, "m-again", "owner")
+        assert await app["lists"]("owner", "m-again")
+    on_mongo(scenario)
+
+
+def test_a_blocked_providers_visit_and_invoice_notices_still_reach_the_owners_bell(on_mongo, blocks_on):
+    """The block's confirmation says the provider's visit and invoice updates still come. They are bell notices, not
+    messages: each is written by core/in_app_notices, the one writer of a bell row (held to it by
+    tests/test_in_app_notice_chokepoint.py), and no block is read on that path. Here the provider's group-visit notice
+    (core/provider_visit_requests.tell_owner_side) and an invoice notice shaped as routes/service_provider_payments
+    writes it both reach the owner who blocked the provider, while the provider's next message to them is refused."""
+    async def scenario(db, app):
+        from core import in_app_notices
+        from core.provider_visit_requests import tell_owner_side
+        await from_vet(db, "m-block", "owner")
+        await blocks(app, "owner", "m-block")
+        await refused(db, "m-held", "owner")
+        visit = {"id": "pvr-1", "source": {"kind": "care_group_visit"}, "provider_user_id": "vet",
+                 "provider_name": "Val Vet", "category": "dental", "horse_ids": ["h1"], "requested_by": "manager"}
+        await tell_owner_side(db, visit, "rescheduled")
+        await in_app_notices.insert_one(db, {
+            "id": "pi-1-notice", "user_id": "owner", "event_id": "pi-1", "event_type": "provider_invoice.issued",
+            "category": "billing", "title": "Invoice from Val Vet", "summary": "Val Vet sent an invoice for Comet.",
+            "link": "/billing/provider-invoices/pi-1", "link_label": "View invoice", "task_id": None,
+            "subject_horse_ids": ["h1"], "occurred_at": "2026-12-26T09:00:00+00:00", "read_at": None,
+            "created_at": "2026-12-26T09:00:00+00:00"})
+        shown = await bell(db, "owner")
+        assert "Val Vet changed when the visit happens. Open the horse to see the new time." in shown, shown
+        assert "Val Vet sent an invoice for Comet." in shown, shown
+    on_mongo(scenario)
+
+
+def test_a_provider_who_is_a_trainer_assigned_to_the_horse_cannot_be_blocked(on_mongo, blocks_on):
+    async def scenario(db, app):
+        # The provider is also a current trainer here, and the horse's trainer: the trainer rule protects them.
+        await db.account_memberships.insert_one({
+            "id": "member-vet-trainer", "user_id": "vet", "account_id": BARN, "barn_id": BARN, "account_type": "facility",
+            "role": "trainer", "role_status": "active", "membership_status": "active"})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "vet"}})
+        await from_vet(db, "m-trainer", "owner")
         r = await app["call"]("owner", "POST", "/api/contact-blocks",
-                              json={"conversation_id": "m-no-block", "message_id": "m-no-block"})
-        elsewhere = await app["call"]("owner", "POST", "/api/contact-blocks",
-                                      json={"conversation_id": "m-no-block", "message_id": "m-not-in-it"})
-        assert (r.status_code, r.json()) == (elsewhere.status_code, elsewhere.json()) == (
-            404, {"detail": "This conversation is unavailable."}), r.text
-        assert await db[contact_blocks.BLOCKS].count_documents({}) == 0
+                              json={"conversation_id": "m-trainer", "message_id": "m-trainer"})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "CONTACT_BLOCK_NOT_ALLOWED"
+        assert await db[blocks_on.BLOCKS].count_documents({}) == 0
+        await from_vet(db, "m-trainer-2", "owner")
     on_mongo(scenario)
 
 

@@ -8,6 +8,11 @@ Founder CM-02r and the lead's rulings (#1701, 24 Nov 2026):
   (core/in_app_notices.py) are not messages and still arrive, so urgent care alerts and task notices are unchanged.
 * **Never blockable:** a barn owner or manager, and a trainer who has an active agreement with the blocker or is
   assigned to the blocker's horse's care or training. Anyone else can be blocked, staff assigned to the horse included.
+* **A service provider** who wrote about the blocker's horse can be blocked like any member (decided 25 Dec 2026).
+  Their messages to the blocker stop; a minor owner's guardian, who reads for them, may block too. Their messages to
+  the barn's admins and managers never stop. Their visit, invoice, care-reminder and document handoff notices still
+  arrive: those are records of the horse's care, not conversation. A provider who is also a current trainer here with
+  an agreement or an assignment can't be blocked, as for any trainer.
 * **The check runs at send time**, from the facts as they stand: an agreement that ends makes the trainer blockable on
   the next send, and a new one stops the block applying. A block row is never rewritten by either.
 * **The blocked person sees only** the existing ``NO_ELIGIBLE_RECIPIENT`` refusal (core/provider_messaging.py). No
