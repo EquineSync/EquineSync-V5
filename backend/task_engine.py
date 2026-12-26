@@ -1024,6 +1024,8 @@ class TaskEngine:
                 require_replay_author(existing, "completed_by_user_id", user)
             # G-103: the attempt that stored it may yet fail before its status or event; finish them here too.
             finished = await self._finish_resent_completion(task, existing, tenant_id, barn_id)
+            # C58: as a resend found by the lookup does, it tells whoever its first attempt missed, and no one twice.
+            await care_dose_outcomes.after_record(self.db, task, existing, user)
             return {"task": finished, "completion": existing, "deduped": True}
 
         async def _as_duplicate(canonical_row):
