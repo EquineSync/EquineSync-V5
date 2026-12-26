@@ -165,8 +165,9 @@ def build_router(*, db, get_current_user):
 
     @router.get('/billing/guardian-access-notice')
     async def guardian_access_notice(response: Response, user=Depends(get_current_user)):
-        # Turning 18 (#1672, approved 25 Dec 2026): whether the acceptance screens tell this login, before it
-        # accepts here, that accepting can end a guardian's access. True only while billing_takeover_ends_link is on.
+        # Turning 18 (#1672): whether the acceptance screens show this login the financial-independence line (the
+        # product owner's wording of 26 Dec 2026). Only where it's true: a guardian link at this barn, since accepting
+        # here settles only this barn's links; and only while billing_takeover_ends_link is on.
         response.headers['Cache-Control'] = 'no-store'
         from core import billing_takeover
         return {'show': await billing_takeover.notice_applies(db, user_id=user['id'], barn_id=resolve_barn_id(user))}

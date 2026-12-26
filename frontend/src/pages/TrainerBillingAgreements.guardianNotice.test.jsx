@@ -1,7 +1,7 @@
-// Turning 18 (#1672): before accepting a trainer agreement, an adult rider with an active guardian link here is told
-// that accepting can end a guardian's access at this barn. Approved by the product owner on 25 December 2026, in the
-// wording recorded on #2341 (8067059827). The server says when the line is true (GET /billing/guardian-access-notice);
-// a failed read hides it.
+// Turning 18 (#1672): before accepting a trainer agreement, an adult rider whose profile has an active guardian link
+// is told that accepting affirms their financial independence, in the product owner's wording of 26 December 2026,
+// with the version's start date. The server says when the line applies (GET /billing/guardian-access-notice); a
+// failed read hides it.
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -11,7 +11,7 @@ jest.mock('../lib/api', () => ({ api: { get: jest.fn(), post: jest.fn() }, activ
 let mockUser;
 jest.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock('../hooks/useProtectedDraft', () => ({ __esModule: true, default: () => ({ status: 'ready', ready: true, preserve: jest.fn(async () => true), complete: jest.fn(async () => true) }) }));
-const LINE = "If you accept, you'll be paying for yourself here. A guardian who pays nothing for you here will lose their guardian access at this barn.";
+const LINE = "If you accept, you affirm financial independence from your parent/guardian, and you will be solely responsible for all billing matters as of 2026-10-14. A parent/guardian who pays nothing for you will no longer oversee your account.";
 const NOTICE = '/billing/guardian-access-notice';
 const version = { version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, pricing_disclosure: { hash: 'quote-hash', quote: { buyer_price_cents: 32100 } }, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', effective_from: '2026-10-14', reviewed_terms: 'Two private lessons each week.' };
 const workspace = (payer = 'payer') => ({ programs: [], payers: [], beneficiaries: [], can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ ...version, payer_user_id: payer }] }] });

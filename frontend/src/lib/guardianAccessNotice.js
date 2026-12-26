@@ -1,9 +1,15 @@
 import { api } from "./api";
 
-// Turning 18 (#1672): approved by the product owner on 25 December 2026, in the wording recorded on #2341 (8067059827).
-// Shown before an adult rider with an active guardian link here accepts a billing responsibility or a trainer agreement.
-// A guardian's access ends one barn at a time, so the line names this barn.
-export const GUARDIAN_ACCESS_NOTICE = "If you accept, you'll be paying for yourself here. A guardian who pays nothing for you here will lose their guardian access at this barn.";
+// Turning 18 (#1672): the product owner's wording of 26 December 2026. Shown before an adult rider with an active
+// guardian link at this barn accepts a billing responsibility or a trainer agreement (accepting here settles only this
+// barn's links), with the start date of what they accept, written as each screen already writes its dates. With no
+// start date, the first sentence ends without one. The second names no barn, and only a guardian who pays nothing
+// (rider_billing.guardian_stops).
+export function guardianAccessNoticeFor(startDate) {
+  const base = "If you accept, you affirm financial independence from your parent/guardian, and you will be solely responsible for all billing matters";
+  const oversight = "A parent/guardian who pays nothing for you will no longer oversee your account.";
+  return startDate ? `${base} as of ${startDate}. ${oversight}` : `${base}. ${oversight}`;
+}
 
 // The server says when the line is true of today's code (the switch is on, and this login is such a rider).
 // A failed read hides it; accepting never waits on it.
