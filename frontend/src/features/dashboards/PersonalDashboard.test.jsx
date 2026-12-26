@@ -14,21 +14,21 @@ import PersonalDashboard from "./PersonalDashboard";
 test("an owner on their own is offered create or join; one in a barn reaches their authorized horses", () => {
   mockUser = { id: "u1", role: "horse_owner", workspace: "private" };
   const { unmount } = render(<MemoryRouter><PersonalDashboard profile="owner" /></MemoryRouter>);
-  expect(screen.getByRole("link", { name: /Create a barn or join one/ })).toHaveAttribute("href", "/barn-access");
+  expect(screen.getByRole("link", { name: /Create a Barn or Join One/ })).toHaveAttribute("href", "/barn-access");
   expect(screen.queryByText(/Facility Connection Pending/)).not.toBeInTheDocument();
   unmount();
 
   mockUser = { id: "u2", role: "horse_owner", workspace: "barn", barn_id: "barn-1" };
   render(<MemoryRouter><PersonalDashboard profile="owner" /></MemoryRouter>);
-  expect(screen.getByRole("link", { name: /View my horses/ })).toHaveAttribute("href", "/my-horses");
-  expect(screen.queryByRole("link", { name: /Create a barn or join one/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: /View My Horses/ })).toHaveAttribute("href", "/my-horses");
+  expect(screen.queryByRole("link", { name: /Create a Barn or Join One/ })).not.toBeInTheDocument();
   expect(screen.getByRole("link", { name: /Messages/ })).toBeInTheDocument();
 });
 
 test("a rider on their own gets the same link; a rider in a barn reaches their own schedule", () => {
   mockUser = { id: "u3", role: "rider", workspace: "private" };
   const { unmount } = render(<MemoryRouter><PersonalDashboard profile="rider" /></MemoryRouter>);
-  expect(screen.getByRole("link", { name: /Create a barn or join one/ })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: /Create a Barn or Join One/ })).toBeInTheDocument();
   unmount();
   mockUser = { id: "u4", role: "rider", workspace: "barn" };
   render(<MemoryRouter><PersonalDashboard profile="rider" /></MemoryRouter>);

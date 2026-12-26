@@ -170,7 +170,7 @@ describe('the holder line and the 409 words',()=>{
     view.rerender(<Harness shown={{...task,assignee_user_id:'groom-2'}} onChanged={onChanged}/>);   // that read lands
     expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^This moves it from Hal Hand\.$/);
   });
-  test('the server\'s 409 words stay through edits until Try again; a form\'s own words go on the next edit',async()=>{
+  test('the server\'s 409 words stay through edits until Try Again; a form\'s own words go on the next edit',async()=>{
     api.post.mockRejectedValue(STALE);
     mount({shown:{...task,assignee_user_id:'groom-1'}});
     await openForm();
@@ -182,7 +182,7 @@ describe('the holder line and the 409 words',()=>{
     await send();   // the server refuses: the task moved
     fireEvent.change(screen.getByTestId('reassign-hay-reason'),{target:{value:'Covering the evening'}});
     expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent('This task was moved since you opened it; reload it.');
-    expect(screen.getByTestId('reassign-hay-send')).toHaveTextContent('Try again');
+    expect(screen.getByTestId('reassign-hay-send')).toHaveTextContent('Try Again');
     // After a 409 the form's own words still go on the next edit; only the server's are kept.
     fireEvent.change(screen.getByTestId('reassign-hay-reason'),{target:{value:''}});
     await send();

@@ -84,7 +84,7 @@ test.each(["//outside.example/x", "/login/verify", "/admin/portal/users"])("a fo
   expect(mfaCalls).toHaveLength(1);
 });
 
-test("Start over on the code page keeps the invoice target for the next sign-in", async () => {
+test("Start Over on the code page keeps the invoice target for the next sign-in", async () => {
   renderFlow({ mfa: true }); await submitLogin(); await screen.findByTestId("login-mfa");
   await act(async () => { fireEvent.click(screen.getByTestId("login-mfa-back")); });
   await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/login"));

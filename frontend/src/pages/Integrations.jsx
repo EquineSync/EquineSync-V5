@@ -166,7 +166,7 @@ export default function Integrations() {
               const record = connectedByProvider[item.provider];
               const status = (record?.data || {}).status || "not_configured";
               return (
-                <div key={item.provider} className="rounded-xl border border-equine-cloud bg-white/75 p-5" data-testid={`integration-provider-${item.provider}`}>
+                <div key={item.provider} className="rounded-xl border border-equine-cloud bg-equine-surface/75 p-5" data-testid={`integration-provider-${item.provider}`}>
                   <div className="flex items-start justify-between gap-3 mb-3">
                     <div>
                       <div className="font-display text-2xl text-equine-ink capitalize">{labelFor(item.provider)}</div>
@@ -220,7 +220,7 @@ export default function Integrations() {
           {records.length === 0 ? (
             <Empty>
               <Plug strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-              <div className="font-display text-2xl text-equine-ivory mb-1">No connection records</div>
+              <div className="font-display text-2xl text-equine-ink mb-1">No connection records</div>
               <div className="text-sm text-equine-inkMuted mb-4">Add a provider record when a barn is ready to configure credentials with its provider.</div>
               <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="integrations-empty-add">
                 <Plus className="w-4 h-4" /> Add First Connection

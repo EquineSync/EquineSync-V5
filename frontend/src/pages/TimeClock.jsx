@@ -147,7 +147,7 @@ export default function TimeClock() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="time-clock-add">
-              <Plus className="w-4 h-4" /> Add entry
+              <Plus className="w-4 h-4" /> Add Entry
             </button>
           </div>
         }
@@ -171,7 +171,7 @@ export default function TimeClock() {
         <Card hover={false} className="mb-6" data-testid="time-clock-export-manifest">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>
-              <div className="label-eyebrow-muted mb-1">Latest payroll export</div>
+              <div className="label-eyebrow-muted mb-1">Latest Payroll Export</div>
               <div className="font-display text-2xl text-equine-ink">{exportManifest.filename}</div>
               <div className="text-sm text-equine-inkMuted">
                 {exportManifest.row_count} row(s) · {Number(exportManifest.total_hours || 0).toFixed(2)} total hours
@@ -198,7 +198,7 @@ export default function TimeClock() {
           <div className="font-display text-2xl text-equine-ink mb-1">No time entries</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add a clock-in record to start payroll-ready tracking.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="time-clock-empty-add">
-            <Plus className="w-4 h-4" /> Add first entry
+            <Plus className="w-4 h-4" /> Add First Entry
           </button>
         </Empty>
       ) : (
@@ -221,7 +221,7 @@ export default function TimeClock() {
                       </StatusPill>); })()}
                     {open && (
                       <button type="button" onClick={() => clockOut(record)} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1">
-                        <LogOut className="w-3.5 h-3.5" /> Clock out
+                        <LogOut className="w-3.5 h-3.5" /> Clock Out
                       </button>
                     )}
                     <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink px-2">Archive</button>
@@ -236,14 +236,14 @@ export default function TimeClock() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add time entry"
+        title="Add Time Entry"
         eyebrow="Staff"
         fields={addFields}
         endpoint="/feature-modules/time-clock/records"
         initialValues={{ clock_in: localNow(), break_minutes: 0 }}
         transform={(form) => ({ data: { ...form, clock_in: withZone(form.clock_in), clock_out: withZone(form.clock_out),
           staff_name: staffNameById(staff, form.staff_user_id) } })}
-        submitLabel="Save entry"
+        submitLabel="Save Entry"
         testidPrefix="time-clock-add"
         onCreated={load}
       />

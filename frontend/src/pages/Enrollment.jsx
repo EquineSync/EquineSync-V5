@@ -34,7 +34,7 @@ export default function Enrollment() {
   const highlighted = params.get("path") || params.get("profile_type") || params.get("role");
 
   return (
-    <AccountShell testId="enrollment-page" link={{ to: "/login", label: "Sign in", testId: "enrollment-signin" }}>
+    <AccountShell testId="enrollment-page" link={{ to: "/login", label: "Sign In", testId: "enrollment-signin" }}>
       <main className="w-full max-w-6xl mx-auto px-6 md:px-12 pb-20">
         <section className="pt-8 md:pt-14 pb-8">
           <div className="text-[15px] font-semibold mb-4">
@@ -79,7 +79,7 @@ export default function Enrollment() {
                 <p className="mt-5 text-[15px] text-equine-inkMuted leading-relaxed">{path.summary}</p>
                 <div className="mt-5">
                   <div className="text-[15px] font-semibold text-equine-ink mb-2">
-                    Setup details
+                    Setup Details
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {path.criticalData.map((item) => (
@@ -129,7 +129,7 @@ export default function Enrollment() {
                   className={`${BUTTON_PRIMARY} px-5 py-2.5 text-[15px]`}
                   data-testid="limited-owner-trial-link"
                 >
-                  Start limited trial <ArrowRight className="w-4 h-4" />
+                  Start Limited Trial <ArrowRight className="w-4 h-4" />
                 </Link>
                 <span className="text-[15px] text-equine-inkMuted">
                   Limited access only; invite-based role access remains separate.
@@ -144,7 +144,7 @@ export default function Enrollment() {
           data-testid="leasee-invite-guidance"
         >
           <div className="text-[15px] font-semibold text-equine-ink mb-2">
-            Leasee access
+            Leasee Access
           </div>
           <p className="text-[15px] text-equine-inkMuted leading-relaxed">
             {LEASEE_INVITE_RULE.summary} {LEASEE_INVITE_RULE.availabilityNote} Leasee access is not opened as a public enrollment path.

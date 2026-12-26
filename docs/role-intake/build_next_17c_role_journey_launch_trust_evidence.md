@@ -84,7 +84,7 @@ The BN17D copy findings are closed in V5: none of the flagged strings ("Email de
 dev mode", "backend/.env", "magic link", "push is coming soon", "coming in Admin-2",
 "workflow shell", "Live envelope sending remains gated", "later phase") appears in
 `StaffStep.jsx`, `NotificationPrefsCard.jsx`, `AdminTopbar.jsx`, `FeatureWorkspace.jsx`, or
-`FormsSignatures.jsx`. The replacement copy is status-aware ("Invite link available", "Email
+`FormsSignatures.jsx`. The replacement copy is status-aware ("Invite Link Available", "Email
 delivery is not available for this invite.", "Additional delivery channels appear here after
 they are configured.", "Envelope sending appears only after the signature provider is enabled
 for this account.").

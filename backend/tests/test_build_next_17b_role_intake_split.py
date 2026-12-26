@@ -67,8 +67,8 @@ def test_personal_dashboard_copy_is_dashboard_language_not_intake_language():
         "Rider Intake",
         "Minor Rider Intake",
         "Save Owner Intake",
-        "Save rider profile",
-        "Save guardian intake",
+        "Save Rider Profile",
+        "Save Guardian Intake",
     ]:
         assert forbidden not in src
 
@@ -78,7 +78,7 @@ def test_owner_dashboard_does_not_open_owner_portal_without_authoritative_linkag
 
     # The current owner-care lane has an authoritative own-horse roster.
     # Navigation is available; the roster/API still decides current access.
-    assert 'primary: { label: "View my horses", to: "/my-horses" }' in src
+    assert 'primary: { label: "View My Horses", to: "/my-horses" }' in src
     assert 'to: "/owner-portal"' not in src
     assert "Open Owner Portal" not in src
     app = _read(FRONTEND / "App.js")

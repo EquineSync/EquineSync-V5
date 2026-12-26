@@ -116,12 +116,12 @@ test("on the web a version change clears both boxes, keeps the step and links to
   expect(error).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
   expect(error).not.toHaveTextContent("update the app");
   const reload = screen.getByTestId("signup-error-next");
-  expect(reload).toHaveTextContent("Reload this page");
+  expect(reload).toHaveTextContent("Reload This Page");
   expect(reload).toHaveAttribute("href", "/signup?role=horse_owner");
   expect(screen.getByTestId("signup-accept-terms")).not.toBeChecked();
   expect(screen.getByTestId("signup-accept-privacy")).not.toBeChecked();
   expect(screen.getByTestId("signup-step-profile")).toBeInTheDocument();
-  // This page still shows the refused versions, so it doesn't ask again: the boxes and Create account stay shut.
+  // This page still shows the refused versions, so it doesn't ask again: the boxes and Create Account stay shut.
   expect(screen.getByTestId("signup-accept-terms")).toBeDisabled();
   expect(screen.getByTestId("signup-accept-privacy")).toBeDisabled();
   expect(createButton()).toBeDisabled();

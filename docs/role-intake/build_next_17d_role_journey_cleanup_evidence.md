@@ -25,7 +25,7 @@ form is absent for each.
 
 Absent from the five sources: "Email delivery is in dev mode", "backend/.env", "magic link",
 "push is coming soon", "coming in Admin-2", "workflow shell", "Live envelope sending remains
-gated", "later phase". Present: "Invite link available", "Email delivery is not available for
+gated", "later phase". Present: "Invite Link Available", "Email delivery is not available for
 this invite.", "Additional delivery channels appear here after they are configured.",
 "Envelope sending appears only after the signature provider is enabled for this account."
 

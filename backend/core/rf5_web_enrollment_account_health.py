@@ -219,7 +219,7 @@ def build_rf5_readiness(root: Path = ROOT) -> Dict[str, object]:
             and "facility_or_provider_contact" in signup
             and "signup-step-limited-trial" in signup
             and "signup-finish-limited-trial" in signup
-            and "Continue with limited access" in signup
+            and "Continue With Limited Access" in signup
             and "14-day free trial" in signup.split('!enrollmentContext?.limitedAccess', 1)[-1]
             and all(f'role: "{role}"' not in enrollment_paths for role in INVITE_ONLY_PUBLIC_ROLES)
             else "blocked",
@@ -268,7 +268,7 @@ def build_rf5_readiness(root: Path = ROOT) -> Dict[str, object]:
             key="leasee_invite_caveat_recorded",
             status="ready"
             if "LEASEE_INVITE_RULE" in enrollment_paths
-            and "Leasee access" in enrollment
+            and "Leasee Access" in enrollment
             and "horse owner or the horse's assigned trainer" in enrollment_paths
             and "not opened as a public enrollment path" in enrollment
             else "blocked",

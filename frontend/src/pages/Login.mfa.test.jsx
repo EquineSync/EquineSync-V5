@@ -58,7 +58,7 @@ test("a challenge sends the person to the code page, which asks only for the cod
   expect(screen.queryByTestId("login-password")).toBeNull();
   expect(screen.queryByTestId("forgot-password-link")).toBeNull();
   expect(screen.getByTestId("login-submit")).toBeDisabled();
-  expect(screen.getByTestId("login-submit")).toHaveTextContent("Verify code");
+  expect(screen.getByTestId("login-submit")).toHaveTextContent("Verify Code");
   enterCode("123456");
   await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith(CHALLENGE, "123456", true));
   await waitFor(() => expect(where()).toBe(resolveLoginReturnPath(MANAGER, null)));
@@ -70,7 +70,7 @@ test("the code page keeps today's code-step words", async () => {
   expect(screen.getByLabelText("Code from your authenticator app")).toBe(screen.getByTestId("login-mfa-code"));
   expect(screen.getByText("6 digits, or a recovery code")).toBeInTheDocument();
   expect(screen.getByText("Remember this device for 30 days")).toBeInTheDocument();
-  expect(screen.getByTestId("login-mfa")).toHaveTextContent("Lost the app? A recovery code works once. Start over");
+  expect(screen.getByTestId("login-mfa")).toHaveTextContent("Lost the app? A recovery code works once. Start Over");
 });
 
 test("unticking remember-this-device sends false", async () => {
@@ -162,7 +162,7 @@ test("Back from the code page leaves sign-in and never reaches the code page aga
   expect(mockVerifyMfa).not.toHaveBeenCalled();
 });
 
-test("Start over goes back to the sign-in page without sending the code, in a single sign-in entry", async () => {
+test("Start Over goes back to the sign-in page without sending the code, in a single sign-in entry", async () => {
   await toCodePage();
   fireEvent.change(screen.getByTestId("login-mfa-code"), { target: { value: "123" } });
   expect(screen.getByTestId("login-mfa-back")).toBeEnabled();
@@ -175,13 +175,13 @@ test("Start over goes back to the sign-in page without sending the code, in a si
   await waitFor(() => expect(where()).toBe("/before"));
 });
 
-test("while a code is being checked Start over is unavailable; the page stays put and the check finishes the sign-in", async () => {
+test("while a code is being checked Start Over is unavailable; the page stays put and the check finishes the sign-in", async () => {
   let finish;
   mockVerifyMfa.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   await toCodePage();
   enterCode("123456");
   await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith(CHALLENGE, "123456", true));
-  expect(screen.getByTestId("login-submit")).toHaveTextContent("Signing in…");
+  expect(screen.getByTestId("login-submit")).toHaveTextContent("Signing In…");
   expect(screen.getByTestId("login-mfa-back")).toBeDisabled();
   fireEvent.click(screen.getByTestId("login-mfa-back"));
   expect(where()).toBe("/login/verify");
