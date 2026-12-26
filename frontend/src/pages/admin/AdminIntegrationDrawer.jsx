@@ -53,7 +53,7 @@ export default function AdminIntegrationDrawer({ slug, onClose }) {
   return (
     // Opens on its title, like the record panels, which says what opened.
     <AdminDialog testId="admin-integration-drawer" className="fixed inset-0 z-50 flex justify-end" onClose={onClose}
-      backdropClassName="absolute inset-0 bg-equinesync-graphite/40"
+      backdropClassName="absolute inset-0 bg-equinesync-dark/40"
       panelClassName="relative w-full max-w-md bg-equine-surface h-full overflow-y-auto shadow-xl"
       initialFocus={() => title.current}>
         <div className="flex items-start justify-between px-6 pt-6 pb-3 border-b border-equinesync-graphite/10">

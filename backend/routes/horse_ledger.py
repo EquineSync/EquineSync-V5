@@ -2834,7 +2834,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not await speaks_for_horse(db, user, horse, horse["barn_id"]):
                 raise HTTPException(403, "The medication list is for the horse's owner and the barn's staff.")
             reader = "owner"
-        page = await care_dose_list.doses_for_horse(db, horse, staff=reader is None, days=days, limit=limit)
+        page = await care_dose_list.doses_for_horse(db, horse, staff=reader is None, reader=user, days=days,
+                                                    limit=limit)
         return _scrub_strings(page)
 
     # Founder answer 11 (9 Nov 2026 07:56Z): an active lessee may see the horse's medication list. The lead's ruling:

@@ -22,7 +22,7 @@ const DECIDER_ROLES = ["super_admin", "platform_admin"];
 const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-equine-surface px-3 py-2 text-sm text-equinesync-graphite";
 const LABEL = "block text-sm text-equinesync-graphite/70";
 const NOTE = "text-sm text-equinesync-graphite/75";
-const BUTTON = "px-4 py-2 rounded-lg text-sm bg-equinesync-graphite text-equinesync-frost disabled:opacity-50";
+const BUTTON = "px-4 py-2 rounded-lg text-sm bg-equinesync-action text-equinesync-onAction disabled:opacity-50";
 const STEP_UP = (verb) => `Enter your authenticator code in the box that opened, then press ${verb} again. Nothing was saved yet.`;
 const EMPTY_DECISION = { decision: null, reason: "" };
 const EMPTY_TOOL = { action: null, reason: "", notice: "" };
@@ -311,7 +311,7 @@ function DirectoryReview() {
                         {[["publish", "Publish"], ["reject", "Reject"]].map(([value, label]) => (
                           <button key={value} type="button" data-testid={`admin-directory-choose-${value}`} disabled={Boolean(working)}
                             onClick={() => setDecision((before) => ({ ...before, decision: value }))}
-                            className={`px-3 py-1.5 rounded-lg text-sm border ${decision.decision === value ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
+                            className={`px-3 py-1.5 rounded-lg text-sm border ${decision.decision === value ? "bg-equinesync-action text-equinesync-onAction border-equinesync-action" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
                             {label}
                           </button>
                         ))}
@@ -348,7 +348,7 @@ function DirectoryReview() {
         <div className="flex gap-2 flex-wrap">
           {decides && [["restrict", "Restrict"], ["lift", "Lift a restriction"]].map(([value, label]) => (
             <button key={value} type="button" data-testid={`admin-directory-tool-${value}`} disabled={!target || Boolean(working)} onClick={() => pickTool(value)}
-              className={`px-3 py-1.5 rounded-lg text-sm border disabled:opacity-50 ${tool.action === value ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
+              className={`px-3 py-1.5 rounded-lg text-sm border disabled:opacity-50 ${tool.action === value ? "bg-equinesync-action text-equinesync-onAction border-equinesync-action" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
               {label}
             </button>
           ))}

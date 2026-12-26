@@ -54,6 +54,7 @@ from core.billing_access import require_not_minor
 from core import checkout_settle
 from core import platform_authority
 from core import privileged_session
+from core.logging_config import mark_platform_gated
 from core.permissions import has_platform_role
 from core import connect_webhook_ledger as ledger
 from core import finance_features
@@ -1078,6 +1079,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "POST /api/admin/provider-invoices/run",
                 ("super_admin", "platform_admin", "billing_admin", "ops_admin"))):
             raise HTTPException(403, "Platform authority required.")
+        mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
         privileged_session.enforce(user)  # P01-D (D-03)
         privileged_session.touch_activity(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): messaging / materialisation, step-up

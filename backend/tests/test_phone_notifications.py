@@ -169,7 +169,7 @@ async def write_incident(db, reader, mp):
 
 
 async def write_missed_care(db, reader, mp):
-    from core.community_help import notify_users   # what core/care_lifecycle's miss sweep calls
+    from core.community_help import notify_users   # the notice shape core/care_lifecycle's miss sweep writes
     await notify_users(db, [reader], event_type="care.missed", title="1 care task missed",
                        summary="Evening bute for Comet. Open Today's Tasks to acknowledge each one.",
                        barn_id=BARN, resource_id="miss_1", horse_ids=["h_comet"])

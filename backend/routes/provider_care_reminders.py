@@ -31,6 +31,7 @@ from core import provider_care_reminders as pcr
 from core.minor_communication import resolve_delivery_recipients
 from core import platform_authority
 from core import privileged_session
+from core.logging_config import mark_platform_gated
 from core.permissions import has_platform_role
 from core.provider_access import is_provider_user, require_provider_horse_access
 from core.provider_entitlements import require_provider_capability
@@ -230,6 +231,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not has_platform_role(user, *platform_authority.roles(
                 "POST /api/admin/care-reminders/run", ("super_admin", "platform_admin", "billing_admin", "ops_admin"))):
             raise HTTPException(403, "Platform authority required.")
+        mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
         privileged_session.enforce_step_up(user)  # P01-D (D-03): messaging action, step-up
         privileged_session.touch_activity(user)
         # P01-E (D-08): messaging. Intent before the pass; outcome carries the counts.
