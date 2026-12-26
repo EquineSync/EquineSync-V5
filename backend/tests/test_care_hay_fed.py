@@ -286,8 +286,8 @@ class Morning:
         assert made.status_code == expect, made.text[:300]
         return made.json()
 
-    def withdraw(self, client, task_id, expect=200):
-        gone = client.post(f"/api/tasks/{task_id}/void", headers=self.headers, json={"reason": "wrong horse"})
+    def withdraw(self, client, task_id, expect=200, **more):
+        gone = client.post(f"/api/tasks/{task_id}/void", headers=self.headers, json={"reason": "wrong horse", **more})
         assert gone.status_code == expect, gone.text[:300]
         return gone.json()
 
@@ -452,14 +452,14 @@ def _stored_and_no_more(client, morning, monkeypatch, task_id):
             morning.record(client, task_id)
 
 
-def _withdrawn_and_no_more(client, morning, monkeypatch, task_id):
+def _withdrawn_and_no_more(client, morning, monkeypatch, task_id, **more):
     """The server stops after withdrawing the record and before its feeding says so."""
     def stops(*args):
         raise RuntimeError("the server stopped here")
     with monkeypatch.context() as patched:
         patched.setattr(change, "as_read", stops)
         with pytest.raises(RuntimeError):
-            morning.withdraw(client, task_id)
+            morning.withdraw(client, task_id, **more)
 
 
 def test_a_record_that_stands_counts_before_its_feeding_says_so(client, morning, monkeypatch):
@@ -467,6 +467,7 @@ def test_a_record_that_stands_counts_before_its_feeding_says_so(client, morning,
     assert morning.stands() == [REPLACED, TO_DO]
     again = morning.record(client, morning.seven)
     assert again["deduped"] is True and again["task"]["status"] == "completed"   # and it says what is stored now
+    assert morning.db.task_events.count_documents({"event_type": "task.completed", "task_id": morning.seven}) == 1
     assert morning.stands() == [GIVEN, FED] and morning.today(client) == {morning.seven: "completed"}
     morning.change_again(local_time="09:00")
     assert morning.today(client) == {morning.seven: "completed"}   # that day was fed, so the change plans nothing on it
@@ -549,6 +550,31 @@ def test_a_withdrawal_sent_again_never_takes_the_part_recorded_before(client, mo
     assert [c["id"] for c in morning.db.task_completions.find({"voided": {"$ne": True}})] == [part]
     assert morning.withdraw(client, morning.eight)["voided_completion_id"] == part   # asked for once more, it is
     assert morning.stands()[1][0] in fed.WAITING
+
+
+def test_a_withdrawal_sent_again_with_its_own_id_takes_nothing_else_however_often(client, morning, monkeypatch):
+    """A part of 7:00, then the rest by mistake. That record's withdrawal stops half way, with 8:00 still stood down."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    part = morning.record(client, morning.seven, "partial", key="a-part-of-it")["completion"]["id"]
+    closed = morning.record(client, morning.seven)["completion"]["id"]
+    _withdrawn_and_no_more(client, morning, monkeypatch, morning.seven, client_void_id="from-my-phone")
+    assert morning.stands() == [GIVEN, FED] and morning.voided() == []
+    for _ in range(3):
+        assert morning.withdraw(client, morning.seven, client_void_id="from-my-phone") == {
+            "ok": True, "voided_completion_id": closed, "deduped": True}
+        assert morning.stands() == [REPLACED, TO_DO] and morning.voided() == [(closed, "wrong horse")]
+    assert [c["id"] for c in morning.db.task_completions.find({"voided": {"$ne": True}})] == [part]
+
+
+def test_a_withdrawal_takes_the_record_it_names_though_another_ones_had_stopped(client, morning, monkeypatch):
+    """The rest's withdrawal stopped half way. The next one names the part, so it finishes that one and takes the part."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    part = morning.record(client, morning.seven, "partial", key="a-part-of-it")["completion"]["id"]
+    closed = morning.record(client, morning.seven)["completion"]["id"]
+    _withdrawn_and_no_more(client, morning, monkeypatch, morning.seven)
+    assert morning.withdraw(client, morning.seven, expected_completion_id=part)["voided_completion_id"] == part
+    assert morning.stands() == [REPLACED, TO_DO]
+    assert sorted(morning.voided()) == sorted([(closed, "wrong horse"), (part, "wrong horse")])
 
 
 @pytest.mark.parametrize("outcome", ["refused", "partial"])
@@ -697,7 +723,7 @@ def test_the_next_record_finishes_a_withdrawal_that_stopped(client, morning, mon
 
 
 def test_a_withdrawal_finished_by_another_person_is_told_as_the_first_ones(client, morning, monkeypatch):
-    morning.record(client, morning.eight)
+    recorded = morning.record(client, morning.eight)["completion"]["id"]
     _, engine, user = _connection(morning)
 
     def stops(*args):
@@ -708,6 +734,7 @@ def test_a_withdrawal_finished_by_another_person_is_told_as_the_first_ones(clien
             client.portal.call(engine.void_completion, morning.eight, "never fed", {**user, "id": "the-groom"})
     morning.withdraw(client, morning.eight)
     (event,) = morning.db.task_events.find({"event_type": "task.voided"})
+    assert event["_id"] == task_engine.void_event_id(recorded)   # as any other task's
     assert (event["actor_user_id"], event["payload_snapshot"]["reason"]) == ("the-groom", "never fed")
     assert event["subject_horse_ids"] == [HORSE] and event["payload_snapshot"]["title"]
 

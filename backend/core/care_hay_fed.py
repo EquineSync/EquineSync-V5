@@ -185,11 +185,12 @@ async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) ->
 
 
 async def _tell_withdrawn(engine, feeding: Mapping[str, Any], record: Mapping[str, Any]) -> None:
-    """Write the event of a withdrawn record, which the owners' counts leave it out by. The id is the record's: one
-    request can begin a withdrawal and another finish it, or two finish it at once."""
+    """Write the event of a withdrawn record, which the owners' counts leave it out by. The id is the record's, as any
+    other task's is (G-102): one request can begin a withdrawal and another finish it, or two finish it at once."""
+    from task_engine import void_event_id
     try:
         await engine.emit_event(tenant_id=w1.TENANT, event_type="task.voided", task=feeding,
-                                actor_user_id=record["voided_by_user_id"], event_id=f"evt_voided_{record['id']}",
+                                actor_user_id=record["voided_by_user_id"], event_id=void_event_id(record["id"]),
                                 extra={"reason": record["voided_reason"], "voided_completion_id": record["id"]})
     except DuplicateKeyError:
         pass   # the other one has written it

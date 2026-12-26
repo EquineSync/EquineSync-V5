@@ -74,6 +74,14 @@ _OWNER_SNAPSHOT_FACTS = ("title", "priority", "scheduled_at", "outcome", "comple
 # A list, so a fact added later is held until it is named here. Not the cost: it is the whole visit's.
 _OWNER_PART_FACTS = tuple(k for k in _OWNER_SNAPSHOT_FACTS if k != "title") + ("vet_name", "farrier_name")
 
+# What an owner timeline item keeps of its stored event (G-123): what the owner's screen reads (CuratedTimeline and the
+# ledger's record links), what the route reads after the item is built (who to name, and its order), and its task and
+# horses (for a shared task other than a turnout, the route sets the horses this reader may read).
+# A list, so a key a writer adds to the row later is left off, as the delivery bookkeeping a send adds is
+# (notifications._dispatch_event).
+OWNER_TIMELINE_KEYS = ("id", "event_type", "category", "task_id", "occurred_at", "subject_horse_ids", "actor_user_id",
+                       "payload_snapshot", "outcome_word")
+
 
 # What "Show notes" adds to an event: only text typed when it happened (core.care_note_release.event_texts). The
 # task's title and payload were written when the task was made, often long before, so they keep the held view's rules.
@@ -167,7 +175,7 @@ def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False, *, in_p
         event = task_event_scope.without_title(event)
     # The barn's review of a legacy note is staff-side: the owner is never told a note was released or kept as a
     # staff note (founder, 1 Nov 2026 05:14Z). The rule below reads the marker; the view never carries it.
-    shown = {k: v for k, v in event.items() if k != "notes_review"}
+    shown = {k: event[k] for k in OWNER_TIMELINE_KEYS if k in event}   # its marker is not one of them (G-123)
     already = event.get("event_type") == "task.completed" and event.get("category") in OWNER_VISIBLE_CATEGORIES
     if already and not in_part:
         return shown
@@ -222,6 +230,16 @@ def new_id() -> str:
 
 
 TERMINAL_TASK_STATUSES = {"completed", "skipped", "cancelled"}
+
+
+def completion_event_id(completion_id: str) -> str:
+    """The id of the event a completion writes, so a first attempt and its resend write it once (G-103)."""
+    return "evt_" + completion_id
+
+
+def void_event_id(completion_id: str) -> str:
+    """The id of the event a void of this completion writes. A completion is withdrawn once (G-102)."""
+    return "evt_void_" + completion_id
 
 
 def _task_conflict_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -883,6 +901,64 @@ class TaskEngine:
         return side_effects
 
     # -- completion ------------------------------------------------------
+    async def _emit_once(self, **event) -> bool:
+        """Write an event under a caller-chosen id. A second write of that id finds it written and stops.
+
+        True when this call wrote it, False when another attempt of the same record already had."""
+        try:
+            await self.emit_event(**event)
+        except DuplicateKeyError:
+            return False   # a resend of the same record wrote it first
+        return True
+
+    async def _finish_resent_completion(self, task: dict, completion: dict, tenant_id: str, barn_id: str) -> dict:
+        """G-103: a resend of a stored completion finishes what its first attempt left undone, once.
+
+        The first attempt stores the completion, then sets the task's status, then writes its event, with no
+        transaction. A resend sets the status the completion gives unless the task is closed (a progress record
+        never reopens one), and writes the event under the completion's own id when none was written for it.
+        A voided or duplicate record is left as it is. The evidence, the post-completion hooks and the limits
+        check are not run again: they create records.
+        """
+        from core import care_task_outcomes
+        if completion.get("voided"):
+            return task
+        progress = bool(completion.get(care_task_outcomes.PROGRESS_FIELD))
+        status = care_task_outcomes.OPEN_STATUS if progress else self._outcome_to_status(completion.get("outcome"))
+        if task.get("status") not in TERMINAL_TASK_STATUSES and task.get("status") != status:
+            task_set = {"status": status, "updated_at": iso(now_utc()),
+                        **({} if progress else {"client_completion_id": completion.get("client_completion_id")})}
+            task_scope = {"id": task["id"], "tenant_id": tenant_id, "barn_id": barn_id}
+            moved = await self.db.tasks.update_one(
+                {**task_scope, "status": {"$nin": sorted(TERMINAL_TASK_STATUSES)}}, {"$set": task_set})
+            if moved.matched_count:
+                task = {**task, **task_set}
+            else:   # closed meanwhile: answer with the task as it now stands
+                task = await self.db.tasks.find_one(task_scope, {"_id": 0}) or task
+        # Its own id finds an event written since events took the completion's id. One written before has another
+        # id: look that up by the completion, on this task, among events since the completion was received.
+        kinds = ["task.completed", "task.skipped", care_task_outcomes.PARTIAL_EVENT]
+        received = completion.get("server_received_at")
+        if not await self.db.task_events.find_one({"_id": completion_event_id(completion["id"])}, {"_id": 1}) \
+                and not await self.db.task_events.find_one(
+                    {"tenant_id": tenant_id, "barn_id": barn_id, "task_id": task["id"], "event_type": {"$in": kinds},
+                     **({"occurred_at": {"$gte": received}} if received else {}),
+                     "payload_snapshot.completion_id": completion["id"]}, {"_id": 1}):
+            await self._emit_once(
+                tenant_id=tenant_id,
+                event_type=care_task_outcomes.PARTIAL_EVENT if progress else (
+                    "task.skipped" if status == "skipped" else "task.completed"),
+                task=task,
+                actor_user_id=completion.get("completed_by_user_id"),
+                event_id=completion_event_id(completion["id"]),
+                extra={"outcome": completion.get("outcome"), "completion_id": completion["id"],
+                       "notes": completion.get("notes"),
+                       "completed_at": completion.get("completed_at"),
+                       "media_ids": completion.get("media_ids", []),
+                       "evidence_attachment_count": len(completion.get("evidence_attachments") or [])},
+            )
+        return task
+
     async def complete_task(self, task_id: str, body: CompleteBody, user: dict,
                             tenant_id: str = DEFAULT_TENANT_ID, *, turnout_review=None,
                             server_minted_key: bool = False) -> dict:
@@ -905,14 +981,14 @@ class TaskEngine:
 
         from core import care_hay_fed   # FF-08-R003: one feeding a day, when one off the plan is recorded all the same
 
-        async def _put_right():
+        async def _put_right(row):
             # The feeding as it is stored once its day is right, whoever put it so: this request, its first try or
             # another person's meanwhile. Any other task is answered as it is here.
-            if not care_hay_fed.change.follows(task):
-                return task
-            await care_hay_fed.settle(self, task, actor_id=user["id"])
+            if not care_hay_fed.change.follows(row):
+                return row
+            await care_hay_fed.settle(self, row, actor_id=user["id"])
             return await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
-                                                {"_id": 0}) or task
+                                                {"_id": 0}) or row
         # Idempotency: same (task_id, client_completion_id) — return existing.
         existing = await self.db.task_completions.find_one(
             {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
@@ -926,9 +1002,10 @@ class TaskEngine:
             if not server_minted_key:
                 from core.field_reliability import require_replay_author
                 require_replay_author(existing, "completed_by_user_id", user)
+            task = await self._finish_resent_completion(task, existing, tenant_id, barn_id)
             from core import care_dose_outcomes  # C58: a replay tells whoever its first attempt missed
             await care_dose_outcomes.after_record(self.db, task, existing, user)
-            return {"task": await _put_right(), "completion": existing, "deduped": True}
+            return {"task": await _put_right(task), "completion": existing, "deduped": True}
 
         self._require_finite_cost(task, body)
 
@@ -963,7 +1040,11 @@ class TaskEngine:
             if not server_minted_key:
                 from core.field_reliability import require_replay_author
                 require_replay_author(existing, "completed_by_user_id", user)
-            return {"task": await _put_right(), "completion": existing, "deduped": True}
+            # G-103: the attempt that stored it may yet fail before its status or event; finish them here too.
+            finished = await self._finish_resent_completion(task, existing, tenant_id, barn_id)
+            # C58: as a resend found by the lookup does, it tells whoever its first attempt missed, and no one twice.
+            await care_dose_outcomes.after_record(self.db, task, existing, user)
+            return {"task": await _put_right(finished), "completion": existing, "deduped": True}
 
         async def _as_duplicate(canonical_row):
             completion["voided"] = True
@@ -980,7 +1061,7 @@ class TaskEngine:
             completion.pop("_id", None)
             await self._append_duplicate_note(canonical_row, body, user)
             await care_dose_outcomes.after_record(self.db, task, completion, user)   # a second dose is still an error
-            return {"task": await _put_right(), "completion": canonical_row, "deduped": False,
+            return {"task": await _put_right(task), "completion": canonical_row, "deduped": False,
                     "duplicate_note_appended": True}
 
         # Concurrency: a different completion already canonicalized this task.
@@ -1039,11 +1120,12 @@ class TaskEngine:
             event_type = care_task_outcomes.PARTIAL_EVENT
         else:
             event_type = "task.skipped" if new_status == "skipped" else "task.completed"
-        await self.emit_event(
+        written = await self._emit_once(
             tenant_id=tenant_id,
             event_type=event_type,
             task=task,
             actor_user_id=user["id"],
+            event_id=completion_event_id(completion["id"]),
             extra={"outcome": body.outcome, "completion_id": completion["id"],
                    "notes": body.notes,
                    "completed_at": completion.get("completed_at"),  # the device time: dates the note (T4)
@@ -1051,9 +1133,14 @@ class TaskEngine:
                    "evidence_attachment_count": len(completion.get("evidence_attachments") or []),
                    **side_effects},
         )
+        if not written and side_effects:
+            # A resend wrote this record's event while the hooks ran (G-103): their facts still go on it.
+            await self.db.task_events.update_one(
+                {"_id": completion_event_id(completion["id"])},
+                {"$set": {f"payload_snapshot.{key}": value for key, value in side_effects.items()}})
         if not stays_open:  # C58: a medication error tells management, the owner side and a vet with a grant
             await care_dose_outcomes.after_record(self.db, task, completion, user)
-        task = await _put_right()
+        task = await _put_right(task)
         try:
             res = self._track(f"task.{body.outcome}", {"task_id": task_id, "category": task.get("category")}, user["id"])
             # _track may be sync or async depending on how the engine was wired.
@@ -1085,8 +1172,19 @@ class TaskEngine:
             return await void(self, task_id, reason or "voided", user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
         from core import care_task_outcomes  # a partial progress record is not what closed the task
         dose = (category_row or {}).get("category") == care_task_outcomes.MEDICATION_CATEGORY
+        void_id = expected = None
         if not dose:
             reason = reason or "voided"   # other care keeps its rule: a void needs no reason
+            # G-102: a resent void answers with the first one, and a void withdraws only the record it names.
+            # An id that is not text of turnout's lengths is left out, as before.
+            if isinstance(client_void_id, str) and 6 <= len(client_void_id) <= 128:
+                void_id = client_void_id
+            if isinstance(expected_completion_id, str) and 1 <= len(expected_completion_id) <= 128:
+                expected = expected_completion_id
+            if void_id:
+                resent = await self._resent_void(task_id, void_id, reason, user, tenant_id, barn_id)
+                if resent:
+                    return resent
         live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
         canonical = await self.db.task_completions.find_one(
             {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0},
@@ -1099,9 +1197,12 @@ class TaskEngine:
             )
             # Unless a first try withdrew a hay feeding's record and stopped on the way: that one is finished here.
             finished = await care_hay_fed.settle(self, category_row or {}, actor_id=user["id"])
-            if finished:
+            if finished and expected in (None, finished):   # G-102: only the record this one names
                 return {"ok": True, "voided_completion_id": finished}
         if not canonical:
+            raise HTTPException(404, "No active completion to void")
+        if expected and expected != canonical["id"]:
+            # The record this void names is not the one it would withdraw: withdraw nothing, as when none is live.
             raise HTTPException(404, "No active completion to void")
         if dose and expected_completion_id and expected_completion_id != canonical["id"]:
             # The record this void was written about is no longer the live one: never void another dose instead.
@@ -1115,43 +1216,84 @@ class TaskEngine:
                                                recorded_at=canonical.get("server_received_at"))
             reason = dose_corrections.require_reason(reason)
         voided = await self.db.task_completions.update_one(
-            {"id": canonical["id"], "tenant_id": tenant_id, "barn_id": barn_id,
-             **({"voided": {"$ne": True}} if dose else {})},
+            {"id": canonical["id"], "tenant_id": tenant_id, "barn_id": barn_id, "voided": {"$ne": True}},
             {"$set": {
                 "voided": True,
                 "voided_by_user_id": user["id"],
                 "voided_reason": reason or "voided",
                 **({"voided_at": iso(now_utc())} if dose else {}),
+                **({"client_void_id": void_id} if void_id else {}),   # G-102: what a resend of this void finds
             }, "$unset": {care_task_outcomes.CLAIM_FIELD: ""}},  # a void releases the task's closing claim
         )
         if dose and not voided.matched_count:   # someone voided it between this read and this write
             raise HTTPException(409, {"code": "care_dose_record_changed",
                                       "message": "This dose record just changed. Reload it and try again."})
-        # revert task status to overdue/due based on time
+        if not voided.matched_count:
+            # G-102: another void withdrew it between this read and this write. This one withdraws nothing,
+            # unless it is that void resent.
+            resent = void_id and await self._resent_void(task_id, void_id, reason, user, tenant_id, barn_id)
+            if resent:
+                return resent
+            raise HTTPException(404, "No active completion to void")
+        await self._settle_after_void(task_id, canonical["id"], reason, user, tenant_id, barn_id)
+        return {"ok": True, "voided_completion_id": canonical["id"]}
+
+    async def _settle_after_void(self, task_id: str, withdrawn_id: str, reason: str, user: dict, tenant_id: str,
+                                 barn_id: str, *, resend: bool = False) -> None:
+        """After a void, the task's status from what still stands, then the void's event, written once (G-102).
+
+        A hay feeding's (FF-08-R003) is finished by core/care_hay_fed.settle: its status and its day's other feedings,
+        then the event."""
+        from core import care_hay_fed, care_task_outcomes
+        from core.care_hay_change import as_read, settled
+        live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
         task = await self.db.tasks.find_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
-        if task:
+        if not task:
+            return
+        # revert task status to overdue/due based on time. A resend never reopens a task closed again since, nor one
+        # its plan's deletion cancelled since (G-092): the first attempt left it as it was before the void, or reopened.
+        if not (resend and await self.db.task_completions.find_one(
+                {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0, "id": 1})):
             new_status = self._derive_status({**task, "status": "scheduled"})
             if await self.db.task_completions.find_one(
                     {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
                 new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
-            from core.care_hay_change import as_read, settled   # FF-08-R003: one taken off the plan is off it again
-            new_status = settled(task, new_status)
-            await self.db.tasks.update_one(
-                {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id, **as_read(task)},
+            new_status = settled(task, new_status)   # a hay feeding taken off the plan is off it again
+            moved = await self.db.tasks.update_one(
+                {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id, **as_read(task),
+                 **({"status": {"$ne": "cancelled"}} if resend else {})},
                 {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
             )
-            task["status"] = new_status
-            if not care_hay_fed.change.follows(task):   # a hay feeding's is written once its day is right
-                await self.emit_event(
-                    tenant_id=tenant_id,
-                    event_type="task.voided",
-                    task=task,
-                    actor_user_id=user["id"],
-                    extra={"reason": reason, "voided_completion_id": canonical["id"]},
-                )
+            if moved.matched_count:
+                task["status"] = new_status
+        if care_hay_fed.change.follows(task):
             await care_hay_fed.settle(self, task, actor_id=user["id"])
-        return {"ok": True, "voided_completion_id": canonical["id"]}
+            return
+        await self._emit_once(
+            tenant_id=tenant_id,
+            event_type="task.voided",
+            task=task,
+            actor_user_id=user["id"],
+            event_id=void_event_id(withdrawn_id),
+            extra={"reason": reason, "voided_completion_id": withdrawn_id},
+        )
+
+    async def _resent_void(self, task_id: str, void_id: str, reason: str, user: dict, tenant_id: str,
+                           barn_id: str) -> Optional[dict]:
+        """The void this person sent on this task with this id, finished if its first attempt stopped short.
+
+        None when there is none. The first attempt withdraws the record, then sets the task's status, then writes
+        the void's event, with no transaction: a resend that finds no event finishes them (G-102)."""
+        first = await self.db.task_completions.find_one(
+            {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id, "voided": True,
+             "client_void_id": void_id, "voided_by_user_id": user["id"]}, {"_id": 0, "id": 1, "voided_reason": 1})
+        if not first:
+            return None
+        if not await self.db.task_events.find_one({"_id": void_event_id(first["id"])}, {"_id": 1}):
+            await self._settle_after_void(task_id, first["id"], first.get("voided_reason") or reason, user,
+                                          tenant_id, barn_id, resend=True)
+        return {"ok": True, "voided_completion_id": first["id"], "deduped": True}
 
 
 # ---------------------------------------------------------------------------
@@ -1882,7 +2024,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # horse this reader may not read, the category's label stands in for the title, as it does for a category
         # owners never saw, and its note is only said to be there. A turnout is not held: each owner side reads its note
         # and every horse on it, as before, since the owners of horses out together are to know it. Its title is never
-        # read here: turnout is not a category owners see whole (OWNER_VISIBLE_CATEGORIES).
+        # read here: turnout is not a category owners see whole (OWNER_VISIBLE_CATEGORIES). Who did a shared turnout
+        # can still be the other family (a member's accepted report), so it names people as a held item does (G-067).
         from core import task_event_scope as scope
         from core.care_task_outcomes import TURNOUT_CATEGORIES
         may = await scope.may_read(db, user["id"], barn_id, items, horse_field="subject_horse_ids",
@@ -1890,11 +2033,12 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
         views, held = [], set()
         for e in items:
-            turnout = e.get("category") in TURNOUT_CATEGORIES
-            part = not turnout and scope.in_part(e, may, horse_field="subject_horse_ids")
+            shared = scope.in_part(e, may, horse_field="subject_horse_ids")
+            part = shared and e.get("category") not in TURNOUT_CATEGORIES
             seen = owner_timeline_view(e, show_notes=notes and wide, in_part=part)
             if part:   # the other family's horses go unnamed, by id too (core/task_event_scope)
                 seen["subject_horse_ids"] = scope.readable_ids(e, may, horse_field="subject_horse_ids")
+            if shared:   # who did it and who recorded it: only staff and the reader are named, a turnout's too
                 held.add(e.get("id"))
             views.append(seen)
         out = _page(timeline_order([*views, *joined]), span, cap, unread)

@@ -52,6 +52,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pymongo.errors import DuplicateKeyError
 
+from core import index_ready
+
 ENV = "CARE_TASK_OUTCOMES_ENABLED"
 OPEN_OUTCOMES = frozenset({"partial"})
 REASON_REQUIRED = frozenset({"partial", "skipped", "refused", "issue"})
@@ -96,7 +98,7 @@ def canonical_filter() -> Dict[str, Any]:
     return {PROGRESS_FIELD: {"$ne": True}}
 
 
-_claim_index_ready: set = set()
+_claim_index_ready: set = index_ready.cache()   # G-100: the database handles, never id(db)
 _log = logging.getLogger(__name__)
 
 
@@ -109,8 +111,7 @@ async def ensure_claim_index(db, *, strict: bool = False) -> bool:
     failure is logged and the completion goes through with no claim, rather
     than failing the person recording care, so unindexed claims can't pile up
     duplicates that would stop the index ever building."""
-    key = id(db)
-    if key in _claim_index_ready:
+    if db in _claim_index_ready:
         return True
     try:
         await db.task_completions.create_index(
@@ -122,7 +123,7 @@ async def ensure_claim_index(db, *, strict: bool = False) -> bool:
         _log.warning("care: could not ensure index %s; closing completions are unguarded", CLAIM_INDEX,
                      exc_info=True)
         return False
-    _claim_index_ready.add(key)
+    _claim_index_ready.add(db)
     return True
 
 
@@ -130,15 +131,14 @@ async def ensure_claim_index(db, *, strict: bool = False) -> bool:
 # dose. A void gives the claim back. Rows written before this carry none, and the overlap check still sees them.
 MED_OCCURRENCE_FIELD = "occurrence_key"
 MED_OCCURRENCE_INDEX = "medication_log_one_per_occurrence"
-_med_occurrence_index_ready: set = set()
+_med_occurrence_index_ready: set = index_ready.cache()
 
 
 async def ensure_med_occurrence_index(db, *, strict: bool = False) -> bool:
     """Whether the partial unique index behind one log per dose stands. Built at startup and checked before a claimed
     write. A failure is logged and the caller writes no claim: the dose is still recorded, and an unindexed key can't pile
     up duplicates that would stop the index ever building."""
-    key = id(db)
-    if key in _med_occurrence_index_ready:
+    if db in _med_occurrence_index_ready:
         return True
     try:
         await db.medication_logs.create_index(MED_OCCURRENCE_FIELD, unique=True, name=MED_OCCURRENCE_INDEX,
@@ -148,7 +148,7 @@ async def ensure_med_occurrence_index(db, *, strict: bool = False) -> bool:
             raise
         _log.warning("care: could not ensure index %s; doses are unguarded", MED_OCCURRENCE_INDEX, exc_info=True)
         return False
-    _med_occurrence_index_ready.add(key)
+    _med_occurrence_index_ready.add(db)
     return True
 
 

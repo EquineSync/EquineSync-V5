@@ -9,10 +9,10 @@ Behind ``COMMS_FEATURES=contact_blocks``: with the switch off every route answer
 * ``POST /contact-blocks`` ``{conversation_id, message_id}`` blocks the author of a message you received there, read
   through the inbox's own current-authority rules. It takes no user id, so it can't be used to learn who belongs to a
   barn, and it reaches only someone who has written to you. Someone who can't be blocked now is refused, with words
-  saying why.
+  saying why. A provider's message (G-096) is answered as a message the thread doesn't hold (``inbox.deny``).
 * ``DELETE /contact-blocks/{id}`` removes your own block.
 * The thread view (``GET /messages/conversation``, core/participant_inbox.py) offers Block on the messages you
-  received and says whom you've blocked, through ``mark_thread``.
+  received, except in a provider's thread, and says whom you've blocked, through ``mark_thread``.
 
 Founder CM-02: "adults may block other barn members, and staff". The inbox's own context (``current_context``) turns
 away a minor or a rider with no age on file, as it does for reading, and the account is then held to billing's adult
@@ -117,13 +117,19 @@ async def mark_thread(db, user: Dict[str, Any], context: Dict[str, Any], convers
     """The thread view's Block (``GET /messages/conversation``). With the switch on and an adult's account it offers
     Block (``capabilities.block``), and marks each message whose author this reader has blocked in this barn
     (``author.blocked``). That is the reader's own record, so it tells them nothing new; whether an author can be
-    blocked isn't worked out here, and POST answers that in its own words. With the switch off nothing is read or
-    changed."""
+    blocked isn't worked out here, and POST answers that in its own words. A provider's thread (G-096) gets neither,
+    and POST answers it with ``inbox.deny``. With the switch off nothing is read or changed."""
     if not contact_blocks.enabled():
         return
     received = [m for m in conversation["messages"] if not m["author"]["is_self"]]
     try:
         if not await adult_here(db, user):
+            return
+        # G-096: Block isn't offered on a provider's message, and POST answers one as it answers a message the thread
+        # doesn't offer.
+        root = await db.messages.find_one({"id": conversation["conversation_id"], "barn_id": context["barn_id"]},
+                                          {"_id": 0, "visibility": 1, "provider_message": 1})
+        if root and inbox.provider_sent(root):
             return
         authors: Dict[str, Any] = {}
         blocked: set = set()
@@ -174,6 +180,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             inbox.deny()
         shown = await inbox.project(db, user, context, roots[0])
         if body.message_id not in {m.get("id") for m in shown.get("messages") or []}:
+            inbox.deny()
+        if inbox.provider_sent(roots[0]):   # G-096: not offered on a provider's message, as the thread view shows
             inbox.deny()
         found = await db.messages.find({"id": body.message_id, "barn_id": barn},
                                        {"_id": 0, "from_user_id": 1}).to_list(2)

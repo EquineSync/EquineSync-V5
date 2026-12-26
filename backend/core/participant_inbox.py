@@ -32,6 +32,11 @@ MAX_MESSAGE_ID = 256
 MAX_CREATED_AT = 128
 MAX_CURSOR = 4096
 
+# G-096: a service provider's message about a horse, and an owner's question to a visit's provider. Like every row
+# here they read only for someone they name, past the guardian rules (authorize_row), never by barn or role. They can't
+# be replied to here: replies hold any row with a horse (core/participant_replies.authority). And Block isn't offered
+# on a provider's message (core/contact_block_routes).
+PROVIDER_VISIBILITY = 'provider'
 HELD_CLASSES = ('announcement_id', 'broadcast_id', 'group_message_id',
                 'protected_report_id', 'safeguarding_report_id', 'formal_notice_id')
 
@@ -40,10 +45,10 @@ def deny(status=404):
     raise HTTPException(status, 'This conversation is unavailable.', headers=PRIVATE_HEADERS)
 
 
-def identifiers(value):
+def identifiers(value, most=50):
     if value is None:
         return []
-    if not isinstance(value, list) or len(value) > 50 or any(not isinstance(item, str) or not item.strip() for item in value):
+    if not isinstance(value, list) or (most is not None and len(value) > most) or any(not isinstance(item, str) or not item.strip() for item in value):
         deny()
     return sorted(set(value))
 
@@ -60,6 +65,19 @@ def audience(row):
     return set(participants + guardians + [sender] + ([recipient] if recipient else []))
 
 
+def provider_sent(row):
+    """G-096: a service provider's own message, as core/provider_messaging.send_provider_message stores it. Only that
+    writer sets provider_message: a client choosing visibility "provider" (POST /messages) makes no row this."""
+    return row.get('visibility') == PROVIDER_VISIBILITY and row.get('provider_message') is True
+
+
+def provider_row(row):
+    """G-096: a provider's own message, or an owner's question to a visit's provider, as
+    core/provider_service_closure.ask_question stores it (provider_visit_id: only that writer sets it on a message)."""
+    visit = row.get('provider_visit_id')
+    return provider_sent(row) or (row.get('visibility') == PROVIDER_VISIBILITY and isinstance(visit, str) and bool(visit))
+
+
 def ordinary(row):
     return (isinstance(row.get('id'), str) and 1 <= len(row['id']) <= MAX_MESSAGE_ID
             and isinstance(row.get('created_at'), str) and 1 <= len(row['created_at']) <= MAX_CREATED_AT
@@ -67,7 +85,7 @@ def ordinary(row):
             and all(row.get(key) is None or isinstance(row[key], str) for key in ('status', 'visibility', 'communication_class', 'message_class', 'message_type'))
             and not row.get('to_role') and not row.get('deleted_at')
             and row.get('status') not in {'deleted', 'discarded', 'draft'}
-            and row.get('visibility') in {None, '', 'staff_only', 'owner_visible', 'parent_visible', 'private', 'direct'}
+            and (row.get('visibility') in {None, '', 'staff_only', 'owner_visible', 'parent_visible', 'private', 'direct'} or provider_row(row))
             and all(row.get(key) in {None, '', 'ordinary', 'ordinary_addressed', 'direct'} for key in ('communication_class', 'message_class', 'message_type'))
             and not any(row.get(key) for key in HELD_CLASSES))
 
@@ -131,19 +149,29 @@ def version_source(row):
     return {key: value for key, value in row.items() if key not in ('read', 'read_by')}
 
 
-async def authorize_row(db, user, context, row):
-    if not row or row.get('barn_id') != context['barn_id'] or not ordinary(row):
-        deny()
-    people = audience(row)
-    if user['id'] not in people:
-        deny()
+async def minors_among(db, barn_id, people, known=None):
+    """The minors among these people, by their own records. ``known`` keeps what one answer has read of each person, so a
+    list of messages between the same people reads each person's age once. A read that fails is raised, never kept."""
+    if known is None:
+        return await minors.resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(people))
+    for person in sorted(people - known.keys()):
+        known[person] = await minors.resolve_minor_recipients(db, barn_id=barn_id, user_ids=[person])
+    return [item for person in sorted(people) for item in known[person]]
+
+
+async def authorize_minors(db, user, context, row, people, *, ended_adults=False, known=None):
+    """What a message asks of its reader because it names a minor, among `people` or as its student: each student's record
+    is current, the guardians that messaging requires are all on the message, and a reader who is on it only as a guardian,
+    or signs in as a parent, is one of them. A message that names no student asks nothing. Returns those guardians and the
+    guard tokens. Also asked outside this inbox (participant_message_reads), where a rider known to be an adult asks nothing
+    once their record has ended either (``ended_adults``), and a list reads each person's age once (``known``)."""
     explicit_students = identifiers(row.get('student_profile_ids'))
     singular = row.get('student_profile_id')
     if singular:
         if not isinstance(singular, str):
             deny()
         explicit_students = sorted(set([*explicit_students, singular]))
-    resolved = await minors.resolve_minor_recipients(db, barn_id=context['barn_id'], user_ids=sorted(people))
+    resolved = await minors_among(db, context['barn_id'], people, known)
     student_ids, resolved_statuses = set(explicit_students), {}
     for item in resolved:
         student_id = item.get('student_profile_id')
@@ -161,17 +189,20 @@ async def authorize_row(db, user, context, row):
     guarded, guard_tokens, qualified = [], [], set()
     for student_id in sorted(student_ids):
         student = await db.student_profiles.find_one({'id': student_id, 'barn_id': context['barn_id']}, {'_id': 0})
+        if student and student_id in resolved_statuses:
+            student = {**student, 'minor_status': minors._stricter(student.get('minor_status'), resolved_statuses[student_id])}
+        adult = bool(student) and minor_status_for_student(student) == 'adult'
+        if adult and ended_adults:
+            continue
         if not student or student.get('deleted_at') or student.get('archived_at') or student.get('status') in {'deleted', 'inactive', 'archived'}:
             deny()
-        if student_id in resolved_statuses:
-            student = {**student, 'minor_status': minors._stricter(student.get('minor_status'), resolved_statuses[student_id])}
-        if minor_status_for_student(student) == 'adult':
+        if adult:
             continue
         guarded.append(student)
         links, consents = await load_guardian_minor_authority_rows(db, barn_id=context['barn_id'], student_profile_ids=[student_id], workflow=WORKFLOW_MESSAGING)
         gate = guardian_minor_workflow_gate(workflow=WORKFLOW_MESSAGING, students=[student], guardian_links=links,
             workflow_consents=consents, barn_id=context['barn_id'], consent_required=False,
-            require_guardian_participant=False, scope_reference=row['id'], action='read')
+            require_guardian_participant=False, scope_reference=row.get('id'), action='read')
         if gate['decision'] != 'allow':
             deny()
         from core.safeguarding import guardian_notice_exceptions
@@ -184,10 +215,25 @@ async def authorize_row(db, user, context, row):
         # A newly linked guardian gets no silent grant to old conversations.
         qualified |= required
         guard_tokens.append(gate['state_token'])
-    if guarded and user.get('role') == 'parent' and user['id'] not in qualified:
+    if guarded and user['id'] not in qualified and (user.get('role') == 'parent' or not on_it_themselves(user, row)):
         deny()
-    independent = row.get('from_user_id') == user['id'] or row.get('to_user_id') == user['id'] or user['id'] in identifiers(row.get('participant_user_ids'))
-    if not independent and user['id'] not in qualified:
+    return qualified, guard_tokens
+
+
+def on_it_themselves(user, row):
+    """Whether the reader wrote the message, was sent it or takes part in it, not only as somebody's guardian."""
+    return (row.get('from_user_id') == user['id'] or row.get('to_user_id') == user['id']
+            or user['id'] in identifiers(row.get('participant_user_ids'), most=None))
+
+
+async def authorize_row(db, user, context, row):
+    if not row or row.get('barn_id') != context['barn_id'] or not ordinary(row):
+        deny()
+    people = audience(row)
+    if user['id'] not in people:
+        deny()
+    qualified, guard_tokens = await authorize_minors(db, user, context, row, people)
+    if not on_it_themselves(user, row) and user['id'] not in qualified:
         deny()
     return people, guard_tokens
 
