@@ -566,6 +566,18 @@ def test_a_withdrawal_sent_again_with_its_own_id_takes_nothing_else_however_ofte
     assert [c["id"] for c in morning.db.task_completions.find({"voided": {"$ne": True}})] == [part]
 
 
+def test_a_withdrawal_sent_again_naming_its_record_finishes_that_one(client, morning, monkeypatch):
+    """A part of 7:00, then the rest by mistake. That record's withdrawal names it and stops half way."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    part = morning.record(client, morning.seven, "partial", key="a-part-of-it")["completion"]["id"]
+    closed = morning.record(client, morning.seven)["completion"]["id"]
+    _withdrawn_and_no_more(client, morning, monkeypatch, morning.seven, expected_completion_id=closed)
+    assert morning.withdraw(client, morning.seven, expected_completion_id=closed)["voided_completion_id"] == closed
+    assert morning.stands() == [REPLACED, TO_DO] and morning.voided() == [(closed, "wrong horse")]
+    morning.withdraw(client, morning.seven, expect=404, expected_completion_id=closed)
+    assert [c["id"] for c in morning.db.task_completions.find({"voided": {"$ne": True}})] == [part]
+
+
 def test_a_withdrawal_takes_the_record_it_names_though_another_ones_had_stopped(client, morning, monkeypatch):
     """The rest's withdrawal stopped half way. The next one names the part, so it finishes that one and takes the part."""
     monkeypatch.setenv(outcomes.ENV, "true")
@@ -609,7 +621,7 @@ def test_two_withdrawals_left_without_their_events_are_both_told(client, morning
 
 
 def test_a_record_withdrawn_before_its_event_had_an_id_of_its_own_is_not_told_again(client, morning):
-    """Its event has a random id, as any other task's does. Nor is it the one a later withdrawal took."""
+    """Its event has a random id, as any other task's had then. Nor is it the one a later withdrawal took."""
     old = morning.record(client, morning.seven)["completion"]["id"]
     morning.withdraw(client, morning.seven)
     event = morning.db.task_events.find_one({"event_type": "task.voided"}, {"_id": 0})
