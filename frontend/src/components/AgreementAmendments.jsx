@@ -329,7 +329,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
                   )}
                   {approvedUnsigned(v) && (
                     <button type="button" onClick={() => act(`${v.number}/void-draft`, `The unsent draft of change ${shownNumber(v.number)} was voided.`, "Its draft couldn't be voided. Try again.")}
-                      aria-disabled={busy || undefined} aria-label={`Void the Unsent Draft of Change ${shownNumber(v.number)}`}
+                      aria-disabled={busy || undefined} aria-label={`Void the Unsent Draft of change ${shownNumber(v.number)}`}
                       className="btn-secondary text-sm py-2 px-4 min-h-11 mt-1 aria-disabled:opacity-50">Void the Unsent Draft</button>
                   )}
                 </li>
