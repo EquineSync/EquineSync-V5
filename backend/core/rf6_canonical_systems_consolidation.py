@@ -168,7 +168,7 @@ def build_rf6_consolidation(root: Path = ROOT) -> Dict[str, object]:
                     "signed documents",
                 ],
             )
-            and _contains_all(forms_signatures, ["/feature-modules/forms-signatures", "No signing link is generated", "Local template registry"])
+            and _contains_all(forms_signatures, ["/feature-modules/forms-signatures", "No signing link is generated", "Local Template Registry"])
             and _contains_all(backlog, ['"forms-signatures"', '"digital_forms"', '@router.get("/owner-portal/forms")'])
             else "blocked",
             evidence="Document Signatures owns legal signature workflow contracts; Forms & Signatures remains local form/status tracking.",

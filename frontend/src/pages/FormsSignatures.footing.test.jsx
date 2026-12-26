@@ -14,7 +14,7 @@ import { api } from "../lib/api";
 import FormsSignatures from "./FormsSignatures";
 import { NOBODY, TITLE } from "../components/SignedCopyFooting";
 
-// #1747: under a kept signed copy on the manager's request list, "Trainers who can open the signed copy".
+// #1747: under a kept signed copy on the manager's request list, "Trainers Who Can Open the Signed Copy".
 const request = (id, extra = {}) => ({
   id, display_name: `Agreement ${id}`, status: "completed", workflow_kind: "provider_signature",
   minor_status: "minor_13_to_17", document_type: "boarding_facility_services_agreement", signer_roles: ["guardian"], ...extra,

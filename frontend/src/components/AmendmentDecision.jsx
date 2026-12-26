@@ -176,9 +176,9 @@ export default function AmendmentDecision({ doc, onDecided, onOutcome }) {
   return (
     <div ref={root} className="mt-3 space-y-2">
       <button type="button" ref={review} data-amendment-review onClick={toggle} aria-expanded={open} aria-controls={regionId}
-        aria-label={`${open ? "Hide the proposed change" : "Review the proposed change"}: ${doc.display_name || "Document"}`}
+        aria-label={`${open ? "Hide the Proposed Change" : "Review the Proposed Change"}: ${doc.display_name || "Document"}`}
         className="btn-secondary text-sm py-2 px-4 min-h-11">
-        {open ? "Hide the proposed change" : "Review the proposed change"}
+        {open ? "Hide the Proposed Change" : "Review the Proposed Change"}
       </button>
       {/* Always present, so the change in its words is announced; the agreement texts stay outside it. */}
       <p role="status" className={loading ? "text-sm text-equine-inkMuted" : "sr-only"}>{status}</p>
@@ -235,17 +235,17 @@ export default function AmendmentDecision({ doc, onDecided, onOutcome }) {
               <div className="flex flex-wrap gap-2">
                 {change.approvable !== false && (
                   <button type="button" onClick={() => decide(true)} aria-disabled={busy || undefined}
-                    className="btn-primary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">Approve the change</button>
+                    className="btn-primary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">Approve the Change</button>
                 )}
                 <button type="button" ref={decline} onClick={() => decide(false)} aria-disabled={busy || undefined}
-                  className="btn-secondary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">Decline the change</button>
+                  className="btn-secondary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">Decline the Change</button>
               </div>
             </>
           )}
           {error && <div role="alert" className="text-sm text-equine-clay">{error}</div>}
           {error && !change && !loading && (
             <button type="button" onClick={reload} className="btn-secondary text-sm py-2 px-4 min-h-11">
-              Load the proposed change again
+              Load the Proposed Change Again
             </button>
           )}
         </div>

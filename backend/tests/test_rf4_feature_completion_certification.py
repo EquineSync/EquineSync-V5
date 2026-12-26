@@ -107,7 +107,7 @@ def test_rf4_truth_labels_manifest_delivery_signature_and_mobile_readiness():
     assert "No signing link is generated" in forms_signatures
     assert "ready locally" in forms_signatures
     assert "acknowledged locally" in forms_signatures
-    assert "Record acknowledgement" in forms_signatures
+    assert "Record Acknowledgement" in forms_signatures
 
     assert "Credentials and native app tokens are intentionally not stored here" in integrations
     assert "Record Connected" in integrations

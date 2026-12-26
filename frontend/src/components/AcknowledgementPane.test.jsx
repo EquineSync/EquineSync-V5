@@ -17,11 +17,11 @@ test("answered elsewhere, its own record unreadable and the reload failing: it s
     message: "You've already responded to this acknowledgement." } } } });
   const onDecided = jest.fn(() => Promise.reject(new Error("the list couldn't be read")));
   render(<AcknowledgementPane doc={doc} onDecided={onDecided} />);
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the acknowledgement" })); });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the Acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I Accept This Acknowledgement" })); });
   expect(onDecided).toHaveBeenCalledTimes(1);
   expect(screen.getByText("You've already answered this acknowledgement. Refresh to see your answer.")).toHaveFocus();
-  expect(screen.queryByRole("button", { name: "I accept this acknowledgement" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "I Accept This Acknowledgement" })).toBeNull();
 });
 
 test("an answer recorded here stays said when the reload after it fails", async () => {
@@ -29,8 +29,8 @@ test("an answer recorded here stays said when the reload after it fails", async 
   api.post.mockResolvedValue({ data: { request_id: "r1", receipt: { decision: "accept", version: 1 } } });
   const onDecided = jest.fn(() => Promise.reject(new Error("the list couldn't be read")));
   render(<AcknowledgementPane doc={doc} onDecided={onDecided} />);
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the acknowledgement" })); });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the Acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I Accept This Acknowledgement" })); });
   expect(screen.getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
   expect(screen.queryByText("That didn't go through. Try again.")).toBeNull();
 });
@@ -40,8 +40,8 @@ test("focus moves once per answer: a later change to the card never takes it, ev
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
     message: "You've already responded to this acknowledgement." } } } });
   const { rerender } = render(<AcknowledgementPane doc={doc} onDecided={() => Promise.resolve()} />);
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the acknowledgement" })); });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the Acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I Accept This Acknowledgement" })); });
   expect(screen.getByText("You've already answered this acknowledgement. Refresh to see your answer.")).toHaveFocus();
   document.activeElement.blur();
   rerender(<AcknowledgementPane doc={{ ...doc, acknowledgement: { state: "accepted", version: 1 } }} onDecided={() => Promise.resolve()} />);
@@ -60,8 +60,8 @@ test.each([
   api.get.mockResolvedValueOnce({ data: offered });
   api.post.mockRejectedValue({ response: { status, data: { detail } } });
   render(<AcknowledgementPane doc={doc} onDecided={() => Promise.resolve()} />);
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the acknowledgement" })); });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the Acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I Accept This Acknowledgement" })); });
   expect(screen.getByRole("alert")).toHaveTextContent(words);
   expect(screen.queryByText(/Try again/)).toBeNull();
 });
@@ -69,7 +69,7 @@ test.each([
 test("reading it while it isn't available says so, never to try again", async () => {
   api.get.mockRejectedValue({ response: { status: 404, data: { detail: "Not Found" } } });
   render(<AcknowledgementPane doc={doc} onDecided={() => Promise.resolve()} />);
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the Acknowledgement" })); });
   expect(screen.getByRole("alert")).toHaveTextContent("This acknowledgement isn't available in the app now.");
 });
 
@@ -79,8 +79,8 @@ test.each(["Not authenticated", "Invalid token"])("a sign-in answer (%s) is neve
   api.get.mockResolvedValueOnce({ data: offered });
   api.post.mockRejectedValue({ response: { status: 401, data: { detail } } });
   render(<AcknowledgementPane doc={doc} onDecided={() => Promise.resolve()} />);
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the acknowledgement" })); });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the Acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I Accept This Acknowledgement" })); });
   expect(screen.getByRole("alert")).toHaveTextContent("That didn't go through. Try again.");
   expect(screen.queryByText(detail)).toBeNull();
 });

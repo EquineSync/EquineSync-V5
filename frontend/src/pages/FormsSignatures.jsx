@@ -245,7 +245,7 @@ export default function FormsSignatures() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="forms-add">
-              <Plus className="w-4 h-4" /> Add form
+              <Plus className="w-4 h-4" /> Add Form
             </button>
           </div>
         }
@@ -276,8 +276,8 @@ export default function FormsSignatures() {
         <Card hover={false}>
           <div className="flex items-start justify-between gap-4 mb-4">
             <div>
-              <div className="label-eyebrow-muted mb-1">Local template registry</div>
-              <div className="font-display text-2xl text-equine-ink">Document templates</div>
+              <div className="label-eyebrow-muted mb-1">Local Template Registry</div>
+              <div className="font-display text-2xl text-equine-ink">Document Templates</div>
               <div className="text-sm text-equine-inkMuted mt-1">
                 {sendingOn
                   ? "A template's stored agreement text is what a request sends for signature. Provider template IDs are kept as a reference only."
@@ -307,7 +307,7 @@ export default function FormsSignatures() {
                 </div>
               ))}
               {listedTemplates.length < templates.length && (
-                <button type="button" className="underline min-h-11" onClick={() => setAllTemplates(true)}>Show all {templates.length} templates</button>
+                <button type="button" className="underline min-h-11" onClick={() => setAllTemplates(true)}>Show All {templates.length} Templates</button>
               )}
             </div>
           )}
@@ -316,8 +316,8 @@ export default function FormsSignatures() {
         <Card hover={false}>
           <div className="flex items-start justify-between gap-4 mb-4">
             <div>
-              <div className="label-eyebrow-muted mb-1">Soft-warning request tracking</div>
-              <div className="font-display text-2xl text-equine-ink">Document requests</div>
+              <div className="label-eyebrow-muted mb-1">Soft-Warning Request Tracking</div>
+              <div className="font-display text-2xl text-equine-ink">Document Requests</div>
               <div className="text-sm text-equine-inkMuted mt-1">
                 {sendingOn
                   ? "Creates requests and signer-role requirements. An agreement can then be sent for signature: DocuSign emails each signer their own link to sign, and EquineSync never creates one."
@@ -378,7 +378,7 @@ export default function FormsSignatures() {
                 </div>;
               })}
               {requests.length > 5 && !allRequests && (
-                <button type="button" className="underline min-h-11" onClick={() => setAllRequests(true)}>Show all {requests.length} requests</button>
+                <button type="button" className="underline min-h-11" onClick={() => setAllRequests(true)}>Show All {requests.length} Requests</button>
               )}
             </div>
           )}
@@ -413,7 +413,7 @@ export default function FormsSignatures() {
           <div className="font-display text-2xl text-equine-ivory mb-1">No forms tracked</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add a waiver, release, boarding document, or signature request.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="forms-empty-add">
-            <Plus className="w-4 h-4" /> Add first form
+            <Plus className="w-4 h-4" /> Add First Form
           </button>
         </Empty>
       ) : (
@@ -434,8 +434,8 @@ export default function FormsSignatures() {
                     </div>
                     <StatusPill tone={STATUS_TONE[status]}>{DISPLAY_LABELS[status] || status}</StatusPill>
                     <div className="flex flex-wrap items-center gap-2">
-                      {status === "draft" && <button type="button" onClick={() => setStatus(record, "sent")} className="btn-secondary text-sm py-2 px-4">Mark ready locally</button>}
-                      {status === "sent" && <button type="button" onClick={() => setStatus(record, "signed")} className="btn-primary text-sm py-2 px-4">Record acknowledgement</button>}
+                      {status === "draft" && <button type="button" onClick={() => setStatus(record, "sent")} className="btn-secondary text-sm py-2 px-4">Mark Ready Locally</button>}
+                      {status === "sent" && <button type="button" onClick={() => setStatus(record, "signed")} className="btn-primary text-sm py-2 px-4">Record Acknowledgement</button>}
                       {status !== "expired" && status !== "signed" && <button type="button" onClick={() => setStatus(record, "expired")} className="btn-secondary text-sm py-2 px-4">Expire</button>}
                       <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink px-2">Archive</button>
                     </div>
@@ -450,20 +450,20 @@ export default function FormsSignatures() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add form"
+        title="Add Form"
         eyebrow="Communication"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/forms-signatures/records"
         initialValues={{ status: "draft", signature_provider: "internal" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save form"
+        submitLabel="Save Form"
         testidPrefix="forms-add"
         onCreated={load}
       />
       <QuickAddSheet
         open={templateOpen}
         onClose={() => setTemplateOpen(false)}
-        title="Register document template"
+        title="Register Document Template"
         eyebrow="Documents"
         fields={[
           { key: "document_type", label: "Document type", kind: "select", opts: documentTypeOptions, required: true, full: true },
@@ -473,14 +473,14 @@ export default function FormsSignatures() {
         ]}
         endpoint="/document-signatures/templates"
         initialValues={{ version: 1, status: "draft" }}
-        submitLabel="Save template"
+        submitLabel="Save Template"
         testidPrefix="document-template-add"
         onCreated={loadDocumentWorkflow}
       />
       <QuickAddSheet
         open={requestOpen}
         onClose={() => setRequestOpen(false)}
-        title="Create document request"
+        title="Create Document Request"
         eyebrow="Documents"
         fields={[
           { key: "template_id", label: "Template", kind: "select", opts: templateOptions, required: true, full: true },
@@ -516,7 +516,7 @@ export default function FormsSignatures() {
             guardian_user_ids: String(form.guardian_user_ids || "").split(",").map(item => item.trim()).filter(Boolean),
           };
         }}
-        submitLabel="Create request"
+        submitLabel="Create Request"
         testidPrefix="document-request-add"
         onCreated={loadDocumentWorkflow}
       />

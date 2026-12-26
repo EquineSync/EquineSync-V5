@@ -78,7 +78,7 @@ test("the emergency authorization asks for the horse and sends the one chosen", 
   expect(within(horse).queryByRole("option", { name: "Retired" })).toBeNull();
   fireEvent.change(horse, { target: { value: "fictional-horse-comet" } });
   fireEvent.change(form.getByLabelText("Subject user ID"), { target: { value: "fictional-owner" } });
-  fireEvent.click(form.getByRole("button", { name: "Create request" }));
+  fireEvent.click(form.getByRole("button", { name: "Create Request" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   const [path, payload] = api.post.mock.calls[0];
   expect(path).toBe("/document-signatures/requests");
@@ -97,7 +97,7 @@ test("another form never sends a horse, even one chosen before the template chan
   fireEvent.change(form.getByLabelText("Template"), { target: { value: WAIVER.id } });
   expect(form.queryByLabelText("Horse")).toBeNull();
   fireEvent.change(form.getByLabelText("Subject user ID"), { target: { value: "fictional-owner" } });
-  fireEvent.click(form.getByRole("button", { name: "Create request" }));
+  fireEvent.click(form.getByRole("button", { name: "Create Request" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][1]).not.toHaveProperty("authorization_horse_id");
 });
@@ -114,5 +114,5 @@ test("a failed horse read leaves the form usable and offers no horse", async () 
   fireEvent.change(form.getByLabelText("Template"), { target: { value: VET.id } });
   await waitFor(() => expect(horseReads()).toBe(1));
   expect(within(form.getByLabelText("Horse")).getAllByRole("option").map(option => option.textContent)).toEqual(["Choose"]);
-  expect(form.getByRole("button", { name: "Create request" })).toBeEnabled();
+  expect(form.getByRole("button", { name: "Create Request" })).toBeEnabled();
 });

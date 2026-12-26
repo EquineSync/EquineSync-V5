@@ -198,8 +198,8 @@ def build_rf14_documents_signatures_storage_consolidation(root: Path = ROOT) -> 
                     "signature-provider readiness",
                     "ready locally",
                     "acknowledged locally",
-                    "Mark ready locally",
-                    "Record acknowledgement",
+                    "Mark Ready Locally",
+                    "Record Acknowledgement",
                 ],
             )
             else "blocked",
