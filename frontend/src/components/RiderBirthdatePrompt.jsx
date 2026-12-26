@@ -38,7 +38,7 @@ export default function RiderBirthdatePrompt() {
         data-testid="rider-birthdate-prompt"
       >
         <div className="flex-1 min-w-[220px]">
-          <div className="font-medium mb-0.5">Add your date of birth</div>
+          <div className="font-medium mb-0.5">Add Your Date of Birth</div>
           <div className="text-sm">
             Your barn needs your age before it can message you directly. Riders under 18 are reached through a parent or guardian.
           </div>

@@ -127,7 +127,7 @@ function mount() {
 async function chooseOak() {
   const interaction = userEvent.setup();
   await interaction.click(screen.getByRole("button", { name: "Open profile menu" }));
-  act(() => screen.getByRole("menuitem", { name: "Switch role/facility" }).focus());
+  act(() => screen.getByRole("menuitem", { name: "Switch Role/Facility" }).focus());
   await interaction.keyboard("{ArrowRight}");
   const choice = await screen.findByRole("menuitemradio", { name: "Oak Barn trainer" });
   act(() => choice.focus());

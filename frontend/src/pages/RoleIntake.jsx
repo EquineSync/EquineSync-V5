@@ -186,7 +186,7 @@ const BARN_SERVICES = [
 const PROFILES = {
   rider: {
     eyebrow: "Rider Home",
-    title: "Your riding day",
+    title: "Your Riding Day",
     subtitle: "Lessons, goals, trainer notes, and requests stay centered on your progress.",
     cards: [
       ["Next Lesson", "Trainer, horse, arena, and preparation notes.", CalendarDays],
@@ -197,7 +197,7 @@ const PROFILES = {
   },
   guardian: {
     eyebrow: "Rider Overview",
-    title: "Family riding hub",
+    title: "Family Riding Hub",
     subtitle: "Minor rider progress, schedule, documents, billing, and approvals in one place.",
     cards: [
       ["Next Lesson", "Rider, trainer, horse, time, and location.", CalendarDays],
@@ -208,14 +208,14 @@ const PROFILES = {
   },
   owner: {
     eyebrow: "My Horse",
-    title: "Horse-first owner portal",
+    title: "Horse-First Owner Portal",
     subtitle: "Daily care status, updates, requests, health, training, and documents start here.",
     cards: [
       ["Horse Status Today", "Feed, water, turnout, stall care, medications, and exceptions.", Heart],
       ["Recent Updates", "Care notes, trainer updates, and approved media.", MessageSquare],
       ["Upcoming Care", "Vet, farrier, dental, vaccines, and bodywork.", CalendarDays],
     ],
-    primary: { to: "/owner-portal", label: "Open owner portal" },
+    primary: { to: "/owner-portal", label: "Open Owner Portal" },
   },
   trainer: {
     eyebrow: "Trainer Home",
@@ -498,7 +498,7 @@ function StaffHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="staff-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Staff Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
@@ -742,7 +742,7 @@ function ManagerHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="manager-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Manager Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
@@ -1015,10 +1015,10 @@ function TrainerHome({ user }) {
   const isPendingReview = roleStatus === "pending_review";
   const isRejected = roleStatus === "rejected";
   const reviewTitle = isRejected
-    ? "Trainer review needs attention"
+    ? "Trainer Review Needs Attention"
     : isPendingReview
-    ? "Trainer profile under review"
-    : "Trainer profile active";
+    ? "Trainer Profile Under Review"
+    : "Trainer Profile Active";
   const reviewBody = isRejected
     ? "Your trainer account is not approved for expanded workspace access yet. Contact support before adding new assignments."
     : isPendingReview
@@ -1047,7 +1047,7 @@ function TrainerHome({ user }) {
         <section className="lg:col-span-2 rounded-2xl bg-equine-menu border border-equine-hairline p-5" data-testid="trainer-review-posture">
           <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
             <div>
-              <div className="label-eyebrow">Your trainer account</div>
+              <div className="label-eyebrow">Your Trainer Account</div>
               <h2 className="font-display text-3xl text-equine-ink mt-1">{reviewTitle}</h2>
               <p className="mt-2 max-w-3xl text-[15px] leading-relaxed text-equine-ink">{reviewBody}</p>
             </div>
@@ -1075,7 +1075,7 @@ function TrainerHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="trainer-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Trainer Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
@@ -1390,7 +1390,7 @@ function BarnOwnerHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="barn-owner-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Founder Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
@@ -1666,7 +1666,7 @@ function OwnerHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="owner-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Owner Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
@@ -1817,7 +1817,7 @@ function OwnerHome({ user }) {
             {facilityLinked ? (
               <Link to="/owner-portal" className="btn-secondary mt-4 inline-flex items-center gap-2" data-testid="owner-open-owner-portal">
                 <HorseshoeIcon className="w-4 h-4" />
-                Open owner portal
+                Open Owner Portal
               </Link>
             ) : (
               <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-sm text-equine-inkMuted" data-testid="owner-facility-pending">
@@ -1927,7 +1927,7 @@ function RiderHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="rider-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Rider Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
@@ -2045,7 +2045,7 @@ function RiderHome({ user }) {
                 className="btn-primary inline-flex items-center gap-2"
               >
                 <Sparkles className="w-4 h-4" />
-                {saving ? "Saving..." : "Save rider profile"}
+                {saving ? "Saving..." : "Save Rider Profile"}
               </button>
             </fieldset>
           )}
@@ -2158,7 +2158,7 @@ function GuardianHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="guardian-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Guardian Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">

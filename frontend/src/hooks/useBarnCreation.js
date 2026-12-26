@@ -29,7 +29,7 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted, on
   const value=(attempt=pending)=>({form,baseVersion,pendingCreate:attempt});
   const recovery=useProtectedDraft({adapter:'care_editor_barn_create',subjectId:scope.user?.id,sourceVersion:'everyday-editor:v1',enabled:enabled&&!scope.locked,value:value(),dirty:!!pending||JSON.stringify(form)!==baseline.current,label:'Create a facility',
     onRestore:saved=>{setForm(saved.form||{name:'',kind:'boarding'});setBaseVersion(saved.baseVersion||'');setPending(saved.pendingCreate||null);},onLock:scope.lock,
-    onSubmit:async()=>{setError('Review the facility name and use Create barn.');return false;},onDiscard:()=>{setForm({name:'',kind:'boarding'});setPending(null);}});
+    onSubmit:async()=>{setError('Review the facility name and use Create Barn.');return false;},onDiscard:()=>{setForm({name:'',kind:'boarding'});setPending(null);}});
   const {capture,requestConfig,user,locked}=scope;
   // `notice` is the sentence shown when a creation is released ("nothing was saved"). It is its own state, which no
   // load of the source clears (a load clears `error`, and several can be in flight at once): it goes when the person

@@ -252,14 +252,14 @@ const PROFILE_TYPE_PROFILE_FIELDS = {
 };
 // The profile step's heading names what its fields ask about: the profile type's own, or its role's.
 const PROFILE_HEADINGS = {
-  horse_owner: "Tell us about your horse",
-  rider: "Tell us about your riding",
-  parent: "Tell us about your rider",
-  trainer: "Tell us about your training business",
-  barn_owner: "Tell us about your facility",
-  service_provider: "Tell us about the services you provide",
-  prospective_horse_owner: "Tell us about the horse you're looking for",
-  other: "Tell us about your connection to horses",
+  horse_owner: "Tell Us About Your Horse",
+  rider: "Tell Us About Your Riding",
+  parent: "Tell Us About Your Rider",
+  trainer: "Tell Us About Your Training Business",
+  barn_owner: "Tell Us About Your Facility",
+  service_provider: "Tell Us About the Services You Provide",
+  prospective_horse_owner: "Tell Us About the Horse You're Looking For",
+  other: "Tell Us About Your Connection to Horses",
 };
 const LESSON_SUFFIX = (key) => key.split("_").pop();
 const profileFieldMissing = (f, profileValues) => {
@@ -293,7 +293,7 @@ export const LEGAL_VERSIONS_AHEAD_IN_APP =
   "This app shows a newer Terms of Service or Privacy Policy than our server has yet. Try again later.";
 
 // #1587 (lead, 15 Dec): load the current page before asking again, and keep what the person typed, except the password.
-// After a version refusal the page that showed the refused versions stays shut (both boxes and Create account) while
+// After a version refusal the page that showed the refused versions stays shut (both boxes and Create Account) while
 // it is open; sign-up opened again within the same loaded page stays shut too, until 15 minutes after the refusal. On
 // the web what was typed is kept in this tab for the reload, with the versions the server named, and filled in once on
 // the page it was kept for, if it was last saved within 15 minutes. Leaving sign-up within the app forgets it: it is
@@ -521,7 +521,7 @@ export default function Signup() {
   const shownNext = err
     ? (errNext?.forErr === err ? errNext : null)
     // On the web the way on is a reload of this page (a plain link, so the browser fetches it again).
-    : warned && !nativeShell ? { path: pagePath, label: "Reload this page" } : null;
+    : warned && !nativeShell ? { path: pagePath, label: "Reload This Page" } : null;
 
   const role = ROLE_OPTIONS.find((r) => r.id === form.role);
   const enrollmentContext = selectedEnrollment && selectedEnrollment.role === form.role ? selectedEnrollment : null;
@@ -646,7 +646,7 @@ export default function Signup() {
       }
       if (detail?.code === "legal_versions_changed") {
         // #1587: the documents shown aren't the current ones (IDENTITY_FEATURES=account_terms), so nothing was created.
-        // Both boxes are cleared and, with Create account, shut while this page is loaded (up to 15 minutes).
+        // Both boxes are cleared and, with Create Account, shut while this page is loaded (up to 15 minutes).
         refusedHere = { server: serverVersionsOf(detail), at: Date.now() };
         setRefused(refusedHere);
         setUnconfirmed(null);
@@ -798,7 +798,7 @@ export default function Signup() {
   const back = () => setStepIdx((i) => Math.max(0, i - 1));
 
   return (
-    <AccountShell testId="signup-page" logo={false} width="max-w-5xl" link={{ to: "/", label: "← Back to home", testId: "signup-back-landing" }}>
+    <AccountShell testId="signup-page" logo={false} width="max-w-5xl" link={{ to: "/", label: "← Back to Home", testId: "signup-back-landing" }}>
       <main className="w-full max-w-2xl mx-auto px-6 pb-20">
         {/* Primary Logo: reassurance at the point where people hand over
             account details. The header's compact lockup is dropped rather than
@@ -837,7 +837,7 @@ export default function Signup() {
           {stepIdx === 0 && (
             <div data-testid="signup-step-account">
               <div className="text-[15px] font-semibold text-equine-ink mb-3">Step 1 of 3</div>
-              <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink mb-2">Create your account</h2>
+              <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink mb-2">Create Your Account</h2>
               <p className="text-equine-inkMuted text-[15px] mb-8">A few basics — you can finish your profile later.</p>
               {keptNote && (
                 <div
@@ -854,7 +854,7 @@ export default function Signup() {
                   data-testid="signup-enrollment-context"
                 >
                   <div className="text-[15px] font-semibold text-equine-ink mb-1">
-                    You&apos;re signing up as
+                    You&apos;re Signing Up As
                   </div>
                   <div className="flex items-start justify-between gap-4">
                     <div>
@@ -867,7 +867,7 @@ export default function Signup() {
                           className="mt-2 text-[15px] font-semibold text-equine-ink"
                           data-testid="signup-limited-trial-note"
                         >
-                          Seven-day limited trial
+                          Seven-Day Limited Trial
                         </div>
                       )}
                     </div>
@@ -1033,7 +1033,7 @@ export default function Signup() {
               {/* The card above names the path; this one stands in when a link's role has no path of its own. */}
               {!enrollmentContext && role && (
                 <div className="mt-8" data-testid="signup-role-grid">
-                  <div className="text-[15px] font-semibold text-equine-ink mb-3">Selected path</div>
+                  <div className="text-[15px] font-semibold text-equine-ink mb-3">Selected Path</div>
                   <div className="text-left p-4 rounded-xl border border-equine-charcoal bg-equine-lilacMist" data-testid={`signup-role-${role.id}`}>
                     <div className="flex items-start justify-between gap-2">
                       <div className="font-display text-lg text-equine-ink">{role.label}</div>
@@ -1046,7 +1046,7 @@ export default function Signup() {
                     <div className="text-[15px] text-equine-ink mt-1 leading-relaxed">{role.blurb}</div>
                     <Link to="/enroll" className="mt-3 inline-flex text-[15px] text-equine-ink underline underline-offset-4 hover:no-underline"
                       data-testid="signup-change-role-path">
-                      Choose another path
+                      Choose Another Path
                     </Link>
                   </div>
                 </div>
@@ -1056,7 +1056,7 @@ export default function Signup() {
 
               <div className="mt-8 flex items-center justify-between">
                 <Link to="/login" className="text-[15px] text-equine-inkMuted hover:text-equine-ink" data-testid="signup-have-account">
-                  Already a member? Sign in
+                  Already a Member? Sign In
                 </Link>
                 <button
                   onClick={nextStep}
@@ -1082,7 +1082,7 @@ export default function Signup() {
                     className="text-[15px] text-equine-ink underline underline-offset-4 hover:no-underline disabled:opacity-40 disabled:cursor-not-allowed"
                     data-testid="signup-skip-profile"
                   >
-                    Skip & complete later
+                    Skip & Complete Later
                   </button>
                 )}
               </div>
@@ -1220,7 +1220,7 @@ export default function Signup() {
                   className={`${BUTTON_PRIMARY} disabled:opacity-40 disabled:cursor-not-allowed px-6 py-3 text-[15px]`}
                   data-testid="signup-step-next"
                 >
-                  {submitting ? "Creating…" : "Create account"} <ArrowRight className="w-4 h-4" />
+                  {submitting ? "Creating…" : "Create Account"} <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -1231,7 +1231,7 @@ export default function Signup() {
             <div data-testid="signup-step-limited-trial">
               <div className="text-[15px] font-semibold text-equine-ink mb-3">Step 3 of 3</div>
               <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink mb-2">
-                Start your seven-day limited trial
+                Start Your Seven-Day Limited Trial
               </h2>
               <p className="text-equine-inkMuted text-[15px] mb-8 leading-relaxed">
                 If you gave us a facility, trainer or provider contact, we&apos;ll use it to confirm your connection.
@@ -1240,7 +1240,7 @@ export default function Signup() {
 
               <div className="rounded-xl border border-equine-lilac bg-equine-black p-4">
                 <div className="text-[15px] font-semibold text-equine-ink mb-2">
-                  What's included in your trial
+                  What's Included in Your Trial
                 </div>
                 <div className="text-[15px] text-equine-inkMuted leading-relaxed">
                   This starts as a limited seven-day account with a one-horse cap, not a barn owner,
@@ -1258,7 +1258,7 @@ export default function Signup() {
                   className={`${BUTTON_PRIMARY} px-7 py-3 text-[15px]`}
                   data-testid="signup-finish-limited-trial"
                 >
-                  {submitting ? "Finishing…" : "Continue with limited access"} <ArrowRight className="w-4 h-4" />
+                  {submitting ? "Finishing…" : "Continue With Limited Access"} <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -1269,7 +1269,7 @@ export default function Signup() {
             <div data-testid="signup-step-membership">
               <div className="text-[15px] font-semibold text-equine-ink mb-3">Step 3 of 3</div>
               <div className="flex items-end justify-between flex-wrap gap-4 mb-3">
-                <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink">Choose your plan</h2>
+                <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink">Choose Your Plan</h2>
                 {/* Monthly / Annual toggle — only meaningful for paid tiers */}
                 <div
                   className="inline-flex bg-equine-black border border-equine-lilac rounded-full p-0.5"
@@ -1318,7 +1318,7 @@ export default function Signup() {
                     <div className="col-span-full text-equine-ink text-[15px]" role="alert" data-testid="signup-plan-failed">
                       We couldn&apos;t load the plans. Your account is created, so nothing is lost.{" "}
                       <button type="button" onClick={() => setPlansFailed(false)} className="text-equine-ink underline" data-testid="signup-plan-retry">
-                        Try again
+                        Try Again
                       </button>
                     </div>
                   ) : (
@@ -1394,7 +1394,7 @@ export default function Signup() {
                     className={`${BUTTON_PRIMARY} px-7 py-3 text-[15px]`}
                     data-testid="signup-finish-free"
                   >
-                    {submitting ? "Finishing…" : tier === "service_provider_free" ? "Start with invited access" : "Start with Free"} <ArrowRight className="w-4 h-4" />
+                    {submitting ? "Finishing…" : tier === "service_provider_free" ? "Start With Invited Access" : "Start With Free"} <ArrowRight className="w-4 h-4" />
                   </button>
                 ) : selectedPlanForTier?.contact_sales ? (
                   <a
@@ -1402,14 +1402,14 @@ export default function Signup() {
                     className={`${BUTTON_PRIMARY} px-7 py-3 text-[15px]`}
                     data-testid="signup-contact-sales"
                   >
-                    Contact sales <ArrowRight className="w-4 h-4" />
+                    Contact Sales <ArrowRight className="w-4 h-4" />
                   </a>
                 ) : (() => {
                   // Phase 15.C — gate the paid CTA on Stripe price-ID readiness
                   // (has_monthly / has_six_month / has_annual from
                   // /api/billing/plans). When no cycle has a price ID, the
                   // backend would 500 on /api/subscriptions/checkout; surface a
-                  // "Billing setup pending" message instead. When the chosen
+                  // "Billing Setup Pending" message instead. When the chosen
                   // cycle is unavailable we fall back to the first that is.
                   const selectedPlan = plans.find((p) => p.tier_code === tier);
                   // In the shell the store sells the tier; Stripe price ids do not gate it.
@@ -1426,7 +1426,7 @@ export default function Signup() {
                         data-testid="signup-start-trial"
                         aria-describedby={termsShown ? purchaseTermsId : undefined}
                       >
-                        {submitting ? "Starting…" : noCycles ? "Billing setup pending" : nativeShell ? "Choose your plan" : "Start 14-day free trial"}
+                        {submitting ? "Starting…" : noCycles ? "Billing Setup Pending" : nativeShell ? "Choose Your Plan" : "Start 14-Day Free Trial"}
                         {!noCycles && <ArrowRight className="w-4 h-4" />}
                       </button>
                       {noCycles && (

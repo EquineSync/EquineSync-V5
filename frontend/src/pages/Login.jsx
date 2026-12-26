@@ -83,7 +83,7 @@ export default function Login() {
         // goes in router state only, never the URL or storage. The remember box shows unless the server says this
         // account is never remembered (a platform role); a server that sends no can_remember_device keeps the box.
         // The code page takes this entry's place, so the whole sign-in is one history entry: Back from the code
-        // page, or from where the sign-in lands, reaches the page before sign-in. Start over is the way back here.
+        // page, or from where the sign-in lands, reaches the page before sign-in. Start Over is the way back here.
         navigate(LOGIN_VERIFY_PATH, { replace: true, state: {
           challenge: u.challenge, canRemember: u.can_remember_device !== false,
           ...(requestedPath ? { returnTo: requestedPath } : {}),
@@ -119,8 +119,8 @@ export default function Login() {
       <div className="min-w-0 flex items-center justify-center px-4 py-12 sm:px-6 lg:px-8">
         <div className="w-full min-w-0 max-w-md [overflow-wrap:anywhere]">
           <div className="es-logo-frame lg:hidden mb-10 [&_.es-tagline]:whitespace-nowrap"><Logo /></div>
-          <div className="label-eyebrow mb-4">Sign in</div>
-          <h1 className="es-page-title text-equine-ivory">Welcome back</h1>
+          <div className="label-eyebrow mb-4">Sign In</div>
+          <h1 className="es-page-title text-equine-ivory">Welcome Back</h1>
           <p className="es-body mt-3 text-equine-silver">Access your stable operations dashboard.</p>
 
           <form onSubmit={submit} className="mt-8 space-y-5" data-testid="login-form">
@@ -147,14 +147,14 @@ export default function Login() {
                   data-testid="forgot-password-link"
                   className="es-label text-equine-silver hover:text-equine-ivory transition-colors"
                 >
-                  Forgot your password?
+                  Forgot Your Password?
                 </button>
               </div>
             </div>
             {err && <div className="es-label text-equine-clay" data-testid="login-error">{err}</div>}
             <button type="submit" onClick={submit} disabled={loading} data-testid="login-submit"
               className={`${BUTTON_PRIMARY} min-h-[48px] text-[15px] w-full disabled:opacity-60`}>
-              {loading ? "Signing in…" : "Enter the barn"}
+              {loading ? "Signing In…" : "Enter the Barn"}
             </button>
           </form>
 
@@ -181,7 +181,7 @@ export default function Login() {
                     type="submit" disabled={forgotLoading} data-testid="forgot-submit"
                     className={`${BUTTON_PRIMARY} min-h-[48px] text-[15px] w-full disabled:opacity-60`}
                   >
-                    {forgotLoading ? "Sending…" : "Send reset link"}
+                    {forgotLoading ? "Sending…" : "Send Reset Link"}
                   </button>
                 </form>
               )}
