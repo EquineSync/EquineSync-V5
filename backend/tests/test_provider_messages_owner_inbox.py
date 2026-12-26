@@ -18,7 +18,9 @@ Real MongoDB, private database, the real send paths. Here:
 * Block is offered on it, and blocks the provider as any member (decided 25 Dec 2026): the provider's next message to
   the blocker is refused with the words every refused send gets, and their messages to anyone else, the barn's manager
   included, still go. A minor owner's guardian, who reads for them, may block too. A provider who is also a trainer
-  assigned to the blocker's horse can't be blocked, as any such trainer.
+  assigned to the blocker's horse can't be blocked, as any such trainer;
+* a listing the provider shares in it (FF-27 D5, core/directory_shares) shows its card, as the directory shows it now,
+  to the owner it names, and an owner it doesn't name reads nothing of it.
 """
 import asyncio
 import uuid
@@ -146,10 +148,10 @@ def on_mongo(mongo_url, _require_mongo):
     return run
 
 
-async def from_vet(db, mid, to):
+async def from_vet(db, mid, to, **share):
     from core.provider_messaging import send_provider_message
     sent = await send_provider_message(db, VET, horse_id="h1", to_user_id=to, subject=SUBJECT, body=BODY,
-                                       request=None, new_id=lambda: mid)
+                                       request=None, new_id=lambda: mid, **share)
     stored = await db.messages.find_one({"id": mid}, {"_id": 0})
     assert sent["id"] == mid and stored["visibility"] == "provider" and stored["to_user_id"] == to
     return stored
@@ -362,4 +364,31 @@ def test_a_provider_who_is_a_trainer_assigned_to_the_horse_cannot_be_blocked(on_
         assert r.json()["detail"]["code"] == "CONTACT_BLOCK_NOT_ALLOWED"
         assert await db[blocks_on.BLOCKS].count_documents({}) == 0
         await from_vet(db, "m-trainer-2", "owner")
+    on_mongo(scenario)
+
+
+def test_a_listing_a_provider_shares_shows_its_card_to_the_owner_it_names_and_nothing_to_another(on_mongo, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "directory,directory_shares")
+
+    async def scenario(db, app):
+        from test_ff27_d5_directory_shares import published
+        lid = await published(db, uid="vet", name="Val Vet")
+        stored = await from_vet(db, "m-share", "owner", shared_listing_id=lid)
+        assert stored["shared_listing_id"] == lid
+        # The owner it names lists it and reads the listing's card as the directory shows it now, never its stored id.
+        assert await app["lists"]("owner", "m-share")
+        opened = await app["opens"]("owner", "m-share")
+        assert opened, "the owner it names opens it"
+        assert [m["id"] for m in opened["messages"]] == ["m-share"], opened
+        message = opened["messages"][0]
+        card = message.get("shared_listing") or {}
+        shown = (card.get("state"), card.get("listing_id"), card.get("display_name"))
+        assert shown == ("shown", lid, "Val Vet"), message
+        assert "shared_listing_id" not in message
+        # A co-owner of the same horse and another owner here read nothing of it: not the message, not the listing.
+        for uid in ("coowner", "peer"):
+            assert not await app["lists"](uid, "m-share"), uid
+            assert await app["opens"](uid, "m-share") is None, uid
+            listed = await app["call"](uid, "GET", "/api/messages/inbox")
+            assert listed.status_code == 200 and lid not in listed.text and "m-share" not in listed.text, uid
     on_mongo(scenario)

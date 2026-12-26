@@ -1439,6 +1439,10 @@ api_router.include_router(build_ai_assistant_router(
 # with AI_FEATURES not naming assistant_chat it answers 404 before sign-in, then the facility guard.
 api_router.include_router(_assistant_chat.build_router(db=db, get_current_user=get_current_user),
                           dependencies=[_assistant_chat.SWITCH, *PRODUCT_FACILITY_DEPS])
+# Step 1d: the answers people reported, read by platform staff. The same switch; a platform route, so not the facility
+# guard: its own platform-role gate and privileged session decide.
+api_router.include_router(_assistant_chat.build_staff_router(db=db, get_current_user=get_current_user),
+                          dependencies=[_assistant_chat.SWITCH])
 
 # Protected unfinished inputs remain private and have no domain side effects.
 api_router.include_router(build_recovery_custody_operations_router(db=db, get_current_user=get_current_user))

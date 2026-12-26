@@ -220,9 +220,9 @@ def test_a_provider_visibility_message_is_in_the_inbox_of_the_participant_it_nam
                       visibility="provider", horse_id="h-prov", horse_name="Comet", provider_user_id="vet", provider_message=True)
         await db.messages.insert_one(dict(row))
         await notices.emit(db, row, vet)
-        told = set((await event_for(db, "m-prov"))["recipient_user_ids"])
         assert await inbox_lists("owner", "m-prov") and not await inbox_lists("peer", "m-prov")
-        assert told == {"owner"}
+        event = await event_for(db, "m-prov")
+        assert event is not None and set(event["recipient_user_ids"]) == {"owner"}
         # Visibility "provider" chosen by another sender makes no provider's message: it reads as before.
         marked = message("m-prov-marked", to_user_id="owner", participant_user_ids=["owner"], visibility="provider")
         await db.messages.insert_one(dict(marked))

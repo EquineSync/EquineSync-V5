@@ -28,7 +28,7 @@ export default function BarnWalkCarePanel({ jobId }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (jobId) load(); }, [jobId]);
   if (!jobId || scope.locked) return null;
-  return <section className="my-4 rounded-lg border border-equine-cloud bg-white p-3 text-equine-ink" aria-label="Barn Walk Observations">
+  return <section className="my-4 rounded-lg border border-equine-cloud bg-equine-surface p-3 text-equine-ink" aria-label="Barn Walk Observations">
     <h3 className="font-semibold">Barn Walk Observations</h3>
     <p className="text-sm">Choose the horse for each one and send it to a care editor (a barn manager or admin). It reaches the horse's care log only when they record it. Sending one does not complete a task or change a care plan.</p>
     {error && <p role="alert">{error}</p>}

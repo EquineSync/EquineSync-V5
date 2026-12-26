@@ -34,7 +34,7 @@ const StatusPill = ({ label, value, tone }) => {
   //   default (informational) → Smoky Lilac highlight
   const toneCls =
     tone === "danger"
-      ? "bg-equinesync-slate text-equinesync-frost border-equinesync-slate"
+      ? "bg-equinesync-slate text-equinesync-onAction border-equinesync-slate"
       : tone === "warn"
       ? "bg-equinesync-lilac/40 text-equinesync-graphite border-equinesync-slate/30"
       : tone === "muted"
@@ -67,7 +67,7 @@ const SkeletonRow = () => (
 export default function AdminSubscriptionHealth({ data, loading, error }) {
   return (
     <section
-      className="rounded-xl border border-equinesync-graphite/10 bg-white p-5"
+      className="rounded-xl border border-equinesync-graphite/10 bg-equine-surface p-5"
       data-testid="admin-subscription-health"
     >
       <div className="flex items-start justify-between gap-4 mb-4">

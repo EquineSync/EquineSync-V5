@@ -88,7 +88,7 @@ const Row = ({ item }) => {
 export default function AdminActivityFeed({ items, loading, error }) {
   return (
     <section
-      className="rounded-xl border border-equinesync-graphite/10 bg-white p-5"
+      className="rounded-xl border border-equinesync-graphite/10 bg-equine-surface p-5"
       data-testid="admin-activity-feed"
     >
       <div className="flex items-start justify-between gap-4 mb-2">

@@ -220,7 +220,7 @@ const TrendChart = ({ rows }) => {
     <svg viewBox="0 0 300 112" className="w-full h-28 rounded-xl bg-equine-soft border border-equine-hairline" role="img" aria-label="Weight trend">
       <line x1="12" y1="96" x2="288" y2="96" stroke="#E0DCEC" strokeWidth="1" />
       <line x1="12" y1="24" x2="288" y2="24" stroke="#E0DCEC" strokeWidth="1" />
-      <polyline points={coords} fill="none" stroke="#2E3448" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+      <polyline points={coords} fill="none" className="stroke-equine-navy" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
       {coords.split(" ").map((pair, i) => {
         const [x, y] = pair.split(",");
         return <circle key={pair} cx={x} cy={y} r={4} fill={i === coords.split(" ").length - 1 ? "#6E5A99" : "#A7B7E7"} />;

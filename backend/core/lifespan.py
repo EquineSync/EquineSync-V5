@@ -842,6 +842,16 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 except Exception:
                     logger.exception("Adulthood transition sweep failed")
                     runtime_state.mark_job_failure("adulthood_transition")
+                try:
+                    # Turning 18 PR 3 (#1672): links whose rider took over the billing before an acceptance hook
+                    # ran, or whose read failed; a no-op unless IDENTITY_FEATURES names billing_takeover_ends_link.
+                    from core.billing_takeover import sweep as takeover_sweep
+                    takeover_counts = await takeover_sweep(db)
+                    if any(takeover_counts.values()):
+                        logger.info("Billing takeover sweep: %s", takeover_counts)
+                except Exception:   # reported against the loop's own job
+                    logger.exception("Billing takeover sweep failed")
+                    runtime_state.mark_job_failure("adulthood_transition")
                 await asyncio.sleep(60 * 60)
 
         if os.environ.get("DISABLE_ADULTHOOD_TRANSITION", "").lower() not in ("1", "true", "yes"):
@@ -886,6 +896,26 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
         if os.environ.get("DISABLE_PACKAGE_CREDIT_EXPIRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_package_credit_expiry_loop())
+
+        # FF-36-R001: an event estimate shared for planning and left unanswered for 30 days is recorded expired and
+        # whoever sent it is told in the app and by email; a no-op unless both estimate review switches are on.
+        async def _estimate_expiry_loop():
+            await asyncio.sleep(11 * 60)
+            while True:
+                try:
+                    from core.event_estimate_reviews import expire_unanswered
+                    estimate_counts = await expire_unanswered(db)
+                    if any(estimate_counts.values()):
+                        logger.info("Estimate expiry sweep: %s", estimate_counts)
+                    if estimate_counts.get("error") or estimate_counts.get("notice_pending"):
+                        runtime_state.mark_job_failure("estimate_expiry")
+                except Exception:
+                    logger.exception("Estimate expiry sweep failed")
+                    runtime_state.mark_job_failure("estimate_expiry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_ESTIMATE_EXPIRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_estimate_expiry_loop())
 
         # Founder Q24-2 (15 Nov 2026): a daily in-app notice to the people who decide provider credentials while any
         # wait, with how many are overdue (core/provider_credential_queue_notices); a no-op unless PROVIDER_FEATURES

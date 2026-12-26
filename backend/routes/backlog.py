@@ -74,13 +74,131 @@ def _expense_report_rows(records):
     return rows
 
 
-def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False):
+# FF-37-R009 PR 2 (AC009, the lead's Q30 ruling on #1701): a held invoice withholds only its own currency's totals, and
+# the report says why in words. A hold that can't be put in one currency still withholds every group, for these reasons.
+_WITHHELD_EVERYWHERE = {
+    "row_limit": "The report reached its row limit, so it may be missing records in any currency.",
+    "expense": "An expense needs review, and its hold can't be placed in one currency.",
+    "invoice_currency": "A held invoice's currency can't be read.",
+    "currency_evidence": "A held invoice's payment records name another currency, or can't be read.",
+    "overflow": "A currency total is larger than the report can show exactly.",
+}
+
+
+def _checkout_still_with_stripe(raw, row):
+    """Whether the checkout claim holding this bill is still with Stripe. The payer's reader
+    ``pending_claim_observation`` decides it, unchanged: a ``checkout`` claim (only routes/billing.py's checkout takes
+    one), processing or waiting on Stripe, on an open bill whose settlement Stripe hasn't answered. One check more: a
+    claim waiting on Stripe must still name the bill's own session. The barn webhooks record Stripe's answer, then
+    release the claim in a second write; when that release fails after an expiry, the claim names a session the bill no
+    longer has (after paid or returned, the reader already refuses it). A claim taken before Stripe answered has no
+    session yet and reads as pending, as the reader does (the lead on #1701: A, keep it pending)."""
+    from core.trainer_invoice_payments import pending_claim_observation
+    if pending_claim_observation(raw, {"state": row.get("projection_state"), "collection_hold": row.get("collection_hold")}) is None:
+        return False
+    command = raw["financial_command"]
+    return command.get("state") != "provider_pending" or bool(
+        command.get("session_id") and command["session_id"] == raw.get("stripe_checkout_session_id"))
+
+
+def _payment_attempt_pending(raw, row):
+    """A held open bill whose hold is a payment attempt not yet received: a settlement Stripe hasn't confirmed or a
+    checkout session with no answer (the shared projection's pending_settlement and pending_confirmation holds, as
+    core/payment_recovery reads them), or a checkout claim still with Stripe. Any other writer's claim is an adjustment
+    awaiting confirmation, not a payment attempt."""
+    from core.invoice_financial_commands import BUSY
+    if row.get("status") not in {"open", "overdue"}:
+        return False
+    if row.get("collection_hold") == BUSY:
+        return _checkout_still_with_stripe(raw, row)
+    return row.get("projection_state") in {"pending_settlement", "pending_confirmation"}
+
+
+def _confirmed_remaining(raw, row):
+    """What remains after confirmed payments only: the allocation ledger's position, which the projection computed
+    before it held the bill. A bill with no ledger has no recorded payment, so its issued amount remains, unless it
+    records a refund. None when it isn't known."""
+    if raw.get("financial_ledger"):
+        from core.financial_journal import position
+        try:
+            remaining = position(raw)["remaining_service_cents"]
+        except (ArithmeticError, ValueError, TypeError, KeyError, AttributeError):
+            return None
+    elif raw.get("refunded_amount") or raw.get("refunds"):
+        # The projection stops at a pending hold before it reads refunds, so a refund recorded here was never checked:
+        # money came in, and what remains isn't known (review of 6c131570).
+        return None
+    else:
+        remaining = row.get("issued_service_amount_cents")
+    return remaining if type(remaining) is int and 0 <= remaining <= _REPORT_MAX_CENTS else None
+
+
+def _names_another_currency(raw, currency):
+    """Whether a held bill's money evidence names a currency other than its own, or can't be read, as the shared
+    projection reads it: the allocation ledger and each of its entries (core/financial_journal.position), and on a bill
+    with no ledger each refund (core/billing_projection.project_invoice)."""
+    ledger = raw.get("financial_ledger")
+    if ledger:
+        if not isinstance(ledger, dict) or ledger.get("currency") != currency or not isinstance(ledger.get("entries"), list):
+            return True
+        return any(not isinstance(entry, dict) or entry.get("currency") != currency for entry in ledger["entries"])
+    refunds = raw.get("refunds") or []
+    if not isinstance(refunds, list):
+        return True
+    return any(not isinstance(refund, dict) or str(refund.get("currency", "")).upper() != currency for refund in refunds)
+
+
+def _dashboard_hold_row(row, raws):
+    """Where a held invoice row's hold goes: its own currency (returned) when that currency and the bill's money
+    evidence (``raws``, the loaded bills with its id) are readable in it; otherwise every group, with the reason's key.
+    A payment attempt still pending also gets, on the row, its words and what remains after confirmed payments. The
+    balance column keeps its meaning (still none while held), so the report export's row is unchanged. Writes nothing."""
+    currency = row.get("currency")
+    if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
+        return None, "invoice_currency"
+    if not raws or any(_names_another_currency(raw, currency) for raw in raws):
+        return None, "currency_evidence"
+    if row.get("id") and len(raws) == 1 and _payment_attempt_pending(raws[0], row):
+        remaining = _confirmed_remaining(raws[0], row)
+        if remaining is not None:
+            row.update(payment_attempt="pending", confirmed_remaining_service_amount_cents=remaining,
+                       payment_attempt_summary=f"{_report_money(remaining, currency)} remaining, payment attempt pending, not received")
+    return currency, None
+
+
+def _report_money(cents, currency):
+    amount = format(Decimal(cents) / 100, ",.2f")
+    return f"${amount}" if currency == "USD" else f"{amount} {currency}"
+
+
+def _withheld_groups(withheld):
+    """Each currency withheld by a held invoice, with its counts and its reason in words."""
+    def invoices(count, one, many):
+        return f"{count} invoice {one}" if count == 1 else f"{count} invoices {many}"
+    named = []
+    for currency, (held, pending) in sorted(withheld.items()):
+        parts = ([f"{invoices(pending, 'has', 'have')} a payment attempt pending, not received"] if pending else []) + (
+            [f"{invoices(held - pending, 'needs', 'need')} review"] if held - pending else [])
+        named.append({"currency": currency, "held_invoice_count": held, "pending_attempt_count": pending,
+                      "reason": f"{currency} totals are withheld: {'; '.join(parts)}."})
+    return named
+
+
+def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False, raw_invoices=()):
     # Return the same selected calendar projection used by each total; never
     # mutate persisted rows or label a historical report day as live now.
     invoices = [{**row, "aging_projection": invoice_aging.for_report(row.get("aging_projection"), as_of)} for row in invoices]
     keys = ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents",
             "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents")
     groups = {}; held = int(truncated)
+    everywhere = {"row_limit"} if truncated else set()  # holds that can't be put in one currency
+    withheld = {}  # currency -> [held invoices, of which payment attempts pending]
+    loaded = {}
+    for raw in raw_invoices:
+        # Every loaded bill, the program-bound ones the rows leave out included: an id that isn't text can't be a
+        # row's, and keying by it would stop the whole report (review of 6c131570).
+        if isinstance(raw.get("id"), str):
+            loaded.setdefault(raw["id"], []).append(raw)
     def group(currency):
         return groups.setdefault(currency, {"currency": currency, **{k: 0 for k in keys},
             "overdue_service_amount_cents": 0, "expense_amount_cents": 0, "invoice_count": 0,
@@ -88,7 +206,15 @@ def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False
     for row in invoices:
         if row.get("status") in {"draft", "void", "credit"}: continue
         if row.get("collection_hold") or any(type(row.get(k)) is not int or row[k] < 0 or row[k] > _REPORT_MAX_CENTS for k in keys):
-            held += 1; continue
+            held += 1
+            ident = row.get("id")
+            currency, reason = _dashboard_hold_row(row, loaded.get(ident, []) if isinstance(ident, str) else [])
+            if currency is None:
+                everywhere.add(reason)
+            else:
+                counts = withheld.setdefault(currency, [0, 0])
+                counts[0] += 1; counts[1] += row.get("payment_attempt") == "pending"
+            continue
         g = group(row["currency"]); g["invoice_count"] += 1
         for k in keys: g[k] += row[k]
         if row["remaining_service_amount_cents"]:
@@ -102,13 +228,19 @@ def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False
                 disputed = row.get("disputed_amount_cents") if type(row.get("disputed_amount_cents")) is int else 0
                 g["overdue_service_amount_cents"] += max(0, row["remaining_service_amount_cents"] - disputed)
     for row in expenses:
-        if row.get("collection_hold"): held += 1; continue
+        # One expense hold text covers both a bad amount and a bad currency, so it can't be put in one currency.
+        if row.get("collection_hold"): held += 1; everywhere.add("expense"); continue
         group(row["currency"])["expense_amount_cents"] += row["amount_cents"]
-    if any(abs(v) > _REPORT_MAX_CENTS for g in groups.values() for k,v in g.items() if k.endswith("_cents")): held += 1
+    if any(abs(v) > _REPORT_MAX_CENTS for g in groups.values() for k,v in g.items() if k.endswith("_cents")):
+        held += 1; everywhere.add("overflow")
     if not groups and not held: group("USD")
     for g in groups.values():
         if g["aging_review_count"]: g["overdue_service_amount_cents"] = None
-    return {"status": "review_required" if held else "ready", "groups": [] if held else list(groups.values()),
+    return {"status": "review_required" if held else "ready",
+            "groups": [] if everywhere else [g for currency, g in groups.items() if currency not in withheld],
+            "withheld_groups": [] if everywhere else _withheld_groups(withheld),
+            "all_withheld_reason": " ".join(["No currency totals are shown."] + [text for key, text in _WITHHELD_EVERYWHERE.items()
+                                                                                 if key in everywhere]) if everywhere else None,
             "review_required_count": held, "as_of_date": as_of.isoformat() if as_of else None,
             "as_of_instant": datetime.now(timezone.utc).isoformat(),
             "clock_basis": "explicit_report_calendar_date" if as_of is not None else "server_instant",
@@ -1854,6 +1986,18 @@ def _owner_announcement_clauses(user: Dict[str, Any]) -> List[Dict[str, Any]]:
         # Founder C47: an announcement to every owner is not addressed with a minor owner's guardian.
         clauses.append({"data.audience": "owners"})
     return clauses
+
+
+# What an owner or parent reads of an announcement (G-124): what it says, and when. A list, so the recipient list, its
+# policies and any key a writer adds to the row later are left off. Staff read the row as stored.
+_OWNER_ANNOUNCEMENT_KEYS = ("id", "created_at", "updated_at")
+_OWNER_ANNOUNCEMENT_DATA_KEYS = ("subject", "body", "audience", "channel", "status")
+
+
+def _owner_announcement(row: Dict[str, Any]) -> Dict[str, Any]:
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
+    return {**{k: row[k] for k in _OWNER_ANNOUNCEMENT_KEYS if k in row},
+            "data": {k: data[k] for k in _OWNER_ANNOUNCEMENT_DATA_KEYS if k in data}}
 
 
 # FF-31-R006: the fields that name a horse on a record, as core.health_module_fence.ID_FIELDS. Only the singular two
@@ -3696,6 +3840,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         elif role not in ("admin", "barn_manager", "trainer"):
             raise HTTPException(403, "Permission denied")
         rows = await db.group_messages.find(q, {"_id": 0}).sort("updated_at", -1).to_list(100)
+        if role in ("horse_owner", "parent"):
+            return [_owner_announcement(row) for row in rows]   # what it says, not who it went to (G-124)
         return rows
 
     @router.get("/staff-portal/my-work")
@@ -4042,7 +4188,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             expenses = await db.expenses.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).to_list(_REPORT_LIMIT + 1)
             financial = _financial_report_summary(await invoice_report_rows(db, user, raw[:_REPORT_LIMIT]),
                 _expense_report_rows(expenses[:_REPORT_LIMIT]), as_of=as_of,
-                truncated=len(raw)>_REPORT_LIMIT or len(expenses)>_REPORT_LIMIT)
+                truncated=len(raw)>_REPORT_LIMIT or len(expenses)>_REPORT_LIMIT, raw_invoices=raw[:_REPORT_LIMIT])
         # FF-37-R003: an ended assignment (archived_at set when it is ended) is history, not occupancy.
         stall_rows = await db.stall_assignments.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).to_list(500)
         health_due = await db.health_reminders.count_documents(await health_fence.scoped(

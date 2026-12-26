@@ -96,7 +96,7 @@ function HorseDirectory({ user }) {
               data-testid="horses-add-btn"
               className="btn-primary inline-flex items-center gap-2"
             >
-              <Plus className="w-4 h-4" /> Add horse
+              <Plus className="w-4 h-4" /> Add Horse
             </button>
           </div>
         }
@@ -121,7 +121,7 @@ function HorseDirectory({ user }) {
           <div className="font-display text-2xl text-equine-ink mb-1">No horses yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add your first horse — or use guided setup to bulk-import via CSV.</div>
           <button onClick={() => setAddOpen(true)} data-testid="horses-empty-add" className="btn-primary inline-flex items-center gap-2">
-            <Plus className="w-4 h-4" /> Add first horse
+            <Plus className="w-4 h-4" /> Add First Horse
           </button>
         </Empty>
       ) : (
@@ -184,12 +184,12 @@ function HorseDirectory({ user }) {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add horse"
+        title="Add Horse"
         eyebrow="Roster"
         fields={addFields}
         transform={(payload) => newHorsePayload(payload, turnoutCaps)}
         endpoint="/horses"
-        submitLabel="Add horse"
+        submitLabel="Add Horse"
         testidPrefix="horses-add"
         onCreated={async () => { await load(); await refreshUsage(); }}
         // Phase 15.F — render the soft-warn card meter at the TOP of the

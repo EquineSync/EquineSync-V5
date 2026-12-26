@@ -401,10 +401,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 return readers.for_child(readers.owner_view(doc), wards, "body")
         return None
 
-    async def _owner_side(user, owned, guarded, horse_ids, minor_reader: bool):
+    async def _owner_side(user, owned, guarded, horse_ids, minor):
         """The published owner-facing updates of ``horse_ids`` an owner-side reader opens, newest first, at most
         _LIST_LIMIT: their own copy on a horse in ``owned``, a guardian's copy for the wards in ``guarded`` (_owner_copy).
-        Returns them with the counts of updates hidden from and shown to a minor reader (C47)."""
+        ``minor`` is the reader as a minor (owner_update_readers.minor_row), or None. Returns them with the counts of
+        updates hidden from a minor reader by C47's sender rule, shown to them, and hidden by a contact restriction
+        (G-113)."""
         from core import owner_update_publication as publication
         from core import owner_update_readers as readers
         extra = {
@@ -425,7 +427,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # C47: the updates hidden from a minor reader are counted across every page, and the read leaves one
         # ids-free audit row, as it did when the list was one read.
         authors: dict = {}
-        hidden = shown = 0
+        hidden = shown = restricted = 0
         while True:
             clauses = [audience] if after is None else [audience, after]
             page = await db.owner_updates.find(barn_filter(user, {**extra, "$and": clauses}), {"_id": 0}) \
@@ -435,9 +437,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 break
             seen.update(r.get("id") for r in fresh)
             own = [r for r in fresh if r.get("horse_id") in owned]
-            if minor_reader and own:
-                kept = [r for r in own if await readers.minor_may_read_update(db, r, "author_user_id", authors)]
-                hidden, shown, own = hidden + len(own) - len(kept), shown + len(kept), kept
+            if minor is not None and own:   # G-113: a contact restriction is read here whether or not C47 is on
+                why = [await readers.minor_hides(db, minor, r, "author_user_id", authors) for r in own]
+                kept = [r for r, w in zip(own, why) if w is None]
+                hidden += why.count(readers.POLICY)
+                restricted += why.count(readers.RESTRICTED)
+                shown, own = shown + len(kept), kept
             direct = {id(r) for r in own}
             for r in fresh:
                 copy = await _owner_copy(r, user, id(r) in direct, guarded, proof, cuts)
@@ -448,7 +453,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             after = _after(page[-1]) if len(out) < _LIST_LIMIT and len(page) >= _LIST_LIMIT else None
             if after is None:
                 break
-        return out, hidden, shown
+        return out, hidden, shown, restricted
 
     async def _mark_may_publish(user, rows: list) -> None:
         """#1888, the lead's review of 93696836, item 4: each staff row says whether the person reading it may publish
@@ -496,9 +501,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 horse_ids = [hid for hid in horse_ids if hid == horse_id]
             if not horse_ids:
                 return []
-            minor_reader = bool(owner and readers.in_effect() and await readers.is_minor_reader(db, user))
-            out, hidden, shown = await _owner_side(user, owned, guarded, horse_ids, minor_reader)
-            await readers.record_hidden_updates(db, user.get("barn_id"), "care", hidden, shown)
+            minor = await readers.minor_row(db, user) if owner else None
+            out, hidden, shown, restricted = await _owner_side(user, owned, guarded, horse_ids, minor)
+            await readers.record_hidden_updates(db, user.get("barn_id"), "care", hidden, shown, restricted)
             return out
 
         # Staff view: barn-scoped full read (reuses the create capability set in
@@ -517,7 +522,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             wards = {hid: who for hid, who in (await readers.guardian_horses(db, user)).items() if hid in fenced}
             ids = sorted(hid for hid in wards if horse_id is None or hid == horse_id)
             if ids:
-                copies, _hidden, _shown = await _owner_side(user, [], wards, ids, False)
+                copies, _hidden, _shown, _restricted = await _owner_side(user, [], wards, ids, None)
         extra: dict = {}
         if horse_id is not None:
             if horse_id in fenced:
@@ -612,9 +617,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 or doc.get("visibility") != "owner_facing"):
             # Generic 404 — never leak the existence of an internal/draft note.
             raise HTTPException(404, "Owner update not found")
-        direct = hid in owned and not (
-            readers.in_effect() and await readers.is_minor_reader(db, user) and not await readers.visible_to_minor(
-                db, [doc], author_field="author_user_id", kind="care", barn_id=doc.get("barn_id")))
+        minor = await readers.minor_row(db, user) if hid in owned else None   # G-113: with C47 on or off
+        direct = hid in owned and (minor is None or bool(await readers.visible_to_minor(
+            db, [doc], author_field="author_user_id", kind="care", barn_id=doc.get("barn_id"), minor=minor)))
         copy = await _owner_copy(doc, user, direct, guarded, {}, {})
         if copy is None:
             raise HTTPException(404, "Owner update not found")

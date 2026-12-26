@@ -19,6 +19,8 @@ and the send is refused.
 from __future__ import annotations
 
 import re
+from typing import Optional
+
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
@@ -82,12 +84,16 @@ class OwnerConversationIn(BaseModel):
     recipient_context_version: StrictStr = Field(min_length=64, max_length=64)
     subject: StrictStr = Field(min_length=1, max_length=160)
     body: StrictStr = Field(min_length=1, max_length=4000)
+    # FF-27 D5 (PROVIDER_FEATURES=directory_shares): the directory listing this message shares.
+    shared_listing_id: Optional[StrictStr] = Field(None, max_length=64)
 
 
 async def start(db, user, payload, request):
     await owner_context(db, user)
     if not payload['subject'].strip() or not payload['body'].strip():
         raise HTTPException(422, 'Add a subject and message before sending.', headers=inbox.PRIVATE_HEADERS)
+    from core import directory_shares  # call time: harnesses stub core modules
+    directory_shares.take(payload)   # FF-27 D5 (switched): no listing shared adds nothing, so fingerprints stay as they were
 
     async def compose(db_, user_, doc, request_, *, new_id):
         from core.provider_messaging import compose_message  # call time: harnesses stub core modules

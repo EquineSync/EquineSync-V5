@@ -26,7 +26,7 @@ function SmsProofWorkspace() {
     <Card hover={false} data-testid="sms-proof-card">
       <div className="label-eyebrow mb-1">Platform</div>
       <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2 mb-2">
-        <MessageSquareText className="w-5 h-5 text-equine-lilac" /> SMS proof
+        <MessageSquareText className="w-5 h-5 text-equine-lilac" /> SMS Proof
       </h3>
       <p className="text-sm text-equine-inkMuted/80 mb-4">
         Sends the privacy-safe proof text through the live messaging service to one phone, yours. The delivery log keeps hashes. Your unfinished phone input is retained privately and encrypted until you submit or discard it. Refused while SMS is switched off.
@@ -42,7 +42,7 @@ function SmsProofWorkspace() {
           data-testid="sms-proof-phone"
         />
         <button type="submit" className="btn-primary whitespace-nowrap disabled:opacity-50" disabled={editor.disabled || !phone.trim() || !confirmed} data-testid="sms-proof-send">
-          Send proof text
+          Send Proof Text
         </button>
       </form><label className="block text-sm mt-2"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I confirm sending this proof text to my phone now.</label></fieldset>
       {result && (

@@ -258,6 +258,40 @@ async def timing_ends(db, timing: Dict[str, Any], barn_id: Optional[str], zones=
         return None
 
 
+def _starts(timing: Dict[str, Any]) -> Optional[datetime]:
+    """When a timing begins: its time, or its window's start. None for a day, which has no time to move later."""
+    mode = (timing or {}).get("mode")
+    if mode == "exact":
+        return datetime.fromisoformat(timing["at"])
+    if mode == "window":
+        return datetime.fromisoformat(timing["window_start"])
+    return None
+
+
+async def moved_later_today(db, visit: Dict[str, Any], now: Optional[datetime] = None) -> bool:
+    """Phone notifications PR 1 (the lead's answer 2, 24 Dec 2026): whether this visit's last move put it later on
+    the day it was set for, that day being today in the barn's time zone. Read from the visit as saved: its timing and
+    the one that move replaced. False whenever that can't be told, so a doubtful move is never pushed."""
+    try:
+        row = visit
+        if not row.get("timing_history") or not row.get("barn_id"):
+            if not visit.get("id"):
+                return False
+            row = await db[COLLECTION].find_one({"id": visit["id"]},
+                                                {"_id": 0, "timing": 1, "timing_history": 1, "barn_id": 1}) or {}
+        history = row.get("timing_history") or []
+        if not history:
+            return False
+        before, after = _starts(history[-1].get("timing") or {}), _starts(row.get("timing") or {})
+        if before is None or after is None or after <= before:
+            return False
+        zone = await barn_zone(db, row.get("barn_id"))
+        today = (now or _now()).astimezone(zone).date()
+        return before.astimezone(zone).date() == after.astimezone(zone).date() == today
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 async def _missed(db, row: Dict[str, Any], now: datetime, zones=None) -> bool:
     ends = await timing_ends(db, row.get("timing") or {}, row.get("barn_id"), zones)
     return ends is not None and now > ends

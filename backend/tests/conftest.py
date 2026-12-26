@@ -137,6 +137,7 @@ TEST_ENV_DEFAULTS = {
     "DISABLE_HANDOVER_NOTICE_RETRY": "true",
     "DISABLE_LESSON_NOTICE_RETRY": "true",
     "DISABLE_SAFEGUARDING_DECISION_RETRY": "true",  # recovery tests drive each pass explicitly
+    "DISABLE_ESTIMATE_EXPIRY": "true",  # same: estimate expiry tests run the sweep themselves
     "DISABLE_GROUP_WAITLIST_RETRY": "true",
     "DISABLE_CALENDAR_LINK_EXPIRY": "true",  # tests drive expiry with their own clock
     # Inline AI originals now require explicit encrypted custody before dispatch.
@@ -429,6 +430,18 @@ def isolated_app_database(app_database):
     _clear_database(app_database)
     yield app_database
     _clear_database(app_database)
+
+
+@pytest.fixture(autouse=True)
+def forget_built_indexes():
+    """G-100: no set of built indexes can see an index, collection or database dropped under it, and tests drop them.
+    Forget every set registered in core/index_ready.py before each test, so a test starts with no index a registered
+    set remembers. A test that drops one of those indexes and then goes on using that database clears the sets
+    itself."""
+    from core import index_ready
+
+    index_ready.forget_all()
+    yield
 
 
 @pytest.fixture(scope="session")

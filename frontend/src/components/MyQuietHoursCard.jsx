@@ -53,8 +53,8 @@ export default function MyQuietHoursCard({ className = "" }) {
   const preview = view.preview || {};
   return (
     <Card className={`mt-6 ${className}`} data-testid="my-quiet-hours-card">
-      <div className="label-eyebrow">Your notifications</div>
-      <h3 className="font-display text-2xl text-equine-ink mt-1 flex items-center gap-2"><MoonStar className="w-5 h-5 text-equine-lilac" /> Your quiet hours</h3>
+      <div className="label-eyebrow">Your Notifications</div>
+      <h3 className="font-display text-2xl text-equine-ink mt-1 flex items-center gap-2"><MoonStar className="w-5 h-5 text-equine-lilac" /> Your Quiet Hours</h3>
       <p className="text-equine-inkMuted/70 text-[15px] mt-2 max-w-xl">During your quiet hours, notification emails to you wait until they end. Your in-app inbox and critical notices are never held.</p>
       <form onSubmit={save} className="mt-4 space-y-3">
         <fieldset disabled={busy} className="space-y-3">
@@ -74,10 +74,10 @@ export default function MyQuietHoursCard({ className = "" }) {
           )}
         </fieldset>
         {error && <p role="alert" className="text-sm">{error}</p>}
-        <div className="flex justify-end"><button type="submit" disabled={busy} className="btn-primary disabled:opacity-50">{busy ? "Saving…" : "Save my quiet hours"}</button></div>
+        <div className="flex justify-end"><button type="submit" disabled={busy} className="btn-primary disabled:opacity-50">{busy ? "Saving…" : "Save My Quiet Hours"}</button></div>
       </form>
       <section className="mt-5" aria-label="Your coming quiet hours">
-        <div className="label-eyebrow mb-1.5">Coming quiet hours ({preview.source === "own" ? "yours" : "the barn's"}, {preview.timezone})</div>
+        <div className="label-eyebrow mb-1.5">Coming Quiet Hours ({preview.source === "own" ? "yours" : "the barn's"}, {preview.timezone})</div>
         {preview.windows?.length ? (
           <ul className="text-sm text-equine-inkMuted/90 space-y-1" data-testid="my-quiet-hours-preview">
             {preview.windows.slice(0, 7).map(w => (
