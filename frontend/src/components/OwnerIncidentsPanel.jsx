@@ -28,7 +28,7 @@ function Incident({ row }) {
     text(med.dose_expected) && `expected ${med.dose_expected}`, text(med.route)].filter(Boolean).join(" · ");
   return (
     <li className="py-3 space-y-1" data-testid={`owner-incident-${row.id}`}>
-      <p className="font-medium text-equine-ivory break-words">{text(row.title) || label(KINDS, row.type)}</p>
+      <p className="font-medium text-equine-ink break-words">{text(row.title) || label(KINDS, row.type)}</p>
       <p className="text-equine-inkMuted">
         {label(KINDS, row.type)} · {label(LEVELS, row.severity)} ·{" "}
         {happened ? <time dateTime={row.occurred_at}>{happened}</time> : <span>Time not recorded</span>}

@@ -158,7 +158,7 @@ export default function FamilyGroupLessons({ riders, zone, onBooked, onSchedule,
     } finally { sending.current = false; if (current()) setBusy(false); }
   };
   if (locked || unavailable) return null;
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-4 mb-4" aria-label="Group lessons">
+  return <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-4 mb-4" aria-label="Group lessons">
     <button type="button" className="btn-secondary" aria-expanded={open} disabled={busy} onClick={toggle}>Find group lessons</button>
     {open && <div className="mt-3 space-y-3">
       <button type="button" className="underline" disabled={busy} onClick={() => { setNotice(null); load(); }}>Refresh group lessons</button>

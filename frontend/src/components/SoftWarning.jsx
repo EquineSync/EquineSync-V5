@@ -13,7 +13,7 @@ export default function SoftWarning({ children, testid }) {
   return (
     <div
       data-testid={testid}
-      className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-soft/40 border border-equine-graphite/40 text-equine-silver text-sm leading-relaxed"
+      className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-soft/40 border border-equine-graphite/40 text-equine-inkMuted text-sm leading-relaxed"
     >
       <Info strokeWidth={1.6} className="w-4 h-4 mt-px shrink-0 text-equine-inkMuted" />
       <span>{children}</span>

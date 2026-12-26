@@ -142,15 +142,15 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   if (forbidden || !data) return null;
 
   const light = tone === "light";
-  const text = light ? "text-equine-ink" : "text-equine-silver/90";
+  const text = light ? "text-equine-ink" : "text-equine-inkMuted/90";
   const muted = light ? "text-equine-inkMuted" : "text-equine-inkMuted";
   const rowFrame = light
     ? "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4"
-    : "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
+    : "rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4";
   const input = light
-    ? "w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac"
-    : "w-full bg-equine-black/60 border border-equine-silver/20 rounded-lg px-3 py-2.5 text-equine-silver outline-none focus:border-equine-silver/50";
-  const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 px-4 py-2 rounded disabled:opacity-50";
+    ? "w-full bg-equine-surface border border-equine-cloud rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac"
+    : "w-full bg-equine-black/60 border border-equine-inkMuted/20 rounded-lg px-3 py-2.5 text-equine-inkMuted outline-none focus:border-equine-inkMuted/50";
+  const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/30 bg-equine-inkMuted/10 hover:bg-equine-inkMuted/20 px-4 py-2 rounded disabled:opacity-50";
 
   const viewerRole = data.viewer_role;
   // FF-07-R002: approving a lease's terms and the show disclosure follow the backend's acts-as-owner test.

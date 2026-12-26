@@ -121,7 +121,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
     }
   };
 
-  const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
+  const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 
   if (editor.locked) return <p>Protected package inputs are locked. Reopen after signing in.</p>;
   return (
@@ -153,11 +153,11 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
           {(termsOptions || form.expires) && <ExpiryFields form={form} setForm={setForm} input={input} available={Boolean(termsOptions)} loading={termsOptions === undefined} />}
           <dl className="md:col-span-4 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm rounded-lg border border-equine-graphite/50 px-3 py-2.5" data-testid="trainer-package-pricing-preview">
             <dt className="text-equine-inkMuted">You receive</dt>
-            <dd className="text-equine-ivory text-right" data-testid="trainer-package-preview-proceeds">{centsToMoney(preview.trainer_proceeds_cents)}</dd>
+            <dd className="text-equine-ink text-right" data-testid="trainer-package-preview-proceeds">{centsToMoney(preview.trainer_proceeds_cents)}</dd>
             <dt className="text-equine-inkMuted">Platform service fee (7%, minimum $2.00)</dt>
-            <dd className="text-equine-ivory text-right" data-testid="trainer-package-preview-fee">{centsToMoney(preview.platform_service_fee_cents)}</dd>
+            <dd className="text-equine-ink text-right" data-testid="trainer-package-preview-fee">{centsToMoney(preview.platform_service_fee_cents)}</dd>
             <dt className="text-equine-inkMuted">Buyers see</dt>
-            <dd className="text-equine-ivory text-right font-display text-[15px]" data-testid="trainer-package-preview-price">{centsToMoney(preview.package_price_cents)}</dd>
+            <dd className="text-equine-ink text-right font-display text-[15px]" data-testid="trainer-package-preview-price">{centsToMoney(preview.package_price_cents)}</dd>
             <dd className="col-span-2 text-sm text-equine-inkMuted">The price buyers see includes the platform service fee. You receive the full amount you enter; minimum {centsToMoney(MIN_TRAINER_PROCEEDS_CENTS)} on new packages. Packages published before 28 September 2026 keep their price until you republish them.</dd>
           </dl>
           <div className="md:col-span-4">
@@ -178,13 +178,13 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
           {packages.map((p) => (
             <div key={p.id} className="py-3 hairline flex items-start justify-between gap-3" data-testid={`trainer-package-${p.id}`}>
               <div>
-                <div className="text-equine-ivory text-[15px]">{p.name}</div>
+                <div className="text-equine-ink text-[15px]">{p.name}</div>
                 {p.description && <div className="text-sm text-equine-inkMuted mt-0.5">{p.description}</div>}
                 <div className="text-sm text-equine-inkMuted mt-1">{p.lesson_credits} lesson credit{p.lesson_credits === 1 ? "" : "s"}</div>
                 {describeTerms(p.credit_expiry) && <div className="text-sm text-equine-inkMuted mt-1" data-testid={`trainer-package-terms-${p.id}`}>{describeTerms(p.credit_expiry)}</div>}
               </div>
               <div className="text-right shrink-0">
-                <div className="font-display text-xl text-equine-ivory" data-testid={`trainer-package-price-${p.id}`}>{money(p.price)}</div>
+                <div className="font-display text-xl text-equine-ink" data-testid={`trainer-package-price-${p.id}`}>{money(p.price)}</div>
                 {p.trainer_proceeds_cents != null && (
                   <div className="text-sm text-equine-inkMuted" data-testid={`trainer-package-proceeds-${p.id}`}>you receive {centsToMoney(p.trainer_proceeds_cents)}</div>
                 )}
@@ -281,7 +281,7 @@ function ExpiryFields({ form, setForm, input, available, loading }) {
     <fieldset className="md:col-span-4 rounded-lg border border-equine-graphite/50 px-3 py-2.5 space-y-2" data-testid="trainer-package-expiry">
       <legend className="sr-only">Credit expiry</legend>
       {!available && !loading && <p role="status" className="text-sm text-equine-clay" data-testid="trainer-package-expiry-unavailable">Expiring credits are not available right now. Untick the box to publish credits that never expire.</p>}
-      <label className="inline-flex items-center gap-2 text-sm text-equine-ivory">
+      <label className="inline-flex items-center gap-2 text-sm text-equine-ink">
         <input type="checkbox" checked={form.expires} onChange={(e) => set({ expires: e.target.checked })} data-testid="trainer-package-expires" />
         Lesson credits expire
       </label>
@@ -345,7 +345,7 @@ function RefundSheet({ purchase, balanceCurrent = true, onDone, onCancel }) {
     }
   };
 
-  const input = "bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-sm min-h-[40px]";
+  const input = "bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-sm min-h-[40px]";
   if (editor.locked) return <p>Protected refund inputs are locked.</p>;
   return (
     <div className="mt-2 rounded-lg border border-equine-graphite/50 px-3 py-3 space-y-2" data-testid={`trainer-package-refund-sheet-${purchase.id}`}>
@@ -364,7 +364,7 @@ function RefundSheet({ purchase, balanceCurrent = true, onDone, onCancel }) {
       </div>
       {plan && balanceCurrent && (
         <div className="text-sm text-equine-inkMuted rounded-lg bg-equine-soft/60 px-3 py-2" data-testid={`trainer-package-refund-preview-${purchase.id}`}>
-          <div>Buyer receives <span className="text-equine-ivory">{centsToMoney(plan.refund_cents)}</span>. Comes out of your proceeds: {centsToMoney(plan.proceeds_refunded_cents)}.</div>
+          <div>Buyer receives <span className="text-equine-ink">{centsToMoney(plan.refund_cents)}</span>. Comes out of your proceeds: {centsToMoney(plan.proceeds_refunded_cents)}.</div>
           <div className="mt-1">{plan.disclosure}</div>
         </div>
       )}

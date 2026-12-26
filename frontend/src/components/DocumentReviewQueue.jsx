@@ -33,7 +33,7 @@ export default function DocumentReviewQueue({ className = "", timezone }) {
       {(queue?.items || []).map((d) => (
         <div key={d.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`document-review-${d.id}`}>
           <div className="min-w-0">
-            <div className="text-equine-ivory text-[15px] break-words">{d.title || d.kind_label}{d.horse_name ? ` · ${d.horse_name}` : ""}</div>
+            <div className="text-equine-ink text-[15px] break-words">{d.title || d.kind_label}{d.horse_name ? ` · ${d.horse_name}` : ""}</div>
             <div className="text-sm text-equine-inkMuted">
               {d.issued_at ? `Issued ${fmtDate(d.issued_at)}` : "Issue date not given"} · {d.expires_at ? `expires ${fmtDate(d.expires_at)}` : d.expiry === "unknown" ? "expiry unknown" : "expiry not given"}
             </div>

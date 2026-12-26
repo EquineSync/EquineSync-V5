@@ -67,7 +67,7 @@ export default function TrainerPackagePurchase() {
             <div className="flex items-center gap-3 mb-3">
               {row.status === "active" ? <CheckCircle2 className="w-6 h-6 text-equine-sage" /> : <RefreshCw className="w-6 h-6 text-equine-inkMuted" />}
               <div>
-                <div className="text-equine-ivory text-[16px]">{row.package_name}</div>
+                <div className="text-equine-ink text-[16px]">{row.package_name}</div>
                 <div className="text-sm text-equine-inkMuted">{money(row.price)} · {row.lesson_credits_total} lesson credits</div>
               </div>
               <StatusPill tone={PURCHASE_TONE[row.status] || "neutral"}>{row.status}</StatusPill>
@@ -78,13 +78,13 @@ export default function TrainerPackagePurchase() {
               // refund conversation has the retained amount in dollars to point at.
               <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-sm mb-3 rounded-lg border border-equine-graphite/50 px-3 py-2" data-testid="trainer-package-receipt">
                 <dt className="text-equine-inkMuted">{row.package_name} — {row.lesson_credits_total} lesson credit{row.lesson_credits_total === 1 ? "" : "s"}</dt>
-                <dd className="text-equine-ivory text-right">{`$${(row.package_price_cents / 100).toFixed(2)}`}</dd>
+                <dd className="text-equine-ink text-right">{`$${(row.package_price_cents / 100).toFixed(2)}`}</dd>
                 {row.discount_cents > 0 && (
                   <>
                     <dt className="text-equine-inkMuted pl-3">Bank transfer discount</dt>
                     <dd className="text-equine-inkMuted text-right">{`−$${(row.discount_cents / 100).toFixed(2)}`}</dd>
                     <dt className="text-equine-inkMuted">You pay</dt>
-                    <dd className="text-equine-ivory text-right">{`$${((row.amount_cents ?? row.package_price_cents - row.discount_cents) / 100).toFixed(2)}`}</dd>
+                    <dd className="text-equine-ink text-right">{`$${((row.amount_cents ?? row.package_price_cents - row.discount_cents) / 100).toFixed(2)}`}</dd>
                   </>
                 )}
                 <dt className="text-equine-inkMuted pl-3">Trainer receives</dt>

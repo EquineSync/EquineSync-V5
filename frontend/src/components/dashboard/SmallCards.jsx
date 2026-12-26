@@ -9,7 +9,7 @@ export const OperationsCard = ({ summary }) => (
     <div className="flex items-start justify-between mb-4">
       <div>
         <div className="label-eyebrow">Operations</div>
-        <h3 className="font-display text-2xl text-equine-ivory mt-1">Today&apos;s Flow</h3>
+        <h3 className="font-display text-2xl text-equine-ink mt-1">Today&apos;s Flow</h3>
       </div>
       <GraduationCap strokeWidth={1.4} className="text-equine-lavender" />
     </div>
@@ -22,7 +22,7 @@ export const OperationsCard = ({ summary }) => (
   </Card>
 );
 
-const ACCENTS = { ivory: "text-equine-ivory", clay: "text-equine-clay" };
+const ACCENTS = { ivory: "text-equine-ink", clay: "text-equine-clay" };
 
 const Row = ({ label, value, accent = "ivory", last = false }) => (
   <div className={`flex justify-between py-2.5 ${last ? "" : "hairline"}`}>
@@ -47,7 +47,7 @@ export const UpcomingCareCard = ({
       <div className="flex items-start justify-between mb-4">
         <div>
           <div className="label-eyebrow">Overdue & Upcoming</div>
-          <h3 className="font-display text-2xl text-equine-ivory mt-1">Care Visits</h3>
+          <h3 className="font-display text-2xl text-equine-ink mt-1">Care Visits</h3>
         </div>
       </div>
       {checkedAt && (
@@ -86,7 +86,7 @@ export const UpcomingCareCard = ({
                 {t.category}
               </span>
               <div className="flex-1 min-w-0">
-                <div className="text-equine-ivory break-words">{t.title}</div>
+                <div className="text-equine-ink break-words">{t.title}</div>
                 <div className="text-equine-inkMuted text-sm truncate">
                   {fmtDay(t.scheduled_at)}
                 </div>
