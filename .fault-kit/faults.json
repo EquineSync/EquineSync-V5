@@ -1,0 +1,418 @@
+{
+  "head": "2570ff832ba61b6c278373134fad4986d393ce45",
+  "jest_files": [],
+  "pytest_files": [
+    "backend/tests/test_restock_notices.py"
+  ],
+  "tests": {
+    "t1": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_declined_request_tells_the_requester_in_the_bell_and_by_email_with_the_reason"
+    },
+    "t2": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_cancelled_order_tells_the_groom_who_raised_it_without_a_link_they_cannot_open"
+    },
+    "t3": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_nobody_is_told_about_a_decision_on_their_own_request"
+    },
+    "t4": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_one_decision_is_one_notice_and_one_email_however_often_it_is_written_or_sent"
+    },
+    "t5": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_email_off_sends_only_the_bell_and_a_rule_for_this_notice_still_decides"
+    },
+    "t6": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_requester_who_left_the_barn_or_can_no_longer_raise_requests_is_not_told[account-suspended]"
+    },
+    "t7": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_young_requester_is_told_under_the_full_minor_rules[minor_13_to_17-c47-off]"
+    },
+    "t8": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_notice_that_cannot_be_written_leaves_the_decision_and_its_reply_as_they_were"
+    },
+    "t9": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_with_the_switch_off_no_notice_is_written"
+    },
+    "t10": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_the_roles_given_the_inventory_link_are_the_roles_app_js_lets_open_it"
+    },
+    "t11": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_requester_who_left_the_barn_or_can_no_longer_raise_requests_is_not_told[role-cannot-raise-requests]"
+    },
+    "t12": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_guardian_s_contact_restriction_holds_the_bell_as_it_holds_the_email[the-decider-c47-off]"
+    },
+    "t13": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_decider_who_is_the_requester_s_guardian_gets_no_copy_and_the_requester_keeps_theirs[decider-only-guardian-minor_13_to_17-c47-on]"
+    },
+    "t14": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_decider_who_is_the_requester_s_guardian_gets_no_copy_and_the_requester_keeps_theirs[decider-only-guardian-minor_13_to_17-c47-off]"
+    },
+    "t15": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_the_notice_is_kept_out_of_staff_activity"
+    },
+    "t16": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_requester_from_another_barn_is_told_which_barn_it_is_about"
+    },
+    "t17": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_the_dispatcher_never_tells_the_person_who_made_the_decision"
+    },
+    "t18": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_barn_wide_restriction_is_read_at_the_request_s_barn_whichever_barn_is_the_decider_s_home"
+    },
+    "t19": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_with_the_delivery_ledger_a_decider_who_is_the_only_guardian_is_counted_as_told_not_held[under_13]"
+    },
+    "t20": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_with_the_delivery_ledger_a_decider_who_is_the_only_guardian_is_counted_as_told_not_held[minor_13_to_17]"
+    },
+    "t21": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_barn_wide_restriction_at_the_decider_s_home_barn_does_not_hold_a_decision_made_at_another"
+    }
+  },
+  "controls": [
+    {
+      "id": "C-real",
+      "what": "control: a real fault (F12's edit)",
+      "file": "backend/notifications.py",
+      "old": "        return snap.get(\"summary\") or title\n",
+      "new": "        return title\n",
+      "test": "t1",
+      "expect": "caught"
+    },
+    {
+      "id": "C-noop",
+      "what": "control: the comment above INVENTORY_PAGE_ROLES changed",
+      "file": "backend/core/restock_notices.py",
+      "old": "# The roles App.js lets open /inventory (BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow), where the restock list is.\n",
+      "new": "# The roles App.js lets open /inventory (planted-fault control: a comment only).\n",
+      "test": "t1",
+      "expect": "passed"
+    },
+    {
+      "id": "C-import-ok",
+      "what": "control: an import that exists",
+      "file": "backend/core/restock_notices.py",
+      "old": "import hashlib\nimport json\n",
+      "new": "import hashlib\nimport hmac as _control_hmac\nimport json\n",
+      "test": "t1",
+      "expect": "passed"
+    },
+    {
+      "id": "C-import",
+      "what": "control: an import that does not exist",
+      "file": "backend/core/restock_notices.py",
+      "old": "from pymongo.errors import DuplicateKeyError\n",
+      "new": "from pymongo.errors import DuplicateKeyError\nfrom core.no_such_module_for_the_control import nothing\n",
+      "test": "t1",
+      "expect": "not run"
+    }
+  ],
+  "faults": [
+    {
+      "id": "F1",
+      "what": "the person who decided on their own request is told",
+      "file": "backend/core/restock_notices.py",
+      "test": "t3",
+      "old": "        if not isinstance(requester, str) or not requester or requester == actor.get(\"id\"):\n",
+      "new": "        if not isinstance(requester, str) or not requester:\n"
+    },
+    {
+      "id": "F2",
+      "what": "a requester who is no longer a current member who may raise requests is still a recipient",
+      "file": "backend/core/restock_notices.py",
+      "test": "t6",
+      "old": "        if person and can(person, RAISE_CAP):\n            out.append(person[\"id\"])\n",
+      "new": "        out.append(uid)\n"
+    },
+    {
+      "id": "F3",
+      "what": "the email uses the allowlisted task_event_notice template, not its own",
+      "file": "backend/notifications.py",
+      "test": "t7",
+      "old": "                template=restock_notices.EMAIL_TEMPLATE, actor_user=restock_notices.at_request_barn(actor, event),\n",
+      "new": "                template=\"task_event_notice\", actor_user=restock_notices.at_request_barn(actor, event),\n"
+    },
+    {
+      "id": "F4",
+      "what": "the reason is not escaped in the email's HTML",
+      "file": "backend/notifications.py",
+      "test": "t1",
+      "old": "        shown = html.escape(summary, quote=False) if restock else summary\n",
+      "new": "        shown = summary\n"
+    },
+    {
+      "id": "F5",
+      "what": "email_enabled off still sends the email",
+      "file": "backend/notifications.py",
+      "test": "t5",
+      "old": "            email_ok = bool(prefs.get(\"email_enabled\")) and (et not in email_rules or _rule_matches(email_rules, et, cat))\n",
+      "new": "            email_ok = (et not in email_rules or _rule_matches(email_rules, et, cat))\n"
+    },
+    {
+      "id": "F6",
+      "what": "a person's own bell rule for this notice is ignored",
+      "file": "backend/notifications.py",
+      "test": "t5",
+      "old": "            inbox_ok = bool(prefs.get(\"inbox_enabled\")) and (et not in inbox_rules or _rule_matches(inbox_rules, et, cat))\n",
+      "new": "            inbox_ok = bool(prefs.get(\"inbox_enabled\"))\n"
+    },
+    {
+      "id": "F7",
+      "what": "every role gets the inventory link",
+      "file": "backend/core/notification_links.py",
+      "test": "t2",
+      "old": "        return (\"/inventory\", \"Open Inventory\") if role in INVENTORY_PAGE_ROLES else None\n",
+      "new": "        return (\"/inventory\", \"Open Inventory\")\n"
+    },
+    {
+      "id": "F8",
+      "what": "the event id is not fixed by the decision",
+      "file": "backend/core/restock_notices.py",
+      "test": "t4",
+      "old": "        eid = event_id(saved[\"id\"], action, requester)\n",
+      "new": "        eid = event_id(saved[\"id\"], action, requester + datetime.now(timezone.utc).isoformat())\n"
+    },
+    {
+      "id": "F9",
+      "what": "the restock switch is not read",
+      "file": "backend/core/restock_notices.py",
+      "test": "t9",
+      "old": "        if not restock_requests.enabled() or action not in EVENT_TYPES or saved.get(\"status\") != STATUS[action]:\n",
+      "new": "        if action not in EVENT_TYPES or saved.get(\"status\") != STATUS[action]:\n"
+    },
+    {
+      "id": "F10",
+      "what": "a notice that cannot be written raises into the decision",
+      "file": "backend/core/restock_notices.py",
+      "test": "t8",
+      "old": "        logger.exception(\"restock notice not written for %s\", saved.get(\"id\"))\n        return None\n",
+      "new": "        raise\n"
+    },
+    {
+      "id": "F11",
+      "what": "the reason is not put on one line",
+      "file": "backend/core/restock_notices.py",
+      "test": "t1",
+      "old": "    why = _one_line(reason)\n",
+      "new": "    why = reason or \"\"\n"
+    },
+    {
+      "id": "F12",
+      "what": "the bell's summary is the title, without the reason",
+      "file": "backend/notifications.py",
+      "test": "t1",
+      "old": "        return snap.get(\"summary\") or title\n",
+      "new": "        return title\n"
+    },
+    {
+      "id": "F13",
+      "what": "a cancellation tells no one",
+      "file": "backend/core/restock_requests.py",
+      "test": "t2",
+      "old": "    if action in (\"decline\", \"cancel\"):\n        # FF-24-R003: the requester is told",
+      "new": "    if action in (\"decline\",):\n        # FF-24-R003: the requester is told"
+    },
+    {
+      "id": "F14",
+      "what": "the dispatcher sends the notice to the barn's managers, not the requester",
+      "file": "backend/notifications.py",
+      "test": "t2",
+      "old": "    if restock_notices.is_restock_event(event.get(\"event_type\")):\n        # FF-24-R003: the requester only, while still a member",
+      "new": "    if False:\n        # FF-24-R003: the requester only, while still a member"
+    },
+    {
+      "id": "F15",
+      "what": "the email falls back to the schedule-notice rules (no restock branch)",
+      "file": "backend/notifications.py",
+      "test": "t7",
+      "old": "        if restock_notices.is_restock_event(event.get(\"event_type\")):\n            # FF-24-R003: words a manager wrote",
+      "new": "        if False:\n            # FF-24-R003: words a manager wrote"
+    },
+    {
+      "id": "F16",
+      "what": "grooms are added to the roles given the inventory link",
+      "file": "backend/core/restock_notices.py",
+      "test": "t10",
+      "old": "INVENTORY_PAGE_ROLES = frozenset({\"admin\", \"barn_owner\", \"barn_manager\"})\n",
+      "new": "INVENTORY_PAGE_ROLES = frozenset({\"admin\", \"barn_owner\", \"barn_manager\", \"groom\"})\n"
+    },
+    {
+      "id": "F17",
+      "what": "a requester whose role can no longer raise requests is still told (the permission check is dropped)",
+      "file": "backend/core/restock_notices.py",
+      "test": "t11",
+      "old": "        if person and can(person, RAISE_CAP):\n",
+      "new": "        if person:\n"
+    },
+    {
+      "id": "F18",
+      "what": "a guardian's contact restriction on the decider no longer holds the bell",
+      "file": "backend/core/restock_notices.py",
+      "test": "t12",
+      "old": "    return bool(await mcr.find_violations(db, actor_user=actor, resolved=resolved))\n",
+      "new": "    return False\n"
+    },
+    {
+      "id": "F19",
+      "what": "the decider is treated as no guardian, so a 13 to 17 requester whose only guardian decided loses their bell",
+      "file": "backend/notifications.py",
+      "test": "t13",
+      "old": "                with in_app_notices.told_already(restock_notices.decider(event)):\n",
+      "new": "                with in_app_notices.excluding_guardians(restock_notices.decider(event)):\n"
+    },
+    {
+      "id": "F20",
+      "what": "the decider gets a guardian copy of the bell",
+      "file": "backend/notifications.py",
+      "test": "t13",
+      "old": "                with in_app_notices.told_already(restock_notices.decider(event)):\n",
+      "new": "                with in_app_notices.told_already([]):\n"
+    },
+    {
+      "id": "F21",
+      "what": "the decider gets a guardian copy of the email",
+      "file": "backend/notifications.py",
+      "test": "t14",
+      "old": "                already_told=restock_notices.decider(event),   # the decider is no one's guardian copy\n",
+      "new": "                already_told=(),\n"
+    },
+    {
+      "id": "F22",
+      "what": "a guardian's email copy does not say whose request it was",
+      "file": "backend/core/restock_notices.py",
+      "test": "t7",
+      "old": "    return f\"For {await in_app_notices._first_name(db, str(stands_for[0]))}: {summary}\"   # the bell copy's own words\n",
+      "new": "    return summary\n"
+    },
+    {
+      "id": "F23",
+      "what": "the requester's own email is also prefixed as if it were a guardian's copy",
+      "file": "backend/core/restock_notices.py",
+      "test": "t7",
+      "old": "    if not stands_for or list(stands_for) == [recipient_id]:\n",
+      "new": "    if not stands_for:\n"
+    },
+    {
+      "id": "F24",
+      "what": "the notice is written under the task engine's tenant, so staff activity lists it",
+      "file": "backend/core/restock_notices.py",
+      "test": "t15",
+      "old": "TENANT = \"restock_notices\"\n",
+      "new": "TENANT = \"default\"\n"
+    },
+    {
+      "id": "F25",
+      "what": "the bell row carries no barn, so a second-barn reader is not told which barn",
+      "file": "backend/notifications.py",
+      "test": "t16",
+      "old": "        doc[\"barn_id\"] = event[\"barn_id\"]\n",
+      "new": "        pass\n"
+    },
+    {
+      "id": "F26",
+      "what": "the dispatcher no longer leaves the decider out of an event that names them",
+      "file": "backend/notifications.py",
+      "test": "t17",
+      "old": "        return sorted(set(await restock_notices.current_recipients(db, event)) - {actor})\n",
+      "new": "        return sorted(set(await restock_notices.current_recipients(db, event)))\n"
+    },
+    {
+      "id": "F28",
+      "what": "the decider is treated as no guardian in the email, so a 13 to 17 requester whose only guardian decided gets no email",
+      "file": "backend/core/minor_communication.py",
+      "test": "t14",
+      "old": "                copied.append(g)\n                told_here.append(g)\n",
+      "new": "                told_here.append(g)\n"
+    },
+    {
+      "id": "F29",
+      "what": "a barn-wide restriction is read at the decider's home barn, not the request's",
+      "file": "backend/core/restock_notices.py",
+      "test": "t18",
+      "old": "    return {**actor, \"barn_id\": event[\"barn_id\"]}\n",
+      "new": "    return actor\n"
+    },
+    {
+      "id": "F30",
+      "what": "the email's record lists the decider as a guardian copy",
+      "file": "backend/core/minor_communication.py",
+      "test": "t14",
+      "old": "                        \"guardian_copies\": [g for g in copied if g not in told_here],\n",
+      "new": "                        \"guardian_copies\": copied,\n"
+    },
+    {
+      "id": "F31",
+      "what": "the email's record says a guardian copy went when every guardian counted already knew",
+      "file": "backend/core/minor_communication.py",
+      "test": "t14",
+      "old": "                    outcome = \"delivered_guardian_already_told\" if copied == told_here else \"delivered_with_guardian_copy\"\n",
+      "new": "                    outcome = \"delivered_with_guardian_copy\"\n"
+    },
+    {
+      "id": "F32",
+      "what": "a ledger-path bell that reached only a guardian who already knew leaves no routing audit row",
+      "file": "backend/core/in_app_notices.py",
+      "test": "t19",
+      "old": "    if changed and (created or getattr(result, \"upserted_id\", None) is not None or (not keep and not _written(copies))):\n",
+      "new": "    if changed and (created or getattr(result, \"upserted_id\", None) is not None or (not keep and not copies)):\n"
+    },
+    {
+      "id": "F33",
+      "what": "the routing audit row says a guardian was copied when the only guardian already knew",
+      "file": "backend/core/in_app_notices.py",
+      "test": "t20",
+      "old": "    elif keep and not written:  # kept, and every guardian it reached already knew\n",
+      "new": "    elif False:  # kept, and every guardian it reached already knew\n"
+    },
+    {
+      "id": "F27",
+      "what": "a second pass over the same event writes a second bell (the bell's key is not fixed by the event)",
+      "file": "backend/notifications.py",
+      "test": "t4",
+      "old": "        key = _delivery_key(event[\"id\"], recipient_user_id, \"inbox\")\n        doc[\"id\"] = key\n",
+      "new": "        key = _new_id()\n        doc[\"id\"] = key\n"
+    }
+  ]
+}
