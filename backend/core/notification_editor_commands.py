@@ -50,6 +50,11 @@ def register(router,db,get_current_user,prefs_model,sms_callback,sms_model,get_p
                 await preflight(body,user,context,base)
                 collection,key,current=await source(db,user,adapter)
                 fields={k:v for k,v in body.model_dump().items() if k in recovery.FORM_FIELDS[adapter]}
+                if adapter=='notification_preferences' and 'inbox_rules' in fields:
+                    # #1700 8033271430: rules sent without the incident switch keep it as stored. The write below is
+                    # made only while the row is still the one read here, so this never undoes another save.
+                    from core.incident_owner_notices import keeps_switch
+                    fields['inbox_rules']=keeps_switch(fields['inbox_rules'],(current or {}).get('inbox_rules'))
                 identity_field='id' if adapter=='notification_barn_clock' else 'user_id'
                 # Existing rows can contain subscription/SMS data. Only this
                 # editor's fields participate in CAS and are written.
