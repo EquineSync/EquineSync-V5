@@ -92,13 +92,7 @@ async def _own_rider_ids(db, person: Dict[str, Any], barn_id: str) -> List[str]:
 # A lesson the rider didn't ride: cancelled, deleted, a no-show or a late cancel. Attendance and the horse actually
 # ridden are read for the lesson's current start only (core/lesson_outcome): a move doesn't clear the stored fields.
 NOT_RIDDEN_STATUS = ("cancelled", "canceled", "late_cancelled")
-NOT_RIDDEN_ATTENDANCE = ("no_show", "late_cancel")
-
-
-def _current_actuals(row: Dict[str, Any]) -> Dict[str, Any]:
-    current = [e for e in row.get("actuals_history") or []
-               if isinstance(e, dict) and e.get("lesson_start_time") == row.get("start_time")]
-    return current[-1] if current else {}
+from core.lesson_outcome import NOT_RIDDEN_ATTENDANCE  # noqa: E402  (one rule, kept with the lesson's outcome)
 
 
 # An owner record's own people. Never ``account_user_id``: that is the account that pays, never an owner (founder C27,
@@ -162,7 +156,7 @@ async def may_add_to(db, actor: Dict[str, Any], person: Dict[str, Any], barn_id:
                 continue   # a substitute rode it in this rider's place
             if lesson_outcome.attendance(row) in NOT_RIDDEN_ATTENDANCE:
                 continue
-            horse = _current_actuals(row).get("actual_horse_id") or row.get("substitute_horse_id") or row.get("horse_id")
+            horse = lesson_outcome.ridden_horse(row)
             if horse and _local_day(row.get("start_time"), tz) == day:
                 ids.add(horse)
     if not ids:

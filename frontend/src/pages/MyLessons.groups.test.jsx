@@ -203,6 +203,44 @@ test("names fail closed on a hidden, malformed, mismatched or refused roster; st
   }
 });
 
+test("the lesson's horses show by name with the not-chosen count, with rider names shown or hidden", async () => {
+  home.group_bookings = [booking];
+  participants = () => reply({ opening_id: first.opening_id, date: first.date, rider_id: "r-a", show_names: true, booked_count: 3,
+    booked: ["Cal C.", "Dee D."], horses: ["Bramble", "Zephyr"], horses_not_chosen: 1 });
+  render(view());
+  const card = within(await screen.findByRole("region", { name: "Ada Amberly lessons" }));
+  await userEvent.click(card.getByRole("button", { name: "Show participants" }));
+  const horses = within(await card.findByRole("list", { name: "Horses in this lesson" }));
+  expect(horses.getAllByRole("listitem").map(item => item.textContent)).toEqual(["Bramble", "Zephyr"]);
+  expect(card.getByText("1 horse not chosen yet.")).toBeInTheDocument();
+  participants = () => reply({ opening_id: first.opening_id, date: first.date, rider_id: "r-a", show_names: false, booked_count: 3,
+    booked: [], horses: ["Zephyr"], horses_not_chosen: 2 });
+  await userEvent.click(card.getByRole("button", { name: "Refresh participants" }));
+  await card.findByText("Participant names are hidden.");
+  expect(within(card.getByRole("list", { name: "Horses in this lesson" })).getByText("Zephyr")).toBeInTheDocument();
+  expect(card.getByText("2 horses not chosen yet.")).toBeInTheDocument();
+  expect(card.queryByText("Bramble")).toBeNull();
+});
+
+test("an older answer without horses still shows the riders, and a malformed horse answer fails closed", async () => {
+  home.group_bookings = [booking];
+  render(view());
+  const card = within(await screen.findByRole("region", { name: "Ada Amberly lessons" }));
+  await userEvent.click(card.getByRole("button", { name: "Show participants" }));
+  await card.findByText("Cal C.");
+  expect(card.queryByRole("list", { name: "Horses in this lesson" })).toBeNull();
+  expect(card.queryByText(/not chosen yet/)).toBeNull();
+  for (const horses of [{ horses: ["Zephyr"] }, { horses_not_chosen: 0 }, { horses: "Zephyr", horses_not_chosen: 0 },
+    { horses: [""], horses_not_chosen: 0 }, { horses: [7], horses_not_chosen: 0 }, { horses: [], horses_not_chosen: -1 },
+    { horses: [], horses_not_chosen: 1.5 }]) {
+    participants = () => reply({ opening_id: first.opening_id, date: first.date, rider_id: "r-a", show_names: true, booked_count: 2,
+      booked: ["Cal C."], ...horses });
+    await userEvent.click(card.getByRole("button", { name: "Refresh participants" }));
+    await card.findByRole("alert");
+    expect(card.queryByText(/Cal C|Zephyr/)).toBeNull();
+  }
+});
+
 test("matching family rider labels require disambiguation before a choice", async () => {
   home.riders = [{ id: "r-a", name: "Ada Amberly" }, { id: "r-b", name: "Ada Anders" }];
   const panel = await open();
