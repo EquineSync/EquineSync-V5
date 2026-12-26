@@ -54,7 +54,7 @@ test("a Share link attaches the listing, and the send carries its id", async () 
     subject: "A vet for Halo", shared_listing_id: LID }), expect.anything()));
   // Sent: the listing goes from the composer and from the address, so a reload doesn't attach it again.
   await waitFor(() => expect(screen.queryByTestId("message-shared-listing-draft")).toBeNull());
-  expect(screen.getByTestId("where")).toHaveTextContent(/^\/messaging$/);
+  await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(/^\/messaging$/));
 });
 
 test("removed, the send carries no listing and the address loses it", async () => {

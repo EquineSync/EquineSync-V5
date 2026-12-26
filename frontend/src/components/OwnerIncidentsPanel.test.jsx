@@ -49,9 +49,10 @@ test("each incident says what kind, how serious, when, where, what happened, wha
   });
 
 test("only what the server sends is shown", async () => {
-  api.get.mockResolvedValue({ data: [{ id: "inc_x", type: "kick", severity: "mild", title: "Kicked",
+  api.get.mockResolvedValue({ data: [{ id: "inc_x", horse_id: "h1", type: "kick", severity: "mild", title: "Kicked",
     description: "In the field", occurred_at: "not a time", status: "open", reported_by: "PRIVATE name",
-    escalations: [{ note: "PRIVATE note" }] }, { id: "inc_y", type: "fall", severity: "mild", title: "Slipped",
+    escalations: [{ note: "PRIVATE note" }] }, { id: "inc_y", horse_id: "h1", type: "fall", severity: "mild",
+    title: "Slipped",
     description: "In the aisle", occurred_at: "colic 12", status: "open" }] });
   const { container } = render(<OwnerIncidentsPanel horseId="h1" />);
   await waitFor(() => expect(screen.queryByTestId("owner-incident-inc_x")).toBeInTheDocument());
@@ -96,4 +97,21 @@ test.each([403, 404])("a list the server does not offer (%s) is left out", async
   api.get.mockRejectedValue(err(status));
   const { container } = render(<OwnerIncidentsPanel horseId="h1" />);
   await waitFor(() => expect(container.querySelector("section#incidents")).toBeNull());
+});
+
+// #1700 8031586656: an older server ignores ?horse_id=, so the page keeps only this horse's rows itself.
+test("a list an older server sends for every horse shows only this horse's incidents", async () => {
+  const other = { ...med, id: "inc_other", horse_id: "h2", horse_name: "Pip", title: "Other horse's kick" };
+  api.get.mockResolvedValue({ data: [loose, other, med] });
+  render(<OwnerIncidentsPanel horseId="h1" />);
+  await waitFor(() => expect(screen.queryByTestId("owner-incident-inc_med")).toBeInTheDocument());
+  expect(screen.getAllByTestId(/^owner-incident-inc_/).map((el) => el.dataset.testid)).toEqual(
+    ["owner-incident-inc_loose", "owner-incident-inc_med"]);
+  expect(screen.queryByText("Other horse's kick")).not.toBeInTheDocument();
+});
+
+test("an older server's list with only other horses' incidents says none are recorded", async () => {
+  api.get.mockResolvedValue({ data: [{ ...med, id: "inc_other", horse_id: "h2" }] });
+  render(<OwnerIncidentsPanel horseId="h1" />);
+  await waitFor(() => expect(screen.queryByText("No incidents are recorded for this horse.")).toBeInTheDocument());
 });

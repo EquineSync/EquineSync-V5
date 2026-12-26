@@ -484,7 +484,23 @@ def test_an_owner_of_unknown_age_and_their_guardian_never_both_ask(client, isola
     assert (ask_for_kid(client, uid=KID).status_code, ask_for_kid(client).status_code) == (owner, guardian)
 
 
-@pytest.mark.parametrize("lapse", ["suspended", "disputed", "account", "sold", "grown"])
+def test_a_guardians_request_stays_theirs_when_the_owner_turns_18_with_the_link_kept(
+        client, isolated_app_database, enabled):
+    """Guardian access doesn't end at 18 (the owner, 21 Dec 2026; the lead on #1672, 7907057020). With the link kept the
+    parent still stands for the owner, so their request stays theirs and stays open. A link that no longer stands still
+    lapses it (below)."""
+    db = seed_people(seed(isolated_app_database))
+    rid = ask_for_kid(client, operation_id="op-grown").json()["id"]
+    db.student_profiles.update_one({"id": "psm-sp-kid"}, {"$set": {"minor_status": "adult"}})
+    db.users.update_one({"id": KID}, {"$set": {"minor_status": "adult"}})
+    assert [r["id"] for r in client.get(MINE, headers=h(PARENT)).json()["items"]] == [rid]
+    waiting = client.get(PROVIDER_LIST, headers=h(VET), params={"status": "submitted"}).json()["items"]
+    assert [r["id"] for r in waiting] == [rid]                       # reading the list closes nothing
+    assert decide(client, rid).status_code == 200
+    assert db.provider_service_requests.find_one({"id": rid})["status"] == "accepted"
+
+
+@pytest.mark.parametrize("lapse", ["suspended", "disputed", "account", "sold"])
 def test_a_guardians_request_is_theirs_only_while_they_stand_for_the_owner(client, isolated_app_database, enabled,
                                                                            lapse):
     db = seed_people(seed(isolated_app_database))
@@ -497,11 +513,8 @@ def test_a_guardians_request_is_theirs_only_while_they_stand_for_the_owner(clien
         "suspended": (db.guardian_links, LINK, {"status": "suspended"}),
         "disputed": (db.guardian_links, LINK, {"disputed": True}),
         "account": (db.users, {"id": PARENT}, {"account_status": "suspended"}),
-        "sold": (db.horses, {"id": "psm-h-kid"}, {"owner_id": OUTSIDER}),
-        "grown": (db.student_profiles, {"id": "psm-sp-kid"}, {"minor_status": "adult"})}[lapse]
+        "sold": (db.horses, {"id": "psm-h-kid"}, {"owner_id": OUTSIDER})}[lapse]
     collection.update_one(which, {"$set": change})
-    if lapse == "grown":
-        db.users.update_one({"id": KID}, {"$set": {"minor_status": "adult"}})
     if lapse != "account":   # an ended account can't sign in at all
         assert client.get(MINE, headers=h(PARENT)).json()["items"] == []
         assert client.post(f"{MINE}/{rid}/withdraw", headers=h(PARENT)).status_code == 409

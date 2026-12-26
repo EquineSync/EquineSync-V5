@@ -83,7 +83,7 @@ export function TackSetupsCard({ horseId }) {
             <input className="input flex-1" aria-label={`Adjustment for item ${i + 1}`} value={it.adjustment_notes} onChange={(e) => setItem(i, "adjustment_notes", e.target.value)} placeholder="Adjustment notes" />
           </div>
         ))}
-        <button type="button" className="btn-secondary text-sm" onClick={() => setForm((f) => ({ ...f, items: [...f.items, blankItem()] }))}>Add item</button>
+        <button type="button" className="btn-secondary text-sm" onClick={() => setForm((f) => ({ ...f, items: [...f.items, blankItem()] }))}>Add Item</button>
         {riders.length > 0 && (
           <label className="text-sm text-equine-inkMuted block">Share with riders (they see items and where they are kept)
             <select multiple className="input block" value={form.shared_with}
@@ -92,7 +92,7 @@ export function TackSetupsCard({ horseId }) {
             </select>
           </label>
         )}
-        <button type="submit" className="btn-primary">Save setup</button>
+        <button type="submit" className="btn-primary">Save Setup</button>
       </form>
     </Card>
   );
