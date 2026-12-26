@@ -825,5 +825,7 @@ def test_the_switch_field_is_only_a_boolean_beside_the_board(on):
     """The board answers exactly these keys, and the new field is a boolean (only the key set is compared)."""
     body = _board(_seeded_db())
     assert set(body) == {"anchor_date", "timezone", "local_date", "groups", "counts", "care_reassignment_enabled",
-                         "manager_pulse_enabled"}   # FF-29-R005: whether Today mounts the manager pulse
+                         "manager_pulse_enabled",    # FF-29-R005: whether Today mounts the manager pulse
+                         "earlier_days_not_shown"}   # G-062: older open tasks left out past the cap (0 here)
+    assert body["earlier_days_not_shown"] == 0
     assert isinstance(body["care_reassignment_enabled"], bool)

@@ -131,7 +131,10 @@ class _Cursor:
         self.rows = rows
 
     def sort(self, field, direction=1):
-        self.rows.sort(key=lambda r: str(r.get(field) or ""), reverse=direction < 0)
+        """One field, as before; or, as Motor takes it, a list of (field, direction) pairs, the first deciding first.
+        Each pass is a stable sort, so the later keys order only what the earlier ones tie."""
+        for key, way in (reversed(field) if isinstance(field, list) else [(field, direction)]):
+            self.rows.sort(key=lambda r, key=key: str(r.get(key) or ""), reverse=way < 0)
         return self
 
     def limit(self, n):

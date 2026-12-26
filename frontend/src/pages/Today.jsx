@@ -19,6 +19,7 @@ import { dosesLeftToMedications } from "../lib/doseOutcomes";
 const DOSE_ON_MEDICATIONS = "Record doses on the Medications screen, with the amount actually given.";
 
 import { CATEGORY_META, GROUP_ORDER } from "../lib/todayMeta";
+import { olderNotShown, todayOlderLine } from "../lib/earlierDaysNotShown";
 import { SyncHeaderBadge } from "../components/today/SyncBadges";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import ScheduleConflictsCard from "../components/ScheduleConflictsCard";
@@ -599,6 +600,12 @@ export default function Today() {
         // Try again reads the day again; the list comes back with a new answer, never the one that threw.
         <WidgetBoundary name="Today's task list" what="Today's tasks" testid="today-tasks-boundary"
           onRetry={reload} retrying={loading} resetKey={data} onCaught={listCaught}>
+          {/* G-062: past 500 open tasks from earlier days the day's read keeps the newest and says how many it left out. */}
+          {olderNotShown(data) > 0 && (
+            <p className="text-sm text-equine-inkMuted mb-4" data-testid="today-older-not-shown">
+              {todayOlderLine(olderNotShown(data))}
+            </p>
+          )}
           {GROUP_ORDER.map((k) => (
             <TodayGroup
               key={k}
