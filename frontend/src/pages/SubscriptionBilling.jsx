@@ -1360,7 +1360,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
                 disabled={!storeMode && !isPlanCheckoutable(plan, c)}
                 className={`px-3 py-1.5 text-sm tracking-wide rounded-full transition-colors inline-flex items-center gap-1.5 ${
                   cycle === c
-                    ? "bg-equine-elevated text-equine-ink shadow-sm"
+                    ? "bg-equine-surface text-equine-ink shadow-sm"
                     : "text-equine-inkMuted hover:text-equine-ink disabled:opacity-40"
                 }`}
                 data-testid={`plan-cycle-${c}-${plan.tier_code}`}

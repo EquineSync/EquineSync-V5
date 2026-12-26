@@ -93,7 +93,7 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
   const shown = (items || []).filter((row) => !horseId || row.horse_id === horseId);
   if (!shown.length) return null;
   return (
-    <section className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 ${className}`} data-testid={testid}>
+    <section className={`rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 mb-4 ${className}`} data-testid={testid}>
       <div className="label-eyebrow">Documents From Providers</div>
       <p className="text-sm text-equine-inkMuted mt-1">
         Documents a provider chose to hand to you, with what they are for. A handoff stays here only while the provider

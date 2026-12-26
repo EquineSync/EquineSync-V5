@@ -273,7 +273,7 @@ function SidebarView({ navigation, onNavigate }) {
           );
         })}
         {estimateReviews && <Link to="/estimate-reviews" onClick={(event) => followSidebarLink(event, "/estimate-reviews")}
-          className="block px-3 py-3 text-equine-ivory" aria-current={pathname === "/estimate-reviews" ? "page" : undefined}>
+          className="block px-3 py-3 text-equine-ink" aria-current={pathname === "/estimate-reviews" ? "page" : undefined}>
           {ESTIMATE_REVIEWS_ITEM.label}</Link>}
       </nav>
 

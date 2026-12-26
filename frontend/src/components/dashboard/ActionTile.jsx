@@ -12,7 +12,7 @@ const ACCENT = {
   sage:     { bg: "from-equine-sage/10 to-transparent",       border: "border-equine-sage/25",       val: "text-equine-ink" },
   warning:  { bg: "from-equine-amber/10 to-transparent",      border: "border-equine-amber/30",      val: "text-equine-ink" },
   critical: { bg: "from-equine-clay/10 to-transparent",       border: "border-equine-clay/30",       val: "text-equine-clay" },
-  info:     { bg: "from-equine-lilac/10 to-transparent",       border: "border-equine-graphite/40",   val: "text-equine-ivory" },
+  info:     { bg: "from-equine-lilac/10 to-transparent",       border: "border-equine-graphite/40",   val: "text-equine-ink" },
 };
 
 const ActionTile = ({ icon: Icon, label, value, caption, tone, to, testid }) => {

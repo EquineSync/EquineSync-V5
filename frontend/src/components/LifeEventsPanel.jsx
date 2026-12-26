@@ -11,8 +11,8 @@ const EVENT_COPY = {
   disappearance: "Disappearance", found: "Found", death: "Death",
 };
 const STATUS_COPY = { unknown: "No life events recorded", alive: "Living", retired: "Retired", missing: "Missing", deceased: "Deceased" };
-const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-sm text-equine-ink placeholder:text-equine-inkMuted";
-const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-inkMuted/20 p-2 text-sm text-equine-ink placeholder:text-equine-inkMuted";
+const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/20 text-equine-inkMuted hover:text-equine-ink px-4 py-2 rounded disabled:opacity-40";
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 const errorText = (e, fallback) => {
   const detail = e?.response?.data?.detail;
@@ -104,7 +104,7 @@ export default function LifeEventsPanel({ horseId, onShown }) {
       <ul className="grid gap-2">
         {state.facts.map((fact) => (
           <li key={fact.id} data-testid={`life-fact-${fact.id}`}
-            className={`rounded border border-equine-silver/10 p-2 text-sm ${fact.superseded_by ? "border-dashed !border-equine-graphite" : ""}`}>
+            className={`rounded border border-equine-inkMuted/10 p-2 text-sm ${fact.superseded_by ? "border-dashed !border-equine-graphite" : ""}`}>
             <div className="text-equine-ink">
               {EVENT_COPY[fact.event] || fact.event} · {fact.asserted_date} · {fact.source === "observed" ? "seen" : "reported"}
             </div>

@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LINK_TYPES, MAX_LINKS, linkLabel } from "./disputeWords";
 import useFocusMoves from "./useFocusMoves";
 
-export const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-white px-3 py-2 text-sm text-equine-ink";
+export const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-equine-surface px-3 py-2 text-sm text-equine-ink";
 
 export const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
 
