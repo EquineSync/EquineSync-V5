@@ -1861,7 +1861,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # horse this reader may not read, the category's label stands in for the title, as it does for a category
         # owners never saw, and its note is only said to be there. A turnout is not held: each owner side reads its note
         # and every horse on it, as before, since the owners of horses out together are to know it. Its title is never
-        # read here: turnout is not a category owners see whole (OWNER_VISIBLE_CATEGORIES).
+        # read here: turnout is not a category owners see whole (OWNER_VISIBLE_CATEGORIES). Who did a shared turnout
+        # can still be the other family (a member's accepted report), so it names people as a held item does (G-067).
         from core import task_event_scope as scope
         from core.care_task_outcomes import TURNOUT_CATEGORIES
         may = await scope.may_read(db, user["id"], barn_id, items, horse_field="subject_horse_ids",
@@ -1869,11 +1870,12 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
         views, held = [], set()
         for e in items:
-            turnout = e.get("category") in TURNOUT_CATEGORIES
-            part = not turnout and scope.in_part(e, may, horse_field="subject_horse_ids")
+            shared = scope.in_part(e, may, horse_field="subject_horse_ids")
+            part = shared and e.get("category") not in TURNOUT_CATEGORIES
             seen = owner_timeline_view(e, show_notes=notes and wide, in_part=part)
             if part:   # the other family's horses go unnamed, by id too (core/task_event_scope)
                 seen["subject_horse_ids"] = scope.readable_ids(e, may, horse_field="subject_horse_ids")
+            if shared:   # who did it and who recorded it: only staff and the reader are named, a turnout's too
                 held.add(e.get("id"))
             views.append(seen)
         out = _page(timeline_order([*views, *joined]), span, cap, unread)
