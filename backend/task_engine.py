@@ -1236,8 +1236,9 @@ class TaskEngine:
                     {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
                 new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
             scope = {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}
-            # A stamp a deletion writes, or a revival of the plan clears, between these two writes is read again on a
-            # second round, so the task is not left closed with its record withdrawn.
+            # Both writes miss only when a revival of the plan clears the stamp between them. A second round reads the
+            # task again: it reopens, or is cancelled if a deletion has stamped it since, so it is not left closed
+            # with its record withdrawn. Two such changes inside one void are not covered (G-132).
             for _round in range(2):
                 moved = await self.db.tasks.update_one(
                     {**scope, PLAN_DELETED_FIELD: {"$exists": False},
@@ -1407,8 +1408,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             if not now_row:
                 raise HTTPException(404, "Template not found")
             raise _ended_double(now_row.get("duplicate_of"))
-        if existing.get("active") is False and body.active:
-            from core.care_lifecycle import clear_plan_deleted_stamp   # G-129: a deleted plan this edit brings back
+        if body.active:
+            # G-129: this edit leaves the plan running, so no instance keeps a delete stamp, even when the plan read as
+            # running above and a deletion landed between that read and the write.
+            from core.care_lifecycle import clear_plan_deleted_stamp
             await clear_plan_deleted_stamp(db, tenant_id=DEFAULT_TENANT_ID, barn_id=barn_id, template_id=tpl_id)
         # Re-materialize future, untouched occurrences.
         # Delete future scheduled (not yet started) tasks; preserve any that

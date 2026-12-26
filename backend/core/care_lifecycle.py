@@ -120,8 +120,9 @@ async def clear_plan_deleted_stamp(db, *, tenant_id: str, barn_id: str, template
     feed_schedule.set_horse_meal), so its instances not cancelled lose the delete stamp, and a void of a closed one's
     record reopens it, as on any running plan. A cancelled one keeps the stamp: bringing the plan back reopens nothing,
     and the sweep still owes one whose window had closed by the delete. Only the stamp is written: a closed task's
-    updated_at reads as the day it was recorded (core.care_instruction_reviews._worked). Nothing orders this against
-    a delete of the same plan at the same moment: the stamps then stand as whichever request wrote them last."""
+    updated_at reads as the day it was recorded, so moving it would count its people as working the horse again.
+    Nothing orders this against a delete of the same plan at the same moment: the stamps then stand as whichever
+    request wrote them last."""
     await db.tasks.update_many(
         {"tenant_id": tenant_id, "barn_id": barn_id, "template_id": template_id,
          "status": {"$ne": "cancelled"}, PLAN_DELETED_FIELD: {"$exists": True}},
