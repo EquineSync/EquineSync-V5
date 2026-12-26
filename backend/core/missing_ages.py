@@ -66,8 +66,12 @@ def _band_only(row: Optional[Dict[str, Any]]) -> bool:
 
 
 async def _target(db, user_row: Dict[str, Any]) -> Tuple[str, str]:
-    """Where this account's age belongs: (kind, id). The order follows _student_for_user."""
+    """Where this account's age belongs: (kind, id). Records are looked up in the order _student_for_user finds
+    them: the profile the account links, a profile naming it, then a rider row, a live one first: an ended row says
+    nothing where a live one names the account (rider_access.is_live_record), so an age written there would not be
+    read. Which of them is stricter there does not move where a missing age is written."""
     from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS
+    from core.rider_access import is_live_record
     uid = str(user_row.get("id") or "")
     if user_row.get("student_profile_id"):
         if await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(user_row["student_profile_id"])}, {"_id": 0, "id": 1}):
@@ -76,18 +80,20 @@ async def _target(db, user_row: Dict[str, Any]) -> Tuple[str, str]:
         row = await db[STUDENT_PROFILE_COLLECTION].find_one({field: uid}, {"_id": 0, "id": 1})
         if row:
             return KIND_STUDENT_PROFILE, str(row["id"])
+    found = []
     for field in _RIDER_USER_FIELDS:
-        row = await db.riders.find_one({field: uid}, {"_id": 0, "id": 1, "barn_id": 1, "student_profile_id": 1})
-        if row:
-            if not row.get("student_profile_id"):
-                return KIND_RIDER, str(row["id"])
-            # _student_from_rider_row reads a linked profile only in the rider row's own barn, and otherwise
-            # stands in an unknown-age student whatever the row says; the account's own age then decides.
-            if await db[STUDENT_PROFILE_COLLECTION].find_one(
-                    {"id": str(row["student_profile_id"]), "barn_id": row.get("barn_id") or user_row.get("barn_id")},
-                    {"_id": 0, "id": 1}):
-                return KIND_STUDENT_PROFILE, str(row["student_profile_id"])
-            return KIND_ACCOUNT, uid
+        found += await db.riders.find({field: uid}, {"_id": 0, "id": 1, "barn_id": 1, "student_profile_id": 1,
+                                                     "deleted_at": 1, "archived_at": 1, "status": 1}).to_list(20)
+    row = next((row for row in found if is_live_record(row)), found[0] if found else None)
+    if row:
+        if not row.get("student_profile_id"):
+            return KIND_RIDER, str(row["id"])
+        # _student_from_rider_row reads a linked profile only in the rider row's own barn, and otherwise
+        # stands in an unknown-age student whatever the row says; the account's own age then decides.
+        if await db[STUDENT_PROFILE_COLLECTION].find_one(
+                {"id": str(row["student_profile_id"]), "barn_id": row.get("barn_id") or user_row.get("barn_id")},
+                {"_id": 0, "id": 1}):
+            return KIND_STUDENT_PROFILE, str(row["student_profile_id"])
     return KIND_ACCOUNT, uid
 
 
