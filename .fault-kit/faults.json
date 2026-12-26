@@ -1,0 +1,194 @@
+{
+ "head": "4b9474b15ec4cb94c08a8e6beaa49e042bb06179",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (K3's)",
+   "file": "backend/core/privileged_session.py",
+   "old": "started) + timedelta(minutes=IDLE_MINUTES)",
+   "new": "started) + timedelta(minutes=IDLE_MINUTES + 1)",
+   "test": "n01",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment",
+   "file": "backend/core/privileged_session.py",
+   "old": "IDLE_MINUTES = 30\n",
+   "new": "IDLE_MINUTES = 30  # control: a comment\n",
+   "test": "n01",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-an-import-that-exists",
+   "what": "control: an import that exists",
+   "file": "backend/core/privileged_session.py",
+   "old": "import asyncio\n",
+   "new": "import asyncio\nimport json  # noqa: F401\n",
+   "test": "n02",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-a-broken-import",
+   "what": "control: an import that does not exist",
+   "file": "backend/core/privileged_session.py",
+   "old": "import asyncio\n",
+   "new": "import asyncio\nimport no_such_module_ff42  # noqa: F401\n",
+   "test": "n02",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-screen-real",
+   "what": "control: a real screen fault (K8's)",
+   "file": "frontend/src/pages/admin/AdminLayout.jsx",
+   "old": "subject={subject} onEndSession={reauth.signInAgain}",
+   "new": "subject={subject} onEndSession={() => {}}",
+   "test": "j05",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-screen-broken-import",
+   "what": "control: a screen import that does not exist",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "import React, { createContext, useContext, useLayoutEffect } from \"react\";\n",
+   "new": "import React, { createContext, useContext, useLayoutEffect } from \"react\";\nimport \"./no-such-file-ff42\";\n",
+   "test": "j01",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "K1-the-poll-extends-the-session",
+   "what": "the health poll counts as activity, so reading the time extends the session",
+   "file": "backend/core/privileged_session.py",
+   "old": "NON_ACTIVITY_PATHS = frozenset({\"/api/admin/portal/health\"})",
+   "new": "NON_ACTIVITY_PATHS = frozenset()",
+   "test": "n01"
+  },
+  {
+   "id": "K2-support-access-off-assist",
+   "what": "the support-access sentence shows on every admin page, not only on Assist",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "export const isAssistPath = (pathname) => pathname === ASSIST_PATH || Boolean(pathname?.startsWith(`${ASSIST_PATH}/`));",
+   "new": "export const isAssistPath = () => true;",
+   "test": "j01"
+  },
+  {
+   "id": "K3-idle-is-31-minutes",
+   "what": "the idle end is 31 minutes after the last activity, not 30",
+   "file": "backend/core/privileged_session.py",
+   "old": "started) + timedelta(minutes=IDLE_MINUTES)",
+   "new": "started) + timedelta(minutes=IDLE_MINUTES + 1)",
+   "test": "n01"
+  },
+  {
+   "id": "K4-no-12-hour-cap",
+   "what": "the 12-hour cap is never applied",
+   "file": "backend/core/privileged_session.py",
+   "old": "if idle <= absolute else (absolute, \"absolute\")",
+   "new": "if True else (absolute, \"absolute\")",
+   "test": "n03"
+  },
+  {
+   "id": "K5-a-time-from-the-browser-clock",
+   "what": "the bar shows a time worked out from the browser clock",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "Session ends at {localTimeWithZone(session.expires_at)}",
+   "new": "Session ends at {localTimeWithZone(new Date(Date.now() + 1800000).toISOString())}",
+   "test": "j02"
+  },
+  {
+   "id": "K6-no-re-read-at-the-end-time",
+   "what": "no re-read when the end time comes",
+   "file": "frontend/src/pages/admin/AdminLayout.jsx",
+   "old": "    const t = setTimeout(due, Math.min(wait, 2147483647));\n    return () => clearTimeout(t);",
+   "new": "    return undefined;",
+   "test": "j03"
+  },
+  {
+   "id": "K7-a-refused-poll-keeps-the-time",
+   "what": "a refused poll does not end the session on screen",
+   "file": "frontend/src/pages/admin/AdminLayout.jsx",
+   "old": "ended: h.ended || refused,",
+   "new": "ended: h.ended,",
+   "test": "j04"
+  },
+  {
+   "id": "K8-end-session-does-nothing",
+   "what": "End Session does not sign out",
+   "file": "frontend/src/pages/admin/AdminLayout.jsx",
+   "old": "subject={subject} onEndSession={reauth.signInAgain}",
+   "new": "subject={subject} onEndSession={() => {}}",
+   "test": "j05"
+  },
+  {
+   "id": "K9-the-reason-from-the-live-box",
+   "what": "the bar shows the reason in the box now, not the one sent with the read",
+   "file": "frontend/src/pages/admin/AdminAssist.jsx",
+   "old": "reason: view.reason, caseRef: view.caseRef }",
+   "new": "reason: reason.trim(), caseRef: view.caseRef }",
+   "test": "j06"
+  }
+ ],
+ "tests": {
+  "n01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_admin_support_session_ff42.py",
+   "name": "test_sb1_the_end_time_is_thirty_minutes_after_the_last_activity_and_the_poll_never_moves_it"
+  },
+  "n02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_admin_support_session_ff42.py",
+   "name": "test_sb2_the_end_time_is_twelve_hours_after_sign_in_when_that_comes_first"
+  },
+  "n03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_admin_support_session_ff42.py",
+   "name": "test_sb5_activity_moves_the_end_time_later_up_to_the_twelve_hour_cap"
+  },
+  "j01": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "dashboard shows the session bar with the server's end time and End Session"
+  },
+  "j02": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "the end time comes from the server, not the browser clock"
+  },
+  "j03": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "when the end time comes the shell asks the server again and shows the later time activity moved it to"
+  },
+  "j04": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "when the end time comes a refused answer replaces the time with Session ended and a way to sign in"
+  },
+  "j05": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "End Session signs out through the ordinary lifecycle, once"
+  },
+  "j06": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "a person opened in Assist is named in the banner with the reason and case reference sent with the read"
+  }
+ },
+ "jest_files": [
+  "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+  "src/pages/admin/AdminLayout.auditDegraded.test.jsx",
+  "src/pages/admin/AdminLayout.facilityAdmin.test.jsx",
+  "src/pages/admin/AdminLayout.pageGuard.test.jsx",
+  "src/pages/admin/AdminLayout.privilegedSession.test.jsx",
+  "src/pages/admin/AdminAssist.emergencyAccess.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_admin_support_session_ff42.py",
+  "backend/tests/test_privileged_session_p01d.py",
+  "backend/tests/test_assist_case_ref_14i.py",
+  "backend/tests/test_equinesync_admin_console.py"
+ ]
+}
