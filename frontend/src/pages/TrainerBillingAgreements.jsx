@@ -11,7 +11,7 @@ import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { isMinorAccount } from "../lib/billingAccess";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { resolveDashboardPath } from "../lib/roleLanding";
-import { GUARDIAN_ACCESS_NOTICE, readGuardianAccessNotice } from "../lib/guardianAccessNotice";
+import { guardianAccessNoticeFor, readGuardianAccessNotice } from "../lib/guardianAccessNotice";
 
 const newRequestId = () => globalThis.crypto?.randomUUID?.() || `agreement-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const fresh = () => ({ request_id: newRequestId(), program_id: "", program_name: "", agreement_id: "", payer_user_id: "", subject: "", source_reference: "", source_version: "", reviewed_terms: "", price_amount: "", price_input_version: "currency-v1", currency: "USD", cadence: "monthly", allowance_count: "0", allowance_unit: "lessons", allowance_period: "not_included", effective_from: new Date().toISOString().slice(0, 10), effective_through: "" });
@@ -303,7 +303,7 @@ function Workspace({ user, barnId }) {
             {row.current_version === v.version && <p>The proposal follows version {v.version}.</p>}
             <AgreementTerms v={v} ratesOn={data.group_lesson_rates === true} />
             {v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <>
-              {guardianNotice && <p className="text-sm" role="note">{GUARDIAN_ACCESS_NOTICE}</p>}
+              {guardianNotice && <p className="text-sm" role="note">{guardianAccessNoticeFor(v.effective_from)}</p>}
               <label><input type="checkbox" checked={Boolean(checks[key])} onChange={(e) => setChecks((s) => ({ ...s, [key]: e.target.checked }))} /> I reviewed this exact version and am ready to respond.</label>
               <div className="flex gap-2 mt-2">
                 <button disabled={busy || !checks[key] || !v.pricing_disclosure?.hash} onClick={() => respond(row, v, true)} className="btn-primary">Accept responsibility</button>
