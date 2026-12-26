@@ -104,7 +104,7 @@ test("an approved change's unsent draft can be voided, and a refusal is said in 
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail:
     "This amendment's draft has been sent for signature, or a send of it may have reached DocuSign, so it isn't voided here. It ends through its envelope." } } });
   await open();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Void the Unsent Draft of change 1" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Void the Unsent Draft of Change 1" })); });
   expect(api.post).toHaveBeenCalledWith("/document-signatures/requests/req-1/amendments/2/void-draft");
   expect(screen.getByRole("alert")).toHaveTextContent("It ends through its envelope.");
 });
@@ -217,7 +217,7 @@ test("an open panel reads its versions again when the list is read again; a clos
   current = record(v1, signedChange);
   await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={2} />); });
   expect(screen.getByText(/Signed\. Takes effect Dec 28, 2026/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Void the Unsent Draft of change 1" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Void the Unsent Draft of Change 1" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Hide Amendments: Boarding agreement" }));
   const reads = api.get.mock.calls.filter(([url]) => url === RECORD_URL).length;
   await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={3} />); });
@@ -474,7 +474,7 @@ test("the screens number changes from 1, and keep the stored number in paths", a
   routeGets(record(v1, approved));
   api.post.mockResolvedValue({ data: {} });
   await open();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Void the Unsent Draft of change 1" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Void the Unsent Draft of Change 1" })); });
   expect(api.post).toHaveBeenCalledWith("/document-signatures/requests/req-1/amendments/2/void-draft");
   expect(screen.getByText("The unsent draft of change 1 was voided.")).toBeInTheDocument();
 });
