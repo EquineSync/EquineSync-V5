@@ -28,7 +28,7 @@ const SummaryTile = ({ label, value, testid }) => (
     data-testid={testid}
     className="rounded-lg border border-equinesync-graphite/10 bg-equinesync-frost px-3 py-2.5"
   >
-    <div className="text-[9.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55">{label}</div>
+    <div className="text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70">{label}</div>
     <div className="mt-1 font-display text-xl text-equinesync-graphite font-medium leading-tight">
       {value ?? "-"}
     </div>
@@ -65,12 +65,12 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
 
   return (
     <AdminDialog testId="admin-horse-drawer" className="fixed inset-0 z-50 flex items-stretch justify-end" onClose={onClose}
-      backdropClassName="flex-1 bg-equinesync-graphite/40"
-      panelAs="aside" panelClassName="h-full max-h-dvh w-full max-w-xl bg-white border-l border-equinesync-graphite/10 flex flex-col"
+      backdropClassName="flex-1 bg-equinesync-dark/40"
+      panelAs="aside" panelClassName="h-full max-h-dvh w-full max-w-xl bg-equine-surface border-l border-equinesync-graphite/10 flex flex-col"
       initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(horseId)}>
-        <header className="shrink-0 sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
+        <header className="shrink-0 sticky top-0 z-10 bg-equine-surface border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
-            <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
+            <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               Horse ledger summary - read-only
             </div>
             <AdminDialogTitle asChild>
@@ -82,7 +82,7 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
           <button
             type="button"
             onClick={onClose}
-            className={`${CLOSE_TARGET} border border-equinesync-graphite/10 text-equinesync-graphite/40 hover:text-equinesync-graphite hover:bg-equinesync-frost`}
+            className={`${CLOSE_TARGET} border border-equinesync-graphite/10 text-equinesync-graphite/70 hover:text-equinesync-graphite hover:bg-equinesync-frost`}
             data-testid="admin-horse-drawer-close"
             aria-label="Close"
           >
@@ -97,7 +97,7 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
             </div>
           )}
           {err && (
-            <div className="text-[13px] text-equinesync-graphite/70" data-testid="admin-horse-drawer-error">
+            <div className="text-[14px] text-equinesync-graphite/70" data-testid="admin-horse-drawer-error">
               {err}
             </div>
           )}
@@ -105,21 +105,21 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
           {horse && (
             <>
               <section data-testid="admin-horse-drawer-identity">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <Shield className="w-3 h-3" />Identity
                 </div>
-                <div className="rounded-lg bg-equinesync-frost p-3 text-[13px] text-equinesync-graphite space-y-1">
-                  <div className="break-words"><span className="text-equinesync-graphite/55">Horse ID:</span> <span className="break-all">{horse.id}</span></div>
-                  <div className="break-words"><span className="text-equinesync-graphite/55">Facility:</span> <span className="break-all">{horse.barn_name || horse.barn_id || "-"}</span></div>
-                  <div><span className="text-equinesync-graphite/55">Status:</span> {horse.status || "-"}</div>
-                  {horse.breed && <div><span className="text-equinesync-graphite/55">Breed:</span> {horse.breed}</div>}
-                  {horse.age != null && <div><span className="text-equinesync-graphite/55">Age:</span> {horse.age}</div>}
-                  <div><span className="text-equinesync-graphite/55">Created:</span> {formatTs(horse.created_at)}</div>
+                <div className="rounded-lg bg-equinesync-frost p-3 text-[14px] text-equinesync-graphite space-y-1">
+                  <div className="break-words"><span className="text-equinesync-graphite/70">Horse ID:</span> <span className="break-all">{horse.id}</span></div>
+                  <div className="break-words"><span className="text-equinesync-graphite/70">Facility:</span> <span className="break-all">{horse.barn_name || horse.barn_id || "-"}</span></div>
+                  <div><span className="text-equinesync-graphite/70">Status:</span> {horse.status || "-"}</div>
+                  {horse.breed && <div><span className="text-equinesync-graphite/70">Breed:</span> {horse.breed}</div>}
+                  {horse.age != null && <div><span className="text-equinesync-graphite/70">Age:</span> {horse.age}</div>}
+                  <div><span className="text-equinesync-graphite/70">Created:</span> {formatTs(horse.created_at)}</div>
                 </div>
               </section>
 
               <section data-testid="admin-horse-drawer-ledger-summary">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <Activity className="w-3 h-3" />Care Ledger
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
@@ -131,25 +131,25 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
               </section>
 
               <section data-testid="admin-horse-drawer-alerts">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <AlertTriangle className="w-3 h-3" />Alert severity counts
                 </div>
-                <div className="rounded-lg bg-equinesync-frost p-3 text-[13px] grid grid-cols-1 sm:grid-cols-3 gap-2 text-equinesync-graphite">
-                  <div><span className="text-equinesync-graphite/55">Urgent:</span> {severity.urgent || 0}</div>
-                  <div><span className="text-equinesync-graphite/55">Attention:</span> {severity.attention || 0}</div>
-                  <div><span className="text-equinesync-graphite/55">Info:</span> {severity.info || 0}</div>
+                <div className="rounded-lg bg-equinesync-frost p-3 text-[14px] grid grid-cols-1 sm:grid-cols-3 gap-2 text-equinesync-graphite">
+                  <div><span className="text-equinesync-graphite/70">Urgent:</span> {severity.urgent || 0}</div>
+                  <div><span className="text-equinesync-graphite/70">Attention:</span> {severity.attention || 0}</div>
+                  <div><span className="text-equinesync-graphite/70">Info:</span> {severity.info || 0}</div>
                 </div>
               </section>
 
               <section data-testid="admin-horse-drawer-visibility">
-                <div className="text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   Owner visibility policy
                 </div>
-                <div className="rounded-lg bg-equinesync-frost p-3 text-[13px] text-equinesync-graphite space-y-1">
-                  <div><span className="text-equinesync-graphite/55">Configured:</span> {summary.visibility_policy?.configured ? "yes" : "no"}</div>
-                  <div><span className="text-equinesync-graphite/55">Version:</span> {summary.visibility_policy?.policy_version ?? 0}</div>
-                  <div className="break-words"><span className="text-equinesync-graphite/55">Sections:</span> {(summary.visibility_policy?.sections || []).join(", ") || "-"}</div>
-                  <div><span className="text-equinesync-graphite/55">Updated:</span> {formatTs(summary.visibility_policy?.updated_at)}</div>
+                <div className="rounded-lg bg-equinesync-frost p-3 text-[14px] text-equinesync-graphite space-y-1">
+                  <div><span className="text-equinesync-graphite/70">Configured:</span> {summary.visibility_policy?.configured ? "yes" : "no"}</div>
+                  <div><span className="text-equinesync-graphite/70">Version:</span> {summary.visibility_policy?.policy_version ?? 0}</div>
+                  <div className="break-words"><span className="text-equinesync-graphite/70">Sections:</span> {(summary.visibility_policy?.sections || []).join(", ") || "-"}</div>
+                  <div><span className="text-equinesync-graphite/70">Updated:</span> {formatTs(summary.visibility_policy?.updated_at)}</div>
                 </div>
               </section>
             </>
@@ -197,60 +197,60 @@ export default function AdminHorses() {
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-horses-page">
       <div className="mb-6">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal - Horses
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Horse directory</h1>
-        <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Cross-facility Care Ledger inspection for platform operators. Rows open a
           summary-only drawer; staff notes, raw check payloads, alert triggers, and
           owner request messages stay hidden.
         </p>
       </div>
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
            data-testid="admin-horses-filters">
         <div className="flex-1 min-w-[220px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Search</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Search</label>
           <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-equinesync-graphite/35" />
+            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-equinesync-graphite/70" />
             <input
               type="text"
               value={q}
               onChange={(e) => { setCursor(0); setQ(e.target.value); }}
               placeholder="Horse name"
               data-testid="admin-horses-search"
-              className="w-full pl-9 pr-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[13px] focus:outline-none focus:border-equinesync-slate"
+              className="w-full pl-9 pr-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[14px] focus:outline-none focus:border-equinesync-slate"
             />
           </div>
         </div>
         <div className="min-w-[150px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Status</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Status</label>
           <select
             value={status}
             onChange={(e) => { setCursor(0); setStatus(e.target.value); }}
             data-testid="admin-horses-status-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
           >
             {STATUS_OPTIONS.map((o) => (<option key={o} value={o}>{o || "Any status"}</option>))}
           </select>
         </div>
-        <div className="text-[11.5px] text-equinesync-graphite/55 ml-auto">{total.toLocaleString()} total</div>
+        <div className="text-[14px] text-equinesync-graphite/70 ml-auto">{total.toLocaleString()} total</div>
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-horses-error">{err}</div>
       )}
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
         {loading && !items && (
           <div className="p-6 space-y-3" data-testid="admin-horses-loading">
             {[0,1,2,3,4].map((i) => <div key={i} className="h-9 bg-equinesync-graphite/5 rounded animate-pulse" />)}
           </div>
         )}
         {!loading && items && items.length === 0 && (
-          <div className="p-10 text-center text-[13px] text-equinesync-graphite/50" data-testid="admin-horses-empty">
+          <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-horses-empty">
             No horses match the current filters.
           </div>
         )}
@@ -263,22 +263,22 @@ export default function AdminHorses() {
                 onClick={() => setOpenHorseId(h.id)}
                 data-testid={`admin-horses-card-${h.id}`}
                 data-admin-record={h.id}
-                className="w-full text-left p-4 min-h-[96px] bg-white hover:bg-equinesync-frost transition-colors"
+                className="w-full text-left p-4 min-h-[96px] bg-equine-surface hover:bg-equinesync-frost transition-colors"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-equinesync-graphite font-medium truncate">{h.name || "-"}</div>
-                    <div className="mt-1 text-[11.5px] text-equinesync-graphite/55 truncate">{h.id}</div>
+                    <div className="mt-1 text-[14px] text-equinesync-graphite/70 truncate">{h.id}</div>
                   </div>
                   <UserStatusBadge value={h.status || "active"} />
                 </div>
-                <div className="mt-3 grid grid-cols-2 gap-2 text-[12px] text-equinesync-graphite/65">
+                <div className="mt-3 grid grid-cols-2 gap-2 text-[14px] text-equinesync-graphite/70">
                   <div className="min-w-0">
-                    <span className="block text-[9.5px] tracking-[0.18em] uppercase text-equinesync-graphite/45">Facility</span>
+                    <span className="block text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">Facility</span>
                     <span className="block truncate">{h.barn_name || h.barn_id || "-"}</span>
                   </div>
                   <div className="min-w-0">
-                    <span className="block text-[9.5px] tracking-[0.18em] uppercase text-equinesync-graphite/45">Breed</span>
+                    <span className="block text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">Breed</span>
                     <span className="block truncate">{h.breed || "-"}</span>
                   </div>
                 </div>
@@ -289,9 +289,9 @@ export default function AdminHorses() {
         {items && items.length > 0 && (
           <div className="hidden md:block">
             <AdminTableScroll label="Horses table">
-              <table className="hidden md:table w-full text-[13px]" data-testid="admin-horses-table">
+              <table className="hidden md:table w-full text-[14px]" data-testid="admin-horses-table">
                 <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
-                  <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+                  <tr className="text-left text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">
                     <th className="px-4 py-3 font-medium">Horse</th>
                     <th className="px-4 py-3 font-medium hidden md:table-cell">Facility</th>
                     <th className="px-4 py-3 font-medium">Status</th>
@@ -310,7 +310,7 @@ export default function AdminHorses() {
                       <td className="px-4 py-3">
                         <AdminRowOpen record={h.id} onOpen={() => setOpenHorseId(h.id)}>
                           <span className="block text-equinesync-graphite font-medium">{h.name || "-"}</span>{" "}
-                          <span className="block text-equinesync-graphite/55 text-[11.5px]">{h.id}</span>
+                          <span className="block text-equinesync-graphite/70 text-[14px]">{h.id}</span>
                         </AdminRowOpen>
                       </td>
                       <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">
@@ -320,7 +320,7 @@ export default function AdminHorses() {
                         <UserStatusBadge value={h.status || "active"} />
                       </td>
                       <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">{h.breed || "-"}</td>
-                      <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(h.created_at)}</td>
+                      <td className="px-4 py-3 text-equinesync-graphite/70 whitespace-nowrap">{formatTs(h.created_at)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -329,7 +329,7 @@ export default function AdminHorses() {
           </div>
         )}
         {items && items.length > 0 && (
-          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3 text-[11.5px] text-equinesync-graphite/55"
+          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3 text-[14px] text-equinesync-graphite/70"
                data-testid="admin-horses-pagination">
             <div>Showing {cursor + 1}-{cursor + items.length} of {total.toLocaleString()}</div>
             <div className="flex gap-2">

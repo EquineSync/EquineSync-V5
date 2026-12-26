@@ -44,11 +44,11 @@ function DraftWorkspace() {
     <PageHeader eyebrow="Preparation" title="Invoice Drafts" subtitle="Prepare your own drafts for an authorized issuer to review and send." />
     <p className="text-sm">Saving here creates an unsent draft. It does not notify a payer or record a payment.</p>
     <NewInvoiceForm draftOnly draftScope={scope} onAccessDenied={lock} onCreated={() => setRevision((n) => n + 1)} />
-    {error && <div role="alert">{error}<button type="button" className="btn-secondary ml-2" onClick={() => setRevision((n) => n + 1)}>Check draft list</button></div>}
+    {error && <div role="alert">{error}<button type="button" className="btn-secondary ml-2" onClick={() => setRevision((n) => n + 1)}>Check Draft List</button></div>}
     {rows === null && !error && <p role="status">Loading your drafts…</p>}
     {rows?.length === 0 && <p>No unsent drafts prepared by you in this facility.</p>}
     {rows?.map((invoice) => <Card key={invoice.id} data-testid={`prepared-draft-${invoice.id}`}>
-      <h2>{invoice.invoice_number || "Invoice draft"} · Draft</h2>
+      <h2>{invoice.invoice_number || "Invoice Draft"} · Draft</h2>
       <p>{invoice.owner_name || "Selected payer"}{invoice.horse_name ? ` · ${invoice.horse_name}` : ""}</p>
       <p>{money(invoice.total)} · Not sent</p>
       <dl><dt>Invoice date</dt><dd>{invoice.issue_date || "Not provided"}</dd><dt>Due date</dt><dd>{invoice.due_date || "Requires issuer review"}</dd></dl>

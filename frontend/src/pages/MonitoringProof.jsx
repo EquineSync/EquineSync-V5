@@ -25,7 +25,7 @@ export default function MonitoringProof() {
     <main className="min-h-screen bg-equinesync-frost text-equinesync-graphite flex items-center justify-center p-6">
       <section className="w-full max-w-xl bg-white border border-equinesync-graphite/10 rounded-xl p-6 space-y-4">
         <div>
-          <p className="text-sm uppercase tracking-[0.06em] text-equinesync-graphite/55">
+          <p className="text-sm uppercase tracking-[0.06em] text-equinesync-graphite/70">
             <span className="normal-case">EquineSync</span> Monitoring
           </p>
           <h1 className="font-display text-3xl font-medium mt-2">Proof Event</h1>
@@ -49,7 +49,7 @@ export default function MonitoringProof() {
           disabled={!canSend}
           onClick={sendProof}
           data-testid="monitoring-proof-send"
-          className="px-4 py-2 rounded-lg bg-equinesync-graphite text-white text-sm disabled:opacity-45 disabled:cursor-not-allowed"
+          className="px-4 py-2 rounded-lg bg-equinesync-action text-equinesync-onAction text-sm disabled:opacity-45 disabled:cursor-not-allowed"
         >
           Send Proof Event
         </button>

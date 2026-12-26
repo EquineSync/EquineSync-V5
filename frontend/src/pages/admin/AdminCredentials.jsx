@@ -50,8 +50,8 @@ const CHECKED = ["verify", "reinstate"];   // these record the manual check agai
 // The lead, 15 Nov 2026: a super admin may reopen a final decline, with a reason of at least this many characters.
 const REOPEN_REASON_MIN = 10;
 const EMPTY = { action: null, source: "", authority_status_seen: "", identity_match: false, expires_at: "", no_expiry_confirmed: false, restrictions: "", evidence_note: "", reason: "" };
-const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-white px-3 py-2 text-[13px] text-equinesync-graphite";
-const LABEL = "block text-[12px] text-equinesync-graphite/70";
+const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-equine-surface px-3 py-2 text-[14px] text-equinesync-graphite";
+const LABEL = "block text-[14px] text-equinesync-graphite/70";
 
 const detailOf = (error, fallback) => {
   const detail = error?.response?.data?.detail;
@@ -88,8 +88,8 @@ const ready = (form) => {
 
 const Fact = ({ label, children }) => (
   <div>
-    <div className="text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">{label}</div>
-    <div className="text-[13px] text-equinesync-graphite break-words">{children || "—"}</div>
+    <div className="text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">{label}</div>
+    <div className="text-[14px] text-equinesync-graphite break-words">{children || "—"}</div>
   </div>
 );
 
@@ -175,8 +175,8 @@ function Review({ id, onChanged }) {
     }
   };
 
-  if (err) return <div className="p-4 text-[13px] text-equinesync-graphite/80" data-testid="admin-credential-load-error">{err}</div>;
-  if (!row) return <div className="p-4 text-[13px] text-equinesync-graphite/55">Loading...</div>;
+  if (err) return <div className="p-4 text-[14px] text-equinesync-graphite/80" data-testid="admin-credential-load-error">{err}</div>;
+  if (!row) return <div className="p-4 text-[14px] text-equinesync-graphite/70">Loading...</div>;
   // Q24-1: support admins read the queue and the detail; the server says whether this viewer decides.
   const decidable = ACTIONS[row.status] || [];
   const actions = row.can_decide ? decidable : [];
@@ -192,52 +192,52 @@ function Review({ id, onChanged }) {
         <Fact label="Restrictions">{(row.restrictions || []).join(", ")}</Fact>
       </div>
       {(row.renewal_of || []).length > 0 && (
-        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-renewal">
+        <p className="text-[14px] text-equinesync-graphite/75" data-testid="admin-credential-renewal">
           This renews an expired credential.{(row.prior_restrictions || []).length > 0 && ` Its restrictions (${row.prior_restrictions.join(", ")}) carry forward unless the decision changes them.`}
         </p>
       )}
       {(row.related || []).length > 0 && (
-        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-related">
+        <p className="text-[14px] text-equinesync-graphite/75" data-testid="admin-credential-related">
           Earlier records for this number: {row.related.map((r) => STATUS_LABEL[r.effective_status] || r.effective_status).join(", ")}
         </p>
       )}
       {row.answer && (
-        <div className="rounded-lg border border-equinesync-graphite/15 bg-white p-3" data-testid="admin-credential-answer">
-          <div className="text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/75">The provider's answer to a decline{row.answer.at ? `, ${fmtDate(row.answer.at)}` : ""}</div>
-          <p className="text-[13px] text-equinesync-graphite break-words whitespace-pre-wrap mt-1">{row.answer.evidence}</p>
-          {row.answer.source && <p className="text-[12.5px] text-equinesync-graphite/75 break-words mt-1">Where to check: {row.answer.source}</p>}
+        <div className="rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-3" data-testid="admin-credential-answer">
+          <div className="text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/75">The provider's answer to a decline{row.answer.at ? `, ${fmtDate(row.answer.at)}` : ""}</div>
+          <p className="text-[14px] text-equinesync-graphite break-words whitespace-pre-wrap mt-1">{row.answer.evidence}</p>
+          {row.answer.source && <p className="text-[14px] text-equinesync-graphite/75 break-words mt-1">Where to check: {row.answer.source}</p>}
         </div>
       )}
       {row.decline_state === "answerable" && (
-        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-answerable">The provider can answer this decline once, with new evidence.</p>
+        <p className="text-[14px] text-equinesync-graphite/75" data-testid="admin-credential-answerable">The provider can answer this decline once, with new evidence.</p>
       )}
       {row.decline_state === "final" && !row.can_reopen && (
-        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-final">This decline is final for the provider. Only a super admin can reopen it, and never their own.</p>
+        <p className="text-[14px] text-equinesync-graphite/75" data-testid="admin-credential-final">This decline is final for the provider. Only a super admin can reopen it, and never their own.</p>
       )}
-      {decidable.length === 0 && !row.decline_state && <p className="text-[12.5px] text-equinesync-graphite/75">No further decisions can be made on this credential.</p>}
+      {decidable.length === 0 && !row.decline_state && <p className="text-[14px] text-equinesync-graphite/75">No further decisions can be made on this credential.</p>}
       {decidable.length > 0 && !row.can_decide && row.decide_blocked === "own_decline" && (
-        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-own-decline">
+        <p className="text-[14px] text-equinesync-graphite/75" data-testid="admin-credential-own-decline">
           This is the provider's answer to your own decline. Another platform admin or a super admin decides it.
         </p>
       )}
       {row.account_deleted && (
-        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-account-deleted">
+        <p className="text-[14px] text-equinesync-graphite/75" data-testid="admin-credential-account-deleted">
           This provider's account was deleted{row.provider_deleted_at ? ` on ${fmtDate(row.provider_deleted_at)}` : ""}. The record of the check is kept for at least seven years from then. It can't be decided or reopened.
         </p>
       )}
       {decidable.length > 0 && !row.can_decide && !row.account_deleted && row.decide_blocked !== "own_decline" && (
-        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-read-only">
+        <p className="text-[14px] text-equinesync-graphite/75" data-testid="admin-credential-read-only">
           You can read this credential. Only a platform admin or a super admin decides it, and never their own.
         </p>
       )}
       {row.can_reopen && (
         <form onSubmit={reopen} className="space-y-2 max-w-xl" data-testid="admin-credential-reopen">
-          <p className="text-[12.5px] text-equinesync-graphite/75">This decline is final for the provider. As a super admin you can reopen it: it goes back to waiting for review, and the provider may answer once more if it is declined again.</p>
+          <p className="text-[14px] text-equinesync-graphite/75">This decline is final for the provider. As a super admin you can reopen it: it goes back to waiting for review, and the provider may answer once more if it is declined again.</p>
           <label className={LABEL}>Why you are reopening it (at least {REOPEN_REASON_MIN} characters; the provider doesn't see this)
             <textarea className={FIELD} rows={2} maxLength={1000} value={reopenReason} onChange={(event) => setReopenReason(event.target.value)} />
           </label>
           <button type="submit" disabled={reopenReason.trim().length < REOPEN_REASON_MIN || busy} data-testid="admin-credential-reopen-save"
-            className="px-4 py-2 rounded-lg text-[13px] bg-equinesync-graphite text-equinesync-frost disabled:opacity-50">
+            className="px-4 py-2 rounded-lg text-[14px] bg-equinesync-action text-equinesync-onAction disabled:opacity-50">
             {busy ? "Saving..." : "Reopen"}
           </button>
         </form>
@@ -247,7 +247,7 @@ function Review({ id, onChanged }) {
           {actions.map((action) => (
             <button key={action} type="button" data-testid={`admin-credential-action-${action}`}
               onClick={() => choose(action)}
-              className={`px-3 py-1.5 rounded-lg text-[12.5px] border ${form.action === action ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-white text-equinesync-graphite border-equinesync-graphite/20"}`}>
+              className={`px-3 py-1.5 rounded-lg text-[14px] border ${form.action === action ? "bg-equinesync-action text-equinesync-onAction border-equinesync-action" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
               {ACTION_LABEL[action]}
             </button>
           ))}
@@ -262,14 +262,14 @@ function Review({ id, onChanged }) {
             <label className={LABEL}>Status the authority showed
               <input className={FIELD} maxLength={200} value={form.authority_status_seen} onChange={set("authority_status_seen")} />
             </label>
-            <label className="flex items-center gap-2 text-[12.5px] text-equinesync-graphite">
+            <label className="flex items-center gap-2 text-[14px] text-equinesync-graphite">
               <input type="checkbox" checked={form.identity_match} onChange={set("identity_match")} />
               The name on the record matches this provider
             </label>
             <label className={LABEL}>Expiry the authority showed
               <input className={FIELD} type="date" disabled={form.no_expiry_confirmed} value={form.expires_at} onChange={set("expires_at")} />
             </label>
-            <label className="flex items-center gap-2 text-[12.5px] text-equinesync-graphite">
+            <label className="flex items-center gap-2 text-[14px] text-equinesync-graphite">
               <input type="checkbox" checked={form.no_expiry_confirmed} onChange={set("no_expiry_confirmed")} />
               The authority shows no expiry
             </label>
@@ -288,12 +288,12 @@ function Review({ id, onChanged }) {
             </label>
           )}
           <button type="submit" disabled={!ready(form) || busy} data-testid="admin-credential-save"
-            className="px-4 py-2 rounded-lg text-[13px] bg-equinesync-graphite text-equinesync-frost disabled:opacity-50">
+            className="px-4 py-2 rounded-lg text-[14px] bg-equinesync-action text-equinesync-onAction disabled:opacity-50">
             {busy ? "Saving..." : "Save"}
           </button>
         </form>
       )}
-      {notice && <p className="text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-credential-notice">{notice}</p>}
+      {notice && <p className="text-[14px] text-equinesync-graphite" role="status" data-testid="admin-credential-notice">{notice}</p>}
     </div>
   );
 }
@@ -329,17 +329,17 @@ export default function AdminCredentials() {
     <div className="max-w-5xl" data-testid="admin-credentials">
       <div className="mb-5">
         <h1 className="font-display text-2xl text-equinesync-graphite">Credentials</h1>
-        <p className="text-[13px] text-equinesync-graphite/65 mt-1 max-w-2xl">
+        <p className="text-[14px] text-equinesync-graphite/70 mt-1 max-w-2xl">
           A credential counts as verified only after a hand check with the licensing authority; what it showed is recorded. A provider's own claim never counts as verified.
         </p>
       </div>
       {off && (
-        <div className="rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80" data-testid="admin-credentials-off">
+        <div className="rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80" data-testid="admin-credentials-off">
           Credential review isn't switched on in this environment.
         </div>
       )}
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80" data-testid="admin-credentials-error">
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80" data-testid="admin-credentials-error">
           {err}
         </div>
       )}
@@ -351,9 +351,9 @@ export default function AdminCredentials() {
               {FILTERS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
-          <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+          <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
             {items && items.length === 0 && (
-              <div className="p-10 text-center text-[13px] text-equinesync-graphite/55" data-testid="admin-credentials-empty">Nothing here.</div>
+              <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-credentials-empty">Nothing here.</div>
             )}
             {(items || []).map((row) => (
               <div key={row.id} className="border-b border-equinesync-graphite/5 last:border-b-0">
@@ -361,15 +361,15 @@ export default function AdminCredentials() {
                   aria-expanded={open === row.id}
                   className="w-full text-left px-4 py-3 hover:bg-equinesync-frost flex items-start justify-between gap-3 flex-wrap">
                   <span className="min-w-0">
-                    <span className="block text-[13px] text-equinesync-graphite font-medium">{row.provider?.full_name || "Unknown provider"}</span>
-                    <span className="block text-[11.5px] text-equinesync-graphite/55 break-all">{row.provider?.email}</span>
+                    <span className="block text-[14px] text-equinesync-graphite font-medium">{row.provider?.full_name || "Unknown provider"}</span>
+                    <span className="block text-[14px] text-equinesync-graphite/70 break-all">{row.provider?.email}</span>
                   </span>
-                  <span className="min-w-0 text-[13px] text-equinesync-graphite/75">
+                  <span className="min-w-0 text-[14px] text-equinesync-graphite/75">
                     {row.credential_label ? `${row.credential_label} · ` : ""}{KIND_LABEL[row.kind] || row.kind}
-                    <span className="block text-[11.5px] text-equinesync-graphite/55">{STATUS_LABEL[row.effective_status] || row.effective_status} · sent {fmtDate(row.created_at)}</span>
+                    <span className="block text-[14px] text-equinesync-graphite/70">{STATUS_LABEL[row.effective_status] || row.effective_status} · sent {fmtDate(row.created_at)}</span>
                     {/* Q24-2: a waiting check is overdue after 3 working days; the server counts them. */}
                     {row.working_days_waiting != null && (
-                      <span className="block text-[11.5px] text-equinesync-graphite/75" data-testid={`admin-credential-age-${row.id}`}>
+                      <span className="block text-[14px] text-equinesync-graphite/75" data-testid={`admin-credential-age-${row.id}`}>
                         {row.overdue && <span className="font-semibold text-equinesync-graphite">Overdue · </span>}
                         {row.working_days_waiting === 0 ? "Waiting less than a working day"
                           : `Waiting ${row.working_days_waiting} working day${row.working_days_waiting === 1 ? "" : "s"}`}

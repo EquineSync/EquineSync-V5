@@ -128,7 +128,7 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
   const close = (id) => setClosed((now) => new Set(now).add(id));
   if (!lists || lists.length === 0) return null;
   return (
-    <section className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 ${className}`} data-testid={testid}>
+    <section className={`rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 mb-4 ${className}`} data-testid={testid}>
       <div className="label-eyebrow">Visit Prep</div>
       <p className="text-sm text-equine-inkMuted mt-1">
         What a provider asked to have ready before a visit. It is optional: nothing follows from leaving it unanswered,
@@ -145,7 +145,7 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
       {lists.map((list) => (
         <article key={list.id} className="mt-4 border-t border-equine-hairline pt-3" data-testid={`${testid}-list-${list.id}`}>
           <h3 className="text-equine-ink text-[15px]">
-            {list.template_name || "Visit prep"} · for {fmtDate(list.day)}
+            {list.template_name || "Visit Prep"} · for {fmtDate(list.day)}
           </h3>
           <div className="text-sm text-equine-inkMuted">From {list.professional?.name || "the provider"}</div>
           {closed.has(list.id) ? (
@@ -255,7 +255,7 @@ function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, o
   };
   if (!open) {
     if (refusal) return null;
-    const words = recorded ? "Change" : choices === OUTCOMES ? "Record what happened" : "Answer";
+    const words = recorded ? "Change" : choices === OUTCOMES ? "Record What Happened" : "Answer";
     return (
       <button type="button" className="btn-secondary text-sm mt-1" onClick={() => setOpen(true)} aria-label={`${words}: ${item.label}`}
         data-testid={`${testid}-open`}>

@@ -11,8 +11,9 @@ import OwnerBillingCard from "../components/OwnerBillingCard";
 import BarnCreditCard from "../components/BarnCreditCard";
 import { isMinorAccount } from "../lib/billingAccess";
 import BillingAgeConfirmation, { validBillingAgeEligibility } from "../components/BillingAgeConfirmation";
+import { GUARDIAN_ACCESS_NOTICE, readGuardianAccessNotice } from "../lib/guardianAccessNotice";
 
-function ResponsibilityReview({ row, onAccepted }) {
+function ResponsibilityReview({ row, onAccepted, guardianNotice }) {
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -36,8 +37,9 @@ function ResponsibilityReview({ row, onAccepted }) {
     <p>Agreement: {row.source_reference} · Version {row.source_version}</p>
     <p className="whitespace-pre-wrap my-3">{row.reviewed_terms}</p>
     <p className="text-sm">Accepting records your responsibility for these services. It does not make a payment or give access to another person&apos;s bills.</p>
+    {guardianNotice && <p className="text-sm mt-2" role="note">{GUARDIAN_ACCESS_NOTICE}</p>}
     <label className="block my-3"><input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} disabled={busy} /> I have reviewed and accept this financial responsibility.</label>
-    <button className="btn-primary" disabled={!checked || busy || scope.locked} onClick={accept}>{busy ? "Confirming…" : "Accept responsibility"}</button>
+    <button className="btn-primary" disabled={!checked || busy || scope.locked} onClick={accept}>{busy ? "Confirming…" : "Accept Responsibility"}</button>
     {error && <p role="alert" className="mt-3">{error}</p>}
   </article>;
 }
@@ -57,9 +59,9 @@ function PackagePurchaseHistory() {
   }, [attempt,capture,requestConfig,locked]);
   if(locked)return null;
   if (!state) return <p role="status">Loading package purchases…</p>;
-  if (state.error) return <div role="alert"><p>Package purchases are unavailable.</p><button className="btn-secondary" onClick={() => setAttempt((v) => v + 1)}>Try again</button></div>;
+  if (state.error) return <div role="alert"><p>Package purchases are unavailable.</p><button className="btn-secondary" onClick={() => setAttempt((v) => v + 1)}>Try Again</button></div>;
   if (!state.rows.length) return null;
-  return <section className="my-6"><h2 className="font-display text-2xl">Lesson Package Purchases</h2><p>These purchases and lesson credits are separate from the facility invoice balance. A pending purchase is not a confirmed payment.</p>{state.rows.map((row) => <article key={row.id} className="border rounded-lg p-4 mt-3"><h3>{row.package_name || "Lesson package"}</h3><p>Status: {row.status || "Needs review"}{row.settlement_status ? ` · ${row.settlement_status}` : ""}</p>{Number.isSafeInteger(row.amount_cents) && <p>Purchase amount: ${(row.amount_cents / 100).toFixed(2)}</p>}<p>Available lesson credits: {row.financial_projection?.available_credits ?? "Needs review"}</p>{row.financial_projection?.hold && <p role="note">{row.financial_projection.hold}</p>}</article>)}</section>;
+  return <section className="my-6"><h2 className="font-display text-2xl">Lesson Package Purchases</h2><p>These purchases and lesson credits are separate from the facility invoice balance. A pending purchase is not a confirmed payment.</p>{state.rows.map((row) => <article key={row.id} className="border rounded-lg p-4 mt-3"><h3>{row.package_name || "Lesson Package"}</h3><p>Status: {row.status || "Needs review"}{row.settlement_status ? ` · ${row.settlement_status}` : ""}</p>{Number.isSafeInteger(row.amount_cents) && <p>Purchase amount: ${(row.amount_cents / 100).toFixed(2)}</p>}<p>Available lesson credits: {row.financial_projection?.available_credits ?? "Needs review"}</p>{row.financial_projection?.hold && <p role="note">{row.financial_projection.hold}</p>}</article>)}</section>;
 }
 
 export default function MyBills(){const {user}=useAuth();return <MyBillsWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role,user?.minor_status])}/>;}
@@ -106,7 +108,8 @@ function MyBillsWorkspace() {
           if (!Array.isArray(data)) throw new Error("Invalid responsibility response");
           reviews = data.filter((r) => r.status === "pending");
         }
-        if (current()) setResult({ context, caps, reviews, eligibility, eligibilityError });
+        const guardianNotice = reviews.length ? await readGuardianAccessNotice(requestConfig) : false;
+        if (current()) setResult({ context, caps, reviews, eligibility, eligibilityError, guardianNotice });
       } catch { if (current()) setResult({ context, eligibility, eligibilityError, error: true }); }
     };
     load();
@@ -130,18 +133,18 @@ function MyBillsWorkspace() {
     {otherFacility && <p role="status" className="mb-5">This invoice link is for another facility. Use the facility switcher to select that facility if you have access, then reopen this link. Your current facility has not changed.</p>}
     {payerEligible && current?.caps?.trainer_agreements && <Link className="btn-secondary inline-block mb-5" to="/billing/trainer-agreements">Trainer Agreements</Link>}
     {!current && <p role="status">Loading your billing access…</p>}
-    {current?.error && <div role="alert"><p>Your billing access is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((v) => v + 1)}>Try again</button></div>}
-    {current?.eligibilityError && <div role="alert" className="border rounded-xl p-4 my-5"><p>Billing eligibility could not be checked. This does not change your existing access to bills and purchases.</p><button type="button" className="btn-secondary mt-2" onClick={() => setAttempt((value) => value + 1)}>Retry billing eligibility</button></div>}
+    {current?.error && <div role="alert"><p>Your billing access is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((v) => v + 1)}>Try Again</button></div>}
+    {current?.eligibilityError && <div role="alert" className="border rounded-xl p-4 my-5"><p>Billing eligibility could not be checked. This does not change your existing access to bills and purchases.</p><button type="button" className="btn-secondary mt-2" onClick={() => setAttempt((value) => value + 1)}>Retry Billing Eligibility</button></div>}
     {eligibility?.can_confirm && <BillingAgeConfirmation eligibility={eligibility} onConfirmed={ageConfirmed} />}
     {eligibility?.eligible && eligibility.evidence_method === "self_declared" && <BillingAgeConfirmation eligibility={eligibility} onConfirmed={ageConfirmed} />}
     {eligibility && ["review_required", "unavailable"].includes(eligibility.status) && <section className="border border-equine-hairline rounded-xl p-5 my-5" role="status">
-      <h2 className="font-display text-2xl">{eligibility.status === "review_required" ? "Billing eligibility needs review" : "Billing eligibility is unavailable"}</h2>
+      <h2 className="font-display text-2xl">{eligibility.status === "review_required" ? "Eligibility Needs Review" : "Eligibility Unavailable"}</h2>
       <p className="mt-2">{eligibility.reason || "Your account information must be reviewed before billing can be enabled."}</p>
       <p className="mt-2 text-sm">This page cannot change an existing age restriction or grant access to another person&apos;s records.</p>
-      <button type="button" className="btn-secondary mt-3" onClick={() => setAttempt((value) => value + 1)}>Check eligibility again</button>
+      <button type="button" className="btn-secondary mt-3" onClick={() => setAttempt((value) => value + 1)}>Check Eligibility Again</button>
     </section>}
-    {current?.caps?.manage_invoices && <Link className="btn-secondary inline-block mb-5" to="/billing">Manage invoices</Link>}
-    {current?.reviews?.map((row) => <ResponsibilityReview key={`${context}:${row.id}:${row.version}`} row={row} onAccepted={accepted} />)}
+    {current?.caps?.manage_invoices && <Link className="btn-secondary inline-block mb-5" to="/billing">Manage Invoices</Link>}
+    {current?.reviews?.map((row) => <ResponsibilityReview key={`${context}:${row.id}:${row.version}`} row={row} onAccepted={accepted} guardianNotice={current.guardianNotice === true} />)}
     {current?.caps?.my_bills && <React.Fragment key={`${context}:${attempt}`}>
       <OwnerBillingCard endpoint="/billing/my-invoices" requestedInvoiceId={otherFacility ? null : requestedInvoice} />
       <OwnerProviderInvoicesCard endpoint="/billing/my-provider-invoices" />

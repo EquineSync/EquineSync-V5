@@ -26,10 +26,12 @@ from core import horse_ledger_grants
 from core import identity_duplicates
 from core import agreement_texts
 from core import guardian_terms
+from core import guardian_first_joins
 from core import corrections
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
+from core.lost_device import ensure_lost_device_indexes
 from notifications import (
     start_dispatcher as start_notification_dispatcher,
     ensure_indexes as ensure_notification_indexes,
@@ -289,6 +291,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             engine = TaskEngine(db, _track)
             await engine.ensure_indexes()
             await ensure_refresh_indexes(db)
+            await ensure_lost_device_indexes(db)   # FF-39-R009, beside the sign-in indexes it reads
             await ensure_notification_indexes(db)
             await ensure_auth_token_indexes(db)
             await ensure_privileged_session_indexes(db)
@@ -387,6 +390,12 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await guardian_terms.ensure_indexes(db)
             except Exception:
                 logger.exception("guardian_terms indexes failed; a double press can write a second agreement row")
+            # Founder, 24 Dec 2026: one open wait per invitation (core/guardian_first_joins.py). Its own step, like the
+            # one above: the store is only written with IDENTITY_FEATURES=guardian_first_joins on.
+            try:
+                await guardian_first_joins.ensure_indexes(db)
+            except Exception:
+                logger.exception("guardian_first_joins indexes failed; a double press can open a second wait")
             # FF-43-R004 PR 2: a retried correction writes one record (core/corrections.py). Its own step, like the one
             # above: nothing writes the store yet, so a failure here is logged and skips nothing else.
             try:
@@ -587,6 +596,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             # event from several Connect endpoints must not write it twice.
             await db.provider_payouts.create_index("id", unique=True)
             await db.provider_payouts.create_index("account_id")
+            # The failed-payout alert's first read: the accounts with a failed payout (FF-33-R007 PR 2).
+            await db.provider_payouts.create_index([("status", 1), ("account_id", 1)])
             await db.provider_practices.create_index("stripe_connect_account_id")
             await db.provider_practice_memberships.create_index(
                 [("practice_id", 1), ("user_id", 1)], unique=True
@@ -830,6 +841,16 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                         logger.info("Adulthood transition sweep: %s", adult_counts)
                 except Exception:
                     logger.exception("Adulthood transition sweep failed")
+                    runtime_state.mark_job_failure("adulthood_transition")
+                try:
+                    # Turning 18 PR 3 (#1672): links whose rider took over the billing before an acceptance hook
+                    # ran, or whose read failed; a no-op unless IDENTITY_FEATURES names billing_takeover_ends_link.
+                    from core.billing_takeover import sweep as takeover_sweep
+                    takeover_counts = await takeover_sweep(db)
+                    if any(takeover_counts.values()):
+                        logger.info("Billing takeover sweep: %s", takeover_counts)
+                except Exception:   # reported against the loop's own job
+                    logger.exception("Billing takeover sweep failed")
                     runtime_state.mark_job_failure("adulthood_transition")
                 await asyncio.sleep(60 * 60)
 

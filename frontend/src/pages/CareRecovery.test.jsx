@@ -23,7 +23,7 @@ test("a failed daily-check queue handoff keeps input and never clears recovery",
   const saved = jest.fn();
   render(<DailyCheckDrawer horseId="horse" mode="new" initialType="general" onClose={jest.fn()} onSaved={saved} />);
   await userEvent.type(screen.getByTestId("daily-check-drawer-notes"), "Turnout done with substitute blanket");
-  await userEvent.click(screen.getByRole("button", { name: "Record check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Record Check" }));
   await screen.findByText("Device storage is full");
   expect(screen.getByTestId("daily-check-drawer-notes")).toHaveValue("Turnout done with substitute blanket");
   expect(recovery.complete).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
@@ -35,7 +35,7 @@ test("a known care queue acknowledgment clears private recovery and closes once"
   enqueue.mockReturnValue("durable-submission-id"); const saved = jest.fn();
   render(<DailyCheckDrawer horseId="horse" mode="new" initialType="general" onClose={jest.fn()} onSaved={saved} />);
   await userEvent.type(screen.getByTestId("daily-check-drawer-notes"), "Water checked");
-  await userEvent.click(screen.getByRole("button", { name: "Record check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Record Check" }));
   await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
   expect(recovery.complete).toHaveBeenCalledTimes(1);
   expect(enqueue).toHaveBeenCalledWith("daily_check", expect.objectContaining({ body: expect.objectContaining({ client_write_id: expect.any(String), notes: "Water checked" }) }));
@@ -57,7 +57,7 @@ test("a failed encrypted preservation prevents both care and owner-request mutat
   recovery.preserve.mockRejectedValue(new Error("Private storage unavailable"));
   const first = render(<DailyCheckDrawer horseId="horse" mode="new" initialType="general" onClose={jest.fn()} onSaved={jest.fn()} />);
   await userEvent.type(screen.getByTestId("daily-check-drawer-notes"), "Keep me");
-  await userEvent.click(screen.getByRole("button", { name: "Record check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Record Check" }));
   await screen.findByText("Private storage unavailable");
   expect(enqueue).not.toHaveBeenCalled(); first.unmount();
   render(<OwnerRequestDrawer horseId="horse" onClose={jest.fn()} onSaved={jest.fn()} />);
@@ -70,10 +70,10 @@ test("a care retry retains the exact command and timestamp after a failed queue 
   enqueue.mockImplementationOnce(() => { throw new Error("Storage full"); }).mockReturnValue("durable");
   render(<DailyCheckDrawer horseId="horse" mode="new" initialType="general" onClose={jest.fn()} onSaved={jest.fn()} />);
   await userEvent.type(screen.getByTestId("daily-check-drawer-notes"), "Water checked");
-  await userEvent.click(screen.getByRole("button", { name: "Record check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Record Check" }));
   await screen.findByText("Storage full");
   const original = enqueue.mock.calls[0];
-  await userEvent.click(screen.getByRole("button", { name: "Record check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Record Check" }));
   await waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
   expect(enqueue.mock.calls[1]).toEqual(original);
   expect(recovery.preserve.mock.calls[1][0].submission.body.checked_at).toEqual(original[1].body.checked_at);

@@ -78,8 +78,8 @@ export function PrivatePracticeFile({ reportId, family }) {
   };
   if (locked) return null;
   return <details><summary>Private attachment</summary>
-    <button type="button" disabled={busy} onClick={() => act(false)}>Download private photo</button>
-    {family && <button className="ml-3" type="button" disabled={busy} onClick={() => act(true)}>Withdraw file access</button>}
+    <button type="button" disabled={busy} onClick={() => act(false)}>Download Private Photo</button>
+    {family && <button className="ml-3" type="button" disabled={busy} onClick={() => act(true)}>Withdraw File Access</button>}
     {message && <p role="status">{message}</p>}
   </details>;
 }

@@ -123,7 +123,7 @@ test("new approved wording can be saved from the same blanks", async () => {
   render(<EmergencyCareClause />);
   await screen.findByTestId("emergency-care-clause-preview");
   await waitFor(() => expect(screen.getByTestId("emergency-care-clause-save")).toBeEnabled());
-  expect(screen.getByTestId("emergency-care-clause-save")).toHaveTextContent("Save as a new version");
+  expect(screen.getByTestId("emergency-care-clause-save")).toHaveTextContent("Save as a New Version");
 });
 
 test("a saved version is shown with who has approved it, and only a changed blank can be saved again", async () => {
@@ -138,7 +138,7 @@ test("a saved version is shown with who has approved it, and only a changed blan
   fireEvent.change(screen.getByTestId("clause-reimbursement-days"), { target: { value: "14" } });
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/preview", { ...BLANKS, reimbursement_days: 14 }));
   await waitFor(() => expect(screen.getByTestId("emergency-care-clause-save")).toBeEnabled());
-  expect(screen.getByTestId("emergency-care-clause-save")).toHaveTextContent("Save as a new version");
+  expect(screen.getByTestId("emergency-care-clause-save")).toHaveTextContent("Save as a New Version");
 });
 
 test("a refused save says why and keeps the form", async () => {
@@ -162,7 +162,7 @@ test("someone without a clause is told so, and a failed read can be tried again"
   api.get.mockRejectedValueOnce(refused(500, "down")).mockResolvedValueOnce({ data: MINE() });
   render(<EmergencyCareClause />);
   const failed = await screen.findByTestId("emergency-care-clause-failed");
-  fireEvent.click(within(failed).getByText("Try again"));
+  fireEvent.click(within(failed).getByText("Try Again"));
   expect(await screen.findByTestId("emergency-care-clause-incomplete")).toBeInTheDocument();
 });
 
@@ -175,7 +175,7 @@ test("the dashboard asks a barn with nothing saved to fill it in", async () => {
   prompt();
   expect(await screen.findByTestId("emergency-care-clause-prompt-blank")).toBeInTheDocument();
   expect(screen.getByTestId("emergency-care-clause-prompt-open")).toHaveAttribute("href", "/emergency-care-clause");
-  expect(screen.getByTestId("emergency-care-clause-prompt-open")).toHaveTextContent("Fill it in");
+  expect(screen.getByTestId("emergency-care-clause-prompt-open")).toHaveTextContent("Fill It In");
 });
 
 test("once saved, the dashboard says which version clients are approving", async () => {
@@ -400,7 +400,7 @@ test("a save names the version the page was opened on", async () => {
     { ...BLANKS, reimbursement_days: 14, based_on: { party: "barn", party_id: "b1", version: 1 } }));
 });
 
-test.each([["clause_saved_since", "Load the current version"], ["clause_party_changed", "Reload"]])(
+test.each([["clause_saved_since", "Load the Current Version"], ["clause_party_changed", "Reload"]])(
   "a save refused as %s says so, saves nothing more until the clause is loaded again, then shows what is current", async (code, button) => {
     const newer = { ...CURRENT, id: "v2", version: 2, blanks: { ...BLANKS, reimbursement_days: 7 }, created_by_name: "Bea Owner" };
     api.get.mockResolvedValueOnce({ data: MINE() }).mockResolvedValueOnce({ data: MINE({ current: newer }) });

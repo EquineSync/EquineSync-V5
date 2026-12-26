@@ -14,6 +14,7 @@ import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { describeTerms, purchaseExpiry } from "../lib/packageExpiry";
 import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
+import PackageCreditHistory from "./PackageCreditHistory";
 
 export const LESSON_PACKAGE_DESCRIPTION =
   "Buy a block of lesson credits from a trainer in your barn. " +
@@ -96,7 +97,7 @@ export default function TrainerPackagesShop({ className = "", showDescription = 
         {riders.length > 0 && (
           <label className="text-sm text-equine-inkMuted">
             For rider
-            <select value={riderId} onChange={(e) => setRiderId(e.target.value)} className="block mt-1 bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-sm min-h-[40px]" data-testid="trainer-package-rider">
+            <select value={riderId} onChange={(e) => setRiderId(e.target.value)} className="block mt-1 bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink text-sm min-h-[40px]" data-testid="trainer-package-rider">
               <option value="">Choose…</option>
               {riders.map((r) => <option key={r.id} value={r.id}>{r.full_name}</option>)}
             </select>
@@ -121,15 +122,15 @@ export default function TrainerPackagesShop({ className = "", showDescription = 
           {packages.map((p) => (
             <div key={p.id} className="py-3 hairline flex flex-wrap items-start justify-between gap-3" data-testid={`shop-package-${p.id}`}>
               <div>
-                <div className="text-equine-ivory text-[15px]">{p.name}</div>
+                <div className="text-equine-ink text-[15px]">{p.name}</div>
                 <div className="text-sm text-equine-inkMuted mt-0.5">{p.trainer_name || "Trainer"} · {p.lesson_credits} lesson credit{p.lesson_credits === 1 ? "" : "s"}</div>
                 {p.description && <div className="text-sm text-equine-inkMuted mt-1">{p.description}</div>}
                 {describeTerms(p.credit_expiry) && <div className="text-sm text-equine-inkMuted mt-1" data-testid={`shop-package-terms-${p.id}`}>{describeTerms(p.credit_expiry)}</div>}
               </div>
               <div className="text-right shrink-0">
-                <div className="font-display text-xl text-equine-ivory mb-1">{money(p.price)}</div>
+                <div className="font-display text-xl text-equine-ink mb-1">{money(p.price)}</div>
                 <button type="button" disabled={buying === p.id || riders.length === 0} onClick={() => startBuy(p)} className="btn-primary text-sm !py-2 !px-3 inline-flex items-center gap-1.5 disabled:opacity-40" data-testid={`shop-package-buy-${p.id}`} title={riders.length === 0 ? "No rider on record to buy for" : ""}>
-                  <ShoppingBag className="w-3.5 h-3.5" /> {buying === p.id ? "Opening checkout…" : "Buy"}
+                  <ShoppingBag className="w-3.5 h-3.5" /> {buying === p.id ? "Opening Checkout…" : "Buy"}
                 </button>
               </div>
               {choosing === p.id && bankTransfer && (
@@ -153,6 +154,7 @@ export default function TrainerPackagesShop({ className = "", showDescription = 
                   <span className="text-equine-inkMuted">{s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
                   <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
                 </div>
+                <PackageCreditHistory purchase={s} className="basis-full" testId={`shop-purchase-history-${s.id}`} />
               </div>
             ))}
           </div>
@@ -181,7 +183,7 @@ function RailChooser({ pkg, bankTransfer, rail, setRail, busy, onConfirm }) {
     <label className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 cursor-pointer ${rail === value ? "border-equine-lilac bg-equine-lilac/10" : "border-equine-graphite/60"}`} data-testid={testId}>
       <input type="radio" name={`rail-${pkg.id}`} value={value} checked={rail === value} onChange={() => setRail(value)} className="mt-1" />
       <span className="flex-1 min-w-0">
-        <span className="flex items-center justify-between gap-3 text-[15px] text-equine-ivory">
+        <span className="flex items-center justify-between gap-3 text-[15px] text-equine-ink">
           <span>{label}</span><span className="font-display">{cents(amount)}</span>
         </span>
         {note && <span className="block text-sm text-equine-inkMuted mt-0.5">{note}</span>}
@@ -200,7 +202,7 @@ function RailChooser({ pkg, bankTransfer, rail, setRail, busy, onConfirm }) {
         `shop-rail-bank-${pkg.id}`,
       )}
       <button type="button" disabled={busy} onClick={onConfirm} className="btn-primary text-sm !py-2 !px-3 inline-flex items-center gap-1.5 disabled:opacity-40" data-testid={`shop-rail-continue-${pkg.id}`}>
-        {busy ? "Opening checkout…" : "Continue to payment"}
+        {busy ? "Opening Checkout…" : "Continue to Payment"}
       </button>
     </div>
   );

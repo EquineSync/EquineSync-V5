@@ -19,10 +19,10 @@ import { ADMIN, CATEGORY_LABEL, FIELDS, LISTING_STATE, MY_REVIEWS, REVIEW_STATUS
 
 // core/provider_directory.py DECIDER_ROLES (founder Q24-1, 15 Nov 2026: "platform only").
 const DECIDER_ROLES = ["super_admin", "platform_admin"];
-const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-white px-3 py-2 text-sm text-equinesync-graphite";
+const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-equine-surface px-3 py-2 text-sm text-equinesync-graphite";
 const LABEL = "block text-sm text-equinesync-graphite/70";
 const NOTE = "text-sm text-equinesync-graphite/75";
-const BUTTON = "px-4 py-2 rounded-lg text-sm bg-equinesync-graphite text-equinesync-frost disabled:opacity-50";
+const BUTTON = "px-4 py-2 rounded-lg text-sm bg-equinesync-action text-equinesync-onAction disabled:opacity-50";
 const STEP_UP = (verb) => `Enter your authenticator code in the box that opened, then press ${verb} again. Nothing was saved yet.`;
 const EMPTY_DECISION = { decision: null, reason: "" };
 const EMPTY_TOOL = { action: null, reason: "", notice: "" };
@@ -245,7 +245,7 @@ function DirectoryReview() {
     return (
       <section className="mt-10" data-testid="admin-directory">
         <h2 className="font-display text-xl text-equinesync-graphite">Provider directory listings</h2>
-        <p className="mt-2 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-sm text-equinesync-graphite/80" data-testid="admin-directory-off">{off}</p>
+        <p className="mt-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-sm text-equinesync-graphite/80" data-testid="admin-directory-off">{off}</p>
       </section>
     );
   }
@@ -257,7 +257,7 @@ function DirectoryReview() {
     <section className="mt-10" data-testid="admin-directory">
       <div className="mb-4">
         <h2 className="font-display text-xl text-equinesync-graphite">Provider directory listings</h2>
-        <p className="text-sm text-equinesync-graphite/65 mt-1 max-w-2xl">
+        <p className="text-sm text-equinesync-graphite/70 mt-1 max-w-2xl">
           Versions providers sent for review, oldest first. Publishing puts the version's public fields in search; rejecting
           changes nothing in search. Either way the provider sees the decision and your reason on their listing card.
           Nobody is notified.
@@ -269,11 +269,11 @@ function DirectoryReview() {
         )}
       </div>
       {failed && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-sm text-equinesync-graphite/80" data-testid="admin-directory-failed">
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-sm text-equinesync-graphite/80" data-testid="admin-directory-failed">
           The queue could not be loaded. <button type="button" className="underline" onClick={load}>Try again</button>
         </div>
       )}
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden mb-6">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden mb-6">
         {items.length === 0 && (
           <div className="p-8 text-center text-sm text-equinesync-graphite/70" data-testid="admin-directory-empty">No version is waiting for review.</div>
         )}
@@ -311,7 +311,7 @@ function DirectoryReview() {
                         {[["publish", "Publish"], ["reject", "Reject"]].map(([value, label]) => (
                           <button key={value} type="button" data-testid={`admin-directory-choose-${value}`} disabled={Boolean(working)}
                             onClick={() => setDecision((before) => ({ ...before, decision: value }))}
-                            className={`px-3 py-1.5 rounded-lg text-sm border ${decision.decision === value ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-white text-equinesync-graphite border-equinesync-graphite/20"}`}>
+                            className={`px-3 py-1.5 rounded-lg text-sm border ${decision.decision === value ? "bg-equinesync-action text-equinesync-onAction border-equinesync-action" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
                             {label}
                           </button>
                         ))}
@@ -334,7 +334,7 @@ function DirectoryReview() {
       {/* Outside the row: a refused decision re-reads the queue, and the version it answered may have left it. */}
       {decisionNotice && <p className="mb-6 text-sm text-equinesync-graphite" role="status" data-testid="admin-directory-decision-notice">{noticeWords(decisionNotice, failed)}</p>}
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 space-y-3" data-testid="admin-directory-listing-tools">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 space-y-3" data-testid="admin-directory-listing-tools">
         <h3 className="text-[15px] text-equinesync-graphite font-medium">A listing</h3>
         <p className={NOTE} data-testid="admin-directory-where-ids">
           There is no list of every listing here. Each row in the queue above shows its listing id, but the queue holds only
@@ -348,13 +348,13 @@ function DirectoryReview() {
         <div className="flex gap-2 flex-wrap">
           {decides && [["restrict", "Restrict"], ["lift", "Lift a restriction"]].map(([value, label]) => (
             <button key={value} type="button" data-testid={`admin-directory-tool-${value}`} disabled={!target || Boolean(working)} onClick={() => pickTool(value)}
-              className={`px-3 py-1.5 rounded-lg text-sm border disabled:opacity-50 ${tool.action === value ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-white text-equinesync-graphite border-equinesync-graphite/20"}`}>
+              className={`px-3 py-1.5 rounded-lg text-sm border disabled:opacity-50 ${tool.action === value ? "bg-equinesync-action text-equinesync-onAction border-equinesync-action" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
               {label}
             </button>
           ))}
           {reviewsOn && (
             <button type="button" data-testid="admin-directory-tool-reviews" disabled={!target || Boolean(working)} onClick={readReviews}
-              className="px-3 py-1.5 rounded-lg text-sm border bg-white text-equinesync-graphite border-equinesync-graphite/20 disabled:opacity-50">
+              className="px-3 py-1.5 rounded-lg text-sm border bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20 disabled:opacity-50">
               {working === "reviews" ? "Reading..." : "Read held reviews"}
             </button>
           )}

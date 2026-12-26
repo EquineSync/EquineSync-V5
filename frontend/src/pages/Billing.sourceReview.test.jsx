@@ -87,7 +87,7 @@ test("saved source labels use stored linkage and never invent a manual origin fo
 });
 
 test("opening review focuses and scrolls its own panel once without approving or sending",async()=>{
-  show();await openReview();const panel=await screen.findByRole("dialog",{name:"Review invoice INV-REVIEW before sending"});
+  show();await openReview();const panel=await screen.findByRole("dialog",{name:"Review Invoice INV-REVIEW"});
   expect(panel).toHaveFocus();expect(scroll).toHaveBeenCalledTimes(1);expect(scroll.mock.instances[0]).toBe(panel);
   expect(scroll).toHaveBeenCalledWith({block:"center",behavior:"auto"});
   expect(screen.getByLabelText("Required invoice due date")).toHaveValue("");expect(screen.getByTestId("send-date-keep-source-review")).toBeDisabled();expect(invoicePosts()).toHaveLength(0);
@@ -97,7 +97,7 @@ test("opening review focuses and scrolls its own panel once without approving or
   expect(screen.getByRole("checkbox",{name:/I reviewed/})).not.toBeChecked();expect(screen.getByTestId("send-date-keep-source-review")).toBeDisabled();
   await userEvent.click(within(panel).getByRole("button",{name:"Cancel"}));expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(invoicePosts()).toHaveLength(0);await userEvent.click(screen.getByTestId("send-source-review"));
-  expect(await screen.findByRole("dialog",{name:"Review invoice INV-REVIEW before sending"})).toHaveFocus();expect(scroll).toHaveBeenCalledTimes(2);
+  expect(await screen.findByRole("dialog",{name:"Review Invoice INV-REVIEW"})).toHaveFocus();expect(scroll).toHaveBeenCalledTimes(2);
 });
 
 const taxDetails = {
@@ -133,17 +133,17 @@ test("Billing reviews fictional facility tax before sending the saved draft", as
   mockTaxReview(() => Promise.resolve({ data: { tax_details: taxDetails, tax_review_version: taxReviewVersion, reviewed_invoice: reviewTerms() } }));
   show();
   await openReview();
-  const review = within(await screen.findByRole("dialog", { name: "Review invoice INV-REVIEW before sending" }));
+  const review = within(await screen.findByRole("dialog", { name: "Review Invoice INV-REVIEW" }));
   expect(await review.findByText("Fictional TC jurisdiction")).toBeVisible();
   expect(review.getByText("Fictional boarding")).toBeVisible();
   for (const amount of ["$100.00", "$6.25", "$106.25"]) {
     expect(review.getByText(amount, { exact: true })).toBeVisible();
   }
   expect(invoicePosts()).toHaveLength(0);
-  expect(review.getByRole("button", { name: "Send invoice" })).toBeDisabled();
+  expect(review.getByRole("button", { name: "Send Invoice" })).toBeDisabled();
   await userEvent.click(review.getByRole("checkbox", { name: /reviewed the invoice due date and facility timezone/i }));
   await userEvent.click(review.getByRole("checkbox", { name: /reviewed.*tax details/i }));
-  await userEvent.click(review.getByRole("button", { name: "Send invoice" }));
+  await userEvent.click(review.getByRole("button", { name: "Send Invoice" }));
   await waitFor(() => expect(invoicePosts()).toEqual([
     ["/invoices/source-review/send", expect.objectContaining({
       request_id: expect.any(String), aging_basis_version: basis.basis_version, tax_review_version: taxReviewVersion,
@@ -156,10 +156,10 @@ test("Billing holds Send when draft tax details are missing", async () => {
   mockTaxReview(() => Promise.reject({ response: { status: 409, data: { detail: "Tax details are unavailable" } } }));
   show();
   await openReview();
-  const review = within(await screen.findByRole("dialog", { name: "Review invoice INV-REVIEW before sending" }));
+  const review = within(await screen.findByRole("dialog", { name: "Review Invoice INV-REVIEW" }));
   expect(await review.findByText("Tax details are unavailable")).toBeVisible();
   await userEvent.click(review.getByRole("checkbox", { name: /reviewed the invoice due date and facility timezone/i }));
-  expect(review.getByRole("button", { name: "Send invoice" })).toBeDisabled();
+  expect(review.getByRole("button", { name: "Send Invoice" })).toBeDisabled();
   expect(invoicePosts()).toHaveLength(0);
 });
 
@@ -172,7 +172,7 @@ test("Billing keeps the historical total and PDF available when tax details were
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
   await userEvent.click(screen.getByTestId("invoice-expand-historical-tax"));
   const detail = within(screen.getByTestId("invoice-detail-historical-tax"));
-  expect(detail.getByRole("button", { name: "Download invoice PDF" })).toBeEnabled();
+  expect(detail.getByRole("button", { name: "Download Invoice PDF" })).toBeEnabled();
   expect(within(screen.getByTestId("invoice-original-amount-historical-tax")).getByText("$106.25", { exact: true })).toBeVisible();
   expect(detail.getByText("Tax details were not recorded")).toBeVisible();
   expect(invoicePosts()).toHaveLength(0);
@@ -201,14 +201,14 @@ test("Billing publishes and updates the selected facility tax source with its re
     return { data: current };
   });
   show();
-  await userEvent.click(await screen.findByRole("button", { name: "Facility tax settings" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Facility Tax Settings" }));
   const settings = within(await screen.findByRole("region", { name: "Facility tax settings" }));
   await fillTaxSettings(settings);
   expect(api.post).not.toHaveBeenCalled();
-  await userEvent.click(settings.getByRole("button", { name: "Publish tax version" }));
+  await userEvent.click(settings.getByRole("button", { name: "Publish Tax Version" }));
   expect(await settings.findByText("Current version 1")).toBeVisible();
   fireEvent.change(settings.getByLabelText("Tax rate (%)"), { target: { value: "8.00" } });
-  await userEvent.click(settings.getByRole("button", { name: "Publish tax version" }));
+  await userEvent.click(settings.getByRole("button", { name: "Publish Tax Version" }));
   expect(await settings.findByText("Current version 2")).toBeVisible();
   expect(api.post.mock.calls).toEqual([
     [path, expect.objectContaining({ expected_version: null, rate_basis_points: 625, request_id: expect.any(String) })],
@@ -235,10 +235,10 @@ test.each(["current", "unavailable"])(
     });
     api.post.mockRejectedValueOnce({ response: { status: 503 } }).mockResolvedValueOnce({ data: v1 });
     show();
-    await userEvent.click(await screen.findByRole("button", { name: "Facility tax settings" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Facility Tax Settings" }));
     const settings = within(screen.getByRole("region", { name: "Facility tax settings" }));
     await fillTaxSettings(settings);
-    await userEvent.click(settings.getByRole("button", { name: "Publish tax version" }));
+    await userEvent.click(settings.getByRole("button", { name: "Publish Tax Version" }));
     expect(await settings.findByText(/Publication is unconfirmed/i)).toBeVisible();
     const [firstPath, firstCommand] = api.post.mock.calls[0];
     expect(firstPath).toBe(path);
@@ -251,7 +251,7 @@ test.each(["current", "unavailable"])(
     if (refresh === "unavailable") {
       expect(await screen.findByText(/current tax version unavailable/i)).toBeVisible();
       expect(screen.queryByText("Current version 1")).not.toBeInTheDocument();
-      const publish = screen.queryByRole("button", { name: "Publish tax version" });
+      const publish = screen.queryByRole("button", { name: "Publish Tax Version" });
       if (publish) expect(publish).toBeDisabled();
       failRefresh = false;
       await userEvent.click(screen.getByRole("button", { name: /retry current tax settings/i }));
@@ -262,7 +262,7 @@ test.each(["current", "unavailable"])(
     const currentSettings = within(screen.getByRole("region", { name: "Facility tax settings" }));
     expect(currentSettings.getByLabelText("Category name")).toHaveValue("Later fictional boarding");
     expect(currentSettings.getByLabelText("Tax rate (%)")).toHaveValue(8);
-    expect(currentSettings.getByRole("button", { name: "Publish tax version" })).toBeEnabled();
+    expect(currentSettings.getByRole("button", { name: "Publish Tax Version" })).toBeEnabled();
     expect(api.get.mock.calls.filter(([url]) => url === path).length).toBeGreaterThanOrEqual(refresh === "current" ? 2 : 3);
     expect(api.post).toHaveBeenCalledTimes(2);
   },
@@ -272,7 +272,7 @@ test("Billing with a trainer role in the selected facility offers no facility ta
   mockUser = { ...mockUser, role: "trainer", home_role: "barn_manager", home_barn_id: "barn-home" };
   show();
   expect(await screen.findByRole("heading", { name: "All Invoices" })).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Facility tax settings" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Facility Tax Settings" })).not.toBeInTheDocument();
   expect(api.get.mock.calls.map(([path]) => path)).not.toContain("/billing/facility-tax-source");
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -291,7 +291,7 @@ test("Billing sends the version of the payer, horse, dates and lines visible in 
   } }));
   show();
   await openReview();
-  const dialog = await screen.findByRole("dialog", { name: "Review invoice INV-REVIEW before sending" });
+  const dialog = await screen.findByRole("dialog", { name: "Review Invoice INV-REVIEW" });
   const review = within(dialog);
   expect(await review.findByText("$106.25", { exact: true })).toBeVisible();
   expect(api.get).toHaveBeenCalledWith(taxReviewPath);
@@ -307,7 +307,7 @@ test("Billing sends the version of the payer, horse, dates and lines visible in 
   expect(invoicePosts()).toHaveLength(0);
   await userEvent.click(review.getByRole("checkbox", { name: /reviewed the invoice due date and facility timezone/i }));
   await userEvent.click(review.getByRole("checkbox", { name: /reviewed.*tax details/i }));
-  await userEvent.click(review.getByRole("button", { name: "Send invoice" }));
+  await userEvent.click(review.getByRole("button", { name: "Send Invoice" }));
   await waitFor(() => expect(invoicePosts()).toEqual([
     ["/invoices/source-review/send", expect.objectContaining({
       aging_basis_version: basis.basis_version, tax_review_version: currentVersion,
@@ -318,7 +318,7 @@ test("Billing sends the version of the payer, horse, dates and lines visible in 
 async function confirmRound3Send(panel) {
   await userEvent.click(panel.getByRole("checkbox", { name: /reviewed the invoice due date and facility timezone/i }));
   await userEvent.click(panel.getByRole("checkbox", { name: /reviewed.*tax details/i }));
-  await userEvent.click(panel.getByRole("button", { name: "Send invoice" }));
+  await userEvent.click(panel.getByRole("button", { name: "Send Invoice" }));
 }
 
 test.each([
@@ -336,13 +336,13 @@ test.each([
   } }));
   show();
   await openReview();
-  const review = within(await screen.findByRole("dialog", { name: /Review invoice INV-REVIEW/ }));
+  const review = within(await screen.findByRole("dialog", { name: "Review Invoice INV-REVIEW" }));
   if (!email) {
     await waitFor(() => expect(review.getByText(/payer.*(unavailable|identify|identification)|name unavailable|tax details are unavailable/i)).toBeVisible());
     await userEvent.click(review.getByRole("checkbox", { name: /reviewed the invoice due date and facility timezone/i }));
     const taxCheck = review.queryByRole("checkbox", { name: /reviewed.*tax details/i });
     if (taxCheck && !taxCheck.disabled) await userEvent.click(taxCheck);
-    expect(review.getByRole("button", { name: "Send invoice" })).toBeDisabled();
+    expect(review.getByRole("button", { name: "Send Invoice" })).toBeDisabled();
     expect(invoicePosts()).toHaveLength(0);
   } else {
     expect(await review.findByText((_, element) => [...element.childNodes].some(node => node.nodeType === 3 && node.textContent.includes(email)))).toBeVisible();
@@ -371,7 +371,7 @@ test.each(["definitive", "uncertain"])("round3 Send recovers according to the %s
   api.post.mockRejectedValueOnce(outcome === "definitive" ? refusal : new Error("Synthetic lost response"));
   show();
   await openReview();
-  const dialog = () => screen.findByRole("dialog", { name: /Review invoice INV-REVIEW/ });
+  const dialog = () => screen.findByRole("dialog", { name: "Review Invoice INV-REVIEW" });
   await confirmRound3Send(within(await dialog()));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   expect(toast.success).not.toHaveBeenCalled();
@@ -387,7 +387,7 @@ test.each(["definitive", "uncertain"])("round3 Send recovers according to the %s
     expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/responsibility|review/i));
     await userEvent.click(screen.getByTestId("send-source-review"));
     const reopened = within(await dialog());
-    expect(reopened.getByRole("button", { name: "Send invoice" })).toBeDisabled();
+    expect(reopened.getByRole("button", { name: "Send Invoice" })).toBeDisabled();
     await confirmRound3Send(reopened);
     const [, [path, corrected]] = invoicePosts();
     expect(path).toBe(firstPath);
@@ -396,7 +396,7 @@ test.each(["definitive", "uncertain"])("round3 Send recovers according to the %s
     expect(corrected.request_id).not.toBe(first.request_id);
   } else {
     expect(screen.getByText(/outcome needs confirmation/i)).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Retry original Send" }));
+    await userEvent.click(screen.getByRole("button", { name: "Retry Original Send" }));
     await waitFor(() => expect(invoicePosts()).toEqual([[firstPath, first], [firstPath, first]]));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(api.get.mock.calls.filter(([path]) => path === taxReviewPath)).toHaveLength(1);
@@ -446,9 +446,9 @@ test("round4 Send explains an indistinguishable reviewed payer and withholds app
   } } } }));
   show();
   await openReview();
-  const review = within(await screen.findByRole("dialog", { name: /Review invoice INV-REVIEW/ }));
+  const review = within(await screen.findByRole("dialog", { name: "Review Invoice INV-REVIEW" }));
   expect(await review.findByRole("alert")).toHaveTextContent(/payer/i);
-  expect(review.getByRole("button", { name: "Send invoice" })).toBeDisabled();
+  expect(review.getByRole("button", { name: "Send Invoice" })).toBeDisabled();
   expect(invoicePosts()).toHaveLength(0);
   expect(review.getByRole("alert")).toHaveTextContent(/(same|distinguish|identical|match).*(choices|select|resolve|contact|change|review)/i);
 });
@@ -498,7 +498,7 @@ test("round4 paid invoice checks only its retained original Send command", async
   expect(otherRow.queryByRole("button", { name: /check.*(send|receipt|original|notification)|^send/i })).not.toBeInTheDocument();
   const row = within(screen.getByTestId("invoice-row-source-review"));
   expect(row.queryByRole("button", { name: /^send( again)?$|record payment/i })).not.toBeInTheDocument();
-  expect(row.queryByRole("button", { name: "Retry original Send" })).not.toBeInTheDocument();
+  expect(row.queryByRole("button", { name: "Retry Original Send" })).not.toBeInTheDocument();
   const check = await row.findByRole("button", { name: /check.*(send|receipt|original|notification)/i });
   await userEvent.click(check);
   await waitFor(() => expect(api.post.mock.calls).toEqual([
@@ -550,7 +550,7 @@ test.each([
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
   const row = within(screen.getByTestId("invoice-row-source-review"));
   expect(api.post).not.toHaveBeenCalled();
-  await userEvent.click(await row.findByRole("button", { name: retained ? "Retry original Send" : "Send again" }));
+  await userEvent.click(await row.findByRole("button", { name: retained ? "Retry Original Send" : "Send Again" }));
   await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
   const body = retained ? original : { request_id: expect.any(String) };
   expect(api.post.mock.calls).toEqual([[path, body]]);
@@ -560,7 +560,7 @@ test.each([
   expect(toast.warning).not.toHaveBeenCalled();
 
   if (keep) {
-    const check = await row.findByRole("button", { name: "Check original Send receipt" });
+    const check = await row.findByRole("button", { name: "Check Original Send Receipt" });
     await waitFor(() => expect(check).toBeEnabled());
     expect(api.post).toHaveBeenCalledTimes(1);
     api.post.mockResolvedValueOnce({ data: { ...invoice,
@@ -571,8 +571,8 @@ test.each([
     ]));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/in-app notice created.*delivery is not confirmed/i)));
   } else {
-    expect(await row.findByRole("button", { name: "Send again" })).toBeEnabled();
-    expect(row.queryByRole("button", { name: /original Send/ })).not.toBeInTheDocument();
+    expect(await row.findByRole("button", { name: "Send Again" })).toBeEnabled();
+    expect(row.queryByRole("button", { name: /Original Send/ })).not.toBeInTheDocument();
     expect(api.post).toHaveBeenCalledTimes(1);
   }
 });
@@ -594,13 +594,13 @@ test.each(["draft", "open", "overdue"])("round5 %s checks a missing Send receipt
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
   const row = within(screen.getByTestId("invoice-row-source-review"));
   expect(api.post).not.toHaveBeenCalled();
-  await userEvent.click(await row.findByRole("button", { name: "Check original Send receipt" }));
+  await userEvent.click(await row.findByRole("button", { name: "Check Original Send Receipt" }));
   await waitFor(() => expect(api.post.mock.calls).toEqual([[path, original, { params: { receipt_only: true } }]]));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/receipt.*(unavailable|unconfirmed|not found)/i)));
   expect(toast.success).not.toHaveBeenCalled();
   expect(toast.warning).not.toHaveBeenCalled();
 
-  const retry = await row.findByRole("button", { name: "Retry original Send" });
+  const retry = await row.findByRole("button", { name: "Retry Original Send" });
   const effect = status === "draft" ? /issu(e|ance|ing)/i : /notif(y|ication)/i;
   expect(retry).toHaveAccessibleDescription(effect);
   api.post.mockResolvedValueOnce({ data: { ...invoice, status: "open",
@@ -626,7 +626,7 @@ test("round5 checking an open invoice's recorded Send receipt does not start ano
   show();
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
   const row = within(screen.getByTestId("invoice-row-source-review"));
-  await userEvent.click(await row.findByRole("button", { name: "Check original Send receipt" }));
+  await userEvent.click(await row.findByRole("button", { name: "Check Original Send Receipt" }));
   await waitFor(() => expect(api.post.mock.calls).toEqual([[path, original, { params: { receipt_only: true } }]]));
   await waitFor(() => expect(toast.success.mock.calls.flat().join(" ")).toMatch(/in-app notice created.*delivery is not confirmed/i));
   expect(await row.findByText("Paid", { exact: true })).toBeVisible();
@@ -660,13 +660,13 @@ test.each(["attachment-refusal", "uncertain"])("round4 restored attachment Send 
   show();
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
   const row = within(screen.getByTestId("invoice-row-source-review"));
-  await userEvent.click(row.getByRole("button", { name: "Retry original Send" }));
+  await userEvent.click(row.getByRole("button", { name: "Retry Original Send" }));
   await waitFor(() => expect(toast.error).toHaveBeenCalled());
   expect(invoicePosts()).toEqual([[path, original]]);
   expect(toast.success).not.toHaveBeenCalled();
   expect(toast.warning).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.queryByRole("button", { name: "Working…" })).not.toBeInTheDocument());
-  await userEvent.click(row.getByRole("button", { name: outcome === "uncertain" ? "Retry original Send" : "Send" }));
+  await userEvent.click(row.getByRole("button", { name: outcome === "uncertain" ? "Retry Original Send" : "Send" }));
   if (outcome === "uncertain") {
     await waitFor(() => expect(invoicePosts()).toEqual([[path, original], [path, original]]));
     expect(api.get).not.toHaveBeenCalledWith(attachmentPath);
@@ -677,8 +677,8 @@ test.each(["attachment-refusal", "uncertain"])("round4 restored attachment Send 
     expect(approve).not.toBeChecked();
     expect(invoicePosts()).toEqual([[path, original]]);
     await userEvent.click(approve);
-    await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
-    await confirmRound3Send(within(await screen.findByRole("dialog", { name: /Review invoice INV-REVIEW/ })));
+    await userEvent.click(screen.getByRole("button", { name: "Continue to Send" }));
+    await confirmRound3Send(within(await screen.findByRole("dialog", { name: "Review Invoice INV-REVIEW" })));
     const [, [target, corrected]] = invoicePosts();
     expect(target).toBe(path);
     expect(corrected).toMatchObject({ attachment_review_hash: freshHash, tax_review_version: freshVersion });

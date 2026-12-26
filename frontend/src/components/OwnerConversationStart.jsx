@@ -1,17 +1,18 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import useCommunicationDraft from "../hooks/useCommunicationDraft";
 import { conversationHref } from "../lib/participantInbox";
 import MessageCareRecipients from "./MessageCareRecipients";
 import { CommunicationDraftStatus } from "./OwnerUpdateEditors";
+import { ShareFromLink, SharedListingDraft } from "../features/directory/SharedListing";
 
 // Founder, 4 Nov 2026: an adult owner may start a conversation about their own horse. The server answers 404 while
 // COMMS_FEATURES=owner_conversations is off and refuses anyone else, a minor included; then nothing shows. A saved draft
 // stays in Private drafts if the way in goes (the switch, or their last horse). A check that merely failed can be retried.
 const ROOT = "/messages/owner-conversations";
 const EMPTY_FORM = { subject: "", body: "" };
-const FIELD = "block w-full rounded-lg border p-3 mt-1 text-[color:var(--es-text)] bg-white";
+const FIELD = "block w-full rounded-lg border p-3 mt-1 text-[color:var(--es-text)] bg-equine-surface";
 
 export default function OwnerConversationStart({ request, onStarted }) {
   const [may, setMay] = useState(false);
@@ -41,20 +42,27 @@ function Compose({ onStarted }) {
   const [open, setOpen] = useState(false);
   const [recipientRefresh, setRecipientRefresh] = useState(0);
   const [sent, setSent] = useState(null);
+  // FF-27 D5: a directory listing a Share link attached (?share=). Sent only while attached, so an older server, which
+  // refuses fields it doesn't know here, is never sent it; it opens the box.
+  const [shared, setShared] = useState(null);
+  const [clearShare, setClearShare] = useState(0);
+  const attach = useCallback(found => { setShared(found); setOpen(true); }, []);
   const draft = useCommunicationDraft({ adapter: "message_composer", form, setForm, emptyForm: EMPTY_FORM, label: "New conversation",
     validate: () => !form.subject.trim() || !form.body.trim() ? "Add a subject and message before sending."
       : !ready ? "Choose a horse and who this goes to." : null,
     command: (request_id, requestContext) => api.post(ROOT, { request_id, horse_id: form.horse_id, selected_recipient_ids: form.selected_recipient_ids,
-      recipient_context_version: form.recipient_context_version, subject: form.subject, body: form.body }, requestContext),
+      recipient_context_version: form.recipient_context_version, subject: form.subject, body: form.body,
+      ...(shared ? { shared_listing_id: shared.listing_id } : {}) }, requestContext),
     receiptPath: id => `/messages/send-receipts/${id}`,
     onError: err => { if ([403, 404, 409].includes(err?.response?.status)) setRecipientRefresh(value => value + 1); },
-    onSuccess: data => { setSent(data.id); setOpen(false); onStarted?.(); },
+    onSuccess: data => { setSent(data.id); setOpen(false); setShared(null); setClearShare(n => n + 1); onStarted?.(); },
   });
   // A restored draft or an unconfirmed send is never left behind a closed box.
   const showing = open || draft.pending || draft.busy || Boolean(form.subject || form.body || form.horse_id);
   const held = draft.busy || draft.pending;
   const send = e => { e.preventDefault(); if (!draft.busy) draft.submit(); };
   return <div className="mb-5 space-y-3" data-testid="owner-conversation-start">
+    <ShareFromLink onShare={attach} clear={clearShare} />
     <CommunicationDraftStatus draft={draft} />
     {sent && !showing && <p role="status">Sent. <Link to={conversationHref(sent)} className="underline">Open the conversation</Link></p>}
     {!showing && <button type="button" className="btn-secondary min-h-11" onClick={() => { setSent(null); setOpen(true); }}>Start a conversation</button>}
@@ -69,11 +77,13 @@ function Compose({ onStarted }) {
         <label className="block text-sm">Message
           <textarea value={form.body} maxLength={4000} rows={5} className={FIELD} onChange={e => setForm(current => ({ ...current, body: e.target.value }))} />
         </label>
+        {shared && <SharedListingDraft shared={shared} disabled={held} testid="owner-conversation-shared-listing"
+          onRemove={() => { setShared(null); setClearShare(n => n + 1); }} />}
       </fieldset>
       <p className="text-sm">Your words are kept privately until you send them. Barn management can read messages in this barn.</p>
       <div className="flex flex-wrap gap-2">
         <button className="btn-primary min-h-11 disabled:opacity-50" disabled={draft.busy}>{draft.pending ? "Check the sent message" : draft.busy ? "Sending…" : "Send"}</button>
-        {!held && !form.subject && !form.body && !form.horse_id && <button type="button" className="btn-secondary min-h-11" onClick={() => setOpen(false)}>Close</button>}
+        {!held && !form.subject && !form.body && !form.horse_id && !shared && <button type="button" className="btn-secondary min-h-11" onClick={() => setOpen(false)}>Close</button>}
       </div>
     </form>}
   </div>;

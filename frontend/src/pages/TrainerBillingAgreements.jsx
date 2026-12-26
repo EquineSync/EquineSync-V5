@@ -11,6 +11,7 @@ import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { isMinorAccount } from "../lib/billingAccess";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { resolveDashboardPath } from "../lib/roleLanding";
+import { GUARDIAN_ACCESS_NOTICE, readGuardianAccessNotice } from "../lib/guardianAccessNotice";
 
 const newRequestId = () => globalThis.crypto?.randomUUID?.() || `agreement-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const fresh = () => ({ request_id: newRequestId(), program_id: "", program_name: "", agreement_id: "", payer_user_id: "", subject: "", source_reference: "", source_version: "", reviewed_terms: "", price_amount: "", price_input_version: "currency-v1", currency: "USD", cadence: "monthly", allowance_count: "0", allowance_unit: "lessons", allowance_period: "not_included", effective_from: new Date().toISOString().slice(0, 10), effective_through: "" });
@@ -18,6 +19,14 @@ export function restoreAgreementPrice(saved) {
   if (saved.price_input_version === "currency-v1") return { ...saved };
   const {price_cents, ...rest} = saved;
   return {...rest, ...(!/^\d+$/.test(String(price_cents ?? "")) && price_cents ? {price_cents} : {}), price_amount: /^\d+$/.test(String(price_cents ?? "")) && Number.isSafeInteger(Number(price_cents)) ? (Number(price_cents)/100).toFixed(2) : "", price_input_version:"currency-v1"};
+}
+// FF-14-R002 (AQ6a): an amendment starts from the group rate in force for the same payer and rider, as the server
+// keeps it when none is sent (core/trainer_billing_authority.py, _resolve_amended_group_rate).
+export function acceptedGroupRate(agreement, payer, subject) {
+  const later = (a, b) => a.effective_from !== b.effective_from ? a.effective_from > b.effective_from : a.version > b.version;
+  const prior = (agreement?.versions || []).filter((v) => v.status === "accepted").reduce((best, v) => (!best || later(v, best) ? v : best), null);
+  if (!prior || prior.payer_user_id !== payer || `${prior.beneficiary?.kind}:${prior.beneficiary?.id}` !== subject) return "";
+  return [1, 2].includes(prior.group_lesson_quarters) ? String(prior.group_lesson_quarters) : "";
 }
 const priceCents = value => /^\d+(?:\.\d{1,2})?$/.test(String(value)) ? Math.round(Number(value)*100) : NaN;
 const detail = (e, fallback) => typeof e?.response?.data?.detail === "string" ? e.response.data.detail : fallback;
@@ -38,6 +47,7 @@ function Workspace({ user, barnId }) {
   const [unconfirmed, setUnconfirmed] = useState({});
   const [data, setData] = useState(null);
   const [legacy, setLegacy] = useState(null);
+  const [guardianNotice, setGuardianNotice] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [epoch, setEpoch] = useState(0);
@@ -50,7 +60,7 @@ function Workspace({ user, barnId }) {
   useEffect(() => { live.current = true; return () => { live.current = false; generation.current += 1; }; }, []);
   const current = useCallback((g) => live.current && generation.current === g, []);
   const canReview = user?.role === "trainer";
-  const lock = () => { generation.current += 1; busyRef.current = false; setLocked(true); setWithdrawal(null); setUnconfirmed({}); setForm(fresh()); setPending(null); setConfirmed(false); setChecks({}); setData(null); setLegacy(null); setError(""); setBusy(false); return true; };
+  const lock = () => { generation.current += 1; busyRef.current = false; setLocked(true); setWithdrawal(null); setUnconfirmed({}); setForm(fresh()); setPending(null); setConfirmed(false); setChecks({}); setData(null); setLegacy(null); setGuardianNotice(false); setError(""); setBusy(false); return true; };
   useEffect(() => registerRecoveryLifecycle({ seal: async () => lock() }), []); // payer views need the same private-display lock
 
   const value = useMemo(() => ({ form, pendingCreate }), [form, pendingCreate]);
@@ -66,21 +76,33 @@ function Workspace({ user, barnId }) {
   useEffect(() => {
     const g = generation.current;
     let active = true;
-    setData(null); setLegacy(null); setChecks({});
+    setData(null); setLegacy(null); setChecks({}); setGuardianNotice(false);
     setWithdrawal(null);
     api.get("/billing/trainer-bindings", requestContext).then(({ data: result }) => {
       if (!Array.isArray(result?.agreements) || !Array.isArray(result?.programs)) throw new Error("Invalid agreement response");
       if (active && current(g)) {
         setData(result);
+        // Asked only with a version waiting on this payer; a failed read hides the line (accepting never waits on it).
+        const awaiting = result.agreements.some((a) => a.status === "active"
+          && (a.versions || []).some((v) => v.payer_user_id === user?.id && v.status === "pending"));
+        if (awaiting) readGuardianAccessNotice(requestContext).then((show) => { if (active && current(g)) setGuardianNotice(show); });
         if (new URLSearchParams(location.search).get("legacyProgram") && canReview) loadLegacy();
       }
     }).catch((e) => { if (active && current(g)) setError(detail(e, "Agreements could not be loaded.")); });
     return () => { active = false; };
-  }, [reload, requestContext, location.search, canReview, loadLegacy, current]); // current context and legacy deep-link reload
+  }, [reload, requestContext, location.search, canReview, loadLegacy, current, user?.id]); // current context and legacy deep-link reload
 
   const change = (key) => (e) => { setConfirmed(false); setForm((f) => ({ ...f, [key]: e.target.value })); };
   const partialMethod = form.proration_method ?? "by_day";
   const weekMethodAvailable = ["weekly", "monthly"].includes(form.allowance_period);
+  const groupRateOffered = data?.group_lesson_rates === true && form.allowance_period !== "not_included"
+    && /^(rider|student):/.test(form.subject);
+  const groupRate = form.group_lesson_quarters ?? acceptedGroupRate(
+    data?.agreements.find((a) => a.id === form.agreement_id), form.payer_user_id, form.subject);
+  const changeAgreement = (e) => {
+    setConfirmed(false);
+    setForm((f) => { const { group_lesson_quarters, ...rest } = f; return { ...rest, agreement_id: e.target.value }; });
+  };
   const changePeriod = (e) => {
     const period = e.target.value;
     setConfirmed(false);
@@ -120,11 +142,13 @@ function Workspace({ user, barnId }) {
         setError("The request is still unresolved. No new agreement was recorded."); return false;
       }
       const [kind, id] = form.subject.split(":");
-      const { subject, price_amount, price_input_version, custom_count, ...raw } = form;
+      const { subject, price_amount, price_input_version, custom_count, group_lesson_quarters, ...raw } = form;
       const payload = { ...raw, program_id: form.program_id || null, agreement_id: form.agreement_id || null,
         effective_through: form.effective_through || null, beneficiary: { kind, id }, price_cents: priceCents(price_amount),
         allowance_count: Number(form.allowance_count), issuer_review_confirmed: true,
-        ...(partialMethod === "custom" && { custom_count: Number(custom_count) }) };
+        ...(partialMethod === "custom" && { custom_count: Number(custom_count) }),
+        // On an amendment an empty choice is sent as null, which removes the rate; leaving it out would keep it.
+        ...(groupRateOffered && (groupRate || form.agreement_id) && { group_lesson_quarters: groupRate ? Number(groupRate) : null }) };
       const pending = { request_id: form.request_id };
       setPending(pending);
       await recovery.preserve({ form, pendingCreate: pending });
@@ -221,9 +245,9 @@ function Workspace({ user, barnId }) {
       <form onSubmit={submit} className="border rounded-xl p-4 my-4">
         <h2 className="font-display text-xl mb-3">Record Reviewed Agreement</h2>
         <fieldset disabled={busy || Boolean(pendingCreate)} className="grid gap-3">
-          <label>Program<select className={input} value={form.program_id} onChange={(e) => { const p = data.programs.find((r) => r.id === e.target.value); setForm((f) => ({ ...f, program_id: e.target.value, program_name: p?.name || "", agreement_id: "" })); setConfirmed(false); }}><option value="">Create my program</option>{data.programs.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+          <label>Program<select className={input} value={form.program_id} onChange={(e) => { const p = data.programs.find((r) => r.id === e.target.value); setForm(({ group_lesson_quarters, ...f }) => ({ ...f, program_id: e.target.value, program_name: p?.name || "", agreement_id: "" })); setConfirmed(false); }}><option value="">Create my program</option>{data.programs.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
           <label>Program name<input className={input} value={form.program_name} onChange={change("program_name")} minLength={2} maxLength={150} required readOnly={Boolean(form.program_id)} /></label>
-          <label>Agreement<select className={input} value={form.agreement_id} onChange={change("agreement_id")}><option value="">New agreement</option>{data.agreements.filter((a) => a.program_id === form.program_id && a.status === "active").map((a) => <option key={a.id} value={a.id}>Amend {a.versions[0]?.source_reference}</option>)}</select></label>
+          <label>Agreement<select className={input} value={form.agreement_id} onChange={changeAgreement}><option value="">New agreement</option>{data.agreements.filter((a) => a.program_id === form.program_id && a.status === "active").map((a) => <option key={a.id} value={a.id}>Amend {a.versions[0]?.source_reference}</option>)}</select></label>
           <label>Adult payer<select className={input} value={form.payer_user_id} onChange={change("payer_user_id")} required><option value="">Choose an adult</option>{data.payers.map((p) => <option key={p.id} value={p.id}>{p.full_name || p.id}</option>)}</select></label>
           <label>Services for<select className={input} value={form.subject} onChange={change("subject")} required><option value="">Choose a horse or rider</option>{data.beneficiaries.map((b) => <option key={`${b.kind}:${b.id}`} value={`${b.kind}:${b.id}`}>{b.kind}: {b.name}</option>)}</select></label>
           {[['source_reference', 'Source agreement reference'], ['source_version', 'Source version'], ['price_amount', 'Trainer service amount'], ['currency', 'Currency'], ['allowance_count', 'Included allowance count'], ['allowance_unit', 'Allowance description']].map(([key, label]) => <label key={key}>{label}<input className={input} value={form[key]} onChange={change(key)} required /></label>)}
@@ -243,6 +267,11 @@ function Workspace({ user, barnId }) {
             {form.allowance_period === "contract_term" && !form.effective_through &&
               <p>An open-ended term keeps its full allowance even if a later version ends it early.</p>}
           </>}
+          {groupRateOffered && <label>Group lessons<select className={input} value={groupRate} onChange={change("group_lesson_quarters")}>
+            <option value="">Not covered</option>
+            <option value="2">Each uses one half of a lesson unit</option>
+            <option value="1">Each uses one quarter of a lesson unit</option>
+          </select></label>}
           <label>Reviewed terms<textarea className={input} value={form.reviewed_terms} onChange={change("reviewed_terms")} minLength={20} maxLength={6000} rows={5} required /></label>
           <label>Effective from<input className={input} type="date" value={form.effective_from} onChange={change("effective_from")} required /></label>
           <label>Effective through (optional)<input className={input} type="date" value={form.effective_through} onChange={change("effective_through")} /></label>
@@ -272,8 +301,9 @@ function Workspace({ user, barnId }) {
           return <div key={v.version} className="border-t mt-3 pt-3">
             <p>Version {v.version}: {v.status} · {v.beneficiary_name}</p>
             {row.current_version === v.version && <p>The proposal follows version {v.version}.</p>}
-            <AgreementTerms v={v} isPayer={v.payer_user_id === user.id} />
+            <AgreementTerms v={v} ratesOn={data.group_lesson_rates === true} />
             {v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <>
+              {guardianNotice && <p className="text-sm" role="note">{GUARDIAN_ACCESS_NOTICE}</p>}
               <label><input type="checkbox" checked={Boolean(checks[key])} onChange={(e) => setChecks((s) => ({ ...s, [key]: e.target.checked }))} /> I reviewed this exact version and am ready to respond.</label>
               <div className="flex gap-2 mt-2">
                 <button disabled={busy || !checks[key] || !v.pricing_disclosure?.hash} onClick={() => respond(row, v, true)} className="btn-primary">Accept responsibility</button>
@@ -299,12 +329,21 @@ function Workspace({ user, barnId }) {
   </main>;
 }
 
-function AgreementTerms({ v, isPayer }) {
-  const showAcceptedGroupRate = isPayer && v.status === "accepted"
+// FF-14-R002: the group rate is part of the terms, so a payer reads it before accepting. An accepted version shows it
+// only with its acceptance evidence; with the switch on, a version without one says group lessons aren't covered.
+function groupRateLine(v, ratesOn) {
+  const agreed = v.status === "pending" || (v.status === "accepted"
     && typeof v.source_hash === "string" && v.source_hash.length > 0
-    && v.accepted_source_hash === v.source_hash && v.accepted_by === v.payer_user_id
-    && ["rider", "student"].includes(v.beneficiary?.kind);
-  const groupFraction = v.group_lesson_quarters === 2 ? "half" : v.group_lesson_quarters === 1 ? "quarter" : null;
+    && v.accepted_source_hash === v.source_hash && v.accepted_by === v.payer_user_id);
+  if (!agreed || !["rider", "student"].includes(v.beneficiary?.kind)) return null;
+  if (v.group_lesson_quarters === 2 || v.group_lesson_quarters === 1) {
+    return `Each covered group lesson uses one ${v.group_lesson_quarters === 2 ? "half" : "quarter"} of a lesson unit.`;
+  }
+  return v.group_lesson_quarters == null && ratesOn ? "This allowance doesn’t cover group lessons." : null;
+}
+
+function AgreementTerms({ v, ratesOn }) {
+  const groupLine = groupRateLine(v, ratesOn);
   const partialAllowance = {
     by_day: "Partial periods are counted by day, rounded up.",
     by_week: v.allowance_period === "monthly"
@@ -317,9 +356,7 @@ function AgreementTerms({ v, isPayer }) {
     <p>Agreement {v.source_reference} ({v.source_version})</p>
     <p>Service amount {(v.price_cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p>
     {v.allowance_count > 0 && <>
-      {showAcceptedGroupRate && groupFraction
-        ? <p>Each covered group lesson uses one {groupFraction} of a lesson unit.</p>
-        : null}
+      {groupLine && <p>{groupLine}</p>}
       <p>{v.allowance_period === "contract_term" && !v.effective_through
         ? "This open-ended term keeps its full allowance even if a later version ends it early."
         : partialAllowance[v.proration_method ?? "by_day"]}</p>

@@ -21,10 +21,15 @@ const holdsUnresolvedAction = (value) => Boolean(value?.pendingApply || value?.p
   || value?.pendingConfirmation || value?.sendAttempt || Object.keys(value?.attempts || {}).length
   || value?.submission);
 const notYetQueued = (value) => Boolean(value?.submission && !value.submission.state);
+// What a kept copy holds of the person's input, for following the form back to empty: its form where the editor keeps
+// one, otherwise the whole copy less any action it holds (the AI draft review keeps its edits at the top, FF-05-R006).
+const HELD_ACTIONS = ["pendingApply", "pendingSave", "pendingCreate", "pendingConfirmation", "sendAttempt", "attempts", "submission"];
+const inputOf = (copy) => (copy && Object.prototype.hasOwnProperty.call(copy, "form") ? copy.form
+  : Object.fromEntries(Object.entries(copy || {}).filter(([field]) => !HELD_ACTIONS.includes(field))));
 const NOT_YET_QUEUED = "This draft holds an action that is not yet queued to send. Submit it again (the same details "
   + "are used) or save the draft. It can't be deleted until then.";
 // The same held action where the form says it can't submit it (a daily check its device already sent or dismissed,
-// which its drawer then checks with the server, #1700): Delete draft's refusal doesn't send the person to Submit.
+// which its drawer then checks with the server, #1700): Delete Draft's refusal doesn't send the person to Submit.
 const NOT_SENDABLE = "This draft holds an action that can't be sent again from here. Stay to review it. It can't be "
   + "deleted until then.";
 
@@ -86,7 +91,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     // and the action being held, which would take the held action out of that copy. The forms themselves are compared,
     // since what counts as empty can change with the rows on screen.
     const outdated = Boolean(callbacks.current.isEmptyCopy) && lastWritten.current !== null
-      && JSON.stringify(JSON.parse(lastWritten.current).form) !== JSON.stringify(next.form);
+      && JSON.stringify(inputOf(JSON.parse(lastWritten.current))) !== JSON.stringify(inputOf(next));
     if (!(dirty.current || outdated) || serialized === lastWritten.current || opened.current !== current || !current?.key || current.locked || current.conflicted) return Promise.resolve(false);
     lastWritten.current = serialized;
     return current.write(next).catch((error) => { lastWritten.current = null; throw error; });

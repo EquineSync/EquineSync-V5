@@ -68,7 +68,7 @@ def test_the_trainer_or_barn_staff_recommend_and_the_owner_is_told_through_the_m
     message = db.messages.find_one({"id": row["notice"]["message_id"]})
     assert message["facility_recommendation_id"] == row["id"]
     assert "Joint supplement (supplement, One scoop daily, about a tub a month) for Comet" in message["body"]
-    assert "Recurring orders" in message["body"] and message["subject"] == "Supplies recommendation for Comet"
+    assert "Recurring Orders" in message["body"] and message["subject"] == "Supplies recommendation for Comet"
     assert rec(client).json()["id"] == row["id"] and db.messages.count_documents({"facility_recommendation_id": row["id"]}) == 1
     assert rec(client, item_name="Something else").status_code == 409  # same request id, different recommendation
     # Staff caring for the horse may recommend too; a groom without it, a trainer without it, and the owner may not.

@@ -14,6 +14,7 @@ import { CorrectionLineage, MessageCorrectionEditor } from "../components/Messag
 import MessageOutcomes from "../components/MessageOutcomes";
 import MarkAllRead from "../components/MarkAllRead";
 import { OPENS_NOTE } from "../lib/messageOpens";
+import SharedListingCard, { ShareFromLink, SharedListingDraft } from "../features/directory/SharedListing";
 // FF-28-R009: the barn's management read every message's recipient outcomes (they read the barn's whole inbox).
 const OUTCOME_READERS = ["admin", "barn_owner", "barn_manager"];
 // Only barn management posts a message with no person addressed (it reaches every member).
@@ -102,6 +103,10 @@ function MessagingWorkspace({ user, view }) {
   const subjectField = useRef(null);
   const fieldId = useId();
   const [form, setForm] = useState(EMPTY_FORM);
+  // FF-27 D5: the directory listing a Share link attached (?share=), sent with this message only while it is attached.
+  // It is kept apart from the draft form, so an older server is never sent the field and a saved draft never holds it.
+  const [shared, setShared] = useState(null);
+  const [clearShare, setClearShare] = useState(0);
   const [recipientsReady, setRecipientsReady] = useState(true);
   const [recipientRefresh, setRecipientRefresh] = useState(0);
   // FD-2026-09-20-27: a minor-safety refusal explains itself to the sender.
@@ -124,12 +129,13 @@ function MessagingWorkspace({ user, view }) {
     onLeaveSubmit: () => send(),
     command: (request_id, requestContext) => {
       const { draft_attachment_ids: _chosen, ...fields } = form;   // the draft's own record, never part of the send
-      return api.post("/messages", { ...fields, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}) }, requestContext);
+      return api.post("/messages", { ...fields, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}),
+        ...(shared ? { shared_listing_id: shared.listing_id } : {}) }, requestContext);
     },
     receiptPath: id => `/messages/send-receipts/${id}`,
-    onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); locked.current = true; setListState("locked"); setSealed(n => n + 1); },
+    onLock: () => { generation.current += 1; setShared(null); attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); locked.current = true; setListState("locked"); setSealed(n => n + 1); },
     onError: err => { if (form.horse_id && [403, 404, 409].includes(err?.response?.status)) setRecipientRefresh(value => value + 1); const detail = err?.response?.data?.detail; if (detail?.notice) setBlocked(detail.notice); else toast.error(typeof detail === "string" ? detail : [detail?.message || "The message could not be sent.", detail?.hint].filter(Boolean).join(" ")); },
-    onSuccess: () => { attachments.clearDisplay(); uploaded.current = []; load(); },
+    onSuccess: () => { attachments.clearDisplay(); uploaded.current = []; setShared(null); setClearShare(n => n + 1); load(); },
   });
   const sending = uploading || draft.busy;
   // FF-28-R010 PR 1: a file the draft chose that isn't in its file list is unavailable, and holds Send until removed.
@@ -337,7 +343,7 @@ function MessagingWorkspace({ user, view }) {
   const renderMessage = (m, scope = "") => (
     <div key={`${scope}${m.id}`} className="py-4 hairline min-w-0 break-words" data-testid={`${scope}message-row-${m.id}`}>
       <div className="flex items-center justify-between gap-2 mb-1">
-        <div className="text-equine-ivory min-w-0">{m.subject}</div>
+        <div className="text-equine-ink min-w-0">{m.subject}</div>
         <span className="shrink-0"><StatusPill tone="neutral">{m.visibility.replace('_', ' ')}</StatusPill></span>
       </div>
       <div className="text-sm text-equine-inkMuted">From {typeof m.from_name === "string" && m.from_name.trim() ? m.from_name.trim() : "Member"} · {fmtDate(m.created_at)}</div>
@@ -347,6 +353,7 @@ function MessagingWorkspace({ user, view }) {
           className="inline-flex items-center min-h-[44px] text-sm underline">Open conversation</Link>
       )}
       <div className="text-equine-ink text-[15px] mt-2">{m.body}</div>
+      <SharedListingCard value={m.shared_listing} testid={`${scope}message-shared-listing-${m.id}`} />
       <CorrectionLineage versions={m.correction_versions} correctedAt={m.corrected_at} formatTime={fmtDate} testId={`${scope}message-lineage-${m.id}`} />
       {correcting === `${scope}${m.id}` && <MessageCorrectionEditor message={m} post={(path, body) => api.post(path, body, draft.requestContext)}
         onSaved={() => { setCorrecting(null); reload(); }} onStale={reload} onCancel={() => setCorrecting(null)} />}
@@ -354,8 +361,8 @@ function MessagingWorkspace({ user, view }) {
         <div className="mt-2 flex flex-wrap gap-2" data-testid={`${scope}message-attachments-${m.id}`}>
           {/* FF-31-R002 PR C: a withheld file is named in words only, with nothing to open. */}
           {m.attachments.map((a) => a.withheld
-            ? <span key={a.id} data-testid={`${scope}message-attachment-withheld-${a.id}`} className="min-w-0 max-w-full break-words text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink">File withheld</span>
-            : <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
+            ? <span key={a.id} data-testid={`${scope}message-attachment-withheld-${a.id}`} className="min-w-0 max-w-full break-words text-sm px-2 py-1 rounded border border-equine-inkMuted/15 text-equine-ink">File withheld</span>
+            : <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-sm px-2 py-1 rounded border border-equine-inkMuted/15 text-equine-ink underline">{a.filename}</button>)}
         </div>
       )}
       {m.acknowledgment_required === true && (
@@ -382,6 +389,7 @@ function MessagingWorkspace({ user, view }) {
     <div data-testid="messaging-page">
       <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread Messages" : "Messaging"}
         subtitle={view === "unread" ? "Messages sent to you that you haven't opened." : "Internal messages and announcements with role-based visibility."} />
+      {inRouter && <ShareFromLink onShare={setShared} clear={clearShare} />}
       {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} onShown={recordOpens} generation={generation} view={view} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -394,11 +402,13 @@ function MessagingWorkspace({ user, view }) {
             <MessageCareRecipients form={form} onChange={change => setForm(current => ({ ...current, ...change }))} requestContext={draft.requestContext} disabled={sending || draft.pending} enabled={draft.recovery.ready} refreshKey={recipientRefresh} onReady={setRecipientsReady} />
             <OwnerMessageDraft horseId={form.horse_id} fill={fillFromDraft} />
             <label htmlFor={`${fieldId}-subject`} className="block text-sm text-equine-inkMuted">Subject</label>
-            <input id={`${fieldId}-subject`} ref={subjectField} required value={form.subject} onChange={(e) => { const subject = e.target.value; setForm((current) => ({ ...current, subject })); }} placeholder="Subject" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none" />
+            <input id={`${fieldId}-subject`} ref={subjectField} required value={form.subject} onChange={(e) => { const subject = e.target.value; setForm((current) => ({ ...current, subject })); }} placeholder="Subject" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none" />
             <label htmlFor={`${fieldId}-body`} className="block text-sm text-equine-inkMuted">Message</label>
-            <textarea id={`${fieldId}-body`} required value={form.body} onChange={(e) => { const body = e.target.value; setForm((current) => ({ ...current, body })); }} placeholder="Message…" rows={5} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none" />
+            <textarea id={`${fieldId}-body`} required value={form.body} onChange={(e) => { const body = e.target.value; setForm((current) => ({ ...current, body })); }} placeholder="Message…" rows={5} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none" />
+            {shared && <SharedListingDraft shared={shared} disabled={sending || draft.pending} testid="message-shared-listing-draft"
+              onRemove={() => { setShared(null); setClearShare(n => n + 1); }} />}
             <label htmlFor={`${fieldId}-visibility`} className="block text-sm text-equine-inkMuted">Visibility</label>
-            <select id={`${fieldId}-visibility`} value={form.visibility} onChange={(e) => { const visibility = e.target.value; setForm((current) => ({ ...current, visibility })); }} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none">
+            <select id={`${fieldId}-visibility`} value={form.visibility} onChange={(e) => { const visibility = e.target.value; setForm((current) => ({ ...current, visibility })); }} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none">
               <option value="staff_only">Staff Only</option>
               <option value="owner_visible">Owner Visible</option>
               <option value="parent_visible">Parent Visible</option>
@@ -453,9 +463,9 @@ function MessagingWorkspace({ user, view }) {
           </form>
           {blocked && (
             <div role="alert" data-testid="message-blocked-notice" className="mt-4 rounded-lg border border-equine-clay/40 bg-equine-clay/10 p-3 text-sm space-y-1.5">
-              <div className="font-medium text-equine-ivory">{blocked.title}</div>
+              <div className="font-medium text-equine-ink">{blocked.title}</div>
               <div className="text-equine-inkMuted">{blocked.why}</div>
-              <div className="text-equine-ivory">{blocked.how_to_resolve}</div>
+              <div className="text-equine-ink">{blocked.how_to_resolve}</div>
               {Array.isArray(blocked.students) && blocked.students.length > 0 && (
                 <ul className="list-disc pl-5 text-equine-inkMuted" data-testid="message-blocked-students">
                   {blocked.students.map((st) => <li key={st.id}>{st.display_name}</li>)}

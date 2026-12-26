@@ -20,20 +20,20 @@ function DormantRow({ item, busy, saving, notice, onEnd, onClear }) {
   const name = nameOf(item);
   const horses = listed(item.horses.map((horse) => horse.horse_name || "a horse"));
   return (
-    <li className="border-t border-equine-silver/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-dormant-${item.provider_user_id}`}>
-      <p className="text-sm text-equine-ivory break-words">{name} hasn't used EquineSync for a year and still has access to {horses}.</p>
+    <li className="border-t border-equine-inkMuted/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-dormant-${item.provider_user_id}`}>
+      <p className="text-sm text-equine-ink break-words">{name} hasn't used EquineSync for a year and still has access to {horses}.</p>
       {notice && <p className="mt-2 text-sm text-equine-clay break-words" role="status" data-testid="owner-dormant-notice">{notice}</p>}
       {!asking && (
-        <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`owner-dormant-end-${item.provider_user_id}`}>End their own access</button>
+        <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`owner-dormant-end-${item.provider_user_id}`}>End Their Own Access</button>
       )}
       {asking && (
         <div className="mt-2 space-y-2" data-testid={`owner-dormant-confirm-${item.provider_user_id}`}>
-          <p className="text-sm text-equine-ivory">This ends {name}'s own access to {horses}. Access they have through a practice isn't changed. You can give them ledger access under Ledger Access.</p>
+          <p className="text-sm text-equine-ink">This ends {name}'s own access to {horses}. Access they have through a practice isn't changed. You can give them ledger access under Ledger Access.</p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onEnd(item)) setAsking(false); }} data-testid={`owner-dormant-yes-${item.provider_user_id}`}>
-              {saving ? "Saving..." : "Yes, end it"}
+              {saving ? "Saving..." : "Yes, End It"}
             </button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(false); onClear(); }}>Not now</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(false); onClear(); }}>Not Now</button>
           </div>
         </div>
       )}
@@ -107,19 +107,19 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
   // A notice's link lands here, so a failed read says so; anyone else just doesn't get the panel yet.
   if (failedLanding) {
     return (
-      <section ref={panel} id="provider-dormant" data-testid="owner-dormant-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
-        <p className="text-sm text-equine-ivory">This couldn't be loaded.</p>
-        <button type="button" className="btn-secondary mt-2" onClick={() => load(landing)}>Try again</button>
+      <section ref={panel} id="provider-dormant" data-testid="owner-dormant-failed" className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 scroll-mt-20">
+        <p className="text-sm text-equine-ink">This couldn't be loaded.</p>
+        <button type="button" className="btn-secondary mt-2" onClick={() => load(landing)}>Try Again</button>
       </section>
     );
   }
   if (!ready) return null;
   return (
-    <section ref={panel} id="provider-dormant" data-testid="owner-dormant" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
-      <div className="label-eyebrow mb-2">Inactive provider</div>
+    <section ref={panel} id="provider-dormant" data-testid="owner-dormant" className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 scroll-mt-20">
+      <div className="label-eyebrow mb-2">Inactive Provider</div>
       {failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="owner-dormant-stale">
-          This may be out of date. <button type="button" className="underline" onClick={() => load(landing)}>Try again</button>
+          This may be out of date. <button type="button" className="underline" onClick={() => load(landing)}>Try Again</button>
         </p>
       )}
       <ul className="space-y-3">

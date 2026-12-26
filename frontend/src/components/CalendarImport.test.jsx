@@ -47,11 +47,11 @@ test.each([
   const show = data => <CalendarImportPreview preview={data} riders={riders} horses={horses} onConfirm={confirm} />;
   const { rerender } = render(show(review(row)));
   fireEvent.click(screen.getByRole("checkbox", { name: "Import Morning lesson" }));
-  expect(screen.getByRole("button", { name: "Confirm import" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Confirm Import" })).toBeEnabled();
 
   rerender(show({ ...review(row), participant_options: options }));
   expect(screen.getByRole("status")).toHaveTextContent(/preview.*again/i);
-  const submit = screen.queryByRole("button", { name: "Confirm import" });
+  const submit = screen.queryByRole("button", { name: "Confirm Import" });
   if (submit) fireEvent.click(submit);
   expect(confirm).not.toHaveBeenCalled();
 });
@@ -68,7 +68,7 @@ test.each([
 
   const picker = screen.getByLabelText(`${label} for ${event.title}`);
   const check = screen.getByRole("checkbox", { name: `Import ${event.title}` });
-  const submit = screen.getByRole("button", { name: "Confirm import" });
+  const submit = screen.getByRole("button", { name: "Confirm Import" });
   expect(check).toBeDisabled();
   expect(screen.queryByLabelText(`${label} for Imported event`)).toBeNull();
   expect(screen.queryByRole("checkbox", { name: "Import Imported event" })).toBeNull();
@@ -122,7 +122,7 @@ test.each([
   fireEvent.change(screen.getByLabelText(labels[2]), { target: { value: "horse-a" } });
   fireEvent.click(screen.getByRole("checkbox", { name: "Import Morning lesson" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Import Schooling" }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm import" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Import" }));
   expect(confirm).toHaveBeenCalledWith([
     expect.objectContaining({ key: "lesson", rider_id: "rider-b", horse_id: "horse-b" }),
     expect.objectContaining({ key: "training", horse_id: "horse-a" }),
@@ -160,7 +160,7 @@ test("literal names colliding with generated rider labels stay distinct and keep
   rerender(show([...people].reverse()));
   expect(optionsFor(label)).toEqual(labels);
   expect(screen.getByLabelText(label)).toHaveValue("rider-d");
-  fireEvent.click(screen.getByRole("button", { name: "Confirm import" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Import" }));
   expect(confirm).toHaveBeenCalledWith([expect.objectContaining({ rider_id: "rider-d" })]);
 });
 
@@ -191,13 +191,13 @@ test.each(["file", "link"])("%s preview shows and confirms participants outside 
 
   const ics = "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n";
   if (isLink) {
-    fireEvent.click(await screen.findByRole("button", { name: "Private link" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Private Link" }));
     fireEvent.click(await screen.findByRole("button", { name: "Preview", exact: true }));
   } else {
     fireEvent.change(await screen.findByLabelText("Calendar file (.ics)"), {
       target: { files: [new File([ics], "ordinary.ics", { type: "text/calendar" })] },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Preview file" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview File" }));
   }
 
   const inferredCheck = await screen.findByRole("checkbox", { name: "Import Inferred lesson" });
@@ -217,7 +217,7 @@ test.each(["file", "link"])("%s preview shows and confirms participants outside 
   fireEvent.change(screen.getByLabelText(riderLabel), { target: { value: "r_z_b" } });
   fireEvent.change(screen.getByLabelText(horseLabel), { target: { value: "h_z_b" } });
   fireEvent.click(screen.getByRole("checkbox", { name: "Import Ambiguous lesson" }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm import" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Import" }));
   await waitFor(() => expect(api.post).toHaveBeenLastCalledWith(`${path}/commit`, {
     ...(isLink ? { receipt: "review-token" } : { ics, trainer_user_id: "trainer" }),
     rows: [
@@ -256,15 +256,15 @@ test("a manager can choose either same-name trainer using the calendar options i
   fireEvent.click(screen.getByRole("button", { name: /Preview/ }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/calendar-import/preview",
     expect.objectContaining({ trainer_user_id: "visiting" }), scope.requestConfig));
-  await screen.findByRole("heading", { name: "Review calendar events" });
+  await screen.findByRole("heading", { name: "Review Calendar Events" });
 
-  fireEvent.click(screen.getByRole("button", { name: "Private link" }));
+  fireEvent.click(screen.getByRole("button", { name: "Private Link" }));
   const linkPicker = await screen.findByLabelText("Trainer for this calendar");
   expect(optionsFor("Trainer for this calendar")).toEqual(fileOptions);
   api.post.mockResolvedValue({ data: { id: "saved-link", label: "Private calendar", trainer_user_id: "visiting" } });
   fireEvent.change(linkPicker, { target: { value: "visiting" } });
   fireEvent.change(screen.getByLabelText("Private calendar link"), { target: { value: "https://calendar.example.test/demo" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save link" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Link" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(connectionsPath,
     { trainer_user_id: "visiting", url: "https://calendar.example.test/demo" }, scope.requestConfig));
   expect(api.get).toHaveBeenCalledWith(optionsPath, scope.requestConfig);
@@ -294,21 +294,21 @@ test("same-label connections keep distinct visible identities when previewing, r
 
   api.get.mockResolvedValue(list(newer, legacy));
   fireEvent.click(buttonIn(firstName, "Preview"));
-  await screen.findByRole("heading", { name: "Review calendar events" });
+  await screen.findByRole("heading", { name: "Review Calendar Events" });
   await waitFor(() => expect(buttonIn(firstName, "Preview")).toBeEnabled());
   expect(api.post).toHaveBeenCalledWith(`${path(legacy.id)}/preview`, {}, scope.requestConfig);
   fireEvent.click(screen.getByRole("checkbox", { name: "Import Morning lesson" }));
   api.post.mockResolvedValue({ data: { results: [{ key: "lesson", status: "created" }] } });
-  fireEvent.click(buttonIn(firstName, "Confirm import"));
+  fireEvent.click(buttonIn(firstName, "Confirm Import"));
   await screen.findByText("1 imported. 0 not imported.");
-  await waitFor(() => expect(buttonIn(secondName, "Replace link")).toBeEnabled());
+  await waitFor(() => expect(buttonIn(secondName, "Replace Link")).toBeEnabled());
   expect(api.post).toHaveBeenLastCalledWith(`${path(legacy.id)}/commit`,
     { receipt: "review-token", rows: [expect.objectContaining({ key: "lesson" })] }, scope.requestConfig);
 
-  fireEvent.click(buttonIn(secondName, "Replace link"));
+  fireEvent.click(buttonIn(secondName, "Replace Link"));
   const replacement = "https://calendar.example.test/replacement";
   fireEvent.change(screen.getByLabelText("Replacement calendar link"), { target: { value: replacement } });
-  fireEvent.click(buttonIn(secondName, "Save replacement"));
+  fireEvent.click(buttonIn(secondName, "Save Replacement"));
   await screen.findByText(/Calendar link saved/i);
   await waitFor(() => expect(buttonIn(secondName, "Disconnect")).toBeEnabled());
   expect(api.put).toHaveBeenCalledWith(path(newer.id), { url: replacement }, scope.requestConfig);
@@ -316,7 +316,7 @@ test("same-label connections keep distinct visible identities when previewing, r
 
   fireEvent.click(buttonIn(secondName, "Disconnect"));
   api.get.mockResolvedValue(list(legacy));
-  fireEvent.click(buttonIn(secondName, "Confirm disconnect"));
+  fireEvent.click(buttonIn(secondName, "Confirm Disconnect"));
   await waitFor(() => expect(screen.queryByRole("heading", { name: secondName })).toBeNull());
   expect(api.delete).toHaveBeenCalledWith(path(newer.id), scope.requestConfig);
   expect(screen.getByRole("heading", { name: firstName })).toBeInTheDocument();

@@ -49,9 +49,9 @@ test.each([[false, null, false], [true, null, true], [false, { request_id: "orig
     await act(async () => {});
     changeReply("Retained private input, changed this visit");
     fireEvent.click(screen.getByRole("button", { name: "Leave reply" }));
-    const button = screen.getByRole("button", { name: "Submit changes" });
+    const button = screen.getByRole("button", { name: "Submit Changes" });
     expect(button.disabled).toBe(!available);
-    expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Save Draft" })).toBeEnabled();
     expect(leave).not.toHaveBeenCalled();
     if (available) {
       fireEvent.click(button);
@@ -71,11 +71,11 @@ test("an open reply leave guard withdraws submit when its current context become
   await screen.findByDisplayValue("Separate private input");
   changeReply("Separate private input, changed");
   fireEvent.click(screen.getByRole("button", { name: "Leave reply" }));
-  expect(screen.getByRole("button", { name: "Submit changes" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Submit Changes" })).toBeEnabled();
   view.rerender(<InputRecoveryProvider><ReplyLeaveForm canReply={false} leave={leave} /></InputRecoveryProvider>);
-  expect(screen.getByRole("button", { name: "Submit changes" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Submit Changes" })).toBeDisabled();
   expect(screen.getByDisplayValue("Separate private input, changed")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Save Draft" })).toBeEnabled();
   expect(leave).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
 });
 test("an open leave guard withdraws the pending receipt action during current-read refresh and keeps the draft", async () => {
@@ -86,14 +86,14 @@ test("an open leave guard withdraws the pending receipt action during current-re
   await screen.findByDisplayValue(value.form.body);
   changeReply(`${value.form.body}, changed`);
   fireEvent.click(screen.getByRole("button", { name: "Leave reply" }));
-  expect(screen.getByRole("button", { name: "Submit changes" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Submit Changes" })).toBeEnabled();
   view.rerender(<InputRecoveryProvider><ReplyLeaveForm readCurrent={false} leave={leave} /></InputRecoveryProvider>);
-  expect(screen.getByRole("button", { name: "Submit changes" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Submit Changes" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Save Draft" })).toBeEnabled();
   expect(screen.getByDisplayValue(`${value.form.body}, changed`)).toBeInTheDocument();
   expect(api.get).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled(); expect(leave).not.toHaveBeenCalled();
   view.rerender(<InputRecoveryProvider><ReplyLeaveForm leave={leave} /></InputRecoveryProvider>);
-  expect(screen.getByRole("button", { name: "Submit changes" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Submit Changes" })).toBeEnabled();
 });
 test("an unresolved billing confirmation can be privately flushed but cannot be discarded", async () => {
   render(<Form initialValue={{ text: "", pendingConfirmation: { request_id: "existing-request", state: "unknown" } }} />);
@@ -153,6 +153,37 @@ test("words taken out again are written over the kept ones once; a newer version
   expect(written()).toEqual(["Hay/v1", "/v1"]);
   fireEvent.click(screen.getByText("Newer version")); await act(async () => {});
   expect(written()).toHaveLength(2);
+});
+
+// FF-05-R006 (#1704): the AI draft review keeps its input at the top of its copy, beside the save it may hold, with no
+// form of its own.
+function ReviewForm() {
+  const [edits, setEdits] = useState({}); const [held, setHeld] = useState(null);
+  const recovery = useProtectedDraft({ adapter: "ai_review", label: "AI draft review", onRestore: (saved) => setEdits(saved.candidateEdits),
+    value: { reviewNote: "", candidateEdits: edits, candidateDisposition: {}, pendingSave: held },
+    isEmptyCopy: (saved) => !Object.keys(saved.candidateEdits).length && !saved.pendingSave });
+  return <><button onClick={() => setEdits({ "0.1": { item_name: "Part 1" } })}>Split</button>
+    <button onClick={() => setEdits({})}>Undo split</button>
+    <button onClick={() => setHeld({ request_id: "save-1" })}>Hold save</button><button onClick={() => setHeld(null)}>Release save</button>
+    <div>{recovery.status}</div></>;
+}
+const reviewWrites = () => mockSessions[0].write.mock.calls.map(([value]) =>
+  `${Object.keys(value.candidateEdits).join(",") || "none"}/${value.pendingSave ? "held" : "-"}`);
+
+test("a review taken back to how it opened is written over the copy kept before; a held save let go alone is not", async () => {
+  render(<ReviewForm />); await screen.findByText("ready"); await act(async () => {});
+  fireEvent.click(screen.getByText("Split")); fireEvent.click(screen.getByText("Undo split"));
+  expect(reviewWrites()).toEqual(["0.1/-", "none/-"]);
+  // Only the held save differs from the last copy: as with an editor's form, that render is not written over it.
+  fireEvent.click(screen.getByText("Hold save")); fireEvent.click(screen.getByText("Release save"));
+  expect(reviewWrites()).toEqual(["0.1/-", "none/-", "none/held"]);
+});
+
+test("a split restored from the kept copy and then undone is written over it, so a reload has nothing to bring back", async () => {
+  mockOpen = async () => ({ restored: true, value: { reviewNote: "", candidateEdits: { "0.1": { item_name: "Part 1" } }, candidateDisposition: {}, pendingSave: null } });
+  render(<ReviewForm />); await screen.findByText("ready"); await act(async () => {});
+  fireEvent.click(screen.getByText("Undo split"));
+  expect(reviewWrites()).toEqual(["none/-"]);
 });
 
 // The same editor while it holds an action that was sent. It knows the outcome only after saving it.
@@ -524,7 +555,7 @@ test.each(kinds)("a draft restored and left unchanged lets the page go without a
   expect(browserAsks()).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Leave" }));
   await waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
-  expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save Draft" })).toBeNull();
 });
 
 test.each(kinds)("after one field of a restored draft is changed, leaving asks (%s)", async (_kind, ownDirty) => {
@@ -533,7 +564,7 @@ test.each(kinds)("after one field of a restored draft is changed, leaving asks (
   fireEvent.change(screen.getByLabelText("Private input"), { target: { value: `${KEPT}, and today` } });
   expect(browserAsks()).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Leave" }));
-  expect(await screen.findByRole("button", { name: "Save draft" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Save Draft" })).toBeInTheDocument();
   expect(leave).not.toHaveBeenCalled();
 });
 
@@ -637,7 +668,7 @@ test("a restored draft whose session stopped writing still asks once a field is 
   expect(leave).not.toHaveBeenCalled();
 });
 
-// Delete draft in the leave dialog, for a draft holding a submission. A daily check awaiting its queue handoff keeps
+// Delete Draft in the leave dialog, for a draft holding a submission. A daily check awaiting its queue handoff keeps
 // the queued command as `submission`, with no state (CareLedgerTab). The server refuses to discard a stored copy
 // holding any submission (recovery_submission_unresolved), so the hook refuses first, in words that fit, and sends
 // nothing. Submitting again stays open: for the daily check it re-sends the same command.
@@ -669,12 +700,12 @@ const deleteDraftOf = async (saved, hasId, canSubmit = true) => {
     throw Object.assign(new Error("Request failed with status code 409"), { response: { status: 409 } });
   });
   fireEvent.click(screen.getByRole("button", { name: "Leave" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Delete draft" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete Draft" }));
   await act(async () => {}); await act(async () => {});
   return { leave, session };
 };
 test.each([["with a draft id", true], ["before the draft has an id", false]])(
-  "Delete draft for a daily check awaiting its queue handoff is refused in words, and nothing is deleted (%s)",
+  "Delete Draft for a daily check awaiting its queue handoff is refused in words, and nothing is deleted (%s)",
   async (_where, hasId) => {
     const { leave, session } = await deleteDraftOf(AWAITING_HANDOFF, hasId);
     expect(leave).not.toHaveBeenCalled();
@@ -683,15 +714,15 @@ test.each([["with a draft id", true], ["before the draft has an id", false]])(
     expect(screen.getByDisplayValue(KEPT)).toBeInTheDocument();
   });
 
-test("after Delete draft is refused for a daily check awaiting its handoff, Submit changes still sends it",
+test("after Delete Draft is refused for a daily check awaiting its handoff, Submit Changes still sends it",
   async () => {
   const { leave } = await deleteDraftOf(AWAITING_HANDOFF, true);
-  fireEvent.click(screen.getByRole("button", { name: "Submit changes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Submit Changes" }));
   await waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
   expect(handoffSubmit).toHaveBeenCalledTimes(1);
 });
 
-test("Delete draft for a submission whose outcome is not known is refused with the words to check it", async () => {
+test("Delete Draft for a submission whose outcome is not known is refused with the words to check it", async () => {
   const { leave, session } = await deleteDraftOf({ text: KEPT, submission: { state: "unknown", request_id: "req-1" } },
     true);
   expect(leave).not.toHaveBeenCalled();
@@ -700,13 +731,13 @@ test("Delete draft for a submission whose outcome is not known is refused with t
 });
 
 // The held check (#1700): a daily check whose command this device already sent or dismissed can't be sent again, so
-// its form says it can't submit. Delete draft is still refused, and its words don't send the person to Submit.
+// its form says it can't submit. Delete Draft is still refused, and its words don't send the person to Submit.
 const NOT_SENDABLE = "This draft holds an action that can't be sent again from here. Stay to review it. It can't be "
   + "deleted until then.";
-test("Delete draft for a held action the form can't submit is refused with words that don't offer Submit", async () => {
+test("Delete Draft for a held action the form can't submit is refused with words that don't offer Submit", async () => {
   const { leave, session } = await deleteDraftOf(AWAITING_HANDOFF, true, false);
   expect(leave).not.toHaveBeenCalled();
   expect(session.discard).not.toHaveBeenCalled();
   expect(screen.getByRole("alertdialog")).toHaveTextContent(NOT_SENDABLE);
-  expect(screen.getByRole("button", { name: "Submit changes" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Submit Changes" })).toBeDisabled();
 });

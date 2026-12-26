@@ -154,11 +154,11 @@ export default function TimeClock() {
       />
 
       <div className="grid grid-cols-2 gap-4 mb-6">
-        <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
+        <div className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-4">
           <div className="label-eyebrow-muted mb-2">Open entries</div>
           <div className="font-display text-4xl text-equine-ink leading-none">{totals.open}</div>
         </div>
-        <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
+        <div className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-4">
           <div className="label-eyebrow-muted mb-2">Recorded hours (derived, not approved payroll)</div>
           <div className="font-display text-4xl text-equine-ink leading-none" data-testid="time-clock-hours">{totals.hours.toFixed(2)}</div>
           {totals.review > 0 && <div className="mt-2 text-sm text-equine-clay" data-testid="time-clock-review">{totals.review} {totals.review === 1 ? "entry has times" : "entries have times"} that need review; not counted.</div>}
@@ -195,7 +195,7 @@ export default function TimeClock() {
       ) : records.length === 0 ? (
         <Empty>
           <Clock3 strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No time entries</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No time entries</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add a clock-in record to start payroll-ready tracking.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="time-clock-empty-add">
             <Plus className="w-4 h-4" /> Add first entry

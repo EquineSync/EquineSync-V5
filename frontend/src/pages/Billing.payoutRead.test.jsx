@@ -35,7 +35,7 @@ test("the barn payout panel's failed read is said in place on Billing, with Try 
   expect(said).toHaveTextContent("Could not load payout status.");
   expect(screen.getByTestId("barn-connect-status")).toHaveTextContent("Barn payouts");
   expect(toast.error).not.toHaveBeenCalledWith("Could not load payout status.");
-  fireEvent.click(within(said).getByRole("button", { name: "Try again" }));
+  fireEvent.click(within(said).getByRole("button", { name: "Try Again" }));
   // The status the panel shows, from its own attribute (StatusPill passes its `testid` through as a plain attribute).
   await waitFor(() => expect(screen.getByTestId("barn-connect-status")).toHaveAttribute("data-connect-status", "active"));
 });

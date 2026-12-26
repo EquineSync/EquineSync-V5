@@ -43,6 +43,18 @@ const EMPTY_REMOVAL = EMPTY_EDITOR_FORM.removal;
 const grantTyped = (grant) => JSON.stringify({ ...EMPTY_GRANT, ...grant }) !== JSON.stringify(EMPTY_GRANT);
 const othersTyped = (saved) => Boolean(saved.revokeFor || saved.revokeReason || saved.extendFor || saved.extendTo
   || Object.values(saved.removal || {}).some(Boolean) || saved.approveFor || saved.successor || saved.listing);
+// FF-07-R009: the fields of the panel's one copy that each recorded action sent, and clears once it is recorded. An
+// action keeps the copy only while something else in it is still typed; otherwise the copy is completed, so nothing it
+// sent (an ended share's reason, say) comes back after a reload. "Finish Transfer of Care" may be for another row than
+// the approval form that is open, and then sent nothing of the form.
+const SENT_FIELDS = { create: ["grant"], revoke: ["revokeFor", "revokeReason"], extend: ["extendFor", "extendTo"],
+  listing: ["listing"], request_removal: ["removal"], approve_removal: ["approveFor", "successor"] };
+const typedBesides = (form, action, result) => {
+  const sentForm = action !== "approve_removal" || (result?.removal?.id || form.approveFor) === form.approveFor;
+  const rest = { ...EMPTY_EDITOR_FORM, ...form };
+  for (const field of sentForm ? SENT_FIELDS[action] || [] : []) rest[field] = EMPTY_EDITOR_FORM[field];
+  return grantTyped(rest.grant) || othersTyped(rest);
+};
 const detailText = (detail, fallback) => (typeof detail === "string" ? detail : detail?.message || fallback);
 const SECTION_LABEL = {
   medications: "Medications", vet_records: "Vet records", injuries: "Injuries", wellness: "Wellness",
@@ -51,7 +63,7 @@ const SECTION_LABEL = {
 };
 
 // FF-07-R003: what granting would issue, shown before it is issued. The
-// server composes the exact view and versions it; "Share with [recipient]" sends that
+// server composes the exact view and versions it; "Share With [recipient]" sends that
 // version, and the server refuses (409) if anything changed since.
 function ShareReview({ review, muted, text }) {
   const sections = review.projection?.sections || {};
@@ -94,7 +106,7 @@ function ShareReview({ review, muted, text }) {
 // that changes each time the link is followed (the navigation's key), so following it again reopens a closed form.
 // ``onCanShare`` tells the page whether this person can, from the first render (no until a read says yes).
 // ``onShareTarget`` tells it when there is something for the link to land on (``#share-passport``), and what: "share"
-// once it opens, or what the panel says instead: "refused", "failed" (a first read that failed; Try again may still
+// once it opens, or what the panel says instead: "refused", "failed" (a first read that failed; Try Again may still
 // open the share) or "panel" (someone who can't share, told sharing isn't available to them); false while nothing is
 // there. ``shareOpened``: the share already opened for this link, so a new panel (one remounted after a handover)
 // doesn't open it again. ``showFailure``: a first read that failed for another
@@ -151,24 +163,25 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   // The other forms as the panel has them now: a share settles renders after it was pressed, and a row opened meanwhile
   // must not be closed by the form the share was pressed in.
   const others = useRef({});
-  others.current = { revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing };
+  others.current = { grant: form, revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing };
   // Someone who only reads this list has no draft to keep, so the recovery check never runs for them and can't show as a fault.
   const editor = useCareEditor({ name: "access_ledger", subjectId: horseId, enabled: data?.people_shown === true,
     form: { grant: form, revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing },
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setExtendFor(saved.extendFor || null); setExtendTo(saved.extendTo || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
     emptyForm: EMPTY_EDITOR_FORM,
     // The panel keeps one copy for its share, end, extend and removal forms, so a recorded action clears only the form
-    // it sent and the copy still holds what is typed in the others (FF-39-R001). FF-07-R009 (h): a recorded share leaves
-    // no copy at all when nothing else is typed, so nothing refills the form and no kept copy can send it again.
+    // it sent and the copy still holds what is typed in the others (FF-39-R001). FF-07-R009: any recorded action (a
+    // share, End Access, an extension, the listing, a removal step) leaves no copy at all when nothing else is typed, so
+    // nothing refills a form and no kept copy can send it again (typedBesides).
     holdsInput: saved => grantTyped(saved.grant) || othersTyped(saved),
-    retainOnSuccess: (result, action) => action !== "create" || othersTyped(others.current),
+    retainOnSuccess: (result, action) => typedBesides(others.current, action, result),
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: (result, action) => {
       if (action === "create") { setForm(EMPTY_GRANT); setShowForm(false); }
       if (action === "revoke") { setRevokeFor(null); setRevokeReason(""); }
       if (action === "extend") { setExtendFor(null); setExtendTo(""); setExtendReview(null); }
       if (action === "listing") setListingDraft("");
       if (action === "request_removal") { setRemoval(EMPTY_REMOVAL); setShowRemoval(false); }
-      // "Finish transfer of care" sends this for its own row, which may not be the row whose form is open.
+      // "Finish Transfer of Care" sends this for its own row, which may not be the row whose form is open.
       const open = others.current.approveFor;
       if (action === "approve_removal" && (result?.removal?.id || open) === open) { setApproveFor(null); setSuccessor(""); setImpact(null); setEndGrants([]); }
       return load();
@@ -204,7 +217,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   useEffect(() => { onCanShare?.(canShare && !readStale); }, [canShare, readStale, onCanShare]);
   useEffect(() => { if (startShare && canShare && !shareOpened) setShowForm(true); }, [startShare, canShare, shareOpened]);
   const shareAnchor = startShare ? "share-passport" : undefined;
-  // What a Share Passport link has to land on, and what it is: the share open, a refusal, a failed read (Try again
+  // What a Share Passport link has to land on, and what it is: the share open, a refusal, a failed read (Try Again
   // may still open the share), or the panel itself for someone who can't share. false: nothing yet.
   const shareTarget = !startShare ? false : (failed && showFailure && !data) ? "failed"
     : (forbidden && showUnavailable) ? "refused"
@@ -216,7 +229,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     return (
       <p id={shareAnchor} className="text-sm text-equine-inkMuted" data-testid="horse-ledger-access-failed">
         This horse&apos;s ledger access couldn&apos;t be loaded.{" "}
-        <button type="button" className="underline min-h-[44px]" onClick={() => { setFailed(false); load(); }}>Try again</button>
+        <button type="button" className="underline min-h-[44px]" onClick={() => { setFailed(false); load(); }}>Try Again</button>
       </p>
     );
   }
@@ -252,7 +265,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   // Founder, 8 Nov (item 2): the owner may undo an approved removal. Only that person's block lifts; the transfer of care stays.
   const canUndo = isOwner && peopleShown && data.removal_undo === true;
   // An undo cut short after its claim: the request says undone, the person is still listed, and no other removal of
-  // theirs keeps them there. Undoing again finishes it, as "finish transfer of care" does for an approval.
+  // theirs keeps them there. Undoing again finishes it, as "Finish Transfer of Care" does for an approval.
   const undoUnfinished = (row) => row.status === "undone" && (data.removed_custodian_user_ids || []).includes(row.target_user_id)
     && !removals.some((r) => r.id !== row.id && r.target_user_id === row.target_user_id && (r.status === "approved" || r.status === "approving"));
   const candidates = data.custodian_candidates;
@@ -430,19 +443,19 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.status}</StatusPill>
           {peopleShown && !grant.written_elsewhere && <InAppLink to={`/horses/${encodeURIComponent(horseId)}/ledger-view?grant_id=${encodeURIComponent(grant.id)}`} className={`text-sm ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
-            preview
+            Preview
           </InAppLink>}
           {peopleShown && !grant.written_elsewhere && <button type="button" className={`text-sm ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
-            history
+            History
           </button>}
           {showActions && grant.can_extend && (
             <button type="button" className={`text-sm ${muted} underline`} onClick={() => { setExtendFor(grant.id); setExtendTo(""); setExtendReview(null); }} data-testid={`ledger-grant-extend-${grant.id}`}>
-              extend
+              Extend
             </button>
           )}
           {showActions && canRevoke(grant) && (
             <button type="button" className={`text-sm ${muted} underline`} onClick={() => { setRevokeFor(grant.id); setRevokeReason(""); }} data-testid={`ledger-grant-revoke-${grant.id}`}>
-              end access
+              End Access
             </button>
           )}
         </div>
@@ -460,7 +473,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
           {ask.note && <div className={`${muted} break-words`} data-testid={`ledger-access-ask-note-${ask.id}`}>They said: {ask.note}</div>}
           <div className={muted}>Nothing changes until you extend it.</div>
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={saving || editor.disabled} onClick={() => reviewAsk(grant, ask)} className={`${button} ${text}`} data-testid={`ledger-access-ask-review-${ask.id}`}>Review the extension</button>
+            <button type="button" disabled={saving || editor.disabled} onClick={() => reviewAsk(grant, ask)} className={`${button} ${text}`} data-testid={`ledger-access-ask-review-${ask.id}`}>Review the Extension</button>
             <button type="button" disabled={saving || editor.disabled} onClick={() => { setDeclineFor(ask.id); setDeclineWords(""); }} className={`${button} ${muted}`} data-testid={`ledger-access-ask-decline-${ask.id}`}>Decline</button>
           </div>
           {declineFor === ask.id && (
@@ -468,7 +481,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
               <label className={`block ${muted}`} htmlFor={`ledger-access-decline-words-${ask.id}`}>Why (optional). This is sent to the provider; it doesn&apos;t say who declined.</label>
               <textarea id={`ledger-access-decline-words-${ask.id}`} maxLength={500} rows={2} value={declineWords} onChange={(e) => setDeclineWords(e.target.value)} className={input} data-testid="ledger-access-decline-words" />
               <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={saving || editor.disabled} onClick={() => submitDecline(ask)} className={`${button} ${text}`} data-testid="ledger-access-decline-confirm">Decline the request</button>
+                <button type="button" disabled={saving || editor.disabled} onClick={() => submitDecline(ask)} className={`${button} ${text}`} data-testid="ledger-access-decline-confirm">Decline the Request</button>
                 <button type="button" onClick={() => setDeclineFor(null)} className={`${button} ${muted}`}>Cancel</button>
               </div>
             </div>
@@ -479,7 +492,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2" data-testid={`ledger-extend-form-${grant.id}`}>
           <label className={`text-sm ${muted}`} htmlFor={`ledger-extend-to-${grant.id}`}>New end date (now {fmtDate(grant.ends_at)})</label>
           <input id={`ledger-extend-to-${grant.id}`} disabled={editor.busy || editor.pending || editor.locked} type="date" min={dayAfter(grant.ends_at)} value={extendTo} onChange={(e) => { setExtendTo(e.target.value); setExtendReview(null); }} className={input} data-testid="ledger-extend-to" />
-          {!extendReview && <button type="button" disabled={saving || editor.disabled} onClick={() => reviewExtend(grant)} className={`${button} ${text}`} data-testid="ledger-extend-review">Review the extension</button>}
+          {!extendReview && <button type="button" disabled={saving || editor.disabled} onClick={() => reviewExtend(grant)} className={`${button} ${text}`} data-testid="ledger-extend-review">Review the Extension</button>}
           <button type="button" onClick={() => editor.guardLeave(() => { setExtendFor(null); setExtendReview(null); })} className={`${button} ${muted}`}>Cancel</button>
         </div>
       )}
@@ -491,7 +504,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
           <ul className={`${muted} list-disc pl-5`} data-testid="ledger-extend-review-limitations">
             {(extendReview.limitations || []).map((l) => <li key={l}>{l}</li>)}
           </ul>
-          <button type="button" disabled={saving || editor.disabled} onClick={() => submitExtend(grant)} className={`${button} ${text}`} data-testid="ledger-extend-confirm">Confirm and extend</button>
+          <button type="button" disabled={saving || editor.disabled} onClick={() => submitExtend(grant)} className={`${button} ${text}`} data-testid="ledger-extend-confirm">Confirm and Extend</button>
         </div>
       )}
       {revokeFor === grant.id && (
@@ -532,27 +545,27 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
           <StatusPill tone={REMOVAL_TONE[row.status] || "neutral"}>{nice(row.status)}</StatusPill>
           {isOwner && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (
             <button type="button" className={`text-sm ${muted} underline`} onClick={() => openApprove(row)} data-testid={`custodian-removal-approve-${row.id}`}>
-              approve transfer of care
+              Approve Transfer of Care
             </button>
           )}
           {isOwner && row.status === "approving" && (
             <button type="button" disabled={saving || editor.disabled} className={`text-sm ${muted} underline`} onClick={() => run(() => editor.execute("approve_removal", { removal_id: row.id, successor_user_id: row.successor_user_id }), "Transfer of care finished.")} data-testid={`custodian-removal-finish-${row.id}`}>
-              finish transfer of care
+              Finish Transfer of Care
             </button>
           )}
           {canUndo && row.status === "approved" && (
             <button type="button" disabled={saving || editor.disabled} className="text-sm text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-undo-${row.id}`}>
-              undo removal
+              Undo Removal
             </button>
           )}
           {canUndo && undoUnfinished(row) && (
             <button type="button" disabled={saving || editor.disabled} className="text-sm text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-finish-undo-${row.id}`}>
-              finish undo
+              Finish Undo
             </button>
           )}
           {peopleShown && (isOwner || row.initiated_by_user_id === user?.id) && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (
             <button type="button" className={`text-sm ${muted} underline`} onClick={() => cancelRemoval(row)} data-testid={`custodian-removal-cancel-${row.id}`}>
-              cancel
+              Cancel
             </button>
           )}
         </div>
@@ -619,7 +632,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         {canSetListing && (
           <div><select value={listing || data.listing?.state || "not_listed"} onChange={(e) => setListingDraft(e.target.value)} disabled={(saving || editor.disabled) || editor.busy || editor.pending || editor.locked} className={`${input} sm:w-56`} data-testid="horse-listing-select">
             {(data.listing_states || []).map((s) => <option key={s} value={s}>{LISTING_LABEL[s] || nice(s)}</option>)}
-          </select>{listing && <button type="button" disabled={editor.disabled} onClick={() => setListing(listing)}>Save listing</button>}</div>
+          </select>{listing && <button type="button" disabled={editor.disabled} onClick={() => setListing(listing)}>Save Listing</button>}</div>
         )}
       </div>
 
@@ -670,7 +683,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
               <ShareReview review={review} muted={muted} text={text} />
               <div className="flex flex-col sm:flex-row gap-2">
                 <button type="button" onClick={submitGrant} disabled={saving || editor.disabled} className={`${button} ${text}`} data-testid="ledger-grant-submit">
-                  {saving ? "Saving…" : `Share with ${recipientName(review.recipient)}`}
+                  {saving ? "Saving…" : `Share With ${recipientName(review.recipient)}`}
                 </button>
                 <button type="button" onClick={() => setReview(null)} className={`${button} ${muted}`} data-testid="ledger-grant-edit">Edit</button>
               </div>
@@ -720,7 +733,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         </div>
         {viewerRole && peopleShown && (
           <button type="button" onClick={() => setShowRemoval((v) => !v)} className={`${button} ${text}`} data-testid="custodian-removal-open">
-            {showRemoval ? "Close" : "Request removal"}
+            {showRemoval ? "Close" : "Request Removal"}
           </button>
         )}
       </div>
@@ -787,12 +800,12 @@ function AskForTime({ grantId, offer, onChanged }) {
       {request?.status === "open" && (
         <button type="button" disabled={busy} className="text-sm text-equine-inkMuted underline min-h-11" data-testid={`my-ledger-ask-withdraw-${grantId}`}
           onClick={() => act(() => api.post(`/service-provider/access-requests/${encodeURIComponent(request.id)}/withdraw`), "Request withdrawn.")}>
-          Withdraw the request
+          Withdraw the Request
         </button>
       )}
       {offer.ask_after_visit && <div className="text-equine-inkMuted" data-testid={`my-ledger-ask-after-visit-${grantId}`}>You can ask again after your next completed visit with this horse.</div>}
       {offer.can_ask && !open && (
-        <button type="button" className="text-sm text-equine-inkMuted underline min-h-11" onClick={() => setOpen(true)} data-testid={`my-ledger-ask-open-${grantId}`}>Ask for more time</button>
+        <button type="button" className="text-sm text-equine-inkMuted underline min-h-11" onClick={() => setOpen(true)} data-testid={`my-ledger-ask-open-${grantId}`}>Ask for More Time</button>
       )}
       {offer.can_ask && open && (
         <div className="space-y-2" data-testid={`my-ledger-ask-form-${grantId}`}>
@@ -801,7 +814,7 @@ function AskForTime({ grantId, offer, onChanged }) {
           <label className="block text-equine-inkMuted" htmlFor={`my-ledger-ask-note-${grantId}`}>Why (optional). The owner reads this.</label>
           <textarea id={`my-ledger-ask-note-${grantId}`} rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="my-ledger-ask-note" />
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={busy} onClick={send} className="btn-secondary min-h-11" data-testid="my-ledger-ask-send">Send the request</button>
+            <button type="button" disabled={busy} onClick={send} className="btn-secondary min-h-11" data-testid="my-ledger-ask-send">Send the Request</button>
             <button type="button" onClick={() => setOpen(false)} className="text-sm text-equine-inkMuted underline min-h-11">Cancel</button>
           </div>
         </div>
@@ -845,7 +858,7 @@ export function MyLedgerAccessCard({ className = "", askForTime = false }) {
               <span className="text-equine-ink">{g.horse?.name || g.horse_id} · {g.category_label}</span>
               {g.held_note
                 ? <span className="text-equine-inkMuted" role="status" data-testid={`my-ledger-grant-held-${g.id}`}>{g.held_note}</span>
-                : <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">open ledger view</InAppLink>}
+                : <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">Open Ledger View</InAppLink>}
             </div>
             {offers[g.id] && <AskForTime grantId={g.id} offer={offers[g.id]} onChanged={loadOffers} />}
           </li>

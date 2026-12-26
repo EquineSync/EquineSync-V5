@@ -102,8 +102,8 @@ const SENT_WORDS = {
 export const newKey = (action = "payout-hold") => `${action}-${globalThis.crypto?.randomUUID?.()
   || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 
-export const button = "px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px] disabled:opacity-50 aria-disabled:opacity-50";
-export const muted = "text-[12px] text-equine-inkMuted";
+export const button = "px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[14px] disabled:opacity-50 aria-disabled:opacity-50";
+export const muted = "text-[14px] text-equine-inkMuted";
 
 // `entry` is this account's kept state. `onEntry(account, patch)` changes it; `onAnswer(account, patch)` changes it and
 // has the account and the roster read again. `detail` is the account as last read, or null while it is being read or
@@ -214,21 +214,21 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
   const payload = kept.body ? JSON.parse(kept.body) : null;
   const nothingToHold = detail?.has_account === false && !open;  // what the server itself refuses a hold for
   return (
-    <section ref={section} className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-kyc-hold"
+    <section ref={section} className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-kyc-hold"
              aria-label={`Hold on new payments to ${name}`}>
-      <h2 ref={panel} tabIndex={-1} className="text-[13.5px] text-equinesync-graphite mb-1">Hold on new payments · {name}</h2>
+      <h2 ref={panel} tabIndex={-1} className="text-[14px] text-equinesync-graphite mb-1">Hold on new payments · {name}</h2>
       {allowed && (
         <p className={`${muted} mb-3`} data-testid="admin-billing-kyc-hold-means">
           A hold stops new payments to this payee. Money already collected still pays out. A payment page that is already open can still be paid.
         </p>
       )}
       {allowed && nothingToHold && (
-        <p className="text-[12.5px] text-equinesync-graphite/85" data-testid="admin-billing-kyc-hold-none">
+        <p className="text-[14px] text-equinesync-graphite/85" data-testid="admin-billing-kyc-hold-none">
           This payee has not started payment setup, so there is nothing to hold yet.
         </p>
       )}
       {allowed && !nothingToHold && verb === "lift" && hold && held && (
-        <p className="text-[12.5px] text-equinesync-graphite/85 mb-3" data-testid="admin-billing-kyc-hold-current">
+        <p className="text-[14px] text-equinesync-graphite/85 mb-3" data-testid="admin-billing-kyc-hold-current">
           {ended ? "A hold was in place" : "A hold is in place"}{hold.placed_at ? `, placed ${whenText(hold.placed_at)}` : ""}. {ended
             ? `It was due to end ${ended}. Open the account again to see it as it is now.`
             : hold.expires_at ? `It ends ${whenText(hold.expires_at)}.` : "It has no end date."} Reason: {hold.reason}
@@ -236,21 +236,21 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
       )}
       {allowed && !nothingToHold && verb && !confirming && (
         <form onSubmit={review} data-testid="admin-billing-kyc-hold-form">
-          <label className="block text-[12.5px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-hold-reason">
+          <label className="block text-[14px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-hold-reason">
             {verb === "hold" ? "Why place a hold (required, kept in the billing log)" : "Why lift the hold (required, kept in the billing log)"}
           </label>
           <input id="kyc-hold-reason" value={reason} onChange={(e) => edit({ reason: e.target.value })} maxLength={2000}
                  required data-testid="admin-billing-kyc-hold-reason"
-                 className="w-full border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px] mb-2" />
+                 className="w-full border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[14px] mb-2" />
           {verb === "hold" && (
             <>
-              <label className="block text-[12.5px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-hold-until">
+              <label className="block text-[14px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-hold-until">
                 End date (optional, your time). Leave it empty to keep the hold until someone lifts it.
               </label>
               <input id="kyc-hold-until" type="datetime-local" value={until} onChange={(e) => edit({ until: e.target.value })}
                      disabled={!detail} data-testid="admin-billing-kyc-hold-until"
                      aria-invalid={kept.badEnd} aria-describedby={kept.badEnd ? "kyc-hold-notice" : undefined}
-                     className="border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px] mb-2" />
+                     className="border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[14px] mb-2" />
             </>
           )}
           <div>
@@ -263,15 +263,15 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
       )}
       {allowed && !nothingToHold && confirming && payload && (
         <div role="group" aria-labelledby="kyc-hold-confirm" data-testid="admin-billing-kyc-hold-confirm">
-          <h3 id="kyc-hold-confirm" ref={heading} tabIndex={-1} className="text-[13.5px] text-equinesync-graphite mb-1">
+          <h3 id="kyc-hold-confirm" ref={heading} tabIndex={-1} className="text-[14px] text-equinesync-graphite mb-1">
             {verb === "hold" ? `Place a hold on ${name}?` : `Lift the hold on ${name}?`}
           </h3>
-          <p className="text-[12.5px] text-equinesync-graphite/85 mb-1">
+          <p className="text-[14px] text-equinesync-graphite/85 mb-1">
             {verb === "hold"
               ? `New payments to ${name} stop until ${payload.expires_at ? whenText(payload.expires_at) : "someone lifts the hold"}.`
               : `EquineSync stops refusing new payments to ${name}. Whether the payee can take them then depends on their Stripe account.`}
           </p>
-          <p className="text-[12.5px] text-equinesync-graphite/85 mb-2">Reason: {payload.reason}</p>
+          <p className="text-[14px] text-equinesync-graphite/85 mb-2">Reason: {payload.reason}</p>
           <div className="flex gap-2">
             {/* aria-disabled, not disabled: the keyboard stays on the button while its answer is awaited */}
             <button type="button" onClick={send} aria-disabled={waiting || undefined} className={button}
@@ -287,7 +287,7 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
           )}
         </div>
       )}
-      <div id="kyc-hold-notice" role="status" className="text-[12.5px] text-equinesync-graphite/85 mt-2" data-testid="admin-billing-kyc-hold-notice">
+      <div id="kyc-hold-notice" role="status" className="text-[14px] text-equinesync-graphite/85 mt-2" data-testid="admin-billing-kyc-hold-notice">
         {said}{said && kept.standing ? ` ${standingText({ verb, name, detail, failed, unknown: kept.unknown, canCheck: allowed })}` : ""}
       </div>
     </section>

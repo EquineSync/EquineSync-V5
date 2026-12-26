@@ -11,8 +11,8 @@ export const TONE = {
   // Approved palette only — see /admin/portal color guardrail.
   active:        "bg-equinesync-lilac/20 text-equinesync-graphite border-equinesync-lilac/40",
   pending:       "bg-equinesync-graphite/5 text-equinesync-graphite/80 border-equinesync-graphite/15",
-  rejected:      "bg-equinesync-slate text-equinesync-frost border-equinesync-slate",
-  suspended:     "bg-equinesync-slate text-equinesync-frost border-equinesync-slate",
+  rejected:      "bg-equinesync-slate text-equinesync-onAction border-equinesync-slate",
+  suspended:     "bg-equinesync-slate text-equinesync-onAction border-equinesync-slate",
   platform:      "bg-equinesync-lilac/40 text-equinesync-graphite border-equinesync-slate/30",
   muted:         "bg-equinesync-graphite/5 text-equinesync-graphite/70 border-equinesync-graphite/10",
 };
@@ -46,7 +46,7 @@ export default function UserStatusBadge({ value, kind = "status" }) {
   return (
     <span
       data-testid={`user-status-${kind}-${slug}`}
-      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] tracking-[0.16em] uppercase border ${TONE[tone]}`}
+      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[14px] tracking-[0.16em] uppercase border ${TONE[tone]}`}
     >
       {display}
     </span>
