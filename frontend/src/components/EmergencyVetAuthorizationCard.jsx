@@ -10,7 +10,7 @@ import { Card, StatusPill } from "./Primitives";
 import VetDisclaimerGate from "./VetDisclaimerGate";
 import { ProceduresFields, ProceduresView, procedureForm, withProcedures } from "./EmergencyProcedures";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[15px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-[15px]";
 // A site can briefly serve a newer frontend with the previous API. Its stale
 // shape includes the former owner's instructions; discard those before display or editing.
 export const effectiveAuthorization = a => {
@@ -140,7 +140,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   };
   // #1588: the record shows once the person has agreed to its disclaimer; until then its heading does, with Read and
   // Agree. Nothing opens over the owner's horse page by itself, so the rest of the page stays in use.
-  const heading = <div><div className="label-eyebrow mb-1">Emergency Vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>;
+  const heading = <div><div className="label-eyebrow mb-1">Emergency Vet</div><h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>;
   return (
     <VetDisclaimerGate testid="emergency-authorization-disclaimer" auto={false}
       frame={(inner) => <Card className={className} data-testid="emergency-authorization-gated">{heading}<div className="mt-3">{inner}</div></Card>}>
@@ -152,7 +152,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
       {!settled && <CareEditorStatus editor={editor} />}
       {!editing ? (
         <div className="mt-3 text-[15px]">
-          <div className="text-equine-ivory" data-testid="emergency-authorization-summary">{authorizationSummary(data)}</div>
+          <div className="text-equine-ink" data-testid="emergency-authorization-summary">{authorizationSummary(data)}</div>
           {data.preferred_vet && <div className="text-equine-inkMuted mt-1">Preferred vet: {data.preferred_vet}{data.preferred_vet_phone ? ` · ${data.preferred_vet_phone}` : ""}</div>}
           {data.notes && <div className="text-equine-inkMuted mt-1">{data.notes}</div>}
           {VET_LISTS.map((l) => (data[l.key]?.length ? (
@@ -169,11 +169,11 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
               Ownership changed on {fmtDate(data.owner_changed_at)}.
             </p>
           )}
-          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-sm !py-2 !px-3 mt-3">{data.set ? "Update" : "Set authorization"}</button>}
+          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-sm !py-2 !px-3 mt-3">{data.set ? "Update" : "Set Authorization"}</button>}
         </div>
       ) : (
         <form onSubmit={save} className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="emergency-authorization-form">
-          <label className="flex items-center gap-2 text-[15px] text-equine-ivory md:col-span-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.authorized} onChange={(e) => setForm({ ...form, authorized: e.target.checked })} data-testid="emergency-authorization-authorized" /> The barn may authorize emergency treatment before reaching me</label>
+          <label className="flex items-center gap-2 text-[15px] text-equine-ink md:col-span-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.authorized} onChange={(e) => setForm({ ...form, authorized: e.target.checked })} data-testid="emergency-authorization-authorized" /> The barn may authorize emergency treatment before reaching me</label>
           <label className="block"><div className="label-eyebrow mb-1.5">Up to (USD)</div><input disabled={editor.busy || editor.pending || editor.locked} type="text" inputMode="decimal" value={form.max_amount} onChange={(e) => setForm({ ...form, max_amount: e.target.value })} data-testid="emergency-authorization-amount" className={input} /></label>
           <label className="flex items-end gap-2 text-sm text-equine-inkMuted pb-3"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.call_owner_first} onChange={(e) => setForm({ ...form, call_owner_first: e.target.checked })} data-testid="emergency-authorization-call-first" /> Try to reach me first</label>
           <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Conditions</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.conditions} onChange={(e) => setForm({ ...form, conditions: e.target.value })} placeholder="e.g. colic or laceration; no surgery without me" data-testid="emergency-authorization-conditions" className={input} /></label>
@@ -184,7 +184,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
               <legend className="label-eyebrow mb-1.5">Where your barn and your trainer both have an emergency care clause for this horse, which applies?</legend>
               <div className="flex flex-wrap gap-4">
                 {[["trainer", "The trainer's"], ["barn", "The barn's"]].map(([value, text]) => (
-                  <label key={value} className="flex items-center gap-2 text-[15px] text-equine-ivory">
+                  <label key={value} className="flex items-center gap-2 text-[15px] text-equine-ink">
                     <input disabled={editor.busy || editor.pending || editor.locked} type="radio" name="clause_applies" checked={form.clause_applies === value}
                       onChange={() => setForm({ ...form, clause_applies: value })} data-testid={`emergency-authorization-clause-${value}`} /> {text}
                   </label>

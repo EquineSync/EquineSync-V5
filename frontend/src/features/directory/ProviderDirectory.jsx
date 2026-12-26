@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { activeBarn, api, fmtDate } from "../../lib/api";
 import { Card, PageHeader, StatusPill } from "../../components/Primitives";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { CATEGORIES, CATEGORY_LABEL, FIELDS, MY_REVIEWS, REVIEW_STATUS, SEARCH, identityKey, labelOf, refusal, sharedWords, switchedOff, valueWords } from "./directoryShared";
+import { shareHref } from "./SharedListing";
 
 // FF-27-R004, R005: search the provider directory and leave a held review. GET /directory/providers answers 404
 // while PROVIDER_FEATURES omits `directory`, so the page shows nothing until it answers; the review parts show only
@@ -18,11 +20,21 @@ const ORDERING_WORDS = "Every listing that matches the filters is shown in the s
 const NO_FILTERS = { category: "", state: "" };
 const EMPTY_REVIEW = { rating: "", text: "" };
 const SHOWN = FIELDS.filter((field) => field.name !== "display_name");
+// FF-27-R002 (the founder, 24 Dec 2026): a listing's badge shows only credentials a platform reviewer checked, as
+// GET /directory/providers gives them (core/provider_directory.py reviewed_credentials). A result without the field is
+// an older server's and shows no badge.
+const BADGE_WORDS = "A credential shows on a listing only after a platform reviewer checked it against the licensing authority. A credential a provider only claimed isn't shown.";
+const badgesOf = (item) => (Array.isArray(item?.reviewed_credentials) ? item.reviewed_credentials : [])
+  .filter((badge) => badge && typeof badge === "object" && typeof badge.label === "string" && badge.label.trim());
+const badgeWords = (badge) => {
+  const place = typeof badge.jurisdiction === "string" && badge.jurisdiction.trim() ? `, ${badge.jurisdiction.trim().toUpperCase()}` : "";
+  return `Reviewed: ${badge.label.trim()}${place}${badge.restricted === true ? ", with restrictions" : ""}`;
+};
 
 // A person, barn or role change remounts the page, so it reads afresh (useOperationalContext seals it otherwise).
 export default function ProviderDirectory() {
   const { user } = useAuth() || {};
-  return <DirectorySearch key={identityKey(user, activeBarn?.get?.())} />;
+  return <DirectorySearch key={identityKey(user, activeBarn?.get?.())} role={user?.role} />;
 }
 
 function Website({ value }) {
@@ -30,7 +42,7 @@ function Website({ value }) {
   return <a href={value} target="_blank" rel="noopener noreferrer" className="underline break-all">{value}</a>;
 }
 
-function DirectorySearch() {
+function DirectorySearch({ role }) {
   const [answer, setAnswer] = useState(null);
   const [available, setAvailable] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -49,7 +61,7 @@ function DirectorySearch() {
   const loaded = useRef(false);          // the page shows only after the search has answered once
   const reviewsLoaded = useRef(false);   // the review parts show only after the author's list has answered once
   const latest = useRef(0);              // only the newest search may fill the list
-  const tried = useRef({ wanted: NO_FILTERS, after: null });   // what "Try again" asks for: the search that failed
+  const tried = useRef({ wanted: NO_FILTERS, after: null });   // what "Try Again" asks for: the search that failed
   const reviewBusy = useRef(false);
   const { capture, requestConfig } = useOperationalContext(() => {
     setAnswer(null); setAvailable(false); loaded.current = false; reviewsLoaded.current = false; setReviewsOn(false);
@@ -76,13 +88,15 @@ function DirectorySearch() {
         items: after && before ? [...before.items, ...data.items] : data.items,
         ordering: data.ordering,
         next: typeof data.next === "string" && data.next ? data.next : null,
+        // FF-27 D5 (PROVIDER_FEATURES=directory_shares): said only to someone who can start a message.
+        canShare: data.can_share === true,
       }));
       setNames((before) => ({ ...before, ...Object.fromEntries(data.items.map((item) => [item.listing_id, item.display_name])) }));
     } catch (error) {
       if (!current() || ticket !== latest.current) return;
       if (!loaded.current) return;   // a failed first search says nothing about the switch
       if (switchedOff(error)) { loaded.current = false; setAvailable(false); return; }
-      // A refusal of these filters: "Try again" would only repeat them, so it goes, and the server's words show.
+      // A refusal of these filters: "Try Again" would only repeat them, so it goes, and the server's words show.
       if (error?.response?.status === 422) { setFailed(false); setNotice(refusal(error, "Check the filters and search again.")); return; }
       setNotice(null);   // an earlier refusal's words do not belong beside a search that failed
       setFailed(true);
@@ -143,8 +157,8 @@ function DirectorySearch() {
   return (
     <div data-testid="provider-directory-page">
       <PageHeader
-        eyebrow="Provider directory"
-        title="Find a provider"
+        eyebrow="Provider Directory"
+        title="Find a Provider"
         subtitle="Vets, farriers and other providers who chose to list themselves. Each listing shows only what the provider made public, after a platform reviewer published it."
       />
 
@@ -171,9 +185,12 @@ function DirectorySearch() {
       </Card>
 
       <p className={`${SMALL} mb-4`} data-testid="directory-ordering">{ordering}</p>
+      {items.some((item) => Array.isArray(item?.reviewed_credentials)) && (
+        <p className={`${SMALL} mb-4`} data-testid="directory-badge-words">{BADGE_WORDS}</p>
+      )}
       {failed && (
         <p className="text-sm text-equine-clay mb-4" data-testid="directory-failed">
-          The directory could not be searched. <button type="button" className="underline" onClick={() => search(tried.current.wanted, tried.current.after)}>Try again</button>
+          The directory could not be searched. <button type="button" className="underline" onClick={() => search(tried.current.wanted, tried.current.after)}>Try Again</button>
         </p>
       )}
 
@@ -195,6 +212,13 @@ function DirectorySearch() {
                   <h2 className="font-display text-2xl text-equine-ink break-words">{valueWords(item.display_name)}</h2>
                   <span className={SMALL}>{CATEGORY_LABEL[item.category] || "Unknown"}</span>
                 </div>
+                {badgesOf(item).length > 0 && (
+                  <ul className="flex flex-wrap gap-2 mt-2" aria-label="Reviewed credentials" data-testid={`directory-result-${item.listing_id}-credentials`}>
+                    {badgesOf(item).map((badge, index) => (
+                      <li key={`${badge.kind}-${badge.jurisdiction}-${index}`}><StatusPill tone="success">{badgeWords(badge)}</StatusPill></li>
+                    ))}
+                  </ul>
+                )}
                 <dl className="grid gap-1 mt-3">
                   {SHOWN.map((field) => (
                     <div key={field.name} className="text-sm break-words">
@@ -213,10 +237,15 @@ function DirectorySearch() {
                     </dd>
                   </div>
                 </dl>
+                {answer.canShare && (
+                  <Link to={shareHref(item.listing_id, role)} state={{ sharedListing: item }} data-testid={`directory-share-${item.listing_id}`}
+                    aria-label={`Share ${valueWords(item.display_name)} in a message`}
+                    className="inline-flex items-center min-h-[44px] mt-2 mr-4 text-sm underline text-equine-ink">Share</Link>
+                )}
                 {reviewsOn && reviewing !== item.listing_id && (
                   <button type="button" className="text-sm underline text-equine-inkMuted mt-3" disabled={reviewWorking}
                     onClick={() => openReview(item.listing_id)} data-testid={`directory-review-open-${item.listing_id}`}>
-                    Leave a review
+                    Leave a Review
                   </button>
                 )}
                 {reviewsOn && reviewing === item.listing_id && (
@@ -239,7 +268,7 @@ function DirectorySearch() {
                     {reviewNotice && <p className="text-sm text-equine-clay" role="status" data-testid="directory-review-notice">{reviewNotice}</p>}
                     <div className="flex gap-3 items-center">
                       <button type="submit" className="btn-primary" disabled={!review.rating || reviewWorking} data-testid={`directory-review-send-${item.listing_id}`}>
-                        {reviewWorking ? "Saving..." : "Save review"}
+                        {reviewWorking ? "Saving..." : "Save Review"}
                       </button>
                       <button type="button" className="text-sm underline text-equine-inkMuted" disabled={reviewWorking} onClick={() => setReviewing(null)}>Cancel</button>
                     </div>
@@ -252,20 +281,20 @@ function DirectorySearch() {
       )}
       {answer.next && (
         <button type="button" className="btn-secondary mb-8" disabled={more} onClick={() => search(applied, answer.next)} data-testid="directory-more">
-          {more ? "Loading..." : "Show more"}
+          {more ? "Loading..." : "Show More"}
         </button>
       )}
       {!answer.next && items.length > 0 && <p className={`${SMALL} mb-8`} data-testid="directory-end">That is every listing that matches.</p>}
 
       {reviewsOn && (
         <Card hover={false} className="mb-10" data-testid="directory-my-reviews">
-          <h2 className="font-display text-2xl text-equine-ink">Your reviews</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Your Reviews</h2>
           <p className={`${SMALL} mt-1 mb-4`}>
             Reviews are not published, and no ratings or averages are shown in search. Each review you leave is held.
           </p>
           {mineFailed && (
             <p className="text-sm text-equine-clay mb-3" data-testid="directory-my-reviews-failed">
-              Your reviews could not be loaded. <button type="button" className="underline" onClick={loadMine}>Try again</button>
+              Your reviews could not be loaded. <button type="button" className="underline" onClick={loadMine}>Try Again</button>
             </p>
           )}
           {mine && mine.length === 0 && <p className={SMALL} data-testid="directory-my-reviews-empty">You have not left a review.</p>}

@@ -214,7 +214,7 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
   const payload = kept.body ? JSON.parse(kept.body) : null;
   const nothingToHold = detail?.has_account === false && !open;  // what the server itself refuses a hold for
   return (
-    <section ref={section} className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-kyc-hold"
+    <section ref={section} className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-kyc-hold"
              aria-label={`Hold on new payments to ${name}`}>
       <h2 ref={panel} tabIndex={-1} className="text-[14px] text-equinesync-graphite mb-1">Hold on new payments · {name}</h2>
       {allowed && (

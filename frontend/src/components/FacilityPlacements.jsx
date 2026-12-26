@@ -35,12 +35,12 @@ export default function FacilityPlacements({ board, reload }) {
     } finally { setSaving(false); }
   }
   return <Card hover={false} className="mb-6 space-y-3">
-    <h2 className="font-display text-xl">Planned occupancy</h2>
+    <h2 className="font-display text-xl">Planned Occupancy</h2>
     <p>As of {new Date(board.at).toLocaleString()}. Earlier records without a dated approval are unverified.</p>
     {board.locations.map((r) => <p key={r.location_id}>{r.location} · {r.approved} approved · {r.pending} pending{!r.complete && " · Incomplete records"}</p>)}
     {!board.locations.length && <p>No dated placements are visible.</p>}
-    {board.actual && <section aria-label="Recorded occupancy">
-      <h2 className="font-display text-xl">Recorded occupancy</h2>
+    {board.actual && <section aria-label="Recorded Occupancy">
+      <h2 className="font-display text-xl">Recorded Occupancy</h2>
       {board.actual.locations.map(r => <p key={r.location}>{r.location} · {r.horses} recorded</p>)}
       {!board.actual.locations.length && <p>No current location confirmed.</p>}
       <p>Location unknown · {board.actual.unknown} · Stale · {board.actual.stale} · Recorded away · {board.actual.away}</p>
@@ -56,7 +56,7 @@ export default function FacilityPlacements({ board, reload }) {
         {board.places.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
       <label>Start with time zone <input {...field("start")} placeholder="2027-02-01T08:00:00-06:00" /></label>
       <label>End with time zone <input {...field("end")} placeholder="2027-02-01T09:00:00-06:00" /></label>
-      <button type="submit" className="btn-primary">Save placement</button>
+      <button type="submit" className="btn-primary">Save Placement</button>
     </fieldset></form>}
     {message && <p role="status">{message}</p>}
   </Card>;

@@ -51,7 +51,7 @@ test('wizard navigation retains private work with no domain submission', async (
   render(view(Onboarding, '/setup/facility')); await userEvent.type(await screen.findByLabelText('barn raw'), 'Unfinished barn');
   await userEvent.click(screen.getByTestId('step-nav-locations')); await screen.findByRole('alertdialog'); expect(screen.queryByLabelText('locations raw')).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: 'Stay' })); expect(screen.getByLabelText('barn raw')).toHaveValue('Unfinished barn');
-  await userEvent.click(screen.getByTestId('step-nav-locations')); await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+  await userEvent.click(screen.getByTestId('step-nav-locations')); await userEvent.click(screen.getByRole('button', { name: 'Save Draft' }));
   await screen.findByLabelText('locations raw'); expect(mockPreserve).toHaveBeenCalledTimes(1); expect(api.post).not.toHaveBeenCalled();
 });
 // FF-05-R005 (R005-B): the guide's link to Bulk Import is router navigation, so leaving Setup with unsaved input asks first.
@@ -61,18 +61,18 @@ test('the guide link to Bulk Import leaves Setup only through the unsaved-input 
   await userEvent.type(await screen.findByLabelText('barn raw'), 'Unfinished barn');
   await waitFor(() => expect(api.patch).toHaveBeenCalled());                   // typing marks the barn step in progress (Setup's own behaviour)
   const progressWrites = api.patch.mock.calls.length;
-  await userEvent.click(screen.getByRole('link', { name: 'Open bulk import' })); await screen.findByRole('alertdialog');
+  await userEvent.click(screen.getByRole('link', { name: 'Open Bulk Import' })); await screen.findByRole('alertdialog');
   expect(screen.getByTestId('where')).toHaveTextContent(/^\/setup\/facility$/);
   await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
   expect(screen.getByLabelText('barn raw')).toHaveValue('Unfinished barn'); expect(screen.getByTestId('where')).toHaveTextContent(/^\/setup\/facility$/);
-  await userEvent.click(screen.getByRole('link', { name: 'Open bulk import' })); await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+  await userEvent.click(screen.getByRole('link', { name: 'Open Bulk Import' })); await userEvent.click(screen.getByRole('button', { name: 'Save Draft' }));
   await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/settings\/import$/));
   expect(mockPreserve).toHaveBeenCalledTimes(1); expect(api.post).not.toHaveBeenCalled();
   expect(api.patch).toHaveBeenCalledTimes(progressWrites);                     // the link itself writes nothing
 });
 test('same generic component remounts across kinds after guarded leave', async () => {
   render(view(Onboarding, '/setup/facility?step=locations')); await userEvent.type(await screen.findByLabelText('locations raw'), 'Pasture A');
-  await userEvent.click(screen.getByTestId('step-nav-inventory')); await userEvent.click(screen.getByRole('button', { name: 'Save draft' })); expect(await screen.findByLabelText('inventory raw')).toHaveValue('');
+  await userEvent.click(screen.getByTestId('step-nav-inventory')); await userEvent.click(screen.getByRole('button', { name: 'Save Draft' })); expect(await screen.findByLabelText('inventory raw')).toHaveValue('');
 });
 test('a same-path contextual setup link selects the requested editor', async () => {
   function ContextualLink() { const navigate = useNavigate(); return <button onClick={() => navigate('/setup/facility?step=owners')}>Open owner setup</button>; }
@@ -102,11 +102,11 @@ test('account and facility change remounts raw inputs and pins new requests', as
 test('bulk import resumes exact kind and guards kind switching', async () => {
   render(view(BulkImport, '/settings/import?kind=inventory')); await userEvent.type(await screen.findByLabelText('inventory raw'), 'Raw CSV');
   await userEvent.selectOptions(screen.getByTestId('bulk-import-kind'), 'owners'); await screen.findByRole('alertdialog'); expect(screen.getByTestId('bulk-import-kind')).toHaveValue('inventory');
-  await userEvent.click(screen.getByRole('button', { name: 'Save draft' })); expect(await screen.findByLabelText('owners raw')).toHaveValue(''); expect(api.post).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole('button', { name: 'Save Draft' })); expect(await screen.findByLabelText('owners raw')).toHaveValue(''); expect(api.post).not.toHaveBeenCalled();
 });
 test('bulk import keeps current kind when preservation fails and reports partial counts', async () => {
   mockPreserve.mockRejectedValue(new Error('disk unavailable')); render(view(BulkImport, '/settings/import?kind=owners')); await userEvent.type(await screen.findByLabelText('owners raw'), 'CSV input');
-  await userEvent.selectOptions(screen.getByTestId('bulk-import-kind'), 'inventory'); await userEvent.click(screen.getByRole('button', { name: 'Save draft' })); await screen.findByRole('alert'); expect(screen.getByTestId('bulk-import-kind')).toHaveValue('owners');
+  await userEvent.selectOptions(screen.getByTestId('bulk-import-kind'), 'inventory'); await userEvent.click(screen.getByRole('button', { name: 'Save Draft' })); await screen.findByRole('alert'); expect(screen.getByTestId('bulk-import-kind')).toHaveValue('owners');
   await userEvent.click(screen.getByRole('button', { name: 'Stay' })); await userEvent.click(screen.getByRole('button', { name: 'Report partial result' })); expect(screen.getByTestId('bulk-import-result')).toHaveTextContent('2 unresolved errors'); expect(screen.getByTestId('bulk-import-result')).toHaveTextContent('Partial import');
 });
 test('already active bulk recurring import stays available and clears on lock', async () => {

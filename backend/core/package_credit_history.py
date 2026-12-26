@@ -19,6 +19,9 @@ A purchase older than that record spent some credits with no use listed. Those a
 are listed than the purchase spent, ``credit_uses`` is null instead: no screen shows a history that disagrees with
 the purchase.
 
+Each purchase also lists ``credit_removals``: credits its trainer removed, with the reason the buyer reads
+(FF-14-R007 b, core/package_credit_removal). A removed credit is taken out, like a refunded one: never an unlisted use.
+
 Shown while TRAINING_FEATURES names ``packages``. Read only. A failed read raises, so no list shows a history with
 lessons missing from it.
 """
@@ -48,10 +51,10 @@ def _returned_to(row: Dict[str, Any], entry: Dict[str, Any]) -> Optional[str]:
 # pending, or whose payment failed before it was given them, used none.
 ISSUED = frozenset({"active", "depleted", "refunded"})
 # What is not spent: the credits left, read as stored (a purchase without that count can't say what it spent), and
-# those taken out: refunded, or at expiry (forfeited, or owed as a refund). Those were added later, so a purchase
-# without one never had any.
+# those taken out: refunded, at expiry (forfeited, or owed as a refund) or removed by the trainer. Those were added
+# later, so a purchase without one never had any.
 LEFT = "lesson_credits_remaining"
-TAKEN_OUT = ("refunded_credits", "forfeited_credits", "refund_due_credits")
+TAKEN_OUT = ("refunded_credits", "forfeited_credits", "refund_due_credits", "removed_credits")
 
 
 def unlisted_credits(row: Dict[str, Any], uses: List[Dict[str, Any]]) -> Optional[int]:
@@ -78,7 +81,7 @@ async def with_credit_uses(db, rows: List[Dict[str, Any]], *, zones: bool = Fals
     ``barn_timezone``, for a list that spans barns (a trainer's)."""
     if not on():
         return rows
-    from core import barn_clock
+    from core import barn_clock, package_credit_removal
     wanted: Dict[Optional[str], set] = {}
     for row in rows:
         for entry in _entries(row):
@@ -102,6 +105,7 @@ async def with_credit_uses(db, rows: List[Dict[str, Any]], *, zones: bool = Fals
         uses.sort(key=lambda use: str(use["used_at"] or ""))
         unlisted = unlisted_credits(row, uses)
         out.append({**row, "credit_uses": uses if unlisted is not None else None,
+                    "credit_removals": package_credit_removal.removals(row),
                     **({"unlisted_credits": unlisted} if unlisted else {}),
                     **({"barn_timezone": names[row.get("barn_id")]} if zones else {})})
     return out

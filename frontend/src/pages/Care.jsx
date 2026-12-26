@@ -9,7 +9,7 @@ import useCareRead from "../hooks/useCareRead";
 import { Card, PageHeader } from "../components/Primitives";
 import UnavailableState from "../components/UnavailableState";
 
-const VIEWS = [["horse", "By horse"], ["location", "By location"], ["assignee", "By person"]];
+const VIEWS = [["horse", "By Horse"], ["location", "By Location"], ["assignee", "By Person"]];
 const STATUS = { completed: "Done", skipped: "Not done", overdue: "Overdue", due: "Due", scheduled: "Scheduled",
   in_progress: "In progress", cancelled: "Cancelled" };
 const words = (code) => String(code || "").replace(/_/g, " ");
@@ -75,7 +75,7 @@ export default function Care() {
                                                           className="ml-2 bg-transparent border rounded px-2 py-1" data-testid="care-day" /></label>
       </div>
       {state.failed === "error" && <Card hover={false}><p role="status" className="text-sm">Care work could not be loaded.</p>
-        <button type="button" className="btn-secondary mt-2" onClick={load}>Try again</button></Card>}
+        <button type="button" className="btn-secondary mt-2" onClick={load}>Try Again</button></Card>}
       {(!data || stale) && !state.failed && <div className="text-equine-inkMuted" role="status" data-testid="care-loading">Loading…</div>}
       {data && data.location_basis && current === "location" && <p className="text-sm text-equine-inkMuted mb-2">Grouped by the {data.location_basis}.</p>}
       {data && data.groups.length === 0 && <Card hover={false}><p className="text-sm" role="status">No care work is scheduled for this day.</p></Card>}
@@ -83,7 +83,7 @@ export default function Care() {
         {(data?.groups || []).map((g) => (
           <Card key={g.key} hover={false} data-testid={`care-group-${g.key}`}>
             <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
-              <h2 className="font-display text-xl text-equine-ivory">{g.label}</h2>
+              <h2 className="font-display text-xl text-equine-ink">{g.label}</h2>
               {g.horse_id && (
                 <span className="flex gap-3 text-sm">
                   <Link to={`/horses/${encodeURIComponent(g.horse_id)}?tab=care#care-plan`} data-testid={`care-plan-link-${g.horse_id}`}>Care plan</Link>
@@ -95,7 +95,7 @@ export default function Care() {
               {g.occurrence_ids.map((id) => data.occurrences[id]).filter(Boolean).map((o) => (
                 <li key={o.id} className="py-1.5 flex flex-wrap gap-x-3" data-testid={`care-occurrence-${o.id}`}>
                   <span className="text-equine-inkMuted w-16">{o.scheduled_at ? fmtTime(o.scheduled_at) : ""}</span>
-                  <span className="text-equine-ivory">{o.title || words(o.category)}</span>
+                  <span className="text-equine-ink">{o.title || words(o.category)}</span>
                   <span className="text-equine-inkMuted">{STATUS[o.status] || words(o.status)}{o.outcome && o.outcome !== "done" ? ` · ${words(o.outcome)}` : ""}</span>
                   {!g.horse_id && (o.linked_horse_ids || []).filter((hid) => names[hid]).map((hid) => (
                     <span key={hid} className="basis-full sm:basis-auto">

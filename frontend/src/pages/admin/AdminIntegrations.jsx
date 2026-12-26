@@ -94,7 +94,7 @@ const Card = ({ row, onOpen }) => (
     type="button"
     onClick={() => onOpen(row)}
     data-testid={`admin-integration-card-${row.slug}`}
-    className="text-left rounded-2xl border border-equinesync-graphite/10 bg-white p-6 hover:border-equinesync-graphite/25 transition-colors w-full"
+    className="text-left rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-6 hover:border-equinesync-graphite/25 transition-colors w-full"
   >
     <div className="flex items-start justify-between">
       <div>
@@ -207,7 +207,7 @@ export default function AdminIntegrations() {
       {err && (
         <div
           data-testid="admin-integrations-error"
-          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
+          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
         >
           <span className="inline-flex items-center gap-2">
             <AlertOctagon className="w-3.5 h-3.5" /> {err}
@@ -217,14 +217,14 @@ export default function AdminIntegrations() {
 
       {loading ? (
         <div
-          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[14px] text-equinesync-graphite/70"
+          className="rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-10 text-center text-[14px] text-equinesync-graphite/70"
           data-testid="admin-integrations-loading"
         >
           Loading integrations…
         </div>
       ) : (items && items.length === 0) ? (
         <div
-          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[14px] text-equinesync-graphite/70"
+          className="rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-10 text-center text-[14px] text-equinesync-graphite/70"
           data-testid="admin-integrations-empty"
         >
           <Plug className="w-5 h-5 mx-auto mb-3 text-equinesync-slate" />

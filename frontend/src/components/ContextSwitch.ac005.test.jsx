@@ -175,23 +175,23 @@ test("AC005, revoked at the refresh: Oak is refused before anything is asked; th
   expect(screen.getByRole("button", { name: "Open profile menu" })).toHaveTextContent("trainer · Cedar Barn");
 });
 
-test("AC005, revoked after the refresh: Save draft keeps a private Cedar draft, Oak is refused after the reload, nothing is submitted, and the note comes back in Cedar", async () => {
+test("AC005, revoked after the refresh: Save Draft keeps a private Cedar draft, Oak is refused after the reload, nothing is submitted, and the note comes back in Cedar", async () => {
   // Oak is still listed when the menu refreshes; the membership ends before the reloaded app reaches the server.
   // Until the reload, any request through the app's own client is recorded (and answered with nothing).
   const appCalls = [];
   api.defaults.adapter = async (config) => { appCalls.push({ method: config.method, url: config.url }); return { status: 200, statusText: "OK", headers: {}, config, data: null }; };
   mount();
   const interaction = await chooseOak();
-  const dialog = await screen.findByRole("alertdialog", { name: "Keep your input" });
+  const dialog = await screen.findByRole("alertdialog", { name: "Keep Your Input" });
   expect(dialog).toHaveTextContent("Cedar task has input to preserve. Saving a private draft does not submit or send anything.");
   expect([...dialog.querySelectorAll("button")].map((button) => button.textContent))
-    .toEqual(["Save draft", "Submit changes", "Delete draft", "Stay"]);
-  // Preserve by default: the first, focused choice is Save draft.
-  expect(screen.getByRole("button", { name: "Save draft" })).toHaveFocus();
+    .toEqual(["Save Draft", "Submit Changes", "Delete Draft", "Stay"]);
+  // Preserve by default: the first, focused choice is Save Draft.
+  expect(screen.getByRole("button", { name: "Save Draft" })).toHaveFocus();
   expect(activeBarn.get()).toBe("cedar");
   expect(window.location.assign).not.toHaveBeenCalled();
 
-  await interaction.click(screen.getByRole("button", { name: "Save draft" }));
+  await interaction.click(screen.getByRole("button", { name: "Save Draft" }));
   await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("/dashboard"));
   expect(editor.flush).toHaveBeenCalledTimes(1);
   expect(editor.submit).not.toHaveBeenCalled();
@@ -230,7 +230,7 @@ test.each([["Stay", (i) => i.click(screen.getByRole("button", { name: "Stay" }))
   "AC005: %s keeps Cedar and the note as typed, with nothing saved, submitted or deleted", async (_name, leave) => {
     mount();
     const interaction = await chooseOak();
-    await screen.findByRole("alertdialog", { name: "Keep your input" });
+    await screen.findByRole("alertdialog", { name: "Keep Your Input" });
     await leave(interaction);
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     nothingSaved();

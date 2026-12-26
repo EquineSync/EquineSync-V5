@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { api } from "../lib/api";
 import { refusalWords } from "../lib/refusalWords";
+import { Link, useInRouterContext } from "react-router-dom";
+import { ROLE_GROUPS, canAccessRole } from "../lib/permissions";
+import { PROFILE_READERS, riderProfilePath } from "../lib/riderProfiles";
 
 function contact(row, openingId, state) {
   if (!row?.id || row.opening_id !== openingId || row.state !== state || typeof row.contact_name !== "string") {
@@ -25,6 +28,27 @@ const writeCopy = {
 // The guardian step stays until someone confirms it isn't needed, as for a rider whose adulthood isn't recorded.
 const stepLabels = new Map([["agreement", "Agreement to sign"], ["guardian", "Guardian or adult age to confirm"],
   ["payer", "Payer to set up"]]);
+
+// FF-46-R004: where staff do each step, as a link under it named as that page's menu entry (lib/roleNavigation.js),
+// shown only to someone that page's route admits (App.js), so a link never opens a refusal. Two of App.js's lists are written there in place, so they are repeated here:
+// /riders is BN17D_DIRECT_ROUTE_ROLES.facilityDirectory, and /billing/responsibilities is written on its route.
+// Nothing here clears a step: each belongs to its own workflow (core/service_openings.py), and the list says so.
+const RIDERS_ROLES = ["admin", "barn_owner"];
+const BILLING_RESPONSIBILITY_ROLES = ["admin", "barn_owner", "barn_manager"];
+const stepLink = (step, row) => {
+  if (step === "agreement") return { label: "Forms & Signatures", to: "/forms-signatures", roles: ROLE_GROUPS.documents };
+  if (step === "guardian") {
+    return row.riderId ? { label: "Rider Profile", to: riderProfilePath(row.riderId), roles: PROFILE_READERS }
+      : { label: "Riders", to: "/riders", roles: RIDERS_ROLES };
+  }
+  if (step === "payer") return { label: "Who Pays", to: "/billing/responsibilities", roles: BILLING_RESPONSIBILITY_ROLES };
+  return null;
+};
+// In a router a Link; outside one (a test rendering the panel alone), a plain address.
+function StepLink({ to, label }) {
+  const routed = useInRouterContext();
+  return routed ? <Link className="underline" to={to}>{label}</Link> : <a className="underline" href={to}>{label}</a>;
+}
 
 // Live while the server said so, counted down from the moment the read was sent. Two clocks count: the page's own
 // timer, which a device clock set wrong does not move but which can stop while the device sleeps, and the device clock,
@@ -51,7 +75,7 @@ const lapsedWords = { answer: "Refresh offers to check whether this offer can st
   withdraw: "Refresh offers to check whether this offer is still live." };
 
 export default function ServiceOpeningOffers({ opening, onWritingChange, onAvailability }) {
-  const { barnId, requestConfig, capture, locked } = useOperationalContext();
+  const { user, barnId, requestConfig, capture, locked } = useOperationalContext();
   const { id, service, label } = opening;
   const path = "/service-openings/" + encodeURIComponent(id);
   const [detail, setDetail] = useState(null);
@@ -115,6 +139,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
           .map(row => ({
             ...contact(row, id, row.state), state: row.state,
             steps: row.state === "accepted_pending_steps" ? row.acceptance?.pending_steps : null,
+            riderId: typeof row.rider_id === "string" && row.rider_id ? row.rider_id : null,
             exceptionReason: row.offer?.exception_reason,
             deadline: row.offer?.deadline ? new Date(row.offer.deadline).toISOString() : null,
             secondsLeft: row.offer_seconds_left === null ? null
@@ -290,8 +315,13 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                     <>
                       <p>Pending steps</p>
                       <ul aria-label="Pending steps" className="list-inside list-disc">
-                        {row.steps.map(step => <li key={step}>{stepLabels.get(step) || "Another step"}</li>)}
+                        {row.steps.map(step => {
+                          const link = stepLink(step, row);
+                          return <li key={step}><span>{stepLabels.get(step) || "Another step"}</span>
+                            {link && canAccessRole(user, link.roles) && <> · <StepLink to={link.to} label={link.label} /></>}</li>;
+                        })}
                       </ul>
+                      <p className="text-sm text-equine-inkMuted">Each step is done on its own page. This list doesn't change when a step is done there.</p>
                     </>
                   )}
                   {canOffer && row.state === "expired" && !exception && (

@@ -10,7 +10,7 @@ export function CorrectionLineage({ versions, correctedAt, formatTime, testId })
     <div className="mt-2 text-sm" data-testid={testId}>
       <span>Corrected{correctedAt ? ` ${formatTime(correctedAt)}` : ""} · version {versions.length}</span>
       <button type="button" className="ml-2 underline min-h-11 sm:min-h-0" aria-expanded={open} onClick={() => setOpen(value => !value)}>
-        {open ? "Hide earlier versions" : earlier.length === 1 ? "Show original" : "Show earlier versions"}
+        {open ? "Hide Earlier Versions" : earlier.length === 1 ? "Show Original" : "Show Earlier Versions"}
       </button>
       {open && (
         <ol className="mt-2 space-y-2 border-l pl-3">
@@ -74,7 +74,7 @@ export function MessageCorrectionEditor({ message, post, onSaved, onStale, onCan
       <p className="text-sm">Recipients see that the message was corrected and can read the original. Correcting it does not approve or change anything the message is about.</p>
       {error && <p role="alert" className="text-sm">{error}</p>}
       <div className="flex gap-2">
-        <button className="btn-primary text-sm !py-1.5 !px-3 disabled:opacity-50" disabled={busy || unchanged}>{busy ? "Saving…" : "Save correction"}</button>
+        <button className="btn-primary text-sm !py-1.5 !px-3 disabled:opacity-50" disabled={busy || unchanged}>{busy ? "Saving…" : "Save Correction"}</button>
         <button type="button" className="btn-secondary text-sm !py-1.5 !px-3" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </form>
