@@ -17,6 +17,7 @@ import pytest
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
+from core import care_dose_outcomes as doses
 from core import care_task_outcomes as outcomes
 from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
 from task_engine import CompleteBody, TaskEngine
@@ -274,6 +275,33 @@ def test_a_resend_that_loses_the_insert_race_still_finishes_the_record(monkeypat
     assert (_task(db)["status"], _task(db)["client_completion_id"]) == ("completed", "groom-feed-0041")
     assert answer["task"]["status"] == "completed"
     assert _events(db) == [("task.completed", "evt_first-attempt-row", "first-attempt-row")]
+
+
+def test_a_resend_that_loses_the_insert_race_tells_whoever_a_dose_error_missed(monkeypatch):
+    """The first attempt stores a medication error, then dies before its notices; the resend that finds its key taken
+    has C58 tell them, about the stored record, once (as a resend found by the lookup does)."""
+    monkeypatch.setenv(doses.ENV, "1")
+    db = _seeded_db()
+    rows, real = db.task_completions, db.task_completions.insert_one
+    first, told = {}, []
+
+    async def insert_one(doc, session=None):
+        if not first:   # the first attempt stores the same key a moment earlier, then dies before its notices
+            first.update({**doc, "id": "first-attempt-row"})
+            await real(dict(first))
+        return await real(doc, session=session)
+
+    async def tell(db_, task, completion, user):   # C58's own step: who is told, each once, by the notice's id
+        told.append((task["id"], completion["id"], completion["outcome"]))
+        return [MANAGER["id"]]
+
+    monkeypatch.setattr(rows, "insert_one", insert_one)
+    monkeypatch.setattr(doses, "_tell", tell)
+    answer = _complete(db, "groom-med-0041", "issue", task="task-med", payload_actual={"amount": "4 g"},
+                       notes="Given the evening dose as well")
+
+    assert told == [("task-med", "first-attempt-row", "issue")]
+    assert answer["deduped"] is True and answer["completion"]["id"] == "first-attempt-row"
 
 
 def test_guard_a_resend_during_the_first_attempts_hooks_leaves_their_facts_on_the_event(monkeypatch):
