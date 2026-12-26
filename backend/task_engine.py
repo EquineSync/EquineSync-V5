@@ -1220,18 +1220,21 @@ class TaskEngine:
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
         if not task:
             return
-        # revert task status to overdue/due based on time; a resend never reopens a task closed again since
+        # revert task status to overdue/due based on time. A resend never reopens a task closed again since, nor one
+        # its plan's deletion cancelled since (G-092): the first attempt left it as it was before the void, or reopened.
         if not (resend and await self.db.task_completions.find_one(
                 {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0, "id": 1})):
             new_status = self._derive_status({**task, "status": "scheduled"})
             if await self.db.task_completions.find_one(
                     {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
                 new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
-            await self.db.tasks.update_one(
-                {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
+            moved = await self.db.tasks.update_one(
+                {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
+                 **({"status": {"$ne": "cancelled"}} if resend else {})},
                 {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
             )
-            task["status"] = new_status
+            if moved.matched_count:
+                task["status"] = new_status
         await self._emit_once(
             tenant_id=tenant_id,
             event_type="task.voided",
