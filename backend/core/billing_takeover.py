@@ -207,6 +207,20 @@ async def after_acceptance(db, *, barn_id: Optional[str], payer_user_id: Optiona
                          payer_user_id)
 
 
+async def notice_applies(db, *, user_id: Optional[str], barn_id: Optional[str]) -> bool:
+    """Whether the acceptance screens tell this login, before it accepts here, that accepting can end a guardian's
+    access (approved 25 December 2026, #2307): only while the switch is on, and only for an adult rider's login with
+    an active guardian link at this barn. A parent accepting is no login of the rider's, so is never told."""
+    if not enabled() or not user_id or not barn_id:
+        return False
+    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
+    for profile in await _profiles_of(db, user_id):
+        if _adult(profile) and await db[GUARDIAN_LINK_COLLECTION].find_one(
+                {"student_profile_id": profile["id"], "barn_id": barn_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 1}):
+            return True
+    return False
+
+
 async def sweep(db, *, limit: int = SWEEP_LIMIT) -> Dict[str, int]:
     """Up to ``limit`` adult riders with an active guardian link, those asked about longest ago first (never asked
     first), so each pass moves on and every rider comes round. A read that fails is counted as unknown and not marked
