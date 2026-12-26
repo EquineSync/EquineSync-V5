@@ -118,10 +118,10 @@ export default function Settings() {
       <LookCard className="mt-6" />
 
       <Card className="mt-6" data-testid="settings-your-data">
-        <h3 className="font-display text-2xl text-equine-ink">Your data</h3>
+        <h3 className="font-display text-2xl text-equine-ink">Your Data</h3>
         <div className="flex gap-4 flex-wrap mt-3">
-          <Link to="/settings/your-data" className="underline" data-testid="settings-download-data">Download your data</Link>
-          <Link to="/settings/your-data" className="underline" data-testid="settings-delete-account">Delete account</Link>
+          <Link to="/settings/your-data" className="underline" data-testid="settings-download-data">Download Your Data</Link>
+          <Link to="/settings/your-data" className="underline" data-testid="settings-delete-account">Delete Account</Link>
         </div>
       </Card>
       {/* FF-45-R005: the reader's own testimonial consents (and a guardian's for a minor); shows nothing while the switch is off */}

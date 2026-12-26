@@ -41,7 +41,7 @@ const show = ({ check = ALLOW, preview = PREVIEW, consents = async () => ({ data
   return logout;
 };
 const confirmBox = () => screen.findByLabelText("Type DELETE to confirm");
-const deleteButton = () => screen.getByRole("button", { name: /Delete my account/ });
+const deleteButton = () => screen.getByRole("button", { name: /Delete My Account/ });
 
 beforeEach(() => { jest.clearAllMocks(); isNativeShell.mockReturnValue(false); });
 
@@ -49,9 +49,17 @@ test("the page offers download, sign out everywhere and delete", async () => {
   show();
   expect(screen.getByTestId("your-data-download-contents")).toHaveTextContent(
     "the records about you in your current barn: your profile, your guardian links, incidents you reported, and your own activity log; and, wherever they are kept, your bills, subscription history, rider health records, tack, recurring orders, saved report settings and, if you are a provider, your licence checks. Messages are not included. We record that you asked for it.");
-  expect(screen.getByRole("button", { name: /Download your data/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Download Your Data/ })).toBeInTheDocument();
   expect(screen.getByTestId("sessions-card")).toBeInTheDocument();
   expect(await confirmBox()).toBeInTheDocument();
+});
+
+// The Privacy Policy sends people to "Settings, Your Data, Delete Account".
+test("the page and its sections carry the names the Privacy Policy gives", async () => {
+  show();
+  expect(await confirmBox()).toBeInTheDocument();
+  expect(screen.getAllByRole("heading").map((heading) => heading.textContent))
+    .toEqual(expect.arrayContaining(["Your Data", "Download Your Data", "Delete Account"]));
 });
 
 test("with guardian_terms on, the download names agreements to the Terms given for a child or for you (#1587 PR 4)", async () => {
@@ -142,7 +150,7 @@ test("a barn plan the person pays for is explained before any button", async () 
   show({ check: { decision: "block", reason_code: "facility_plan_payer", plans_to_cancel: [], store_subscriptions: [],
     facility_plans: [{ plan_tier_code: "starter_barn" }], message: "You pay for your barn's EquineSync plan, so your account was not deleted." } });
   expect(await screen.findByTestId("your-data-delete-blocked")).toHaveTextContent("You pay for your barn's EquineSync plan");
-  expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Delete My Account/ })).not.toBeInTheDocument();
 });
 
 test("the plan words show before confirming, only when a plan will be cancelled", async () => {
@@ -187,7 +195,7 @@ test("an account found unavailable on deleting reads the check again and shows w
   fireEvent.change(await confirmBox(), { target: { value: "DELETE" } });
   fireEvent.click(deleteButton());
   expect(await screen.findByTestId("your-data-delete-blocked")).toHaveTextContent("Your account can't be deleted right now. Please contact support.");
-  expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Delete My Account/ })).not.toBeInTheDocument();
   expect(screen.queryByTestId("your-data-delete-error")).not.toBeInTheDocument();
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(checks).toBe(2);
@@ -211,20 +219,20 @@ test("a held refusal after a plan was cancelled keeps the server's words above t
   fireEvent.click(deleteButton());
   expect(await screen.findByTestId("your-data-delete-blocked")).toBeInTheDocument();
   expect(screen.getByTestId("your-data-delete-notice")).toHaveTextContent(cancelled);
-  expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Delete My Account/ })).not.toBeInTheDocument();
 });
 
 test("an account that may not be deleted is told why and offered no button", async () => {
   show({ check: { decision: "block", reason_code: "sole_barn_admin", message: "Transfer barn ownership first.",
     plans_to_cancel: [], store_subscriptions: [] } });
   expect(await screen.findByTestId("your-data-delete-blocked")).toHaveTextContent("Transfer barn ownership first.");
-  expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Delete My Account/ })).not.toBeInTheDocument();
 });
 
 test("a check that fails offers a retry, not the button", async () => {
   show({ check: new Error("offline") });
   expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Delete My Account/ })).not.toBeInTheDocument();
 });
 
 test("download saves the file on the web", async () => {
@@ -232,7 +240,7 @@ test("download saves the file on the web", async () => {
   global.URL.revokeObjectURL = jest.fn();
   const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   show();
-  fireEvent.click(screen.getByRole("button", { name: /Download your data/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Download Your Data/ }));
   await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
   expect(api.get).toHaveBeenCalledWith("/account/export");
   click.mockRestore();
@@ -242,7 +250,7 @@ test("inside the app the page says a file cannot be saved there and asks for not
   isNativeShell.mockReturnValue(true);
   show();
   expect(screen.getByTestId("your-data-download-native")).toHaveTextContent("This app cannot save files yet.");
-  expect(screen.queryByRole("button", { name: /Download your data/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Download Your Data/ })).not.toBeInTheDocument();
   await confirmBox();
   expect(api.get).not.toHaveBeenCalledWith("/account/export");
 });
@@ -259,14 +267,14 @@ test.each([["unreachable", new Error("offline")], ["empty", []], ["missing", nul
   "without the preview (%s) there is no delete button", async (_label, preview) => {
     show({ preview });
     expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Delete My Account/ })).not.toBeInTheDocument();
     expect(screen.queryByTestId("your-data-delete-preview")).not.toBeInTheDocument();
   });
 
 test.each([
   ["empty", []],
   ["malformed", [{ consent_id: "invalid", granted_at: "2026-11-02T12:30:00Z" }]],
-])("fresh Your data remains dormant for a pending then %s photo consent list", async (_label, data) => {
+])("fresh Your Data remains dormant for a pending then %s photo consent list", async (_label, data) => {
   let finish;
   show({ consents: () => new Promise(resolve => { finish = resolve; }) });
   expect(screen.queryByRole("region", { name: "Practice photo consents" })).toBeNull();
@@ -276,7 +284,7 @@ test.each([
   expect(screen.queryByRole("region", { name: "Practice photo consents" })).toBeNull();
 });
 
-test("fresh Your data lets the current grantor withdraw a former barn consent during switch-off", async () => {
+test("fresh Your Data lets the current grantor withdraw a former barn consent during switch-off", async () => {
   const id = "b".repeat(64);
   let rows = [{ consent_id: id, granted_at: "2026-11-02T12:30:00Z", former_barn: true }];
   api.delete.mockImplementation(async () => { rows = []; return { status: 204 }; });
@@ -290,7 +298,7 @@ test("fresh Your data lets the current grantor withdraw a former barn consent du
   expect(screen.queryByRole("button", { name: /Withdraw photo consent/i })).toBeNull();
 });
 
-test("Your data skips consent discovery for an unrecognized role", async () => {
+test("Your Data skips consent discovery for an unrecognized role", async () => {
   show({ user: { id: "o", barn_id: "barn-a", role: "unknown" } });
   await confirmBox();
   expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/my-practice-photo-consents");

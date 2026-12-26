@@ -83,6 +83,14 @@ test.each([["admin", "no"], ["barn_manager", "no"], ["trainer", "no"], ["groom",
     expect(cards[0]).toHaveAttribute("data-offers-only", offersOnly);
   });
 
+test("Settings leads to Your Data and Delete Account by the names the Privacy Policy gives", async () => {
+  mockUser = { id: "u", barn_id: "barn", role: "horse_owner" };
+  await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+  expect(screen.getByRole("heading", { name: "Your Data" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Download Your Data" })).toHaveAttribute("href", "/settings/your-data");
+  expect(screen.getByRole("link", { name: "Delete Account" })).toHaveAttribute("href", "/settings/your-data");
+});
+
 test("a barn manager saves and reloads the paperwork renewal interval from Settings", async () => {
   mockUser = { id: "manager", barn_id: "barn", role: "barn_manager" };
   let storedDays = 365;
