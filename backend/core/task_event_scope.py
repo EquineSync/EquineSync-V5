@@ -15,6 +15,11 @@ The rule, the care records' own (``core/horse_scope.care_read_filter``, audit fi
 A reader who may read every horse on the task gets the task's own words. Anyone else gets the generic ones, from the
 category and the horses they may read ("Feed task for Comet"), and the event's horse list cut to those horses. The
 horse page's own check is not used: it admits every member of the barn, with a shared view (``routes/horses.py``).
+
+The same reader never gets the event's note or reason either: they were typed once for every horse on the task and can
+be about another horse, its owner or its vet. Where the owner side would have read them (the horse timeline and the
+medication-given list) it is told that there is a note, never what it says (care_note_release.SHARED_TASK). A turnout
+is not held on the timeline: each owner side reads its note and every horse on it, as before (task_engine).
 """
 from __future__ import annotations
 
@@ -155,27 +160,83 @@ def without_title(event: Dict[str, Any]) -> Dict[str, Any]:
     """The event as a reader without the task's own words sees it: no title in its snapshot, and none of the task's
     own payload either. ``task_engine.emit_event`` copies the task's whole ``payload`` (any dict an ad hoc task was
     given) into the snapshot, where it can repeat the title or name the other horses (CodeRabbit on #1562). No owner
-    screen or digest line reads that nested payload."""
+    screen or digest line reads that nested payload through this view. Two owner-side readers read the task's payload
+    themselves: the medication-given list (core.care_dose_list), which for a reader who may not read every horse on
+    the task passes on only the dose, unit, route and meal, and the dose-error notice (core.care_dose_outcomes), which
+    names the typed medicine only to barn management and to anyone told about every horse on the task."""
     snap = dict(event.get("payload_snapshot") or {})
     snap.pop("title", None)
     snap.pop("payload", None)
     return {**event, "payload_snapshot": snap}
 
 
+async def may_read(db, user_id: Optional[str], barn_id: Optional[str], items: List[Dict[str, Any]], *,
+                   horse_field: str, own: Iterable[str] = ()) -> Set[str]:
+    """The horses these items name that this reader may read, from one access read for the whole list. ``own``: the
+    horses the caller already found are the reader's (a record owner need not be a member of the barn)."""
+    wanted = {h for item in items for h in _ids(item.get(horse_field))}
+    known = set(_ids(list(own)))
+    if wanted <= known:
+        return known
+    _staff, may = await access(db, user_id, barn_id, wanted - known)
+    return may | known
+
+
+def in_part(item: Dict[str, Any], may: Set[str], *, horse_field: str) -> bool:
+    """The item names a horse outside ``may``, so what was typed once for all of it (its title, a note, a reason) is
+    not this reader's: the text can be about the other horse, its owner or its vet. A list holding anything that is
+    not a horse id, or a horse field that is not a list, counts as naming another horse: the safe side."""
+    named = item.get(horse_field)
+    if named is None:
+        return False
+    if not isinstance(named, (list, tuple)) or any(not (isinstance(h, str) and h) for h in named):
+        return True
+    return not set(named) <= may
+
+
+def readable_ids(item: Dict[str, Any], may: Set[str], *, horse_field: str) -> List[str]:
+    """The item's horses this reader may read, in its order: the list an owner-side reader is given, so no other
+    family's horse is named to them, by id either."""
+    return [h for h in _ids(item.get(horse_field)) if h in may]
+
+
+async def part_people(db, items: List[Dict[str, Any]], held: Set[Any], *, barn_id: str, reader_id: Optional[str],
+                      kinds: Iterable[str]) -> List[Dict[str, Any]]:
+    """The owner timeline's items, where those in ``held`` (ids of items naming a horse this reader may not read) name
+    only barn staff and the reader as who did it and who recorded it (core/history_people). Either can be the other
+    horse's family: a member's accepted report, or a save of their own. Anyone else is left off the item, as someone
+    the history cannot name is; ``kinds``: the categories the history names people on (none: nobody is named). A held
+    item never carries its account id. Every other item is returned as it was."""
+    from core import barn_members, barn_scope, history_people
+    from core.care_dose_list import _reporters
+    kinds = set(kinds)
+    records = [i for i in items if i.get("id") in held and i.get("category") in kinds]
+    completions = sorted({c for c in ((i.get("payload_snapshot") or {}).get("completion_id") for i in records
+                                      if i.get("event_type") in history_people.REPORTED_WORK) if isinstance(c, str) and c})
+    reporters = await _reporters(db, barn_id, completions) if records else {}
+    ids = {p for i in records for p in history_people.performer_and_recorder(i, reporters) if p}
+    allowed = set(await barn_members.members(db, barn_id, barn_scope.BARN_STAFF_ROLES, only=ids)) if ids else set()
+    allowed |= {reader_id} & ids
+    names = await history_people._names(db, allowed)
+    out = []
+    for item in items:
+        if item.get("id") not in held:
+            out.append(item)
+            continue
+        kept = {k: v for k, v in item.items() if k not in ("people", "actor_user_id")}
+        people = history_people.people_for(item, reporters, names) if item.get("category") in kinds else None
+        out.append({**kept, "people": people} if people else kept)
+    return out
+
+
 async def strip_unreadable(db, user_id: str, barn_id: Optional[str], items: List[Dict[str, Any]], *,
                            horse_field: str, own: Iterable[str] = ()) -> List[Dict[str, Any]]:
     """The owner digest and recap: an event or task naming a horse this reader may not read loses its own title, so
-    the line falls back to its category words. ``own``: the horses the digest already found are the reader's (a
-    record owner need not be a member of the barn). One access read for the whole list."""
-    wanted = {h for item in items for h in _ids(item.get(horse_field))}
-    known = set(_ids(list(own)))
-    if not wanted or wanted <= known:
-        return items
-    _staff, may = await access(db, user_id, barn_id, wanted - known)
-    may = may | known
+    the line falls back to its category words. A reader of the event's note needs more: ``owner_timeline_view``."""
+    may = await may_read(db, user_id, barn_id, items, horse_field=horse_field, own=own)
     out = []
     for item in items:
-        if set(_ids(item.get(horse_field))) <= may:
+        if not in_part(item, may, horse_field=horse_field):
             out.append(item)
         elif "payload_snapshot" in item:
             out.append(without_title(item))

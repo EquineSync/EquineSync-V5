@@ -96,6 +96,7 @@ from core import provider_practices as practices
 from core.dunning import run_dunning_tick
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core import privileged_session
+from core.logging_config import mark_platform_gated
 from core.permissions import has_platform_role, platform_role
 from core.provider_access import PROVIDER_ROLES
 from core.provider_payments import (
@@ -137,6 +138,7 @@ def _require_platform_billing_authority(user: Dict[str, Any],
             "Platform billing authority required "
             f"({', '.join(roles)}).",
         )
+    mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
     # P01-D (D-03): the role alone is not a privileged session.
     privileged_session.enforce(user)
     privileged_session.touch_activity(user)
@@ -192,6 +194,7 @@ def _require_comp_authority(user: Dict[str, Any]) -> None:
     only (APG-01 matrix, financial_policy), with a privileged session."""
     if not has_platform_role(user, "super_admin"):
         raise HTTPException(403, "Comping a plan is super_admin authority.")
+    mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
     privileged_session.enforce(user)
     privileged_session.touch_activity(user)
 

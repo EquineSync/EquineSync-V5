@@ -38,7 +38,7 @@ function ActionButton({ id, label, onClick, primary, busyAction }) {
       data-testid={`admin-user-action-${id}`}
       className={`px-3 py-1.5 rounded-lg text-[14px] tracking-wide disabled:opacity-50 ${
         primary
-          ? "bg-equinesync-slate text-equinesync-frost hover:bg-equinesync-graphite"
+          ? "bg-equinesync-slate text-equinesync-onAction hover:bg-equinesync-action"
           : "border border-equinesync-graphite/15 text-equinesync-graphite hover:bg-equinesync-frost"
       }`}
     >
@@ -115,11 +115,11 @@ function UserDetailBody({
 
   return (
     <AdminDialog testId="admin-user-drawer" className="fixed inset-0 z-50 flex" onClose={onClose}
-      backdropClassName="flex-1 bg-equinesync-graphite/40"
-      panelAs="aside" panelClassName="w-full max-w-lg bg-white border-l border-equinesync-graphite/10 overflow-y-auto"
+      backdropClassName="flex-1 bg-equinesync-dark/40"
+      panelAs="aside" panelClassName="w-full max-w-lg bg-equine-surface border-l border-equinesync-graphite/10 overflow-y-auto"
       initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(userId)}>
         <AdminLiveName kind="User" name={u?.full_name || u?.email} />
-        <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
+        <header className="sticky top-0 z-10 bg-equine-surface border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
             <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               User detail

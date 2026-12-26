@@ -54,7 +54,7 @@ export function safeRedirectTarget(raw) {
 }
 
 export const ADMIN_INPUT_CLASS =
-  "mt-2 w-full rounded-lg bg-equinesync-graphite/60 border border-white/10 px-3.5 py-2.5 text-[14px] text-equinesync-frost placeholder-equinesync-frost/55 focus:outline-none focus:border-equinesync-lilac/40";
+  "mt-2 w-full rounded-lg bg-equinesync-dark/60 border border-white/10 px-3.5 py-2.5 text-[14px] text-equinesync-onDark placeholder-equinesync-onDark/55 focus:outline-none focus:border-equinesync-lilac/40";
 
 export default function AdminLogin() {
   const { login, logout, user, loading: authLoading } = useAuth();
@@ -137,13 +137,13 @@ export default function AdminLogin() {
 
   return (
     <div
-      className="min-h-screen bg-equinesync-graphite text-equinesync-frost flex items-center justify-center px-4"
+      className="min-h-screen bg-equinesync-dark text-equinesync-onDark flex items-center justify-center px-4"
       data-testid="admin-login-page"
     >
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
           <div
-            className="w-12 h-12 mx-auto rounded-full bg-equinesync-slate flex items-center justify-center"
+            className="w-12 h-12 mx-auto rounded-full bg-equinesync-darkLift flex items-center justify-center"
             aria-hidden="true"
           >
             <ShieldCheck className="w-5 h-5 text-equinesync-lilac" strokeWidth={1.6} />
@@ -152,10 +152,10 @@ export default function AdminLogin() {
             EquineSync
           </div>
           {/* Its own colour: the global h1 rule sets --ink (dark), which measured 1.08:1 on this graphite page. */}
-          <h1 className="mt-2 font-display text-3xl tracking-tight font-medium text-equinesync-frost">
+          <h1 className="mt-2 font-display text-3xl tracking-tight font-medium text-equinesync-onDark">
             Admin Portal
           </h1>
-          <p className="mt-3 text-[14px] text-equinesync-frost/60 max-w-sm mx-auto">
+          <p className="mt-3 text-[14px] text-equinesync-onDark/60 max-w-sm mx-auto">
             Platform administration access. Standard barn-admin accounts
             cannot sign in here — only users with a platform role.
           </p>
@@ -164,11 +164,11 @@ export default function AdminLogin() {
         <form
           onSubmit={submit}
           data-testid="admin-login-form"
-          className="rounded-2xl bg-equinesync-slate/40 backdrop-blur p-6 border border-white/5 space-y-4"
+          className="rounded-2xl bg-equinesync-darkLift/40 backdrop-blur p-6 border border-white/5 space-y-4"
         >
           {refusedCode && (
             <div role="status" data-testid="admin-login-reauth" data-code={refusedCode}
-                 className="rounded-lg border border-equinesync-lilac/30 bg-equinesync-graphite/40 px-3.5 py-3 text-[14px] text-equinesync-frost/80">
+                 className="rounded-lg border border-equinesync-lilac/30 bg-equinesync-dark/40 px-3.5 py-3 text-[14px] text-equinesync-onDark/80">
               {signInAgainText(refusedCode, "Your current sign-in cannot use the admin portal.")} Sign in again with your
               password and a code from your authenticator app; the current sign-in ends when you do.
             </div>
@@ -176,7 +176,7 @@ export default function AdminLogin() {
           <div>
             <label
               htmlFor="admin-login-email"
-              className="text-[14px] tracking-[0.22em] uppercase text-equinesync-frost/60"
+              className="text-[14px] tracking-[0.22em] uppercase text-equinesync-onDark/60"
             >
               Work email
             </label>
@@ -196,13 +196,13 @@ export default function AdminLogin() {
           <div>
             <label
               htmlFor="admin-login-password"
-              className="text-[14px] tracking-[0.22em] uppercase text-equinesync-frost/60"
+              className="text-[14px] tracking-[0.22em] uppercase text-equinesync-onDark/60"
             >
               Password
             </label>
             <PasswordInput
               id="admin-login-password"
-              toggleClassName="text-equinesync-frost/70 hover:text-equinesync-frost"
+              toggleClassName="text-equinesync-onDark/70 hover:text-equinesync-onDark"
               required
               autoComplete="current-password"
               value={password}
@@ -216,7 +216,7 @@ export default function AdminLogin() {
           {err && (
             <div
               data-testid="admin-login-error"
-              className="rounded-lg border border-white/10 bg-equinesync-graphite/60 px-3.5 py-2.5 text-[14px] text-equinesync-frost/85 inline-flex items-center gap-2"
+              className="rounded-lg border border-white/10 bg-equinesync-dark/60 px-3.5 py-2.5 text-[14px] text-equinesync-onDark/85 inline-flex items-center gap-2"
             >
               <AlertOctagon className="w-3.5 h-3.5 text-equinesync-lilac" />
               {err}
@@ -227,18 +227,18 @@ export default function AdminLogin() {
             type="submit"
             disabled={submitting}
             data-testid="admin-login-submit"
-            className="w-full rounded-lg bg-equinesync-lilac text-equinesync-graphite font-medium px-4 py-2.5 text-[14px] tracking-wide hover:bg-equinesync-lilac/90 disabled:opacity-60"
+            className="w-full rounded-lg bg-equinesync-lilac text-equinesync-onLilac font-medium px-4 py-2.5 text-[14px] tracking-wide hover:bg-equinesync-lilac/90 disabled:opacity-60"
           >
             {submitting ? "Signing in…" : "Sign in to Admin Portal"}
           </button>
         </form>
 
-        <div className="mt-6 text-center text-[14px] tracking-wide text-equinesync-frost/60">
+        <div className="mt-6 text-center text-[14px] tracking-wide text-equinesync-onDark/60">
           Not a platform admin?{" "}
           <a
             href="/login"
             data-testid="admin-login-customer-link"
-            className="text-equinesync-lilac hover:text-equinesync-frost"
+            className="text-equinesync-lilac hover:text-equinesync-onDark"
           >
             Customer sign-in →
           </a>

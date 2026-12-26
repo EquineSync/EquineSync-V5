@@ -35,7 +35,7 @@ beforeEach(()=>{jest.clearAllMocks();mockCopies.clear();mockSessions.length=0;mo
  api.get.mockImplementation(path=>Promise.resolve({data:path==='/owner/horses'?{items:[{id:'horse',name:'Synthetic Juniper'}]}:{...summary,horse_id:path.includes('/other/')?'other':'horse'}}));
 });
 async function open(){fireEvent.click(await screen.findByTestId('owner-request-ask-button'));await waitFor(()=>expect(screen.getByTestId('owner-request-submit')).toBeEnabled());}
-async function leaveAndReturn(){fireEvent.click(screen.getByTestId('feature-home-title'));await screen.findByRole('alertdialog');fireEvent.click(screen.getByRole('button',{name:'Save Draft'}));fireEvent.click(await screen.findByRole('link',{name:'View requests for Synthetic Juniper'}));await open();}
+async function leaveAndReturn(){fireEvent.click(screen.getByTestId('feature-home-title'));await screen.findByRole('alertdialog');fireEvent.click(screen.getByRole('button',{name:'Save Draft'}));fireEvent.click(await screen.findByRole('link',{name:'View Requests for Synthetic Juniper'}));await open();}
 test('purpose title navigation preserves one private request and restores it on deliberate return without submitting',async()=>{
  render(tree());await open();fireEvent.change(screen.getByTestId('owner-request-drawer-message'),{target:{value:'Unsent care question'}});
  expect(mockSessions).toHaveLength(1);
@@ -53,7 +53,7 @@ test('the care-origin title keeps the same private request through guarded care-
  render(careTree());await open();fireEvent.change(screen.getByTestId('owner-request-drawer-message'),{target:{value:'Unsent care-origin question'}});
  fireEvent.click(screen.getByTestId('feature-home-title'));
  await screen.findByRole('alertdialog');fireEvent.click(screen.getByRole('button',{name:'Save Draft'}));
- fireEvent.click(await screen.findByRole('link',{name:'View care for Synthetic Juniper'}));await open();
+ fireEvent.click(await screen.findByRole('link',{name:'View Care for Synthetic Juniper'}));await open();
  expect(screen.getByTestId('owner-request-drawer-message')).toHaveValue('Unsent care-origin question');
  expect(mockSessions[0].flush).toHaveBeenCalled();expect(mockSessions[0].locked).toBe(true);
  expect(mockSessions).toHaveLength(2);expect(api.post).not.toHaveBeenCalled();
