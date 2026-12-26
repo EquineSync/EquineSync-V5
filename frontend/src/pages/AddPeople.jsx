@@ -78,7 +78,7 @@ export default function AddPeople() {
 
   return (
     <div data-testid="add-people-page">
-      <PageHeader eyebrow="People" title="Add people"
+      <PageHeader eyebrow="People" title="Add People"
         subtitle={isTrainer
           ? "Invite the owners, parents and riders you work with. They join this barn under your program as soon as they accept."
           : "Invite owners, parents, riders and staff at any time. Each person joins this barn as soon as they accept; nobody has to sign up separately."} />
@@ -90,7 +90,7 @@ export default function AddPeople() {
       )}
 
       <Card data-testid="add-people-form-card">
-        <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><UserPlus className="w-5 h-5 text-equine-lilac" /> Send an invitation</h3>
+        <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><UserPlus className="w-5 h-5 text-equine-lilac" /> Send an Invitation</h3>
         <CareEditorStatus editor={editor} />
         <CareEditorStatus editor={actionEditor} />
         <form onSubmit={send} className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -109,7 +109,7 @@ export default function AddPeople() {
               {isTrainer ? "Staff are invited by barn management." : "A person who already has an account in another barn keeps it; they are added here alongside it."}
             </div>
             <button type="submit" disabled={!form.email.trim() || busy || editor.disabled} className="btn-primary inline-flex items-center gap-2 disabled:opacity-40" data-testid="add-people-send">
-              <Send className="w-4 h-4" /> {busy ? "Sending…" : "Send invitation"}
+              <Send className="w-4 h-4" /> {busy ? "Sending…" : "Send Invitation"}
             </button>
           </div>
         </form>
@@ -117,18 +117,18 @@ export default function AddPeople() {
       </Card>
 
       <Card className="mt-6" data-testid="add-people-list-card">
-        <h3 className="font-display text-2xl text-equine-ink">{isTrainer ? "Invitations I sent" : "Invitations"}</h3>
+        <h3 className="font-display text-2xl text-equine-ink">{isTrainer ? "Invitations I Sent" : "Invitations"}</h3>
         {invites.length === 0 && <div className="text-sm text-equine-inkMuted mt-3" data-testid="add-people-empty">No invitations yet.</div>}
         {invites.map((inv) => { const later = sendAgainNote(inv.mail_available_at); return (
           <div key={inv.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`add-people-invite-${inv.id}`}>
             <div className="text-[15px] text-equine-ink">
               {inv.full_name || inv.email} <span className="text-equine-inkMuted text-sm">· {label(inv.role)} · {inv.email} · sent {fmtDate(inv.created_at)}{inv.invited_by_name ? ` by ${inv.invited_by_name}` : ""}
-                {/* FF-04-R001: a pending invitation's link stops working at expires_at (routes/invites.py); Send again sets a new
+                {/* FF-04-R001: a pending invitation's link stops working at expires_at (routes/invites.py); Send Again sets a new
                     one. The row stays pending until someone opens the link, so a passed deadline reads "expired". */}
                 {inv.status === "pending" && inv.expires_at && <span data-testid={`add-people-expires-${inv.id}`}> · {parseDate(inv.expires_at) < new Date() ? "expired" : "expires"} {fmtDate(inv.expires_at)}</span>}</span>
               {inv.status === "pending" && sendFailed(inv) && (
                 <div className="text-sm text-equine-clay mt-0.5" data-testid={`add-people-not-delivered-${inv.id}`}>
-                  Not delivered. Check the email address, then use Send again.
+                  Not delivered. Check the email address, then use Send Again.
                 </div>
               )}
             </div>
@@ -139,7 +139,7 @@ export default function AddPeople() {
               {inv.status === "pending" && (
                 <>
                   {later && <span className="text-sm text-equine-inkMuted" data-testid={`add-people-send-again-after-${inv.id}`}>{later}</span>}
-                  <button type="button" disabled={actionEditor.disabled || Boolean(later)} onClick={() => resend(inv)} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`add-people-resend-${inv.id}`}>Send again</button>
+                  <button type="button" disabled={actionEditor.disabled || Boolean(later)} onClick={() => resend(inv)} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`add-people-resend-${inv.id}`}>Send Again</button>
                   <button type="button" disabled={actionEditor.disabled} onClick={() => revoke(inv)} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`add-people-revoke-${inv.id}`}>Withdraw</button>
                 </>
               )}

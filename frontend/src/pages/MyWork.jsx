@@ -137,11 +137,11 @@ export default function MyWork() {
               </div>
               {openTimeEntry ? (
                 <button onClick={clockOut} disabled={clockBusy} className="btn-primary inline-flex items-center gap-2 disabled:opacity-60" data-testid="my-work-clock-out">
-                  <LogOut className="w-4 h-4" /> Clock out
+                  <LogOut className="w-4 h-4" /> Clock Out
                 </button>
               ) : (
                 <button onClick={clockIn} disabled={clockBusy} className="btn-primary inline-flex items-center gap-2 disabled:opacity-60" data-testid="my-work-clock-in">
-                  <LogIn className="w-4 h-4" /> Clock in
+                  <LogIn className="w-4 h-4" /> Clock In
                 </button>
               )}
             </div>

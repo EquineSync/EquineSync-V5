@@ -25,9 +25,9 @@ const row = { id: "req1", barn_id: "b1", horse_id: "fern", kind: "service", stat
 const path = id => "/horses/" + id + "/temporary-requests";
 const reply = items => ({ data: { items } });
 const page = () => <MemoryRouter><Horses /></MemoryRouter>;
-const panel = () => screen.findByRole("region", { name: "Temporary requests" });
+const panel = () => screen.findByRole("region", { name: "Temporary Requests" });
 const select = (region, id) => fireEvent.change(within(region).getByLabelText("Horse"), { target: { value: id } });
-const open = region => fireEvent.click(within(region).getByRole("button", { name: "View pending requests" }));
+const open = region => fireEvent.click(within(region).getByRole("button", { name: "View Pending Requests" }));
 const switchPath = "/temporary-requests/capabilities";
 let read;
 let switchRead;
@@ -61,7 +61,7 @@ test.each(["barn_manager", "trainer", "groom"].flatMap(role => [
   expect(await screen.findByText("Synthetic Fern")).toBeInTheDocument();
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   expect(switchRead).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole("region", { name: "Temporary requests" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Temporary Requests" })).toBeNull();
   expect(screen.queryByText(/temporary (service )?requests?/i)).toBeNull();
   expect(read).not.toHaveBeenCalled();
 });
@@ -89,7 +89,7 @@ test.each([403, 404])("a %s refresh clears the earlier list and withholds the re
   select(region, "fern"); open(region);
   await within(region).findByText(row.requested);
   read.mockRejectedValueOnce({ response: { status, data: { detail: "Synthetic private reason" } } });
-  fireEvent.click(within(region).getByRole("button", { name: "Refresh requests" }));
+  fireEvent.click(within(region).getByRole("button", { name: "Refresh Requests" }));
   await within(region).findByText(/aren't available|unavailable/i);
   expect(region).not.toHaveTextContent(/Synthetic hoof check|private reason|No pending service requests/);
   expect(read.mock.calls.map(([url]) => url)).toEqual([path("fern"), path("fern")]);

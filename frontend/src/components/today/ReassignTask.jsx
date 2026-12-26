@@ -10,7 +10,7 @@
  *   expected_assignee_role, which the server's stale check compares). A board read while the form is open never
  *   changes them, so if the task's person or role changed meanwhile the move is refused (409). A task held by a role
  *   has no person, so the role is what shows that another lead moved it.
- *   After a 409 the form stays open with the server's words, and only the lead's "Try again" takes the task as the
+ *   After a 409 the form stays open with the server's words, and only the lead's "Try Again" takes the task as the
  *   board now shows it.
  * - client_reassign_id: one id per attempt, kept with the move it was made for. A resend of that same move after no
  *   clear answer sends the same id, so the server replays it; another move, a refusal or closing the form ends it.
@@ -99,7 +99,7 @@ export function useReassignForms({ capture, requestConfig, locked, onChanged }) 
   const edit = (id, changes) => {
     const form = get(id);
     if (form.busy) return;
-    // The server's 409 words stay until Try again; the form's own words go on the next edit, as before a 409.
+    // The server's 409 words stay until Try Again; the form's own words go on the next edit, as before a 409.
     patch(id, { ...changes, problem: form.moved && form.problem === form.refusal ? form.problem : "" });
   };
 
@@ -111,7 +111,7 @@ export function useReassignForms({ capture, requestConfig, locked, onChanged }) 
     if (!form.target) { patch(id, { problem: "Choose a person or a staff role." }); return; }
     if (!words) { patch(id, { problem: REASON_REQUIRED }); return; }
     if (words.length > REASON_LIMIT) { patch(id, { problem: REASON_TOO_LONG }); return; }
-    // After a 409, "Try again" is the lead's choice to move the task from where the board now shows it.
+    // After a 409, "Try Again" is the lead's choice to move the task from where the board now shows it.
     const expected = form.moved ? (task.assignee_user_id || null) : form.expected;
     const expectedRole = form.moved ? (task.assignee_role || null) : form.expectedRole;
     const move = JSON.stringify([form.target, words]);
@@ -219,7 +219,7 @@ export default function ReassignTask({ task, reassign }) {
             <p role="alert" data-testid={`${testid}-staff-failed`}>
               The staff list could not be loaded, so only staff roles are listed.{" "}
               <button type="button" className="underline" onClick={reassign.readStaff} disabled={busy}
-                data-testid={`${testid}-staff-retry`}>Try again</button>
+                data-testid={`${testid}-staff-retry`}>Try Again</button>
             </p>
           )}
           <label className="block">
@@ -234,7 +234,7 @@ export default function ReassignTask({ task, reassign }) {
           <div className="flex flex-wrap gap-2">
             <button type="button" className="btn-secondary min-h-[44px]" onClick={() => reassign.send(task)}
               disabled={busy || reassign.locked} data-testid={`${testid}-send`}>
-              {busy ? "Moving…" : moved ? "Try again" : "Move this task"}</button>
+              {busy ? "Moving…" : moved ? "Try Again" : "Move This Task"}</button>
             <button type="button" className="btn-secondary min-h-[44px]" onClick={() => reassign.keep(task.id)} disabled={busy}
               data-testid={`${testid}-keep`}>Keep as Is</button>
           </div>

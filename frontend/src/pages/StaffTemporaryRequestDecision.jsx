@@ -129,7 +129,7 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
           issued.current = false;
           focusNext.current = submitButton;
           setPhase("draft");
-          setNotice("Your sign-in was renewed and the decision was not recorded. Select Record decision again.");
+          setNotice("Your sign-in was renewed and the decision was not recorded. Select Record Decision again.");
           return;
         }
         if (status === 422) {   // nothing was recorded: say what to put right, and keep what was typed
@@ -167,9 +167,9 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
       {phase === "checking" && <p>Checking the recorded decision…</p>}
       {phase === "observed" && <RecordedDecision row={row} kind={kind} userId={user.id} />}
       {(phase === "uncertain" || (phase === "observed" && (!row || readState !== "ready"))) && (
-        <button type="button" className="btn-secondary" onClick={recheck}>Check decision status</button>
+        <button type="button" className="btn-secondary" onClick={recheck}>Check Decision Status</button>
       )}
-      {phase === "observed" && <button type="button" className="btn-secondary" onClick={close}>Close decision</button>}
+      {phase === "observed" && <button type="button" className="btn-secondary" onClick={close}>Close Decision</button>}
     </div>;
   }
   if (!mayDecide(user, barnId, horse, row) || row.kind !== kind) return null;
@@ -205,7 +205,7 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
           <textarea className="input" name="reason" maxLength={1000} required /></label>}
         {notice && <p role="alert">{notice}</p>}
         <div className="flex gap-2">
-          <button ref={submitButton} className="btn-primary" type="submit">Record decision</button>
+          <button ref={submitButton} className="btn-primary" type="submit">Record Decision</button>
           <button className="btn-secondary" type="button" onClick={close}>Cancel</button>
         </div>
       </fieldset>

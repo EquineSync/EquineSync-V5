@@ -20,10 +20,10 @@ const page = () => <StaffTemporaryRequests key={JSON.stringify([mockUser.id, act
   horses={[{ ...horse, ...assignment, barn_id: activeBarn.get() }, { id: "rowan", name: "Rowan", barn_id: activeBarn.get() }]} />;
 function open(id = "fern") {
   fireEvent.change(screen.getByLabelText("Horse"), { target: { value: id } });
-  fireEvent.click(screen.getByRole("button", { name: "View pending requests" }));
+  fireEvent.click(screen.getByRole("button", { name: "View Pending Requests" }));
 }
 async function review() {
-  fireEvent.click(await screen.findByRole("button", { name: "Review request" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Review Request" }));
   return screen.getByRole("form", { name: "Decide temporary service request" });
 }
 const change = (form, label, value) => fireEvent.change(within(form).getByLabelText(label), { target: { value } });
@@ -101,7 +101,7 @@ test.each(["groom", "unassigned trainer", "self", "missing requester", "missing 
     open();
     await screen.findByText(sample.status === "pending" && sample.kind === "service" ? row.requested : "No pending service requests for this horse.");
   }
-  expect(screen.queryByRole("button", { name: "Review request" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Review Request" })).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -122,7 +122,7 @@ test.each(["pending", "another ID", "access lost", "applied"])("uncertain write 
   if (outcome === "access lost") api.get.mockRejectedValueOnce(error(404));
   else api.get.mockResolvedValueOnce(response(outcome === "pending" ? row : outcome === "another ID" ? { ...approved, id: "different" } : approved));
   render(page()); open(); const form = await review(); fill(form, "approve"); send(form);
-  const check = await screen.findByRole("button", { name: "Check decision status" });
+  const check = await screen.findByRole("button", { name: "Check Decision Status" });
   expect(api.get).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("form")).toBeNull();
   fireEvent.click(check);
@@ -247,7 +247,7 @@ describe("staff care-request decisions", () => {
   const care = { ...row, kind: "care_change", requested: "Synthetic turnout change" };
   const referred = { ...care, status: "care_approval_needed", decision: { by: "staff1" } };
   const note = "Referral recorded for care-plan review.";
-  const careButton = "View pending care changes";
+  const careButton = "View Pending Care Changes";
   async function reviewCare() {
     fireEvent.click(await screen.findByRole("button", { name: careButton }));
     fireEvent.click(screen.getByRole("button", { name: care.requested }));
@@ -325,7 +325,7 @@ describe("staff care-request decisions", () => {
       api.get.mockResolvedValueOnce(response(lookup[outcome]));
     }
     render(page()); open(); refer(await reviewCare());
-    const check = await screen.findByRole("button", { name: "Check decision status" });
+    const check = await screen.findByRole("button", { name: "Check Decision Status" });
     expect(api.get).toHaveBeenCalledTimes(1);
     fireEvent.click(check);
     await screen.findByText(outcome === "applied" ? note : outcome === "pending" ? "This request is still pending." : "Decision status is unavailable.");
@@ -371,7 +371,7 @@ describe("what the decider sees and keeps", () => {
     await act(async () => refuse(refusal(passed)));
     expect(within(form).getByRole("alert")).toHaveTextContent(passed);
     expect(within(form).getByRole("status")).toBeEmptyDOMElement();
-    expect(within(form).getByRole("button", { name: "Record decision" })).toHaveFocus();
+    expect(within(form).getByRole("button", { name: "Record Decision" })).toHaveFocus();
     expect(within(form).getByLabelText("Approved arrangement")).toHaveValue("Use east aisle");
     expect(within(form).getByLabelText("Approved arrangement")).toBeEnabled();
     expect(api.get).toHaveBeenCalledTimes(1);   // nothing was recorded, so there is nothing to read back
@@ -435,13 +435,13 @@ describe("what the decider sees and keeps", () => {
     const second = { ...row, id: "req2", requested: "Teeth check", requested_dates: { start_date: "2031-01-05", end_date: "2031-01-06" } };
     api.get.mockResolvedValue(response(row, second));
     render(page()); open();
-    const buttons = await screen.findAllByRole("button", { name: "Review request" });
+    const buttons = await screen.findAllByRole("button", { name: "Review Request" });
     expect(buttons[0]).toHaveAccessibleDescription("Hoof check Requested dates 2030-12-20 to 2030-12-25");
     expect(buttons[1]).toHaveAccessibleDescription("Teeth check Requested dates 2031-01-05 to 2031-01-06");
     fireEvent.click(buttons[1]);
     expect(screen.getByRole("heading", { name: "Decision for Teeth check" })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.getByRole("heading", { name: "Temporary requests" })).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "Temporary Requests" })).toHaveFocus();
   });
 
   test("services and care changes are listed apart, each with its own decision", async () => {
@@ -451,9 +451,9 @@ describe("what the decider sees and keeps", () => {
     const services = within(await screen.findByRole("list", { name: "Pending service requests" }));
     expect(services.getByText("Hoof check")).toBeInTheDocument();
     expect(services.queryByText("Night turnout")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "View pending care changes" }));
-    expect(screen.getByRole("heading", { name: "Pending care changes" })).toHaveFocus();
-    const changes = within(screen.getByRole("list", { name: "Pending care changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "View Pending Care Changes" }));
+    expect(screen.getByRole("heading", { name: "Pending Care Changes" })).toHaveFocus();
+    const changes = within(screen.getByRole("list", { name: "Pending Care Changes" }));
     expect(changes.queryByText("Hoof check")).toBeNull();
     fireEvent.click(changes.getByRole("button", { name: "Night turnout" }));
     const form = screen.getByRole("form", { name: "Decide temporary care change" });

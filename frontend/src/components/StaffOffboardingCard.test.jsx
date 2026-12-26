@@ -70,7 +70,7 @@ test("open training enrollments are listed under their own heading and say they 
   render(<StaffOffboardingCard />);
   await reviewed();
   const list = screen.getByTestId("staff-offboarding-enrollments");
-  expect(list).toHaveTextContent("Training enrollments still open (1)");
+  expect(list).toHaveTextContent("Training Enrollments Still Open (1)");
   expect(list).toHaveTextContent("These stay in place. Ending their access doesn't end them.");
   expect(list).toHaveTextContent("Spring Jumpers: Ace");
 });
