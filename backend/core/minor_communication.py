@@ -1144,7 +1144,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
                                       actor_user: Optional[Dict[str, Any]] = None,
                                       request: Any = None, off_switches: Iterable[str] = (),
                                       requested_by: Optional[str] = None,
-                                      audit_barn_id: Optional[str] = None) -> Dict[str, Any]:
+                                      audit_barn_id: Optional[str] = None,
+                                      already_told: Iterable[Any] = ()) -> Dict[str, Any]:
     """Resolve who an email or SMS may go to, and where, before anything is
     handed to Resend or Twilio.
 
@@ -1166,8 +1167,13 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
     platform barn: the row exists only when the address is a minor's account, so filed in the provider's workspace,
     or as their own actor row (which their data export lists), it would tell them so before the owner answers (P2,
     lead 12 Nov 2026).
+
+    ``already_told``: guardians who already know what this says, because they made the decision it reports
+    (FF-24-R003). Each counts as a guardian copied for the minor's rule, so a 13 to 17 recipient is still reached,
+    but is sent nothing; the record lists them as ``guardians_already_told``, not as copies.
     """
     from core import minor_contact_restrictions as mcr  # local: avoids an import cycle
+    told = {str(t) for t in already_told or () if t}
     if channel not in DELIVERY_CHANNELS:
         raise ValueError(f"unknown delivery channel {channel!r}")
     ids = _clean_ids(recipient_user_ids)
@@ -1235,7 +1241,12 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
                             "guardian_user_ids": guardians})
             continue
         copied = []
+        told_here = []
         for g in guardians:
+            if g in told:   # already knows: counted as copied, never sent
+                copied.append(g)
+                told_here.append(g)
+                continue
             # a guardian who is already delivered counts as copied; otherwise
             # they are added on this channel if deliverable
             if await _deliver(g, AS_GUARDIAN_COPY if rule == RULE_GUARDIAN_COPY else AS_GUARDIAN_IN_PLACE, hold=False):
@@ -1243,7 +1254,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
         if rule == RULE_GUARDIAN_COPY:
             if copied:
                 if await _deliver(uid, AS_RECIPIENT):
-                    outcome = "delivered_with_guardian_copy"
+                    # Every guardian counted already knew (``already_told``): none was sent a copy.
+                    outcome = "delivered_guardian_already_told" if copied == told_here else "delivered_with_guardian_copy"
                 else:
                     # F-19-4: the outcome says what happened to the minor on
                     # this channel; the guardian copies still went (S1 on staging).
@@ -1253,10 +1265,12 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
                 outcome = HELD_GUARDIAN_UNDELIVERABLE
         else:  # guardian_only: under 13 or unknown age
             held.append({"user_id": uid, "reason": HELD_MINOR_RULE if copied else HELD_GUARDIAN_UNDELIVERABLE})
-            outcome = "guardians_in_place" if copied else HELD_GUARDIAN_UNDELIVERABLE
+            outcome = (("guardians_already_told" if copied == told_here else "guardians_in_place") if copied
+                       else HELD_GUARDIAN_UNDELIVERABLE)
         applied.append({"user_id": uid, "student_profile_id": sid, "minor_status": minor.get("minor_status"),
                         "rule": rule, "outcome": outcome, "guardian_user_ids": guardians,
-                        "guardian_copies": copied})
+                        "guardian_copies": [g for g in copied if g not in told_here],
+                        **({"guardians_already_told": told_here} if told_here else {})})
 
     policy = {
         "policy_version": DELIVERY_POLICY_VERSION,
@@ -1269,6 +1283,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
         "guardian_copies_added": [d["user_id"] for d in deliveries if d["as"] != AS_RECIPIENT],
         "guardians_copied": sorted({g for a in applied for g in (a.get("guardian_copies") or [])}),
     }
+    n_told = sum(len(a.get("guardians_already_told") or ()) for a in applied)
+    told_count = {"guardians_already_told": n_told} if n_told else {}
     if applied:  # only when a minor was involved: an adult-only delivery is not a minor-communication event
         sender = {"sender_user_id": (actor_user or {}).get("id")} if audit_barn_id else {}
         await audit.record(
@@ -1279,7 +1295,7 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
                       "recipients": len(ids), "delivered": len(deliveries), "held": len(held),
                       "guardian_copies": len(policy["guardian_copies_added"]),
                       "held_reasons": sorted({h["reason"] for h in held}),
-                      "minors": len(applied), **sender},
+                      "minors": len(applied), **sender, **told_count},
         )
     return {"deliveries": deliveries, "held": held, "policy": policy}
 

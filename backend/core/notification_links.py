@@ -93,6 +93,10 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return _horse_page(notification, role)
     if et.startswith(("provider.kyc.", "practice.membership.", "provider.payout.")):   # payout: FF-33-R007 PR 2
         return "/billing", "Open billing"
+    if et.startswith("restock_request."):
+        # FF-24-R003: the restock list is on the inventory page, which only these roles open (App.js).
+        from core.restock_notices import INVENTORY_PAGE_ROLES
+        return ("/inventory", "Open Inventory") if role in INVENTORY_PAGE_ROLES else None
     if et == "message.received":
         # FF-28-R001: the participant inbox and the staff Messaging page both
         # open the conversation itself (the frontend's conversationHref);

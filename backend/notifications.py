@@ -21,6 +21,7 @@ import copy
 import hmac
 import contextvars
 import hashlib
+import html
 import logging
 import inspect
 import os
@@ -533,6 +534,11 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
     if conversation_id:
         # FF-28-R001: the bell opens this conversation (core/notification_links).
         doc["conversation_id"] = conversation_id
+    from core import restock_notices
+    if restock_notices.is_restock_event(event.get("event_type")) and event.get("barn_id"):
+        # FF-24-R003: the request's barn, so a reader who works there as a second barn reads which barn it is
+        # (in_app_notices._named).
+        doc["barn_id"] = event["barn_id"]
     if _ledger_on():
         # Keyed by _id (unique by definition), so concurrent upserts cannot
         # both insert; readers project _id away and use the same value as id.
@@ -592,6 +598,10 @@ def _summarize(event: dict, title: Optional[str] = None) -> str:
     if et == "message.received":
         # FF-28-R001: the subject, never the body.
         return snap.get("subject") or title
+    from core import restock_notices   # call time: harnesses stub core modules
+    if restock_notices.is_restock_event(et):
+        # FF-24-R003: the stored sentence with the reason as written.
+        return snap.get("summary") or title
     return title
 
 
@@ -622,7 +632,14 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
             words = await scope.words_for(db, event, stands_for if stands_for is not None else [recipient_user_id])
             if not words["full"]:
                 summary = _summarize(event, title=words["title"])
+        from core import restock_notices
+        restock = restock_notices.is_restock_event(event.get("event_type"))
+        if restock:
+            # FF-24-R003: a guardian's copy says whose request it was ("For {first name}: "), as their bell copy does.
+            summary = await restock_notices.for_guardian(db, summary, _EMAIL_SCOPE.get(), recipient_user_id)
         subject = f"EquineSync · {summary}"
+        # FF-24-R003: a restock notice carries a reason someone typed; in the email it reads as text.
+        shown = html.escape(summary, quote=False) if restock else summary
         body_text = f"Hi {user.get('full_name','there')},\n\n{summary}\n\n— EquineSync"
         # Use the existing render+send pipeline; fall back to plain text body.
         # mailer.send is a coroutine function; until 20 Sep 2026 this call was
@@ -633,7 +650,7 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
             subject=subject,
             html=email_look.message(
                 f"<p>Hi {user.get('full_name','there')},</p>"
-                f"<p>{summary}</p>"
+                f"<p>{shown}</p>"
                 f"<p>— {email_look.WORDMARK}</p>"
             ),
             text=body_text,
@@ -787,6 +804,11 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
         from core import message_notices
         still = set(await message_notices.current_readers(db, event))
         return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
+    from core import restock_notices
+    if restock_notices.is_restock_event(event.get("event_type")):
+        # FF-24-R003: the requester only, while still a member of that barn who may raise requests, never the
+        # person who made the decision.
+        return sorted(set(await restock_notices.current_recipients(db, event)) - {actor})
     if not barn_id:
         # No barn, no audience: without one the queries below would reach admins and owners of every barn.
         # The count shows whether any writer sends such events (3 Nov 2026).
@@ -879,6 +901,13 @@ async def _dispatch_event(db, event: dict, mailer):
             rules = prefs.get("inbox_rules") or {}
             inbox_ok = bool(prefs.get("inbox_enabled")) and (et not in rules or _rule_matches(rules, et, cat))
             email_ok = False
+        from core import restock_notices
+        if restock_notices.is_restock_event(et):
+            # FF-24-R003: the bell and an email, on by default (stored settings predate this event type); a
+            # person's own rule for it, if they have one, still decides, and email_enabled off means no email.
+            inbox_rules, email_rules = prefs.get("inbox_rules") or {}, prefs.get("email_rules") or {}
+            inbox_ok = bool(prefs.get("inbox_enabled")) and (et not in inbox_rules or _rule_matches(inbox_rules, et, cat))
+            email_ok = bool(prefs.get("email_enabled")) and (et not in email_rules or _rule_matches(email_rules, et, cat))
         if et == "owner_update.published":
             # FF-29-R009: the owner's cadence decides, not the category rules.
             from core import owner_update_email as oue
@@ -895,9 +924,22 @@ async def _dispatch_event(db, event: dict, mailer):
                 await db.task_events.update_one({"id": event["id"]}, {"$pull": {oue.EACH_EMAILED: uid}})
         delivered_now = False
         if inbox_ok and not event.get("inbox_delivered_at"):
-            await _deliver_inbox(db, uid, event)
-            channels_used.append("inbox")
-            delivered_now = True
+            if restock_notices.is_restock_event(et) and await restock_notices.bell_restricted(db, event, uid):
+                # FF-24-R003: a guardian's contact restriction on the person who decided holds the bell as it holds
+                # the email (resolve_delivery_recipients, below); the ledger keeps why, as it does for the email.
+                if _ledger_on():
+                    from core.minor_communication import HELD_CONTACT_RESTRICTION
+                    await db[DELIVERY_COLLECTION].update_one(
+                        {"_id": _delivery_key(event["id"], uid, "inbox")}, {"$setOnInsert": {
+                            "event_id": event["id"], "user_id": uid, "channel": "inbox", "state": EMAIL_HELD,
+                            "reason": HELD_CONTACT_RESTRICTION, "created_at": _iso(_now())}}, upsert=True)
+            else:
+                from core import in_app_notices
+                # The decider is no one's guardian copy (restock_notices.decider names them only for a restock event).
+                with in_app_notices.told_already(restock_notices.decider(event)):
+                    await _deliver_inbox(db, uid, event)
+                channels_used.append("inbox")
+                delivered_now = True
         if et == "message.received" and (delivered_now or not inbox_ok):
             # FF-28-R009: "notified" only for a bell written in this pass, "turned
             # off" only when their settings said so (a re-dispatch after the bells
@@ -936,7 +978,17 @@ async def _dispatch_event(db, event: dict, mailer):
         if event.get("actor_user_id"):
             actor = await db.users.find_one({"id": event["actor_user_id"]}, {"_id": 0, "id": 1, "barn_id": 1,
                                                                              "role": 1, "minor_status": 1})
-        if event.get("event_type") == "owner_update.published":
+        from core import restock_notices
+        if restock_notices.is_restock_event(event.get("event_type")):
+            # FF-24-R003: words a manager wrote to the requester, not a schedule or system notice on the
+            # allowlist, so the minor rules apply in full (a 13 to 17 requester's guardians are copied).
+            resolution = await resolve_delivery_recipients(
+                db, channel="email", recipient_user_ids=email_wanted,
+                source={"kind": "task_event", "id": event.get("id")},
+                template=restock_notices.EMAIL_TEMPLATE, actor_user=restock_notices.at_request_barn(actor, event),
+                already_told=restock_notices.decider(event),   # the decider is no one's guardian copy
+            )
+        elif event.get("event_type") == "owner_update.published":
             # FF-29-R009: an owner update is not a schedule or system notice,
             # so it is not on the founder's allowlist: the minor rules apply in
             # full (a 13 to 17 owner's guardians are copied).
