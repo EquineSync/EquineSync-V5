@@ -1,0 +1,403 @@
+{
+ "head": "acfe1de73007106803f2ebc843117fa09b9d7825",
+ "tests": {
+  "t01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resend_after_the_status_write_failed_closes_the_task_and_writes_its_event[done-completed-task.completed]"
+  },
+  "t02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resend_after_the_status_write_failed_closes_the_task_and_writes_its_event[skipped-skipped-task.skipped]"
+  },
+  "t03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resend_after_the_status_write_failed_closes_the_task_and_writes_its_event[refused-skipped-task.skipped]"
+  },
+  "t04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resend_after_the_event_write_failed_writes_it_once"
+  },
+  "t05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resent_partial_whose_status_write_failed_leaves_the_task_open_with_its_event"
+  },
+  "t06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_the_first_attempt_writes_its_event_under_the_completions_own_id"
+  },
+  "t07": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_guard_a_resend_of_an_applied_completion_writes_no_second_event_whatever_id_its_event_has"
+  },
+  "t08": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_guard_a_resend_never_changes_a_task_closed_since"
+  },
+  "t09": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_guard_a_resend_of_a_voided_completion_leaves_the_void_standing"
+  },
+  "t10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_guard_the_first_attempt_still_answers_when_a_resend_wrote_its_event_first"
+  },
+  "t11": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resend_that_loses_the_insert_race_still_finishes_the_record[own-key]"
+  },
+  "t12": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resend_that_loses_the_insert_race_still_finishes_the_record[own-key-switch-on]"
+  },
+  "t13": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resend_that_loses_the_insert_race_still_finishes_the_record[closing-claim-first]"
+  },
+  "t14": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resend_that_loses_the_insert_race_tells_whoever_a_dose_error_missed[own-key]"
+  },
+  "t15": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resend_that_loses_the_insert_race_tells_whoever_a_dose_error_missed[closing-claim-first]"
+  },
+  "t16": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_guard_a_resend_during_the_first_attempts_hooks_leaves_their_facts_on_the_event"
+  },
+  "t17": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resent_void_with_its_void_id_withdraws_nothing_more"
+  },
+  "t18": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_void_resent_twice_withdraws_nothing_either_time"
+  },
+  "t19": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_void_naming_a_record_already_withdrawn_withdraws_nothing"
+  },
+  "t20": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_guard_a_void_id_used_on_another_task_withdraws_that_tasks_record"
+  },
+  "t21": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_guard_a_void_naming_the_live_record_withdraws_it"
+  },
+  "t22": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resent_void_after_its_status_write_failed_reopens_the_task_and_writes_its_event"
+  },
+  "t23": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resent_void_whose_event_failed_writes_it_and_leaves_a_task_closed_since"
+  },
+  "t24": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_guard_a_resent_void_leaves_a_task_cancelled_since_cancelled"
+  },
+  "t25": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_a_resent_void_whose_event_failed_writes_it_on_a_task_cancelled_since"
+  },
+  "t26": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_two_people_voiding_one_record_at_once_withdraw_it_once"
+  },
+  "t27": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_one_void_sent_twice_at_once_withdraws_once_and_answers_both"
+  },
+  "t28": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_resends_finish_once.py",
+   "name": "test_guard_another_persons_void_id_answers_nothing_of_theirs"
+  }
+ },
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/task_engine.py",
+   "old": "        if task.get(\"status\") not in TERMINAL_TASK_STATUSES and task.get(\"status\") != status:\n",
+   "new": "        if False:\n",
+   "test": "t01",
+   "expect": "caught",
+   "what": "a real fault: a resend never writes the task's status"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/task_engine.py",
+   "old": "TERMINAL_TASK_STATUSES = {\"completed\", \"skipped\", \"cancelled\"}\n",
+   "new": "TERMINAL_TASK_STATUSES = {\"completed\", \"skipped\", \"cancelled\"}  # a comment and nothing else\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/task_engine.py",
+   "old": "import math\n",
+   "new": "import math\nimport string  # unused\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/task_engine.py",
+   "old": "import math\n",
+   "new": "import math\nimport _equinesync_no_such_module\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "an import that does not exist, in a module the test file imports"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/task_engine.py",
+   "old": "def completion_event_id(completion_id: str) -> str:\n",
+   "new": "def completion_event_id(completion_id: str) -> str:\n    return (\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "a syntax break in a module the test file imports"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, existing, tenant_id, barn_id)\n",
+   "new": "            pass\n",
+   "test": "t01",
+   "what": "a resend found by the lookup finishes nothing"
+  },
+  {
+   "id": "F2",
+   "file": "backend/task_engine.py",
+   "old": "        status = care_task_outcomes.OPEN_STATUS if progress else self._outcome_to_status(completion.get(\"outcome\"))\n",
+   "new": "        status = self._outcome_to_status(completion.get(\"outcome\"))\n",
+   "test": "t05",
+   "what": "a resent partial closes the task"
+  },
+  {
+   "id": "F3",
+   "file": "backend/task_engine.py",
+   "old": "        if not await self.db.task_events.find_one({\"_id\": completion_event_id(completion[\"id\"])}, {\"_id\": 1}) \\\n",
+   "new": "        if False and not await self.db.task_events.find_one({\"_id\": completion_event_id(completion[\"id\"])}, {\"_id\": 1}) \\\n",
+   "test": "t04",
+   "what": "a resend never writes the missing event"
+  },
+  {
+   "id": "F4",
+   "file": "backend/task_engine.py",
+   "old": "            event_id=completion_event_id(completion[\"id\"]),\n            extra={\"outcome\": body.outcome,",
+   "new": "            extra={\"outcome\": body.outcome,",
+   "test": "t06",
+   "what": "the first attempt's event takes a random id"
+  },
+  {
+   "id": "F5",
+   "file": "backend/task_engine.py",
+   "old": "                     \"payload_snapshot.completion_id\": completion[\"id\"]}, {\"_id\": 1}):\n",
+   "new": "                     \"payload_snapshot.completion_id\": None}, {\"_id\": 1}):\n",
+   "test": "t07",
+   "what": "the lookup of an event written under an older id finds nothing"
+  },
+  {
+   "id": "F6",
+   "file": "backend/task_engine.py",
+   "old": "        if task.get(\"status\") not in TERMINAL_TASK_STATUSES and task.get(\"status\") != status:\n            task_set = {\"status\": status, \"updated_at\": iso(now_utc()),\n                        **({} if progress else {\"client_completion_id\": completion.get(\"client_completion_id\")})}\n            task_scope = {\"id\": task[\"id\"], \"tenant_id\": tenant_id, \"barn_id\": barn_id}\n            moved = await self.db.tasks.update_one(\n                {**task_scope, \"status\": {\"$nin\": sorted(TERMINAL_TASK_STATUSES)}}, {\"$set\": task_set})\n",
+   "new": "        if task.get(\"status\") != status:\n            task_set = {\"status\": status, \"updated_at\": iso(now_utc()),\n                        **({} if progress else {\"client_completion_id\": completion.get(\"client_completion_id\")})}\n            task_scope = {\"id\": task[\"id\"], \"tenant_id\": tenant_id, \"barn_id\": barn_id}\n            moved = await self.db.tasks.update_one(\n                {**task_scope}, {\"$set\": task_set})\n",
+   "test": "t08",
+   "what": "a resend writes the status over a task closed since"
+  },
+  {
+   "id": "F7",
+   "file": "backend/task_engine.py",
+   "old": "        if completion.get(\"voided\"):\n            return task\n        progress = ",
+   "new": "        progress = ",
+   "test": "t09",
+   "what": "a resend finishes a voided record"
+  },
+  {
+   "id": "F8",
+   "file": "backend/task_engine.py",
+   "old": "        except DuplicateKeyError:\n            return False   # a resend of the same record wrote it first\n",
+   "new": "        except ZeroDivisionError:\n            return False   # a resend of the same record wrote it first\n",
+   "test": "t10",
+   "what": "the first attempt fails on an event id a resend took"
+  },
+  {
+   "id": "F9",
+   "file": "backend/task_engine.py",
+   "old": "            finished = await self._finish_resent_completion(task, existing, tenant_id, barn_id)\n",
+   "new": "            finished = task\n",
+   "test": "t11",
+   "what": "a resend that loses the insert race finishes nothing"
+  },
+  {
+   "id": "F10",
+   "file": "backend/task_engine.py",
+   "old": "        if not written and side_effects:\n",
+   "new": "        if False and side_effects:\n",
+   "test": "t16",
+   "what": "the hooks' facts never reach an event a resend wrote"
+  },
+  {
+   "id": "F11",
+   "file": "backend/task_engine.py",
+   "old": "            await care_dose_outcomes.after_record(self.db, task, existing, user)\n            return {\"task\": finished",
+   "new": "            return {\"task\": finished",
+   "test": "t14",
+   "what": "a resend that loses the insert race tells no one of a dose error"
+  },
+  {
+   "id": "F12",
+   "file": "backend/task_engine.py",
+   "old": "            await care_dose_outcomes.after_record(self.db, task, existing, user)\n            return {\"task\": finished",
+   "new": "            await care_dose_outcomes.after_record(self.db, task, completion, user)\n            return {\"task\": finished",
+   "test": "t15",
+   "what": "it tells about the resend's own unsaved record"
+  },
+  {
+   "id": "F13",
+   "file": "backend/task_engine.py",
+   "old": "            {\"task_id\": task_id, \"tenant_id\": tenant_id, \"barn_id\": barn_id, \"voided\": True,\n             \"client_void_id\": void_id,",
+   "new": "            {\"tenant_id\": tenant_id, \"barn_id\": barn_id, \"voided\": True,\n             \"client_void_id\": void_id,",
+   "test": "t20",
+   "what": "the void-id lookup leaves out the task"
+  },
+  {
+   "id": "F14",
+   "file": "backend/task_engine.py",
+   "old": "\"client_void_id\": void_id, \"voided_by_user_id\": user[\"id\"]}, {\"_id\": 0, \"id\": 1, \"voided_reason\": 1})",
+   "new": "\"client_void_id\": void_id}, {\"_id\": 0, \"id\": 1, \"voided_reason\": 1})",
+   "test": "t28",
+   "what": "the void-id lookup leaves out the person"
+  },
+  {
+   "id": "F15",
+   "file": "backend/task_engine.py",
+   "old": "        if expected and expected != canonical[\"id\"]:\n",
+   "new": "        if False:\n",
+   "test": "t19",
+   "what": "a stale expected id withdraws the live record"
+  },
+  {
+   "id": "F16",
+   "file": "backend/task_engine.py",
+   "old": "                **({\"client_void_id\": void_id} if void_id else {}),",
+   "new": "                **({}),",
+   "test": "t17",
+   "what": "the void id is never stored, so a resend withdraws the next record"
+  },
+  {
+   "id": "F17",
+   "file": "backend/task_engine.py",
+   "old": "            if void_id:\n                resent = await self._resent_void(",
+   "new": "            if False:\n                resent = await self._resent_void(",
+   "test": "t18",
+   "what": "a resent void is never looked up by its id"
+  },
+  {
+   "id": "F18",
+   "file": "backend/task_engine.py",
+   "old": "            {\"id\": canonical[\"id\"], \"tenant_id\": tenant_id, \"barn_id\": barn_id, \"voided\": {\"$ne\": True}},\n",
+   "new": "            {\"id\": canonical[\"id\"], \"tenant_id\": tenant_id, \"barn_id\": barn_id},\n",
+   "test": "t26",
+   "what": "a second concurrent void overwrites the first"
+  },
+  {
+   "id": "F19",
+   "file": "backend/task_engine.py",
+   "old": "            resent = void_id and await self._resent_void(task_id, void_id, reason, user, tenant_id, barn_id)\n",
+   "new": "            resent = None\n",
+   "test": "t27",
+   "what": "a void whose own resend withdrew the record first answers 404"
+  },
+  {
+   "id": "F20",
+   "file": "backend/task_engine.py",
+   "old": "        if not await self.db.task_events.find_one({\"_id\": void_event_id(first[\"id\"])}, {\"_id\": 1}):\n",
+   "new": "        if False:\n",
+   "test": "t22",
+   "what": "a resent void never finishes a half-applied void"
+  },
+  {
+   "id": "F21",
+   "file": "backend/task_engine.py",
+   "old": "        if not (resend and await self.db.task_completions.find_one(\n",
+   "new": "        if not (False and await self.db.task_completions.find_one(\n",
+   "test": "t23",
+   "what": "a resent void reopens a task closed again since"
+  },
+  {
+   "id": "F22",
+   "file": "backend/task_engine.py",
+   "old": "                 **({\"status\": {\"$ne\": \"cancelled\"}} if resend else {})},\n",
+   "new": "                 **({})},\n",
+   "test": "t24",
+   "what": "a resent void reopens a task cancelled since"
+  },
+  {
+   "id": "F23",
+   "file": "backend/task_engine.py",
+   "old": "        if not task:\n            return\n        # revert task status to overdue/due based on time.",
+   "new": "        if not task or (resend and task.get(\"status\") == \"cancelled\"):\n            return\n        # revert task status to overdue/due based on time.",
+   "test": "t25",
+   "what": "a resent void on a task cancelled since never writes the void's event"
+  },
+  {
+   "id": "F24",
+   "file": "backend/task_engine.py",
+   "old": "            event_id=void_event_id(withdrawn_id),\n",
+   "new": "",
+   "test": "t22",
+   "what": "the void's event takes a random id"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_care_resends_finish_once.py",
+  "backend/tests/test_care_task_outcomes.py",
+  "backend/tests/test_task_dose_corrections.py",
+  "backend/tests/test_care_dose_outcomes.py",
+  "backend/tests/test_care_task_corrections.py",
+  "backend/tests/test_community_help.py",
+  "backend/tests/test_community_help_v2.py",
+  "backend/tests/test_template_delete_records_miss.py",
+  "backend/tests/test_cancelled_task_is_no_work.py",
+  "backend/tests/test_missed_care_sweep_recovers.py",
+  "backend/tests/test_replay_author_scope.py",
+  "backend/tests/test_raw_float_refused.py",
+  "backend/tests/test_care_dose_words.py",
+  "backend/tests/test_care_correction_meets_the_hold.py"
+ ],
+ "jest_files": []
+}
