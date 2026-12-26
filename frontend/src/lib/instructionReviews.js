@@ -180,3 +180,9 @@ export const withoutRefused = (optimistic, taskIds) => {
 
 export const reviewVersion = (horseId, version) =>
   api.post(`${REVIEWS_HOME}/horses/${encodeURIComponent(horseId)}/review`, { version });
+
+// FF-09-R007 (QR-063): routine changes reviewed together. The server answers each item on its own, in the order
+// sent, and refuses an urgent one (URGENT_ALONE): that one is reviewed with its own button.
+export const URGENT_ALONE = "instruction_review_urgent_alone";
+export const reviewSelected = (items) =>
+  api.post(`${REVIEWS_HOME}/review-selected`, { items: items.map(({ horse_id: id, version }) => ({ horse_id: id, version })) });

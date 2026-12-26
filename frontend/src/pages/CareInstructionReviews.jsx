@@ -3,7 +3,9 @@ import { Link, useParams } from "react-router-dom";
 import { api, fmtDateTime } from "../lib/api";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { useAuth } from "../context/AuthContext";
-import { INSTRUCTION_REVIEW_LEAD_ROLES, MINE, REVIEWS_HOME, reviewVersion } from "../lib/instructionReviews";
+import {
+  INSTRUCTION_REVIEW_LEAD_ROLES, MINE, REVIEWS_HOME, URGENT_ALONE, reviewSelected, reviewVersion,
+} from "../lib/instructionReviews";
 
 // FF-08-R005: a worker reads a horse's changed care instructions and records that they have read that version.
 // Barn leads read who has reviewed the current version of a horse's instructions. The server decides who must
@@ -92,7 +94,31 @@ export const MERGED_URGENT = "Review it before you mark that work done.";
 // 15 Nov 2026).
 export const MERGED_NO_WORK = "This horse has an urgent change you haven't reviewed. Review it before you mark any work on this horse done.";
 
-function ReviewCard({ item, lead, onDone }) {
+const sentence = (text) => text.replace(/^\w/, (c) => c.toUpperCase());
+
+// What the server said about each change reviewed together, as one status line: how many were reviewed, then each
+// one it refused, in the words a single review uses where it has them.
+export function selectedWords(answers, chosen) {
+  const name = (id) => (chosen.find((c) => c.horse_id === id) || {}).horse_name || "this horse";
+  const reviewed = answers.filter((a) => a.status === "reviewed" || a.status === "replayed");
+  const lines = [];
+  if (reviewed.length === 1) {
+    lines.push(sentence(`You have reviewed ${name(reviewed[0].horse_id)}'s instructions, version ${reviewed[0].version}.`));
+  } else if (reviewed.length > 1) {
+    lines.push(`You have reviewed the instructions for ${reviewed.length} horses.`);
+  }
+  answers.filter((a) => a.status === "refused").forEach((a) => {
+    const code = a.detail?.code;
+    const horse = name(a.horse_id);
+    if (code === URGENT_ALONE) lines.push(sentence(`${horse} has an urgent change. Review it on its own.`));
+    else if (code === "instruction_version_superseded") lines.push(sentence(`${horse}'s instructions changed again. Review the newest version.`));
+    else if (code === "instruction_review_not_needed") lines.push(`There is no review waiting for you on ${horse} now.`);
+    else lines.push(sentence(`${horse}: ${typeof a.detail === "string" ? a.detail : a.detail?.message || "Your review could not be saved. Try again."}`));
+  });
+  return lines.join(" ");
+}
+
+function ReviewCard({ item, lead, onDone, pickable, picked, onPick }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
   const confirm = async () => {
@@ -123,6 +149,13 @@ function ReviewCard({ item, lead, onDone }) {
   const merged = Boolean(item.merged_into);
   return (
     <li className={card} data-testid={`instruction-review-${item.horse_id}`}>
+      {pickable ? (
+        <label className="min-h-11 inline-flex items-center gap-2 text-sm text-equine-ink">
+          <input type="checkbox" className="h-5 w-5" checked={picked} onChange={(e) => onPick(e.target.checked)}
+            data-testid={`instruction-review-pick-${item.horse_id}`} />
+          Select {item.horse_name || "this horse"}
+        </label>
+      ) : null}
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <div className="text-equine-silver font-serif text-lg">{item.horse_name || "Horse"}</div>
         {merged ? (
@@ -173,9 +206,37 @@ export function InstructionReviewsPage() {
   // Focus moves to the status line once its new text has rendered, since the card just reviewed (and its button)
   // leaves the list.
   useEffect(() => { if (message.n) status.current?.focus(); }, [message.n]);
+  // FF-09-R007: routine changes can be reviewed together; each pick names the version shown on its card.
+  const [picks, setPicks] = useState({});
+  const [groupBusy, setGroupBusy] = useState(false);
+  const [groupNote, setGroupNote] = useState(null);
   if (state.off) return <Unavailable />;
   const items = state.data?.items || [];
   const done = (text) => { setMessage((m) => ({ text, n: m.n + 1 })); reload(); };
+  const routine = items.filter((i) => !i.urgent);
+  const grouping = routine.length > 1;
+  const chosen = routine.filter((i) => picks[i.horse_id] === i.version);
+  const pick = (i, on) => setPicks((p) => {
+    const next = { ...p };
+    if (on) next[i.horse_id] = i.version; else delete next[i.horse_id];
+    return next;
+  });
+  const reviewPicked = async () => {
+    if (groupBusy || !chosen.length) return;
+    setGroupBusy(true);
+    setGroupNote(null);
+    try {
+      const { data } = await reviewSelected(chosen);
+      setPicks({});
+      done(selectedWords(Array.isArray(data?.items) ? data.items : [], chosen));
+    } catch (e) {
+      setGroupNote(e?.response?.status === 404
+        ? "Reviewing changes together is not available here yet. Review each one on its own."
+        : errorText(e, "Your reviews could not be saved. Try again."));
+    } finally {
+      setGroupBusy(false);
+    }
+  };
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="instruction-reviews-page">
       <Header eyebrow="Care" title="Changed Care Instructions" />
@@ -191,8 +252,25 @@ export function InstructionReviewsPage() {
       {!state.loading && !state.error && !items.length ? (
         <p className="text-equine-inkMuted" data-testid="instruction-reviews-empty">No changed instructions are waiting for you.</p>
       ) : null}
+      {grouping ? (
+        <div className="space-y-2" data-testid="instruction-reviews-together">
+          <p className="text-sm text-equine-inkMuted">
+            You can review routine changes together: select each one you have read, then Review Selected. An urgent
+            change is reviewed on its own.
+          </p>
+          <button type="button" className={button} onClick={reviewPicked} disabled={groupBusy || !chosen.length}
+            data-testid="instruction-reviews-review-selected">
+            Review Selected{chosen.length ? ` (${chosen.length})` : ""}
+          </button>
+          {groupNote ? <p role="alert" className="text-equine-ink">{groupNote}</p> : null}
+        </div>
+      ) : null}
       <ul className="grid gap-3">
-        {items.map((item) => <ReviewCard key={`${item.horse_id}-${item.version}`} item={item} lead={lead} onDone={done} />)}
+        {items.map((item) => (
+          <ReviewCard key={`${item.horse_id}-${item.version}`} item={item} lead={lead} onDone={done}
+            pickable={grouping && !item.urgent} picked={picks[item.horse_id] === item.version}
+            onPick={(on) => pick(item, on)} />
+        ))}
       </ul>
     </div>
   );
