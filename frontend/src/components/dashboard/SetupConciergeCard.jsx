@@ -21,10 +21,10 @@ const SetupConciergeCard = ({ progress, steps }) => {
         </div>
         <div className="flex-1 min-w-0">
           {/* FF-05-R011: self-service setup; no staffed service or first-week deliverables are promised. */}
-          <div className="label-eyebrow">Guided setup</div>
+          <div className="label-eyebrow">Guided Setup</div>
           <div className="flex items-end justify-between gap-4 flex-wrap">
             <h3 className="font-display text-3xl text-equine-ivory mt-1">
-              Finish setting up your barn
+              Finish Setting Up Your Barn
             </h3>
             <Link
               to="/setup/facility"

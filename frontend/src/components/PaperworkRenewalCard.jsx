@@ -45,9 +45,9 @@ function PaperworkRenewalEntry({ className }) {
   if (locked) return null;
   if (offer.status === "error") return (
     <Card className={className}>
-      <h3 className="font-display text-2xl text-equine-ivory">Paperwork renewal</h3>
+      <h3 className="font-display text-2xl text-equine-ivory">Paperwork Renewal</h3>
       <p role="alert">Paperwork renewal settings could not be checked.</p>
-      <button type="button" className="btn-secondary" onClick={readOffer}>Retry paperwork source</button>
+      <button type="button" className="btn-secondary" onClick={readOffer}>Retry Paperwork Source</button>
     </Card>
   );
   if (offer.status !== "enabled" && !(offer.status === "paused" && draftId)) return null;
@@ -78,7 +78,7 @@ function PaperworkRenewalEditor({ className, canEdit, draftId, retryRecovery }) 
   }, [hash, offered, unavailable]);
   const recoveryRetry = (editor.recovery.openFailed || editor.recovery.status === "unavailable") && !editor.pending && !editor.locked;
   const retry = recoveryRetry && (
-    <button type="button" className="btn-secondary" onClick={retryRecovery}>Retry private recovery</button>
+    <button type="button" className="btn-secondary" onClick={retryRecovery}>Retry Private Recovery</button>
   );
   if (unavailable) return editor.pending || draftId ? <><OperationalRecoveryStatus editor={editor} />{retry}</> : null;
   const days = Number(form.paperwork_renewal_days);
@@ -96,7 +96,7 @@ function PaperworkRenewalEditor({ className, canEdit, draftId, retryRecovery }) 
 
   return (
     <Card className={className} id="paperwork-renewal">
-      <h3 className="font-display text-2xl text-equine-ivory">Paperwork renewal</h3>
+      <h3 className="font-display text-2xl text-equine-ivory">Paperwork Renewal</h3>
       <p className="mt-2 max-w-xl text-sm text-equine-inkMuted" id="paperwork-renewal-description">
         This interval applies to waivers and registered acknowledgments in paperwork review.
         Until you save a barn interval, paperwork review uses renewal periods from current templates, with a default of 365 days.
@@ -108,20 +108,20 @@ function PaperworkRenewalEditor({ className, canEdit, draftId, retryRecovery }) 
       {loadError && (
         <div>
           <p role="alert">{loadError}</p>
-          <button type="button" className="btn-secondary" disabled={editor.locked} onClick={reload}>Reload paperwork renewal</button>
+          <button type="button" className="btn-secondary" disabled={editor.locked} onClick={reload}>Reload Paperwork Renewal</button>
         </div>
       )}
       {editor.sourceError && <p role="alert">{editor.sourceError}</p>}
       {!editor.pending && !reviewing && (editor.sourceError || editor.error) && (
         <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={editor.reviewSource}>
-          Review current renewal interval
+          Review Current Renewal Interval
         </button>
       )}
       {reviewing && (
         <div className="mt-2">
           <p>{reviewedDays == null ? "This barn uses template renewal periods." : `The barn's saved interval is ${reviewedDays} days.`}</p>
           <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={editor.acceptReviewedSource}>
-            Continue with my entry
+            Continue With My Entry
           </button>
         </div>
       )}
@@ -144,7 +144,7 @@ function PaperworkRenewalEditor({ className, canEdit, draftId, retryRecovery }) 
               />
             </label>
             <button type="submit" disabled={!valid || disabled} className="btn-primary disabled:opacity-50">
-              {editor.busy ? "Saving…" : "Save paperwork renewal"}
+              {editor.busy ? "Saving…" : "Save Paperwork Renewal"}
             </button>
           </fieldset>
         </form>

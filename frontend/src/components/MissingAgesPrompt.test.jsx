@@ -49,7 +49,7 @@ test("a rider record's age goes through the rider record's own route", async () 
 test("a guardian is asked for their own child by name", async () => {
   api.get.mockResolvedValue({ data: { items: [{ kind: "student_profile", target_id: "sp-1", user_id: null, name: "Cara", relation: "guardian", has_guardian: true }] } });
   render(<MissingAgesPrompt />);
-  expect(await screen.findByTestId("missing-ages-prompt")).toHaveTextContent("Add Cara's date of birth");
+  expect(await screen.findByTestId("missing-ages-prompt")).toHaveTextContent("Add Cara's Date of Birth");
 });
 
 test("a refused save says why, and Later hides the prompt", async () => {

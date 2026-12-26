@@ -33,11 +33,11 @@ export default function OwnerUpdateEmailCard({ className = "" }) {
   };
   return (
     <Card className={`mt-6 ${className}`} data-testid="owner-update-email-card">
-      <div className="label-eyebrow">Your notifications</div>
-      <h3 className="font-display text-2xl text-equine-ink mt-1 flex items-center gap-2"><Mail className="w-5 h-5 text-equine-lilac" /> Emails about routine updates</h3>
+      <div className="label-eyebrow">Your Notifications</div>
+      <h3 className="font-display text-2xl text-equine-ink mt-1 flex items-center gap-2"><Mail className="w-5 h-5 text-equine-lilac" /> Emails About Routine Updates</h3>
       <p className="text-equine-inkMuted/70 text-[15px] mt-2 max-w-xl">Updates about your horses are always in the app as soon as they are published. Choose how routine updates also reach you by email.</p>
       <fieldset className="mt-4 space-y-2" disabled={busy}>
-        <legend className="sr-only">Emails about routine updates</legend>
+        <legend className="sr-only">Emails About Routine Updates</legend>
         {(view.options || ["daily", "each", "off"]).map(option => (
           <label key={option} className="flex items-start gap-2 text-[15px] text-equine-ink">
             <input type="radio" name="owner-update-email" checked={view.cadence === option} onChange={() => choose(option)} className="mt-1" />

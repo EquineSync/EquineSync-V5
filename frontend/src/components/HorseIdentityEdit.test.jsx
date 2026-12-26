@@ -36,7 +36,7 @@ test('someone who asks always gives a reason, and it goes to the owner',async()=
   expect(await screen.findByTestId('identity-ask-note')).toBeInTheDocument();
   fireEvent.change(screen.getByTestId('identity-name'),{target:{value:'Star'}});
   fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Registered name'}});
-  expect(screen.getByTestId('identity-save')).toHaveTextContent('Send to the owner');
+  expect(screen.getByTestId('identity-save')).toHaveTextContent('Send to the Owner');
   fireEvent.click(screen.getByTestId('identity-save'));
   await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/horses/h/identity/requests',{updates:{name:'Star'},reason:'Registered name',operation_id:expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/),base_version:3}));
 });
@@ -131,7 +131,7 @@ test('a save beside it re-reads the version and keeps what is being typed',async
   await waitFor(()=>expect(api.post.mock.calls[0][1]).toEqual({version:4,updates:{name:'Star'},note:'',operation_id:expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/)}));
 });
 
-test('founder 14b: Change requests keeps the decided ones, and an asker can open My Requests',async()=>{
+test('founder 14b: Change Requests keeps the decided ones, and an asker can open My Requests',async()=>{
   mockActor={id:'trainer',role:'trainer',barn_id:'barn'};
   api.get.mockResolvedValue(reading({acting:null,authority:Object.fromEntries(fields.map(f=>[f,'request'])),requests:[],
     closed_requests:[{id:'hir_9',status:'declined',fields:['breed'],updates:{breed:'Arabian'},previous:{breed:'Morgan'},reason:'Paper',

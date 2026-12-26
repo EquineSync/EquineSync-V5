@@ -11,9 +11,15 @@ import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
 import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
 import { newHorseFields, useNewHorseTurnout } from "../../lib/turnoutLocation";
 
+// A record type's name in a button or heading: small words stay lowercase unless they come first (no name ends in
+// one), and both halves of a hyphenated word take a capital. Sentences keep the name lowercase.
+const SMALL_WORDS = new Set("a an the and but or nor for so yet as at by in of on per to via".split(" "));
+const inTitle = (words) => words.replace(/[a-z][a-z']*/gi, (word, at) => (
+  words[at - 1] === " " && SMALL_WORDS.has(word) ? word : word[0].toUpperCase() + word.slice(1)));
+
 /**
  * CsvImportPanel — paste-or-upload, preview, then commit. Shared by every
- * onboarding step that accepts a CSV and by the Bulk import page.
+ * onboarding step that accepts a CSV and by the Bulk Import page.
  *
  * The API classifies every row. Only explicitly selected ready rows may be
  * imported; duplicate, held, invalid and unselected rows retain their outcomes.
@@ -143,26 +149,26 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
           <Download className="w-3.5 h-3.5" /> Template
         </button>
         <button disabled={editor.locked} onClick={() => setCsvOpen(!csvOpen)} data-testid={`${kind}-csv-toggle`} className="btn-primary !py-1.5 !px-3 text-sm inline-flex items-center gap-1.5">
-          <Upload className="w-3.5 h-3.5" /> {csvOpen ? "Close" : "CSV import"}
+          <Upload className="w-3.5 h-3.5" /> {csvOpen ? "Close" : "CSV Import"}
         </button>
       </div>
 
       {(editor.lastResult || rowResults) && <div className="mb-3 rounded-lg border p-3" data-testid={`${kind}-csv-results`}>
         <p>Import results: {(rowResults || editor.lastResult).created || 0} created · {(rowResults || editor.lastResult).skipped || 0} skipped · {(rowResults || editor.lastResult).held || 0} held · {(rowResults || editor.lastResult).errors || 0} invalid · {(rowResults || editor.lastResult).pending || 0} uncertain · {(rowResults || editor.lastResult).not_started || 0} not started{(rowResults || editor.lastResult).cancelled ? ` · ${(rowResults || editor.lastResult).cancelled} cancelled` : ""}</p>
         {(rowResults || editor.lastResult).cancelled_at && <p className="text-sm" data-testid={`${kind}-csv-cancelled`}>The rest of this import was cancelled. Saved rows keep their results; cancelled rows were never started.</p>}
-        <button type="button" className="btn-secondary" onClick={loadRowResults} disabled={editor.locked}>Check row results</button>
-        {editor.lastResult?.batch_id && !(rowResults || editor.lastResult).cancelled_at && ["errors", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} data-testid={`${kind}-csv-cancel`} onClick={cancelRest}>Cancel the rest of this import</button>}
-        {editor.lastResult && ((rowResults || editor.lastResult).cancelled_at ? !((rowResults || editor.lastResult).pending > 0) : !["held", "errors", "pending", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0)) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} data-testid={`${kind}-csv-start-another`} onClick={async () => { if (await editor.startNewImport({ cancelled: Boolean((rowResults || editor.lastResult).cancelled_at) })) { resultGeneration.current += 1; setRowResults(null); setPreview(null); setCsvOpen(true); } }}>Start another import</button>}
+        <button type="button" className="btn-secondary" onClick={loadRowResults} disabled={editor.locked}>Check Row Results</button>
+        {editor.lastResult?.batch_id && !(rowResults || editor.lastResult).cancelled_at && ["errors", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} data-testid={`${kind}-csv-cancel`} onClick={cancelRest}>Cancel the Rest of This Import</button>}
+        {editor.lastResult && ((rowResults || editor.lastResult).cancelled_at ? !((rowResults || editor.lastResult).pending > 0) : !["held", "errors", "pending", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0)) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} data-testid={`${kind}-csv-start-another`} onClick={async () => { if (await editor.startNewImport({ cancelled: Boolean((rowResults || editor.lastResult).cancelled_at) })) { resultGeneration.current += 1; setRowResults(null); setPreview(null); setCsvOpen(true); } }}>Start Another Import</button>}
         <div className="max-h-40 overflow-auto">{rowResults?.rows?.map(row => <p key={row.index}>Row {(rowResults.source_indexes?.[row.index] ?? row.index) + 1}: {row.state.replace("_", " ")}{row.record_id ? " · record saved" : ""}{row.selected === false ? " · not selected" : ""}</p>)}</div>
         <p className="text-sm">Keep the original row order when correcting invalid rows. A new preview includes only invalid or untouched rows; successful, held and uncertain rows are excluded.</p>
       </div>}
       {attachments.error && <p role="alert">{attachments.error}</p>}
-      {attachments.files.map(file => <button key={file.attachment_id} type="button" className="btn-secondary mb-2" disabled={editor.disabled || attachments.busy} onClick={() => restoreFile(file.attachment_id)}>Open retained file: {file.name}</button>)}
+      {attachments.files.map(file => <button key={file.attachment_id} type="button" className="btn-secondary mb-2" disabled={editor.disabled || attachments.busy} onClick={() => restoreFile(file.attachment_id)}>Open Retained File: {file.name}</button>)}
       {csvOpen && (
         <Card hover={false} className="!bg-equine-soft mb-5 border-equine-steel/40">
           <div className="flex items-center gap-3 mb-3">
             <Upload strokeWidth={1.4} className="text-equine-lilac" />
-            <div className="font-display text-xl">Bulk import {noun} via CSV</div>
+            <div className="font-display text-xl">Bulk Import {inTitle(noun)} via CSV</div>
           </div>
           <div className="text-sm text-equine-inkMuted mb-3">
             Drag &amp; drop a .csv file or paste content. Headers should match the downloadable template. Loaded text and original file bytes are retained privately. Preview approval must be given again. Records are created only after a fresh preview and your import confirmation.
@@ -236,12 +242,12 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
                     data-testid={`${kind}-csv-commit`}
                     className="btn-primary w-full mt-3 inline-flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {editor.busy ? "Importing…" : `Import ${selectedIndexes.length} selected ${noun}`}
+                    {editor.busy ? "Importing…" : `Import ${selectedIndexes.length} Selected ${inTitle(noun)}`}
                   </button>
                 </div>
               ) : (
                 <button onClick={doPreview} disabled={previewing || editor.disabled || oversized} data-testid={`${kind}-csv-preview`} className="btn-secondary w-full">
-                  {previewing ? "Parsing…" : "Preview import"}
+                  {previewing ? "Parsing…" : "Preview Import"}
                 </button>
               )}
             </div>
@@ -350,7 +356,7 @@ const RecordsWithCsvStep = ({ kind, endpoint, displayKey, fields, intro, noCsv, 
         ))}
         <div className="md:col-span-2">
           <button disabled={editor.disabled} className="btn-primary inline-flex items-center gap-2" data-testid={`${kind}-add`}>
-            <Plus className="w-4 h-4" /> {editor.busy ? "Adding…" : `Add ${kind.slice(0, -1)}`}
+            <Plus className="w-4 h-4" /> {editor.busy ? "Adding…" : `Add ${inTitle(kind.slice(0, -1))}`}
           </button>
         </div>
         </fieldset>
@@ -406,8 +412,8 @@ export const HorsesStep = ({ onAnyChange }) => {
   return (<>
   {user?.role !== "horse_owner" && ownerState !== "loaded" && <div role="status" className="mb-4 space-y-2 text-sm">
     <p>{ownerState === "loading" ? "Loading authorized horse owners…" : ownerState === "error" ? "Horse owners could not be loaded. Your unfinished input is retained; retry before adding the horse." : "Add a horse owner before adding a horse to this facility."}</p>
-    <button type="button" className="btn-secondary" onClick={loadOwners} disabled={ownerState === "loading"}>Retry owner list</button>
-    <a className="underline ml-3" href="/setup/facility?step=owners" onClick={event => { event.preventDefault(); requestRecoveryLeave(() => navigate("/setup/facility?step=owners")); }}>Open owner setup</a>
+    <button type="button" className="btn-secondary" onClick={loadOwners} disabled={ownerState === "loading"}>Retry Owner List</button>
+    <a className="underline ml-3" href="/setup/facility?step=owners" onClick={event => { event.preventDefault(); requestRecoveryLeave(() => navigate("/setup/facility?step=owners")); }}>Open Owner Setup</a>
   </div>}
   <RecordsWithCsvStep
     kind="horses" endpoint="/horses" displayKey="name" onAnyChange={onAnyChange}

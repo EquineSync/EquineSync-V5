@@ -82,9 +82,9 @@ const IdentityCard = ({ horse, fields }) => (
   </Card>
 );
 
-const PASSPORT_NOT_ASKED = "Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the owner.";
+const PASSPORT_NOT_ASKED = "Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the Owner.";
 const PASSPORT_UNCONFIRMED = "Passport recorded. Its microchip number was sent to the owner a moment ago, and it isn't confirmed yet that they were told. In a minute, reload the page and check the request, and try again there if it says they weren't.";
-const PASSPORT_REQUEST_OPEN = "Passport recorded. Its microchip number wasn't sent to the owner, because your earlier request to change the microchip number is still waiting for a decision. To send this one, withdraw that request, then enter the number as the Microchip number in the form above and choose Send to the owner.";
+const PASSPORT_REQUEST_OPEN = "Passport recorded. Its microchip number wasn't sent to the owner, because your earlier request to change the microchip number is still waiting for a decision. To send this one, withdraw that request, then enter the number as the Microchip number in the form above and choose Send to the Owner.";
 
 function PassportCard({ horseId, passport, onSaved, disabled }) {
   const [editing, setEditing] = useState(false);
@@ -184,7 +184,7 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
             <div key={k} className="text-equine-ink text-[15px]"><span className="text-equine-inkMuted">{label(k)}:</span> <span className="line-through text-equine-inkMuted">{show(c.previous?.[k])}</span> → {show(v)}</div>
           ))}
           {Object.keys(c.updates || {}).length === 0 && <div className="text-equine-ink text-[15px]">Note recorded, no field changed</div>}
-          <div className="text-sm text-equine-inkMuted mt-0.5">{c.reason} · {fmtDate(c.created_at)}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{c.evidence_url ? <> · <a href={c.evidence_url} target="_blank" rel="noreferrer" className="text-equine-deepIce underline underline-offset-2">evidence</a></> : null}</div>
+          <div className="text-sm text-equine-inkMuted mt-0.5">{c.reason} · {fmtDate(c.created_at)}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{c.evidence_url ? <> · <a href={c.evidence_url} target="_blank" rel="noreferrer" className="text-equine-deepIce underline underline-offset-2">Evidence</a></> : null}</div>
         </div>
       ))}
     </Card>

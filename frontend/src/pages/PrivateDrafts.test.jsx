@@ -14,7 +14,7 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 beforeEach(() => { jest.clearAllMocks(); registerRecoveryLifecycle.mockReturnValue(jest.fn()); api.get.mockResolvedValue({ data: { items: [row], next_after: null } }); api.post.mockResolvedValue({ data: { restored: true } }); });
 const mount = () => render(<MemoryRouter><PrivateDrafts /></MemoryRouter>);
 test('restoration requires fresh explicit selection and never submits a domain action', async () => {
-  mount(); const restore = await screen.findByRole('button', { name: 'Restore draft' });
+  mount(); const restore = await screen.findByRole('button', { name: 'Restore Draft' });
   expect(restore).toBeDisabled(); expect(api.post).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole('checkbox')); await userEvent.click(restore);
   await screen.findByText(/Draft restored/);
@@ -22,13 +22,13 @@ test('restoration requires fresh explicit selection and never submits a domain a
 });
 test('a conflict leaves the draft visible and exposes the server hold', async () => {
   api.post.mockRejectedValue({ response: { data: { detail: { message: 'Another active draft exists.' } } } });
-  mount(); await screen.findByRole('checkbox'); await userEvent.click(screen.getByRole('checkbox')); await userEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
+  mount(); await screen.findByRole('checkbox'); await userEvent.click(screen.getByRole('checkbox')); await userEvent.click(screen.getByRole('button', { name: 'Restore Draft' }));
   await screen.findByRole('alert'); expect(screen.getByRole('alert')).toHaveTextContent('Another active draft exists.');
   expect(screen.getByRole('heading', { name: 'support ticket' })).toBeInTheDocument();
 });
 test('catalogue pagination and state changes are scoped and reset confirmation', async () => {
   api.get.mockResolvedValueOnce({ data: { items: [row], next_after: 'draft-a' } }).mockResolvedValueOnce({ data: { items: [{ ...row, draft_id: 'draft-b', adapter: 'ai_intake' }], next_after: null } }).mockResolvedValue({ data: { items: [row] } });
-  mount(); await userEvent.click(await screen.findByRole('button', { name: 'Load more drafts' })); await screen.findByRole('heading', { name: 'ai intake' });
+  mount(); await userEvent.click(await screen.findByRole('button', { name: 'Load More Drafts' })); await screen.findByRole('heading', { name: 'ai intake' });
   expect(api.get.mock.calls[1][1]).toMatchObject({ _expectedUser: 'self', _expectedBarn: 'barn', params: { after: 'draft-a', state: 'active' } });
   await userEvent.click(screen.getAllByRole('checkbox')[0]); await userEvent.selectOptions(screen.getByLabelText('Draft state'), 'discarded');
   await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(1)); expect(screen.getByRole('checkbox')).not.toBeChecked();
@@ -40,7 +40,7 @@ test('authentication lock clears metadata and fences delayed catalogue responses
 });
 test('expired drafts offer neither restoration nor export', async () => {
   api.get.mockResolvedValue({ data: { items: [{ ...row, can_restore: false, can_export: false }] } }); mount();
-  expect(await screen.findByRole('button', { name: 'Export private draft' })).toBeDisabled(); expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(await screen.findByRole('button', { name: 'Export Private Draft' })).toBeDisabled(); expect(screen.queryByRole('checkbox')).toBeNull();
 });
 
 test('draft links return trainers and role profiles to their actual editor', () => {
@@ -92,7 +92,7 @@ test('turnout catalogue names the actual editor and retains exact occurrence/sou
   expect(privateDraftHome('engine_turnout', 'previous turnout', source)).toBe(`/turnout?recoverTask=previous%20turnout&recoverSource=${source}`);
   api.get.mockResolvedValue({ data: { items: [{ ...row, adapter: 'engine_turnout', subject_id: 'previous turnout', record_id: source, state: 'active', can_restore: false }] } });
   mount(); await screen.findByRole('heading', { name: 'Turnout record' });
-  expect(screen.getByRole('link', { name: 'Open editor' })).toHaveAttribute('href', `/turnout?recoverTask=previous%20turnout&recoverSource=${source}`);
+  expect(screen.getByRole('link', { name: 'Open Editor' })).toHaveAttribute('href', `/turnout?recoverTask=previous%20turnout&recoverSource=${source}`);
   expect(api.post).not.toHaveBeenCalled();
 });
 

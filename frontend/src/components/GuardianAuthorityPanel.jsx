@@ -63,7 +63,7 @@ function GuardianAuthorityEditor({ className, studentId, onSelect }) {
   return (
     <Card className={className} data-testid="guardian-authority-panel">
       <CareEditorStatus editor={editor} /><div className="label-eyebrow mb-1">Guardians</div>
-      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Scale className="w-5 h-5 text-equine-lilac" /> Guardian authority</h3>
+      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Scale className="w-5 h-5 text-equine-lilac" /> Guardian Authority</h3>
       <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">When a court order, agreement or dispute limits what a guardian may decide, record it here with the reason. Lessons, messages, waivers and payments that need that authority are refused until it is lifted.</p>
       <select disabled={editor.busy || editor.pending || editor.locked} value={studentId} onChange={(e) => onSelect(e.target.value)} data-testid="guardian-authority-student" className={`${input} mt-3`}><option value="">Choose a student…</option>{students.map((s) => <option key={s.id} value={s.id}>{profileLabel(s)}</option>)}</select>
       {/* Founder answer 13 (9 Nov 2026): a child under 13 whose guardian is linked cannot sign in themselves. */}
@@ -86,7 +86,7 @@ function GuardianAuthorityEditor({ className, studentId, onSelect }) {
               {restricted(l) && <button type="button" onClick={() => { setLiftId(l.id); setLiftReason(""); }} data-testid={`guardian-link-lift-${l.id}`} className="btn-secondary text-sm !py-1.5 !px-3">Lift</button>}
             </div>
           </div>
-          {liftId === l.id && <div className="mt-3"><input disabled={editor.busy || editor.pending || editor.locked} aria-label="Reason for lifting restriction" value={liftReason} onChange={e => setLiftReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={!liftReason.trim() || editor.disabled} onClick={() => lift(l)}>Confirm lift</button><button type="button" onClick={() => editor.guardLeave(() => setLiftId(""))}>Cancel</button></div>}
+          {liftId === l.id && <div className="mt-3"><input disabled={editor.busy || editor.pending || editor.locked} aria-label="Reason for lifting restriction" value={liftReason} onChange={e => setLiftReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={!liftReason.trim() || editor.disabled} onClick={() => lift(l)}>Confirm Lift</button><button type="button" onClick={() => editor.guardLeave(() => setLiftId(""))}>Cancel</button></div>}
           {editing === l.id && (
             <div className="mt-3 space-y-2" data-testid={`guardian-link-restrict-form-${l.id}`}>
               <div className="flex flex-wrap gap-3">
@@ -95,7 +95,7 @@ function GuardianAuthorityEditor({ className, studentId, onSelect }) {
               <label className="flex items-center gap-2 text-sm text-equine-inkMuted"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={disputed} onChange={(e) => setDisputed(e.target.checked)} data-testid={`guardian-link-disputed-${l.id}`} /> Authority is disputed between guardians</label>
               <input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (required)" data-testid={`guardian-link-reason-${l.id}`} className={input} />
               <input disabled={editor.busy || editor.pending || editor.locked} value={evidence} onChange={(e) => setEvidence(e.target.value)} placeholder="Order or agreement reference (optional)" data-testid={`guardian-link-evidence-${l.id}`} className={input} />
-              <div className="flex gap-2"><button type="button" disabled={!reason.trim() || (!picked.length && !disputed) || busy || editor.disabled} onClick={() => restrict(l)} data-testid={`guardian-link-restrict-confirm-${l.id}`} className="btn-primary text-sm !py-1.5 !px-3 disabled:opacity-40">Apply restriction</button><button type="button" onClick={() => editor.guardLeave(() => setEditing(null))} className="btn-secondary text-sm !py-1.5 !px-3">Cancel</button></div>
+              <div className="flex gap-2"><button type="button" disabled={!reason.trim() || (!picked.length && !disputed) || busy || editor.disabled} onClick={() => restrict(l)} data-testid={`guardian-link-restrict-confirm-${l.id}`} className="btn-primary text-sm !py-1.5 !px-3 disabled:opacity-40">Apply Restriction</button><button type="button" onClick={() => editor.guardLeave(() => setEditing(null))} className="btn-secondary text-sm !py-1.5 !px-3">Cancel</button></div>
             </div>
           )}
         </div>

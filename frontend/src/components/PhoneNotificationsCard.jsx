@@ -62,7 +62,7 @@ export default function PhoneNotificationsCard({ className = "" }) {
   const sameDay = Object.keys(SAME_DAY_LABELS).filter((event) => event in view.same_day);
   return (
     <Card className={`mt-6 ${className}`} data-testid="phone-notifications-card">
-      <div className="label-eyebrow">Your notifications</div>
+      <div className="label-eyebrow">Your Notifications</div>
       <h3 className="font-display text-2xl text-equine-ink mt-1 flex items-center gap-2">
         <Smartphone className="w-5 h-5 text-equine-lilac" aria-hidden="true" /> Phone Notifications
       </h3>

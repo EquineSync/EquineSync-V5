@@ -69,10 +69,10 @@ export default function BarnGrantsCard({ user, className = "" }) {
   return (
     <Card className={className} data-testid="barn-grants-card">
       <CareEditorStatus editor={editor} /><div className="label-eyebrow">Privileges</div>
-      <h3 className="font-display text-2xl text-equine-ink mt-1 flex items-center gap-2"><KeyRound className="w-5 h-5 text-equine-lilac" /> Granted privileges</h3>
+      <h3 className="font-display text-2xl text-equine-ink mt-1 flex items-center gap-2"><KeyRound className="w-5 h-5 text-equine-lilac" /> Granted Privileges</h3>
 
       <div className="mt-4" data-testid="barn-grants-invoice">
-        <div className="text-equine-ink text-[15px]">Invoice authority</div>
+        <div className="text-equine-ink text-[15px]">Invoice Authority</div>
         <p className="text-equine-inkMuted text-sm mt-1 max-w-xl">
           A trainer can always void, refund and credit the invoices they raised themselves. For the facility's own invoices, the owner and manager can, and anyone else on staff only while named here.
           {!data.can_grant_invoice_authority && (data.my_invoice_authority ? " You are named for the facility's invoices now." : " You are not named for the facility's invoices.")}
@@ -91,7 +91,7 @@ export default function BarnGrantsCard({ user, className = "" }) {
       </div>
 
       <div className="mt-6" data-testid="barn-grants-draft">
-        <div className="text-equine-ink text-[15px]">Invoice draft preparation</div>
+        <div className="text-equine-ink text-[15px]">Invoice Draft Preparation</div>
         <p className="text-equine-inkMuted text-sm mt-1">A named staff member may prepare their own invoice drafts. This does not permit Send, refunds, credits, payments or payout management.</p>
         {data.can_grant_invoice_draft_preparation && <div className="mt-3 flex gap-2 flex-wrap items-end">
           <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Staff member preparing drafts</div>
@@ -99,13 +99,13 @@ export default function BarnGrantsCard({ user, className = "" }) {
               <option value="">Choose a person…</option>
               {(data.staff || []).map((person) => <option key={person.id} value={person.id}>{person.full_name}</option>)}
             </select></label>
-          <button type="button" disabled={!draftStaff || editor.disabled} onClick={() => post("draft", { trainer_user_id: draftStaff }, "Draft preparation granted")} className="btn-primary disabled:opacity-40" data-testid="barn-grants-draft-grant">Grant draft preparation</button>
+          <button type="button" disabled={!draftStaff || editor.disabled} onClick={() => post("draft", { trainer_user_id: draftStaff }, "Draft preparation granted")} className="btn-primary disabled:opacity-40" data-testid="barn-grants-draft-grant">Grant Draft Preparation</button>
         </div>}
         {(data.invoice_draft_preparation || []).map((grant) => <GrantRow key={grant.id} grant={grant} me={me} canEnd={() => data.can_grant_invoice_draft_preparation === true} onAct={act} />)}
       </div>
 
       <div className="mt-6" data-testid="barn-grants-cover">
-        <div className="text-equine-ink text-[15px]">Lesson cover</div>
+        <div className="text-equine-ink text-[15px]">Lesson Cover</div>
         <p className="text-equine-inkMuted text-sm mt-1 max-w-xl">
           A trainer works on their own lessons. To let another trainer cover them, the trainer offers it and the other trainer accepts. Either can end it at any time.
         </p>

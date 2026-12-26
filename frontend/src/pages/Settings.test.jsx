@@ -116,7 +116,7 @@ test("a barn manager saves and reloads the paperwork renewal interval from Setti
   const openSettings = () => render(<MemoryRouter><Settings /></MemoryRouter>);
   const saveInterval = async (days, sourceVersion, call) => {
     const input = await screen.findByRole("spinbutton", { name: "Paperwork renewal days" });
-    const save = screen.getByRole("button", { name: "Save paperwork renewal" });
+    const save = screen.getByRole("button", { name: "Save Paperwork Renewal" });
     fireEvent.change(input, { target: { value: String(days) } });
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
@@ -184,7 +184,7 @@ test("a barn manager can save 730 again after a yearly reset without reopening S
   const choices = [730, 365, 730];
   for (const [index, days] of choices.entries()) {
     fireEvent.change(input, { target: { value: String(days) } });
-    const save = await screen.findByRole("button", { name: "Save paperwork renewal" });
+    const save = await screen.findByRole("button", { name: "Save Paperwork Renewal" });
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
     await waitFor(() => expect(storedDays).toBe(days));
@@ -207,12 +207,12 @@ test("Settings hides paperwork renewal when its server offer is off", async () =
   });
   await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
   expect(screen.getByTestId("barn-clock-card")).toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Paperwork renewal" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Save paperwork renewal" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Paperwork Renewal" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Save Paperwork Renewal" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test("Open editor returns a paperwork renewal draft to Settings in the current manager and barn scope", async () => {
+test("Open Editor returns a paperwork renewal draft to Settings in the current manager and barn scope", async () => {
   mockUser = { id: "manager", barn_id: "acct_owner_manager", role: "horse_owner" };
   const active = jest.spyOn(activeBarn, "get").mockReturnValue("active-barn");
   try {
@@ -232,7 +232,7 @@ test("Open editor returns a paperwork renewal draft to Settings in the current m
       <Route path="/account/private-drafts" element={<PrivateDrafts />} />
       <Route path="/settings" element={<Settings />} />
     </Routes></MemoryRouter>);
-    const link = await screen.findByRole("link", { name: "Open editor" });
+    const link = await screen.findByRole("link", { name: "Open Editor" });
     fireEvent.click(link);
     expect(await screen.findByRole("spinbutton", { name: "Paperwork renewal days" })).toHaveValue(730);
     const scope = { _expectedUser: "manager", _expectedBarn: "active-barn" };
@@ -259,7 +259,7 @@ describe("paperwork renewal recovery lifecycle", () => {
   });
   const serviceError = status => ({ response: { status } });
   const renderSettings = () => render(<MemoryRouter initialEntries={["/settings"]}><Settings /></MemoryRouter>);
-  const saveButton = () => screen.queryByRole("button", { name: "Save paperwork renewal" });
+  const saveButton = () => screen.queryByRole("button", { name: "Save Paperwork Renewal" });
   const expectSaveUnavailable = () => { if (saveButton()) expect(saveButton()).toBeDisabled(); };
   const receiptConfig = { _expectedUser: "manager", _expectedBarn: "barn" };
   let originals;
@@ -332,7 +332,7 @@ describe("paperwork renewal recovery lifecycle", () => {
       }
       await act(async () => { renderSettings(); });
       expect(screen.getByTestId("barn-clock-card")).toBeInTheDocument();
-      expect(screen.queryByRole("heading", { name: "Paperwork renewal" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Paperwork Renewal" })).not.toBeInTheDocument();
       expect([...api.get.mock.calls, ...api.post.mock.calls, ...api.put.mock.calls]
         .filter(([url]) => url.startsWith("/recovery-drafts"))).toEqual([]);
     },
@@ -368,7 +368,7 @@ describe("paperwork renewal recovery lifecycle", () => {
       expectSaveUnavailable();
       fireEvent.click(retry);
       const next = await waitFor(() => {
-        const action = screen.queryByRole("button", { name: "Continue with my entry" }) || saveButton();
+        const action = screen.queryByRole("button", { name: "Continue With My Entry" }) || saveButton();
         expect(action).toBeEnabled();
         return action;
       });
@@ -422,7 +422,7 @@ describe("paperwork renewal recovery lifecycle", () => {
     const input = await screen.findByRole("spinbutton", { name: "Paperwork renewal days" });
     fireEvent.change(input, { target: { value: "540" } });
     fireEvent.click(saveButton());
-    await screen.findByRole("button", { name: "Check action receipt" });
+    await screen.findByRole("button", { name: "Check Action Receipt" });
     expect(await screen.findByText("The save reply was lost.")).toBeInTheDocument();
     const submissions = api.post.mock.calls.filter(([url]) => url === save);
     expect(submissions).toHaveLength(1);
@@ -459,15 +459,15 @@ describe("paperwork renewal recovery lifecycle", () => {
       <Route path="/settings" element={<Settings />} />
     </Routes></MemoryRouter>);
     await screen.findByText(/no accessible active drafts/i);
-    expect(screen.queryByRole("link", { name: "Open editor" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open Editor" })).not.toBeInTheDocument();
     expect(api.post).toHaveBeenCalledTimes(postCount);
     fireEvent.click(await screen.findByRole("button", { name: /(?:find|check|recover).*this device/i }));
-    fireEvent.click(await screen.findByRole("link", { name: "Open editor" }));
-    const check = await screen.findByRole("button", { name: "Check action receipt" });
+    fireEvent.click(await screen.findByRole("link", { name: "Open Editor" }));
+    const check = await screen.findByRole("button", { name: "Check Action Receipt" });
     expect(checkReceipt).not.toHaveBeenCalled();
     expectSaveUnavailable();
     fireEvent.click(check);
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Check action receipt" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Check Action Receipt" })).not.toBeInTheDocument());
     expect(api.get).toHaveBeenCalledWith(`${save}/${submitted.request_id}`, receiptConfig);
     expect(checkReceipt).toHaveBeenCalledTimes(1);
     const recoveryOpens = api.post.mock.calls.slice(postCount).filter(([url]) => url === open);
@@ -490,10 +490,10 @@ describe("paperwork renewal recovery lifecycle", () => {
       <Route path="/account/private-drafts" element={<PrivateDrafts />} />
       <Route path="/settings" element={<Settings />} />
     </Routes></MemoryRouter>);
-    const link = await screen.findByRole("link", { name: "Open editor" });
+    const link = await screen.findByRole("link", { name: "Open Editor" });
     expect(api.post).not.toHaveBeenCalled();
     fireEvent.click(link);
-    const check = await screen.findByRole("button", { name: "Check action receipt" });
+    const check = await screen.findByRole("button", { name: "Check Action Receipt" });
     expect(api.post).toHaveBeenCalledWith(open, expect.objectContaining({ draft_id: binding.draft_id }), receiptConfig);
     expect(checkReceipt).not.toHaveBeenCalled();
     expectSaveUnavailable();
@@ -501,7 +501,7 @@ describe("paperwork renewal recovery lifecycle", () => {
     await screen.findByText(/still awaiting a verified receipt/);
     await waitFor(() => expect(check).toBeEnabled());
     fireEvent.click(check);
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Check action receipt" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Check Action Receipt" })).not.toBeInTheDocument());
     expect(api.get.mock.calls.filter(([url]) => url.startsWith(`${save}/`))).toEqual([
       [`${save}/${requestId}`, receiptConfig], [`${save}/${requestId}`, receiptConfig],
     ]);
