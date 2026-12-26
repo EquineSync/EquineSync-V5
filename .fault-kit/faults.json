@@ -1,0 +1,1955 @@
+{
+ "head": "92be031011141cdec694e2690b728d2e5ec85ca2",
+ "controls": [
+  {
+   "id": "S1-a-comment-changes-nothing",
+   "file": "backend/core/assistant/permission.py",
+   "old": "    \"\"\"True only for a record of the current notice, allowed and not withdrawn.\"\"\"\n",
+   "new": "    \"\"\"True only for a record of the current notice, allowed and not withdrawn.\"\"\"\n    # kit self-test: this line changes nothing\n",
+   "test": "only-a-current-record-that-can-be-read-counts-withdrawn",
+   "expect": "passed",
+   "what": "a comment changes nothing"
+  },
+  {
+   "id": "S2-a-broken-import-at-the-top-of-a-module-the-test-file-imports",
+   "file": "backend/core/assistant/permission.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport kit_selftest_no_such_module  # noqa: F401\n",
+   "test": "the-notice-names-the-provider-and-its-version-changes-with-its-words",
+   "expect": "not run",
+   "what": "a broken import at the top of a module the test file imports"
+  },
+  {
+   "id": "S4-a-real-fault-G2s-edit",
+   "file": "backend/core/assistant/permission.py",
+   "old": "\n            and held.get(\"withdrawn_at\") is None)\n",
+   "new": ")\n",
+   "test": "only-a-current-record-that-can-be-read-counts-withdrawn",
+   "expect": "caught",
+   "what": "a real fault G2s edit"
+  }
+ ],
+ "faults": [
+  {
+   "id": "G1-another-notices-permission-counts",
+   "file": "backend/core/assistant/permission.py",
+   "old": " and held.get(\"version\") == VERSION\n",
+   "new": "\n",
+   "test": "only-a-current-record-that-can-be-read-counts-earlier-version",
+   "what": "another notices permission counts"
+  },
+  {
+   "id": "G1-another-notices-permission-counts.2",
+   "file": "backend/core/assistant/permission.py",
+   "old": " and held.get(\"version\") == VERSION\n",
+   "new": "\n",
+   "test": "only-a-current-record-that-can-be-read-counts-no-version",
+   "what": "another notices permission counts"
+  },
+  {
+   "id": "G2-a-withdrawn-permission-counts",
+   "file": "backend/core/assistant/permission.py",
+   "old": "\n            and held.get(\"withdrawn_at\") is None)\n",
+   "new": ")\n",
+   "test": "only-a-current-record-that-can-be-read-counts-withdrawn",
+   "what": "a withdrawn permission counts"
+  },
+  {
+   "id": "G2-a-withdrawn-permission-counts.2",
+   "file": "backend/core/assistant/permission.py",
+   "old": "\n            and held.get(\"withdrawn_at\") is None)\n",
+   "new": ")\n",
+   "test": "withdrawn-while-a-question-is-answered-nothing-more-is-sent",
+   "what": "a withdrawn permission counts"
+  },
+  {
+   "id": "G3-an-empty-time-counts",
+   "file": "backend/core/assistant/permission.py",
+   "old": " and bool(held[\"allowed_at\"])",
+   "new": "",
+   "test": "only-a-current-record-that-can-be-read-counts-empty-time",
+   "what": "an empty time counts"
+  },
+  {
+   "id": "G4-a-time-that-is-a-number-counts",
+   "file": "backend/core/assistant/permission.py",
+   "old": "isinstance(held.get(\"allowed_at\"), str) and bool(held[\"allowed_at\"])",
+   "new": "bool(held.get(\"allowed_at\"))",
+   "test": "only-a-current-record-that-can-be-read-counts-number-time",
+   "what": "a time that is a number counts"
+  },
+  {
+   "id": "N1-the-words-change-and-the-version-does-not",
+   "file": "backend/core/assistant/permission.py",
+   "old": "Anthropic uses them to answer you. ",
+   "new": "Anthropic uses them to answer you and others. ",
+   "test": "the-notice-names-the-provider-and-its-version-changes-with-its-words",
+   "what": "the words change and the version does not"
+  },
+  {
+   "id": "N2-the-version-changes-and-the-words-do-not",
+   "file": "backend/core/assistant/permission.py",
+   "old": "VERSION = \"2026-12-21\"",
+   "new": "VERSION = \"2026-12-22\"",
+   "test": "the-notice-names-the-provider-and-its-version-changes-with-its-words",
+   "what": "the version changes and the words do not"
+  },
+  {
+   "id": "N3-the-notice-comes-only-while-it-is-to-be-given",
+   "file": "backend/core/assistant/permission.py",
+   "old": "\"notice\": list(NOTICE)}",
+   "new": "\"notice\": [] if given(user) else list(NOTICE)}",
+   "test": "given-once-it-holds-for-the-account-in-every-barn",
+   "what": "the notice comes only while it is to be given"
+  },
+  {
+   "id": "N3-the-notice-comes-only-while-it-is-to-be-given.2",
+   "file": "backend/core/assistant/permission.py",
+   "old": "\"notice\": list(NOTICE)}",
+   "new": "\"notice\": [] if given(user) else list(NOTICE)}",
+   "test": "availability-reads-what-is-left-for-the-caller-and-reserves-nothing",
+   "what": "the notice comes only while it is to be given"
+  },
+  {
+   "id": "N4-availability-says-it-is-given-when-it-is-not",
+   "file": "backend/core/assistant/permission.py",
+   "old": "{\"given\": given(user), \"version\"",
+   "new": "{\"given\": True, \"version\"",
+   "test": "until-it-is-given-a-question-is-refused-before-any-count-or-call",
+   "what": "availability says it is given when it is not"
+  },
+  {
+   "id": "N5-availability-does-not-say-where-it-stands",
+   "file": "backend/routes/assistant_chat.py",
+   "old": ", \"permission\": permission.status(user)}",
+   "new": "}",
+   "test": "availability-reads-what-is-left-for-the-caller-and-reserves-nothing",
+   "what": "availability does not say where it stands"
+  },
+  {
+   "id": "N6-may-ask-is-false-until-it-is-given",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "\"may_ask\": left.questions_left > 0,",
+   "new": "\"may_ask\": left.questions_left > 0 and permission.given(user),",
+   "test": "until-it-is-given-a-question-is-refused-before-any-count-or-call",
+   "what": "may ask is false until it is given"
+  },
+  {
+   "id": "Q1-the-chat-route-does-not-ask-for-it",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if not permission.given(user):\n            raise needed\n",
+   "new": "",
+   "test": "until-it-is-given-a-question-is-refused-before-any-count-or-call",
+   "what": "the chat route does not ask for it"
+  },
+  {
+   "id": "Q1-the-chat-route-does-not-ask-for-it.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if not permission.given(user):\n            raise needed\n",
+   "new": "",
+   "test": "the-permission-is-asked-for-after-the-key-and-before-any-name-is-read",
+   "what": "the chat route does not ask for it"
+  },
+  {
+   "id": "Q2-the-refusal-has-no-code",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        needed = HTTPException(403, permission.NEEDED,\n                               headers={paywall_gate.REFUSAL_CODE_HEADER: permission.NEEDED_CODE})\n",
+   "new": "        needed = HTTPException(403, permission.NEEDED)\n",
+   "test": "until-it-is-given-a-question-is-refused-before-any-count-or-call",
+   "what": "the refusal has no code"
+  },
+  {
+   "id": "Q2-the-refusal-has-no-code.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        needed = HTTPException(403, permission.NEEDED,\n                               headers={paywall_gate.REFUSAL_CODE_HEADER: permission.NEEDED_CODE})\n",
+   "new": "        needed = HTTPException(403, permission.NEEDED)\n",
+   "test": "withdrawn-the-next-question-is-refused-until-it-is-given-again",
+   "what": "the refusal has no code"
+  },
+  {
+   "id": "Q2-the-refusal-has-no-code.3",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        needed = HTTPException(403, permission.NEEDED,\n                               headers={paywall_gate.REFUSAL_CODE_HEADER: permission.NEEDED_CODE})\n",
+   "new": "        needed = HTTPException(403, permission.NEEDED)\n",
+   "test": "withdrawn-while-a-question-is-answered-nothing-more-is-sent",
+   "what": "the refusal has no code"
+  },
+  {
+   "id": "Q3-it-is-asked-for-before-the-key",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if not provider.configured():\n            raise HTTPException(503, NOT_SET_UP)\n        needed = HTTPException(403, permission.NEEDED,\n                               headers={paywall_gate.REFUSAL_CODE_HEADER: permission.NEEDED_CODE})\n        if not permission.given(user):\n            raise needed\n        clean = redactor(await barn_minor_names(db, user))\n",
+   "new": "        needed = HTTPException(403, permission.NEEDED,\n                               headers={paywall_gate.REFUSAL_CODE_HEADER: permission.NEEDED_CODE})\n        if not permission.given(user):\n            raise needed\n        if not provider.configured():\n            raise HTTPException(503, NOT_SET_UP)\n        clean = redactor(await barn_minor_names(db, user))\n",
+   "test": "the-permission-is-asked-for-after-the-key-and-before-any-name-is-read",
+   "what": "it is asked for before the key"
+  },
+  {
+   "id": "Q4-the-names-are-read-before-it",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if not permission.given(user):\n            raise needed\n        clean = redactor(await barn_minor_names(db, user))\n",
+   "new": "        clean = redactor(await barn_minor_names(db, user))\n        if not permission.given(user):\n            raise needed\n",
+   "test": "the-permission-is-asked-for-after-the-key-and-before-any-name-is-read",
+   "what": "the names are read before it"
+  },
+  {
+   "id": "L1-it-is-not-read-again-for-a-request",
+   "file": "backend/core/assistant/permission.py",
+   "old": "return given(await db.users.find_one({\"id\": user_id}, {\"_id\": 0, FIELD: 1}))",
+   "new": "return True",
+   "test": "withdrawn-while-a-question-is-answered-nothing-more-is-sent",
+   "what": "it is not read again for a request"
+  },
+  {
+   "id": "L2-only-the-first-request-asks",
+   "file": "backend/core/assistant/chat.py",
+   "old": "        if not await may_send():   # asked before every request, so a withdrawal part-way stops the rest\n",
+   "new": "        if len(messages) == 1 and not await may_send():\n",
+   "test": "withdrawn-while-a-question-is-answered-nothing-more-is-sent",
+   "what": "only the first request asks"
+  },
+  {
+   "id": "L3-it-is-asked-after-the-request-is-counted",
+   "file": "backend/core/assistant/chat.py",
+   "old": "        if not await may_send():   # asked before every request, so a withdrawal part-way stops the rest\n            raise NoPermission()\n        spent.sending(input_ceiling(system, messages, definitions, spent), MAX_TOKENS)\n",
+   "new": "        spent.sending(input_ceiling(system, messages, definitions, spent), MAX_TOKENS)\n        if not await may_send():   # asked before every request, so a withdrawal part-way stops the rest\n            raise NoPermission()\n",
+   "test": "withdrawn-before-the-first-request-nothing-is-sent-or-counted",
+   "what": "it is asked after the request is counted"
+  },
+  {
+   "id": "L4-a-withdrawal-part-way-reads-as-an-answer",
+   "file": "backend/core/assistant/chat.py",
+   "old": "        if not await may_send():   # asked before every request, so a withdrawal part-way stops the rest\n            raise NoPermission()\n",
+   "new": "        if not await may_send():   # asked before every request, so a withdrawal part-way stops the rest\n            return answer\n",
+   "test": "withdrawn-while-a-question-is-answered-nothing-more-is-sent",
+   "what": "a withdrawal part way reads as an answer"
+  },
+  {
+   "id": "L5-a-withdrawal-part-way-is-an-error-and-not-the-refusal",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "                raise needed from None\n",
+   "new": "                raise HTTPException(503, NOT_SET_UP) from None\n",
+   "test": "withdrawn-while-a-question-is-answered-nothing-more-is-sent",
+   "what": "a withdrawal part way is an error and not the refusal"
+  },
+  {
+   "id": "L5-a-withdrawal-part-way-is-an-error-and-not-the-refusal.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "                raise needed from None\n",
+   "new": "                raise HTTPException(503, NOT_SET_UP) from None\n",
+   "test": "withdrawn-before-the-first-request-nothing-is-sent-or-counted",
+   "what": "a withdrawal part way is an error and not the refusal"
+  },
+  {
+   "id": "A1-a-screen-with-other-words-is-taken",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if body.version != permission.VERSION:\n",
+   "new": "        if False:\n",
+   "test": "a-screen-that-showed-other-words-records-nothing",
+   "what": "a screen with other words is taken"
+  },
+  {
+   "id": "A2-changed-words-have-the-other-refusals-code",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "{\"code\": \"notice_changed\"",
+   "new": "{\"code\": \"permission_changed\"",
+   "test": "a-screen-that-showed-other-words-records-nothing",
+   "what": "changed words have the other refusals code"
+  },
+  {
+   "id": "A3-a-second-tap-restarts-the-time",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if permission.given(user):   # given already, perhaps on another device: the first answer's time stands\n",
+   "new": "        if False:\n",
+   "test": "given-once-it-holds-for-the-account-in-every-barn",
+   "what": "a second tap restarts the time"
+  },
+  {
+   "id": "A4-its-audit-row-is-best-effort",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        await audit.record_required(action=\"assistant.permission_given\", user=user, request=request,\n",
+   "new": "        await audit.record(action=\"assistant.permission_given\", user=user, request=request,\n",
+   "test": "given-once-it-holds-for-the-account-in-every-barn",
+   "what": "its audit row is best effort"
+  },
+  {
+   "id": "A4-its-audit-row-is-best-effort.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        await audit.record_required(action=\"assistant.permission_given\", user=user, request=request,\n",
+   "new": "        await audit.record(action=\"assistant.permission_given\", user=user, request=request,\n",
+   "test": "withdrawn-the-next-question-is-refused-until-it-is-given-again",
+   "what": "its audit row is best effort"
+  },
+  {
+   "id": "A5-it-is-stored-before-its-audit-row",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        await audit.record_required(action=\"assistant.permission_given\", user=user, request=request,\n",
+   "new": "        await permission.allow(db, user, held)\n        await audit.record_required(action=\"assistant.permission_given\", user=user, request=request,\n",
+   "test": "an-answer-whose-audit-row-cant-be-stored-is-not-recorded",
+   "what": "it is stored before its audit row"
+  },
+  {
+   "id": "A6-it-writes-over-whatever-is-there",
+   "file": "backend/core/assistant/permission.py",
+   "old": "{\"id\": user[\"id\"], FIELD: user.get(FIELD)}, {\"$set\": {FIELD: dict(held)}}",
+   "new": "{\"id\": user[\"id\"]}, {\"$set\": {FIELD: dict(held)}}",
+   "test": "a-slow-answer-does-not-write-over-a-withdrawal-made-after-it",
+   "what": "it writes over whatever is there"
+  },
+  {
+   "id": "A7-an-answer-that-was-not-stored-reads-as-given",
+   "file": "backend/core/assistant/permission.py",
+   "old": "return done.matched_count == 1",
+   "new": "return True",
+   "test": "a-slow-answer-does-not-write-over-a-withdrawal-made-after-it",
+   "what": "an answer that was not stored reads as given"
+  },
+  {
+   "id": "A8-it-can-be-given-only-once-ever",
+   "file": "backend/core/assistant/permission.py",
+   "old": "FIELD: user.get(FIELD)}, ",
+   "new": "FIELD: None}, ",
+   "test": "withdrawn-the-next-question-is-refused-until-it-is-given-again",
+   "what": "it can be given only once ever"
+  },
+  {
+   "id": "A9-an-answer-that-was-not-stored-has-no-second-row",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "            await audit.record(action=\"assistant.permission_given\", user=user, request=request, resource_type=\"user\",\n                               resource_id=user[\"id\"], outcome=\"failure\", status_code=409,\n                               metadata={\"version\": permission.VERSION, \"reason\": \"permission_changed\"}, _db=db)\n",
+   "new": "",
+   "test": "a-slow-answer-does-not-write-over-a-withdrawal-made-after-it",
+   "what": "an answer that was not stored has no second row"
+  },
+  {
+   "id": "A10-the-second-row-says-it-was-stored",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "outcome=\"failure\", status_code=409,",
+   "new": "outcome=\"success\", status_code=200,",
+   "test": "a-slow-answer-does-not-write-over-a-withdrawal-made-after-it",
+   "what": "the second row says it was stored"
+  },
+  {
+   "id": "A11-a-changed-permission-has-the-other-refusals-code",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "{\"code\": \"permission_changed\"",
+   "new": "{\"code\": \"notice_changed\"",
+   "test": "a-slow-answer-does-not-write-over-a-withdrawal-made-after-it",
+   "what": "a changed permission has the other refusals code"
+  },
+  {
+   "id": "A12-an-account-that-may-not-ask-can-give-it",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "async def allow(body: Allowed, request: Request, user=Depends(payer)):",
+   "new": "async def allow(body: Allowed, request: Request, user=Depends(get_current_user)):",
+   "test": "an-account-that-may-not-ask-cannot-give-it",
+   "what": "an account that may not ask can give it"
+  },
+  {
+   "id": "A13-the-body-takes-a-field-it-does-not-know",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "model_config = ConfigDict(extra=\"forbid\")\n    version: str",
+   "new": "version: str",
+   "test": "a-body-that-is-not-the-notices-version-is-refused-its-own-time",
+   "what": "the body takes a field it does not know"
+  },
+  {
+   "id": "A14-an-empty-version-is-read",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "version: str = Field(min_length=1, max_length=40)",
+   "new": "version: str = Field(max_length=40)",
+   "test": "a-body-that-is-not-the-notices-version-is-refused-no-version",
+   "what": "an empty version is read"
+  },
+  {
+   "id": "A15-a-version-one-past-its-cap-is-read",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "version: str = Field(min_length=1, max_length=40)",
+   "new": "version: str = Field(min_length=1, max_length=41)",
+   "test": "a-body-that-is-not-the-notices-version-is-refused-too-long",
+   "what": "a version one past its cap is read"
+  },
+  {
+   "id": "A16-other-words-pass-once-it-is-given",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if body.version != permission.VERSION:\n            raise HTTPException(409, {\"code\": \"notice_changed\", \"message\": permission.CHANGED})\n        if permission.given(user):   # given already, perhaps on another device: the first answer's time stands\n            return permission.status(user)\n",
+   "new": "        if permission.given(user):   # given already, perhaps on another device: the first answer's time stands\n            return permission.status(user)\n        if body.version != permission.VERSION:\n            raise HTTPException(409, {\"code\": \"notice_changed\", \"message\": permission.CHANGED})\n",
+   "test": "a-screen-that-showed-other-words-is-told-so-even-once-it-is-given",
+   "what": "other words pass once it is given"
+  },
+  {
+   "id": "W1-a-second-withdrawal-restarts-the-time",
+   "file": "backend/core/assistant/permission.py",
+   "old": ", f\"{FIELD}.withdrawn_at\": None},",
+   "new": "},",
+   "test": "a-second-withdrawal-keeps-the-first-ones-time",
+   "what": "a second withdrawal restarts the time"
+  },
+  {
+   "id": "W2-with-nothing-given-a-withdrawal-is-written",
+   "file": "backend/core/assistant/permission.py",
+   "old": "f\"{FIELD}.allowed_at\": {\"$exists\": True}, ",
+   "new": "",
+   "test": "with-nothing-given-a-withdrawal-writes-nothing",
+   "what": "with nothing given a withdrawal is written"
+  },
+  {
+   "id": "W3-a-withdrawal-has-no-audit-row",
+   "file": "backend/core/assistant/permission.py",
+   "old": "return done.modified_count == 1",
+   "new": "return False",
+   "test": "withdrawn-the-next-question-is-refused-until-it-is-given-again",
+   "what": "a withdrawal has no audit row"
+  },
+  {
+   "id": "W3-a-withdrawal-has-no-audit-row.2",
+   "file": "backend/core/assistant/permission.py",
+   "old": "return done.modified_count == 1",
+   "new": "return False",
+   "test": "a-second-withdrawal-keeps-the-first-ones-time",
+   "what": "a withdrawal has no audit row"
+  },
+  {
+   "id": "W4-only-an-account-that-may-ask-can-withdraw",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "async def withdraw(request: Request, user=Depends(get_current_user)):",
+   "new": "async def withdraw(request: Request, user=Depends(payer)):",
+   "test": "a-person-who-may-no-longer-ask-can-still-withdraw",
+   "what": "only an account that may ask can withdraw"
+  },
+  {
+   "id": "W5-the-answer-says-it-is-still-given",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        return permission.status(None)\n",
+   "new": "        return permission.status(user)\n",
+   "test": "withdrawn-the-next-question-is-refused-until-it-is-given-again",
+   "what": "the answer says it is still given"
+  },
+  {
+   "id": "W5-the-answer-says-it-is-still-given.2",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        return permission.status(None)\n",
+   "new": "        return permission.status(user)\n",
+   "test": "a-second-withdrawal-keeps-the-first-ones-time",
+   "what": "the answer says it is still given"
+  },
+  {
+   "id": "W5-the-answer-says-it-is-still-given.3",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        return permission.status(None)\n",
+   "new": "        return permission.status(user)\n",
+   "test": "a-withdrawal-stands-when-its-audit-row-fails",
+   "what": "the answer says it is still given"
+  },
+  {
+   "id": "W6-a-withdrawal-needs-its-audit-row",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "await audit.record(action=\"assistant.permission_withdrawn\"",
+   "new": "await audit.record_required(action=\"assistant.permission_withdrawn\"",
+   "test": "withdrawn-the-next-question-is-refused-until-it-is-given-again",
+   "what": "a withdrawal needs its audit row"
+  },
+  {
+   "id": "W7-the-audit-row-comes-before-the-withdrawal",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if await permission.withdraw(db, user[\"id\"], permission.now_iso()):\n            await audit.record(action=\"assistant.permission_withdrawn\", user=user, request=request, resource_type=\"user\",\n                               resource_id=user[\"id\"], outcome=\"success\", status_code=200, _db=db)\n        return permission.status(None)\n",
+   "new": "        at = permission.now_iso()\n        if True:\n            await audit.record(action=\"assistant.permission_withdrawn\", user=user, request=request, resource_type=\"user\",\n                               resource_id=user[\"id\"], outcome=\"success\", status_code=200, _db=db)\n            await permission.withdraw(db, user[\"id\"], at)\n        return permission.status(None)\n",
+   "test": "a-withdrawal-stands-when-its-audit-row-fails",
+   "what": "the audit row comes before the withdrawal"
+  },
+  {
+   "id": "W8-permission-given-to-earlier-words-cannot-be-withdrawn",
+   "file": "backend/core/assistant/permission.py",
+   "old": "{\"id\": user_id, f\"{FIELD}.allowed_at\"",
+   "new": "{\"id\": user_id, f\"{FIELD}.version\": VERSION, f\"{FIELD}.allowed_at\"",
+   "test": "permission-given-to-earlier-words-can-be-withdrawn",
+   "what": "permission given to earlier words cannot be withdrawn"
+  },
+  {
+   "id": "W9-the-withdrawals-row-names-the-barn-and-not-the-account",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "resource_id=user[\"id\"], outcome=\"success\", status_code=200, _db=db)",
+   "new": "resource_id=user[\"barn_id\"], outcome=\"success\", status_code=200, _db=db)",
+   "test": "withdrawn-the-next-question-is-refused-until-it-is-given-again",
+   "what": "the withdrawals row names the barn and not the account"
+  },
+  {
+   "id": "H1-a-barn-sees-who-allowed",
+   "file": "backend/core/audit_barn_view.py",
+   "old": "    {\"action\": \"assistant.permission_given\"},\n",
+   "new": "",
+   "test": "the-barns-audit-log-does-not-show-who-allowed-or-withdrew",
+   "what": "a barn sees who allowed"
+  },
+  {
+   "id": "H2-a-barn-sees-who-withdrew",
+   "file": "backend/core/audit_barn_view.py",
+   "old": "    {\"action\": \"assistant.permission_withdrawn\"},\n",
+   "new": "",
+   "test": "the-barns-audit-log-does-not-show-who-allowed-or-withdrew",
+   "what": "a barn sees who withdrew"
+  },
+  {
+   "id": "H3-other-answers-carry-the-record",
+   "file": "backend/core/helpers.py",
+   "old": "    \"assistant_permission\",\n",
+   "new": "",
+   "test": "only-the-persons-own-export-returns-the-record",
+   "what": "other answers carry the record"
+  },
+  {
+   "id": "H4-the-staging-check-does-not-look-for-it",
+   "file": "backend/scripts/apg_p01a_staging_specimens.py",
+   "old": "    \"assistant_permission\",  # FD-2026-12-18-01 step 1d-2: the permission for the AI assistant\n",
+   "new": "",
+   "test": "only-the-persons-own-export-returns-the-record",
+   "what": "the staging check does not look for it"
+  },
+  {
+   "id": "K1-the-export-leaves-the-record-out",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "        (\"assistant_permission\", _ACCOUNT_ASSISTANT_PERMISSION_EXPORT_FIELDS, ()),\n",
+   "new": "",
+   "test": "only-the-persons-own-export-returns-the-record",
+   "what": "the export leaves the record out"
+  },
+  {
+   "id": "K2-the-export-does-not-say-when-it-was-withdrawn",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "(\"version\", \"allowed_at\", \"withdrawn_at\")",
+   "new": "(\"version\", \"allowed_at\")",
+   "test": "only-the-persons-own-export-returns-the-record",
+   "what": "the export does not say when it was withdrawn"
+  },
+  {
+   "id": "K3-the-deletion-page-does-not-name-it",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "\"If you allowed the AI assistant to send your questions to its",
+   "new": "\"If you let the AI assistant send your questions to its",
+   "test": "deletion-and-the-later-clean-up-keep-the-record-and-the-preview-says-s",
+   "what": "the deletion page does not name it"
+  },
+  {
+   "id": "K4-deleting-the-account-removes-it",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "\"$unset\": {\"app_look\": \"\", \"provider_brought_in\": \"\",",
+   "new": "\"$unset\": {\"assistant_permission\": \"\", \"app_look\": \"\", \"provider_brought_in\": \"\",",
+   "test": "deletion-and-the-later-clean-up-keep-the-record-and-the-preview-says-s",
+   "what": "deleting the account removes it"
+  },
+  {
+   "id": "K5-the-later-clean-up-removes-it",
+   "file": "backend/core/retention.py",
+   "old": "{\"$set\": {\"retention_purged_at\": stamp}}",
+   "new": "{\"$set\": {\"retention_purged_at\": stamp}, \"$unset\": {\"assistant_permission\": \"\"}}",
+   "test": "deletion-and-the-later-clean-up-keep-the-record-and-the-preview-says-s",
+   "what": "the later clean up removes it"
+  },
+  {
+   "id": "F1-the-chat-never-shows-the-notice",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "availability.status === \"ready\" && !availability.permission.given;",
+   "new": "false;",
+   "test": "withdraw-permission-brings-the-notice-back-and-leaves-the-conversation",
+   "what": "the chat never shows the notice"
+  },
+  {
+   "id": "F2-the-question-box-shows-beside-the-notice",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "{!toAllow && <form onSubmit={ask}",
+   "new": "{<form onSubmit={ask}",
+   "test": "until-it-is-allowed-the-chat-shows-the-server-s-notice-and-there-is-no",
+   "what": "the question box shows beside the notice"
+  },
+  {
+   "id": "F3-allow-does-not-say-which-words-were-shown",
+   "file": "frontend/src/components/assistant/assistantApi.js",
+   "old": "api.post(PERMISSION_PATH, { version })",
+   "new": "api.post(PERMISSION_PATH, {})",
+   "test": "allow-and-continue-sends-the-notice-s-version-then-the-question-box-is",
+   "what": "allow does not say which words were shown"
+  },
+  {
+   "id": "F4-allow-is-sent-at-every-press",
+   "file": "frontend/src/components/assistant/AssistantPermission.jsx",
+   "old": "    if (sending) return;\n",
+   "new": "",
+   "test": "allow-is-sent-once-however-often-it-is-pressed",
+   "what": "allow is sent at every press"
+  },
+  {
+   "id": "F5-not-now-allows",
+   "file": "frontend/src/components/assistant/AssistantPermission.jsx",
+   "old": "onClick={onNotNow}",
+   "new": "onClick={allow}",
+   "test": "not-now-closes-the-chat-and-sends-nothing",
+   "what": "not now allows"
+  },
+  {
+   "id": "F6-a-withdrawal-does-not-change-the-screen",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "await decide(withdrawPermission);",
+   "new": "await withdrawPermission();",
+   "test": "withdraw-permission-brings-the-notice-back-and-leaves-the-conversation",
+   "what": "a withdrawal does not change the screen"
+  },
+  {
+   "id": "F7-an-answer-for-the-last-person-counts-for-the-next",
+   "file": "frontend/src/components/assistant/AssistantAvailability.jsx",
+   "old": "      if (mine !== generation.current || !permission) return;\n",
+   "new": "      if (!permission) return;\n",
+   "test": "an-answer-that-arrives-after-someone-else-signed-in-is-not-kept-for-th",
+   "what": "an answer for the last person counts for the next"
+  },
+  {
+   "id": "F8-an-old-refusal-brings-the-notice-back",
+   "file": "frontend/src/components/assistant/AssistantAvailability.jsx",
+   "old": "    if (answers.current > since) return false;\n",
+   "new": "",
+   "test": "a-refusal-that-arrives-after-the-person-has-allowed-it-again-does-not",
+   "what": "an old refusal brings the notice back"
+  },
+  {
+   "id": "F9-a-failed-withdrawal-hides-the-servers-refusal",
+   "file": "frontend/src/components/assistant/AssistantAvailability.jsx",
+   "old": "      answers.current -= 1;\n",
+   "new": "",
+   "test": "a-refusal-after-a-withdrawal-whose-answer-was-lost-brings-the-notice",
+   "what": "a failed withdrawal hides the servers refusal"
+  },
+  {
+   "id": "F10-a-question-goes-while-the-withdrawal-does",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "if (!question || sending || blocked || withdrawing) return;",
+   "new": "if (!question || sending || blocked) return;",
+   "test": "the-box-can-t-ask-until-a-withdrawal-has-been-answered",
+   "what": "a question goes while the withdrawal does"
+  },
+  {
+   "id": "F11-changed-words-are-not-read-again",
+   "file": "frontend/src/components/assistant/AssistantAvailability.jsx",
+   "old": "(why.askPermission || why.offline)",
+   "new": "why.offline",
+   "test": "while-changed-words-are-being-read-the-old-ones-can-t-be-allowed-again",
+   "what": "changed words are not read again"
+  },
+  {
+   "id": "F12-a-permission-with-no-notice-is-taken",
+   "file": "frontend/src/components/assistant/assistantApi.js",
+   "old": "return notice.length ? { given: value.given, version: value.version, notice } : null;",
+   "new": "return { given: value.given, version: value.version, notice };",
+   "test": "a-server-that-says-nothing-of-the-permission-or-gives-no-notice-to-rea",
+   "what": "a permission with no notice is taken"
+  },
+  {
+   "id": "F13-the-button-shows-after-a-refusal",
+   "file": "frontend/src/components/assistant/AssistantDock.jsx",
+   "old": "const available = status === \"ready\";",
+   "new": "const available = status !== \"off\";",
+   "test": "no-button-for-an-account-it-is-not-on",
+   "what": "the button shows after a refusal"
+  },
+  {
+   "id": "F14-an-owner-who-must-pay-first-is-read-for",
+   "file": "frontend/src/components/assistant/AssistantAvailability.jsx",
+   "old": " || Boolean(user?.payment_required);",
+   "new": ";",
+   "test": "nothing-is-read-for-an-owner-who-must-pay-first-or-a-session-whose-cre",
+   "what": "an owner who must pay first is read for"
+  },
+  {
+   "id": "F15-an-unconfirmed-session-is-read-for",
+   "file": "frontend/src/components/assistant/AssistantAvailability.jsx",
+   "old": "const skip = !user?.id || !current ||",
+   "new": "const skip = !user?.id ||",
+   "test": "nothing-is-read-for-an-owner-who-must-pay-first-or-a-session-whose-cre",
+   "what": "an unconfirmed session is read for"
+  },
+  {
+   "id": "F16-another-barn-keeps-the-conversation",
+   "file": "frontend/src/components/assistant/AssistantAvailability.jsx",
+   "old": "|${user?.role || \"\"}|${signedIn}`",
+   "new": "|${user?.role || \"\"}`",
+   "test": "another-barn-reads-again-and-closes-the-panel-so-no-conversation-outli",
+   "what": "another barn keeps the conversation"
+  },
+  {
+   "id": "F17-the-button-shows-where-a-plan-is-paid-for",
+   "file": "frontend/src/components/assistant/hiddenRoutes.js",
+   "old": "  \"/billing/subscription\",\n",
+   "new": "",
+   "test": "a-screen-that-never-shows-the-button-closes-the-panel-which-stays-clos",
+   "what": "the button shows where a plan is paid for"
+  },
+  {
+   "id": "F18-every-page-under-the-account-hides-it",
+   "file": "frontend/src/components/assistant/hiddenRoutes.js",
+   "old": "HIDDEN_EXACT.includes(path)",
+   "new": "HIDDEN_EXACT.some((entry) => path.startsWith(entry))",
+   "test": "account-private-drafts-shows-it",
+   "what": "every page under the account hides it"
+  },
+  {
+   "id": "F19-a-phone-gets-the-side-panel",
+   "file": "frontend/src/components/assistant/AssistantDock.jsx",
+   "old": "if (desktop) setOpen(true); else navigate(ASSISTANT_PATH);",
+   "new": "setOpen(true);",
+   "test": "on-a-phone-the-button-opens-the-chat-s-own-page",
+   "what": "a phone gets the side panel"
+  },
+  {
+   "id": "F20-closing-does-not-hand-focus-back",
+   "file": "frontend/src/components/assistant/AssistantDock.jsx",
+   "old": "returnFocus.current = true; setOpen(false);",
+   "new": "setOpen(false);",
+   "test": "close-chat-and-escape-close-the-panel-and-its-conversation-and-focus-g",
+   "what": "closing does not hand focus back"
+  },
+  {
+   "id": "F21-a-chat-that-throws-says-nothing",
+   "file": "frontend/src/components/assistant/AssistantPanel.jsx",
+   "old": "notice={(retry) => <ChatProblem onRetry={retry} />}",
+   "new": "notice={() => null}",
+   "test": "a-chat-that-throws-while-drawing-an-answer-says-so-in-the-panel-and-th",
+   "what": "a chat that throws says nothing"
+  },
+  {
+   "id": "F22-a-chat-that-throws-takes-close-chat-with-it",
+   "file": "frontend/src/components/assistant/AssistantPanel.jsx",
+   "old": "      <ChatHeader titleId={titleId} onClose={onClose} />\n      <WidgetBoundary key={scope} name=\"The chat\" notice={(retry) => <ChatProblem onRetry={retry} />}>\n",
+   "new": "      <WidgetBoundary key={scope} name=\"The chat\" notice={(retry) => <ChatProblem onRetry={retry} />}>\n        <ChatHeader titleId={titleId} onClose={onClose} />\n",
+   "test": "a-chat-that-throws-while-drawing-an-answer-says-so-in-the-panel-and-th",
+   "what": "a chat that throws takes close chat with it"
+  },
+  {
+   "id": "F36-a-chat-that-throws-drops-the-focus",
+   "file": "frontend/src/components/assistant/AssistantPanel.jsx",
+   "old": "if (document.activeElement === document.body) retry.current?.focus();",
+   "new": "",
+   "test": "a-chat-that-throws-while-drawing-an-answer-says-so-in-the-panel-and-th",
+   "what": "a chat that throws drops the focus"
+  },
+  {
+   "id": "F23-a-question-is-kept-in-the-browser",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "      setDraft((now) => (now.trim() === question ? \"\" : now));",
+   "new": "      window.localStorage.setItem(\"assistant\", question);\n      setDraft((now) => (now.trim() === question ? \"\" : now));",
+   "test": "nothing-of-the-conversation-is-written-to-the-browser-s-storage",
+   "what": "a question is kept in the browser"
+  },
+  {
+   "id": "F24-a-sealed-session-leaves-it-on-screen",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "seal: async () => { clear(); return true; }",
+   "new": "seal: async () => true",
+   "test": "a-sealed-session-clears-the-conversation-and-an-answer-still-on-its-wa",
+   "what": "a sealed session leaves it on screen"
+  },
+  {
+   "id": "F25-an-answer-lands-after-the-session-is-sealed",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "    conversation.current += 1;\n    setTurns([]);",
+   "new": "    setTurns([]);",
+   "test": "a-sealed-session-clears-the-conversation-and-an-answer-still-on-its-wa",
+   "what": "an answer lands after the session is sealed"
+  },
+  {
+   "id": "F26-a-question-goes-without-the-turns-before-it",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "askQuestion({ question, earlier })",
+   "new": "askQuestion({ question, earlier: [] })",
+   "test": "each-question-goes-with-the-turns-before-it-and-the-server-s-count-fol",
+   "what": "a question goes without the turns before it"
+  },
+  {
+   "id": "F27-the-count-does-not-follow-an-answer",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "      spend(data?.usage);",
+   "new": "      ",
+   "test": "each-question-goes-with-the-turns-before-it-and-the-server-s-count-fol",
+   "what": "the count does not follow an answer"
+  },
+  {
+   "id": "F28-the-box-stays-open-after-the-days-last-question",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "      if (why.dailyLimit) dayUsed();\n",
+   "new": "",
+   "test": "today-s-limit-says-when-the-questions-come-back-and-stops-the-box",
+   "what": "the box stays open after the days last question"
+  },
+  {
+   "id": "F29-an-empty-answer-reads-as-one",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "if (typeof data?.answer !== \"string\" || !data.answer)",
+   "new": "if (typeof data?.answer !== \"string\")",
+   "test": "an-answer-that-came-back-empty-says-so-not-that-there-is-no-connection",
+   "what": "an empty answer reads as one"
+  },
+  {
+   "id": "F30-a-report-leaves-out-the-turns-before",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "const sent = [...earlier, {",
+   "new": "const sent = [{",
+   "test": "report-this-answer-sends-the-conversation-up-to-that-answer-with-the-n",
+   "what": "a report leaves out the turns before"
+  },
+  {
+   "id": "F31-records-left-out-are-not-mentioned",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "{turn.withheld > 0 && ",
+   "new": "{turn.withheld < 0 && ",
+   "test": "an-answer-says-what-it-was-read-from-with-links-for-those-who-may-open",
+   "what": "records left out are not mentioned"
+  },
+  {
+   "id": "F32-an-owner-gets-a-link-to-a-page-they-cannot-open",
+   "file": "frontend/src/components/assistant/conversation.js",
+   "old": "ID.test(args.horse_id) && HORSE_PAGE_ROLES.includes(role)",
+   "new": "ID.test(args.horse_id)",
+   "test": "an-owner-sees-what-was-read-with-no-link-to-a-page-they-cannot-open",
+   "what": "an owner gets a link to a page they cannot open"
+  },
+  {
+   "id": "F33-an-id-of-another-shape-is-linked",
+   "file": "frontend/src/components/assistant/conversation.js",
+   "old": "ID.test(args.horse_id) && HORSE_PAGE_ROLES",
+   "new": "HORSE_PAGE_ROLES",
+   "test": "sourcelinks-only-an-id-in-the-server-s-own-pattern-is-linked",
+   "what": "an id of another shape is linked"
+  },
+  {
+   "id": "F34-the-earlier-turns-start-with-an-answer",
+   "file": "frontend/src/components/assistant/conversation.js",
+   "old": "  while (kept.length && kept[0].role !== \"user\") kept.shift();\n",
+   "new": "",
+   "test": "earlierfor-the-newest-turns-that-fit-the-size-and-nothing-from-before",
+   "what": "the earlier turns start with an answer"
+  },
+  {
+   "id": "F35-a-barn-member-is-sent-to-the-plan-page",
+   "file": "frontend/src/components/assistant/assistantApi.js",
+   "old": "if (status === 403 && code === UNPAID_WORKSPACE_CODE)",
+   "new": "if (status === 403)",
+   "test": "a-barn-member-s-refusal-keeps-its-words-with-no-link",
+   "what": "a barn member is sent to the plan page"
+  },
+  {
+   "id": "F37-a-press-that-barely-moves-is-a-drag",
+   "file": "frontend/src/components/assistant/placement.js",
+   "old": ">= DRAG_THRESHOLD_PX;",
+   "new": ">= 1;",
+   "test": "a-press-that-moves-less-than-the-threshold-is-a-tap",
+   "what": "a press that barely moves is a drag"
+  },
+  {
+   "id": "F38-only-a-sideways-press-is-a-drag",
+   "file": "frontend/src/components/assistant/placement.js",
+   "old": "Math.hypot(dx, dy) >=",
+   "new": "Math.abs(dx) >=",
+   "test": "a-press-that-moves-less-than-the-threshold-is-a-tap",
+   "what": "only a sideways press is a drag"
+  },
+  {
+   "id": "F39-it-snaps-to-the-farther-side",
+   "file": "frontend/src/components/assistant/placement.js",
+   "old": "clientX < viewportWidth / 2 ? \"left\" : \"right\"",
+   "new": "clientX < viewportWidth / 2 ? \"right\" : \"left\"",
+   "test": "a-released-drag-snaps-to-the-half-of-the-screen-the-pointer-is-in",
+   "what": "it snaps to the farther side"
+  },
+  {
+   "id": "F40-it-rests-at-the-lower-left",
+   "file": "frontend/src/components/assistant/placement.js",
+   "old": "DEFAULT_SIDE = \"right\"",
+   "new": "DEFAULT_SIDE = \"left\"",
+   "test": "it-rests-at-the-lower-right-and-moves-only-between-the-two-sides",
+   "what": "it rests at the lower left"
+  },
+  {
+   "id": "F41-a-drag-carries-it-over-the-bottom-bar",
+   "file": "frontend/src/components/assistant/placement.js",
+   "old": "y: Math.min(Math.max(dy, Math.min(up, 0)), 0),",
+   "new": "y: Math.max(dy, Math.min(up, 0)),",
+   "test": "while-dragged-it-stays-on-the-screen-and-never-goes-below-where-it-res",
+   "what": "a drag carries it over the bottom bar"
+  },
+  {
+   "id": "F42-it-rests-over-the-add-button",
+   "file": "frontend/src/components/assistant/chat-button.css",
+   "old": "bottom: max(152px,",
+   "new": "bottom: max(92px,",
+   "test": "on-a-phone-it-rests-above-the-add-button-s-top-and-the-bottom-bar-whic",
+   "what": "it rests over the add button"
+  },
+  {
+   "id": "F43-on-a-desktop-it-rests-over-the-menu",
+   "file": "frontend/src/components/assistant/chat-button.css",
+   "old": "left: calc(290px + 24px);",
+   "new": "left: 24px;",
+   "test": "on-a-desktop-it-rests-24px-in-and-on-the-left-24px-past-the-menu",
+   "what": "on a desktop it rests over the menu"
+  },
+  {
+   "id": "F44-it-shows-without-the-servers-yes",
+   "file": "frontend/src/components/assistant/ChatButton.jsx",
+   "old": "if (available !== true || open ||",
+   "new": "if (!available || open ||",
+   "test": "it-shows-only-when-the-account-may-ask-the-chat-is-closed-and-the-scre",
+   "what": "it shows without the servers yes"
+  },
+  {
+   "id": "F45-it-shows-over-the-open-chat",
+   "file": "frontend/src/components/assistant/ChatButton.jsx",
+   "old": "if (available !== true || open ||",
+   "new": "if (available !== true ||",
+   "test": "it-shows-only-when-the-account-may-ask-the-chat-is-closed-and-the-scre",
+   "what": "it shows over the open chat"
+  },
+  {
+   "id": "F46-it-shows-on-a-screen-that-hides-it",
+   "file": "frontend/src/components/assistant/ChatButton.jsx",
+   "old": " || hidesChatButton(route)) return null;",
+   "new": ") return null;",
+   "test": "it-shows-only-when-the-account-may-ask-the-chat-is-closed-and-the-scre",
+   "what": "it shows on a screen that hides it"
+  },
+  {
+   "id": "F47-a-tap-opens-nothing",
+   "file": "frontend/src/components/assistant/ChatButton.jsx",
+   "old": "    if (onOpen) onOpen();\n",
+   "new": "",
+   "test": "a-tap-opens-the-chat",
+   "what": "a tap opens nothing"
+  },
+  {
+   "id": "F48-the-end-of-a-drag-opens-the-chat",
+   "file": "frontend/src/components/assistant/ChatButton.jsx",
+   "old": "    swallowClick.current = true;\n",
+   "new": "",
+   "test": "a-drag-carries-the-button-snaps-it-to-the-nearer-side-and-opens-nothin",
+   "what": "the end of a drag opens the chat"
+  },
+  {
+   "id": "F49-it-does-not-follow-the-pointer",
+   "file": "frontend/src/components/assistant/ChatButton.jsx",
+   "old": "translate(${offset.x}px, ${offset.y}px)",
+   "new": "translate(0px, 0px)",
+   "test": "a-drag-carries-the-button-snaps-it-to-the-nearer-side-and-opens-nothin",
+   "what": "it does not follow the pointer"
+  },
+  {
+   "id": "F50-the-arrow-keys-do-not-move-it",
+   "file": "frontend/src/components/assistant/ChatButton.jsx",
+   "old": "      setSide(event.key === \"ArrowLeft\" ? \"left\" : \"right\");\n",
+   "new": "",
+   "test": "the-arrow-keys-move-it-and-say-so",
+   "what": "the arrow keys do not move it"
+  },
+  {
+   "id": "F51-its-side-is-kept-in-the-browser",
+   "file": "frontend/src/components/assistant/ChatButton.jsx",
+   "old": "    setSide(nearestSide(event.clientX, window.innerWidth));\n",
+   "new": "    setSide(nearestSide(event.clientX, window.innerWidth));\n    window.localStorage.setItem(\"chat-button-side\", side);\n",
+   "test": "nothing-is-stored-so-the-next-opening-of-the-app-finds-it-at-the-lower",
+   "what": "its side is kept in the browser"
+  },
+  {
+   "id": "F52-with-no-face-it-has-no-words",
+   "file": "frontend/src/components/assistant/ChatButton.jsx",
+   "old": "size={FACE_SIZE} /> : OPEN_CHAT_LABEL}",
+   "new": "size={FACE_SIZE} /> : null}",
+   "test": "where-the-face-is-refused-the-stead-switch-is-off-the-button-shows-its",
+   "what": "with no face it has no words"
+  },
+  {
+   "id": "F53-the-face-shows-beside-unsaved-writes",
+   "file": "frontend/src/components/assistant/ChatButton.jsx",
+   "old": "    unsentWrites: writes.unsent,\n",
+   "new": "",
+   "test": "where-the-face-is-refused-offline-writes-are-waiting-the-button-shows",
+   "what": "the face shows beside unsaved writes"
+  },
+  {
+   "id": "F54-a-press-on-it-opens-the-menu-by-the-edge-swipe",
+   "file": "frontend/src/components/assistant/ChatButton.jsx",
+   "old": "onTouchStart={(event) => event.stopPropagation()}",
+   "new": "onTouchStart={() => {}}",
+   "test": "a-press-on-it-never-reaches-the-shell-s-edge-swipe",
+   "what": "a press on it opens the menu by the edge swipe"
+  },
+  {
+   "id": "F55-a-move-is-not-announced",
+   "file": "frontend/src/components/assistant/ChatButtonPlacement.jsx",
+   "old": "    setAnnouncement(side === \"left\" ? MOVED_TO_LEFT : MOVED_TO_RIGHT);\n",
+   "new": "",
+   "test": "the-arrow-keys-move-it-and-say-so",
+   "what": "a move is not announced"
+  },
+  {
+   "id": "F56-a-move-is-announced-before-there-is-one",
+   "file": "frontend/src/components/assistant/ChatButtonPlacement.jsx",
+   "old": "    if (announced.current === side) return;\n",
+   "new": "",
+   "test": "a-drag-released-on-the-same-half-leaves-it-where-it-was",
+   "what": "a move is announced before there is one"
+  },
+  {
+   "id": "F57-the-open-chats-control-does-not-move-it",
+   "file": "frontend/src/components/assistant/ChatButtonPlacement.jsx",
+   "old": "useCallback(() => setSideState(otherSide), [])",
+   "new": "useCallback(() => {}, [])",
+   "test": "the-open-chat-s-control-moves-it-without-a-drag-and-the-move-is-heard",
+   "what": "the open chats control does not move it"
+  },
+  {
+   "id": "F58-the-move-control-names-the-side-it-is-on",
+   "file": "frontend/src/components/assistant/ChatHeader.jsx",
+   "old": "side === \"left\" ? MOVE_TO_RIGHT_LABEL : MOVE_TO_LEFT_LABEL",
+   "new": "side === \"left\" ? MOVE_TO_LEFT_LABEL : MOVE_TO_RIGHT_LABEL",
+   "test": "the-open-chat-s-header-moves-the-button-to-the-other-side-without-a-dr",
+   "what": "the move control names the side it is on"
+  },
+  {
+   "id": "F59-the-panel-has-no-close-chat",
+   "file": "frontend/src/components/assistant/ChatHeader.jsx",
+   "old": "{onClose && (",
+   "new": "{!onClose && (",
+   "test": "close-chat-and-escape-close-the-panel-and-its-conversation-and-focus-g",
+   "what": "the panel has no close chat"
+  },
+  {
+   "id": "F60-the-page-drops-the-servers-words",
+   "file": "frontend/src/pages/AskStead.jsx",
+   "old": "{refusal?.message || NOT_AVAILABLE_HERE}",
+   "new": "{NOT_AVAILABLE_HERE}",
+   "test": "a-barn-member-whose-barn-never-paid-gets-the-words-with-no-link",
+   "what": "the page drops the servers words"
+  },
+  {
+   "id": "F61-a-barn-member-gets-the-plan-link",
+   "file": "frontend/src/pages/AskStead.jsx",
+   "old": "{refusal?.choosePlan && (",
+   "new": "{refusal && (",
+   "test": "a-barn-member-whose-barn-never-paid-gets-the-words-with-no-link",
+   "what": "a barn member gets the plan link"
+  },
+  {
+   "id": "F62-a-person-who-can-choose-a-plan-gets-no-link",
+   "file": "frontend/src/pages/AskStead.jsx",
+   "old": "{refusal?.choosePlan && (",
+   "new": "{refusal?.plan && (",
+   "test": "a-person-in-their-own-workspace-with-no-plan-gets-the-server-s-words-a",
+   "what": "a person who can choose a plan gets no link"
+  },
+  {
+   "id": "F63-with-the-assistant-off-the-page-is-empty",
+   "file": "frontend/src/pages/AskStead.jsx",
+   "old": "{refusal?.message || NOT_AVAILABLE_HERE}",
+   "new": "{refusal?.message}",
+   "test": "with-the-assistant-off-the-page-says-it-is-not-on-this-account",
+   "what": "with the assistant off the page is empty"
+  },
+  {
+   "id": "F64-the-page-says-no-before-it-knows",
+   "file": "frontend/src/pages/AskStead.jsx",
+   "old": "role=\"status\">{LOADING}</p>",
+   "new": "role=\"status\">{NOT_AVAILABLE_HERE}</p>",
+   "test": "while-the-read-is-out-the-page-says-it-is-checking",
+   "what": "the page says no before it knows"
+  },
+  {
+   "id": "F65-close-chat-always-goes-to-the-dashboard",
+   "file": "frontend/src/pages/AskStead.jsx",
+   "old": "navigate(-1)",
+   "new": "navigate(\"/dashboard\")",
+   "test": "close-chat-goes-back-to-where-the-chat-was-opened-or-to-the-dashboard",
+   "what": "close chat always goes to the dashboard"
+  },
+  {
+   "id": "F66-close-chat-from-a-link-alone-goes-nowhere",
+   "file": "frontend/src/pages/AskStead.jsx",
+   "old": "(location.key && location.key !== \"default\" ?",
+   "new": "(location.key ?",
+   "test": "close-chat-goes-back-to-where-the-chat-was-opened-or-to-the-dashboard",
+   "what": "close chat from a link alone goes nowhere"
+  },
+  {
+   "id": "F67-the-face-is-not-approved-for-the-button",
+   "file": "frontend/src/lib/steadPolicy.js",
+   "old": ", \"chat_button\"]);",
+   "new": "]);",
+   "test": "only-the-three-approved-surfaces-and-only-in-a-successfully-loaded-sta",
+   "what": "the face is not approved for the button"
+  },
+  {
+   "id": "F68-a-label-is-not-in-title-case",
+   "file": "frontend/src/components/assistant/assistantNames.js",
+   "old": "\"Move to Left Side\"",
+   "new": "\"Move To Left Side\"",
+   "test": "every-title-and-button-label-is-in-title-case",
+   "what": "a label is not in title case"
+  },
+  {
+   "id": "F69-the-chats-page-has-no-route",
+   "file": "frontend/src/App.js",
+   "old": "<Route path=\"/assistant\" element",
+   "new": "<Route path=\"/assistant-chat\" element",
+   "test": "each-entry-names-a-screen-the-app-has",
+   "what": "the chats page has no route"
+  },
+  {
+   "id": "F70-switched-off-is-not-told-from-a-refusal",
+   "file": "frontend/src/components/assistant/assistantApi.js",
+   "old": "{ message: NOT_AVAILABLE_HERE, off: true }",
+   "new": "{ message: NOT_AVAILABLE_HERE }",
+   "test": "the-assistant-switched-off-shows-nothing-of-it",
+   "what": "switched off is not told from a refusal"
+  },
+  {
+   "id": "F71-no-answer-reads-as-not-sent",
+   "file": "frontend/src/components/assistant/assistantApi.js",
+   "old": "{ message: NO_CONNECTION, offline: true }",
+   "new": "{ message: NOT_SENT, offline: true }",
+   "test": "no-answer-from-the-server-says-so-and-not-that-nothing-was-sent",
+   "what": "no answer reads as not sent"
+  },
+  {
+   "id": "F72-the-days-limit-has-no-time",
+   "file": "frontend/src/components/assistant/assistantApi.js",
+   "old": "`${words || NOT_SENT}${resetWords(detail.resets_at)}`",
+   "new": "words || NOT_SENT",
+   "test": "today-s-limit-says-when-the-questions-come-back",
+   "what": "the days limit has no time"
+  },
+  {
+   "id": "F73-a-permission-changed-elsewhere-is-not-asked-again",
+   "file": "frontend/src/components/assistant/assistantApi.js",
+   "old": "[\"notice_changed\", \"permission_changed\"]",
+   "new": "[\"notice_changed\"]",
+   "test": "a-permission-still-to-be-given-or-a-notice-that-changed-says-to-ask-fo",
+   "what": "a permission changed elsewhere is not asked again"
+  },
+  {
+   "id": "F74-an-answer-always-takes-the-focus",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "if (at === document.body || at === askButton.current) input.current?.focus();",
+   "new": "input.current?.focus();",
+   "test": "an-answer-that-lands-while-the-person-works-on-the-page-leaves-them-th",
+   "what": "an answer always takes the focus"
+  },
+  {
+   "id": "F75-an-answer-never-gives-the-focus-back",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "if (at === document.body || at === askButton.current) input.current?.focus();",
+   "new": "",
+   "test": "focus-goes-back-to-the-question-box-after-each-answer",
+   "what": "an answer never gives the focus back"
+  },
+  {
+   "id": "F76-the-focus-is-lost-where-the-browser-dropped-it",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "if (at === document.body || at === askButton.current) input.current?.focus();",
+   "new": "if (at === askButton.current) input.current?.focus();",
+   "test": "focus-goes-back-to-the-question-box-where-the-browser-dropped-it-with",
+   "what": "the focus is lost where the browser dropped it"
+  },
+  {
+   "id": "F77-the-focus-stays-on-the-disabled-ask-button",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "if (at === document.body || at === askButton.current) input.current?.focus();",
+   "new": "if (at === document.body) input.current?.focus();",
+   "test": "focus-goes-back-to-the-question-box-after-each-answer",
+   "what": "the focus stays on the disabled ask button"
+  },
+  {
+   "id": "F78-the-notice-always-takes-the-focus",
+   "file": "frontend/src/components/assistant/AssistantPanel.jsx",
+   "old": "if (document.activeElement === document.body) retry.current?.focus();",
+   "new": "retry.current?.focus();",
+   "test": "an-answer-that-lands-while-the-person-works-on-the-page-leaves-them-th",
+   "what": "the notice always takes the focus"
+  },
+  {
+   "id": "F79-an-answer-is-not-said",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "<div role=\"log\" aria-live=\"polite\" aria-label=\"Conversation\">",
+   "new": "<div>",
+   "test": "each-answer-lands-in-a-live-log-that-was-there-before-it-and-only-the",
+   "what": "an answer is not said"
+  },
+  {
+   "id": "F80-the-log-is-new-with-each-answer",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "<div role=\"log\" aria-live=\"polite\" aria-label=\"Conversation\">",
+   "new": "<div key={turns.length} role=\"log\" aria-live=\"polite\" aria-label=\"Conversation\">",
+   "test": "each-answer-lands-in-a-live-log-that-was-there-before-it-and-only-the",
+   "what": "the log is new with each answer"
+  },
+  {
+   "id": "F81-a-chat-that-throws-is-not-said",
+   "file": "frontend/src/components/assistant/AssistantPanel.jsx",
+   "old": "<div role=\"alert\" className=\"px-4 py-6",
+   "new": "<div className=\"px-4 py-6",
+   "test": "a-chat-that-throws-while-drawing-an-answer-says-so-in-the-panel-and-th",
+   "what": "a chat that throws is not said"
+  },
+  {
+   "id": "F82-the-permission-notice-always-takes-the-focus",
+   "file": "frontend/src/components/assistant/AssistantPermission.jsx",
+   "old": "if (at === document.body || notice.current?.contains(at)) title.current?.focus();\n    else onUnseen(true);\n",
+   "new": "title.current?.focus();\n",
+   "test": "a-notice-that-comes-up-while-the-person-works-on-the-page-leaves-them",
+   "what": "the permission notice always takes the focus"
+  },
+  {
+   "id": "F83-the-permission-notice-never-takes-the-focus",
+   "file": "frontend/src/components/assistant/AssistantPermission.jsx",
+   "old": "if (at === document.body || notice.current?.contains(at)) title.current?.focus();\n    else onUnseen(true);\n",
+   "new": "onUnseen(true);\n",
+   "test": "until-it-is-allowed-the-chat-shows-the-server-s-notice-and-there-is-no",
+   "what": "the permission notice never takes the focus"
+  },
+  {
+   "id": "F84-the-notice-does-not-follow-what-it-replaced",
+   "file": "frontend/src/components/assistant/AssistantPermission.jsx",
+   "old": "if (at === document.body || notice.current?.contains(at)) title",
+   "new": "if (notice.current?.contains(at)) title",
+   "test": "until-it-is-allowed-the-chat-shows-the-server-s-notice-and-there-is-no",
+   "what": "the notice does not follow what it replaced"
+  },
+  {
+   "id": "F85-changed-words-are-not-read-from-the-top",
+   "file": "frontend/src/components/assistant/AssistantPermission.jsx",
+   "old": "if (at === document.body || notice.current?.contains(at)) title",
+   "new": "if (at === document.body) title",
+   "test": "a-notice-that-has-changed-is-shown-in-its-new-words-before-it-can-be-a",
+   "what": "changed words are not read from the top"
+  },
+  {
+   "id": "F86-a-person-on-the-page-does-not-hear-of-the-notice",
+   "file": "frontend/src/components/assistant/AssistantPermission.jsx",
+   "old": "    else onUnseen(true);\n",
+   "new": "",
+   "test": "a-notice-that-comes-up-while-the-person-works-on-the-page-leaves-them",
+   "what": "a person on the page does not hear of the notice"
+  },
+  {
+   "id": "F87-the-box-always-takes-the-focus-after-the-notice",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "if (autoFocus && !toAllow && document.activeElement === document.body) input.current?.focus();",
+   "new": "if (autoFocus && !toAllow) input.current?.focus();",
+   "test": "a-person-who-goes-on-to-the-page-while-allow-is-sent-is-left-there-whe",
+   "what": "the box always takes the focus after the notice"
+  },
+  {
+   "id": "F88-the-box-never-takes-the-focus-after-the-notice",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "if (autoFocus && !toAllow && document.activeElement === document.body) input.current?.focus();",
+   "new": "",
+   "test": "allow-and-continue-sends-the-notice-s-version-then-the-question-box-is",
+   "what": "the box never takes the focus after the notice"
+  },
+  {
+   "id": "F89-the-chat-opens-without-the-focus",
+   "file": "frontend/src/components/assistant/AssistantDock.jsx",
+   "old": "    button.current?.focus();\n    if (desktop)",
+   "new": "    if (desktop)",
+   "test": "the-chat-takes-the-focus-when-it-opens-though-pressing-the-button-move",
+   "what": "the chat opens without the focus"
+  },
+  {
+   "id": "F90-the-log-says-the-report-form-too",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "<div aria-live=\"off\"><ReportControl",
+   "new": "<div><ReportControl",
+   "test": "each-answer-lands-in-a-live-log-that-was-there-before-it-and-only-the",
+   "what": "the log says the report form too"
+  },
+  {
+   "id": "F91-the-notice-is-still-said-after-it-is-gone",
+   "file": "frontend/src/components/assistant/AssistantPermission.jsx",
+   "old": "    return () => onUnseen(false);\n",
+   "new": "",
+   "test": "a-notice-that-comes-up-while-the-person-works-on-the-page-leaves-them",
+   "what": "the notice is still said after it is gone"
+  },
+  {
+   "id": "F92-withdraw-does-not-take-the-focus",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "    event.currentTarget.focus();   // not every press",
+   "new": "    // not every press",
+   "test": "withdraw-and-allow-take-the-focus-when-pressed-so-what-replaces-them-h",
+   "what": "withdraw does not take the focus"
+  },
+  {
+   "id": "F93-allow-does-not-take-the-focus",
+   "file": "frontend/src/components/assistant/AssistantPermission.jsx",
+   "old": "    event.currentTarget.focus();",
+   "new": "   ",
+   "test": "withdraw-and-allow-take-the-focus-when-pressed-so-what-replaces-them-h",
+   "what": "allow does not take the focus"
+  },
+  {
+   "id": "F94-try-again-does-not-take-the-focus",
+   "file": "frontend/src/components/assistant/AssistantPanel.jsx",
+   "old": "onClick={() => { retry.current?.focus(); onRetry(); }}",
+   "new": "onClick={() => { onRetry(); }}",
+   "test": "an-answer-that-lands-while-the-person-works-on-the-page-leaves-them-th",
+   "what": "try again does not take the focus"
+  },
+  {
+   "id": "F95-report-does-not-go-to-the-note",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "<textarea id={noteId} ref={place} rows={2}",
+   "new": "<textarea id={noteId} rows={2}",
+   "test": "report-this-answer-takes-the-person-to-the-note",
+   "what": "report does not go to the note"
+  },
+  {
+   "id": "F96-report-goes-to-send-not-the-note",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "    if (document.activeElement === document.body) place.current?.focus();",
+   "new": "    if (document.activeElement === document.body) (shown === \"open\" ? form.current?.querySelector(\"button\") : place.current)?.focus();",
+   "test": "report-this-answer-takes-the-person-to-the-note",
+   "what": "report goes to send not the note"
+  },
+  {
+   "id": "F97-cancel-does-not-go-back-to-report",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "<button type=\"button\" ref={place} data-testid=\"assistant-report\"",
+   "new": "<button type=\"button\" data-testid=\"assistant-report\"",
+   "test": "cancel-takes-the-person-back-to-report-this-answer",
+   "what": "cancel does not go back to report"
+  },
+  {
+   "id": "F98-cancel-goes-to-the-question-box",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "    if (document.activeElement === document.body) place.current?.focus();",
+   "new": "    if (document.activeElement === document.body) (shown === \"idle\" ? document.querySelector(\"textarea\") : place.current)?.focus();",
+   "test": "cancel-takes-the-person-back-to-report-this-answer",
+   "what": "cancel goes to the question box"
+  },
+  {
+   "id": "F99-a-sent-report-drops-the-focus",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "<p ref={shown === \"sent\" ? place : null} tabIndex",
+   "new": "<p tabIndex",
+   "test": "a-report-sent-from-its-form-takes-the-person-to-the-line-that-says-so",
+   "what": "a sent report drops the focus"
+  },
+  {
+   "id": "F100-a-sent-report-goes-to-the-question-box",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "    if (document.activeElement === document.body) place.current?.focus();",
+   "new": "    if (document.activeElement === document.body) (shown === \"sent\" ? document.querySelector(\"textarea\") : place.current)?.focus();",
+   "test": "a-report-sent-from-its-form-takes-the-person-to-the-line-that-says-so",
+   "what": "a sent report goes to the question box"
+  },
+  {
+   "id": "F101-a-sent-report-is-heard-twice",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "role={report.focused ? undefined : \"status\"}",
+   "new": "role=\"status\"",
+   "test": "a-report-sent-from-its-form-takes-the-person-to-the-line-that-says-so",
+   "what": "a sent report is heard twice"
+  },
+  {
+   "id": "F102-a-sent-report-is-not-said",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "role={report.focused ? undefined : \"status\"} ",
+   "new": "",
+   "test": "a-person-who-has-gone-on-to-the-page-while-a-report-is-sent-stays-ther",
+   "what": "a sent report is not said"
+  },
+  {
+   "id": "F103-the-sent-line-arrives-already-filled",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "<p ref={shown === \"sent\"",
+   "new": "<p key={shown} ref={shown === \"sent\"",
+   "test": "a-person-who-has-gone-on-to-the-page-while-a-report-is-sent-stays-ther",
+   "what": "the sent line arrives already filled"
+  },
+  {
+   "id": "F104-a-sent-report-pulls-the-person-back",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "    if (document.activeElement === document.body) place.current?.focus();",
+   "new": "    place.current?.focus();",
+   "test": "a-person-who-has-gone-on-to-the-page-while-a-report-is-sent-stays-ther",
+   "what": "a sent report pulls the person back"
+  },
+  {
+   "id": "F105-a-person-elsewhere-counts-as-in-the-form",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "focused: at === document.body || Boolean(form.current?.contains(at))",
+   "new": "focused: true",
+   "test": "a-person-who-has-gone-on-to-the-page-while-a-report-is-sent-stays-ther",
+   "what": "a person elsewhere counts as in the form"
+  },
+  {
+   "id": "F106-send-report-is-disabled-while-it-is-sent",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "<button type=\"button\" onClick={send} aria-disabled=",
+   "new": "<button type=\"button\" onClick={send} disabled=",
+   "test": "send-report-keeps-the-person-s-place-while-the-report-is-sent-and-when",
+   "what": "send report is disabled while it is sent"
+  },
+  {
+   "id": "F107-a-second-press-sends-the-report-again",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "    if (report.state === \"sending\") return;\n",
+   "new": "",
+   "test": "send-report-keeps-the-person-s-place-while-the-report-is-sent-and-when",
+   "what": "a second press sends the report again"
+  },
+  {
+   "id": "F108-report-does-not-take-the-focus",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "{ event.currentTarget.focus(); onChange(next); }",
+   "new": "{ onChange(next); }",
+   "test": "report-this-answer-takes-the-person-to-the-note",
+   "what": "report does not take the focus"
+  },
+  {
+   "id": "F109-send-report-does-not-take-the-focus",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": "    event.currentTarget.focus();\n    if (report.state",
+   "new": "    if (report.state",
+   "test": "a-report-sent-from-its-form-takes-the-person-to-the-line-that-says-so",
+   "what": "send report does not take the focus"
+  },
+  {
+   "id": "F110-what-a-report-sends-is-not-heard",
+   "file": "frontend/src/components/assistant/AssistantChat.jsx",
+   "old": " aria-describedby={introId}",
+   "new": "",
+   "test": "report-this-answer-takes-the-person-to-the-note",
+   "what": "what a report sends is not heard"
+  }
+ ],
+ "tests": {
+  "only-a-current-record-that-can-be-read-counts-withdrawn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_only_a_current_record_that_can_be_read_counts[withdrawn]"
+  },
+  "the-notice-names-the-provider-and-its-version-changes-with-its-words": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_the_notice_names_the_provider_and_its_version_changes_with_its_words"
+  },
+  "only-a-current-record-that-can-be-read-counts-earlier-version": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_only_a_current_record_that_can_be_read_counts[earlier-version]"
+  },
+  "only-a-current-record-that-can-be-read-counts-no-version": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_only_a_current_record_that_can_be_read_counts[no-version]"
+  },
+  "withdrawn-while-a-question-is-answered-nothing-more-is-sent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_withdrawn_while_a_question_is_answered_nothing_more_is_sent"
+  },
+  "only-a-current-record-that-can-be-read-counts-empty-time": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_only_a_current_record_that_can_be_read_counts[empty-time]"
+  },
+  "only-a-current-record-that-can-be-read-counts-number-time": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_only_a_current_record_that_can_be_read_counts[number-time]"
+  },
+  "given-once-it-holds-for-the-account-in-every-barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_given_once_it_holds_for_the_account_in_every_barn"
+  },
+  "availability-reads-what-is-left-for-the-caller-and-reserves-nothing": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_availability_reads_what_is_left_for_the_caller_and_reserves_nothing"
+  },
+  "until-it-is-given-a-question-is-refused-before-any-count-or-call": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_until_it_is_given_a_question_is_refused_before_any_count_or_call"
+  },
+  "the-permission-is-asked-for-after-the-key-and-before-any-name-is-read": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_the_permission_is_asked_for_after_the_key_and_before_any_name_is_read"
+  },
+  "withdrawn-the-next-question-is-refused-until-it-is-given-again": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_withdrawn_the_next_question_is_refused_until_it_is_given_again"
+  },
+  "withdrawn-before-the-first-request-nothing-is-sent-or-counted": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_withdrawn_before_the_first_request_nothing_is_sent_or_counted"
+  },
+  "a-screen-that-showed-other-words-records-nothing": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_a_screen_that_showed_other_words_records_nothing"
+  },
+  "an-answer-whose-audit-row-cant-be-stored-is-not-recorded": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_an_answer_whose_audit_row_cant_be_stored_is_not_recorded"
+  },
+  "a-slow-answer-does-not-write-over-a-withdrawal-made-after-it": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_a_slow_answer_does_not_write_over_a_withdrawal_made_after_it"
+  },
+  "an-account-that-may-not-ask-cannot-give-it": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_an_account_that_may_not_ask_cannot_give_it"
+  },
+  "a-body-that-is-not-the-notices-version-is-refused-its-own-time": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_a_body_that_is_not_the_notices_version_is_refused[its-own-time]"
+  },
+  "a-body-that-is-not-the-notices-version-is-refused-no-version": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_a_body_that_is_not_the_notices_version_is_refused[no-version]"
+  },
+  "a-body-that-is-not-the-notices-version-is-refused-too-long": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_a_body_that_is_not_the_notices_version_is_refused[too-long]"
+  },
+  "a-screen-that-showed-other-words-is-told-so-even-once-it-is-given": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_a_screen_that_showed_other_words_is_told_so_even_once_it_is_given"
+  },
+  "a-second-withdrawal-keeps-the-first-ones-time": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_a_second_withdrawal_keeps_the_first_ones_time"
+  },
+  "with-nothing-given-a-withdrawal-writes-nothing": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_with_nothing_given_a_withdrawal_writes_nothing"
+  },
+  "a-person-who-may-no-longer-ask-can-still-withdraw": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_a_person_who_may_no_longer_ask_can_still_withdraw"
+  },
+  "a-withdrawal-stands-when-its-audit-row-fails": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_a_withdrawal_stands_when_its_audit_row_fails"
+  },
+  "permission-given-to-earlier-words-can-be-withdrawn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_permission_given_to_earlier_words_can_be_withdrawn"
+  },
+  "the-barns-audit-log-does-not-show-who-allowed-or-withdrew": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_the_barns_audit_log_does_not_show_who_allowed_or_withdrew"
+  },
+  "only-the-persons-own-export-returns-the-record": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_only_the_persons_own_export_returns_the_record"
+  },
+  "deletion-and-the-later-clean-up-keep-the-record-and-the-preview-says-s": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_permission.py",
+   "name": "test_deletion_and_the_later_clean_up_keep_the_record_and_the_preview_says_so"
+  },
+  "withdraw-permission-brings-the-notice-back-and-leaves-the-conversation": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "Withdraw Permission brings the notice back and leaves the conversation on screen"
+  },
+  "until-it-is-allowed-the-chat-shows-the-server-s-notice-and-there-is-no": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "until it is allowed the chat shows the server's notice, and there is nothing to ask in"
+  },
+  "allow-and-continue-sends-the-notice-s-version-then-the-question-box-is": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "Allow and Continue sends the notice's version, then the question box is there with focus"
+  },
+  "allow-is-sent-once-however-often-it-is-pressed": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "Allow is sent once however often it is pressed"
+  },
+  "not-now-closes-the-chat-and-sends-nothing": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "Not Now closes the chat and sends nothing"
+  },
+  "an-answer-that-arrives-after-someone-else-signed-in-is-not-kept-for-th": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "an answer that arrives after someone else signed in is not kept for them"
+  },
+  "a-refusal-that-arrives-after-the-person-has-allowed-it-again-does-not": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "a refusal that arrives after the person has allowed it again does not bring the notice back"
+  },
+  "a-refusal-after-a-withdrawal-whose-answer-was-lost-brings-the-notice": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "a refusal after a withdrawal whose answer was lost brings the notice"
+  },
+  "the-box-can-t-ask-until-a-withdrawal-has-been-answered": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "the box can't ask until a withdrawal has been answered"
+  },
+  "while-changed-words-are-being-read-the-old-ones-can-t-be-allowed-again": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "while changed words are being read, the old ones can't be allowed again"
+  },
+  "a-server-that-says-nothing-of-the-permission-or-gives-no-notice-to-rea": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "a server that says nothing of the permission, or gives no notice to read, shows no assistant"
+  },
+  "no-button-for-an-account-it-is-not-on": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantDock.test.jsx",
+   "name": "no button for an account it is not on"
+  },
+  "nothing-is-read-for-an-owner-who-must-pay-first-or-a-session-whose-cre": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantDock.test.jsx",
+   "name": "nothing is read for an owner who must pay first, or a session whose credentials are not the confirmed ones"
+  },
+  "another-barn-reads-again-and-closes-the-panel-so-no-conversation-outli": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantDock.test.jsx",
+   "name": "another barn reads again and closes the panel, so no conversation outlives its barn"
+  },
+  "a-screen-that-never-shows-the-button-closes-the-panel-which-stays-clos": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantDock.test.jsx",
+   "name": "a screen that never shows the button closes the panel, which stays closed after"
+  },
+  "account-private-drafts-shows-it": {
+   "runner": "jest",
+   "file": "src/components/assistant/hiddenRoutes.test.js",
+   "name": "/account/private-drafts shows it"
+  },
+  "on-a-phone-the-button-opens-the-chat-s-own-page": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantDock.test.jsx",
+   "name": "on a phone the button opens the chat's own page"
+  },
+  "close-chat-and-escape-close-the-panel-and-its-conversation-and-focus-g": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantDock.test.jsx",
+   "name": "Close Chat and Escape close the panel and its conversation, and focus goes back to the button"
+  },
+  "a-chat-that-throws-while-drawing-an-answer-says-so-in-the-panel-and-th": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantDock.test.jsx",
+   "name": "a chat that throws while drawing an answer says so in the panel, and the page and Close Chat still work"
+  },
+  "nothing-of-the-conversation-is-written-to-the-browser-s-storage": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "nothing of the conversation is written to the browser's storage"
+  },
+  "a-sealed-session-clears-the-conversation-and-an-answer-still-on-its-wa": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "a sealed session clears the conversation, and an answer still on its way lands nowhere"
+  },
+  "each-question-goes-with-the-turns-before-it-and-the-server-s-count-fol": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "each question goes with the turns before it, and the server's count follows each answer"
+  },
+  "today-s-limit-says-when-the-questions-come-back-and-stops-the-box": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "today's limit says when the questions come back and stops the box"
+  },
+  "an-answer-that-came-back-empty-says-so-not-that-there-is-no-connection": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "an answer that came back empty says so, not that there is no connection, and counts the question"
+  },
+  "report-this-answer-sends-the-conversation-up-to-that-answer-with-the-n": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "Report This Answer sends the conversation up to that answer, with the note"
+  },
+  "an-answer-says-what-it-was-read-from-with-links-for-those-who-may-open": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "an answer says what it was read from, with links for those who may open the page"
+  },
+  "an-owner-sees-what-was-read-with-no-link-to-a-page-they-cannot-open": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "an owner sees what was read with no link to a page they cannot open"
+  },
+  "sourcelinks-only-an-id-in-the-server-s-own-pattern-is-linked": {
+   "runner": "jest",
+   "file": "src/components/assistant/conversation.test.js",
+   "name": "sourceLinks only an id in the server's own pattern is linked"
+  },
+  "earlierfor-the-newest-turns-that-fit-the-size-and-nothing-from-before": {
+   "runner": "jest",
+   "file": "src/components/assistant/conversation.test.js",
+   "name": "earlierFor the newest turns that fit the size, and nothing from before a turn too long to fit"
+  },
+  "a-barn-member-s-refusal-keeps-its-words-with-no-link": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "a barn member's refusal keeps its words, with no link"
+  },
+  "a-press-that-moves-less-than-the-threshold-is-a-tap": {
+   "runner": "jest",
+   "file": "src/components/assistant/placement.test.js",
+   "name": "a press that moves less than the threshold is a tap"
+  },
+  "a-released-drag-snaps-to-the-half-of-the-screen-the-pointer-is-in": {
+   "runner": "jest",
+   "file": "src/components/assistant/placement.test.js",
+   "name": "a released drag snaps to the half of the screen the pointer is in"
+  },
+  "it-rests-at-the-lower-right-and-moves-only-between-the-two-sides": {
+   "runner": "jest",
+   "file": "src/components/assistant/placement.test.js",
+   "name": "it rests at the lower right, and moves only between the two sides"
+  },
+  "while-dragged-it-stays-on-the-screen-and-never-goes-below-where-it-res": {
+   "runner": "jest",
+   "file": "src/components/assistant/placement.test.js",
+   "name": "while dragged it stays on the screen and never goes below where it rests"
+  },
+  "on-a-phone-it-rests-above-the-add-button-s-top-and-the-bottom-bar-whic": {
+   "runner": "jest",
+   "file": "src/components/assistant/placement.test.js",
+   "name": "on a phone it rests above the Add button's top and the bottom bar, whichever is higher"
+  },
+  "on-a-desktop-it-rests-24px-in-and-on-the-left-24px-past-the-menu": {
+   "runner": "jest",
+   "file": "src/components/assistant/placement.test.js",
+   "name": "on a desktop it rests 24px in, and on the left 24px past the menu"
+  },
+  "it-shows-only-when-the-account-may-ask-the-chat-is-closed-and-the-scre": {
+   "runner": "jest",
+   "file": "src/components/assistant/ChatButton.test.jsx",
+   "name": "it shows only when the account may ask, the chat is closed and the screen allows it"
+  },
+  "a-tap-opens-the-chat": {
+   "runner": "jest",
+   "file": "src/components/assistant/ChatButton.test.jsx",
+   "name": "a tap opens the chat"
+  },
+  "a-drag-carries-the-button-snaps-it-to-the-nearer-side-and-opens-nothin": {
+   "runner": "jest",
+   "file": "src/components/assistant/ChatButton.test.jsx",
+   "name": "a drag carries the button, snaps it to the nearer side, and opens nothing"
+  },
+  "the-arrow-keys-move-it-and-say-so": {
+   "runner": "jest",
+   "file": "src/components/assistant/ChatButton.test.jsx",
+   "name": "the arrow keys move it, and say so"
+  },
+  "nothing-is-stored-so-the-next-opening-of-the-app-finds-it-at-the-lower": {
+   "runner": "jest",
+   "file": "src/components/assistant/ChatButton.test.jsx",
+   "name": "nothing is stored, so the next opening of the app finds it at the lower right"
+  },
+  "where-the-face-is-refused-the-stead-switch-is-off-the-button-shows-its": {
+   "runner": "jest",
+   "file": "src/components/assistant/ChatButton.test.jsx",
+   "name": "where the face is refused (the Stead switch is off) the button shows its label in words"
+  },
+  "where-the-face-is-refused-offline-writes-are-waiting-the-button-shows": {
+   "runner": "jest",
+   "file": "src/components/assistant/ChatButton.test.jsx",
+   "name": "where the face is refused (offline writes are waiting) the button shows its label in words"
+  },
+  "a-press-on-it-never-reaches-the-shell-s-edge-swipe": {
+   "runner": "jest",
+   "file": "src/components/assistant/ChatButton.test.jsx",
+   "name": "a press on it never reaches the shell's edge swipe"
+  },
+  "a-drag-released-on-the-same-half-leaves-it-where-it-was": {
+   "runner": "jest",
+   "file": "src/components/assistant/ChatButton.test.jsx",
+   "name": "a drag released on the same half leaves it where it was"
+  },
+  "the-open-chat-s-control-moves-it-without-a-drag-and-the-move-is-heard": {
+   "runner": "jest",
+   "file": "src/components/assistant/ChatButton.test.jsx",
+   "name": "the open chat's control moves it without a drag, and the move is heard with the chat open"
+  },
+  "the-open-chat-s-header-moves-the-button-to-the-other-side-without-a-dr": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantDock.test.jsx",
+   "name": "the open chat's header moves the button to the other side, without a drag, and says so"
+  },
+  "a-barn-member-whose-barn-never-paid-gets-the-words-with-no-link": {
+   "runner": "jest",
+   "file": "src/pages/AskStead.test.jsx",
+   "name": "a barn member whose barn never paid gets the words with no link"
+  },
+  "a-person-in-their-own-workspace-with-no-plan-gets-the-server-s-words-a": {
+   "runner": "jest",
+   "file": "src/pages/AskStead.test.jsx",
+   "name": "a person in their own workspace with no plan gets the server's words and the plan page"
+  },
+  "with-the-assistant-off-the-page-says-it-is-not-on-this-account": {
+   "runner": "jest",
+   "file": "src/pages/AskStead.test.jsx",
+   "name": "with the assistant off, the page says it is not on this account"
+  },
+  "while-the-read-is-out-the-page-says-it-is-checking": {
+   "runner": "jest",
+   "file": "src/pages/AskStead.test.jsx",
+   "name": "while the read is out, the page says it is checking"
+  },
+  "close-chat-goes-back-to-where-the-chat-was-opened-or-to-the-dashboard": {
+   "runner": "jest",
+   "file": "src/pages/AskStead.test.jsx",
+   "name": "Close Chat goes back to where the chat was opened, or to the dashboard from a link alone"
+  },
+  "only-the-three-approved-surfaces-and-only-in-a-successfully-loaded-sta": {
+   "runner": "jest",
+   "file": "src/lib/steadPolicy.test.js",
+   "name": "only the three approved surfaces, and only in a successfully loaded state"
+  },
+  "every-title-and-button-label-is-in-title-case": {
+   "runner": "jest",
+   "file": "src/components/assistant/assistantNames.test.js",
+   "name": "every title and button label is in Title Case"
+  },
+  "each-entry-names-a-screen-the-app-has": {
+   "runner": "jest",
+   "file": "src/components/assistant/hiddenRoutes.test.js",
+   "name": "each entry names a screen the app has"
+  },
+  "the-assistant-switched-off-shows-nothing-of-it": {
+   "runner": "jest",
+   "file": "src/components/assistant/assistantApi.test.js",
+   "name": "the assistant switched off shows nothing of it"
+  },
+  "no-answer-from-the-server-says-so-and-not-that-nothing-was-sent": {
+   "runner": "jest",
+   "file": "src/components/assistant/assistantApi.test.js",
+   "name": "no answer from the server says so, and not that nothing was sent"
+  },
+  "today-s-limit-says-when-the-questions-come-back": {
+   "runner": "jest",
+   "file": "src/components/assistant/assistantApi.test.js",
+   "name": "today's limit says when the questions come back"
+  },
+  "a-permission-still-to-be-given-or-a-notice-that-changed-says-to-ask-fo": {
+   "runner": "jest",
+   "file": "src/components/assistant/assistantApi.test.js",
+   "name": "a permission still to be given, or a notice that changed, says to ask for it, in the server's words"
+  },
+  "an-answer-that-lands-while-the-person-works-on-the-page-leaves-them-th": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantDock.test.jsx",
+   "name": "an answer that lands while the person works on the page leaves them there, drawn or not"
+  },
+  "focus-goes-back-to-the-question-box-after-each-answer": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "focus goes back to the question box after each answer"
+  },
+  "focus-goes-back-to-the-question-box-where-the-browser-dropped-it-with": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "focus goes back to the question box where the browser dropped it with the disabled Ask button"
+  },
+  "each-answer-lands-in-a-live-log-that-was-there-before-it-and-only-the": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "each answer lands in a live log that was there before it, and only the new turns are added"
+  },
+  "a-notice-that-comes-up-while-the-person-works-on-the-page-leaves-them": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "a notice that comes up while the person works on the page leaves them there, and is said by its title"
+  },
+  "a-notice-that-has-changed-is-shown-in-its-new-words-before-it-can-be-a": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "a notice that has changed is shown in its new words before it can be allowed"
+  },
+  "a-person-who-goes-on-to-the-page-while-allow-is-sent-is-left-there-whe": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "a person who goes on to the page while Allow is sent is left there when the box comes back"
+  },
+  "the-chat-takes-the-focus-when-it-opens-though-pressing-the-button-move": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantDock.test.jsx",
+   "name": "the chat takes the focus when it opens, though pressing the button moved none"
+  },
+  "withdraw-and-allow-take-the-focus-when-pressed-so-what-replaces-them-h": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantPermission.test.jsx",
+   "name": "Withdraw and Allow take the focus when pressed, so what replaces them has it wherever the person was"
+  },
+  "report-this-answer-takes-the-person-to-the-note": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "Report This Answer takes the person to the note"
+  },
+  "cancel-takes-the-person-back-to-report-this-answer": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "Cancel takes the person back to Report This Answer"
+  },
+  "a-report-sent-from-its-form-takes-the-person-to-the-line-that-says-so": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "a report sent from its form takes the person to the line that says so, which is then not said a second time"
+  },
+  "a-person-who-has-gone-on-to-the-page-while-a-report-is-sent-stays-ther": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "a person who has gone on to the page while a report is sent stays there, and hears that it was"
+  },
+  "send-report-keeps-the-person-s-place-while-the-report-is-sent-and-when": {
+   "runner": "jest",
+   "file": "src/components/assistant/AssistantChat.test.jsx",
+   "name": "Send Report keeps the person's place while the report is sent and when it is refused, and sends it once"
+  }
+ },
+ "jest_files": [
+  "src/components/assistant/AssistantPermission.test.jsx",
+  "src/components/assistant/AssistantDock.test.jsx",
+  "src/components/assistant/hiddenRoutes.test.js",
+  "src/components/assistant/AssistantChat.test.jsx",
+  "src/components/assistant/conversation.test.js",
+  "src/components/assistant/placement.test.js",
+  "src/components/assistant/ChatButton.test.jsx",
+  "src/pages/AskStead.test.jsx",
+  "src/lib/steadPolicy.test.js",
+  "src/components/assistant/assistantNames.test.js",
+  "src/components/assistant/assistantApi.test.js"
+ ],
+ "pytest_files": [
+  "backend/tests/test_assistant_permission.py",
+  "backend/tests/test_assistant_chat.py"
+ ]
+}
