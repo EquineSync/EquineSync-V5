@@ -54,7 +54,7 @@ test("a Share link opens the box with the listing, and the send carries its id",
   expect(api.post.mock.calls[0][1]).toEqual(exactly({ shared_listing_id: LID }));
   expect(await screen.findByRole("link", { name: "Open the conversation" })).toBeInTheDocument();
   expect(screen.queryByTestId("owner-conversation-shared-listing")).toBeNull();
-  expect(screen.getByTestId("where")).toHaveTextContent(/^\/messaging$/);
+  await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(/^\/messaging$/));
 });
 
 test("removed, exactly the conversation is sent", async () => {
