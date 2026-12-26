@@ -72,7 +72,8 @@ test("on a phone it rests above the Add button's top and the bottom bar, whichev
 
   const button = rule(read("components/assistant/chat-button.css"), ".chat-button");
   const top = ADD_BUTTON_BOTTOM_PX + ADD_BUTTON_SIZE_PX;
-  expect(button).toContain(`bottom: calc(max(${top}px, 51px + max(6px, env(safe-area-inset-bottom, 0px))) + 12px);`);
+  const gap = 12;
+  expect(button).toContain(`bottom: max(${top + gap}px, ${51 + gap}px + max(6px, env(safe-area-inset-bottom, 0px)));`);
   expect(button).toContain("position: fixed;");
   expect(button).toContain("touch-action: none;");
 });
