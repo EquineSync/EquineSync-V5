@@ -158,18 +158,22 @@ MINOR_OWNER_NAMED = "A minor can't be a horse's owner on their own. Set their gu
 
 async def may_write_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     """The check for an owner's write: ``is_owner_of``, but never a known minor acting alone, or a minor owner's verified
-    guardian. Reads keep ``is_owner_of``: a minor may read. Who is refused is ``known_minor``."""
+    guardian, or the guardian of an adult owner whose link was kept past 18 (_acts_as_guardian). Reads keep
+    ``is_owner_of``: a minor may read. Who is refused is ``known_minor``."""
     barn_id = horse.get("barn_id") or ""
     if is_owner_of(user, horse) and not await known_minor(db, user["id"], barn_id):
         return True
     return await _acts_as_guardian(db, user, horse, barn_id)
 
 
-async def _acts_as_guardian(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+async def _acts_as_guardian(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str, *,
+                            adults: bool = True) -> bool:
     """A verified guardian of a known minor owner, who acts for them (founder C104), unless they're a known minor too: a
-    link doesn't check its guardian's age, and a minor never acts as an owner (C103). Someone of unknown age may be an adult."""
+    link doesn't check its guardian's age, and a minor never acts as an owner (C103). Someone of unknown age may be an
+    adult. With ``adults`` (the default), also the guardian of an adult owner whose link was kept past 18 (guardian access
+    doesn't end at 18: the owner, 21 Dec 2026; the lead on #1672, 7907057020); the adult acts for themselves too."""
     from core import care_item_instructions as cii
-    return await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True) \
+    return await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True, adults=adults) \
         and not await a_minor_guardian(db, user.get("id"), barn_id)
 
 
@@ -193,10 +197,12 @@ async def refuse_a_minor(db, user: Dict[str, Any], barn_id: Optional[str]) -> No
 
 
 async def stands_for_owner(db, user: Dict[str, Any], owner_id: Optional[str], barn_id: Optional[str]) -> bool:
-    """This person acts for that owner, who may not own the horse yet: an adult for themselves, a guardian for a minor."""
+    """This person acts for that owner, who may not own the horse yet: an adult for themselves, a guardian for a minor.
+    An adult's guardian doesn't accept a transfer for them: the lead keeps today's answer until a product answer (#1672,
+    7907057020), though they read the transfer (routes/horse_transfers._guards_the_horse)."""
     if user.get("id") == owner_id:
         return not await known_minor(db, user["id"], barn_id or "")
-    return await _acts_as_guardian(db, user, {"owner_id": owner_id}, barn_id or "")
+    return await _acts_as_guardian(db, user, {"owner_id": owner_id}, barn_id or "", adults=False)
 
 
 async def names_a_minor(db, owner_id: str, barn_id: Optional[str]) -> bool:
@@ -234,7 +240,8 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
       unchanged); on an owner record only its own people
       (``RECORD_PEOPLE_FIELDS``), never a paying-account link (founder C27,
       2 Nov 2026: "Owners only"); and a guardian only through a link that also
-      grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, and only for a known minor.
+      grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, and only for a known minor or
+      an adult owner whose link was kept past 18 (#1672, 7907057020).
     """
     from core import care_item_instructions as cii
     uid = user.get("id")
