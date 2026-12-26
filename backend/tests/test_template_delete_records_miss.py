@@ -4,7 +4,9 @@ Deleting a template (task_engine.delete_template) stops its plan. Every instance
 leaves a cancelled task off (G-090). Live means scheduled, set back to due or overdue by a voided record, or partly
 given and so in progress (core.care_lifecycle.LIVE_TASK_STATUSES). Each instance the delete cancels is stamped with the
 delete's moment, in `plan_deleted_at`. Records already made stay as they were: given and skipped doses keep their
-status, a part given and a voided record are kept, and a dose already recorded as missed keeps its one miss.
+status, a part given and a voided record are kept, and a dose already recorded as missed keeps its one miss. A given or
+skipped dose takes the same stamp, with its status unchanged, so a void of its record later cancels it as the delete
+would have (G-129, tests/test_void_after_plan_delete.py).
 
 Nothing is recorded at the delete. A stamped dose whose window had closed by then is owed, as a live one is. The
 missed-care sweep (core.care_lifecycle.sweep_missed_care, every fifteen minutes) checks it at the same window end plus
@@ -185,9 +187,9 @@ def test_a_dose_whose_window_closed_before_the_delete_is_recorded_missed_at_its_
     - the 6:35 PM dose, whose on-time record syncs at 7:20 PM, inside its hour, and closes it;
     - the dose in its window at the delete, recorded at 7:10 PM (a device time after the delete) and synced at 7:25 PM;
     - tonight's dose still to come.
-    The given and skipped doses, the dose already recorded missed and the other plan's dose keep what they had. A dose
-    cancelled with no stamp, as a plan deleted before the stamp was written left its instances, is never recorded
-    missed either."""
+    The given and skipped doses keep their status and take the stamp (G-129); the dose already recorded missed and
+    the other plan's dose keep what they had. A dose cancelled with no stamp, as a plan deleted before the stamp was
+    written left its instances, is never recorded missed either."""
     db, headers, earlier = evening_doses
     _dose(db, "cancelled_before", _at(16, 10), _at(16, 40), OTHER_PLAN)
     db.tasks.update_one({"id": "cancelled_before"}, {"$set": {"status": "cancelled"}})
@@ -201,7 +203,7 @@ def test_a_dose_whose_window_closed_before_the_delete_is_recorded_missed_at_its_
     assert {tid: (tasks[tid]["status"], tasks[tid].get(STAMP)) for tid in stopped} == {
         tid: ("cancelled", DELETED_AT) for tid in stopped}
     assert {tid: (tasks[tid]["status"], STAMP in tasks[tid]) for tid in ("given", "skipped", "other_plan")} == {
-        "given": ("completed", False), "skipped": ("skipped", False), "other_plan": ("scheduled", False)}
+        "given": ("completed", True), "skipped": ("skipped", True), "other_plan": ("scheduled", False)}
     assert not stopped & _listed_today(client, headers)
     assert (_misses(db, "closed"), _misses(db, "synced")) == ([], [])
 

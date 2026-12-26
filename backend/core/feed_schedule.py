@@ -280,6 +280,8 @@ async def set_horse_meal(db, engine, *, user: Dict[str, Any], barn_id: str, hors
             if switched.matched_count == 0:
                 now_row = await db.task_templates.find_one({"id": existing["id"]}, {"_id": 0, "duplicate_of": 1})
                 raise same_work.ended_double_refusal((now_row or {}).get("duplicate_of"))
+            from core.care_lifecycle import clear_plan_deleted_stamp   # G-129: a deleted plan this brings back
+            await clear_plan_deleted_stamp(db, tenant_id=DEFAULT_TENANT_ID, barn_id=barn_id, template_id=existing["id"])
             tpl = {**existing, "active": True}
         else:
             tpl = task_template_doc(horse=horse, feed_template=feed_template, barn_id=barn_id,
