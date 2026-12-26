@@ -17,6 +17,7 @@ import { stopWarningText } from "../lib/lessonStopWarning";
 import { RECORD_FLAGS_FAILED, RECORD_FLAGS_NOTE, RECORD_FLAGS_SUPPORT, RECORD_FLAGS_SUPPORT_TAIL, RECORD_FLAGS_TRUNCATED,
   recordFlagLines, stoppedByRecord } from "../lib/recordStopFlags";
 import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
+import LessonQuestions from "../components/LessonQuestions";
 import LateCancelReturn from "../components/LateCancelReturn";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
@@ -230,6 +231,7 @@ function LessonsWorkspace() {
       {reviewOn && <LessonImpactReview horses={horses} isTrainer={isTrainer} />}
 
       {isTrainer && <TrainerPackagesPanel className="mb-6" purchaseRefreshVersion={purchaseRefreshVersion} />}
+      {isTrainer && <LessonQuestions />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-2">

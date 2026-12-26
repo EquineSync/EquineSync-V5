@@ -354,6 +354,12 @@ function MessagingWorkspace({ user, view }) {
       )}
       <div className="text-equine-ink text-[15px] mt-2">{m.body}</div>
       <SharedListingCard value={m.shared_listing} testid={`${scope}message-shared-listing-${m.id}`} />
+      {/* FF-14-R010 (b): a family's question about one lesson is answered from the Lessons page, never replied to here.
+          The server says so only while this reader can still answer it there. */}
+      {m.lesson_question_open === true && (
+        <p className="mt-2 text-sm text-equine-ink" data-testid={`${scope}message-lesson-question-${m.id}`}>
+          Answer this question under Lesson Questions on your {inRouter ? <Link className="underline" to="/lessons">Lessons</Link> : "Lessons"} page.</p>
+      )}
       <CorrectionLineage versions={m.correction_versions} correctedAt={m.corrected_at} formatTime={fmtDate} testId={`${scope}message-lineage-${m.id}`} />
       {correcting === `${scope}${m.id}` && <MessageCorrectionEditor message={m} post={(path, body) => api.post(path, body, draft.requestContext)}
         onSaved={() => { setCorrecting(null); reload(); }} onStale={reload} onCancel={() => setCorrecting(null)} />}
