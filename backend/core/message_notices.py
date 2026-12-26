@@ -46,6 +46,7 @@ from fastapi import HTTPException
 
 EVENT_TYPE = "message.received"
 CATEGORY = "message"
+# Not the task engine's tenant: the staff horse timeline and staff activity list only that one, never these notices.
 TENANT = "message_notices"
 MAX_SUBJECT = 160
 
