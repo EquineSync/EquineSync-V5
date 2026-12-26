@@ -277,9 +277,11 @@ def test_a_resend_that_loses_the_insert_race_still_finishes_the_record(monkeypat
     assert _events(db) == [("task.completed", "evt_first-attempt-row", "first-attempt-row")]
 
 
-def test_a_resend_that_loses_the_insert_race_tells_whoever_a_dose_error_missed(monkeypatch):
+@pytest.mark.parametrize("race", ["own-key", "closing-claim-first"])
+def test_a_resend_that_loses_the_insert_race_tells_whoever_a_dose_error_missed(monkeypatch, race):
     """The first attempt stores a medication error, then dies before its notices; the resend that finds its key taken
-    has C58 tell them, about the stored record, once (as a resend found by the lookup does)."""
+    has C58 tell them, about the stored record, once (as a resend found by the lookup does). A dose always takes the
+    closing claim, so Mongo may report either index first."""
     monkeypatch.setenv(doses.ENV, "1")
     db = _seeded_db()
     rows, real = db.task_completions, db.task_completions.insert_one
@@ -289,6 +291,9 @@ def test_a_resend_that_loses_the_insert_race_tells_whoever_a_dose_error_missed(m
         if not first:   # the first attempt stores the same key a moment earlier, then dies before its notices
             first.update({**doc, "id": "first-attempt-row"})
             await real(dict(first))
+        claim = doc.get(outcomes.CLAIM_FIELD)
+        if race == "closing-claim-first" and claim and any(r.get(outcomes.CLAIM_FIELD) == claim for r in rows.rows):
+            raise DuplicateKeyError("E11000 duplicate key error index: " + outcomes.CLAIM_INDEX)
         return await real(doc, session=session)
 
     async def tell(db_, task, completion, user):   # C58's own step: who is told, each once, by the notice's id
@@ -458,6 +463,27 @@ def test_guard_a_resent_void_leaves_a_task_cancelled_since_cancelled(monkeypatch
     _void(db, client_void_id="void-feed-0101")
 
     assert _task(db)["status"] == "cancelled"
+
+
+def test_a_resent_void_whose_event_failed_writes_it_on_a_task_cancelled_since(monkeypatch):
+    db = _seeded_db()
+    done = _complete(db, "groom-feed-0121", "done")["completion"]
+    _fails_once(monkeypatch, db.task_events, "insert_one", lambda doc, *a, **k: doc.get("event_type") == "task.voided")
+    try:
+        _void(db, client_void_id="void-feed-0121")
+    except RuntimeError:
+        pass   # the record is withdrawn and the task reopened; the void's event was never written
+    deleted = asyncio.run(db.tasks.update_one(   # the plan is deleted: G-092 cancels its live tasks
+        {"id": "task-feed", "status": {"$in": LIVE_TASK_STATUSES}},
+        {"$set": {"status": "cancelled", PLAN_DELETED_FIELD: "2026-12-26T10:00:00+00:00"}}))
+    assert deleted.matched_count == 1
+
+    answer = _void(db, client_void_id="void-feed-0121")
+
+    assert _void_events(db) == [("evt_void_" + done["id"], done["id"])]
+    assert _task(db)["status"] == "cancelled"
+    assert not isinstance(answer, HTTPException), answer.detail
+    assert (answer["voided_completion_id"], answer.get("deduped")) == (done["id"], True)
 
 
 def test_two_people_voiding_one_record_at_once_withdraw_it_once(monkeypatch, honest):
