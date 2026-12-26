@@ -1205,6 +1205,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
         doc["payload_defaults"] = care_rehab_limits.check_authored_limits(user, doc.get("category"),
                                                                           doc.get("payload_defaults"))
+        from core import care_plan_authority  # FF-09-R004 PR 2: a turnout plan is decided under QR-094
+        doc["payload_defaults"] = await care_plan_authority.check_turnout_task_plan(
+            db, user, barn_id=resolve_barn_id(user), horse_ids=doc.get("linked_horse_ids") or [],
+            category=doc.get("category"), payload=doc.get("payload_defaults"))
         doc.update({
             "id": new_id(),
             "tenant_id": DEFAULT_TENANT_ID,
@@ -1245,6 +1249,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
         updates["payload_defaults"] = care_rehab_limits.check_authored_limits(
             user, updates.get("category"), updates.get("payload_defaults"), existing.get("payload_defaults"))
+        from core import care_plan_authority  # FF-09-R004 PR 2: a turnout plan is decided under QR-094
+        updates["payload_defaults"] = await care_plan_authority.check_turnout_task_plan(
+            db, user, barn_id=barn_id,
+            horse_ids=[*(existing.get("linked_horse_ids") or []), *(updates.get("linked_horse_ids") or [])],
+            category=updates.get("category"), payload=updates.get("payload_defaults"),
+            previous_category=existing.get("category"), previous=existing.get("payload_defaults"),
+            horses=updates.get("linked_horse_ids") or [], previous_horses=existing.get("linked_horse_ids") or [])
         updates["updated_at"] = iso(now_utc())
         from core import care_recurrence
         op: Dict[str, Any] = {"$set": updates}
@@ -1572,6 +1583,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             raise HTTPException(422, "Scheduling over a conflict needs its reason")
         from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
         payload = care_rehab_limits.check_authored_limits(user, body.category, body.payload)
+        from core import care_plan_authority  # FF-09-R004 PR 2: a turnout plan is decided under QR-094
+        payload = await care_plan_authority.check_turnout_task_plan(
+            db, user, barn_id=barn_id, horse_ids=body.linked_horse_ids, category=body.category, payload=payload)
         doc = {
             "id": new_id(),
             "tenant_id": DEFAULT_TENANT_ID,
@@ -1674,6 +1688,11 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
             updates["payload"] = care_rehab_limits.check_authored_limits(
                 user, existing.get("category"), updates["payload"], existing.get("payload"))
+            from core import care_plan_authority  # FF-09-R004 PR 2: a turnout plan is decided under QR-094
+            updates["payload"] = await care_plan_authority.check_turnout_task_plan(
+                db, user, barn_id=scope["barn_id"], horse_ids=existing.get("linked_horse_ids") or [],
+                category=existing.get("category"), payload=updates["payload"],
+                previous_category=existing.get("category"), previous=existing.get("payload"))
         op: Dict[str, Any] = {"$set": updates}
         if unset:
             op["$unset"] = unset
