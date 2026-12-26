@@ -5,8 +5,8 @@ Missed care: the task engine derives "overdue" on read and nothing records
 that a horse's care was missed or tells anyone. The sweep (run from the
 materialize loop) stamps `missed_at` on a live task, or on one outside
 turnout cancelled under its plan's delete stamp after its window had closed
-(G-092; a void after the delete cancels a closed one so, G-129), once its window has closed plus a grace
-period, writes one `care_misses` row per task, and puts
+(G-092; a closed one whose record is voided after the delete is cancelled under it too, G-129), once its
+window has closed plus a grace period, writes one `care_misses` row per task, and puts
 an inbox notification in front of barn management (admin, barn owner, barn
 manager) and each horse's assigned trainer (C79), never anyone the horse's
 owner removed (FD-27). Barn management or a trainer acknowledges a miss with
@@ -38,8 +38,9 @@ from pymongo.write_concern import WriteConcern
 # The statuses of a task not yet closed or cancelled. The missed-care sweep checks and claims these, and deleting a
 # plan cancels these (G-092): one list for both.
 LIVE_TASK_STATUSES = ["scheduled", "due", "overdue", "in_progress"]
-# G-092: deleting a plan (task_engine.delete_template) stamps here, once, the moment on each instance not cancelled,
-# and cancels each live one. A closed one keeps its status until a void of its record cancels it (G-129).
+# G-092: deleting a plan (task_engine.delete_template) stamps here the moment on each instance not cancelled and not
+# yet stamped, and cancels each live one under it. A closed one keeps its status until a void of its record cancels
+# it (G-129).
 PLAN_DELETED_FIELD = "plan_deleted_at"
 MISS_GRACE_MINUTES = 60
 # G-122: a miss whose notices are not all written has a row in care_miss_notices_owed (its id, barn, tenant and
@@ -100,11 +101,12 @@ def _assigned_trainer(horse: Dict[str, Any]) -> Optional[str]:
 
 
 def _owed() -> Dict[str, Any]:
-    """The tasks a miss can be recorded for: live ones, and (G-092) one its plan's delete cancelled after its window
-    had closed, which is owed as a live one is. A closing record moves a task out of both. A cancelled task with no
-    delete stamp never matches the second: in $expr a missing field compares below any string, so below every window
-    end. Turnout is left out of the second: its own rule refuses a record on a cancelled task
-    (core/turnout_recording.py), so none could close it. Its categories are the set that rule reads."""
+    """The tasks a miss can be recorded for: live ones, and (G-092) one cancelled under its plan's delete stamp after its
+    window had closed (by the delete, or by a void of its record after it, G-129), which is owed as a live one is. A
+    closing record moves a task out of both. A cancelled task with no delete stamp never matches the second: in $expr a
+    missing field compares below any string, so below every window end. Turnout is left out of the second: its own rule
+    refuses a record on a cancelled task (core/turnout_recording.py), so none could close it. Its categories are the set
+    that rule reads."""
     from core.recovery_turnout import CATEGORIES as TURNOUT_CATEGORIES
     return {"$or": [
         {"status": {"$in": LIVE_TASK_STATUSES}},

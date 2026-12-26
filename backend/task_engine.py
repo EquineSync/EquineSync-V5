@@ -1449,13 +1449,15 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # G-129: first, every instance not cancelled and not yet stamped takes the stamp, with its status unchanged.
         # A closed one stays closed, so a void of its record later ends it as this ends a live one
         # (TaskEngine._settle_after_void), and one a record closes between these two writes is stamped already. A
-        # repeated delete moves no stamp. One cancelled otherwise is left unstamped: the sweep would owe it.
+        # repeated delete moves no closed one's stamp; the cancel below stamps each live one with its own moment. Only
+        # the stamp is written: a closed task's updated_at reads as the day it was recorded
+        # (core.care_instruction_reviews._worked). One cancelled otherwise is left unstamped: the sweep would owe it.
         from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
         stamp = iso(now_utc())
         await db.tasks.update_many(
             {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
              "status": {"$ne": "cancelled"}, PLAN_DELETED_FIELD: {"$exists": False}},
-            {"$set": {PLAN_DELETED_FIELD: stamp, "updated_at": stamp}},
+            {"$set": {PLAN_DELETED_FIELD: stamp}},
         )
         await db.tasks.update_many(
             {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
