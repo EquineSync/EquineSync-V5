@@ -224,6 +224,11 @@ def new_id() -> str:
 TERMINAL_TASK_STATUSES = {"completed", "skipped", "cancelled"}
 
 
+def completion_event_id(completion_id: str) -> str:
+    """The id of the event a completion writes, so a first attempt and its resend write it once (G-103)."""
+    return "evt_" + completion_id
+
+
 def _task_conflict_row(row: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": row.get("id"),
@@ -883,6 +888,57 @@ class TaskEngine:
         return side_effects
 
     # -- completion ------------------------------------------------------
+    async def _emit_once(self, **event):
+        """Write an event under a caller-chosen id. A second write of that id finds it written and stops."""
+        try:
+            await self.emit_event(**event)
+        except DuplicateKeyError:
+            pass   # a resend of the same record wrote it first
+
+    async def _finish_resent_completion(self, task: dict, completion: dict, tenant_id: str, barn_id: str) -> dict:
+        """G-103: a resend of a stored completion finishes what its first attempt left undone, once.
+
+        The first attempt stores the completion, then sets the task's status, then writes its event, with no
+        transaction. A resend sets the status the completion gives unless the task is closed (a progress record
+        never reopens one), and writes the event under the completion's own id when none was written for it.
+        A voided or duplicate record is left as it is. The evidence, the post-completion hooks and the limits
+        check are not run again: they create records.
+        """
+        from core import care_task_outcomes
+        if completion.get("voided"):
+            return task
+        progress = bool(completion.get(care_task_outcomes.PROGRESS_FIELD))
+        status = care_task_outcomes.OPEN_STATUS if progress else self._outcome_to_status(completion.get("outcome"))
+        if task.get("status") not in TERMINAL_TASK_STATUSES and task.get("status") != status:
+            task_set = {"status": status, "updated_at": iso(now_utc()),
+                        **({} if progress else {"client_completion_id": completion.get("client_completion_id")})}
+            moved = await self.db.tasks.update_one(
+                {"id": task["id"], "tenant_id": tenant_id, "barn_id": barn_id,
+                 "status": {"$nin": sorted(TERMINAL_TASK_STATUSES)}}, {"$set": task_set})
+            if moved.matched_count:
+                task = {**task, **task_set}
+        # An event written before events took the completion's id has another id: look it up by the completion,
+        # among events since the completion was received (the tenant, event type and time index).
+        kinds = ["task.completed", "task.skipped", care_task_outcomes.PARTIAL_EVENT]
+        received = completion.get("server_received_at")
+        if not await self.db.task_events.find_one(
+                {"tenant_id": tenant_id, "event_type": {"$in": kinds},
+                 **({"occurred_at": {"$gte": received}} if received else {}),
+                 "payload_snapshot.completion_id": completion["id"]}, {"_id": 1}):
+            await self._emit_once(
+                tenant_id=tenant_id,
+                event_type=kinds[2] if progress else ("task.skipped" if status == "skipped" else "task.completed"),
+                task=task,
+                actor_user_id=completion.get("completed_by_user_id"),
+                event_id=completion_event_id(completion["id"]),
+                extra={"outcome": completion.get("outcome"), "completion_id": completion["id"],
+                       "notes": completion.get("notes"),
+                       "completed_at": completion.get("completed_at"),
+                       "media_ids": completion.get("media_ids", []),
+                       "evidence_attachment_count": len(completion.get("evidence_attachments") or [])},
+            )
+        return task
+
     async def complete_task(self, task_id: str, body: CompleteBody, user: dict,
                             tenant_id: str = DEFAULT_TENANT_ID, *, turnout_review=None,
                             server_minted_key: bool = False) -> dict:
@@ -916,6 +972,7 @@ class TaskEngine:
             if not server_minted_key:
                 from core.field_reliability import require_replay_author
                 require_replay_author(existing, "completed_by_user_id", user)
+            task = await self._finish_resent_completion(task, existing, tenant_id, barn_id)
             from core import care_dose_outcomes  # C58: a replay tells whoever its first attempt missed
             await care_dose_outcomes.after_record(self.db, task, existing, user)
             return {"task": task, "completion": existing, "deduped": True}
@@ -1029,11 +1086,12 @@ class TaskEngine:
             event_type = care_task_outcomes.PARTIAL_EVENT
         else:
             event_type = "task.skipped" if new_status == "skipped" else "task.completed"
-        await self.emit_event(
+        await self._emit_once(
             tenant_id=tenant_id,
             event_type=event_type,
             task=task,
             actor_user_id=user["id"],
+            event_id=completion_event_id(completion["id"]),
             extra={"outcome": body.outcome, "completion_id": completion["id"],
                    "notes": body.notes,
                    "completed_at": completion.get("completed_at"),  # the device time: dates the note (T4)
@@ -1073,8 +1131,21 @@ class TaskEngine:
             return await void(self, task_id, reason or "voided", user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
         from core import care_task_outcomes  # a partial progress record is not what closed the task
         dose = (category_row or {}).get("category") == care_task_outcomes.MEDICATION_CATEGORY
+        void_id = expected = None
         if not dose:
             reason = reason or "voided"   # other care keeps its rule: a void needs no reason
+            # G-102: a resent void answers with the first one, and a void withdraws only the record it names.
+            # An id that is not text of turnout's lengths is left out, as before.
+            if isinstance(client_void_id, str) and 6 <= len(client_void_id) <= 128:
+                void_id = client_void_id
+            if isinstance(expected_completion_id, str) and 1 <= len(expected_completion_id) <= 128:
+                expected = expected_completion_id
+            if void_id:
+                first = await self.db.task_completions.find_one(
+                    {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id, "voided": True,
+                     "client_void_id": void_id, "voided_by_user_id": user["id"]}, {"_id": 0, "id": 1})
+                if first:
+                    return {"ok": True, "voided_completion_id": first["id"], "deduped": True}
         live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
         canonical = await self.db.task_completions.find_one(
             {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0},
@@ -1085,6 +1156,9 @@ class TaskEngine:
                 {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0},
             )
         if not canonical:
+            raise HTTPException(404, "No active completion to void")
+        if expected and expected != canonical["id"]:
+            # The record this void names is not the one it would withdraw: withdraw nothing, as when none is live.
             raise HTTPException(404, "No active completion to void")
         if dose and expected_completion_id and expected_completion_id != canonical["id"]:
             # The record this void was written about is no longer the live one: never void another dose instead.
@@ -1105,6 +1179,7 @@ class TaskEngine:
                 "voided_by_user_id": user["id"],
                 "voided_reason": reason or "voided",
                 **({"voided_at": iso(now_utc())} if dose else {}),
+                **({"client_void_id": void_id} if void_id else {}),   # G-102: what a resend of this void finds
             }, "$unset": {care_task_outcomes.CLAIM_FIELD: ""}},  # a void releases the task's closing claim
         )
         if dose and not voided.matched_count:   # someone voided it between this read and this write
