@@ -1215,8 +1215,13 @@ class TaskEngine:
 
     async def _settle_after_void(self, task_id: str, withdrawn_id: str, reason: str, user: dict, tenant_id: str,
                                  barn_id: str, *, resend: bool = False) -> None:
-        """After a void, the task's status from what still stands, then the void's event, written once (G-102)."""
+        """After a void, the task's status from what still stands, then the void's event, written once (G-102).
+
+        A task its plan's deletion stamped (G-092) is never reopened: it is cancelled under that stamp, as the deletion
+        cancels one a void reopened before it, and the missed-care sweep owes it only if its window had closed by then
+        (G-129)."""
         from core import care_task_outcomes
+        from core.care_lifecycle import PLAN_DELETED_FIELD
         live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
         task = await self.db.tasks.find_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
@@ -1230,13 +1235,18 @@ class TaskEngine:
             if await self.db.task_completions.find_one(
                     {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
                 new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
+            scope = {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}
             moved = await self.db.tasks.update_one(
-                {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
+                {**scope, PLAN_DELETED_FIELD: {"$exists": False},
                  **({"status": {"$ne": "cancelled"}} if resend else {})},
                 {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
             )
             if moved.matched_count:
                 task["status"] = new_status
+            elif (await self.db.tasks.update_one(   # its plan was deleted before this write, or while it ran
+                    {**scope, PLAN_DELETED_FIELD: {"$exists": True}},
+                    {"$set": {"status": "cancelled", "updated_at": iso(now_utc())}})).matched_count:
+                task["status"] = "cancelled"
         await self._emit_once(
             tenant_id=tenant_id,
             event_type="task.voided",
@@ -1436,8 +1446,16 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # sweep checks it at the same window end plus grace as a live one, and records it as missed only if no closing
         # record has landed (core.care_lifecycle._owed). A turnout one is never checked, since turnout refuses a
         # record on a cancelled task.
+        # G-129: its completed and skipped instances keep their status and take the same stamp, first, so a void of
+        # their record later ends them as this ends a live one (TaskEngine._settle_after_void). One cancelled
+        # otherwise is left unstamped: the sweep would owe it.
         from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
         stamp = iso(now_utc())
+        await db.tasks.update_many(
+            {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
+             "status": {"$in": sorted(TERMINAL_TASK_STATUSES - {"cancelled"})}},
+            {"$set": {PLAN_DELETED_FIELD: stamp, "updated_at": stamp}},
+        )
         await db.tasks.update_many(
             {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
              "status": {"$in": LIVE_TASK_STATUSES}},
