@@ -290,6 +290,20 @@ async def refused(db, mid, to):
     assert await db.messages.count_documents({"id": mid}) == 0
 
 
+async def goes(db, mid, to):
+    """The provider's send to ``to`` goes: stored, not refused. Returns the stored message."""
+    from fastapi import HTTPException
+    try:
+        stored = await from_vet(db, mid, to)
+    except HTTPException as caught:
+        stored = None
+        refusal = (caught.status_code, caught.detail)
+    else:
+        refusal = None
+    assert refusal is None
+    return stored
+
+
 async def blocks(app, uid, mid):
     r = await app["call"](uid, "POST", "/api/contact-blocks", json={"conversation_id": mid, "message_id": mid})
     assert r.status_code == 200, r.text
@@ -321,11 +335,16 @@ def test_a_blocked_providers_send_to_the_owner_is_refused_and_everyone_else_stil
         await blocks(app, "owner", "m-before")
         await refused(db, "m-after", "owner")
         # One pair in one barn: the barn's manager, and a co-owner of the same horse, still hear from the provider.
-        for mid, to in (("m-to-manager", "manager"), ("m-to-coowner", "coowner")):
-            await from_vet(db, mid, to)
+        from core import barn_scope
+        to_manager = await goes(db, "m-to-manager", "manager")
+        await goes(db, "m-to-coowner", "coowner")
         # What was sent before the block still reads.
         assert (await app["opens"]("owner", "m-before"))["messages"][0]["body"] == BODY
         assert await app["lists"]("coowner", "m-to-coowner")
+        # The manager reads theirs on Messaging (management reads the barn's whole inbox) and is told of it.
+        manager = {**await db.users.find_one({"id": "manager"}, {"_id": 0}), "barn_id": BARN}
+        assert barn_scope.message_visible_to(manager, to_manager)
+        assert await told(db, "m-to-manager") == ["manager"]
     on_mongo(scenario)
 
 
