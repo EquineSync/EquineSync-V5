@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from core import audit
 from core import provider_features
+from core import provider_service_closure
 from core import provider_reports as pr
 from core import report_exports as rx
 from core import report_selection as selection
@@ -155,6 +156,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             },
             "entitlements": entitlements,
             "handovers_enabled": provider_features.enabled("succession"),   # so the screens offer what's really there
+            # FF-46-R008: whether an invoice may name a visit. POST /service-provider/invoices refuses a visit_id
+            # with 422 while service_closure is off, so the invoice form offers the choice only when this says true.
+            "invoice_visits": provider_service_closure.enabled(),
             **({"recommendations_enabled": True} if provider_features.enabled("provider_recommendations") else {}),
             "counts": {
                 "active_grants": len(grants),
