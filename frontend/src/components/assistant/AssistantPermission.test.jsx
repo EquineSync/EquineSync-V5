@@ -46,6 +46,7 @@ function open(...stands) {
   const onClose = jest.fn();
   const tree = () => (
     <MemoryRouter>
+      <button type="button">On the page</button>
       <AssistantAvailabilityProvider><Status /><AssistantChat onClose={onClose} /></AssistantAvailabilityProvider>
     </MemoryRouter>
   );
@@ -86,6 +87,55 @@ test("Allow and Continue sends the notice's version, then the question box is th
   expect(screen.getByTestId("assistant-question")).toHaveFocus();
   expect(screen.getByText(ALLOWED, { exact: false })).toBeInTheDocument();
   expect([window.localStorage.length, window.sessionStorage.length]).toEqual([0, 0]);
+});
+
+test("a notice that comes up while the person works on the page leaves them there, and is said by its title", async () => {
+  open(GIVEN);
+  await screen.findByTestId("assistant-withdraw");
+  fireEvent.change(screen.getByTestId("assistant-question"), { target: { value: "What does Hay eat?" } });
+  let refuse;
+  api.post.mockReturnValueOnce(new Promise((resolve, reject) => { refuse = reject; }));
+  await press("assistant-ask");
+  const elsewhere = screen.getByRole("button", { name: "On the page" });
+  act(() => { elsewhere.focus(); });
+  const status = screen.getByTestId("assistant-status");   // there before the notice, so what it says is heard
+  expect(status).toHaveAttribute("aria-live", "polite");
+  await act(async () => { refuse(refused(403, "Allow first.", { "x-refusal-code": "assistant_permission_needed" })); });
+  expect(screen.getByRole("heading", { name: PERMISSION_TITLE })).toBeInTheDocument();
+  expect(elsewhere).toHaveFocus();
+  expect(screen.getByTestId("assistant-status")).toBe(status);
+  expect(status).toHaveTextContent(PERMISSION_TITLE);
+  api.post.mockResolvedValueOnce({ data: GIVEN });
+  await press("assistant-allow");
+  expect(status).toBeEmptyDOMElement();
+});
+
+test("Withdraw and Allow take the focus when pressed, so what replaces them has it wherever the person was", async () => {
+  open(GIVEN);
+  await screen.findByTestId("assistant-withdraw");
+  const elsewhere = screen.getByRole("button", { name: "On the page" });
+  act(() => { elsewhere.focus(); });
+  api.delete.mockResolvedValueOnce({ data: NOT_GIVEN });
+  await press("assistant-withdraw");   // a press that moves no focus of its own
+  expect(screen.getByRole("heading", { name: PERMISSION_TITLE })).toHaveFocus();
+  act(() => { elsewhere.focus(); });
+  api.post.mockResolvedValueOnce({ data: GIVEN });
+  await press("assistant-allow");
+  expect(screen.getByTestId("assistant-question")).toHaveFocus();
+});
+
+test("a person who goes on to the page while Allow is sent is left there when the box comes back", async () => {
+  open(NOT_GIVEN);
+  await screen.findByTestId("assistant-allow");
+  expect(screen.getByTestId("assistant-status")).toBeEmptyDOMElement();   // the title had the focus
+  let allowed;
+  api.post.mockReturnValueOnce(new Promise((resolve) => { allowed = resolve; }));
+  await press("assistant-allow");
+  const elsewhere = screen.getByRole("button", { name: "On the page" });
+  act(() => { elsewhere.focus(); });
+  await act(async () => { allowed({ data: GIVEN }); });
+  expect(screen.getByTestId("assistant-question")).toBeInTheDocument();
+  expect(elsewhere).toHaveFocus();
 });
 
 test("Not Now closes the chat and sends nothing", async () => {

@@ -30,7 +30,12 @@ export default function AssistantDock({ desktop }) {
     button.current?.focus();
   }, [open]);
 
-  const onOpen = () => (desktop ? setOpen(true) : navigate(ASSISTANT_PATH));
+  // Not every press of a button focuses it. The button takes the focus itself, so that it goes with the button as the
+  // chat opens and the chat can take it (AssistantChat.jsx), wherever on the page it was before.
+  const onOpen = () => {
+    button.current?.focus();
+    if (desktop) setOpen(true); else navigate(ASSISTANT_PATH);
+  };
   const close = () => { returnFocus.current = true; setOpen(false); };
   return (
     <>

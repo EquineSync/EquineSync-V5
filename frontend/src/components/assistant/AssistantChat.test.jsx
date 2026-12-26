@@ -194,6 +194,29 @@ test("focus goes back to the question box where the browser dropped it with the 
   expect(screen.getByTestId("assistant-question")).toHaveFocus();
 });
 
+test("each answer lands in a live log that was there before it, and only the new turns are added", async () => {
+  open();
+  await screen.findByText("30 questions left today.");
+  const log = screen.getByRole("log");
+  expect(log).toHaveAttribute("aria-live", "polite");
+  expect(log).toBeEmptyDOMElement();
+  api.post.mockResolvedValueOnce(answer("Daisy is fed at 7."));
+  await ask("When is Daisy fed?");
+  expect(screen.getByRole("log")).toBe(log);
+  const first = within(log).getByTestId("assistant-turn-assistant");
+  expect(first).toHaveTextContent("Daisy is fed at 7.");
+  expect(screen.getByText("Daisy is fed at 7.").closest("[aria-live]")).toBe(log);
+  // The report form opens and is typed in inside the turn, and none of that is an answer.
+  expect(screen.getByTestId("assistant-report").closest("[aria-live]")).toHaveAttribute("aria-live", "off");
+  api.post.mockResolvedValueOnce(answer("Maple is fed at 8."));
+  await ask("And Maple?");
+  expect(screen.getByRole("log")).toBe(log);
+  const drawn = within(log).getAllByTestId("assistant-turn-assistant");
+  expect(drawn).toHaveLength(2);
+  expect(drawn[0]).toBe(first);
+  expect(drawn[1]).toHaveTextContent("Maple is fed at 8.");
+});
+
 test("an answer that came back empty says so, not that there is no connection, and counts the question", async () => {
   open();
   await screen.findByText("30 questions left today.");

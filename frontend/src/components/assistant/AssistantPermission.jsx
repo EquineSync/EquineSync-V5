@@ -11,18 +11,28 @@ import { ALLOW_LABEL, NOT_NOW_LABEL, PERMISSION_TITLE, PRIVACY_POLICY_LABEL } fr
 
 const FOCUS = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navy";
 
-export default function AssistantPermission({ onNotNow }) {
+export default function AssistantPermission({ onNotNow, onUnseen }) {
   const { permission, decide } = useAssistantAvailability();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState(null);
   const titleId = useId();
   const title = useRef(null);
+  const notice = useRef(null);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  // The notice is read from its title: when it comes up, and again when its words have changed.
-  useEffect(() => { title.current?.focus(); }, [permission.version]);
+  // The notice is read from its title: when it comes up, and again when its words have changed. It takes the focus only
+  // from the notice itself or from what it replaced (the box and its buttons are gone, so the browser has put it on the
+  // body). A person working elsewhere is left there, and the chat's status line, which was there before the notice, says
+  // the title instead.
+  useEffect(() => {
+    const at = document.activeElement;
+    if (at === document.body || notice.current?.contains(at)) title.current?.focus();
+    else onUnseen(true);
+    return () => onUnseen(false);
+  }, [permission.version, onUnseen]);
 
-  const allow = async () => {
+  const allow = async (event) => {
+    event.currentTarget.focus();   // not every press of a button focuses it, and the box takes the focus from here
     if (sending) return;
     setSending(true); setError(null);
     try {
@@ -35,7 +45,7 @@ export default function AssistantPermission({ onNotNow }) {
   };
 
   return (
-    <section aria-labelledby={titleId} className="mt-1 text-equine-ink" data-testid="assistant-permission">
+    <section ref={notice} aria-labelledby={titleId} className="mt-1 text-equine-ink" data-testid="assistant-permission">
       <h3 id={titleId} ref={title} tabIndex={-1} className="font-display text-lg focus:outline-none">{PERMISSION_TITLE}</h3>
       {permission.notice.map((paragraph) => <p key={paragraph} className="mt-2 text-sm">{paragraph}</p>)}
       <Link to="/privacy" target="_blank" rel="noopener noreferrer" className={`inline-flex min-h-[44px] items-center text-sm underline ${FOCUS}`}>

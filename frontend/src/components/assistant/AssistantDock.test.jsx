@@ -124,6 +124,15 @@ test("on a desktop the button opens the side panel beside the page, which stays 
   await waitFor(() => expect(screen.getByTestId("assistant-question")).toHaveFocus());
 });
 
+test("the chat takes the focus when it opens, though pressing the button moved none", async () => {
+  answers(yes);
+  shell({ desktop: true });
+  const button = await screen.findByRole("button", { name: OPEN_CHAT_LABEL });
+  act(() => { screen.getByRole("button", { name: "On the page" }).focus(); });
+  fireEvent.click(button);   // a press that moves no focus of its own
+  expect(screen.getByTestId("assistant-question")).toHaveFocus();
+});
+
 test("on a phone the button opens the chat's own page", async () => {
   answers(yes);
   shell({ desktop: false });
@@ -227,6 +236,9 @@ test("an answer that lands while the person works on the page leaves them there,
     });
     expect(screen.getByTestId("assistant-problem")).toBeInTheDocument();
     expect(elsewhere).toHaveFocus();
+    drawn.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: TRY_AGAIN_LABEL }));   // a press that moves no focus of its own
+    expect(screen.getByTestId("assistant-question")).toHaveFocus();
   } finally {
     drawn?.mockRestore();
     logged.mockRestore();

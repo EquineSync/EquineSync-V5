@@ -15,12 +15,17 @@ import WidgetBoundary from "../WidgetBoundary";
 
 function ChatProblem({ onRetry }) {
   const retry = useRef(null);
-  // The box or button that had focus is gone, so the browser has put it on the page's body.
+  // The box or button that had focus is gone, so the browser has put it on the page's body. (A click on plain page text
+  // does too, so that person counts as in the chat.)
   useEffect(() => { if (document.activeElement === document.body) retry.current?.focus(); }, []);
   return (
     <div role="alert" className="px-4 py-6 text-equine-clay" data-testid="assistant-problem">
       <p>{CHAT_PROBLEM}</p>
-      <button type="button" ref={retry} className="btn-secondary mt-4 min-h-[44px] text-sm" onClick={onRetry}>{TRY_AGAIN_LABEL}</button>
+      {/* Not every press of a button focuses it, and the new chat takes the focus from here. */}
+      <button type="button" ref={retry} className="btn-secondary mt-4 min-h-[44px] text-sm"
+        onClick={() => { retry.current?.focus(); onRetry(); }}>
+        {TRY_AGAIN_LABEL}
+      </button>
     </div>
   );
 }

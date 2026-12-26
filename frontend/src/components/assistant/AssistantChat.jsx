@@ -4,9 +4,10 @@
 // (AssistantPanel.jsx) and the chat's page (pages/AskStead.jsx).
 //
 // The conversation lives in this component's memory only: nothing is written to the browser's storage, nothing is
-// queued, and it is gone when the chat closes, the page changes, or the session ends (sealRecovery clears it, so a
-// session ended in another tab leaves nothing on screen). Each question goes with the turns before it that fit the
-// server's caps (conversation.js). A report sends that conversation and the answer; the server keeps the report.
+// queued, and it is gone when the chat closes (on a phone, when its page is left) or the session ends (sealRecovery
+// clears it, so a session ended in another tab leaves nothing on screen). Each question goes with the turns before it
+// that fit the server's caps (conversation.js). A report sends that conversation and the answer; the server keeps the
+// report.
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
@@ -17,7 +18,8 @@ import AssistantPermission from "./AssistantPermission";
 import { askQuestion, PLAN_PATH, refusalOf, reportAnswer, withdrawPermission } from "./assistantApi";
 import { earlierFor, MAX_QUESTION_CHARS, REPORT_MAX_NOTE_CHARS, reportFor, sourceLinks } from "./conversation";
 import {
-  ASK_LABEL, ASSISTANT_NAME, CANCEL_LABEL, CHOOSE_PLAN_LABEL, REPORT_ANSWER_LABEL, SEND_REPORT_LABEL, WITHDRAW_LABEL,
+  ASK_LABEL, ASSISTANT_NAME, CANCEL_LABEL, CHOOSE_PLAN_LABEL, PERMISSION_TITLE, REPORT_ANSWER_LABEL, SEND_REPORT_LABEL,
+  WITHDRAW_LABEL,
 } from "./assistantNames";
 
 export const INTRO = "Ask about your barn's feed plans and lessons. This conversation is kept only while the chat is open.";
@@ -120,6 +122,7 @@ export default function AssistantChat({ autoFocus = true, onClose }) {
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState(null);
   const [withdrawing, setWithdrawing] = useState(false);
+  const [noticeUnseen, setNoticeUnseen] = useState(false);
   const inputId = useId();
   const leftId = useId();
   const input = useRef(null);
@@ -137,7 +140,8 @@ export default function AssistantChat({ autoFocus = true, onClose }) {
     const unregister = registerRecoveryLifecycle({ seal: async () => { clear(); return true; } });
     return () => { live.current = false; conversation.current += 1; if (typeof unregister === "function") unregister(); };
   }, [clear]);
-  useEffect(() => { if (autoFocus && !toAllow) input.current?.focus(); }, [autoFocus, toAllow]);
+  // The box takes the focus when the chat opens and when it is back after the notice, by the rule in `ask` below.
+  useEffect(() => { if (autoFocus && !toAllow && document.activeElement === document.body) input.current?.focus(); }, [autoFocus, toAllow]);
 
   // A refusal is said beside the box: out of date once the notice takes the box's place, and once the box is back.
   useEffect(() => { setRefusal(null); }, [toAllow]);
@@ -174,14 +178,16 @@ export default function AssistantChat({ autoFocus = true, onClose }) {
       if (live.current && mine === conversation.current) {
         setSending(false);
         // Ask is disabled while a question is out, and the focus goes with it: back to the box for the next one. A
-        // person who has moved on, on the page beside the chat or in a report's note, is left where they are.
+        // person who has moved on, on the page beside the chat or in a report's note, is left where they are. (A click
+        // on plain page text puts the focus on the body too, so that person counts as still in the chat.)
         const at = document.activeElement;
         if (at === document.body || at === askButton.current) input.current?.focus();
       }
     }
   };
   // Withdrawing while a question is being answered stops it: the server sends nothing more of it.
-  const withdraw = async () => {
+  const withdraw = async (event) => {
+    event.currentTarget.focus();   // not every press of a button focuses it, and the notice takes the focus from here
     if (withdrawing) return;
     setWithdrawing(true); setRefusal(null);
     try {
@@ -200,10 +206,13 @@ export default function AssistantChat({ autoFocus = true, onClose }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="assistant-chat">
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-        {turns.length === 0
-          ? !toAllow && <p className="text-sm text-equine-inkMuted" data-testid="assistant-intro">{INTRO}</p>
-          : (
-            <ol className="flex flex-col gap-4" aria-label="Conversation">
+        {turns.length === 0 && !toAllow && <p className="text-sm text-equine-inkMuted" data-testid="assistant-intro">{INTRO}</p>}
+        {/* A live log, on the page before the first answer, so a screen reader says each turn as it lands, wherever the
+            person is. Turns are added and never drawn again, so it says only the new ones; a report the person is making
+            is left out of it. */}
+        <div role="log" aria-live="polite" aria-label="Conversation">
+          {turns.length > 0 && (
+            <ol className="flex flex-col gap-4">
               {turns.map((turn) => (
                 <li key={turn.id} data-testid={`assistant-turn-${turn.role}`}
                   className={turn.role === "user" ? "self-end max-w-[85%]" : "max-w-full"}>
@@ -217,15 +226,18 @@ export default function AssistantChat({ autoFocus = true, onClose }) {
                     <>
                       {turn.withheld > 0 && <p className="mt-2 text-sm text-equine-inkMuted">{WITHHELD}</p>}
                       <Sources sources={turn.sources} role={user?.role} />
-                      <ReportControl turn={turn} onChange={(report) => changeReport(turn.id, report)} />
+                      <div aria-live="off"><ReportControl turn={turn} onChange={(report) => changeReport(turn.id, report)} /></div>
                     </>
                   )}
                 </li>
               ))}
             </ol>
           )}
-        {toAllow && <AssistantPermission onNotNow={onClose} />}
-        <div aria-live="polite" className="sr-only" data-testid="assistant-status">{sending ? ASKING : ""}</div>
+        </div>
+        {toAllow && <AssistantPermission onNotNow={onClose} onUnseen={setNoticeUnseen} />}
+        <div aria-live="polite" className="sr-only" data-testid="assistant-status">
+          {sending ? ASKING : noticeUnseen ? PERMISSION_TITLE : ""}
+        </div>
       </div>
       {!toAllow && <form onSubmit={ask} className="shrink-0 border-t border-equine-graphite/40 px-4 py-3">
         {refusal && (
