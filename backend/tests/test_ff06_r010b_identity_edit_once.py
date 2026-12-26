@@ -97,7 +97,7 @@ def test_a_profile_edit_that_changed_no_identity_field_names_none(client, isolat
     stale = _edit(client, {"name": "Star"}, operation_id="op-star-5")
     assert stale.status_code == 409, stale.text
     detail = stale.json()["detail"]
-    assert detail["code"] == "horse_changed" and detail["message"] == CHANGED
+    assert detail.get("code") == "horse_changed" and detail.get("message") == CHANGED
     assert detail["changed_fields"] == [] and detail["current"] == {}
 
 
