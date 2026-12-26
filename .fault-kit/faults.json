@@ -1,0 +1,316 @@
+{
+ "head": "51d8973244b222e8f1364fd1856673afb6618252",
+ "controls": [],
+ "faults": [
+  {
+   "id": "B01-a-saved-change-is-never-replayed",
+   "file": "backend/routes/horses.py",
+   "old": "        return prior\n\n    async def _identity_changed_since(",
+   "new": "        return None\n\n    async def _identity_changed_since(",
+   "test": "the-same-change-sent-again-answers-as-it-did-and-changes-the",
+   "what": "a saved change is never replayed"
+  },
+  {
+   "id": "B02-the-same-id-with-another-change-reads-as-the-first",
+   "file": "backend/routes/horses.py",
+   "old": "        if prior and prior.get(\"asked_sha256\") != asked:",
+   "new": "        if False:",
+   "test": "the-same-operation-id-with-another-change-is-refused-and-cha",
+   "what": "the same id with another change reads as the first"
+  },
+  {
+   "id": "B03-the-operation-id-is-not-kept",
+   "file": "backend/routes/horses.py",
+   "old": "            stamped.update(operation_id=body.operation_id, asked_sha256=asked)\n",
+   "new": "            pass\n",
+   "test": "the-same-change-sent-again-answers-as-it-did-and-changes-the",
+   "what": "the operation id is not kept"
+  },
+  {
+   "id": "B04-the-change-just-after-the-read-is-missed",
+   "file": "backend/routes/horses.py",
+   "old": "\"status\": \"applied\", \"version\": {\"$gt\": version}}",
+   "new": "\"status\": \"applied\", \"version\": {\"$gt\": version + 1}}",
+   "test": "a-change-that-meets-a-newer-version-names-the-identity-field",
+   "what": "the change just after the read is missed"
+  },
+  {
+   "id": "B05-the-values-now-are-not-read",
+   "file": "backend/routes/horses.py",
+   "old": "authority.as_stored(horse.get(key))",
+   "new": "None",
+   "test": "a-change-that-meets-a-newer-version-names-the-identity-field",
+   "what": "the values now are not read"
+  },
+  {
+   "id": "B06-the-409-loses-its-code-and-words",
+   "file": "backend/routes/horses.py",
+   "old": "raise HTTPException(409, {**refused.detail, **await _identity_changed_since(user, horse_id, body.version)}) from None",
+   "new": "raise HTTPException(409, await _identity_changed_since(user, horse_id, body.version)) from None",
+   "test": "a-profile-edit-that-changed-no-identity-field-names-none",
+   "what": "the 409 loses its code and words"
+  },
+  {
+   "id": "B07-an-app-copy-with-no-id-is-stamped",
+   "file": "backend/routes/horses.py",
+   "old": "        if body.operation_id:\n            stamped.update(",
+   "new": "        if True:\n            stamped.update(",
+   "test": "an-app-copy-that-sends-no-operation-id-is-answered-as-before",
+   "what": "an app copy with no id is stamped"
+  },
+  {
+   "id": "F01-every-send-is-a-new-operation",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "      if (!operation.current) operation.current = { id: newOperationId(), body: canEdit",
+   "new": "      operation.current = { id: newOperationId(), body: canEdit",
+   "test": "a-direct-change-sent-again-after-a-lost-answer-is-the-same-o",
+   "what": "every send is a new operation"
+  },
+  {
+   "id": "F02-a-confirmed-refusal-keeps-the-operation",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "      if (status && status < 500 && !unknown) operation.current = null;\n",
+   "new": "",
+   "test": "a-direct-change-refused-for-another-reason-is-not-sent-again",
+   "what": "a confirmed refusal keeps the operation"
+  },
+  {
+   "id": "F03-an-unknown-save-is-taken-as-refused",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "(canEdit ? \"horse_correction_unknown\" : \"identity_request_unknown\")",
+   "new": "(canEdit ? \"horse_correction_retry\" : \"identity_request_unknown\")",
+   "test": "a-direct-change-sent-again-after-a-lost-answer-is-the-same-o",
+   "what": "an unknown save is taken as refused"
+  },
+  {
+   "id": "F04-a-lost-change-reads-as-a-lost-request",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "!err?.response ? (canEdit ? LOST_EDIT : LOST_ASK) :",
+   "new": "!err?.response ? LOST_ASK :",
+   "test": "a-direct-change-sent-again-after-a-lost-answer-is-the-same-o",
+   "what": "a lost change reads as a lost request"
+  },
+  {
+   "id": "F05-a-stale-change-shows-nothing-changed",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "      if (canEdit && detail?.code === \"horse_changed\" && Array.isArray(detail.changed_fields)) {",
+   "new": "      if (false) {",
+   "test": "a-change-that-met-a-newer-version-shows-each-field-changed-s",
+   "what": "a stale change shows nothing changed"
+  },
+  {
+   "id": "F06-what-was-typed-is-lost-on-reload",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "        setForm((now) => ({ ...now, ...typed }));\n",
+   "new": "",
+   "test": "a-change-that-met-a-newer-version-shows-each-field-changed-s",
+   "what": "what was typed is lost on reload"
+  },
+  {
+   "id": "F07-an-untouched-field-puts-back-its-old-value",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "FIELDS.filter(([key]) => key in updates).map(",
+   "new": "FIELDS.map(",
+   "test": "a-change-that-met-a-newer-version-shows-each-field-changed-s",
+   "what": "an untouched field puts back its old value"
+  },
+  {
+   "id": "F08-the-note-is-dropped",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "        setNote(typedNote);",
+   "new": "        setNote(\"\");",
+   "test": "a-breed-change-that-met-a-newer-version-keeps-its-note-with",
+   "what": "the note is dropped"
+  },
+  {
+   "id": "F09-what-was-typed-is-never-shown",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "{key in conflict.typed && <div>Yours:",
+   "new": "{false && <div>Yours:",
+   "test": "a-change-that-met-a-newer-version-shows-each-field-changed-s",
+   "what": "what was typed is never shown"
+  },
+  {
+   "id": "F10-now-shows-what-was-typed",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "<div>Now: {shown(conflict.current[key])}</div>",
+   "new": "<div>Now: {shown(conflict.typed[key])}</div>",
+   "test": "a-change-that-met-a-newer-version-shows-each-field-changed-s",
+   "what": "now shows what was typed"
+  },
+  {
+   "id": "F13-a-range-reads-in-other-words",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "`${birth.low} to ${birth.high} years`",
+   "new": "`${birth.low}-${birth.high}`",
+   "test": "a-date-of-birth-that-met-a-newer-version-reads-as-the-histor",
+   "what": "a range reads in other words"
+  },
+  {
+   "id": "F14-the-date-of-birth-label-is-lost",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "const LABELS = { date_of_birth: \"Date of birth\" };",
+   "new": "const LABELS = {};",
+   "test": "a-date-of-birth-that-met-a-newer-version-reads-as-the-histor",
+   "what": "the date of birth label is lost"
+  },
+  {
+   "id": "F15-the-typed-range-is-lost-on-reload",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "        if (typedBirth) setBirth(typedBirth);\n",
+   "new": "",
+   "test": "a-date-of-birth-that-met-a-newer-version-reads-as-the-histor",
+   "what": "the typed range is lost on reload"
+  },
+  {
+   "id": "F11-use-theirs-clears-other-typed-fields",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "FIELDS.filter(([key]) => named.includes(key)).map(",
+   "new": "FIELDS.map(",
+   "test": "use-theirs-puts-their-value-in-each-field-changed-since-keep",
+   "what": "use theirs clears other typed fields"
+  },
+  {
+   "id": "F12-use-theirs-sends",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "    editing.current = Object.keys(conflict.typed).some((key) => !named.includes(key));   // anything typed left to keep\n",
+   "new": "    editing.current = Object.keys(conflict.typed).some((key) => !named.includes(key));   // anything typed left to keep\n    api.post(`/horses/${encodeURIComponent(horseId)}/identity/edit`, { version: data.version, updates, note });\n",
+   "test": "use-theirs-puts-their-value-in-each-field-changed-since-keep",
+   "what": "use theirs sends"
+  },
+  {
+   "id": "F16-use-theirs-keeps-what-was-typed",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "    setForm((now) => ({ ...now, ...Object.fromEntries(FIELDS.filter(([key]) => named.includes(key)).map(([key]) => [key, text(data.values[key])])) }));\n",
+   "new": "",
+   "test": "use-theirs-puts-their-value-in-each-field-changed-since-keep",
+   "what": "use theirs keeps what was typed"
+  },
+  {
+   "id": "F17-use-theirs-drops-the-note",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "    editing.current = Object.keys(conflict.typed).some((key) => !named.includes(key));   // anything typed left to keep\n",
+   "new": "    editing.current = Object.keys(conflict.typed).some((key) => !named.includes(key));   // anything typed left to keep\n    setNote(\"\");\n",
+   "test": "use-theirs-puts-their-value-in-each-field-changed-since-keep",
+   "what": "use theirs drops the note"
+  },
+  {
+   "id": "F18-use-theirs-keeps-the-typed-range",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "    if (named.includes(\"date_of_birth\")) setBirth(birthForm(data));\n",
+   "new": "",
+   "test": "use-theirs-puts-their-date-of-birth-in-place-of-the-range-th",
+   "what": "use theirs keeps the typed range"
+  },
+  {
+   "id": "F19-a-profile-only-change-offers-use-theirs",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "{conflict?.fields.length > 0 && <div",
+   "new": "{conflict && <div",
+   "test": "a-change-that-met-a-newer-version-with-no-identity-field-cha",
+   "what": "a profile only change offers use theirs"
+  },
+  {
+   "id": "F20-use-theirs-keeps-the-comparison",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "setConflict(null); setError(\"\");",
+   "new": "setError(\"\");",
+   "test": "use-theirs-puts-their-value-in-each-field-changed-since-keep",
+   "what": "use theirs keeps the comparison"
+  },
+  {
+   "id": "F21-use-theirs-keeps-the-stale-sentence",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "setConflict(null); setError(\"\");",
+   "new": "setConflict(null);",
+   "test": "use-theirs-puts-their-value-in-each-field-changed-since-keep",
+   "what": "use theirs keeps the stale sentence"
+  },
+  {
+   "id": "F22-use-theirs-holds-a-form-with-nothing-typed",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "editing.current = Object.keys(conflict.typed).some((key) => !named.includes(key));",
+   "new": "editing.current = true;",
+   "test": "once-use-theirs-leaves-nothing-typed-a-save-beside-it-shows",
+   "what": "use theirs holds a form with nothing typed"
+  }
+ ],
+ "tests": {
+  "the-same-change-sent-again-answers-as-it-did-and-changes-the": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r010b_identity_edit_once.py",
+   "name": "test_the_same_change_sent_again_answers_as_it_did_and_changes_the_horse_once"
+  },
+  "the-same-operation-id-with-another-change-is-refused-and-cha": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r010b_identity_edit_once.py",
+   "name": "test_the_same_operation_id_with_another_change_is_refused_and_changes_nothing"
+  },
+  "a-change-that-meets-a-newer-version-names-the-identity-field": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r010b_identity_edit_once.py",
+   "name": "test_a_change_that_meets_a_newer_version_names_the_identity_fields_changed_since"
+  },
+  "a-profile-edit-that-changed-no-identity-field-names-none": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r010b_identity_edit_once.py",
+   "name": "test_a_profile_edit_that_changed_no_identity_field_names_none"
+  },
+  "an-app-copy-that-sends-no-operation-id-is-answered-as-before": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff06_r010b_identity_edit_once.py",
+   "name": "test_an_app_copy_that_sends_no_operation_id_is_answered_as_before"
+  },
+  "a-direct-change-sent-again-after-a-lost-answer-is-the-same-o": {
+   "runner": "jest",
+   "file": "src/components/HorseIdentityEdit.test.jsx",
+   "name": "a direct change sent again after a lost answer is the same operation, and a changed one is new"
+  },
+  "a-direct-change-refused-for-another-reason-is-not-sent-again": {
+   "runner": "jest",
+   "file": "src/components/HorseIdentityEdit.test.jsx",
+   "name": "a direct change refused for another reason is not sent again as the same operation"
+  },
+  "a-change-that-met-a-newer-version-shows-each-field-changed-s": {
+   "runner": "jest",
+   "file": "src/components/HorseIdentityEdit.test.jsx",
+   "name": "a change that met a newer version shows each field changed since beside what was typed, and keeps what was typed"
+  },
+  "a-breed-change-that-met-a-newer-version-keeps-its-note-with": {
+   "runner": "jest",
+   "file": "src/components/HorseIdentityEdit.test.jsx",
+   "name": "a breed change that met a newer version keeps its note with what was typed"
+  },
+  "a-date-of-birth-that-met-a-newer-version-reads-as-the-histor": {
+   "runner": "jest",
+   "file": "src/components/HorseIdentityEdit.test.jsx",
+   "name": "a date of birth that met a newer version reads as the history writes it, beside the range that was typed"
+  },
+  "use-theirs-puts-their-value-in-each-field-changed-since-keep": {
+   "runner": "jest",
+   "file": "src/components/HorseIdentityEdit.test.jsx",
+   "name": "Use Theirs puts their value in each field changed since, keeps the rest of what was typed and the note, and sends nothing"
+  },
+  "use-theirs-puts-their-date-of-birth-in-place-of-the-range-th": {
+   "runner": "jest",
+   "file": "src/components/HorseIdentityEdit.test.jsx",
+   "name": "Use Theirs puts their date of birth in place of the range that was typed"
+  },
+  "a-change-that-met-a-newer-version-with-no-identity-field-cha": {
+   "runner": "jest",
+   "file": "src/components/HorseIdentityEdit.test.jsx",
+   "name": "a change that met a newer version with no identity field changed since shows no list and no Use Theirs"
+  },
+  "once-use-theirs-leaves-nothing-typed-a-save-beside-it-shows": {
+   "runner": "jest",
+   "file": "src/components/HorseIdentityEdit.test.jsx",
+   "name": "once Use Theirs leaves nothing typed, a save beside it shows the horse as it stands"
+  }
+ },
+ "jest_files": [
+  "src/components/HorseIdentityEdit.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ff06_r010b_identity_edit_once.py"
+ ]
+}
