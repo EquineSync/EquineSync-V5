@@ -1,0 +1,272 @@
+"""G-129: a withdrawn care record never reopens a task its plan's deletion has ended.
+
+Deleting a plan (G-092) cancels its live tasks and stamps each with the moment, and the missed-care sweep still owes
+one whose window had closed by then. A task already closed was left closed and unstamped, so a later void of its
+record set a live status from the clock: the task came back on a plan that no longer exists, and the sweep owed it
+whenever its window had closed, even after the deletion. A void that lands after the deletion now ends the task as a
+void that landed before it does: cancelled, under the deletion's stamp. Runs on test_community_help's fake database,
+with no MongoDB.
+"""
+import asyncio
+from datetime import timedelta
+
+import pytest
+from fastapi import HTTPException
+
+from core import care_lifecycle
+from core import horse_merge_same_work as same_work
+from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
+from task_engine import CompleteBody, TaskEngine, build_router, parse_iso
+from tests import test_community_help as fake
+from tests.test_care_resends_finish_once import _fails_once, honest, mongo_keys  # noqa: F401  (fixtures)
+from tests.test_community_help import BARN, GROOM, MANAGER, _seeded_db, _task as _seed_task
+
+PLAN, TASK = "tpl-feed", "task-plan"
+
+
+@pytest.fixture(autouse=True)
+def mongo_expr(monkeypatch):
+    """The fake reads the sweep's one $expr as Mongo does: {"$lte": ["$a", "$b"]}, with a missing field below a
+    string, so a cancelled task the sweep owes (care_lifecycle._owed) is found here too."""
+    real = fake._matches
+
+    def matches(doc, query):
+        query = dict(query or {})
+        expr = query.pop("$expr", None)
+        if expr is not None:
+            (op, (left, right)), = expr.items()
+            assert op == "$lte", expr
+            a, b = (fake._get(doc, v[1:]) if isinstance(v, str) and v.startswith("$") else v for v in (left, right))
+            if b is None or (a is not None and not a <= b):
+                return False
+        return real(doc, query)
+
+    monkeypatch.setattr(fake, "_matches", matches)
+
+
+def _db(**task):
+    db = _seeded_db()
+    db.seed("task_templates", [{"id": PLAN, "tenant_id": "default", "barn_id": BARN, "category": "feed",
+                                "title": "Feed Comet", "active": True}])
+    db.seed("tasks", [_seed_task(TASK, "feed", ["horse-1"], template_id=PLAN, **task)])
+    return db
+
+
+def _row(db, task=TASK):
+    return next(t for t in db.tasks.rows if t["id"] == task)
+
+
+def _record(db, ccid, outcome="done", **body):
+    return asyncio.run(TaskEngine(db).complete_task(
+        TASK, CompleteBody(client_completion_id=ccid, outcome=outcome, **body), GROOM))
+
+
+async def _void_now(db, **ids):
+    try:
+        return await TaskEngine(db).void_completion(TASK, "Recorded on the wrong horse", GROOM, **ids)
+    except HTTPException as error:
+        return error
+
+
+def _void(db, **ids):
+    return asyncio.run(_void_now(db, **ids))
+
+
+async def _delete_plan_now(db):
+    """The plan's deletion as its route makes it, by a manager."""
+    router = build_router(db=db, get_current_user=lambda: MANAGER)
+    route = next(r for r in router.routes if r.path == "/task-templates/{tpl_id}" and "DELETE" in r.methods)
+    return await route.endpoint(tpl_id=PLAN, user=MANAGER, _active=None)
+
+
+def _delete_plan(db):
+    return asyncio.run(_delete_plan_now(db))
+
+
+def _sweep(monkeypatch, db, now):
+    """The tasks the missed-care sweep would record as missed at `now`. Its claim is watched and writes nothing."""
+    claimed = []
+
+    async def claim(_db, task, _tenant, _stamp):
+        claimed.append(task["id"])
+        return None
+
+    async def no_create(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(care_lifecycle, "_claim", claim)
+    object.__setattr__(db, "create_collection", no_create)
+    asyncio.run(care_lifecycle.sweep_missed_care(db, tenant_id="default", now=now))
+    assert "task-water" in claimed   # a live task whose window closed: the sweep ran and found it
+    return claimed
+
+
+def _ended(db):
+    row = _row(db)
+    return row["status"], bool(row.get(PLAN_DELETED_FIELD))
+
+
+@pytest.mark.parametrize("outcome", ["done", "skipped"])
+def test_a_void_after_its_plans_deletion_cancels_the_closed_task_under_its_stamp(outcome):
+    db = _db()
+    _record(db, "groom-plan-0101", outcome)
+    assert _delete_plan(db) == {"ok": True}
+
+    answer = _void(db)
+
+    assert not isinstance(answer, HTTPException), answer.detail
+    assert _ended(db) == ("cancelled", True)
+
+
+def test_a_void_read_before_the_plans_deletion_and_written_after_it_cancels_the_task(monkeypatch):
+    db = _db()
+    _record(db, "groom-plan-0102")
+    tasks, real, deleted = db.tasks, db.tasks.update_one, []
+
+    async def update_one(query, update, *args, **kwargs):
+        status = (update.get("$set") or {}).get("status")
+        if not deleted and query.get("id") == TASK and status in LIVE_TASK_STATUSES:
+            deleted.append(await _delete_plan_now(db))   # the plan is deleted between the void's read and its write
+        return await real(query, update, *args, **kwargs)
+
+    monkeypatch.setattr(tasks, "update_one", update_one)
+
+    _void(db)
+
+    assert deleted == [{"ok": True}]
+    assert _ended(db) == ("cancelled", True)
+
+
+def test_a_void_landing_inside_the_plans_deletion_cancels_the_task(monkeypatch):
+    db = _db()
+    _record(db, "groom-plan-0103")
+    tasks, real, voided = db.tasks, db.tasks.update_many, []
+
+    async def update_many(query, update, *args, **kwargs):
+        result = await real(query, update, *args, **kwargs)
+        if not voided and query.get("template_id") == PLAN:
+            voided.append(await _void_now(db))   # the void runs whole after the deletion's first write
+        return result
+
+    monkeypatch.setattr(tasks, "update_many", update_many)
+
+    _delete_plan(db)
+
+    assert len(voided) == 1 and not isinstance(voided[0], HTTPException), voided
+    assert _ended(db) == ("cancelled", True)
+
+
+def test_guard_a_void_before_the_plans_deletion_leaves_the_task_cancelled_under_its_stamp():
+    """Passes on main (G-092). Catches a deletion that no longer cancels a task a void reopened first."""
+    db = _db()
+    _record(db, "groom-plan-0104")
+    _void(db)
+
+    _delete_plan(db)
+
+    assert _ended(db) == ("cancelled", True)
+
+
+def test_a_partial_voided_after_its_plans_deletion_leaves_the_task_cancelled(honest):  # noqa: F811
+    db = _db()
+    _record(db, "groom-plan-0105", "partial", payload_actual={"reason": "Ran out of hay", "fed_lbs": 4})
+    _delete_plan(db)
+    assert _ended(db) == ("cancelled", True)   # the partial left it live, so the deletion cancelled it
+
+    answer = _void(db)
+
+    assert not isinstance(answer, HTTPException), answer.detail
+    assert _ended(db) == ("cancelled", True)
+
+
+def test_a_void_resent_after_its_plans_deletion_cancels_the_task(monkeypatch):
+    db = _db()
+    _record(db, "groom-plan-0106")
+    _fails_once(monkeypatch, db.tasks, "update_one",
+                lambda query, update: (update.get("$set") or {}).get("status") in LIVE_TASK_STATUSES)
+    try:
+        _void(db, client_void_id="void-plan-0106")
+    except RuntimeError:
+        pass   # the record is withdrawn; the task's status write never landed, so it still reads completed
+    _delete_plan(db)
+
+    answer = _void(db, client_void_id="void-plan-0106")
+
+    assert not isinstance(answer, HTTPException), answer.detail
+    assert answer.get("deduped") is True
+    assert _ended(db) == ("cancelled", True)
+
+
+def test_guard_a_void_resent_after_its_plans_deletion_leaves_a_task_closed_again_since_closed(monkeypatch):
+    """Passes on main. Catches a cancel that ignores the closing record standing on the task: a record that closed it
+    after the first void stays the task's answer."""
+    db = _db()
+    _record(db, "groom-plan-0107")
+    _fails_once(monkeypatch, db.task_events, "insert_one", lambda doc, *a, **k: doc.get("event_type") == "task.voided")
+    try:
+        _void(db, client_void_id="void-plan-0107")
+    except RuntimeError:
+        pass   # the record is withdrawn and the task reopened; the void's event was never written
+    _record(db, "groom-plan-0108")
+    _delete_plan(db)
+
+    _void(db, client_void_id="void-plan-0107")
+
+    assert _row(db)["status"] == "completed"
+
+
+def test_the_missed_care_sweep_never_counts_a_task_voided_after_its_plans_deletion_inside_its_window(monkeypatch):
+    db = _db(hours_ago=0.5)   # its window is still open when the plan is deleted
+    _record(db, "groom-plan-0109")
+    _delete_plan(db)
+    _void(db)
+
+    claimed = _sweep(monkeypatch, db, parse_iso(_row(db)["window_end"]) + timedelta(days=1))
+
+    assert TASK not in claimed
+
+
+def test_guard_the_missed_care_sweep_still_counts_a_task_voided_after_its_plans_deletion_past_its_window(monkeypatch):
+    """Passes on main. Catches a task left closed when its only record is withdrawn after the deletion: its window had
+    closed by the deletion, so the dose is missed, as G-092 has it when the void comes first."""
+    db = _db()   # its window closed before the plan is deleted
+    _record(db, "groom-plan-0110")
+    _delete_plan(db)
+    _void(db)
+
+    claimed = _sweep(monkeypatch, db, parse_iso(_row(db)["window_end"]) + timedelta(days=1))
+
+    assert TASK in claimed
+
+
+def test_guard_the_missed_care_sweep_never_counts_a_task_a_horse_merge_cancelled_before_its_plans_deletion(
+        monkeypatch):
+    """Passes on main. Catches a deletion that stamps a task cancelled otherwise: the sweep owes a stamped cancelled
+    task whose window had closed, so it would count one nobody owes."""
+    db = _db(status="cancelled", cancel_reason=same_work.REASON, duplicate_of="tpl-kept")   # as a merge ends it
+
+    _delete_plan(db)
+    claimed = _sweep(monkeypatch, db, parse_iso(_row(db)["window_end"]) + timedelta(days=1))
+
+    assert (_ended(db), TASK in claimed) == (("cancelled", False), False)
+
+
+def test_guard_a_void_on_a_plan_still_running_reopens_the_task():
+    """Passes on main. Catches a void that ends every task it withdraws a record from, on a plan that still runs."""
+    db = _db()
+    _record(db, "groom-plan-0111")
+
+    _void(db)
+
+    assert _row(db)["status"] in LIVE_TASK_STATUSES
+
+
+def test_guard_a_plans_deletion_still_cancels_its_live_tasks_and_leaves_its_closed_ones_closed():
+    """Passes on main. Catches a deletion that no longer cancels a live task, or one that cancels a closed one."""
+    db = _db()
+    db.seed("tasks", [_seed_task("task-plan-done", "feed", ["horse-1"], template_id=PLAN, status="completed")])
+
+    _delete_plan(db)
+
+    assert _ended(db) == ("cancelled", True)
+    assert _row(db, "task-plan-done")["status"] == "completed"
