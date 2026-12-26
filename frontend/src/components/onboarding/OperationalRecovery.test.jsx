@@ -139,8 +139,8 @@ test("a CSV receipt missing its error count cannot clear the original text", asy
 });
 test("management owner-list failure leaves an accessible retry and blocks incomplete horse creation", async () => {
   api.get.mockImplementation(path => path === "/horses/owner-options" ? Promise.reject(new Error("Offline")) : Promise.resolve({ data: [] }));
-  render(<MemoryRouter><HorsesStep onAnyChange={jest.fn()} /></MemoryRouter>); await screen.findByText(/Horse owners could not be loaded/); change("horses-name", "Valencia"); fireEvent.click(screen.getByTestId("horses-add")); await screen.findByText("Owner is required");
-  expect(screen.getByRole("button", { name: "Retry owner list" })).toBeEnabled(); expect(screen.getByRole("link", { name: "Open owner setup" })).toHaveAttribute("href", "/setup/facility?step=owners"); expect(api.post).not.toHaveBeenCalled();
+  render(<MemoryRouter><HorsesStep onAnyChange={jest.fn()} /></MemoryRouter>); await screen.findByText(/Horse owners could not be loaded/); change("horses-name", "Valencia"); expect(screen.getByTestId("horses-add")).toHaveTextContent("Add Horse"); fireEvent.click(screen.getByTestId("horses-add")); await screen.findByText("Owner is required");
+  expect(screen.getByRole("button", { name: "Retry Owner List" })).toBeEnabled(); expect(screen.getByRole("link", { name: "Open Owner Setup" })).toHaveAttribute("href", "/setup/facility?step=owners"); expect(api.post).not.toHaveBeenCalled();
 });
 test("existing recurring-schedule bulk CSV path still renders, without exposing a wizard step", () => {
   render(<CsvImportPanel kind="recurring_schedules" defaultOpen />); expect(screen.getByTestId("recurring_schedules-csv-text")).toBeInTheDocument();

@@ -20,5 +20,5 @@ test('unknown provider outcome is held and checking a receipt never repeats send
  api.post.mockRejectedValue(new Error('Connection interrupted'));
  render(<SmsProofCard/>);await waitFor(()=>expect(screen.getByTestId('sms-proof-phone')).toBeEnabled());await userEvent.type(screen.getByTestId('sms-proof-phone'),'8165550100');await userEvent.click(screen.getByRole('checkbox'));await userEvent.click(screen.getByTestId('sms-proof-send'));
  expect(await screen.findByText(/outcome of this action needs confirmation/i)).toBeInTheDocument();expect(screen.getByTestId('sms-proof-send')).toBeDisabled();expect(screen.getByRole('checkbox')).not.toBeChecked();
- await userEvent.click(screen.getByRole('button',{name:'Check action receipt'}));expect(api.post).toHaveBeenCalledTimes(1);
+ await userEvent.click(screen.getByRole('button',{name:'Check Action Receipt'}));expect(api.post).toHaveBeenCalledTimes(1);
 });

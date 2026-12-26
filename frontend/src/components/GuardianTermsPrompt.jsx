@@ -98,8 +98,8 @@ export default function GuardianTermsPrompt() {
   if (!on || hidden || (!items.length && !notice)) return null;
 
   const title = items.length === 1
-    ? `Agree to the Terms of Service and Privacy Policy for ${items[0].name}'s account`
-    : "Agree to the Terms of Service and Privacy Policy for your children's accounts";
+    ? `Agree to the Terms of Service and Privacy Policy for ${items[0].name}'s Account`
+    : "Agree to the Terms of Service and Privacy Policy for Your Children's Accounts";
   const hide = () => {
     try { sessionStorage.setItem(HIDE_KEY, "1"); } catch { /* the reminder returns next visit */ }
     setHidden(true);
@@ -121,7 +121,7 @@ export default function GuardianTermsPrompt() {
           {items.length > 0 && (
             <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setOpen((o) => !o)} aria-expanded={open}
               data-testid="guardian-terms-toggle">
-              {open ? "Hide list" : "Read and agree"}
+              {open ? "Hide List" : "Read and Agree"}
             </button>
           )}
           <button type="button" className="btn-secondary min-h-[44px]" onClick={hide} data-testid="guardian-terms-later">Later</button>

@@ -12,7 +12,7 @@ test("the setup card describes self-service setup and offers support", () => {
     </MemoryRouter>,
   );
   const card = screen.getByTestId("setup-checklist-card");
-  expect(card).toHaveTextContent("Guided setup");
+  expect(card).toHaveTextContent("Guided Setup");
   expect(card).not.toHaveTextContent(/concierge|first week|our team will/i);
   expect(screen.getByTestId("setup-self-service-note")).toHaveTextContent("You set this up yourself");
   expect(screen.getByRole("link", { name: "contact support" })).toHaveAttribute("href", "/support");

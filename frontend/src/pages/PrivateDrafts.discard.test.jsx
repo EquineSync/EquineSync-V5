@@ -1,4 +1,4 @@
-// The lead on #1700 (18 Dec 2026, 7825164368): a way out of any draft that locks its form. Private drafts offers
+// The lead on #1700 (18 Dec 2026, 7825164368): a way out of any draft that locks its form. Private Drafts offers
 // Discard on each active draft, asks once, and uses the existing DELETE /recovery-drafts/{id} exactly as the server
 // allows it: refused while anything is held or being sent, and the screen says so in the server's words.
 import React from 'react';
@@ -31,13 +31,13 @@ beforeEach(() => {
 });
 const mount = () => render(<MemoryRouter><PrivateDrafts /></MemoryRouter>);
 const discardOnce = async () => {
-  await userEvent.click(await screen.findByRole('button', { name: 'Discard draft' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Discard Draft' }));
   await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
 };
 
 test('Discard asks once, then deletes the draft at its revision and takes it off the list', async () => {
   mount();
-  await userEvent.click(await screen.findByRole('button', { name: 'Discard draft' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Discard Draft' }));
   // The question names the group, and focus starts on the safe choice.
   expect(screen.getByRole('group', { name: QUESTION })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Keep' })).toHaveFocus();
@@ -54,12 +54,12 @@ test('Discard asks once, then deletes the draft at its revision and takes it off
 
 test('Keep leaves the draft as it was', async () => {
   mount();
-  await userEvent.click(await screen.findByRole('button', { name: 'Discard draft' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Discard Draft' }));
   await userEvent.click(screen.getByRole('button', { name: 'Keep' }));
   expect(api.delete).not.toHaveBeenCalled();
   expect(screen.queryByText(QUESTION)).toBeNull();
   expect(screen.getByRole('heading', { name: 'quick add incident' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Discard draft' })).toHaveFocus();
+  expect(screen.getByRole('button', { name: 'Discard Draft' })).toHaveFocus();
 });
 
 test('a draft with an action still being sent keeps Discard off and says why in the server\'s words', async () => {
@@ -69,7 +69,7 @@ test('a draft with an action still being sent keeps Discard off and says why in 
   const row = screen.getByRole('listitem');
   await within(row).findByText(HELD);
   // Off, but still reachable: the button keeps focus and carries the reason, which is announced, not alarmed.
-  const button = within(row).getByRole('button', { name: 'Discard draft' });
+  const button = within(row).getByRole('button', { name: 'Discard Draft' });
   expect(button).toHaveAttribute('aria-disabled', 'true');
   expect(button).toHaveAccessibleDescription(HELD);
   expect(button).toHaveFocus();
@@ -80,18 +80,18 @@ test('a draft with an action still being sent keeps Discard off and says why in 
   expect(api.delete).toHaveBeenCalledTimes(1);
 });
 
-test('Refresh drafts asks the server again: a held reason and an open question are not kept', async () => {
+test('Refresh Drafts asks the server again: a held reason and an open question are not kept', async () => {
   api.delete.mockRejectedValueOnce(refusal('recovery_submission_unresolved', HELD));
   api.get.mockResolvedValueOnce({ data: { items: [locked], next_after: null } })
     .mockResolvedValue({ data: { items: [{ ...locked, revision: 2 }], next_after: null } });
   mount();
   await discardOnce();
   await screen.findByText(HELD);
-  await userEvent.click(screen.getByRole('button', { name: 'Refresh drafts' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh Drafts' }));
   await waitFor(() => expect(screen.queryByText(HELD)).toBeNull());
-  expect(screen.getByRole('button', { name: 'Discard draft' })).not.toHaveAttribute('aria-disabled');
-  await userEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
-  await userEvent.click(screen.getByRole('button', { name: 'Refresh drafts' }));
+  expect(screen.getByRole('button', { name: 'Discard Draft' })).not.toHaveAttribute('aria-disabled');
+  await userEvent.click(screen.getByRole('button', { name: 'Discard Draft' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh Drafts' }));
   await waitFor(() => expect(screen.queryByText(QUESTION)).toBeNull());
 });
 
@@ -102,7 +102,7 @@ test('a draft that changed first says to refresh, and the next Discard uses its 
   mount();
   await discardOnce();
   expect(await screen.findByRole('alert')).toHaveTextContent(`${CHANGED} Refresh the list before trying again.`);
-  await userEvent.click(screen.getByRole('button', { name: 'Refresh drafts' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh Drafts' }));
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   await discardOnce();
   await screen.findByText('Draft discarded.');
@@ -115,12 +115,12 @@ test('a discarded draft is not offered Discard again', async () => {
   api.get.mockResolvedValue({ data: { items: [discarded], next_after: null } });
   mount();
   await screen.findByRole('heading', { name: 'quick add incident' });
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Discard draft' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Discard Draft' })).toBeNull());
 });
 
 test('a draft with no server revision is not offered Discard', async () => {
   api.get.mockResolvedValue({ data: { items: [{ ...locked, revision: undefined }], next_after: null } });
   mount();
   await screen.findByRole('heading', { name: 'quick add incident' });
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Discard draft' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Discard Draft' })).toBeNull());
 });

@@ -60,9 +60,9 @@ test("lost reply and restored pending save use only receipt GET; missing receipt
   fireEvent.click(screen.getByTestId(configs[0][3]));await screen.findByText("Lost reply");
   expect(screen.getByTestId(configs[0][2])).toBeDisabled();const pending=mockOptions.value.pendingSave;restore({preferred_name:"Keep this"},pending);
   api.get.mockRejectedValue({response:{status:404,data:{detail:{message:"Receipt not available"}}}});
-  fireEvent.click(screen.getByText("Check profile save"));await screen.findByText("Receipt not available");expect(mockOptions.value.pendingSave).toEqual(pending);
+  fireEvent.click(screen.getByText("Check Profile Save"));await screen.findByText("Receipt not available");expect(mockOptions.value.pendingSave).toEqual(pending);
   api.get.mockResolvedValue({data:{status:"saved",profile:{preferred_name:"Saved version",recovery_version:"saved",completion:{percent:10}}}});
-  fireEvent.click(screen.getByText("Check profile save"));await waitFor(()=>expect(mockComplete).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByText("Check Profile Save"));await waitFor(()=>expect(mockComplete).toHaveBeenCalledTimes(1));
   expect(api.post).toHaveBeenCalledTimes(1);expect(api.get).toHaveBeenLastCalledWith(`/staff-intake/profile/save-receipts/${pending.request_id}`, {_expectedUser:"author",_expectedBarn:"barn"});
   expect(screen.getByTestId(configs[0][2])).toHaveValue("Saved version");
 });
@@ -71,8 +71,8 @@ test("stale source requires current-profile review and explicit rebase without a
   api.post.mockRejectedValue({response:{status:409,data:{detail:{code:"profile_source_changed",message:"This profile changed"}}}});
   fireEvent.click(screen.getByTestId(configs[0][3]));await screen.findByText("This profile changed");expect(screen.getByTestId(configs[0][2])).toHaveValue("My edits");
   api.get.mockResolvedValue({data:{preferred_name:"Later saved name",recovery_version:"later",completion:{percent:10}}});
-  fireEvent.click(screen.getByText("Review current saved profile"));await screen.findByText("Later saved name");expect(mockOptions.value.baseVersion).toBe("older");
-  fireEvent.click(screen.getByText("Keep my edits against this version"));await waitFor(()=>expect(mockOptions.value.baseVersion).toBe("later"));
+  fireEvent.click(screen.getByText("Review Current Saved Profile"));await screen.findByText("Later saved name");expect(mockOptions.value.baseVersion).toBe("older");
+  fireEvent.click(screen.getByText("Keep My Edits Against This Version"));await waitFor(()=>expect(mockOptions.value.baseVersion).toBe("later"));
   expect(screen.getByTestId(configs[0][2])).toHaveValue("My edits");expect(api.post).toHaveBeenCalledTimes(1);
 });
 test.each(["lock","account","barn","role"])("late response after %s change cannot complete or repopulate editor",async(kind)=>{

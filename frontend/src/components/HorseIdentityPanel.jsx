@@ -82,9 +82,9 @@ const IdentityCard = ({ horse, fields }) => (
   </Card>
 );
 
-const PASSPORT_NOT_ASKED = "Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the owner.";
+const PASSPORT_NOT_ASKED = "Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the Owner.";
 const PASSPORT_UNCONFIRMED = "Passport recorded. Its microchip number was sent to the owner a moment ago, and it isn't confirmed yet that they were told. In a minute, reload the page and check the request, and try again there if it says they weren't.";
-const PASSPORT_REQUEST_OPEN = "Passport recorded. Its microchip number wasn't sent to the owner, because your earlier request to change the microchip number is still waiting for a decision. To send this one, withdraw that request, then enter the number as the Microchip number in the form above and choose Send to the owner.";
+const PASSPORT_REQUEST_OPEN = "Passport recorded. Its microchip number wasn't sent to the owner, because your earlier request to change the microchip number is still waiting for a decision. To send this one, withdraw that request, then enter the number as the Microchip number in the form above and choose Send to the Owner.";
 
 function PassportCard({ horseId, passport, onSaved, disabled }) {
   const [editing, setEditing] = useState(false);

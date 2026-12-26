@@ -8,5 +8,5 @@ import { NotNotified } from './IdentityRequestReceipt';
 test('a request whose notice state was never kept says it could not be confirmed, and offers the retry', () => {
   render(<NotNotified row={{id:'r1',status:'pending',notification:{state:'not_notified',reason:'never_kept'}}} onRetry={() => {}} />);
   expect(screen.getByTestId('identity-not-notified-r1')).toHaveTextContent("We couldn't confirm the owner was told. Try again.");
-  expect(screen.getByTestId('identity-notify-r1')).toHaveTextContent('Try notifying again');
+  expect(screen.getByTestId('identity-notify-r1')).toHaveTextContent('Try Notifying Again');
 });

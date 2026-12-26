@@ -42,7 +42,7 @@ test('a waiting invitation says where it went and when it expires',async()=>{
   api.get.mockResolvedValue(link({invitation:{id:'i1',email:'pat@example.com',expires_at:'2026-11-23T00:00:00Z'}}));
   render(<OwnerAccountLink ownerId='o1'/>);
   expect(await screen.findByTestId('owner-account-invited-o1')).toHaveTextContent('Invitation sent to pat@example.com');
-  expect(screen.getByTestId('owner-account-invite-o1')).toHaveTextContent('Send a new invitation');
+  expect(screen.getByTestId('owner-account-invite-o1')).toHaveTextContent('Send a New Invitation');
 });
 
 test('the owner accepts the invitation, and a refusal says why',async()=>{

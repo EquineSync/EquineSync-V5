@@ -1056,7 +1056,7 @@ export default function Signup() {
 
               <div className="mt-8 flex items-center justify-between">
                 <Link to="/login" className="text-[15px] text-equine-inkMuted hover:text-equine-ink" data-testid="signup-have-account">
-                  Already a Member? Sign In
+                  Already a member? Sign in
                 </Link>
                 <button
                   onClick={nextStep}

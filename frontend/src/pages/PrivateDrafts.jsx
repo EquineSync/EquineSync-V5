@@ -194,14 +194,14 @@ function DraftList({ user, barn }) {
     ? [...rows, ...deviceRows.filter(device => !rows.some(row => row.draft_id === device.draft_id))]
     : rows;
   return <div data-testid="private-drafts-page">
-    <PageHeader eyebrow="Your account" title="Private drafts" subtitle="Review your account-saved input for this facility. Restoring a draft does not submit it." />
+    <PageHeader eyebrow="Your Account" title="Private Drafts" subtitle="Review your account-saved input for this facility. Restoring a draft does not submit it." />
     <Card className="mt-4">
       <p className="text-sm">Only drafts your current access permits are listed. Discarded drafts can be restored within 30 days. Device-only changes and conflicting copies may need review in their original editor.</p>
       {locked ? <p role="status">Sign in again to review your private drafts.</p> : <>
         <label className="block mt-4">Draft state <select aria-label="Draft state" value={kind} disabled={busy} onChange={(e) => setKind(e.target.value)} className="ml-2 border rounded p-2"><option value="active">Active</option><option value="discarded">Discarded</option></select></label>
-        <button className="btn-secondary mt-3" disabled={busy} onClick={() => load()}>Refresh drafts</button>
+        <button className="btn-secondary mt-3" disabled={busy} onClick={() => load()}>Refresh Drafts</button>
         {kind === 'active' && (canSetBarnClock(user) || activeBarn?.get?.()) &&
-          <button type="button" className="btn-secondary mt-3" disabled={busy} onClick={findOnDevice}>Find paperwork drafts on this device</button>}
+          <button type="button" className="btn-secondary mt-3" disabled={busy} onClick={findOnDevice}>Find Paperwork Drafts on This Device</button>}
         {busy && <p role="status">Loading private drafts…</p>}
         {error && <p role="alert" className="mt-3">{error}</p>}
         {notice && <p role="status" className="mt-3" ref={noticeLine} tabIndex={-1}>{notice}</p>}
@@ -210,9 +210,9 @@ function DraftList({ user, barn }) {
           <h2 className="capitalize font-semibold">{label(row.adapter, row.subject_id)}</h2>
           <p className="text-sm">Last saved: {row.updated_at ? new Date(row.updated_at).toLocaleString() : 'No account snapshot yet'}</p>
           {row.state === 'discarded' && row.restore_until && <p className="text-sm">Recovery window ends: {new Date(row.restore_until).toLocaleDateString()}</p>}
-          <div className="flex flex-wrap gap-3 mt-3"><button className="btn-secondary" disabled={busy || row.can_export === false} onClick={() => act(row, 'export')}>Export private draft</button>{privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role) && <Link className="underline py-2" to={privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role)}
+          <div className="flex flex-wrap gap-3 mt-3"><button className="btn-secondary" disabled={busy || row.can_export === false} onClick={() => act(row, 'export')}>Export Private Draft</button>{privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role) && <Link className="underline py-2" to={privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role)}
             state={row.adapter === 'paperwork_renewal' && row.state === 'active' && row.subject_id === barn
-              ? { paperworkDraft: { id: row.draft_id, actor: user?.id, barn } } : undefined}>Open editor</Link>}</div>
+              ? { paperworkDraft: { id: row.draft_id, actor: user?.id, barn } } : undefined}>Open Editor</Link>}</div>
           {row.state === 'active' && typeof row.revision === 'number' && <div className="mt-3">
             {discarding === row.draft_id
               ? <div role="group" aria-labelledby={`discard-question-${row.draft_id}`}>
@@ -226,13 +226,13 @@ function DraftList({ user, barn }) {
                   disabled={busy} ref={(element) => { discardButtons.current[row.draft_id] = element; }}
                   aria-disabled={held[row.draft_id] ? 'true' : undefined}
                   aria-describedby={held[row.draft_id] ? `discard-held-${row.draft_id}` : undefined}
-                  onClick={() => { if (!held[row.draft_id]) setDiscarding(row.draft_id); }}>Discard draft</button>}
+                  onClick={() => { if (!held[row.draft_id]) setDiscarding(row.draft_id); }}>Discard Draft</button>}
             {held[row.draft_id] && <p id={`discard-held-${row.draft_id}`} role="status" className="text-sm mt-2">
               {held[row.draft_id]}</p>}
           </div>}
-          {row.can_restore && <div className="mt-3"><label className="flex gap-2"><input type="checkbox" checked={confirmed === row.draft_id} disabled={busy} onChange={(e) => setConfirmed(e.target.checked ? row.draft_id : null)} />Restore this discarded draft for review.</label><button className="btn-primary mt-2" disabled={busy || confirmed !== row.draft_id} onClick={() => act(row, 'restore')}>Restore draft</button></div>}
+          {row.can_restore && <div className="mt-3"><label className="flex gap-2"><input type="checkbox" checked={confirmed === row.draft_id} disabled={busy} onChange={(e) => setConfirmed(e.target.checked ? row.draft_id : null)} />Restore this discarded draft for review.</label><button className="btn-primary mt-2" disabled={busy || confirmed !== row.draft_id} onClick={() => act(row, 'restore')}>Restore Draft</button></div>}
         </li>)}</ul>
-        {cursor && <button className="btn-secondary mt-4" disabled={busy} onClick={() => load(cursor)}>Load more drafts</button>}
+        {cursor && <button className="btn-secondary mt-4" disabled={busy} onClick={() => load(cursor)}>Load More Drafts</button>}
       </>}
     </Card>
     {!locked && <PrivateCustodyControls />}

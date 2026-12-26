@@ -135,7 +135,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
   };
 
   if (scope.locked) return <p role="status">Setup is locked. Reopen this page after signing in again.</p>;
-  if (loadError) return <div role="alert">Setup could not be loaded. Your private drafts have not been removed.<button className="btn-secondary ml-3" onClick={() => setRetry((n) => n + 1)}>Retry setup</button></div>;
+  if (loadError) return <div role="alert">Setup could not be loaded. Your private drafts have not been removed.<button className="btn-secondary ml-3" onClick={() => setRetry((n) => n + 1)}>Retry Setup</button></div>;
   if (loading || !progress) return <BrandLoader label="Loading setup…" />;
 
   const stepIndex = steps.findIndex((s) => s.id === currentId);
@@ -200,12 +200,12 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
     <div data-testid="onboarding-page" className="max-w-7xl">
       <div className="mb-5"><Logo size={68} circuits={look} /></div>
       <PageHeader
-        eyebrow="Guided setup"
-        title="Welcome to your barn"
+        eyebrow="Guided Setup"
+        title="Welcome to Your Barn"
         subtitle="A guided walkthrough to bring your facility online. Private recovery preserves unfinished input; use each editor’s action to save official records."
         action={
           <div className="text-right">
-            <div className="label-eyebrow">Setup progress</div>
+            <div className="label-eyebrow">Setup Progress</div>
             <div className="font-display text-3xl text-equine-ink mt-1">{percent}%</div>
           </div>
         }
@@ -224,7 +224,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
               <div className="label-eyebrow">Backend Readiness</div>
               <h2 className="font-display text-2xl text-equine-ivory mt-1">
                 {readiness.can_complete
-                  ? "Ready To Launch"
+                  ? "Ready to Launch"
                   : canFinalizeSetup
                     ? "Required Setup Evidence Needed"
                     : "Read-Only Setup Review"}
@@ -392,7 +392,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
               <div className="flex items-center gap-2">
                 {!current?.required && (
                   <button onClick={skip} disabled={navigating} data-testid="step-skip" className="btn-secondary">
-                    Skip for now
+                    Skip for Now
                   </button>
                 )}
                 {currentId === "review" ? (
@@ -402,7 +402,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
                     data-testid="step-finish"
                     className="btn-primary disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-2"
                   >
-                    Launch barn <Rocket className="w-4 h-4" />
+                    Launch Barn <Rocket className="w-4 h-4" />
                   </button>
                 ) : (
                   <button onClick={next} disabled={navigating} data-testid="step-next" className="btn-primary inline-flex items-center gap-2">
