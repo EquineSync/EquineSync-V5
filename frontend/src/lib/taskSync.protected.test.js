@@ -188,7 +188,7 @@ test("a slow key for the first selected task cannot move a later completion ahea
 
 test("a missing turnout key prevents a mixed selection from submitting its other tasks", async () => {
   issueKey = false;
-  await expect(enqueueBulkComplete(["feed", task], {turnout_task_ids: [task]})).rejects.toThrow(/keep.*open|unsaved/i);
+  await expect(enqueueBulkComplete([{task_id: "feed", outcome: "done"}, {task_id: task, outcome: "done"}], {turnout_task_ids: [task]})).rejects.toThrow(/keep.*open|unsaved/i);
   expect(queue.load()).toEqual([]);
   expect(api.post.mock.calls.map(([path]) => path)).toEqual(["/recovery-drafts/open"]);
 });
