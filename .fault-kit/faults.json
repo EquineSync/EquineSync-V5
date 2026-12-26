@@ -1,0 +1,1743 @@
+{
+ "head": "3dc617904d17a004d710f4c74c2e3324ba2b7427",
+ "controls": [
+  {
+   "id": "T1-a-comment",
+   "file": "backend/core/care_hay_notices.py",
+   "old": "OWED = w1.OWED_NOTICES\n",
+   "new": "OWED = w1.OWED_NOTICES   # planted\n",
+   "test": "each-reader-is-told-once-what-it-is-and-was-who-set-it-and-when",
+   "expect": "passed"
+  },
+  {
+   "id": "T2-a-broken-import-at-the-top",
+   "file": "backend/core/care_hay_notices.py",
+   "old": "from core import care_instruction_versions as w1\n",
+   "new": "from core import care_instruction_versions_gone as w1\n",
+   "test": "each-reader-is-told-once-what-it-is-and-was-who-set-it-and-when",
+   "expect": "not run"
+  },
+  {
+   "id": "T3-an-import-that-exists",
+   "file": "backend/core/care_hay_notices.py",
+   "old": "import logging\n",
+   "new": "import json\nimport logging\n",
+   "test": "each-reader-is-told-once-what-it-is-and-was-who-set-it-and-when",
+   "expect": "passed"
+  },
+  {
+   "id": "T4-the-setter-is-not-named",
+   "file": "backend/core/care_hay_notices.py",
+   "old": "actor, name = row.get(\"actor_name\") or \"Barn staff\",",
+   "new": "actor, name = \"Barn staff\",",
+   "test": "each-reader-is-told-once-what-it-is-and-was-who-set-it-and-when",
+   "expect": "caught"
+  },
+  {
+   "id": "T5-a-syntax-break-at-module-level",
+   "file": "backend/core/care_hay_notices.py",
+   "old": "EVENT_TYPE = \"care.hay_instruction_set\"\n",
+   "new": "EVENT_TYPE = (\"care.hay_instruction_set\"\n",
+   "test": "each-reader-is-told-once-what-it-is-and-was-who-set-it-and-when",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "C1-an-open-feeding-is-rewritten",
+   "file": "backend/core/care_hay_change.py",
+   "old": "        if (when < start or opened or row",
+   "new": "        if (when < start or row",
+   "test": "a-feeding-already-open-stays-with-the-hay-it-was-opened-with",
+   "what": "an open feeding is rewritten"
+  },
+  {
+   "id": "C2-a-feeding-with-an-outcome-is-rewritten",
+   "file": "backend/core/care_hay_change.py",
+   "old": " or row[\"_id\"] in live\n",
+   "new": "\n",
+   "test": "a-feeding-touched-after-the-plan-makes-another-plan-a-completion",
+   "what": "a feeding with an outcome is rewritten"
+  },
+  {
+   "id": "C3-a-feeding-cancelled-another-way-is-planned-again",
+   "file": "backend/core/care_hay_change.py",
+   "old": "if off_the_plan(row) and not touched",
+   "new": "if not touched",
+   "test": "a-feeding-cancelled-any-other-way-holds-the-change-at-its-time",
+   "what": "a feeding cancelled another way is planned again"
+  },
+  {
+   "id": "C4-a-day-whose-feeding-stays-gets-a-second",
+   "file": "backend/core/care_hay_change.py",
+   "old": "out[\"skip\" if day(when) in fed else \"hold\" if used else \"create\"]",
+   "new": "out[\"hold\" if used else \"create\"]",
+   "test": "a-change-from-now-leaves-a-feeding-whose-window-is-open-and-that-day-alo",
+   "what": "a day whose feeding stays gets a second"
+  },
+  {
+   "id": "R1-a-second-feeding-gets-an-id-in-use",
+   "file": "backend/core/care_hay_change.py",
+   "old": "used = any(row[\"_id\"] == wanted[instant] for _, row in rows)",
+   "new": "used = False",
+   "test": "no-new-feeding-is-planned-with-an-id-another-day-is-using",
+   "what": "a second feeding gets an id in use"
+  },
+  {
+   "id": "R2-a-feeding-moved-out-of-the-days-comes-back",
+   "file": "backend/core/care_hay_change.py",
+   "old": " and within(when) and day(when) == day(slot):\n",
+   "new": " and day(when) == day(slot):\n",
+   "test": "a-moved-and-cancelled-feeding-that-cannot-come-back-holds-its-own-time-i",
+   "what": "a feeding moved out of the days comes back"
+  },
+  {
+   "id": "R3-a-moved-feeding-takes-hay-past-the-last-day",
+   "file": "backend/core/care_hay_change.py",
+   "old": "elif slot is not None and within(when):",
+   "new": "elif slot is not None:",
+   "test": "a-feeding-moved-past-the-new-versions-last-day-never-takes-its-hay",
+   "what": "a moved feeding takes hay past the last day"
+  },
+  {
+   "id": "R4-a-feeding-stays-with-the-merged-profile",
+   "file": "backend/core/care_hay_change.py",
+   "old": "    post[\"linked_horse_ids\"] = [plan[\"horse_id\"]]\n",
+   "new": "",
+   "test": "a-feeding-a-merge-left-with-the-other-profile-comes-to-the-kept-horse-ch",
+   "what": "a feeding stays with the merged profile"
+  },
+  {
+   "id": "R5-a-feeding-on-a-dropped-version-is-not-seen",
+   "file": "backend/core/care_hay_change.py",
+   "old": "versions=set(state[\"versions\"]), live",
+   "new": "versions={i[\"version_id\"] for i in intervals}, live",
+   "test": "a-feeding-left-on-a-version-no-day-holds-is-still-ended",
+   "what": "a feeding on a dropped version is not seen"
+  },
+  {
+   "id": "R6-a-feeding-on-another-day-comes-back-there",
+   "file": "backend/core/care_hay_change.py",
+   "old": " and day(when) == day(slot):\n",
+   "new": ":\n",
+   "test": "a-moved-and-cancelled-feeding-never-comes-back-on-another-day",
+   "what": "a feeding on another day comes back there"
+  },
+  {
+   "id": "R7-the-new-versions-last-day-is-not-read",
+   "file": "backend/core/care_hay_change.py",
+   "old": "                 until=data.effective_until, passed=",
+   "new": "                 passed=",
+   "test": "a-feeding-moved-past-the-last-day-never-takes-the-new-versions-hay",
+   "what": "the new versions last day is not read"
+  },
+  {
+   "id": "R8-a-feeding-moved-to-later-today-is-lost",
+   "file": "backend/core/care_hay_change.py",
+   "old": "in {**(passed or {}), **wanted}.items()}",
+   "new": "in wanted.items()}",
+   "test": "todays-feeding-moved-to-later-today-takes-the-new-hay-there",
+   "what": "a feeding moved to later today is lost"
+  },
+  {
+   "id": "R9-a-day-given-another-days-feeding-gets-a-second",
+   "file": "backend/core/care_hay_change.py",
+   "old": "            if day(when) != day(slot):   # moved here",
+   "new": "            if False:   # moved here",
+   "test": "a-day-given-another-days-feeding-is-not-given-a-second-one",
+   "what": "a day given another days feeding gets a second"
+  },
+  {
+   "id": "R10-a-moved-feeding-with-a-note-is-rewritten",
+   "file": "backend/core/care_hay_change.py",
+   "old": "\n                or moved and slot is not None and within(when) and touched(row, recorded)):\n",
+   "new": "):\n",
+   "test": "a-feeding-moved-and-touched-as-well-stays-as-it-is-notes",
+   "what": "a moved feeding with a note is rewritten"
+  },
+  {
+   "id": "R11-a-feeding-given-to-a-person-never-comes-back",
+   "file": "backend/core/care_hay_change.py",
+   "old": "return bool(row.get(\"notes\") or ",
+   "new": "return bool(row.get(\"notes\") or row.get(\"assignee_user_id\") or ",
+   "test": "a-feeding-that-was-only-given-to-someone-is-reopened-a-person",
+   "what": "a feeding given to a person never comes back"
+  },
+  {
+   "id": "R12-a-feeding-with-a-note-or-a-record-comes-back",
+   "file": "backend/core/care_hay_change.py",
+   "old": "off_the_plan(row) and not touched(row, recorded) and",
+   "new": "off_the_plan(row) and",
+   "test": "a-feeding-someone-touched-before-it-was-cancelled-is-not-reopened-notes",
+   "what": "a feeding with a note or a record comes back"
+  },
+  {
+   "id": "R13-one-refused-off-the-plan-counts-as-its-days",
+   "file": "backend/core/care_hay_change.py",
+   "old": " or row.get(\"status\") == \"skipped\" and row.get(\"cancel_reason\") in OURS\n",
+   "new": "\n",
+   "test": "one-off-the-plan-that-gave-no-hay-never-counts-as-its-days-feeding-refus",
+   "what": "one refused off the plan counts as its days"
+  },
+  {
+   "id": "R14-a-day-whose-own-feeding-is-elsewhere-is-left-with-none",
+   "file": "backend/core/care_hay_change.py",
+   "old": "            if day(when) in times:   #",
+   "new": "            if False:   #",
+   "test": "a-day-whose-feeding-leaves-it-and-whose-own-is-on-another-day-holds-the",
+   "what": "a day whose own feeding is elsewhere is left with none"
+  },
+  {
+   "id": "R15-a-moved-feeding-that-was-given-is-planned-again",
+   "file": "backend/core/care_hay_change.py",
+   "old": "or row.get(\"status\") != \"scheduled\" or row[\"_id\"] in live",
+   "new": "or not moved and (row.get(\"status\") != \"scheduled\" or row[\"_id\"] in live)",
+   "test": "a-moved-feeding-with-a-record-that-stands-is-never-cancelled-its-time-ch",
+   "what": "a moved feeding that was given is planned again"
+  },
+  {
+   "id": "R16-a-moved-feeding-goes-by-its-status-alone",
+   "file": "backend/core/care_hay_change.py",
+   "old": "or row.get(\"status\") != \"scheduled\" or row[\"_id\"] in live",
+   "new": "or row.get(\"status\") != \"scheduled\" or not moved and row[\"_id\"] in live",
+   "test": "a-moved-feeding-with-a-record-that-stands-is-never-cancelled-its-time-ch-2",
+   "what": "a moved feeding goes by its status alone"
+  },
+  {
+   "id": "F1-a-person-who-left-keeps-a-reopened-feeding",
+   "file": "backend/core/care_hay_change.py",
+   "old": "        if row[\"_id\"] in plan[\"unassigned\"]:\n            post[\"assignee_user_id\"] = None\n",
+   "new": "",
+   "test": "a-reopened-feeding-keeps-whoever-had-it-only-while-they-can-be-given-it",
+   "what": "a person who left keeps a reopened feeding"
+  },
+  {
+   "id": "F2-a-person-the-owner-removed-is-kept",
+   "file": "backend/core/care_hay_change.py",
+   "old": "            and (person not in removed or is_owner_of({\"id\": person}, horse))}",
+   "new": "            }",
+   "test": "who-can-still-be-given-a-feeding",
+   "what": "a person the owner removed is kept"
+  },
+  {
+   "id": "C11-the-first-day-is-left-with-no-feeding",
+   "file": "backend/core/care_hay_change.py",
+   "old": "    if out[\"bare\"]:   #",
+   "new": "    if False:   #",
+   "test": "a-change-never-cancels-todays-feeding-with-none-in-its-place",
+   "what": "the first day is left with no feeding"
+  },
+  {
+   "id": "C12-a-later-last-day-is-asked-for-first",
+   "file": "backend/core/care_hay_change.py",
+   "old": "    if out[\"bare\"]:   #",
+   "new": "    if out[\"bare\"] and out[\"create\"]:   #",
+   "test": "a-change-never-cancels-todays-feeding-with-none-in-its-place",
+   "what": "a later last day is asked for first"
+  },
+  {
+   "id": "C10-a-time-to-come-reads-as-passed",
+   "file": "backend/core/care_hay_change.py",
+   "old": "        if wanted:   # there are",
+   "new": "        if out[\"skip\"]:   # there are",
+   "test": "a-change-for-a-day-whose-feeding-stays-never-says-its-time-has-passed-it",
+   "what": "a time to come reads as passed"
+  },
+  {
+   "id": "C5-before-is-todays-hay-not-the-days-chosen.1",
+   "file": "backend/core/care_hay_change.py",
+   "old": "before = taken_over(intervals, start)[\"version_id\"]",
+   "new": "before = base[\"version_id\"]",
+   "test": "the-version-taken-over-from-is-the-one-the-chosen-day-had-not-todays",
+   "what": "before is todays hay not the days chosen: the version a change takes over from is the chosen day's"
+  },
+  {
+   "id": "C5-before-is-todays-hay-not-the-days-chosen.2",
+   "file": "backend/core/care_hay_change.py",
+   "old": "before = taken_over(intervals, start)[\"version_id\"]",
+   "new": "before = base[\"version_id\"]",
+   "test": "the-owner-side-is-told-what-changed-and-when-it-ends",
+   "what": "before is todays hay not the days chosen: the owners are told what the hay was"
+  },
+  {
+   "id": "C6-a-gap-is-let-through",
+   "file": "backend/core/care_hay_change.py",
+   "old": "        if start > ends:\n",
+   "new": "        if False:\n",
+   "test": "a-first-day-past-the-end-leaves-a-gap-and-is-refused-and-the-day-after-t",
+   "what": "a gap is let through"
+  },
+  {
+   "id": "C7-the-save-never-compares-what-was-shown",
+   "file": "backend/core/care_hay_change.py",
+   "old": "    if not previewing and feedings_digest(plan) != data.feedings_digest:\n",
+   "new": "    if False:\n",
+   "test": "what-changed-since-the-preview-is-a-conflict-and-saves-nothing-a-feeding",
+   "what": "the save never compares what was shown"
+  },
+  {
+   "id": "C8-the-transaction-never-compares-its-plan",
+   "file": "backend/core/care_hay_change.py",
+   "old": "    if w1._json(plan) != w1._json(frozen[\"plan\"]):\n",
+   "new": "    if False:\n",
+   "test": "what-lands-between-the-plan-and-its-transaction-is-a-conflict",
+   "what": "the transaction never compares its plan"
+  },
+  {
+   "id": "C9-a-window-that-opened-since-the-preview-is-not-seen",
+   "file": "backend/core/care_hay_change.py",
+   "old": "    if any(w1.utc(t[\"window_start\"]) <= moment for t in state[\"tasks\"] if t[\"_id\"] in touched):\n",
+   "new": "    if False:\n",
+   "test": "a-feeding-that-opens-between-the-preview-and-the-save-is-a-conflict",
+   "what": "a window that opened since the preview is not seen"
+  },
+  {
+   "id": "A1-a-lost-change-reads-as-one-to-send-again",
+   "file": "backend/core/care_w1_activation.py",
+   "old": "            await _close_claim(db, scope[\"receipt_key\"], CHANGED_MEANWHILE)\n",
+   "new": "            pass\n",
+   "test": "what-changed-since-the-preview-is-a-conflict-and-saves-nothing-another-c",
+   "what": "a lost change reads as one to send again"
+  },
+  {
+   "id": "A2-what-the-form-can-put-right-is-claimed",
+   "file": "backend/core/care_w1_activation.py",
+   "old": "    except (w1.CareAssignmentHeld, change.HayChangeRefused) as error:\n        raise ValueError(str(error)) from error\n",
+   "new": "    except (w1.CareAssignmentHeld, change.HayChangeRefused):\n        return\n",
+   "test": "what-the-form-can-put-right-is-refused-unclaimed",
+   "what": "what the form can put right is claimed"
+  },
+  {
+   "id": "A3-the-standing-permission-is-not-read-before-the-claim",
+   "file": "backend/core/care_w1_activation.py",
+   "old": "    if action == w1.CHANGE:   #",
+   "new": "    if False:   #",
+   "test": "only-management-with-the-owners-standing-permission-or-a-trainer-changes",
+   "what": "the standing permission is not read before the claim"
+  },
+  {
+   "id": "P1-an-updated-row-is-not-read-again",
+   "file": "backend/core/care_authority_policies.py",
+   "old": "            _deny(\"updated_record_changed\")\n",
+   "new": "            pass\n",
+   "test": "an-updated-record-that-is-not-what-was-planned-from-is-refused-by-identi",
+   "what": "an updated row is not read again"
+  },
+  {
+   "id": "P2-the-standing-permission-is-not-read-in-the-transaction",
+   "file": "backend/core/care_authority_policies.py",
+   "old": "    if await paths.path_for(db, row, barn_id, {\"id\": horse_id}, session=session) != paths.DIRECT:\n",
+   "new": "    if False:\n",
+   "test": "only-management-with-the-owners-standing-permission-or-a-trainer-changes",
+   "what": "the standing permission is not read in the transaction"
+  },
+  {
+   "id": "P3-any-field-of-a-task-may-be-updated",
+   "file": "backend/core/care_authority_policies.py",
+   "old": "\"payload\", \"window_start\", \"window_end\",\n",
+   "new": "\"payload\", \"window_start\", \"window_end\", \"notes\",\n",
+   "test": "a-record-outside-this-change-is-refused-a-field-outside-a-tasks-set",
+   "what": "any field of a task may be updated"
+  },
+  {
+   "id": "P4-the-proof-need-not-list-the-updates",
+   "file": "backend/core/care_authority_policies.py",
+   "old": "    if _strict(proof.get(\"updated\")) != _strict(listed):\n",
+   "new": "    if False:\n",
+   "test": "a-record-outside-this-change-is-refused-a-proof-that-lists-no-updates",
+   "what": "the proof need not list the updates"
+  },
+  {
+   "id": "P5-any-cancelled-feeding-may-be-reopened",
+   "file": "backend/core/care_authority_policies.py",
+   "old": "and (how != \"reopen\" or pre.get(\"cancel_reason\") in OURS))",
+   "new": ")",
+   "test": "only-a-feeding-this-writer-cancelled-may-be-reopened",
+   "what": "any cancelled feeding may be reopened"
+  },
+  {
+   "id": "P6-a-versions-days-may-be-rewritten",
+   "file": "backend/core/care_authority_policies.py",
+   "old": "            or not _only_cut(*(row[\"intervals\"] for row in by[\"care_instruction_selections\"][0]), staged, notices[0])):\n",
+   "new": "            ):\n",
+   "test": "a-record-outside-this-change-is-refused-a-version-given-other-days",
+   "what": "a versions days may be rewritten"
+  },
+  {
+   "id": "P7-a-feeding-may-go-to-another-horse",
+   "file": "backend/core/care_authority_policies.py",
+   "old": "how is not None and post.get(\"linked_horse_ids\") == [horse_id]",
+   "new": "how is not None",
+   "test": "a-record-outside-this-change-is-refused-a-feeding-given-to-another-horse",
+   "what": "a feeding may go to another horse"
+  },
+  {
+   "id": "P8-a-reopened-feeding-may-be-given-to-anyone",
+   "file": "backend/core/care_authority_policies.py",
+   "old": "if how == \"reopen\" and post.get(\"assignee_user_id\") is None:",
+   "new": "if how == \"reopen\":",
+   "test": "a-reopened-feeding-may-be-given-back-to-nobody-and-never-to-anyone",
+   "what": "a reopened feeding may be given to anyone"
+  },
+  {
+   "id": "P9-any-update-may-take-a-person-off",
+   "file": "backend/core/care_authority_policies.py",
+   "old": "if how == \"reopen\" and post.get(\"assignee_user_id\") is None:",
+   "new": "if post.get(\"assignee_user_id\") is None:",
+   "test": "a-record-outside-this-change-is-refused-an-updated-feeding-taken-off-a-p",
+   "what": "any update may take a person off"
+  },
+  {
+   "id": "L5-the-dashboard-counts-one",
+   "file": "backend/routes/dashboard.py",
+   "old": "{**feed_q, \"status\": {\"$ne\": \"cancelled\"}}",
+   "new": "feed_q",
+   "test": "the-dashboard-counts-and-the-old-board-lists-no-cancelled-feeding-or-dos",
+   "what": "the dashboard counts one"
+  },
+  {
+   "id": "L6-the-care-views-show-one",
+   "file": "backend/core/care_views.py",
+   "old": "    tasks = [t for t in tasks if not off_the_plan(t)]\n",
+   "new": "",
+   "test": "a-feeding-a-changed-hay-instruction-took-off-the-plan-is-in-no-view",
+   "what": "the care views show one"
+  },
+  {
+   "id": "L7-a-withdrawn-record-puts-one-back-as-work",
+   "file": "backend/task_engine.py",
+   "old": "            new_status = settled(task, new_status)   # a hay feeding taken off the plan is off it again\n",
+   "new": "",
+   "test": "one-recorded-all-the-same-keeps-its-record-and-withdrawn-it-is-off-the-p",
+   "what": "a withdrawn record puts one back as work"
+  },
+  {
+   "id": "L8-a-correction-puts-one-back-as-work",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "        status = settled(task, status)\n",
+   "new": "",
+   "test": "a-partial-record-or-a-correction-to-one-never-puts-it-back-as-work",
+   "what": "a correction puts one back as work"
+  },
+  {
+   "id": "L9-the-old-board-shows-one",
+   "file": "backend/routes/dashboard.py",
+   "old": "\"category\": \"feed\", **planned,",
+   "new": "\"category\": \"feed\",",
+   "test": "the-dashboard-counts-and-the-old-board-lists-no-cancelled-feeding-or-dos",
+   "what": "the old board shows one"
+  },
+  {
+   "id": "L10-the-old-board-shows-a-cancelled-dose",
+   "file": "backend/routes/dashboard.py",
+   "old": "\"category\": \"medication\", **planned,",
+   "new": "\"category\": \"medication\",",
+   "test": "the-dashboard-counts-and-the-old-board-lists-no-cancelled-feeding-or-dos",
+   "what": "the old board shows a cancelled dose"
+  },
+  {
+   "id": "E1-recording-one-leaves-its-replacement-as-work",
+   "file": "backend/task_engine.py",
+   "old": "        task = await _put_right(task)\n",
+   "new": "",
+   "test": "the-horse-is-fed-once-when-the-replaced-feeding-is-recorded",
+   "what": "recording one leaves its replacement as work"
+  },
+  {
+   "id": "E2-withdrawing-it-never-brings-the-replacement-back",
+   "file": "backend/task_engine.py",
+   "old": "            await care_hay_fed.settle(self, task, actor_id=user[\"id\"])\n            return\n",
+   "new": "            return\n",
+   "test": "the-horse-is-fed-once-when-the-replaced-feeding-is-recorded",
+   "what": "withdrawing it never brings the replacement back"
+  },
+  {
+   "id": "E3-a-correction-never-decides-it-again",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "        await care_hay_fed.settle(engine, task, actor_id=user[\"id\"])\n",
+   "new": "",
+   "test": "a-correction-decides-it-again-both-ways",
+   "what": "a correction never decides it again"
+  },
+  {
+   "id": "E4-a-resend-leaves-what-was-left-undone",
+   "file": "backend/task_engine.py",
+   "old": "            return {\"task\": await _put_right(task), \"completion\": existing, \"deduped\": True}\n\n        self._require",
+   "new": "            return {\"task\": task, \"completion\": existing, \"deduped\": True}\n\n        self._require",
+   "test": "a-resend-finishes-what-a-first-try-left-undone",
+   "what": "a resend leaves what was left undone"
+  },
+  {
+   "id": "E5-a-second-withdrawal-leaves-what-was-left-undone",
+   "file": "backend/task_engine.py",
+   "old": "finished = await care_hay_fed.settle(self, category_row or {}, actor_id=user[\"id\"])",
+   "new": "finished = None",
+   "test": "a-withdrawal-that-stopped-half-way-is-finished-by-the-next-seven",
+   "what": "a second withdrawal leaves what was left undone"
+  },
+  {
+   "id": "E6-a-refused-one-counts-as-given",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "r.get(\"status\") == \"completed\" and",
+   "new": "r.get(\"status\") in {\"completed\", \"skipped\"} and",
+   "test": "nothing-stops-while-nothing-off-the-plan-was-given-refused",
+   "what": "a refused one counts as given"
+  },
+  {
+   "id": "E7-another-days-feeding-moved-here-is-stood-down",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "r[\"_id\"] in own and r.get(\"status\") in WAITING",
+   "new": "r.get(\"status\") in WAITING",
+   "test": "another-days-feeding-that-a-person-moved-here-is-left-where-they-put-it",
+   "what": "another days feeding moved here is stood down"
+  },
+  {
+   "id": "E8-one-already-recorded-is-cancelled",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "r.get(\"status\") in WAITING",
+   "new": "r.get(\"status\") != \"cancelled\" and r is not given",
+   "test": "one-someone-started-or-recorded-stands-beside-it-completed",
+   "what": "one already recorded is cancelled"
+  },
+  {
+   "id": "E9-a-time-the-instruction-no-longer-has-is-planned",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "if at and w1.utc(interval[\"from\"]) <= w1.utc(at) < w1.utc(interval[\"until\"]):",
+   "new": "if at:",
+   "test": "the-newest-version-with-a-time-that-day-is-the-one-planned",
+   "what": "a time the instruction no longer has is planned"
+  },
+  {
+   "id": "E10-it-comes-back-beside-another-of-its-own",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "if planned is not None and not own & standing:",
+   "new": "if planned is not None:",
+   "test": "it-stays-off-when-the-day-no-longer-needs-it-another-of-its-own-was-give",
+   "what": "it comes back beside another of its own"
+  },
+  {
+   "id": "E11-it-comes-back-to-the-merged-profile",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "            fields[\"linked_horse_ids\"] = [horse_id]\n",
+   "new": "",
+   "test": "it-comes-back-to-the-horse-its-template-is-on",
+   "what": "it comes back to the merged profile"
+  },
+  {
+   "id": "E12-it-comes-back-to-a-person-who-left",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "                fields[\"assignee_user_id\"] = None\n",
+   "new": "                pass\n",
+   "test": "its-note-and-its-person-are-there-when-it-comes-back-account-ended",
+   "what": "it comes back to a person who left"
+  },
+  {
+   "id": "E13-it-and-a-change-both-go-by-the-day-as-it-was",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "template = await db.task_templates.find_one_and_update(\n",
+   "new": "template = await (lambda q, u, session: db.task_templates.find_one(q, session=session))(\n",
+   "test": "a-change-being-saved-now-and-this-cannot-both-go-by-the-day-as-it-was",
+   "what": "it and a change both go by the day as it was"
+  },
+  {
+   "id": "E14-one-stood-down-is-still-listed",
+   "file": "backend/core/care_hay_change.py",
+   "old": "OURS = frozenset({CANCEL_REASON, END_REASON, FED_REASON})",
+   "new": "OURS = frozenset({CANCEL_REASON, END_REASON})",
+   "test": "the-horse-is-fed-once-when-the-replaced-feeding-is-recorded",
+   "what": "one stood down is still listed"
+  },
+  {
+   "id": "E15-every-recording-is-looked-at",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "    if (row[\"status\"] in WAITING or row.get(\"cancel_reason\") in change.OURS\n            or recorded_status(row, [r for r in records if not r.get(\"voided\")]) != row[\"status\"]):\n",
+   "new": "    if True:\n",
+   "test": "any-other-task-is-recorded-and-withdrawn-as-before",
+   "what": "every recording is looked at"
+  },
+  {
+   "id": "E16-its-own-record-withdrawn-is-not-looked-at.1",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "if (row[\"status\"] in WAITING or row.get(\"cancel_reason\")",
+   "new": "if (row.get(\"cancel_reason\")",
+   "test": "its-own-record-withdrawn-after-the-other-was-given-makes-no-second-feedi",
+   "what": "its own record withdrawn is not looked at: the horse is not fed twice that day"
+  },
+  {
+   "id": "E16-its-own-record-withdrawn-is-not-looked-at.2",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "if (row[\"status\"] in WAITING or row.get(\"cancel_reason\")",
+   "new": "if (row.get(\"cancel_reason\")",
+   "test": "one-recorded-before-a-change-and-withdrawn-after-it-never-brings-the-old",
+   "what": "its own record withdrawn is not looked at: an old version's hay does not come back"
+  },
+  {
+   "id": "E17-the-oldest-version-is-planned",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "if at and w1.utc(interval[\"from\"])",
+   "new": "if found is None and at and w1.utc(interval[\"from\"])",
+   "test": "the-newest-version-with-a-time-that-day-is-the-one-planned",
+   "what": "the oldest version is planned"
+  },
+  {
+   "id": "E18-it-comes-back-with-the-old-hay",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "if by != moved.get(\"instruction_version_id\"):",
+   "new": "if False:",
+   "test": "after-another-change-the-day-has-that-changes-hay-at-its-time-new-hay-at",
+   "what": "it comes back with the old hay"
+  },
+  {
+   "id": "E19-a-day-a-later-change-passed-over-stays-without-hay",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "[] if standing or taken else [(\"create\", None)]",
+   "new": "[]",
+   "test": "after-another-change-the-day-has-that-changes-hay-at-its-time-nine",
+   "what": "a day a later change passed over stays without hay"
+  },
+  {
+   "id": "E20-one-is-made-beside-one-a-person-moved-here",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "[] if standing or taken else",
+   "new": "[] if taken else",
+   "test": "beside-one-a-person-moved-here-nothing-is-added-nine",
+   "what": "one is made beside one a person moved here"
+  },
+  {
+   "id": "E21-one-is-made-at-a-time-already-held",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "[] if standing or taken else",
+   "new": "[] if standing else",
+   "test": "nothing-is-made-at-a-time-another-feeding-holds",
+   "what": "one is made at a time already held"
+  },
+  {
+   "id": "E22-a-replaced-one-comes-back-beside-one-moved-here",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "row[\"cancel_reason\"] == change.FED_REASON or not standing",
+   "new": "True",
+   "test": "beside-one-a-person-moved-here-nothing-is-added-seven",
+   "what": "a replaced one comes back beside one moved here"
+  },
+  {
+   "id": "E23-one-kept-only-for-its-record-keeps-the-old-hay",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "    name = planned_now(intervals, times)\n",
+   "new": "    old, name = None, planned_now(intervals, times)\n",
+   "test": "one-recorded-before-a-change-and-withdrawn-after-it-never-brings-the-old",
+   "what": "one kept only for its record keeps the old hay"
+  },
+  {
+   "id": "E24-one-already-open-at-the-change-is-replaced",
+   "file": "backend/core/care_hay_fed.py",
+   "old": " and w1.utc(row[\"window_start\"]) > first",
+   "new": "",
+   "test": "one-already-open-when-the-change-was-saved-stays-as-it-was",
+   "what": "one already open at the change is replaced"
+  },
+  {
+   "id": "E25-one-a-person-moved-is-replaced",
+   "file": "backend/core/care_hay_fed.py",
+   "old": " or w1.utc(due) != at",
+   "new": "",
+   "test": "which-feedings-outlived-their-version",
+   "what": "one a person moved is replaced"
+  },
+  {
+   "id": "E26-a-day-is-left-with-none",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "[(\"replace\", old), *steps] if steps or standing or old[\"_id\"] in over else [(\"renew\", old)]",
+   "new": "[(\"replace\", old), *steps]",
+   "test": "it-stays-with-the-new-hay-while-nothing-can-take-its-place",
+   "what": "a day is left with none"
+  },
+  {
+   "id": "E27-a-record-does-not-count-until-its-feeding-says-so",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "status = recorded_status(feeding, [c for c in records if c[\"task_id\"] == feeding[\"id\"]])",
+   "new": "status = feeding[\"status\"]",
+   "test": "a-record-that-stands-counts-before-its-feeding-says-so",
+   "what": "a record does not count until its feeding says so"
+  },
+  {
+   "id": "E28-one-moved-to-another-day-comes-back-there",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "elif any(r is row for r in rows) and change.off_the_plan(row)",
+   "new": "elif change.off_the_plan(row)",
+   "test": "one-a-person-moved-to-another-day-is-not-made-twice",
+   "what": "one moved to another day comes back there"
+  },
+  {
+   "id": "E29-it-still-says-what-replaced-it",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "{\"cancel_reason\": \"\", \"superseded_by_version_id\": \"\"}",
+   "new": "{\"cancel_reason\": \"\"}",
+   "test": "after-another-change-the-day-has-that-changes-hay-at-its-time-back-to-se",
+   "what": "it still says what replaced it"
+  },
+  {
+   "id": "E30-an-ended-one-reads-as-replaced",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "change.CANCEL_REASON if by else change.END_REASON",
+   "new": "change.CANCEL_REASON",
+   "test": "one-recorded-before-a-change-and-withdrawn-after-it-never-brings-the-old-2",
+   "what": "an ended one reads as replaced"
+  },
+  {
+   "id": "E31-a-day-not-put-right-is-said-to-be-done",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "%s was recorded\", task[\"id\"])\n            raise\n",
+   "new": "%s was recorded\", task[\"id\"])\n        return False\n",
+   "test": "a-resend-finishes-what-a-first-try-left-undone",
+   "what": "a day not put right is said to be done"
+  },
+  {
+   "id": "E32-what-staff-wrote-on-it-is-written-over",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "if by != moved.get(\"instruction_version_id\"):",
+   "new": "if True:",
+   "test": "what-staff-wrote-on-it-is-there-when-it-comes-back",
+   "what": "what staff wrote on it is written over"
+  },
+  {
+   "id": "E33-another-days-feeding-moved-here-is-replaced",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "outlived(r, dues.get(r[\"_id\"]), (versions",
+   "new": "outlived(r, r[\"scheduled_at\"], (versions",
+   "test": "another-days-feeding-moved-to-the-same-clock-time-is-left-where-it-was-p",
+   "what": "another days feeding moved here is replaced"
+  },
+  {
+   "id": "E34-one-moved-past-the-end-comes-back",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "change.off_the_plan(row) and row[\"_id\"] not in over and (",
+   "new": "change.off_the_plan(row) and (",
+   "test": "one-moved-past-the-end-of-its-instruction-does-not-come-back",
+   "what": "one moved past the end comes back"
+  },
+  {
+   "id": "E35-a-day-whose-new-time-had-gone-by-has-none",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "steps = [(\"back\", last)] if last else []",
+   "new": "steps = []",
+   "test": "a-day-whose-new-time-had-gone-by-still-has-its-hay",
+   "what": "a day whose new time had gone by has none"
+  },
+  {
+   "id": "E36-one-stood-down-comes-back-after-the-end",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "if r[\"_id\"] in own - over and change.off_the_plan(r)",
+   "new": "if r[\"_id\"] in own and change.off_the_plan(r)",
+   "test": "it-comes-back-when-nothing-can-be-planned-unless-the-instruction-ended",
+   "what": "one stood down comes back after the end"
+  },
+  {
+   "id": "E37-open-is-judged-at-the-changes-first-day",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "first = next((w1.utc(saved) for saved, start in saves",
+   "new": "first = next((w1.utc(start) for saved, start in saves",
+   "test": "one-already-open-when-the-first-such-change-was-saved-stays-whenever-tha",
+   "what": "open is judged at the changes first day"
+  },
+  {
+   "id": "E38-the-planner-goes-by-the-status-alone",
+   "file": "backend/core/care_hay_change.py",
+   "old": "return fed_nobody(row) and row[\"_id\"] not in given",
+   "new": "return fed_nobody(row)",
+   "test": "a-replaced-feeding-whose-record-says-it-was-given-is-that-days-feeding-w",
+   "what": "the planner goes by the status alone"
+  },
+  {
+   "id": "E39-a-save-never-reads-what-was-given",
+   "file": "backend/core/care_hay_change.py",
+   "old": "            \"given\": {o[\"task_id\"] for o in standing if not o.get(PROGRESS_FIELD)\n",
+   "new": "            \"given\": {o[\"task_id\"] for o in () if not o.get(PROGRESS_FIELD)\n",
+   "test": "a-replaced-feeding-recorded-as-given-is-that-days-hay-before-its-own-row",
+   "what": "a save never reads what was given"
+  },
+  {
+   "id": "E40-a-part-given-counts-as-the-days-hay",
+   "file": "backend/core/care_hay_change.py",
+   "old": "for o in standing if not o.get(PROGRESS_FIELD)\n",
+   "new": "for o in standing if True\n",
+   "test": "a-replaced-feeding-recorded-as-given-is-that-days-hay-before-its-own-row",
+   "what": "a part given counts as the days hay"
+  },
+  {
+   "id": "E41-a-withdrawal-of-nothing-says-it-went-through",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "    return finished\n",
+   "new": "    return finished or task[\"id\"]\n",
+   "test": "withdrawing-what-nobody-recorded-is-not-said-to-have-gone-through",
+   "what": "a withdrawal of nothing says it went through"
+  },
+  {
+   "id": "E42-a-double-counts-as-withdrawn",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "if r.get(\"voided_by_user_id\")]",
+   "new": "if r.get(\"voided\")]",
+   "test": "a-withdrawal-that-stopped-half-way-is-finished-by-the-next-seven",
+   "what": "a double counts as withdrawn"
+  },
+  {
+   "id": "E43-a-second-persons-record-leaves-it-begun",
+   "file": "backend/task_engine.py",
+   "old": "{\"task\": await _put_right(task), \"completion\": canonical_row,",
+   "new": "{\"task\": task, \"completion\": canonical_row,",
+   "test": "the-next-record-finishes-one-begun-in-part-someone-elses",
+   "what": "a second persons record leaves it begun"
+  },
+  {
+   "id": "E44-a-record-is-answered-and-its-day-never-put-right",
+   "file": "backend/task_engine.py",
+   "old": "            await care_hay_fed.settle(self, row, actor_id=user[\"id\"])\n            return await self.db.tasks",
+   "new": "            return await self.db.tasks",
+   "test": "the-next-record-finishes-one-begun-in-part-someone-elses",
+   "what": "a record is answered and its day never put right"
+  },
+  {
+   "id": "E45-the-barns-own-cancellation-is-written-over",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "    if row[\"status\"] == \"cancelled\" and row.get(\"cancel_reason\") not in change.OURS:\n        return \"cancelled\"   # the barn's own cancellation, or a merge's\n",
+   "new": "",
+   "test": "a-feedings-status-is-what-its-records-say-cancelled-by-the-barn",
+   "what": "the barns own cancellation is written over"
+  },
+  {
+   "id": "E46-a-late-withdrawal-writes-over-the-day",
+   "file": "backend/task_engine.py",
+   "old": "\"barn_id\": barn_id, **as_read(task),\n",
+   "new": "\"barn_id\": barn_id,\n",
+   "test": "two-withdrawals-at-once-put-it-back-on-the-plan",
+   "what": "a late withdrawal writes over the day"
+  },
+  {
+   "id": "E47-a-late-correction-writes-over-the-day",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "{**scope, **as_read(task)}",
+   "new": "scope",
+   "test": "a-correction-applied-twice-at-once-puts-it-back-on-the-plan",
+   "what": "a late correction writes over the day"
+  },
+  {
+   "id": "E48-a-part-withdrawn-stays-begun",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "{\"completed\", \"skipped\", outcomes.OPEN_STATUS}:",
+   "new": "{\"completed\", \"skipped\"}:",
+   "test": "a-feedings-status-is-what-its-records-say-part-withdrawn",
+   "what": "a part withdrawn stays begun"
+  },
+  {
+   "id": "E49-a-withdrawal-sent-again-takes-the-part-before",
+   "file": "backend/task_engine.py",
+   "old": "            if finished and expected in",
+   "new": "            if finished and not canonical and expected in",
+   "test": "a-withdrawal-sent-again-never-takes-the-part-recorded-before-refused",
+   "what": "a withdrawal sent again takes the part before"
+  },
+  {
+   "id": "E50-a-resend-answers-with-the-status-it-read",
+   "file": "backend/task_engine.py",
+   "old": "return await self.db.tasks.find_one({\"id\": task_id, \"tenant_id\": tenant_id, \"barn_id\": barn_id},\n                                                {\"_id\": 0}) or row\n",
+   "new": "return row\n",
+   "test": "a-record-that-stands-counts-before-its-feeding-says-so",
+   "what": "a resend answers with the status it read"
+  },
+  {
+   "id": "E51-a-resend-that-meets-its-first-try-leaves-it",
+   "file": "backend/task_engine.py",
+   "old": "{\"task\": await _put_right(finished), \"completion\": existing, \"deduped\": True}\n\n        async def",
+   "new": "{\"task\": finished, \"completion\": existing, \"deduped\": True}\n\n        async def",
+   "test": "a-resend-that-meets-its-own-first-try-finishes-it",
+   "what": "a resend that meets its first try leaves it"
+  },
+  {
+   "id": "E52-a-status-another-request-left-is-not-looked-at.1",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "\n            or recorded_status(row, [r for r in records if not r.get(\"voided\")]) != row[\"status\"]):",
+   "new": "):",
+   "test": "one-given-while-an-earlier-refusal-is-withdrawn-is-given",
+   "what": "a status another request left is not looked at: hay that was given stays given"
+  },
+  {
+   "id": "E52-a-status-another-request-left-is-not-looked-at.2",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "\n            or recorded_status(row, [r for r in records if not r.get(\"voided\")]) != row[\"status\"]):",
+   "new": "):",
+   "test": "one-withdrawn-while-it-is-being-recorded-is-work-again-done",
+   "what": "a status another request left is not looked at: hay whose record is withdrawn is work again"
+  },
+  {
+   "id": "E53-one-moved-has-the-hay-of-its-first-time",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "when = w1.utc(feeding[\"scheduled_at\"])",
+   "new": "when = w1.utc(dues.get(feeding[\"_id\"], feeding[\"scheduled_at\"]))",
+   "test": "one-moved-later-that-day-comes-back-with-the-hay-of-the-time-it-stands-a",
+   "what": "one moved has the hay of its first time"
+  },
+  {
+   "id": "E54-the-saves-are-taken-as-they-are-read",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "saves = sorted((p[\"created_at\"]",
+   "new": "saves = list((p[\"created_at\"]",
+   "test": "the-first-save-that-took-its-time-is-the-one-that-counts-however-they-ar",
+   "what": "the saves are taken as they are read"
+  },
+  {
+   "id": "E55-a-replaced-one-names-no-version",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "**({\"superseded_by_version_id\": by} if by else {}))",
+   "new": "**{})",
+   "test": "one-recorded-before-a-change-and-withdrawn-after-it-never-brings-the-old-3",
+   "what": "a replaced one names no version"
+  },
+  {
+   "id": "E56-the-preview-leaves-out-one-given-off-the-plan",
+   "file": "backend/core/care_hay_change_preview.py",
+   "old": "(task.get(\"status\") != \"cancelled\" or task[\"id\"] in state[\"given\"])",
+   "new": "task.get(\"status\") != \"cancelled\"",
+   "test": "a-replaced-feeding-recorded-as-given-is-shown-on-the-day-it-leaves-with",
+   "what": "the preview leaves out one given off the plan"
+  },
+  {
+   "id": "E57-an-instructions-saves-have-no-index",
+   "file": "backend/core/care_w1_activation.py",
+   "old": "    (\"care_assignment_proofs\", ((\"barn_id\", 1), (w1.MARKER, 1)), {\"name\": \"care_w1_instruction_proofs_lookup\"}),\n",
+   "new": "",
+   "test": "the-lookups-have-their-indexes",
+   "what": "an instructions saves have no index"
+  },
+  {
+   "id": "E58-the-event-names-whoever-recorded-it",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "actor_user_id=record[\"voided_by_user_id\"]",
+   "new": "actor_user_id=record[\"completed_by_user_id\"]",
+   "test": "a-withdrawal-finished-by-another-person-is-told-as-the-first-ones",
+   "what": "the event names whoever recorded it"
+  },
+  {
+   "id": "E59-one-withdrawn-long-ago-answers-for-this-one",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "        if record[\"id\"] not in told:\n            await _tell_withdrawn(engine, row, record)\n            finished = record[\"id\"]\n",
+   "new": "        finished = record[\"id\"]\n        if record[\"id\"] not in told:\n            await _tell_withdrawn(engine, row, record)\n",
+   "test": "a-withdrawal-after-a-half-finished-correction-takes-the-record-that-stan",
+   "what": "one withdrawn long ago answers for this one"
+  },
+  {
+   "id": "E60-the-event-has-no-horse-or-title",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "await _tell_withdrawn(engine, row, record)",
+   "new": "await _tell_withdrawn(engine, task, record)",
+   "test": "a-withdrawal-finished-by-another-person-is-told-as-the-first-ones",
+   "what": "the event has no horse or title"
+  },
+  {
+   "id": "E61-one-withdrawal-is-told-twice",
+   "file": "backend/core/care_hay_fed.py",
+   "old": " event_id=void_event_id(record[\"id\"]),",
+   "new": "",
+   "test": "two-that-finish-one-withdrawal-at-once-tell-it-once-and-both-name-it-bef",
+   "what": "one withdrawal is told twice"
+  },
+  {
+   "id": "E69-nothing-is-looked-for-before-it-is-told",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "} if withdrawn else set()",
+   "new": "} if False else set()",
+   "test": "a-record-withdrawn-before-its-event-had-an-id-of-its-own-is-not-told-aga",
+   "what": "nothing is looked for before it is told"
+  },
+  {
+   "id": "E70-only-an-event-with-the-new-id-is-looked-for",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "\"payload_snapshot.voided_completion_id\": {\"$in\": [r[\"id\"] for r in withdrawn]}}",
+   "new": "\"_id\": {\"$in\": [\"evt_void_\" + r[\"id\"] for r in withdrawn]}}",
+   "test": "a-record-withdrawn-before-its-event-had-an-id-of-its-own-is-not-told-aga",
+   "what": "only an event with the new id is looked for"
+  },
+  {
+   "id": "E71-it-is-looked-for-again-once-the-day-is-right",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "        if record[\"id\"] not in told:\n",
+   "new": "        if record[\"id\"] not in told and not await db.task_events.find_one({\"payload_snapshot.voided_completion_id\": record[\"id\"]}):\n",
+   "test": "two-that-finish-one-withdrawal-at-once-tell-it-once-and-both-name-it-bef",
+   "what": "it is looked for again once the day is right"
+  },
+  {
+   "id": "E72-one-told-by-another-meanwhile-is-refused",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "        pass   # the other one",
+   "new": "        from fastapi import HTTPException\n        raise HTTPException(409, \"told already\")   # the other one",
+   "test": "two-that-finish-one-withdrawal-at-once-tell-it-once-and-both-name-it-bef",
+   "what": "one told by another meanwhile is refused"
+  },
+  {
+   "id": "E62-a-withdrawal-is-never-told",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "if record[\"id\"] not in told:",
+   "new": "if False:",
+   "test": "a-withdrawal-that-stopped-half-way-is-finished-by-the-next-seven",
+   "what": "a withdrawal is never told"
+  },
+  {
+   "id": "E63-a-withdrawal-is-told-before-its-day-is-right",
+   "file": "backend/task_engine.py",
+   "old": "        if care_hay_fed.change.follows(task):\n            await care_hay_fed.settle(self, task, actor_id=user[\"id\"])\n            return\n",
+   "new": "        if care_hay_fed.change.follows(task):\n            await self._emit_once(\n                tenant_id=tenant_id, event_type=\"task.voided\", task=task, actor_user_id=user[\"id\"],\n                event_id=void_event_id(withdrawn_id), extra={\"reason\": reason, \"voided_completion_id\": withdrawn_id})\n            await care_hay_fed.settle(self, task, actor_id=user[\"id\"])\n            return\n",
+   "test": "a-withdrawal-that-stopped-before-the-day-was-looked-at-is-the-one-finish",
+   "what": "a withdrawal is told before its day is right"
+  },
+  {
+   "id": "E73-another-record-than-the-one-named-is-answered",
+   "file": "backend/task_engine.py",
+   "old": "if finished and expected in (None, finished):",
+   "new": "if finished:",
+   "test": "a-withdrawal-takes-the-record-it-names-though-another-ones-had-stopped",
+   "what": "another record than the one named is answered"
+  },
+  {
+   "id": "E75-a-stopped-one-that-names-its-record-is-refused",
+   "file": "backend/task_engine.py",
+   "old": "if finished and expected in (None, finished):",
+   "new": "if finished and expected is None:",
+   "test": "a-withdrawal-sent-again-naming-its-record-finishes-that-one",
+   "what": "a stopped one that names its record is refused"
+  },
+  {
+   "id": "E74-a-withdrawal-resent-with-its-id-leaves-the-day",
+   "file": "backend/task_engine.py",
+   "old": "        if care_hay_fed.change.follows(task):\n            await care_hay_fed.settle(self, task,",
+   "new": "        if care_hay_fed.change.follows(task) and not resend:\n            await care_hay_fed.settle(self, task,",
+   "test": "a-withdrawal-sent-again-with-its-own-id-takes-nothing-else-however-often",
+   "what": "a withdrawal resent with its id leaves the day"
+  },
+  {
+   "id": "E64-a-record-answers-with-the-status-it-wrote",
+   "file": "backend/task_engine.py",
+   "old": "        task = await _put_right(task)\n",
+   "new": "        await _put_right(task)\n",
+   "test": "one-withdrawn-while-it-is-being-recorded-is-work-again-done",
+   "what": "a record answers with the status it wrote"
+  },
+  {
+   "id": "E65-a-correction-answers-with-the-status-it-wrote",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "        task[\"status\"] = status = stored.get(\"status\") or status\n",
+   "new": "        pass\n",
+   "test": "two-corrections-of-one-record-at-once-leave-what-the-record-says",
+   "what": "a correction answers with the status it wrote"
+  },
+  {
+   "id": "E66-its-event-is-written-before-its-day-is-right",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "        return None\n\n    async def apply(session):\n        return await _settle_once(db, scope, task[\"id\"], actor_id, session)\n    if (row[\"status\"] in WAITING or row.get(\"cancel_reason\") in change.OURS\n            or recorded_status(row, [r for r in records if not r.get(\"voided\")]) != row[\"status\"]):\n        try:\n            async with await db.client.start_session() as session:\n                await session.with_transaction(apply, read_concern=ReadConcern(\"snapshot\"),\n                                               write_concern=WriteConcern(\"majority\"), max_commit_time_ms=10000)\n        except Exception:\n            # What was written stands. It is still an error, because sending it again puts the day right.\n            _log.exception(\"care_hay_fed: a day's feedings were not put right after task %s was recorded\", task[\"id\"])\n            raise\n    finished = None\n    for record in withdrawn:\n        if record[\"id\"] not in told:\n            await _tell_withdrawn(engine, row, record)\n            finished = record[\"id\"]\n    return finished\n",
+   "new": "        return None\n    finished = None\n    for record in withdrawn:\n        if record[\"id\"] not in told:\n            await _tell_withdrawn(engine, row, record)\n            finished = record[\"id\"]\n\n    async def apply(session):\n        return await _settle_once(db, scope, task[\"id\"], actor_id, session)\n    if (row[\"status\"] in WAITING or row.get(\"cancel_reason\") in change.OURS\n            or recorded_status(row, [r for r in records if not r.get(\"voided\")]) != row[\"status\"]):\n        try:\n            async with await db.client.start_session() as session:\n                await session.with_transaction(apply, read_concern=ReadConcern(\"snapshot\"),\n                                               write_concern=WriteConcern(\"majority\"), max_commit_time_ms=10000)\n        except Exception:\n            # What was written stands. It is still an error, because sending it again puts the day right.\n            _log.exception(\"care_hay_fed: a day's feedings were not put right after task %s was recorded\", task[\"id\"])\n            raise\n    return finished\n",
+   "test": "a-withdrawal-that-stopped-before-the-day-was-looked-at-is-the-one-finish",
+   "what": "its event is written before its day is right"
+  },
+  {
+   "id": "E67-only-the-first-of-two-withdrawals-is-told",
+   "file": "backend/core/care_hay_fed.py",
+   "old": "            finished = record[\"id\"]\n",
+   "new": "            finished = record[\"id\"]\n            break\n",
+   "test": "two-withdrawals-left-without-their-events-are-both-told",
+   "what": "only the first of two withdrawals is told"
+  },
+  {
+   "id": "E68-every-task-is-read-again",
+   "file": "backend/task_engine.py",
+   "old": "            if not care_hay_fed.change.follows(row):\n                return row\n",
+   "new": "",
+   "test": "any-other-task-is-recorded-and-withdrawn-as-before",
+   "what": "every task is read again"
+  },
+  {
+   "id": "N1-a-later-change-reads-as-now",
+   "file": "backend/core/care_hay_notices.py",
+   "old": "later = w1.utc(row[\"effective_from\"]) > w1.utc(at)",
+   "new": "later = False",
+   "test": "a-change-still-to-come-never-says-it-is-the-hay-now",
+   "what": "a later change reads as now"
+  },
+  {
+   "id": "N2-a-long-hay-type-cuts-the-time-and-days",
+   "file": "backend/core/care_hay_notices.py",
+   "old": "now(_short(hay, max(room, 1)))",
+   "new": "now(hay)",
+   "test": "a-long-hay-type-is-shortened-and-its-time-and-days-are-still-read-now",
+   "what": "a long hay type cuts the time and days"
+  },
+  {
+   "id": "N3-long-names-cut-the-time-and-days",
+   "file": "backend/core/care_hay_notices.py",
+   "old": "    for most in (200, 30, 20):\n",
+   "new": "    for most in (200,):\n",
+   "test": "long-names-never-cut-the-time-or-the-days-short-hay-300-now",
+   "what": "long names cut the time and days"
+  },
+  {
+   "id": "N4-an-end-loses-its-full-stop",
+   "file": "backend/core/care_hay_notices.py",
+   "old": "max(1, min(len(hay), 20))",
+   "new": "min(len(hay), 20)",
+   "test": "an-end-is-always-said-to-its-full-stop-now",
+   "what": "an end loses its full stop"
+  },
+  {
+   "id": "V1-an-instruction-with-no-days-left-reads-unreadable",
+   "file": "backend/core/care_instruction_versions.py",
+   "old": "    if type(intervals) is list and not intervals:\n        return ENDED, None\n",
+   "new": "",
+   "test": "no-interval-left-is-an-instruction-ended-before-it-started",
+   "what": "an instruction with no days left reads unreadable"
+  },
+  {
+   "id": "V2-a-blank-amount-is-not-asked-for",
+   "file": "backend/core/care_hay_change_preview.py",
+   "old": "    if pounds <= 0:\n",
+   "new": "    if pounds < 0:\n",
+   "test": "every-field-is-answered-at-once",
+   "what": "a blank amount is not asked for"
+  },
+  {
+   "id": "G1-a-merge-that-feeds-one-horse-twice-goes-ahead",
+   "file": "backend/core/horse_merge_preview.py",
+   "old": "    refused.extend(await same_work.care_bound_refusals(db, barn_id=barn_id, source=source_id, target=target_id))\n",
+   "new": "",
+   "test": "when-both-have-an-instruction-for-the-meal-the-kept-horses-own-stands",
+   "what": "a merge that feeds one horse twice goes ahead"
+  },
+  {
+   "id": "G2-a-feeding-already-open-holds-the-merge",
+   "file": "backend/core/horse_merge_same_work.py",
+   "old": "any((_parse(row.get(\"window_start\")) or _parse(row.get(\"scheduled_at\")) or _FAR) > now for row in rows)",
+   "new": "bool(rows)",
+   "test": "a-feeding-already-open-does-not-hold-the-merge",
+   "what": "a feeding already open holds the merge"
+  },
+  {
+   "id": "G3-the-other-profile-is-always-offered",
+   "file": "backend/core/horse_merge_same_work.py",
+   "old": "        other_way = other_way and not any(feeds)   # of every such meal: that merge would be asked about each of them\n",
+   "new": "",
+   "test": "the-other-profile-is-not-the-one-to-keep-when-this-one-still-gives-anoth",
+   "what": "the other profile is always offered"
+  },
+  {
+   "id": "G4-the-merge-does-not-read-it-again",
+   "file": "backend/routes/horses.py",
+   "old": "                if held_now:\n",
+   "new": "                if still:\n",
+   "test": "an-instruction-saved-after-the-merge-was-checked-still-holds-it",
+   "what": "the merge does not read it again"
+  },
+  {
+   "id": "G5-an-ended-instruction-asks-for-the-last-feed-task",
+   "file": "backend/core/horse_merge_same_work.py",
+   "old": "else switching if any(feeds) else finished)",
+   "new": "else switching)",
+   "test": "an-ended-instruction-never-asks-for-the-only-feed-task-left-to-be-switch",
+   "what": "an ended instruction asks for the last feed task"
+  }
+ ],
+ "tests": {
+  "each-reader-is-told-once-what-it-is-and-was-who-set-it-and-when": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_notices.py",
+   "name": "test_each_reader_is_told_once_what_it_is_and_was_who_set_it_and_when"
+  },
+  "a-feeding-already-open-stays-with-the-hay-it-was-opened-with": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_save.py",
+   "name": "test_a_feeding_already_open_stays_with_the_hay_it_was_opened_with"
+  },
+  "a-feeding-touched-after-the-plan-makes-another-plan-a-completion": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_feeding_touched_after_the_plan_makes_another_plan[a_completion]"
+  },
+  "a-feeding-cancelled-any-other-way-holds-the-change-at-its-time": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_a_feeding_cancelled_any_other_way_holds_the_change_at_its_time"
+  },
+  "a-change-from-now-leaves-a-feeding-whose-window-is-open-and-that-day-alo": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_change_from_now_leaves_a_feeding_whose_window_is_open_and_that_day_alone"
+  },
+  "no-new-feeding-is-planned-with-an-id-another-day-is-using": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_no_new_feeding_is_planned_with_an_id_another_day_is_using"
+  },
+  "a-moved-and-cancelled-feeding-that-cannot-come-back-holds-its-own-time-i": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_a_moved_and_cancelled_feeding_that_cannot_come_back_holds_its_own_time[its_moved_time_has_passed]"
+  },
+  "a-feeding-moved-past-the-new-versions-last-day-never-takes-its-hay": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_a_feeding_moved_past_the_new_versions_last_day_never_takes_its_hay"
+  },
+  "a-feeding-a-merge-left-with-the-other-profile-comes-to-the-kept-horse-ch": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_feeding_a_merge_left_with_the_other_profile_comes_to_the_kept_horse[changed]"
+  },
+  "a-feeding-left-on-a-version-no-day-holds-is-still-ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_feeding_left_on_a_version_no_day_holds_is_still_ended"
+  },
+  "a-moved-and-cancelled-feeding-never-comes-back-on-another-day": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_a_moved_and_cancelled_feeding_never_comes_back_on_another_day"
+  },
+  "a-feeding-moved-past-the-last-day-never-takes-the-new-versions-hay": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_feeding_moved_past_the_last_day_never_takes_the_new_versions_hay"
+  },
+  "todays-feeding-moved-to-later-today-takes-the-new-hay-there": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_todays_feeding_moved_to_later_today_takes_the_new_hay_there"
+  },
+  "a-day-given-another-days-feeding-is-not-given-a-second-one": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_day_given_another_days_feeding_is_not_given_a_second_one"
+  },
+  "a-feeding-moved-and-touched-as-well-stays-as-it-is-notes": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_a_feeding_moved_and_touched_as_well_stays_as_it_is[notes]"
+  },
+  "a-feeding-that-was-only-given-to-someone-is-reopened-a-person": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_a_feeding_that_was_only_given_to_someone_is_reopened[a_person]"
+  },
+  "a-feeding-someone-touched-before-it-was-cancelled-is-not-reopened-notes": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_a_feeding_someone_touched_before_it_was_cancelled_is_not_reopened[notes]"
+  },
+  "one-off-the-plan-that-gave-no-hay-never-counts-as-its-days-feeding-refus": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_one_off_the_plan_that_gave_no_hay_never_counts_as_its_days_feeding[refused_from_an_old_page]"
+  },
+  "a-day-whose-feeding-leaves-it-and-whose-own-is-on-another-day-holds-the": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_a_day_whose_feeding_leaves_it_and_whose_own_is_on_another_day_holds_the_change"
+  },
+  "a-moved-feeding-with-a-record-that-stands-is-never-cancelled-its-time-ch": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_a_moved_feeding_with_a_record_that_stands_is_never_cancelled[its_time_changes-given]"
+  },
+  "a-moved-feeding-with-a-record-that-stands-is-never-cancelled-its-time-ch-2": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_a_moved_feeding_with_a_record_that_stands_is_never_cancelled[its_time_changes-a_record_not_yet_on_the_task]"
+  },
+  "a-reopened-feeding-keeps-whoever-had-it-only-while-they-can-be-given-it": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_reopened_feeding_keeps_whoever_had_it_only_while_they_can_be_given_it[cannot]"
+  },
+  "who-can-still-be-given-a-feeding": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_who_can_still_be_given_a_feeding"
+  },
+  "a-change-never-cancels-todays-feeding-with-none-in-its-place": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_change_never_cancels_todays_feeding_with_none_in_its_place"
+  },
+  "a-change-for-a-day-whose-feeding-stays-never-says-its-time-has-passed-it": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_change_for_a_day_whose_feeding_stays_never_says_its_time_has_passed[its_window_is_open]"
+  },
+  "the-version-taken-over-from-is-the-one-the-chosen-day-had-not-todays": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_the_version_taken_over_from_is_the_one_the_chosen_day_had_not_todays"
+  },
+  "the-owner-side-is-told-what-changed-and-when-it-ends": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_save.py",
+   "name": "test_the_owner_side_is_told_what_changed_and_when_it_ends"
+  },
+  "a-first-day-past-the-end-leaves-a-gap-and-is-refused-and-the-day-after-t": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_first_day_past_the_end_leaves_a_gap_and_is_refused_and_the_day_after_the_end_is_not"
+  },
+  "what-changed-since-the-preview-is-a-conflict-and-saves-nothing-a-feeding": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_save.py",
+   "name": "test_what_changed_since_the_preview_is_a_conflict_and_saves_nothing[a_feeding_recorded]"
+  },
+  "what-lands-between-the-plan-and-its-transaction-is-a-conflict": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_save.py",
+   "name": "test_what_lands_between_the_plan_and_its_transaction_is_a_conflict"
+  },
+  "a-feeding-that-opens-between-the-preview-and-the-save-is-a-conflict": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_save.py",
+   "name": "test_a_feeding_that_opens_between_the_preview_and_the_save_is_a_conflict"
+  },
+  "what-changed-since-the-preview-is-a-conflict-and-saves-nothing-another-c": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_save.py",
+   "name": "test_what_changed_since_the_preview_is_a_conflict_and_saves_nothing[another_change]"
+  },
+  "what-the-form-can-put-right-is-refused-unclaimed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_save.py",
+   "name": "test_what_the_form_can_put_right_is_refused_unclaimed"
+  },
+  "only-management-with-the-owners-standing-permission-or-a-trainer-changes": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_save.py",
+   "name": "test_only_management_with_the_owners_standing_permission_or_a_trainer_changes_it"
+  },
+  "an-updated-record-that-is-not-what-was-planned-from-is-refused-by-identi": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_save.py",
+   "name": "test_an_updated_record_that_is_not_what_was_planned_from_is_refused_by_identity"
+  },
+  "a-record-outside-this-change-is-refused-a-field-outside-a-tasks-set": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_record_outside_this_change_is_refused[a_field_outside_a_tasks_set]"
+  },
+  "a-record-outside-this-change-is-refused-a-proof-that-lists-no-updates": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_record_outside_this_change_is_refused[a_proof_that_lists_no_updates]"
+  },
+  "only-a-feeding-this-writer-cancelled-may-be-reopened": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_only_a_feeding_this_writer_cancelled_may_be_reopened"
+  },
+  "a-record-outside-this-change-is-refused-a-version-given-other-days": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_record_outside_this_change_is_refused[a_version_given_other_days]"
+  },
+  "a-record-outside-this-change-is-refused-a-feeding-given-to-another-horse": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_record_outside_this_change_is_refused[a_feeding_given_to_another_horse]"
+  },
+  "a-reopened-feeding-may-be-given-back-to-nobody-and-never-to-anyone": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_reopened_feeding_may_be_given_back_to_nobody_and_never_to_anyone"
+  },
+  "a-record-outside-this-change-is-refused-an-updated-feeding-taken-off-a-p": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change.py",
+   "name": "test_a_record_outside_this_change_is_refused[an_updated_feeding_taken_off_a_person]"
+  },
+  "the-dashboard-counts-and-the-old-board-lists-no-cancelled-feeding-or-dos": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_off_the_plan.py",
+   "name": "test_the_dashboard_counts_and_the_old_board_lists_no_cancelled_feeding_or_dose"
+  },
+  "a-feeding-a-changed-hay-instruction-took-off-the-plan-is-in-no-view": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_views.py",
+   "name": "test_a_feeding_a_changed_hay_instruction_took_off_the_plan_is_in_no_view"
+  },
+  "one-recorded-all-the-same-keeps-its-record-and-withdrawn-it-is-off-the-p": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_off_the_plan.py",
+   "name": "test_one_recorded_all_the_same_keeps_its_record_and_withdrawn_it_is_off_the_plan_again[done]"
+  },
+  "a-partial-record-or-a-correction-to-one-never-puts-it-back-as-work": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_off_the_plan.py",
+   "name": "test_a_partial_record_or_a_correction_to_one_never_puts_it_back_as_work"
+  },
+  "the-horse-is-fed-once-when-the-replaced-feeding-is-recorded": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_the_horse_is_fed_once_when_the_replaced_feeding_is_recorded"
+  },
+  "a-correction-decides-it-again-both-ways": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_correction_decides_it_again_both_ways"
+  },
+  "a-resend-finishes-what-a-first-try-left-undone": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_resend_finishes_what_a_first_try_left_undone"
+  },
+  "a-withdrawal-that-stopped-half-way-is-finished-by-the-next-seven": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_withdrawal_that_stopped_half_way_is_finished_by_the_next[seven]"
+  },
+  "nothing-stops-while-nothing-off-the-plan-was-given-refused": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_nothing_stops_while_nothing_off_the_plan_was_given[refused]"
+  },
+  "another-days-feeding-that-a-person-moved-here-is-left-where-they-put-it": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_another_days_feeding_that_a_person_moved_here_is_left_where_they_put_it"
+  },
+  "one-someone-started-or-recorded-stands-beside-it-completed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_one_someone_started_or_recorded_stands_beside_it[completed]"
+  },
+  "the-newest-version-with-a-time-that-day-is-the-one-planned": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_the_newest_version_with_a_time_that_day_is_the_one_planned"
+  },
+  "it-stays-off-when-the-day-no-longer-needs-it-another-of-its-own-was-give": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_it_stays_off_when_the_day_no_longer_needs_it[another_of_its_own_was_given]"
+  },
+  "it-comes-back-to-the-horse-its-template-is-on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_it_comes_back_to_the_horse_its_template_is_on"
+  },
+  "its-note-and-its-person-are-there-when-it-comes-back-account-ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_its_note_and_its_person_are_there_when_it_comes_back[account_ended]"
+  },
+  "a-change-being-saved-now-and-this-cannot-both-go-by-the-day-as-it-was": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_change_being_saved_now_and_this_cannot_both_go_by_the_day_as_it_was"
+  },
+  "any-other-task-is-recorded-and-withdrawn-as-before": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_any_other_task_is_recorded_and_withdrawn_as_before"
+  },
+  "its-own-record-withdrawn-after-the-other-was-given-makes-no-second-feedi": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_its_own_record_withdrawn_after_the_other_was_given_makes_no_second_feeding[done]"
+  },
+  "one-recorded-before-a-change-and-withdrawn-after-it-never-brings-the-old": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_one_recorded_before_a_change_and_withdrawn_after_it_never_brings_the_old_hay_back[new_hay_at_eight]"
+  },
+  "after-another-change-the-day-has-that-changes-hay-at-its-time-new-hay-at": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_after_another_change_the_day_has_that_changes_hay_at_its_time[new_hay_at_eight]"
+  },
+  "after-another-change-the-day-has-that-changes-hay-at-its-time-nine": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_after_another_change_the_day_has_that_changes_hay_at_its_time[nine]"
+  },
+  "beside-one-a-person-moved-here-nothing-is-added-nine": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_beside_one_a_person_moved_here_nothing_is_added[nine]"
+  },
+  "nothing-is-made-at-a-time-another-feeding-holds": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_nothing_is_made_at_a_time_another_feeding_holds"
+  },
+  "beside-one-a-person-moved-here-nothing-is-added-seven": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_beside_one_a_person_moved_here_nothing_is_added[seven]"
+  },
+  "one-already-open-when-the-change-was-saved-stays-as-it-was": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_one_already_open_when_the_change_was_saved_stays_as_it_was"
+  },
+  "which-feedings-outlived-their-version": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_which_feedings_outlived_their_version"
+  },
+  "it-stays-with-the-new-hay-while-nothing-can-take-its-place": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_it_stays_with_the_new_hay_while_nothing_can_take_its_place"
+  },
+  "a-record-that-stands-counts-before-its-feeding-says-so": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_record_that_stands_counts_before_its_feeding_says_so"
+  },
+  "one-a-person-moved-to-another-day-is-not-made-twice": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_one_a_person_moved_to_another_day_is_not_made_twice"
+  },
+  "after-another-change-the-day-has-that-changes-hay-at-its-time-back-to-se": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_after_another_change_the_day_has_that_changes_hay_at_its_time[back_to_seven]"
+  },
+  "one-recorded-before-a-change-and-withdrawn-after-it-never-brings-the-old-2": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_one_recorded_before_a_change_and_withdrawn_after_it_never_brings_the_old_hay_back[ended]"
+  },
+  "what-staff-wrote-on-it-is-there-when-it-comes-back": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_what_staff_wrote_on_it_is_there_when_it_comes_back"
+  },
+  "another-days-feeding-moved-to-the-same-clock-time-is-left-where-it-was-p": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_another_days_feeding_moved_to_the_same_clock_time_is_left_where_it_was_put"
+  },
+  "one-moved-past-the-end-of-its-instruction-does-not-come-back": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_one_moved_past_the_end_of_its_instruction_does_not_come_back"
+  },
+  "a-day-whose-new-time-had-gone-by-still-has-its-hay": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_day_whose_new_time_had_gone_by_still_has_its_hay"
+  },
+  "it-comes-back-when-nothing-can-be-planned-unless-the-instruction-ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_it_comes_back_when_nothing_can_be_planned_unless_the_instruction_ended"
+  },
+  "one-already-open-when-the-first-such-change-was-saved-stays-whenever-tha": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_one_already_open_when_the_first_such_change_was_saved_stays_whenever_that_change_starts"
+  },
+  "a-replaced-feeding-whose-record-says-it-was-given-is-that-days-feeding-w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_replan.py",
+   "name": "test_a_replaced_feeding_whose_record_says_it_was_given_is_that_days_feeding_whatever_its_status_says"
+  },
+  "a-replaced-feeding-recorded-as-given-is-that-days-hay-before-its-own-row": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_save.py",
+   "name": "test_a_replaced_feeding_recorded_as_given_is_that_days_hay_before_its_own_row_says_so"
+  },
+  "withdrawing-what-nobody-recorded-is-not-said-to-have-gone-through": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_withdrawing_what_nobody_recorded_is_not_said_to_have_gone_through"
+  },
+  "the-next-record-finishes-one-begun-in-part-someone-elses": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_the_next_record_finishes_one_begun_in_part[someone-elses]"
+  },
+  "a-feedings-status-is-what-its-records-say-cancelled-by-the-barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_feedings_status_is_what_its_records_say[cancelled_by_the_barn]"
+  },
+  "two-withdrawals-at-once-put-it-back-on-the-plan": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_two_withdrawals_at_once_put_it_back_on_the_plan"
+  },
+  "a-correction-applied-twice-at-once-puts-it-back-on-the-plan": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_correction_applied_twice_at_once_puts_it_back_on_the_plan"
+  },
+  "a-feedings-status-is-what-its-records-say-part-withdrawn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_feedings_status_is_what_its_records_say[part_withdrawn]"
+  },
+  "a-withdrawal-sent-again-never-takes-the-part-recorded-before-refused": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_withdrawal_sent_again_never_takes_the_part_recorded_before[refused]"
+  },
+  "a-resend-that-meets-its-own-first-try-finishes-it": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_resend_that_meets_its_own_first_try_finishes_it"
+  },
+  "one-given-while-an-earlier-refusal-is-withdrawn-is-given": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_one_given_while_an_earlier_refusal_is_withdrawn_is_given"
+  },
+  "one-withdrawn-while-it-is-being-recorded-is-work-again-done": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_one_withdrawn_while_it_is_being_recorded_is_work_again[done]"
+  },
+  "one-moved-later-that-day-comes-back-with-the-hay-of-the-time-it-stands-a": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_one_moved_later_that_day_comes_back_with_the_hay_of_the_time_it_stands_at"
+  },
+  "the-first-save-that-took-its-time-is-the-one-that-counts-however-they-ar": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_the_first_save_that_took_its_time_is_the_one_that_counts_however_they_are_read"
+  },
+  "one-recorded-before-a-change-and-withdrawn-after-it-never-brings-the-old-3": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_one_recorded_before_a_change_and_withdrawn_after_it_never_brings_the_old_hay_back[nine]"
+  },
+  "a-replaced-feeding-recorded-as-given-is-shown-on-the-day-it-leaves-with": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_preview.py",
+   "name": "test_a_replaced_feeding_recorded_as_given_is_shown_on_the_day_it_leaves_with_no_new_one"
+  },
+  "the-lookups-have-their-indexes": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_save.py",
+   "name": "test_the_lookups_have_their_indexes"
+  },
+  "a-withdrawal-finished-by-another-person-is-told-as-the-first-ones": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_withdrawal_finished_by_another_person_is_told_as_the_first_ones"
+  },
+  "a-withdrawal-after-a-half-finished-correction-takes-the-record-that-stan": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_withdrawal_after_a_half_finished_correction_takes_the_record_that_stands"
+  },
+  "two-that-finish-one-withdrawal-at-once-tell-it-once-and-both-name-it-bef": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_two_that_finish_one_withdrawal_at_once_tell_it_once_and_both_name_it[before_the_day_is_put_right]"
+  },
+  "a-record-withdrawn-before-its-event-had-an-id-of-its-own-is-not-told-aga": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_record_withdrawn_before_its_event_had_an_id_of_its_own_is_not_told_again"
+  },
+  "a-withdrawal-that-stopped-before-the-day-was-looked-at-is-the-one-finish": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_withdrawal_that_stopped_before_the_day_was_looked_at_is_the_one_finished"
+  },
+  "a-withdrawal-takes-the-record-it-names-though-another-ones-had-stopped": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_withdrawal_takes_the_record_it_names_though_another_ones_had_stopped"
+  },
+  "a-withdrawal-sent-again-naming-its-record-finishes-that-one": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_withdrawal_sent_again_naming_its_record_finishes_that_one"
+  },
+  "a-withdrawal-sent-again-with-its-own-id-takes-nothing-else-however-often": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_a_withdrawal_sent_again_with_its_own_id_takes_nothing_else_however_often"
+  },
+  "two-corrections-of-one-record-at-once-leave-what-the-record-says": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_two_corrections_of_one_record_at_once_leave_what_the_record_says"
+  },
+  "two-withdrawals-left-without-their-events-are-both-told": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_two_withdrawals_left_without_their_events_are_both_told"
+  },
+  "a-change-still-to-come-never-says-it-is-the-hay-now": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_notices.py",
+   "name": "test_a_change_still_to_come_never_says_it_is_the_hay_now"
+  },
+  "a-long-hay-type-is-shortened-and-its-time-and-days-are-still-read-now": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_notices.py",
+   "name": "test_a_long_hay_type_is_shortened_and_its_time_and_days_are_still_read[now]"
+  },
+  "long-names-never-cut-the-time-or-the-days-short-hay-300-now": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_notices.py",
+   "name": "test_long_names_never_cut_the_time_or_the_days[short_hay-300-now]"
+  },
+  "an-end-is-always-said-to-its-full-stop-now": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_notices.py",
+   "name": "test_an_end_is_always_said_to_its_full_stop[now]"
+  },
+  "no-interval-left-is-an-instruction-ended-before-it-started": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_view.py",
+   "name": "test_no_interval_left_is_an_instruction_ended_before_it_started"
+  },
+  "every-field-is-answered-at-once": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_change_preview.py",
+   "name": "test_every_field_is_answered_at_once"
+  },
+  "when-both-have-an-instruction-for-the-meal-the-kept-horses-own-stands": {
+   "runner": "pytest",
+   "file": "backend/tests/test_merge_hay_instruction_history.py",
+   "name": "test_when_both_have_an_instruction_for_the_meal_the_kept_horses_own_stands"
+  },
+  "a-feeding-already-open-does-not-hold-the-merge": {
+   "runner": "pytest",
+   "file": "backend/tests/test_merge_hay_instruction_history.py",
+   "name": "test_a_feeding_already_open_does_not_hold_the_merge"
+  },
+  "the-other-profile-is-not-the-one-to-keep-when-this-one-still-gives-anoth": {
+   "runner": "pytest",
+   "file": "backend/tests/test_merge_hay_instruction_history.py",
+   "name": "test_the_other_profile_is_not_the_one_to_keep_when_this_one_still_gives_another_meal"
+  },
+  "an-instruction-saved-after-the-merge-was-checked-still-holds-it": {
+   "runner": "pytest",
+   "file": "backend/tests/test_merge_hay_instruction_history.py",
+   "name": "test_an_instruction_saved_after_the_merge_was_checked_still_holds_it"
+  },
+  "an-ended-instruction-never-asks-for-the-only-feed-task-left-to-be-switch": {
+   "runner": "pytest",
+   "file": "backend/tests/test_merge_hay_instruction_history.py",
+   "name": "test_an_ended_instruction_never_asks_for_the_only_feed_task_left_to_be_switched_off"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_care_hay_change.py",
+  "backend/tests/test_care_hay_change_preview.py",
+  "backend/tests/test_care_hay_change_save.py",
+  "backend/tests/test_care_hay_fed.py",
+  "backend/tests/test_care_hay_notices.py",
+  "backend/tests/test_care_hay_off_the_plan.py",
+  "backend/tests/test_care_hay_replan.py",
+  "backend/tests/test_care_hay_view.py",
+  "backend/tests/test_care_views.py",
+  "backend/tests/test_merge_hay_instruction_history.py"
+ ]
+}
