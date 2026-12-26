@@ -3,9 +3,10 @@
 The product owner's wording of 26 December 2026: the billing-responsibility and trainer-agreement acceptance screens
 show "If you accept, you affirm financial independence from your parent/guardian, and you will be solely responsible
 for all billing matters as of {start date}. A parent/guardian who pays nothing for you will no longer oversee your
-account." It is about the rider's profile, not the barn: it shows while
-IDENTITY_FEATURES names billing_takeover_ends_link, for an adult rider's login whose profile has an active guardian link
-at any barn. Real app and MongoDB, synthetic people only."""
+account." The words name no barn, but the line shows only where they're true of today's code: accepting ends
+a guardian's link only at the barn where the rider accepts (billing_takeover.after_acceptance). So it shows while
+IDENTITY_FEATURES names billing_takeover_ends_link, for an adult rider's login with an active guardian link at this barn.
+Real app and MongoDB, synthetic people only."""
 from __future__ import annotations
 
 import pytest
@@ -59,11 +60,11 @@ def test_a_parent_accepting_is_not_shown_the_line(client, world, monkeypatch):
     assert _shown(client, MUM, "parent") == {"show": False}
 
 
-def test_a_link_at_another_barn_still_shows_the_line(client, world, monkeypatch):
-    """The line is about the rider's profile, not the barn (26 December 2026)."""
+def test_a_link_at_another_barn_does_not_show_the_line(client, world, monkeypatch):
+    """Accepting here ends no link at another barn, so the oversight sentence would not be true (26 December 2026)."""
     _on(monkeypatch)
     world.guardian_links.update_one({"id": "gl_gan"}, {"$set": {"barn_id": OTHER_BARN}})
-    assert _shown(client) == {"show": True}
+    assert _shown(client) == {"show": False}
 
 
 def test_an_ended_link_does_not_show_the_line(client, world, monkeypatch):
