@@ -98,16 +98,27 @@ def test_a_second_record_after_the_first_ones_status_write_failed_closes_the_tas
     assert _closing_events(db) == [("task.completed", "evt_" + first_id)]
 
 
-@pytest.mark.parametrize("write", ["status", "event"])
-def test_a_dose_a_second_person_records_after_the_first_record_stopped_is_not_shown_as_due(monkeypatch, write):
+def _dose(db):
+    return next(t for t in db.tasks.rows if t["id"] == "task-med")
+
+
+def test_a_dose_a_second_person_records_after_the_first_ones_status_write_failed_is_not_shown_as_due(monkeypatch):
     db = _seeded_db()
-    answer, first_id, stopped = _record(monkeypatch, db, "read", write, task="task-med")
-    med = next(t for t in db.tasks.rows if t["id"] == "task-med")
+    answer, first_id, stopped = _record(monkeypatch, db, "read", "status", task="task-med")
 
     assert stopped
-    assert (med["status"], med["status"] in LIVE_TASK_STATUSES, answer["task"]["status"]) == (
+    assert (_dose(db)["status"], _dose(db)["status"] in LIVE_TASK_STATUSES, answer["task"]["status"]) == (
         "completed", False, "completed")
     assert _closing_events(db, "task-med") == [("task.completed", "evt_" + first_id)]
+
+
+def test_a_dose_a_second_person_records_after_the_first_ones_event_failed_writes_that_event(monkeypatch):
+    db = _seeded_db()
+    answer, first_id, stopped = _record(monkeypatch, db, "read", "event", task="task-med")
+
+    assert stopped
+    assert _closing_events(db, "task-med") == [("task.completed", "evt_" + first_id)]
+    assert (_dose(db)["status"], answer["task"]["status"]) == ("completed", "completed")
 
 
 def test_a_second_record_whose_own_finish_stopped_is_finished_by_its_resend(monkeypatch):
@@ -125,7 +136,7 @@ def test_a_second_record_whose_own_finish_stopped_is_finished_by_its_resend(monk
 
 
 def test_guard_a_second_record_and_the_first_ones_resend_write_one_event_between_them(monkeypatch):
-    """Passes on main. Catches a second record that writes the first's event without looking for one first."""
+    """Passes on main. Catches a second record that writes the first's event under an id of its own."""
     db = _seeded_db()
     first_id, _ = _first_stops(monkeypatch, db, "event")
     _second(db)
@@ -148,6 +159,22 @@ def test_guard_a_second_record_of_a_task_recorded_whole_writes_no_event_and_leav
         first["id"], False, True)
     duplicate = next(c for c in db.task_completions.rows if c.get("client_completion_id") == "manager-feed-0301")
     assert (duplicate.get("voided"), duplicate.get("voided_reason")) == (True, "duplicate_concurrent_completion")
+
+
+def test_guard_a_second_record_writes_no_event_for_a_first_record_whose_event_has_an_older_id():
+    """Passes on main. Catches a second record that looks the first's event up by the record's own id alone: an event
+    written before events took that id is found only by the record it names."""
+    db = _seeded_db()
+    _complete(db, "groom-feed-0301", "done")
+    for row in db.task_events.rows:   # as an event written before events took the completion's id
+        if row.get("task_id") == "task-feed":
+            row.pop("_id", None)
+            row["id"] = "event-written-before-0301"
+
+    _second(db)
+
+    assert [kind for kind, _ in _closing_events(db)] == ["task.completed"]
+    assert _task(db)["status"] == "completed"
 
 
 def test_guard_a_second_record_leaves_a_task_closed_since_as_it_is(monkeypatch):
