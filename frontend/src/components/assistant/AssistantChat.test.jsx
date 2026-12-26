@@ -7,10 +7,10 @@ import { MemoryRouter } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../lib/api";
 import { sealRecovery } from "../../lib/recoveryLifecycle";
-import AssistantChat, { INTRO, NO_ANSWER, REPORTED, WITHHELD } from "./AssistantChat";
+import AssistantChat, { INTRO, NO_ANSWER, REPORT_INTRO, REPORTED, WITHHELD } from "./AssistantChat";
 import { AssistantAvailabilityProvider } from "./AssistantAvailability";
 import { AVAILABILITY_PATH, CHAT_PATH, NO_CONNECTION, REPORTS_PATH } from "./assistantApi";
-import { CHOOSE_PLAN_LABEL, REPORT_ANSWER_LABEL, SEND_REPORT_LABEL } from "./assistantNames";
+import { CANCEL_LABEL, CHOOSE_PLAN_LABEL, REPORT_ANSWER_LABEL, SEND_REPORT_LABEL } from "./assistantNames";
 
 jest.mock("../../context/AuthContext", () => ({ useAuth: jest.fn() }));
 jest.mock("../../lib/api", () => {
@@ -39,6 +39,7 @@ function open({ role = "barn_manager", left = 30 } = {}) {
   });
   return render(
     <MemoryRouter>
+      <button type="button">On the page</button>
       <AssistantAvailabilityProvider><AssistantChat /></AssistantAvailabilityProvider>
     </MemoryRouter>,
   );
@@ -277,7 +278,79 @@ test("a report the server refuses keeps the form open with the server's words", 
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: SEND_REPORT_LABEL })); });
   expect(within(screen.getByTestId("assistant-report-form")).getByRole("alert"))
     .toHaveTextContent("You've sent today's 20 reports. You can send more after the daily reset.");
-  expect(screen.queryByTestId("assistant-reported")).toBeNull();
+  expect(screen.getByTestId("assistant-reported")).toBeEmptyDOMElement();
+});
+
+// One answer is on screen, and the person's place is on the page beside the chat.
+async function answered() {
+  open();
+  await screen.findByText("30 questions left today.");
+  api.post.mockResolvedValueOnce(answer("Daisy is fed at 7."));
+  await ask("When is Daisy fed?");
+  const elsewhere = screen.getByRole("button", { name: "On the page" });
+  act(() => { elsewhere.focus(); });
+  return elsewhere;
+}
+// A press that moves no focus of its own, as fireEvent's does not.
+const pressNamed = (name) => act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+
+test("Report This Answer takes the person to the note", async () => {
+  await answered();
+  await pressNamed(REPORT_ANSWER_LABEL);
+  expect(screen.getByTestId("assistant-report-note")).toHaveFocus();
+  expect(screen.getByTestId("assistant-report-note")).toHaveAccessibleDescription(REPORT_INTRO);   // heard on the way in
+});
+
+test("Cancel takes the person back to Report This Answer", async () => {
+  const elsewhere = await answered();
+  await pressNamed(REPORT_ANSWER_LABEL);
+  act(() => { elsewhere.focus(); });
+  await pressNamed(CANCEL_LABEL);
+  expect(screen.getByRole("button", { name: REPORT_ANSWER_LABEL })).toHaveFocus();
+});
+
+test("a report sent from its form takes the person to the line that says so, which is then not said a second time", async () => {
+  const elsewhere = await answered();
+  await pressNamed(REPORT_ANSWER_LABEL);
+  act(() => { elsewhere.focus(); });
+  api.post.mockResolvedValueOnce({ status: 201, data: { id: "r-1" } });
+  await pressNamed(SEND_REPORT_LABEL);
+  expect(screen.getByText(REPORTED)).toHaveFocus();
+  expect(screen.getByText(REPORTED)).not.toHaveAttribute("role");
+});
+
+test("a person who has gone on to the page while a report is sent stays there, and hears that it was", async () => {
+  const elsewhere = await answered();
+  await pressNamed(REPORT_ANSWER_LABEL);
+  const line = screen.getByTestId("assistant-reported");   // there before it has anything to say, so it is heard
+  expect(line).toHaveAttribute("role", "status");
+  expect(line).toBeEmptyDOMElement();
+  let sent;
+  api.post.mockReturnValueOnce(new Promise((resolve) => { sent = resolve; }));
+  await pressNamed(SEND_REPORT_LABEL);
+  act(() => { elsewhere.focus(); });
+  await act(async () => { sent({ status: 201, data: { id: "r-1" } }); });
+  expect(elsewhere).toHaveFocus();
+  expect(screen.getByTestId("assistant-reported")).toBe(line);
+  expect(line).toHaveAttribute("role", "status");
+  expect(line).toHaveTextContent(REPORTED);
+});
+
+test("Send Report keeps the person's place while the report is sent and when it is refused, and sends it once", async () => {
+  await answered();
+  await pressNamed(REPORT_ANSWER_LABEL);
+  api.post.mockClear();
+  let fail;
+  api.post.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  await pressNamed(SEND_REPORT_LABEL);
+  const button = screen.getByRole("button", { name: SEND_REPORT_LABEL });
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  expect(button).toBeEnabled();   // a browser may take the focus from a disabled button
+  await pressNamed(SEND_REPORT_LABEL);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  await act(async () => { fail(refused(429, { code: "report_limit", message: "Not today." })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("Not today.");
+  expect(button).toHaveFocus();
 });
 
 test("nothing of the conversation is written to the browser's storage", async () => {

@@ -66,49 +66,75 @@ function Sources({ sources, role }) {
   );
 }
 
+// Report This Answer, its form, and the line that says it was sent, each in the place of the one before.
 function ReportControl({ turn, onChange }) {
   const noteId = useId();
+  const introId = useId();
   const report = turn.report || { state: "idle" };
-  const send = async () => {
+  const shown = report.state === "sending" ? "open" : report.state;
+  const form = useRef(null);
+  // Where the focus goes in what is shown now: the button, the form's note, or the line that says it was sent. It goes
+  // there only when it went with what was shown before, by the rule in `ask` below.
+  const place = useRef(null);
+  const before = useRef(shown);
+  useEffect(() => {
+    if (before.current === shown) return;
+    before.current = shown;
+    if (document.activeElement === document.body) place.current?.focus();
+  }, [shown]);
+
+  // Not every press of a button focuses it, and what takes the button's place takes the focus from here.
+  const show = (event, next) => { event.currentTarget.focus(); onChange(next); };
+  const send = async (event) => {
+    event.currentTarget.focus();
+    if (report.state === "sending") return;
     onChange({ ...report, state: "sending", error: null });
     try {
       await reportAnswer(reportFor({ sent: turn.sent, answer: turn.text, note: report.note }));
-      onChange({ state: "sent" });
+      const at = document.activeElement;
+      onChange({ state: "sent", focused: at === document.body || Boolean(form.current?.contains(at)) });
     } catch (error) {
       onChange({ ...report, state: "open", error: refusalOf(error).message });
     }
   };
-  if (report.state === "sent") {
-    return <p className="mt-2 text-sm text-equine-inkMuted" role="status" data-testid="assistant-reported">{REPORTED}</p>;
-  }
-  if (report.state === "idle") {
-    return (
-      <button type="button" data-testid="assistant-report" onClick={() => onChange({ state: "open", note: "" })}
-        className={`${LINK_BUTTON} mt-1`}>
-        {REPORT_ANSWER_LABEL}
-      </button>
-    );
-  }
   return (
-    <div className="mt-2 rounded-lg border border-equine-graphite/40 p-3" data-testid="assistant-report-form">
-      <p className="text-sm text-equine-ink">{REPORT_INTRO}</p>
-      <label htmlFor={noteId} className="mt-2 block text-sm text-equine-ink">What was wrong? (optional)</label>
-      <textarea id={noteId} rows={2} maxLength={REPORT_MAX_NOTE_CHARS} value={report.note || ""}
-        readOnly={report.state === "sending"}
-        onChange={(event) => onChange({ ...report, note: event.target.value })}
-        className="input-luxe mt-1 w-full" data-testid="assistant-report-note" />
-      {report.error && <p role="alert" className="mt-1 text-sm text-equine-clay">{report.error}</p>}
-      <div className="mt-2 flex gap-2">
-        <button type="button" onClick={send} disabled={report.state === "sending"} data-testid="assistant-report-send"
-          className={`btn-secondary text-sm ${FOCUS}`}>
-          {SEND_REPORT_LABEL}
+    <>
+      {shown === "idle" && (
+        <button type="button" ref={place} data-testid="assistant-report" onClick={(event) => show(event, { state: "open", note: "" })}
+          className={`${LINK_BUTTON} mt-1`}>
+          {REPORT_ANSWER_LABEL}
         </button>
-        <button type="button" onClick={() => onChange({ state: "idle" })} disabled={report.state === "sending"}
-          className={`${LINK_BUTTON} px-2`}>
-          {CANCEL_LABEL}
-        </button>
-      </div>
-    </div>
+      )}
+      {shown === "open" && (
+        <div ref={form} className="mt-2 rounded-lg border border-equine-graphite/40 p-3" data-testid="assistant-report-form">
+          {/* The focus goes past this to the note, so the note is described by it: what is sent is heard before it is. */}
+          <p id={introId} className="text-sm text-equine-ink">{REPORT_INTRO}</p>
+          <label htmlFor={noteId} className="mt-2 block text-sm text-equine-ink">What was wrong? (optional)</label>
+          <textarea id={noteId} ref={place} rows={2} maxLength={REPORT_MAX_NOTE_CHARS} value={report.note || ""}
+            readOnly={report.state === "sending"} aria-describedby={introId}
+            onChange={(event) => onChange({ ...report, note: event.target.value })}
+            className="input-luxe mt-1 w-full" data-testid="assistant-report-note" />
+          {report.error && <p role="alert" className="mt-1 text-sm text-equine-clay">{report.error}</p>}
+          <div className="mt-2 flex gap-2">
+            {/* Not disabled while it is sent: a disabled button would drop the keyboard's place. */}
+            <button type="button" onClick={send} aria-disabled={report.state === "sending"} data-testid="assistant-report-send"
+              className={`btn-secondary text-sm ${FOCUS}`}>
+              {SEND_REPORT_LABEL}
+            </button>
+            <button type="button" onClick={(event) => show(event, { state: "idle" })} disabled={report.state === "sending"}
+              className={`${LINK_BUTTON} px-2`}>
+              {CANCEL_LABEL}
+            </button>
+          </div>
+        </div>
+      )}
+      {/* There from the start and filled when the report is sent, so a person who has moved on hears it. One who was in
+          the form is brought to it instead, and it is read from there: said by both, it would be heard twice. */}
+      <p ref={shown === "sent" ? place : null} tabIndex={shown === "sent" ? -1 : undefined} role={report.focused ? undefined : "status"} data-testid="assistant-reported"
+        className={shown === "sent" ? "mt-2 text-sm text-equine-inkMuted focus:outline-none" : undefined}>
+        {shown === "sent" ? REPORTED : ""}
+      </p>
+    </>
   );
 }
 
