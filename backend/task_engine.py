@@ -1217,9 +1217,9 @@ class TaskEngine:
                                  barn_id: str, *, resend: bool = False) -> None:
         """After a void, the task's status from what still stands, then the void's event, written once (G-102).
 
-        A task its plan's deletion stamped (G-092) is never reopened: it is cancelled under that stamp, as the deletion
-        cancels one a void reopened before it, and the missed-care sweep owes it only if its window had closed by then
-        (G-129)."""
+        A task that still carries its plan's deletion stamp (G-092) is not reopened: it is cancelled under that stamp, as
+        the deletion cancels one a void reopened before it, and the missed-care sweep owes it only if its window had
+        closed by then (G-129)."""
         from core import care_task_outcomes
         from core.care_lifecycle import PLAN_DELETED_FIELD
         live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
@@ -1236,17 +1236,22 @@ class TaskEngine:
                     {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
                 new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
             scope = {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}
-            moved = await self.db.tasks.update_one(
-                {**scope, PLAN_DELETED_FIELD: {"$exists": False},
-                 **({"status": {"$ne": "cancelled"}} if resend else {})},
-                {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
-            )
-            if moved.matched_count:
-                task["status"] = new_status
-            elif (await self.db.tasks.update_one(   # its plan was deleted before this write, or while it ran
-                    {**scope, PLAN_DELETED_FIELD: {"$exists": True}},
-                    {"$set": {"status": "cancelled", "updated_at": iso(now_utc())}})).matched_count:
-                task["status"] = "cancelled"
+            # A stamp a deletion writes, or a revival of the plan clears, between these two writes is read again on a
+            # second round, so the task is not left closed with its record withdrawn.
+            for _round in range(2):
+                moved = await self.db.tasks.update_one(
+                    {**scope, PLAN_DELETED_FIELD: {"$exists": False},
+                     **({"status": {"$ne": "cancelled"}} if resend else {})},
+                    {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
+                )
+                if moved.matched_count:
+                    task["status"] = new_status
+                    break
+                if (await self.db.tasks.update_one(   # its plan was deleted before this write, or while it ran
+                        {**scope, PLAN_DELETED_FIELD: {"$exists": True}},
+                        {"$set": {"status": "cancelled", "updated_at": iso(now_utc())}})).matched_count:
+                    task["status"] = "cancelled"
+                    break
         await self._emit_once(
             tenant_id=tenant_id,
             event_type="task.voided",
@@ -1403,16 +1408,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 raise HTTPException(404, "Template not found")
             raise _ended_double(now_row.get("duplicate_of"))
         if existing.get("active") is False and body.active:
-            # G-129: a deleted plan this edit brings back runs again, so its instances not cancelled lose the delete
-            # stamp, and a void of a closed one's record reopens it, as on any running plan. A cancelled one keeps the
-            # stamp (nothing here cancels it back), and only the stamp is written: a closed task's updated_at reads as
-            # the day it was recorded (core.care_instruction_reviews._worked).
-            from core.care_lifecycle import PLAN_DELETED_FIELD
-            await db.tasks.update_many(
-                {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
-                 "status": {"$ne": "cancelled"}, PLAN_DELETED_FIELD: {"$exists": True}},
-                {"$unset": {PLAN_DELETED_FIELD: ""}},
-            )
+            from core.care_lifecycle import clear_plan_deleted_stamp   # G-129: a deleted plan this edit brings back
+            await clear_plan_deleted_stamp(db, tenant_id=DEFAULT_TENANT_ID, barn_id=barn_id, template_id=tpl_id)
         # Re-materialize future, untouched occurrences.
         # Delete future scheduled (not yet started) tasks; preserve any that
         # are in_progress/completed/skipped/cancelled or have a completion.

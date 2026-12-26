@@ -40,7 +40,7 @@ from pymongo.write_concern import WriteConcern
 LIVE_TASK_STATUSES = ["scheduled", "due", "overdue", "in_progress"]
 # G-092: deleting a plan (task_engine.delete_template) stamps here the moment on each instance not cancelled and not
 # yet stamped, and cancels each live one under it. A closed one keeps its status until a void of its record cancels
-# it (G-129).
+# it, and loses the stamp if the plan is brought back (G-129, clear_plan_deleted_stamp).
 PLAN_DELETED_FIELD = "plan_deleted_at"
 MISS_GRACE_MINUTES = 60
 # G-122: a miss whose notices are not all written has a row in care_miss_notices_owed (its id, barn, tenant and
@@ -113,6 +113,20 @@ def _owed() -> Dict[str, Any]:
         {"status": "cancelled", "category": {"$nin": sorted(TURNOUT_CATEGORIES)},
          "$expr": {"$lte": ["$window_end", "$" + PLAN_DELETED_FIELD]}},
     ]}
+
+
+async def clear_plan_deleted_stamp(db, *, tenant_id: str, barn_id: str, template_id: str) -> None:
+    """G-129: a deleted plan brought back runs again (an edit, task_engine.update_template, or a meal switched on,
+    feed_schedule.set_horse_meal), so its instances not cancelled lose the delete stamp, and a void of a closed one's
+    record reopens it, as on any running plan. A cancelled one keeps the stamp: bringing the plan back reopens nothing,
+    and the sweep still owes one whose window had closed by the delete. Only the stamp is written: a closed task's
+    updated_at reads as the day it was recorded (core.care_instruction_reviews._worked). Nothing orders this against
+    a delete of the same plan at the same moment: the stamps then stand as whichever request wrote them last."""
+    await db.tasks.update_many(
+        {"tenant_id": tenant_id, "barn_id": barn_id, "template_id": template_id,
+         "status": {"$ne": "cancelled"}, PLAN_DELETED_FIELD: {"$exists": True}},
+        {"$unset": {PLAN_DELETED_FIELD: ""}},
+    )
 
 
 async def _claim(db, task: Dict[str, Any], tenant_id: str, stamp: str) -> Optional[Dict[str, Any]]:
