@@ -431,6 +431,18 @@ def isolated_app_database(app_database):
     _clear_database(app_database)
 
 
+@pytest.fixture(autouse=True)
+def forget_built_indexes():
+    """G-100: no set of built indexes can see an index, collection or database dropped under it, and tests drop them.
+    Forget every set registered in core/index_ready.py before each test, so a test starts with no index a registered
+    set remembers. A test that drops one of those indexes and then goes on using that database clears the sets
+    itself."""
+    from core import index_ready
+
+    index_ready.forget_all()
+    yield
+
+
 @pytest.fixture(scope="session")
 def app(test_environment):
     """The assembled FastAPI application (``server:app``)."""
