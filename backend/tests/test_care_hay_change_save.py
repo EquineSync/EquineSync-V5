@@ -377,7 +377,8 @@ def test_only_management_with_the_owners_standing_permission_or_a_trainer_change
 
 
 def test_an_updated_record_that_is_not_what_was_planned_from_is_refused_by_identity(_require_mongo, monkeypatch):
-    """The policy reads each updated row again itself: it never takes the writer's word for what was there."""
+    """The policy reads each updated row again itself: it never takes the writer's word for what was there. So nothing
+    is written first: the writer finds the row changed too, but only once it comes to it."""
     async def scenario(db, call):
         await _started(db, call)
         command = (await _shown(call))["command"]
@@ -387,8 +388,15 @@ def test_an_updated_record_that_is_not_what_was_planned_from_is_refused_by_ident
             return [("update", r[1], {**r[2], "title": "Something else"}, {**r[3], "title": "Something else"})
                     if r[:2] == ("update", "task_templates") else r for r in real(*args, **kwargs)]
         monkeypatch.setattr(change, "change_records", told_otherwise)
+        wrote = []
+        for name in ("_insert_exact", "_update_exact"):
+            async def noted(db, collection, *rest, _write=getattr(w1, name)):
+                wrote.append(collection)
+                return await _write(db, collection, *rest)
+            monkeypatch.setattr(w1, name, noted)
         rows = await _rows(db)
         assert (await _send(call, LEAD, command, "change-0001")).json() == {"state": "rejected"}
+        assert wrote == []
         assert await _rows(db) == rows
     _run(scenario)
 
@@ -424,8 +432,8 @@ def test_changes_ship_closed_and_a_closed_one_claims_nothing(_require_mongo, mon
 def test_the_lookups_have_their_indexes(_require_mongo):
     async def scenario(db, call):
         assert await activation.install_indexes(db, activation.LOOKUPS) == []
-        found = (await db.onboarding_command_receipts.index_information())["care_w1_meal_receipt_lookup"]
-        assert not found.get("unique")   # two saves of one meal are for the reader to tell apart, never refused here
-        found = (await db.care_assignment_proofs.index_information())["care_w1_instruction_proofs_lookup"]
-        assert found["key"] == [("barn_id", 1), (w1.MARKER, 1)] and not found.get("unique")
+        found = (await db.onboarding_command_receipts.index_information()).get("care_w1_meal_receipt_lookup")
+        assert found and not found.get("unique")   # two saves of one meal are for the reader to tell apart, never refused here
+        found = (await db.care_assignment_proofs.index_information()).get("care_w1_instruction_proofs_lookup")
+        assert found and found["key"] == [("barn_id", 1), (w1.MARKER, 1)] and not found.get("unique")
     _run(scenario)

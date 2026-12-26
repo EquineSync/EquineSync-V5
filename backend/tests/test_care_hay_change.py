@@ -347,12 +347,12 @@ def test_a_feeding_a_merge_left_with_the_other_profile_comes_to_the_kept_horse(e
     operation["context"]["subject_id"] = "horse-2"
     plan = change.build_change_plan(operation=operation, data=change.HayChangeIn.model_validate(data), state=state)
     records = change.change_records(plan, "d" * 64, operation, state, actor_name="Lee Lead", staged_at=w1.stamp(NOW))
+    assert {tuple(t["linked_horse_ids"]) for t in rows_of(records, "tasks")} == {("horse-2",)}
+    assert seven(27) in {t["scheduled_at"] for t in rows_of(records, "tasks")}
     expected = w1.identity_plan(operation, {"plan": plan, "digest": "d" * 64}, {
         "records": records, "projection": next(r[-1]["result"] for r in records if r[1] == policies.PROOFS)})
     policies._scoped_records(expected["expected_postimage"], operation=operation, actor_id="lead", barn_id=BARN,
-                             horse_id="horse-2", meal_id=MEAL)
-    assert {tuple(t["linked_horse_ids"]) for t in rows_of(records, "tasks")} == {("horse-2",)}
-    assert seven(27) in {t["scheduled_at"] for t in rows_of(records, "tasks")}
+                             horse_id="horse-2", meal_id=MEAL)   # and Identity admits it
 
 
 # ---------------------------------------------------------------- feedings a person moved: one a day, and no day lost
@@ -366,7 +366,11 @@ def _move(state, at, to):
 
 
 def _what_happens(state, data, **more):
-    _, _, records = made(state, data, **more)
+    """Every feeding it writes, as {time: status}, or the reason it is refused."""
+    try:
+        _, _, records = made(state, data, **more)
+    except change.HayChangeRefused as refused:
+        return str(refused)
     return {t["scheduled_at"]: t["status"] for t in rows_of(records, "tasks")}
 
 
@@ -644,6 +648,13 @@ def _with(**fields):
     return lambda row: {**row, **fields}
 
 
+def _relisted(records):
+    """The proof lists each updated row as these records say it was, so its digests are not what refuses them."""
+    was = {r[2]["_id"]: change.digest_of(r[2]) for r in records if r[0] == "update"}
+    return _swapped(records, policies.PROOFS, "insert", lambda row: {
+        **row, "updated": [{**u, "was": was[u["id"]]} for u in row["updated"]]})
+
+
 TAMPERED = {
     "a_field_outside_a_tasks_set": lambda r: _swapped(r, "tasks", "update", _with(notes="soak it")),
     "a_field_outside_the_templates_set": lambda r: _swapped(r, "task_templates", "update", _with(active=False)),
@@ -658,8 +669,8 @@ TAMPERED = {
     "a_feeding_given_to_another_horse": lambda r: _swapped(r, "tasks", "update", _with(linked_horse_ids=["horse-2"])),
     "a_feeding_given_to_two_horses": lambda r: _swapped(r, "tasks", "update", _with(linked_horse_ids=[HORSE, "horse-2"])),
     "a_feeding_given_to_no_horse": lambda r: _swapped(r, "tasks", "update", _with(linked_horse_ids=[])),
-    "an_updated_feeding_taken_off_a_person": lambda r: [
-        ("update", x[1], {**x[2], "assignee_user_id": "groom-1"}, x[3]) if x[:2] == ("update", "tasks") else x for x in r],
+    "an_updated_feeding_taken_off_a_person": lambda r: _relisted([
+        ("update", x[1], {**x[2], "assignee_user_id": "groom-1"}, x[3]) if x[:2] == ("update", "tasks") else x for x in r]),
     "a_version_given_other_days": lambda r: _swapped(
         r, "care_instruction_selections", "update",
         lambda row: {**row, "intervals": [{**row["intervals"][0], "from": "2026-12-01T06:00:00.000000Z"},
@@ -682,12 +693,12 @@ TAMPERED = {
                                           {**row["intervals"][-1], "until": "2027-12-31T06:00:00.000000Z"}]}),
     "an_update_that_changes_nothing": lambda r: [("update", x[1], x[2], x[2]) if x[1] == "task_templates" else x
                                                  for x in r],
-    "another_horses_template": lambda r: [("update", x[1], {**x[2], "feed_horse_id": "horse-2"},
-                                           {**x[3], "feed_horse_id": "horse-2"}) if x[1] == "task_templates" else x
-                                          for x in r],
-    "a_feeding_of_another_template": lambda r: [("update", x[1], {**x[2], "template_id": "t"},
-                                                 {**x[3], "template_id": "t"}) if x[:2] == ("update", "tasks") else x
-                                                for x in r],
+    "another_horses_template": lambda r: _relisted([
+        ("update", x[1], {**x[2], "feed_horse_id": "horse-2"}, {**x[3], "feed_horse_id": "horse-2"})
+        if x[1] == "task_templates" else x for x in r]),
+    "a_feeding_of_another_template": lambda r: _relisted([
+        ("update", x[1], {**x[2], "template_id": "t"}, {**x[3], "template_id": "t"})
+        if x[:2] == ("update", "tasks") else x for x in r]),
     "a_second_binding": lambda r: [*r, ("insert", "care_instruction_bindings",
                                         {**_common(r), "_id": "b-2", "id": "b-2"})],
     "no_selection_cut": lambda r: [x for x in r if x[1] != "care_instruction_selections"],

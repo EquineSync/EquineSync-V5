@@ -1072,10 +1072,13 @@ def test_a_change_being_saved_now_and_this_cannot_both_go_by_the_day_as_it_was(c
     real, refused = fed.decide, []
 
     def meanwhile(*args, **more):
-        with morning.db.client.start_session() as session, pytest.raises(OperationFailure) as error:
-            with session.start_transaction():
+        code = None
+        try:
+            with morning.db.client.start_session() as session, session.start_transaction():
                 morning.db.task_templates.update_one({}, {"$set": {"updated_at": "now"}}, session=session)
-        refused.append(error.value.code)
+        except OperationFailure as error:
+            code = error.code
+        refused.append(code)
         return real(*args, **more)
     monkeypatch.setattr(fed, "decide", meanwhile)
     morning.record(client, morning.seven)
