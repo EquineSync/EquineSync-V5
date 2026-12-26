@@ -16,6 +16,7 @@ from fastapi import HTTPException
 import task_engine
 from core import care_instruction_reviews as reviews
 from core import care_lifecycle
+from core import feed_schedule
 from core import horse_merge_same_work as same_work
 from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
 from task_engine import CompleteBody, TaskEngine, TaskTemplateIn, build_router, parse_iso
@@ -85,13 +86,17 @@ def _delete_plan(db):
     return asyncio.run(_delete_plan_now(db))
 
 
-def _edit_plan(db, active=True):
+async def _edit_plan_now(db, active=True):
     """An edit of the plan as its route makes it, by a manager. TaskTemplateIn's active defaults to True, so an edit
     brings a deleted plan back unless it says otherwise."""
     router = build_router(db=db, get_current_user=lambda: MANAGER)
     route = next(r for r in router.routes if r.path == "/task-templates/{tpl_id}" and "PATCH" in r.methods)
     body = TaskTemplateIn(category="feed", title="Feed Comet", active=active)
-    return asyncio.run(route.endpoint(tpl_id=PLAN, body=body, user=MANAGER, _active=None))
+    return await route.endpoint(tpl_id=PLAN, body=body, user=MANAGER, _active=None)
+
+
+def _edit_plan(db, active=True):
+    return asyncio.run(_edit_plan_now(db, active))
 
 
 def _sweep(monkeypatch, db, now):
@@ -412,3 +417,41 @@ def test_guard_an_edit_bringing_a_deleted_plan_back_clears_no_stamp_of_another_p
     _edit_plan(db)
 
     assert [t for t in ("task-other-plan", "task-other-barn") if PLAN_DELETED_FIELD not in _row(db, t)] == []
+
+
+def test_guard_a_void_whose_two_writes_straddle_an_edit_bringing_the_plan_back_reopens_the_task(monkeypatch):
+    """Passes on main. Catches a void that tries its two writes once: an edit bringing the plan back clears the stamp
+    after the first missed it and before the second looks for it, and the task stays closed with its record
+    withdrawn."""
+    db = _db()
+    _record(db, "groom-plan-0117")
+    _delete_plan(db)
+    tasks, real, edited = db.tasks, db.tasks.update_one, []
+
+    async def update_one(query, update, *args, **kwargs):
+        if not edited and query.get(PLAN_DELETED_FIELD) == {"$exists": True}:
+            edited.append(await _edit_plan_now(db))   # the plan comes back just before the void's second write
+        return await real(query, update, *args, **kwargs)
+
+    monkeypatch.setattr(tasks, "update_one", update_one)
+    _void(db)
+
+    row = _row(db)
+    assert (row["status"] in LIVE_TASK_STATUSES, PLAN_DELETED_FIELD in row) == (True, False)
+
+
+def test_guard_a_meal_switched_back_on_after_its_plan_was_deleted_lets_a_void_reopen_the_task():
+    """Passes on main. Catches a feed plan a meal switched back on brings back with the deletion's stamp still on its
+    closed tasks: a void of a record would then cancel the task on a plan that runs again."""
+    db = _db()
+    db.task_templates.rows[0].update({"feed_horse_id": "horse-1", "feed_template_id": "feed-am", "rrule": "FREQ=DAILY",
+                                      "dtstart": task_engine.iso(task_engine.now_utc() - timedelta(days=1))})
+    _record(db, "groom-plan-0118")
+    _delete_plan(db)
+    asyncio.run(feed_schedule.set_horse_meal(db, TaskEngine(db), user=MANAGER, barn_id=BARN, horse={"id": "horse-1"},
+                                             feed_template={"id": "feed-am", "meal": "am"}, on=True))
+
+    _void(db)
+
+    row = _row(db)
+    assert (row["status"] in LIVE_TASK_STATUSES, PLAN_DELETED_FIELD in row) == (True, False)
