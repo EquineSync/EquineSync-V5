@@ -17,8 +17,9 @@ Real MongoDB, private database, the real send paths. Here:
 * it can't be replied to here;
 * Block is offered on it, and blocks the provider as any member (decided 25 Dec 2026): the provider's next message to
   the blocker is refused with the words every refused send gets, and their messages to anyone else, the barn's manager
-  included, still go. A minor owner's guardian, who reads for them, may block too. A provider who is also a trainer
-  assigned to the blocker's horse can't be blocked, as any such trainer;
+  included, still go, and their visit and invoice notices still reach the blocker's bell. A minor owner's guardian,
+  who reads for them, may block too. A provider who is also a trainer assigned to the blocker's horse can't be
+  blocked, as any such trainer;
 * a listing the provider shares in it (FF-27 D5, core/directory_shares) shows its card, as the directory shows it now,
   to the owner it names, and an owner it doesn't name reads nothing of it.
 """
@@ -279,9 +280,13 @@ def blocks_on(monkeypatch):
 async def refused(db, mid, to):
     """The provider's send to ``to``, refused with the words every refused send gets, and nothing stored for it."""
     from fastapi import HTTPException
-    with pytest.raises(HTTPException) as caught:
+    try:
         await from_vet(db, mid, to)
-    assert (caught.value.status_code, caught.value.detail) == (422, REFUSED)
+    except HTTPException as caught:
+        refusal = (caught.status_code, caught.detail)
+    else:
+        refusal = "sent"
+    assert refusal == (422, REFUSED)
     assert await db.messages.count_documents({"id": mid}) == 0
 
 
@@ -299,7 +304,8 @@ def test_an_owner_blocks_a_provider_from_the_providers_message(on_mongo, blocks_
         assert all("blocked" not in m["author"] for m in opened["messages"])
         made = await blocks(app, "owner", "m-block")
         # The answer says it was a provider, so the screen adds that their visit and invoice updates still come.
-        assert made["provider"] is True and made["block"]["name"] == "Val Vet" and made["block"]["in_effect"] is True
+        assert made.get("provider") is True
+        assert made["block"]["name"] == "Val Vet" and made["block"]["in_effect"] is True
         rows = await db[blocks_on.BLOCKS].find({}, {"_id": 0}).to_list(None)
         assert [(r["barn_id"], r["blocker_user_id"], r["blocked_user_id"]) for r in rows] == [(BARN, "owner", "vet")]
         again = await app["opens"]("owner", "m-block")
@@ -331,7 +337,7 @@ def test_a_minor_owners_guardian_blocks_a_provider_and_still_reaches_everyone_el
     async def scenario(db, app):
         await from_vet(db, "m-to-mom", "mom")
         made = await blocks(app, "mom", "m-to-mom")
-        assert made["provider"] is True and made["block"]["name"] == "Val Vet"
+        assert made.get("provider") is True and made["block"]["name"] == "Val Vet"
         await refused(db, "m-to-mom-2", "mom")
         for mid, to in (("m-to-owner", "owner"), ("m-to-manager", "manager")):
             await from_vet(db, mid, to)
@@ -345,8 +351,37 @@ def test_unblocking_a_provider_lets_them_write_again(on_mongo, blocks_on):
         await refused(db, "m-held", "owner")
         r = await app["call"]("owner", "DELETE", f"/api/contact-blocks/{made['block']['id']}")
         assert r.status_code == 200, r.text
+        listed = await app["call"]("owner", "GET", "/api/contact-blocks")
+        assert listed.json()["blocks"] == [], listed.text
         await from_vet(db, "m-again", "owner")
         assert await app["lists"]("owner", "m-again")
+    on_mongo(scenario)
+
+
+def test_a_blocked_providers_visit_and_invoice_notices_still_reach_the_owners_bell(on_mongo, blocks_on):
+    """The block's confirmation says the provider's visit and invoice updates still come. They are bell notices, not
+    messages: each is written by core/in_app_notices, the one writer of a bell row (held to it by
+    tests/test_in_app_notice_chokepoint.py), and no block is read on that path. Here the provider's group-visit notice
+    (core/provider_visit_requests.tell_owner_side) and an invoice notice shaped as routes/service_provider_payments
+    writes it both reach the owner who blocked the provider, while the provider's next message to them is refused."""
+    async def scenario(db, app):
+        from core import in_app_notices
+        from core.provider_visit_requests import tell_owner_side
+        await from_vet(db, "m-block", "owner")
+        await blocks(app, "owner", "m-block")
+        await refused(db, "m-held", "owner")
+        visit = {"id": "pvr-1", "source": {"kind": "care_group_visit"}, "provider_user_id": "vet",
+                 "provider_name": "Val Vet", "category": "dental", "horse_ids": ["h1"], "requested_by": "manager"}
+        await tell_owner_side(db, visit, "rescheduled")
+        await in_app_notices.insert_one(db, {
+            "id": "pi-1-notice", "user_id": "owner", "event_id": "pi-1", "event_type": "provider_invoice.issued",
+            "category": "billing", "title": "Invoice from Val Vet", "summary": "Val Vet sent an invoice for Comet.",
+            "link": "/billing/provider-invoices/pi-1", "link_label": "View invoice", "task_id": None,
+            "subject_horse_ids": ["h1"], "occurred_at": "2026-12-26T09:00:00+00:00", "read_at": None,
+            "created_at": "2026-12-26T09:00:00+00:00"})
+        shown = await bell(db, "owner")
+        assert "Val Vet changed when the visit happens. Open the horse to see the new time." in shown, shown
+        assert "Val Vet sent an invoice for Comet." in shown, shown
     on_mongo(scenario)
 
 
