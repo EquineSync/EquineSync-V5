@@ -13,6 +13,7 @@ from datetime import timedelta
 import pytest
 from fastapi import HTTPException
 
+import task_engine
 from core import care_lifecycle
 from core import horse_merge_same_work as same_work
 from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
@@ -270,3 +271,52 @@ def test_guard_a_plans_deletion_still_cancels_its_live_tasks_and_leaves_its_clos
 
     assert _ended(db) == ("cancelled", True)
     assert _row(db, "task-plan-done")["status"] == "completed"
+
+
+def test_a_record_landing_between_the_deletions_writes_is_cancelled_by_a_later_void(monkeypatch):
+    db = _db()
+    tasks, real, recorded = db.tasks, db.tasks.update_many, []
+
+    async def update_many(query, update, *args, **kwargs):
+        cancels = (update.get("$set") or {}).get("status") == "cancelled"
+        if not recorded and query.get("template_id") == PLAN and cancels:
+            recorded.append(await TaskEngine(db).complete_task(   # a record lands just before the deletion cancels
+                TASK, CompleteBody(client_completion_id="groom-plan-0113", outcome="done"), GROOM))
+        return await real(query, update, *args, **kwargs)
+
+    monkeypatch.setattr(tasks, "update_many", update_many)
+    _delete_plan(db)
+    assert len(recorded) == 1 and _row(db)["status"] == "completed"
+
+    _void(db)
+
+    assert _ended(db) == ("cancelled", True)
+
+
+def test_a_second_deletion_of_the_plan_keeps_the_first_stamp_so_the_sweep_owes_nothing_inside_its_window(
+        monkeypatch):
+    db = _db(hours_ago=0.5)   # its window is still open when the plan is deleted
+    _record(db, "groom-plan-0114")
+    _delete_plan(db)
+    first, end = _row(db).get(PLAN_DELETED_FIELD), parse_iso(_row(db)["window_end"])
+    monkeypatch.setattr(task_engine, "now_utc", lambda: end + timedelta(hours=1))
+    _delete_plan(db)   # the same delete sent again, after the window closed
+    _void(db)
+
+    claimed = _sweep(monkeypatch, db, end + timedelta(days=1))
+
+    assert (_row(db).get(PLAN_DELETED_FIELD), TASK in claimed) == (first, False)
+
+
+def test_guard_a_plans_deletion_stamps_no_task_of_another_plan_or_barn():
+    """Passes on main. Catches a stamp that reaches past the plan or the barn: a void of a closed task's record on a
+    plan that still runs, or in another barn, would then cancel the task instead of reopening it."""
+    db = _db()
+    db.seed("tasks", [
+        _seed_task("task-other-plan", "feed", ["horse-1"], template_id="tpl-other", status="completed"),
+        _seed_task("task-other-barn", "feed", ["horse-3"], template_id=PLAN, status="completed", barn_id="barn-2"),
+    ])
+
+    _delete_plan(db)
+
+    assert [t for t in ("task-other-plan", "task-other-barn") if PLAN_DELETED_FIELD in _row(db, t)] == []
