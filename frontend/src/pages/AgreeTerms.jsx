@@ -26,7 +26,7 @@ export const AGREE_NOTHING = "There's nothing to agree to here.";
 // #1587 PR 5b: beside the agreement when it holds the person (components/TermsGate.jsx). /settings/your-data offers
 // all three and is open to a held person, as its routes are.
 export const AGREE_HELD_YOUR_DATA = "You can still download your data, sign out everywhere or delete your account.";
-// The app can't save files (Your data says so), so in the app the download is on the web.
+// The app can't save files (Your Data says so), so in the app the download is on the web.
 export const AGREE_HELD_YOUR_DATA_IN_APP =
   "You can still sign out everywhere or delete your account. To download your data, sign in on the web.";
 export const AGREE_HELD_SIGN_OUT_FAILED = "Could not sign out. Please try again.";
@@ -203,7 +203,7 @@ export default function AgreeTerms({ held = false, onAgreed }) {
             <div className="mt-8 border-t border-equine-hairline pt-5 text-[14px] text-equine-ink">
               <p data-testid="agree-held-your-data">
                 {nativeShell ? AGREE_HELD_YOUR_DATA_IN_APP : AGREE_HELD_YOUR_DATA}{" "}
-                <Link to="/settings/your-data" className="underline" data-testid="agree-your-data-link">Your data</Link>
+                <Link to="/settings/your-data" className="underline" data-testid="agree-your-data-link">Your Data</Link>
               </p>
               <button type="button" className="mt-3 underline" data-testid="agree-sign-out"
                 onClick={() => {

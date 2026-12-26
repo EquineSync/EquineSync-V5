@@ -46,13 +46,13 @@ export const BUSINESS_PROOF_SIGNALS = [
   },
   {
     // Founder, 12 Nov 2026: "Yes, downloads and account cancelation should be functional". The download is on
-    // Settings, Your data (pages/YourData.jsx on GET /account/export), which every reader of this panel can open
+    // Settings, Your Data (pages/YourData.jsx on GET /account/export), which every reader of this panel can open
     // (accountSettings in App.js), an owner who has not paid included. The scope sits in `proof`, at the same
     // legibility as the claim. It must stay true of the export's code (core/account_lifecycle.export_user_data).
     id: "portability",
     label: "Your data",
     status: "visible_now",
-    proof: "You can download your account data from Settings, Your data: your account details and the records about you in your current barn.",
+    proof: "You can download your account data from Settings, Your Data: your account details and the records about you in your current barn.",
     nextStep: "The file is built when you ask for it, so it is current.",
   },
   {

@@ -1,5 +1,5 @@
 // #1587 (the lead, comment 7793067402): a person held by the Terms hold can stop a paid plan without agreeing. Beside
-// "Your data" and "Sign Out", a held person with a plan that can be cancelled has a control that opens the same
+// "Your Data" and "Sign Out", a held person with a plan that can be cancelled has a control that opens the same
 // customer portal as the billing page. The plans come from GET /account/deletion-check, which the hold allows. A store
 // subscription, or a portal that can't open, says where to go instead.
 // The portal opens the barn the person is standing in, and only for its management, so a barn plan gets a control only
