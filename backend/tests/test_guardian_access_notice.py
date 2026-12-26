@@ -2,7 +2,8 @@
 
 The product owner's wording of 26 December 2026: the billing-responsibility and trainer-agreement acceptance screens
 show "If you accept, you affirm financial independence from your parent/guardian, and you will be solely responsible
-for all billing matters as of {start date}." It is about the rider's profile, not the barn: it shows while
+for all billing matters as of {start date}. A parent/guardian who pays nothing for you will no longer oversee your
+account." It is about the rider's profile, not the barn: it shows while
 IDENTITY_FEATURES names billing_takeover_ends_link, for an adult rider's login whose profile has an active guardian link
 at any barn. Real app and MongoDB, synthetic people only."""
 from __future__ import annotations

@@ -13,7 +13,7 @@ jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({
   status: "ready", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true),
 }) }));
-const LINE = "If you accept, you affirm financial independence from your parent/guardian, and you will be solely responsible for all billing matters as of 2026-10-01.";
+const LINE = "If you accept, you affirm financial independence from your parent/guardian, and you will be solely responsible for all billing matters as of 2026-10-01. A parent/guardian who pays nothing for you will no longer oversee your account.";
 const NOTICE = "/billing/guardian-access-notice";
 const row = { id: "r1", version: 3, status: "pending", issuer_id: "barn", effective_from: "2026-10-01", source_reference: "Contract 7", source_version: "v2", reviewed_terms: "Monthly lessons at the agreed rate." };
 const view = () => <MemoryRouter initialEntries={["/my-bills"]}><MyBills /></MemoryRouter>;

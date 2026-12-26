@@ -11,7 +11,7 @@ jest.mock('../lib/api', () => ({ api: { get: jest.fn(), post: jest.fn() }, activ
 let mockUser;
 jest.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock('../hooks/useProtectedDraft', () => ({ __esModule: true, default: () => ({ status: 'ready', ready: true, preserve: jest.fn(async () => true), complete: jest.fn(async () => true) }) }));
-const LINE = "If you accept, you affirm financial independence from your parent/guardian, and you will be solely responsible for all billing matters as of 2026-10-14.";
+const LINE = "If you accept, you affirm financial independence from your parent/guardian, and you will be solely responsible for all billing matters as of 2026-10-14. A parent/guardian who pays nothing for you will no longer oversee your account.";
 const NOTICE = '/billing/guardian-access-notice';
 const version = { version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, pricing_disclosure: { hash: 'quote-hash', quote: { buyer_price_cents: 32100 } }, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', effective_from: '2026-10-14', reviewed_terms: 'Two private lessons each week.' };
 const workspace = (payer = 'payer') => ({ programs: [], payers: [], beneficiaries: [], can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ ...version, payer_user_id: payer }] }] });
