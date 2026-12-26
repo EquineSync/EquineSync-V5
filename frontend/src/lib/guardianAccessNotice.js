@@ -2,10 +2,12 @@ import { api } from "./api";
 
 // Turning 18 (#1672): the product owner's wording of 26 December 2026. Shown before an adult rider whose profile has an
 // active guardian link accepts a billing responsibility or a trainer agreement, with the start date of what they accept
-// (written as each screen already writes its dates). With no start date, the sentence ends without one.
+// (written as each screen already writes its dates). With no start date, the first sentence ends without one. The
+// second is about oversight, not a barn, and only for a guardian who pays nothing (rider_billing.guardian_stops).
 export function guardianAccessNoticeFor(startDate) {
   const base = "If you accept, you affirm financial independence from your parent/guardian, and you will be solely responsible for all billing matters";
-  return startDate ? `${base} as of ${startDate}.` : `${base}.`;
+  const oversight = "A parent/guardian who pays nothing for you will no longer oversee your account.";
+  return startDate ? `${base} as of ${startDate}. ${oversight}` : `${base}. ${oversight}`;
 }
 
 // The server says when the line is true of today's code (the switch is on, and this login is such a rider).
