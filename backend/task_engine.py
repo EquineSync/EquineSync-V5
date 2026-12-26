@@ -1037,6 +1037,10 @@ class TaskEngine:
             return {"task": finished, "completion": existing, "deduped": True}
 
         async def _as_duplicate(canonical_row):
+            # G-134: the record this one duplicates may have stopped before its status or event. Finish them first,
+            # once, so this one is stored only after they stand: a resend of this one then finds the record again.
+            nonlocal task
+            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)
             completion["voided"] = True
             completion["voided_reason"] = "duplicate_concurrent_completion"
             completion.pop(care_task_outcomes.CLAIM_FIELD, None)
