@@ -166,7 +166,7 @@ test.each([["offline", new Error("offline"), true], ["a 503", { response: { stat
       expect(screen.queryByRole("region", { name: "Temporary request history" })).toBeNull();
       expect(screen.queryByText(/Synthetic/)).toBeNull();
     }
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
     expect(await screen.findByRole("link", { name: "Synthetic Fern" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });
