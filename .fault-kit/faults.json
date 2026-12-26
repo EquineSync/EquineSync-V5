@@ -1,0 +1,193 @@
+{
+ "head": "6ecc7cb693ee8e13d950b3d3abd48127dafa3157",
+ "tests": {
+  "t01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_timeline_keys.py",
+   "name": "test_an_owner_timeline_item_carries_no_delivery_record[given-False]"
+  },
+  "t02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_timeline_keys.py",
+   "name": "test_an_owner_timeline_item_carries_no_delivery_record[missed-True]"
+  },
+  "t03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_timeline_keys.py",
+   "name": "test_an_owner_timeline_item_carries_only_the_keys_the_screen_and_the_route_read[given]"
+  },
+  "t04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_timeline_keys.py",
+   "name": "test_an_owner_timeline_item_still_carries_what_the_owners_screen_reads"
+  },
+  "t05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_timeline_keys.py",
+   "name": "test_an_owners_dose_row_carries_no_delivery_record"
+  }
+ },
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/task_engine.py",
+   "old": "    shown = {k: event[k] for k in OWNER_TIMELINE_KEYS if k in event}   # its marker is not one of them (G-123)\n",
+   "new": "    shown = {k: v for k, v in event.items() if k != \"notes_review\"}\n",
+   "test": "t01",
+   "expect": "caught",
+   "what": "a real fault: the item is the stored row less its marker, as on main"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/task_engine.py",
+   "old": "    if already and not in_part:\n        return shown\n",
+   "new": "    if already and not in_part:\n        return shown  # and a comment\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/task_engine.py",
+   "old": "import math\n",
+   "new": "import math\nimport string  # unused\n",
+   "test": "t01",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/task_engine.py",
+   "old": "import math\n",
+   "new": "import math\nimport _equinesync_no_such_module\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "an import that does not exist, in a module the test file imports"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/task_engine.py",
+   "old": "def now_utc() -> datetime:\n",
+   "new": "def now_utc() -> datetime\n",
+   "test": "t01",
+   "expect": "not run",
+   "what": "a syntax break in a module the test file imports"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1",
+   "file": "backend/task_engine.py",
+   "old": "    shown = {k: event[k] for k in OWNER_TIMELINE_KEYS if k in event}   # its marker is not one of them (G-123)\n",
+   "new": "    shown = {k: v for k, v in event.items() if k not in (\n        \"notes_review\", \"delivery_recipient_policy\", \"recipient_count\", \"channel_outcomes\", \"dispatched_at\",\n        \"dispatched_channels\", \"held_channels\", \"hold_until\", \"held_until\", \"dispatch_attempts\", \"dispatch_claim\",\n        \"inbox_delivered_at\", \"each_email_user_ids\", \"digest_user_ids\")}\n",
+   "test": "t03",
+   "what": "the delivery bookkeeping is named and left off, and every other key of the row kept"
+  },
+  {
+   "id": "F2",
+   "file": "backend/task_engine.py",
+   "old": "    if already and not in_part:\n        return shown\n",
+   "new": "    if already and not in_part:\n        return {k: v for k, v in event.items() if k != \"notes_review\"}\n",
+   "test": "t01",
+   "what": "a dose shown whole to its owner keeps the stored row less its marker"
+  },
+  {
+   "id": "F3",
+   "file": "backend/task_engine.py",
+   "old": "    shown = {k: event[k] for k in OWNER_TIMELINE_KEYS if k in event}   # its marker is not one of them (G-123)\n",
+   "new": "    shown = {k: event[k] for k in OWNER_TIMELINE_KEYS if k in event} if in_part else {\n        k: v for k, v in event.items() if k != \"notes_review\"}\n",
+   "test": "t02",
+   "what": "only an item naming another family's horse is built from the list"
+  },
+  {
+   "id": "F4",
+   "file": "backend/task_engine.py",
+   "old": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"occurred_at\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "new": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"occurred_at\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"payload_snapshot\")\n",
+   "test": "t04",
+   "what": "the list leaves out the dose's word"
+  },
+  {
+   "id": "F5",
+   "file": "backend/task_engine.py",
+   "old": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"occurred_at\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "new": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"occurred_at\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "test": "t04",
+   "what": "the list leaves out the task's id"
+  },
+  {
+   "id": "F6",
+   "file": "backend/task_engine.py",
+   "old": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"occurred_at\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "new": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"occurred_at\", \"subject_horse_ids\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "test": "t04",
+   "what": "the list leaves out who recorded it, so nobody is named"
+  },
+  {
+   "id": "F7",
+   "file": "backend/task_engine.py",
+   "old": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"occurred_at\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "new": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "test": "t04",
+   "what": "the list leaves out when it was recorded, so its day is unknown"
+  },
+  {
+   "id": "F8",
+   "file": "backend/task_engine.py",
+   "old": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"occurred_at\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "new": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"occurred_at\", \"actor_user_id\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "test": "t04",
+   "what": "the list leaves out the item's horses"
+  },
+  {
+   "id": "F9",
+   "file": "backend/task_engine.py",
+   "old": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"occurred_at\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "new": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"occurred_at\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"outcome_word\")\n",
+   "test": "t04",
+   "what": "the list leaves out the title, note and outcome"
+  },
+  {
+   "id": "F10",
+   "file": "backend/core/care_dose_list.py",
+   "old": "        row: Dict[str, Any] = {\"id\": completion_id, \"task_id\": event.get(\"task_id\")}\n",
+   "new": "        row: Dict[str, Any] = {**event, \"id\": completion_id, \"task_id\": event.get(\"task_id\")}\n",
+   "test": "t05",
+   "what": "an owner's dose row is built from the stored event"
+  },
+  {
+   "id": "F11",
+   "file": "backend/task_engine.py",
+   "old": "OWNER_TIMELINE_KEYS = (\"id\", \"event_type\", \"category\", \"task_id\", \"occurred_at\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "new": "OWNER_TIMELINE_KEYS = (\"event_type\", \"category\", \"task_id\", \"occurred_at\", \"subject_horse_ids\", \"actor_user_id\",\n                       \"payload_snapshot\", \"outcome_word\")\n",
+   "test": "t04",
+   "what": "the list leaves out the item's id"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_4e_isolation_engine.py",
+  "backend/tests/test_account_read_follows_active_barn.py",
+  "backend/tests/test_build_next_3d_task_context.py",
+  "backend/tests/test_care_dose_words.py",
+  "backend/tests/test_care_fd27_followups.py",
+  "backend/tests/test_care_legacy_note_review.py",
+  "backend/tests/test_care_lessee_medication_lists.py",
+  "backend/tests/test_care_owner_dose_list.py",
+  "backend/tests/test_care_show_notes.py",
+  "backend/tests/test_ff06_r001_owner_identity_edit.py",
+  "backend/tests/test_ff06_r002_identity_requests.py",
+  "backend/tests/test_ff06_r003_history_filters.py",
+  "backend/tests/test_ff06_r003_history_people.py",
+  "backend/tests/test_ff06_r003_timeline_order.py",
+  "backend/tests/test_incident_care_exception.py",
+  "backend/tests/test_owner_sees_every_care_item.py",
+  "backend/tests/test_owner_side_lessee.py",
+  "backend/tests/test_owner_timeline_keys.py",
+  "backend/tests/test_paywall_read_gate.py",
+  "backend/tests/test_role_scoping_audit_batch3.py",
+  "backend/tests/test_shared_task_notes.py",
+  "backend/tests/test_task_title_scoping.py",
+  "backend/tests/test_turnout_held_exceptions.py"
+ ],
+ "jest_files": []
+}
