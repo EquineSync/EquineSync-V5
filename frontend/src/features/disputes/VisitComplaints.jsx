@@ -15,6 +15,10 @@ const SENT = "Sent. The provider sees it when they open their disputes.";
 // disputes too, but only to a horse-owner account and to someone with billing access: a horse's owner with another role
 // may see neither. `visit` is a row of GET /horses/{id}/provider-visits: its `can_complain` is the server's word on
 // whether this reader can raise one (core offer_visit_complaints), and is absent while disputes are off.
+// FF-46-R008: this is also the row's concern control, with one label whether the row's Service & Payment view is open
+// or closed (approved 24 Dec 2026), and in one place, so a form being written stays when the view opens.
+const RAISE = ["Raise a Concern", "Raise Another Concern"];
+
 export default function VisitComplaints({ visit, disputes }) {
   const [raising, setRaising] = useState(false);
   const [done, setDone] = useState(null);   // the case just raised, as it was answered
@@ -44,7 +48,7 @@ export default function VisitComplaints({ visit, disputes }) {
         {raise && !raising && (
           <button ref={button} type="button" className="mt-2 text-sm underline text-equine-inkMuted"
             onClick={() => { move(into); setRaising(true); setDone(null); }} data-testid={`owner-visit-complain-${visit.id}`}>
-            {cases.length ? "Raise another complaint" : "Raise a complaint"}
+            {RAISE[cases.length ? 1 : 0]}
           </button>
         )}
         {raise && raising && (

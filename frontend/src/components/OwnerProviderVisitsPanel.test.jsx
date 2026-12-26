@@ -153,7 +153,9 @@ test("the bell's link reads again from the same page, so a correction shows at o
   serve(routes.owner_visits);
   fireEvent.click(screen.getByText("Bell"));
   await waitFor(() => expect(screen.queryByTestId(`owner-visit-shared-${row.id}`)).toBeNull());
-  expect(api.get).toHaveBeenCalledTimes(2);
+  // The visits twice, and once (FF-46-R008) whether the first visit's Service & Payment can be read: the same visits
+  // again ask nothing more about it.
+  expect(api.get).toHaveBeenCalledTimes(3);
 });
 
 test("a read that fails after an action says the page may be out of date", async () => {
