@@ -123,6 +123,7 @@ export default function AssistantChat({ autoFocus = true, onClose }) {
   const inputId = useId();
   const leftId = useId();
   const input = useRef(null);
+  const askButton = useRef(null);
   const live = useRef(true);
   // The conversation the next answer belongs to: clearing it (a sealed session) makes a late answer land nowhere.
   const conversation = useRef(0);
@@ -172,7 +173,10 @@ export default function AssistantChat({ autoFocus = true, onClose }) {
     } finally {
       if (live.current && mine === conversation.current) {
         setSending(false);
-        input.current?.focus();
+        // Ask is disabled while a question is out, and the focus goes with it: back to the box for the next one. A
+        // person who has moved on, on the page beside the chat or in a report's note, is left where they are.
+        const at = document.activeElement;
+        if (at === document.body || at === askButton.current) input.current?.focus();
       }
     }
   };
@@ -238,7 +242,7 @@ export default function AssistantChat({ autoFocus = true, onClose }) {
           aria-describedby={leftId} placeholder="Ask a question" className="input-luxe w-full" data-testid="assistant-question" />
         <div className="mt-2 flex items-center justify-between gap-3">
           <span id={leftId} className="text-sm text-equine-inkMuted" data-testid="assistant-left">{left}</span>
-          <button type="submit" disabled={sending || blocked || withdrawing || !draft.trim()} data-testid="assistant-ask"
+          <button type="submit" ref={askButton} disabled={sending || blocked || withdrawing || !draft.trim()} data-testid="assistant-ask"
             className={`btn-primary text-sm ${FOCUS}`}>
             {sending ? ASKING : ASK_LABEL}
           </button>

@@ -202,6 +202,37 @@ test("a chat that throws while drawing an answer says so in the panel, and the p
   }
 });
 
+test("an answer that lands while the person works on the page leaves them there, drawn or not", async () => {
+  answers(yes);
+  const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+  let drawn;
+  try {
+    shell({ desktop: true });
+    fireEvent.click(await screen.findByRole("button", { name: OPEN_CHAT_LABEL }));
+    const elsewhere = screen.getByRole("button", { name: "On the page" });
+    const askThenMoveOn = async (beforeItLands = () => {}) => {
+      let land;
+      api.post.mockReturnValue(new Promise((resolve) => { land = resolve; }));
+      fireEvent.change(screen.getByTestId("assistant-question"), { target: { value: "When is Daisy fed?" } });
+      fireEvent.click(screen.getByTestId("assistant-ask"));
+      act(() => { elsewhere.focus(); });
+      beforeItLands();
+      await act(async () => { land({ data: { answer: "Daisy eats at seven.", sources: [] } }); });
+    };
+    await askThenMoveOn();
+    expect(screen.getByTestId("assistant-turn-assistant")).toBeInTheDocument();
+    expect(elsewhere).toHaveFocus();
+    await askThenMoveOn(() => {
+      drawn = jest.spyOn(conversation, "sourceLinks").mockImplementation(() => { throw new Error("an answer the chat cannot draw"); });
+    });
+    expect(screen.getByTestId("assistant-problem")).toBeInTheDocument();
+    expect(elsewhere).toHaveFocus();
+  } finally {
+    drawn?.mockRestore();
+    logged.mockRestore();
+  }
+});
+
 test("a screen that never shows the button closes the panel, which stays closed after", async () => {
   answers(yes);
   shell({ desktop: true });

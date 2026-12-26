@@ -181,6 +181,19 @@ test("focus goes back to the question box after each answer", async () => {
   expect(screen.getByTestId("assistant-question")).toHaveFocus();
 });
 
+test("focus goes back to the question box where the browser dropped it with the disabled Ask button", async () => {
+  open();
+  await screen.findByText("30 questions left today.");
+  let land;
+  api.post.mockImplementationOnce(() => new Promise((resolve) => { land = resolve; }));
+  await askFromTheButton("When is Daisy fed?");
+  // jsdom leaves the focus on the disabled button, and some browsers do not: put it where they do, on the body.
+  act(() => { screen.getByTestId("assistant-question").focus(); document.activeElement.blur(); });
+  expect(document.body).toHaveFocus();
+  await act(async () => { land(answer("Daisy is fed at 7.")); });
+  expect(screen.getByTestId("assistant-question")).toHaveFocus();
+});
+
 test("an answer that came back empty says so, not that there is no connection, and counts the question", async () => {
   open();
   await screen.findByText("30 questions left today.");
