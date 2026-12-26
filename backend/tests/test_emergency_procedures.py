@@ -325,3 +325,60 @@ def test_the_instructions_need_no_new_redaction():
         redacted = hlg.redact_horse({"emergency_vet_authorization": row}, [key])["emergency_vet_authorization"]
         assert {k: redacted[k] for k in ("euthanasia_wait_minutes", "aftercare_plan", "other_instructions")} == \
             {k: row[k] for k in ("euthanasia_wait_minutes", "aftercare_plan", "other_instructions")}, key
+
+
+# --- a save that races another (the lead's 8061578772 on #1588) --------------------------------------------------
+
+RACED = "This horse's record changed. Reload and try again."
+
+
+def _race(monkeypatch, world, change):
+    """Land another save in the window between the route's read and its write: just before the route's guarded write,
+    the competing change is written to the horse on the app's own database."""
+    from core import care_editor_commands
+
+    original = care_editor_commands.update_one
+
+    async def racing(db, collection, query, updates, **kwargs):
+        if collection == "horses" and query.get("id") == world["hid"]:
+            await db.horses.update_one({"id": world["hid"]}, change)
+        return await original(db, collection, query, updates, **kwargs)
+
+    monkeypatch.setattr(care_editor_commands, "update_one", racing)
+
+
+@pytest.mark.parametrize("field,theirs", [
+    ("aftercare_plan", "Bury her at the farm."),
+    ("euthanasia_wait_minutes", 30),
+    ("approved_vets", [{"name": "Dr Ada Hart", "practice": "Hart Equine", "phone": "555-0100"}]),
+])
+def test_a_save_that_races_another_is_refused_and_the_other_save_stands(client, world, on, monkeypatch, field, theirs):
+    """Save A leaves the item out, so it would copy what it read; save B changes the item after A read. A is refused
+    with the record's own 409, B's change stays, and nothing of A is stored."""
+    assert _put(client, world, {**BODY, **ITEMS}).status_code == 200
+    _race(monkeypatch, world, {"$set": {f"emergency_vet_authorization.{field}": theirs}})
+    raced = _put(client, world, {**BODY, "max_amount": 900})
+    assert raced.status_code == 409, raced.text
+    assert raced.json()["detail"] == RACED
+    stored = _stored(world)
+    assert stored[field] == theirs and stored["max_amount"] == 2500
+
+
+def test_a_first_save_that_races_another_first_save_is_refused(client, world, on, monkeypatch):
+    world["db"].horses.update_one({"id": world["hid"]}, {"$unset": {"emergency_vet_authorization": ""}})
+    theirs = {**BODY, "max_amount": 700, "updated_at": "2026-12-25T00:00:00Z", "aftercare_plan": "Theirs."}
+    _race(monkeypatch, world, {"$set": {"emergency_vet_authorization": theirs}})
+    raced = _put(client, world, {**BODY, **ITEMS})
+    assert raced.status_code == 409, raced.text
+    assert raced.json()["detail"] == RACED
+    assert _stored(world) == theirs
+
+
+@pytest.mark.parametrize("none", ["absent", "null"])
+def test_a_save_with_no_record_stored_still_saves(client, world, on, none):
+    """With nothing stored, the field absent or cleared to null, an unraced save goes through."""
+    change = {"$unset": {"emergency_vet_authorization": ""}} if none == "absent" else {"$set": {"emergency_vet_authorization": None}}
+    world["db"].horses.update_one({"id": world["hid"]}, change)
+    put = _put(client, world, {**BODY, **ITEMS})
+    assert put.status_code == 200, put.text
+    assert _stored(world)["aftercare_plan"] == ITEMS["aftercare_plan"]
