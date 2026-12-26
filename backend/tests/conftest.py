@@ -137,6 +137,7 @@ TEST_ENV_DEFAULTS = {
     "DISABLE_HANDOVER_NOTICE_RETRY": "true",
     "DISABLE_LESSON_NOTICE_RETRY": "true",
     "DISABLE_SAFEGUARDING_DECISION_RETRY": "true",  # recovery tests drive each pass explicitly
+    "DISABLE_ESTIMATE_EXPIRY": "true",  # same: estimate expiry tests run the sweep themselves
     "DISABLE_GROUP_WAITLIST_RETRY": "true",
     "DISABLE_CALENDAR_LINK_EXPIRY": "true",  # tests drive expiry with their own clock
     # Inline AI originals now require explicit encrypted custody before dispatch.
