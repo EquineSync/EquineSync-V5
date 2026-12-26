@@ -939,6 +939,11 @@ class TaskEngine:
              "voided": {"$ne": True}, **care_task_outcomes.canonical_filter()}, {"_id": 0},
         )
         completion = self._build_completion_doc(task_id, body, user, tenant_id, barn_id)
+        # FF-09-R003 / C3: the record keeps the instruction versions in force as it is written. Compared with nothing
+        # and never a reason to refuse (Care and Safety review, 24 Dec 2026); the request is unchanged.
+        from core import care_instruction_versions_seen
+        completion[care_instruction_versions_seen.FIELD] = await care_instruction_versions_seen.read(
+            self.db, task, barn_id)
         stays_open = honest and care_task_outcomes.leaves_open(body.outcome)
         if stays_open:
             completion[care_task_outcomes.PROGRESS_FIELD] = True
