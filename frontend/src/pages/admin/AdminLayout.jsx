@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Outlet, Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { BirthdateGate } from "../../components/BirthdateRequiredStep";
@@ -12,6 +12,7 @@ import StepUpDialog from "./StepUpDialog";
 import { SIGN_IN_AGAIN_CODES, privilegedSessionCode, signInAgainText } from "../../lib/privilegedSession";
 import MfaCard from "../../components/MfaCard";
 import PageBoundary from "../../components/PageBoundary";
+import SupportSessionBanner, { SupportSubjectContext } from "./SupportSessionBanner";
 
 /**
  * Admin-1 — outer shell for the /admin/* namespace.
@@ -33,6 +34,9 @@ import PageBoundary from "../../components/PageBoundary";
  * it as what it is (Codex N-420-01): a process-local observation with a time,
  * not a switch. Each fail-closed operation checks its own audit write when it
  * runs; a failed health read is an unknown, not an audit failure.
+ *
+ * FF-42-R004: the same poll carries when this privileged session ends (`session`, from the server's row), which
+ * the support banner shows on every admin page with an End Session button.
  */
 const AUDIT_HEALTH_POLL_MS = 60000;
 
@@ -148,24 +152,45 @@ function useReauthenticate(logout) {
 }
 
 function useAuditHealth(enabled) {
-  const [health, setHealth] = useState({ audit: null, observedAt: null, readFailedAt: null });
+  const [health, setHealth] = useState({ audit: null, session: null, checking: false, ended: false, observedAt: null, readFailedAt: null });
+  const readNow = useRef(null);
   useEffect(() => {
     if (!enabled) return undefined;
     let alive = true;
     const read = async () => {
       try {
         const r = await api.get("/admin/portal/health");
-        if (alive) setHealth({ audit: r?.data?.audit || null, observedAt: new Date().toISOString(), readFailedAt: null });
-      } catch {
+        if (alive) setHealth({ audit: r?.data?.audit || null, session: r?.data?.session || null, checking: false, ended: false,
+                               observedAt: new Date().toISOString(), readFailedAt: null });
+      } catch (err) {
         // Not an audit failure: the health read itself failed. Keep the last
-        // observation and say that it is stale.
-        if (alive) setHealth((h) => ({ ...h, readFailedAt: new Date().toISOString() }));
+        // observation and say that it is stale. A 403 is the server refusing
+        // this sign-in's privileged session (FF-42-R004): the session has ended,
+        // so its end time is not shown again.
+        const refused = err?.response?.status === 403;
+        if (alive) setHealth((h) => ({ ...h, readFailedAt: new Date().toISOString(), ended: h.ended || refused,
+                                       session: refused ? null : h.session, checking: refused ? false : h.checking }));
       }
     };
+    readNow.current = read;
     read();
     const t = setInterval(read, AUDIT_HEALTH_POLL_MS);
-    return () => { alive = false; clearInterval(t); };
+    return () => { alive = false; readNow.current = null; clearInterval(t); };
   }, [enabled]);
+  // FF-42-R004: when the server's end time comes, ask the server again instead of leaving a past time up. Activity
+  // may have moved the time on; the answer shows the new time, or the refusal ends the session.
+  const expiresAt = health.session?.expires_at || null;
+  useEffect(() => {
+    if (!expiresAt) return undefined;
+    const due = () => {
+      setHealth((h) => (h.session?.expires_at === expiresAt ? { ...h, checking: true } : h));
+      if (readNow.current) readNow.current();
+    };
+    const wait = Date.parse(expiresAt) - Date.now();
+    if (!(wait > 0)) { due(); return undefined; }
+    const t = setTimeout(due, Math.min(wait, 2147483647));
+    return () => clearTimeout(t);
+  }, [expiresAt]);
   return health;
 }
 
@@ -232,6 +257,7 @@ function AdminPortalLayout() {
   const initial = user?.privileged_session && user.privileged_session.ok === false ? user.privileged_session.code : null;
   const code = signal || initial;
   const health = useAuditHealth(Boolean(user) && isPlatformAdmin(user) && !code);
+  const [subject, setSubject] = useState(null);
 
   if (loading) {
     return (
@@ -275,9 +301,14 @@ function AdminPortalLayout() {
       <AdminSidebar user={user} />
       <div className="flex-1 flex flex-col min-w-0">
         <AdminTopbar user={user} />
+        <SupportSessionBanner pathname={location.pathname} session={health.session} readFailedAt={health.readFailedAt}
+                              checking={health.checking} ended={health.ended}
+                              subject={subject} onEndSession={reauth.signInAgain} busy={reauth.busy} error={reauth.error} />
         <AuditDegradedBanner audit={health.audit} observedAt={health.observedAt} readFailedAt={health.readFailedAt} />
         <main className="flex-1 overflow-y-auto p-6 md:p-8" data-testid="admin-content">
-          <PageBoundary><Outlet /></PageBoundary>
+          <SupportSubjectContext.Provider value={setSubject}>
+            <PageBoundary><Outlet /></PageBoundary>
+          </SupportSubjectContext.Provider>
         </main>
       </div>
     </div>

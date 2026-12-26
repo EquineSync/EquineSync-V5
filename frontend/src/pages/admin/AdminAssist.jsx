@@ -7,6 +7,7 @@ import { api } from "../../lib/api";
 import { READ_WORDS, adminReadError, detailText } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import { canSeeAdminSection } from "../../lib/permissions";
+import { useSupportSubject } from "./SupportSessionBanner";
 
 // FD-2026-09-09-31 — Assist: an EquineSync employee (a platform "Admin",
 // distinct from a client's "Barn Admin") reaches any account, any horse, or
@@ -114,7 +115,9 @@ export default function AdminAssist() {
     setNeeded(null);
     try {
       const r = await api.get(`/admin/portal/assist/${kind}/${encodeURIComponent(targetId.trim())}`, { ...editor.requestConfig, headers: assistHeaders(reason, caseRef) });
-      if(current() && attempt===generation.current)setView({ kind, id: targetId.trim(), data: r.data });
+      // The reason and reference sent with this read stay with it: the support banner names them, and a later
+      // edit to the boxes is not what this read was opened for.
+      if(current() && attempt===generation.current)setView({ kind, id: targetId.trim(), data: r.data, reason: reason.trim(), caseRef: caseRef.trim() });
     } catch (err) {
       if(!current() || attempt!==generation.current)return;
       const detail = err?.response?.data?.detail;
@@ -134,6 +137,10 @@ export default function AdminAssist() {
   };
 
   const pick = (row) => { setKind("accounts"); setTargetId(row.id); };
+
+  // FF-42-R004: an account opened here is one person, so the support banner names them and the reason given.
+  const person = view && view.kind === "accounts" ? (view.data?.user || {}) : null;
+  useSupportSubject(person ? { name: person.full_name || person.email || view.id, reason: view.reason, caseRef: view.caseRef } : null);
 
   return (
     <div className="space-y-4" data-testid="admin-assist-page">
