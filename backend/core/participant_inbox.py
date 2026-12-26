@@ -32,6 +32,11 @@ MAX_MESSAGE_ID = 256
 MAX_CREATED_AT = 128
 MAX_CURSOR = 4096
 
+# G-096: a service provider's message about a horse, and an owner's question to a visit's provider. Like every row
+# here they read only for someone they name, past the guardian rules (authorize_row), never by barn or role. They can't
+# be replied to here: replies hold any row with a horse (core/participant_replies.authority). And Block isn't offered
+# on a provider's message (core/contact_block_routes).
+PROVIDER_VISIBILITY = 'provider'
 HELD_CLASSES = ('announcement_id', 'broadcast_id', 'group_message_id',
                 'protected_report_id', 'safeguarding_report_id', 'formal_notice_id')
 
@@ -60,6 +65,19 @@ def audience(row):
     return set(participants + guardians + [sender] + ([recipient] if recipient else []))
 
 
+def provider_sent(row):
+    """G-096: a service provider's own message, as core/provider_messaging.send_provider_message stores it. Only that
+    writer sets provider_message: a client choosing visibility "provider" (POST /messages) makes no row this."""
+    return row.get('visibility') == PROVIDER_VISIBILITY and row.get('provider_message') is True
+
+
+def provider_row(row):
+    """G-096: a provider's own message, or an owner's question to a visit's provider, as
+    core/provider_service_closure.ask_question stores it (provider_visit_id: only that writer sets it on a message)."""
+    visit = row.get('provider_visit_id')
+    return provider_sent(row) or (row.get('visibility') == PROVIDER_VISIBILITY and isinstance(visit, str) and bool(visit))
+
+
 def ordinary(row):
     return (isinstance(row.get('id'), str) and 1 <= len(row['id']) <= MAX_MESSAGE_ID
             and isinstance(row.get('created_at'), str) and 1 <= len(row['created_at']) <= MAX_CREATED_AT
@@ -67,7 +85,7 @@ def ordinary(row):
             and all(row.get(key) is None or isinstance(row[key], str) for key in ('status', 'visibility', 'communication_class', 'message_class', 'message_type'))
             and not row.get('to_role') and not row.get('deleted_at')
             and row.get('status') not in {'deleted', 'discarded', 'draft'}
-            and row.get('visibility') in {None, '', 'staff_only', 'owner_visible', 'parent_visible', 'private', 'direct'}
+            and (row.get('visibility') in {None, '', 'staff_only', 'owner_visible', 'parent_visible', 'private', 'direct'} or provider_row(row))
             and all(row.get(key) in {None, '', 'ordinary', 'ordinary_addressed', 'direct'} for key in ('communication_class', 'message_class', 'message_type'))
             and not any(row.get(key) for key in HELD_CLASSES))
 
