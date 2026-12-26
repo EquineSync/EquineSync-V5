@@ -203,9 +203,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await updates.update_options(db, user, horse_id, date, cursor)
 
     @router.get("/training-work/{work_id}/owner-update/preview")
-    async def update_preview(work_id: str, user=Depends(get_current_user)):
+    async def update_preview(work_id: str, user=Depends(get_current_user), goals: Optional[Literal["shown"]] = None):
         _on()
-        return await updates.preview(db, user, work_id)
+        # FF-13-R009: goals=shown is sent by an app that shows the goal line; an older app's preview has none
+        return await updates.preview(db, user, work_id, goals_shown=goals == "shown")
 
     @router.post("/training-work/{work_id}/owner-update")
     async def update_publish(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
@@ -240,6 +241,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/training-work/{work_id}/goals")
     async def link_goals(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         return await _work_step("training_work.goals_linked", updates.link_goals, work_id, request, body, user)
+
+    # FF-13-R009: the practice items this session's trainer keeps, for linking to the session.
+    @router.get("/training-work/{work_id}/practice-options")
+    async def practice_options(work_id: str, user=Depends(get_current_user)):
+        _on()
+        return await updates.practice_options(db, user, work_id)
 
     # FF-13-R002: a horse's week side by side, with no workload verdict.
     @router.get("/horses/{horse_id}/training-week")

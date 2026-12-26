@@ -46,3 +46,12 @@ test("a mismatched audience, version or selected text yields no actionable previ
   await waitFor(() => expect(screen.queryByText("The preview could not be loaded.")).toBeInTheDocument());
   expect(screen.queryByText("Unconfirmed")).toBeNull();
 });
+test("R009 an owner's update shows its published training goals, and one without them shows no line", async () => {
+  const row = (id, extra) => ({ id, horse_id: horseId, date: day, text: `Update ${id}`, delivery: { state: "published" }, ...extra });
+  api.get.mockResolvedValue({ data: { horse_id: horseId, items: [row("u1", { goals: ["Lengthen stride", "Balance"] }),
+    row("u2", { goals: [] }), row("u3", {})] } });
+  render(<TrainingProgramOwnerUpdates horseId={horseId} />);
+  expect(await screen.findByText("Training goals: Lengthen stride · Balance")).toBeVisible();
+  expect(screen.getAllByText(/Training goals/)).toHaveLength(1);
+  expect(screen.getByText("Update u3")).toBeVisible();
+});

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect } from "react";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
-import { Cadence, ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
+import { Cadence, goalLine, ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
 
 export default function TrainingProgramOwnerUpdates({ horseId, silentInitialRefusal = false, refreshVersion = 0 }) {
   const load = useCallback(async config => {
@@ -44,6 +44,7 @@ export default function TrainingProgramOwnerUpdates({ horseId, silentInitialRefu
         {row.corrected === true && <span>Revision {row.revision}</span>}
       </div>
       <p className="whitespace-pre-wrap">{row.text}</p>
+      {goalLine(row.goals) && <p>Training goals: {goalLine(row.goals)}</p>}
       {row.changed_since_shared === true && <p>The session has changed since this update was shared.</p>}
       <Cadence value={row.cadence} />
       {row.delivery?.visible_in_app === true && <p>Visible in EquineSync.</p>}

@@ -56,6 +56,20 @@ test("R006 opens an accepted completion from the horse's Training tab and previe
   expect(screen.queryByText("owner-id")).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
+test("R009 the preview shows the training goals that will be published with the text", async () => {
+  preview.mockResolvedValue({ data: { ...shown, goals: ["Lengthen stride"] } });
+  page();
+  fireEvent.click(await viewButton());
+  expect(await screen.findByText("Training goals shown with it: Lengthen stride")).toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledWith("/training-work/tpw_a/owner-update/preview",
+    expect.objectContaining({ params: expect.objectContaining({ goals: "shown" }) }));
+});
+test("R009 a preview without training goals shows no goal line", async () => {
+  page();
+  fireEvent.click(await viewButton());
+  expect(await screen.findByText(shown.text)).toBeInTheDocument();
+  expect(screen.queryByText(/Training goals/)).toBeNull();
+});
 test("R006 only the chosen horse's accepted, unpublished, current session can offer a preview", async () => {
   eligible = () => [];
   queue.mockResolvedValue(settled({ ...work, horse_id: "other" }, { ...work, slot: 3, completion: { brief_update: { state: "declined" } } },
@@ -175,9 +189,9 @@ test("R006 a changed preview requires a fresh deliberate publish even when the a
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   const [first, second] = api.post.mock.calls;
   expect(first[0]).toBe(publishPath);
-  expect(first[1]).toEqual({ request_id: expect.any(String), preview_version: shown.preview_version });
+  expect(first[1]).toEqual({ request_id: expect.any(String), preview_version: shown.preview_version, goals_shown: true });
   expect(second[0]).toBe(publishPath);
-  expect(second[1]).toEqual({ request_id: expect.any(String), preview_version: fresh.preview_version });
+  expect(second[1]).toEqual({ request_id: expect.any(String), preview_version: fresh.preview_version, goals_shown: true });
   expect(second[1].request_id).not.toBe(first[1].request_id);
 });
 
@@ -247,7 +261,7 @@ test("R006 an unconfirmed publish retries the exact scoped action and focuses th
   fireEvent.click(retry);
   expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
   const [first, second] = api.post.mock.calls;
-  expect(first).toEqual([publishPath, { request_id: expect.any(String), preview_version: shown.preview_version },
+  expect(first).toEqual([publishPath, { request_id: expect.any(String), preview_version: shown.preview_version, goals_shown: true },
     expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" })]);
   expect(second).toEqual(first);
   expect(api.post).toHaveBeenCalledTimes(2);
@@ -360,7 +374,7 @@ test.each([["two returned enrollments", false], ["a limited list without its sib
     fireEvent.click(within(panel).getByRole("button", { name: "Publish update" }));
     expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
     expect(api.post.mock.calls.map(([url, body]) => [url, body])).toEqual([
-      ["/training-work/tpw_b/owner-update", { request_id: expect.any(String), preview_version: "jump-digest" }],
+      ["/training-work/tpw_b/owner-update", { request_id: expect.any(String), preview_version: "jump-digest", goals_shown: true }],
     ]);
     await waitFor(() => expect(screen.queryByRole("button", { name: /enr-jumping/i })).toBeNull());
   });
@@ -397,7 +411,7 @@ test("R006 a lost result on returning to Training recovers the same approved com
   expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
   const [original, recovered] = api.post.mock.calls;
   expect(original[0]).toBe(publishPath);
-  expect(original[1]).toEqual({ preview_version: shown.preview_version, request_id: expect.any(String) });
+  expect(original[1]).toEqual({ preview_version: shown.preview_version, request_id: expect.any(String), goals_shown: true });
   expect(recovered).toEqual(original);
   expect(api.post).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("button", { name: /preview update for session 2/i })).toBeNull();
@@ -452,7 +466,7 @@ test.each([
     expect(await within(chooser).findByText(shown.text)).toBeVisible();
     fireEvent.click(within(chooser).getByRole("button", { name: "Publish update" }));
     expect(api.post).toHaveBeenCalledWith(publishPath,
-      { preview_version: shown.preview_version, request_id: expect.any(String) }, expect.any(Object));
+      { preview_version: shown.preview_version, request_id: expect.any(String), goals_shown: true }, expect.any(Object));
   }
 
   const actor = { _expectedUser: "viewer", _expectedBarn: "barn" };
@@ -519,7 +533,7 @@ test("R006 a returning Training visit waits for authorized choices before showin
   fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
   fireEvent.click(await screen.findByRole("button", { name: "Retry publication" }));
   const [original, retry] = api.post.mock.calls;
-  expect(original).toEqual([publishPath, { request_id: expect.any(String), preview_version: shown.preview_version },
+  expect(original).toEqual([publishPath, { request_id: expect.any(String), preview_version: shown.preview_version, goals_shown: true },
     expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" })]);
   expect(retry).toEqual(original);
   fireEvent.click(screen.getByRole("button", { name: "Feed" }));
@@ -557,7 +571,7 @@ test("R006 a returning Training visit waits for authorized choices before showin
   expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
   const [url, body, config] = api.post.mock.calls[2];
   expect(url).toBe(publishPath);
-  expect(body).toEqual({ preview_version: fresh.preview_version, request_id: expect.any(String) });
+  expect(body).toEqual({ preview_version: fresh.preview_version, request_id: expect.any(String), goals_shown: true });
   expect(body.request_id).not.toBe(original[1].request_id);
   expect(config).toMatchObject({ _expectedUser: "viewer", _expectedBarn: "barn" });
 });
@@ -652,7 +666,7 @@ test("R006 a confirmed receipt survives its chooser refresh but waits for access
   expectReceiptHidden();
   for (const [config] of choices.mock.calls) expect(config).toMatchObject({ _expectedUser: "viewer", _expectedBarn: "barn" });
   expect(choices.mock.calls.map(([config]) => config.params?.date)).toEqual([undefined, day, day, day, day]);
-  expect(api.post.mock.calls).toEqual([[publishPath, { preview_version: shown.preview_version, request_id: expect.any(String) },
+  expect(api.post.mock.calls).toEqual([[publishPath, { preview_version: shown.preview_version, request_id: expect.any(String), goals_shown: true },
     expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" })]]);
 });
 
@@ -671,7 +685,7 @@ test("R006 a returning Training visit reports an excluded exact retry after its 
   fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
   fireEvent.click(await screen.findByRole("button", { name: "Retry publication" }));
   const [original, retry] = api.post.mock.calls;
-  expect(original).toEqual([publishPath, { request_id: expect.any(String), preview_version: shown.preview_version },
+  expect(original).toEqual([publishPath, { request_id: expect.any(String), preview_version: shown.preview_version, goals_shown: true },
     expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" })]);
   expect(retry).toEqual(original);
   fireEvent.click(screen.getByRole("button", { name: "Feed" }));
