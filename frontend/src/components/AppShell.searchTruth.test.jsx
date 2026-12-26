@@ -8,6 +8,8 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ loading: false, u
 jest.mock("./Sidebar", () => () => <aside>Sidebar</aside>);
 jest.mock("./ProfileMenu", () => () => <button>Profile menu</button>);
 jest.mock("./NotificationsBell", () => () => <button>Notifications</button>);
+// The in-app AI assistant reads whether the account may use it; these tests count the search's own reads.
+jest.mock("./assistant", () => ({ AssistantProvider: ({ children }) => children, AssistantDock: () => null }));
 jest.mock("./MissingAgesPrompt", () => () => null);
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), put: jest.fn(), delete: jest.fn() },
   // Explicit confirmed synthetic authority for this existing role/navigation fixture.

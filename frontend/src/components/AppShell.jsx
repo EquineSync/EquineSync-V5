@@ -27,6 +27,7 @@ import GuardianTermsPrompt from "./GuardianTermsPrompt";
 import GuardianJoinAsks from "./GuardianJoinAsks";
 import LookFirstChoice, { holdsLookChoice } from "./LookFirstChoice";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
+import { AssistantDock, AssistantProvider } from "./assistant";
 
 const MIN_SEARCH_LENGTH = 2;
 // FF-01-R004 (lead, 22 Nov 2026, RQ4): 3 per category and 8 records in all, so one category never hides the rest.
@@ -528,6 +529,7 @@ export default function AppShell() {
 
   return (
     <LookContext.Provider value={look}>
+    <AssistantProvider>
     <Sheet open={open && !desktop} onOpenChange={setOpen}>
     <div className="flex h-screen bg-equine-black text-equine-ivory">
       {desktop ? <Sidebar /> : (
@@ -696,8 +698,10 @@ export default function AppShell() {
         )}
 
       </div>
+      <AssistantDock desktop={desktop} />
     </div>
     </Sheet>
+    </AssistantProvider>
     </LookContext.Provider>
   );
 }
