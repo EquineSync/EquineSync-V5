@@ -52,14 +52,14 @@ def honest(monkeypatch):
     monkeypatch.setenv(outcomes.ENV, "1")
 
 
-def _complete(db, ccid, outcome="done", **body):
+def _complete(db, ccid, outcome="done", task="task-feed", **body):
     return asyncio.run(TaskEngine(db).complete_task(
-        "task-feed", CompleteBody(client_completion_id=ccid, outcome=outcome, **body), GROOM))
+        task, CompleteBody(client_completion_id=ccid, outcome=outcome, **body), GROOM))
 
 
-def _void(db, **ids):
+def _void(db, task="task-feed", **ids):
     try:
-        return asyncio.run(TaskEngine(db).void_completion("task-feed", "Recorded on the wrong horse", GROOM, **ids))
+        return asyncio.run(TaskEngine(db).void_completion(task, "Recorded on the wrong horse", GROOM, **ids))
     except HTTPException as error:
         return error
 
@@ -225,31 +225,67 @@ def _partial_then_done(db):
     return _complete(db, "groom-feed-0012", "done")["completion"]
 
 
+def _both_records(db):
+    """The partial and the closing record as stored, so a test can see that a void changed neither."""
+    return [dict(_completion(db, ccid)) for ccid in ("groom-feed-0011", "groom-feed-0012")]
+
+
 def test_a_resent_void_with_its_void_id_withdraws_nothing_more(honest):
     db = _seeded_db()
     closing = _partial_then_done(db)
     first = _void(db, client_void_id="void-feed-0001")
     assert first["voided_completion_id"] == closing["id"]
-    status = _task(db)["status"]
+    status, records = _task(db)["status"], _both_records(db)
 
     resent = _void(db, client_void_id="void-feed-0001")
 
     assert not isinstance(resent, HTTPException), resent.detail
     assert resent["voided_completion_id"] == closing["id"] and resent.get("deduped") is True
     assert _completion(db, "groom-feed-0011").get("voided") is not True   # the partial still stands
+    assert _both_records(db) == records
     assert _task(db)["status"] == status == outcomes.OPEN_STATUS
+
+
+def test_a_void_resent_twice_withdraws_nothing_either_time(honest):
+    db = _seeded_db()
+    closing = _partial_then_done(db)
+    _void(db, client_void_id="void-feed-0002")
+    records = _both_records(db)
+
+    answers = [_void(db, client_void_id="void-feed-0002") for _ in range(2)]
+
+    assert [None if isinstance(a, HTTPException) else (a["voided_completion_id"], a.get("deduped")) for a in answers] \
+        == [(closing["id"], True)] * 2
+    assert _both_records(db) == records
 
 
 def test_a_void_naming_a_record_already_withdrawn_withdraws_nothing(honest):
     db = _seeded_db()
     closing = _partial_then_done(db)
     assert _void(db, expected_completion_id=closing["id"])["voided_completion_id"] == closing["id"]
+    status, records = _task(db)["status"], _both_records(db)
 
     resent = _void(db, expected_completion_id=closing["id"])
 
     assert isinstance(resent, HTTPException), resent
     assert (resent.status_code, resent.detail) == (404, "No active completion to void")
     assert _completion(db, "groom-feed-0011").get("voided") is not True
+    assert _both_records(db) == records   # neither record changed
+    assert _task(db)["status"] == status
+
+
+def test_guard_a_void_id_used_on_another_task_withdraws_that_tasks_record(honest):
+    """Passes on main. Catches a void-id lookup that leaves out the task, so one task's void answers for another."""
+    db = _seeded_db()
+    _complete(db, "groom-feed-0021", "done")
+    _void(db, client_void_id="void-shared-0001")
+    other = _complete(db, "groom-plain-0021", "done", task="task-custom-plain")["completion"]
+
+    answer = _void(db, task="task-custom-plain", client_void_id="void-shared-0001")
+
+    assert not isinstance(answer, HTTPException), answer.detail
+    assert answer["voided_completion_id"] == other["id"] and not answer.get("deduped")
+    assert _completion(db, "groom-plain-0021")["voided"] is True
 
 
 def test_guard_a_void_naming_the_live_record_withdraws_it(honest):
