@@ -175,7 +175,7 @@ export default function AgreeTerms({ held = false, onAgreed }) {
             <div className="text-equine-clay font-medium">{error.words}</div>
             {error.next && (
               // A plain link, so the browser fetches the page again.
-              <a href={error.next} className="mt-2 inline-block text-equine-ink underline" data-testid="agree-error-next">Reload this page</a>
+              <a href={error.next} className="mt-2 inline-block text-equine-ink underline" data-testid="agree-error-next">Reload This Page</a>
             )}
           </div>
         )}
