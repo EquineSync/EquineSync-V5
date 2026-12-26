@@ -20,14 +20,17 @@ from pymongo.errors import DuplicateKeyError
 from core import care_task_outcomes as outcomes
 from task_engine import CompleteBody, TaskEngine
 
-from .test_community_help import GROOM, _seeded_db
+from .test_community_help import GROOM, MANAGER, _seeded_db
 
 CLOSING = ("task.completed", "task.skipped", outcomes.PARTIAL_EVENT)
 
 
 @pytest.fixture(autouse=True)
 def mongo_keys(monkeypatch):
-    """The fake refuses what Mongo refuses here: a second row with one _id, and a second closing completion."""
+    """The fake refuses what Mongo refuses here: a second row with one _id, a second completion with one task's
+    client_completion_id, and a second closing completion; and it sets a dotted path as Mongo does. The outcome
+    switch is off unless a test sets it."""
+    monkeypatch.delenv(outcomes.ENV, raising=False)
     coll = type(_seeded_db().task_events)
     real_insert = coll.insert_one
 
@@ -37,14 +40,33 @@ def mongo_keys(monkeypatch):
     async def insert_one(self, doc, session=None):
         if "_id" in doc and any(r.get("_id") == doc["_id"] for r in self.rows):
             raise DuplicateKeyError("E11000 duplicate key error index: _id_")
+        key = (doc.get("task_id"), doc.get("client_completion_id"))
+        if self.name == "task_completions" and any((r.get("task_id"), r.get("client_completion_id")) == key
+                                                   for r in self.rows):
+            raise DuplicateKeyError("E11000 duplicate key error index: task_id_1_client_completion_id_1")
         claim = doc.get(outcomes.CLAIM_FIELD)
         if self.name == "task_completions" and claim is not None and any(
                 r.get(outcomes.CLAIM_FIELD) == claim and r.get("barn_id") == doc.get("barn_id") for r in self.rows):
             raise DuplicateKeyError("E11000 duplicate key: " + outcomes.CLAIM_INDEX)
         return await real_insert(self, doc, session=session)
 
+    real_apply = coll._apply
+
+    def _apply(self, row, update):
+        """$set of a dotted path writes into the nested document, as Mongo does."""
+        flat = {k: v for k, v in (update.get("$set") or {}).items() if "." not in k}
+        for path, value in (update.get("$set") or {}).items():
+            if "." in path:
+                *parents, leaf = path.split(".")
+                node = row
+                for part in parents:
+                    node = node.setdefault(part, {})
+                node[leaf] = value
+        real_apply(self, row, {**update, "$set": flat})
+
     monkeypatch.setattr(coll, "create_index", create_index, raising=False)
     monkeypatch.setattr(coll, "insert_one", insert_one)
+    monkeypatch.setattr(coll, "_apply", _apply)
 
 
 @pytest.fixture
@@ -75,6 +97,11 @@ def _completion(db, ccid):
 def _events(db):
     return [(e["event_type"], e.get("_id"), e["payload_snapshot"].get("completion_id"))
             for e in db.task_events.rows if e.get("task_id") == "task-feed" and e["event_type"] in CLOSING]
+
+
+def _void_events(db, task="task-feed"):
+    return [(e.get("_id"), e["payload_snapshot"].get("voided_completion_id"))
+            for e in db.task_events.rows if e.get("task_id") == task and e["event_type"] == "task.voided"]
 
 
 def _fails_once(monkeypatch, coll, method, matches):
@@ -220,6 +247,52 @@ def test_guard_the_first_attempt_still_answers_when_a_resend_wrote_its_event_fir
     assert len(_events(db)) == 1
 
 
+@pytest.mark.parametrize("switch_on", [False, True])
+def test_a_resend_that_loses_the_insert_race_still_finishes_the_record(monkeypatch, switch_on):
+    """The resend passes the lookup before the first attempt's insert lands, then finds its key taken."""
+    if switch_on:
+        monkeypatch.setenv(outcomes.ENV, "1")
+    db = _seeded_db()
+    rows, real = db.task_completions, db.task_completions.insert_one
+    first = {}
+
+    async def insert_one(doc, session=None):
+        if not first:   # the first attempt stores the same key a moment earlier, then fails before its status write
+            first.update({**doc, "id": "first-attempt-row"})
+            await real(dict(first))
+        return await real(doc, session=session)
+
+    monkeypatch.setattr(rows, "insert_one", insert_one)
+    answer = _complete(db, "groom-feed-0041", "done")
+
+    assert answer["deduped"] is True and answer["completion"]["id"] == "first-attempt-row"
+    assert (_task(db)["status"], _task(db)["client_completion_id"]) == ("completed", "groom-feed-0041")
+    assert answer["task"]["status"] == "completed"
+    assert _events(db) == [("task.completed", "evt_first-attempt-row", "first-attempt-row")]
+
+
+def test_guard_a_resend_during_the_first_attempts_hooks_leaves_their_facts_on_the_event(monkeypatch):
+    """Passes on main. Catches a first attempt that drops its hooks' facts when a resend wrote the event first."""
+    db = _seeded_db()
+    body = {"payload_actual": {"vet_name": "Dr. Lane", "cost": 120}}
+    real_hooks, resent = TaskEngine._post_complete_hooks, []
+
+    async def hooks(self, task, b, completion, user, tenant_id):
+        if not resent:   # the phone's resend lands while the first attempt runs its hooks
+            resent.append(await TaskEngine(db).complete_task(
+                "task-vet", CompleteBody(client_completion_id="groom-vet-0041", outcome="done", **body), GROOM))
+        return await real_hooks(self, task, b, completion, user, tenant_id)
+
+    monkeypatch.setattr(TaskEngine, "_post_complete_hooks", hooks)
+    first = _complete(db, "groom-vet-0041", "done", task="task-vet", **body)
+
+    assert resent[0]["deduped"] is True and first["deduped"] is False
+    events = [e for e in db.task_events.rows if e.get("task_id") == "task-vet" and e["event_type"] == "task.completed"]
+    assert len(events) == 1
+    assert events[0]["payload_snapshot"].get("vet_name") == "Dr. Lane"
+    assert events[0]["payload_snapshot"].get("vet_record_id") == db.vet_records.rows[0]["id"]
+
+
 def _partial_then_done(db):
     _complete(db, "groom-feed-0011", "partial", payload_actual={"reason": "Ran out of hay", "fed_lbs": 4})
     return _complete(db, "groom-feed-0012", "done")["completion"]
@@ -296,3 +369,91 @@ def test_guard_a_void_naming_the_live_record_withdraws_it(honest):
     assert not isinstance(answer, HTTPException), answer.detail
     assert answer["voided_completion_id"] == closing["id"] and not answer.get("deduped")
     assert _completion(db, "groom-feed-0012")["voided"] is True
+
+
+def test_a_resent_void_after_its_status_write_failed_reopens_the_task_and_writes_its_event(monkeypatch):
+    db = _seeded_db()
+    done = _complete(db, "groom-feed-0051", "done")["completion"]
+    _status_write_fails_once(monkeypatch, db)
+    try:
+        _void(db, client_void_id="void-feed-0051")
+    except RuntimeError:
+        pass   # the record is withdrawn; the task's status and the void's event were never written
+
+    answer = _void(db, client_void_id="void-feed-0051")
+
+    assert not isinstance(answer, HTTPException), answer.detail
+    assert answer["voided_completion_id"] == done["id"] and answer.get("deduped") is True
+    assert _task(db)["status"] not in ("completed", "skipped", "in_progress")
+    assert _void_events(db) == [("evt_void_" + done["id"], done["id"])]
+
+
+def test_a_resent_void_never_reopens_a_task_closed_again_since(monkeypatch):
+    db = _seeded_db()
+    _complete(db, "groom-feed-0061", "done")
+    _void(db, client_void_id="void-feed-0061")
+    again = _complete(db, "groom-feed-0062", "done")["completion"]
+
+    answer = _void(db, client_void_id="void-feed-0061")
+
+    assert not isinstance(answer, HTTPException), answer.detail
+    assert answer.get("deduped") is True
+    assert _completion(db, "groom-feed-0062").get("voided") is not True and again["id"] != answer["voided_completion_id"]
+    assert _task(db)["status"] == "completed"
+    assert len(_void_events(db)) == 1
+
+
+def test_a_resent_void_whose_event_failed_writes_it_and_leaves_a_task_closed_since(monkeypatch):
+    db = _seeded_db()
+    done = _complete(db, "groom-feed-0071", "done")["completion"]
+    _fails_once(monkeypatch, db.task_events, "insert_one", lambda doc, *a, **k: doc.get("event_type") == "task.voided")
+    try:
+        _void(db, client_void_id="void-feed-0071")
+    except RuntimeError:
+        pass   # the record is withdrawn and the task reopened; the void's event was never written
+    _complete(db, "groom-feed-0072", "done")
+
+    answer = _void(db, client_void_id="void-feed-0071")
+
+    assert not isinstance(answer, HTTPException), answer.detail
+    assert answer["voided_completion_id"] == done["id"] and answer.get("deduped") is True
+    assert _completion(db, "groom-feed-0072").get("voided") is not True
+    assert _task(db)["status"] == "completed"
+    assert _void_events(db) == [("evt_void_" + done["id"], done["id"])]
+
+
+def test_two_people_voiding_one_record_at_once_withdraw_it_once(monkeypatch, honest):
+    db = _seeded_db()
+    closing = _partial_then_done(db)
+    rows, real, raced = db.task_completions, db.task_completions.update_one, []
+
+    async def update_one(query, update, *a, **k):
+        if not raced and (update.get("$set") or {}).get("voided") is True:   # the manager's void lands first
+            raced.append("racing")
+            raced[0] = await TaskEngine(db).void_completion(
+                "task-feed", "Wrong horse", MANAGER, client_void_id="void-mgr-0081")
+        return await real(query, update, *a, **k)
+
+    monkeypatch.setattr(rows, "update_one", update_one)
+    answer = _void(db, client_void_id="void-feed-0081")
+
+    assert raced[0]["voided_completion_id"] == closing["id"]
+    assert isinstance(answer, HTTPException), answer
+    assert (answer.status_code, answer.detail) == (404, "No active completion to void")
+    stored = _completion(db, "groom-feed-0012")
+    assert (stored["voided_by_user_id"], stored["client_void_id"]) == (MANAGER["id"], "void-mgr-0081")
+    assert _completion(db, "groom-feed-0011").get("voided") is not True
+    assert len(_void_events(db)) == 1
+
+
+def test_guard_another_persons_void_id_answers_nothing_of_theirs(honest):
+    """Passes on main. Catches a void-id lookup that leaves out the person, so one person's void answers another's."""
+    db = _seeded_db()
+    closing = _partial_then_done(db)
+    _void(db, client_void_id="void-feed-0091")
+
+    answer = asyncio.run(TaskEngine(db).void_completion("task-feed", "Wrong horse", MANAGER,
+                                                        client_void_id="void-feed-0091"))
+
+    assert answer["voided_completion_id"] != closing["id"] and not answer.get("deduped")
+    assert _completion(db, "groom-feed-0011")["voided"] is True
