@@ -619,16 +619,73 @@ def test_a_task_on_her_horse_alone_names_whoever_did_it_as_before(monkeypatch, n
     assert seen["people"] == {"by": "Wren Willowby"} and seen["actor_user_id"] == "wren"
 
 
-@pytest.mark.parametrize("category", ["turnout_out", "turnout_in"])
-@pytest.mark.parametrize("actor, reported_by, people", [
-    ("wren", None, {"by": "Wren Willowby"}),
-    ("mgr-1", "wren", {"done_by": "Wren Willowby", "recorded_by": "Mara Manager"}),
+TURNOUTS = ["turnout_out", "turnout_in"]
+
+
+@pytest.mark.parametrize("category", TURNOUTS)
+def test_a_shared_turnout_never_names_the_other_familys_member_who_did_it(monkeypatch, named_history, category):
+    """G-067 part B: a turnout is not held (its note and horses read as before), but who did it can be the other
+    family: a member's accepted report. Only the barn staff who recorded it are named, and no account id is given.
+    This replaces a test that pinned the member's name and the account id as main gave them. Fails on main, which
+    names the member."""
+    seen = _timeline(monkeypatch, _done_by("mgr-1", reported_by="wren", category=category), OLIVE, "h-olive")["done"]
+    assert seen.get("people") == {"recorded_by": "Mara Manager"} and "actor_user_id" not in seen
+    assert "wren" not in str(seen).lower() and seen["subject_horse_ids"] == ["h-olive", "h-willow"]
+
+
+@pytest.mark.parametrize("category", TURNOUTS)
+@pytest.mark.parametrize("reported_by, people", [
+    (None, {"by": "Mara Manager"}),
+    ("olive", {"done_by": "Olive Oakes", "recorded_by": "Mara Manager"}),
 ])
-def test_a_shared_turnout_names_whoever_did_it_as_before(monkeypatch, named_history, category, actor, reported_by,
-                                                         people):
-    """A turnout is not held: its names, the other family's too, and its account id read as before this rule."""
-    seen = _timeline(monkeypatch, _done_by(actor, reported_by=reported_by, category=category), OLIVE, "h-olive")["done"]
-    assert seen.get("people") == people and seen.get("actor_user_id") == actor
+def test_a_shared_turnout_still_names_barn_staff_and_the_reader_with_no_account_id(monkeypatch, named_history, category,
+                                                                                     reported_by, people):
+    """Current barn staff and the reader are named on a shared turnout, as on any shared task, and the item carries
+    no account id. Fails on main, which gives the account id."""
+    seen = _timeline(monkeypatch, _done_by("mgr-1", reported_by=reported_by, category=category), OLIVE,
+                     "h-olive")["done"]
+    assert seen.get("people") == people and "actor_user_id" not in seen
+
+
+@pytest.mark.parametrize("category", TURNOUTS)
+def test_a_shared_turnout_never_names_staff_who_are_no_longer_current(monkeypatch, named_history, category):
+    """Staff are named only while current: a manager suspended since they recorded a shared turnout goes unnamed,
+    as on any shared task. Fails on main, which names them."""
+    db = _done_by("mgr-1", category=category)
+    next(u for u in db.users.rows if u["id"] == "mgr-1")["role_status"] = "suspended"
+    seen = _timeline(monkeypatch, db, OLIVE, "h-olive")["done"]
+    assert "people" not in seen and "actor_user_id" not in seen and "mara" not in str(seen).lower()
+
+
+@pytest.mark.parametrize("category", TURNOUTS)
+def test_a_lessee_reads_no_account_id_on_a_shared_turnout(monkeypatch, named_history, category):
+    """A lessee reads no names, and on a shared turnout no account id either. Fails on main, which gives it."""
+    db = _done_by("mgr-1", category=category)
+    seen = _timeline(monkeypatch, db, _as(db, "lessee"), "h-olive")["done"]
+    assert "people" not in seen and "actor_user_id" not in seen
+
+
+@pytest.mark.parametrize("category", TURNOUTS)
+def test_a_turnout_on_her_horse_alone_names_whoever_did_it_as_before(monkeypatch, named_history, category):
+    """Guard, passes on main: a turnout on the reader's horse alone names its member and keeps its account id, as
+    before. It catches a fix that strips people from every turnout instead of shared ones."""
+    db = _done_by("mgr-1", reported_by="wren", horses=("h-olive",), category=category)
+    seen = _timeline(monkeypatch, db, OLIVE, "h-olive")["done"]
+    assert seen["people"] == {"done_by": "Wren Willowby", "recorded_by": "Mara Manager"}
+    assert seen["actor_user_id"] == "mgr-1"
+
+
+@pytest.mark.parametrize("category", TURNOUTS)
+def test_a_turnout_on_two_horses_both_hers_names_whoever_did_it_as_before(monkeypatch, named_history, category):
+    """Guard, passes on main: a two-horse turnout whose horses are both the reader's is not shared with another
+    family, so its member is named and its account id kept, as before. It catches a fix that filters every turnout
+    with more than one horse."""
+    db = _done_by("mgr-1", reported_by="wren", category=category)
+    willow = next(h for h in db.horses.rows if h["id"] == "h-willow")
+    willow["owner_id"] = willow["primary_owner_id"] = "olive"
+    seen = _timeline(monkeypatch, db, OLIVE, "h-olive")["done"]
+    assert seen["people"] == {"done_by": "Wren Willowby", "recorded_by": "Mara Manager"}
+    assert seen["actor_user_id"] == "mgr-1" and seen["subject_horse_ids"] == ["h-olive", "h-willow"]
 
 
 def test_a_lessee_reads_no_names_and_no_account_id_on_a_shared_task(monkeypatch, named_history):

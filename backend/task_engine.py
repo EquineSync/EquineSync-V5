@@ -74,6 +74,14 @@ _OWNER_SNAPSHOT_FACTS = ("title", "priority", "scheduled_at", "outcome", "comple
 # A list, so a fact added later is held until it is named here. Not the cost: it is the whole visit's.
 _OWNER_PART_FACTS = tuple(k for k in _OWNER_SNAPSHOT_FACTS if k != "title") + ("vet_name", "farrier_name")
 
+# What an owner timeline item keeps of its stored event (G-123): what the owner's screen reads (CuratedTimeline and the
+# ledger's record links), what the route reads after the item is built (who to name, and its order), and its task and
+# horses (for a shared task other than a turnout, the route sets the horses this reader may read).
+# A list, so a key a writer adds to the row later is left off, as the delivery bookkeeping a send adds is
+# (notifications._dispatch_event).
+OWNER_TIMELINE_KEYS = ("id", "event_type", "category", "task_id", "occurred_at", "subject_horse_ids", "actor_user_id",
+                       "payload_snapshot", "outcome_word")
+
 
 # What "Show notes" adds to an event: only text typed when it happened (core.care_note_release.event_texts). The
 # task's title and payload were written when the task was made, often long before, so they keep the held view's rules.
@@ -167,7 +175,7 @@ def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False, *, in_p
         event = task_event_scope.without_title(event)
     # The barn's review of a legacy note is staff-side: the owner is never told a note was released or kept as a
     # staff note (founder, 1 Nov 2026 05:14Z). The rule below reads the marker; the view never carries it.
-    shown = {k: v for k, v in event.items() if k != "notes_review"}
+    shown = {k: event[k] for k in OWNER_TIMELINE_KEYS if k in event}   # its marker is not one of them (G-123)
     already = event.get("event_type") == "task.completed" and event.get("category") in OWNER_VISIBLE_CATEGORIES
     if already and not in_part:
         return shown
@@ -2024,7 +2032,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # horse this reader may not read, the category's label stands in for the title, as it does for a category
         # owners never saw, and its note is only said to be there. A turnout is not held: each owner side reads its note
         # and every horse on it, as before, since the owners of horses out together are to know it. Its title is never
-        # read here: turnout is not a category owners see whole (OWNER_VISIBLE_CATEGORIES).
+        # read here: turnout is not a category owners see whole (OWNER_VISIBLE_CATEGORIES). Who did a shared turnout
+        # can still be the other family (a member's accepted report), so it names people as a held item does (G-067).
         from core import task_event_scope as scope
         from core.care_task_outcomes import TURNOUT_CATEGORIES
         may = await scope.may_read(db, user["id"], barn_id, items, horse_field="subject_horse_ids",
@@ -2032,11 +2041,12 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
         views, held = [], set()
         for e in items:
-            turnout = e.get("category") in TURNOUT_CATEGORIES
-            part = not turnout and scope.in_part(e, may, horse_field="subject_horse_ids")
+            shared = scope.in_part(e, may, horse_field="subject_horse_ids")
+            part = shared and e.get("category") not in TURNOUT_CATEGORIES
             seen = owner_timeline_view(e, show_notes=notes and wide, in_part=part)
             if part:   # the other family's horses go unnamed, by id too (core/task_event_scope)
                 seen["subject_horse_ids"] = scope.readable_ids(e, may, horse_field="subject_horse_ids")
+            if shared:   # who did it and who recorded it: only staff and the reader are named, a turnout's too
                 held.add(e.get("id"))
             views.append(seen)
         out = _page(timeline_order([*views, *joined]), span, cap, unread)
