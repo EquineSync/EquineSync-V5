@@ -4,8 +4,8 @@ Deleting a plan (G-092) cancels its live tasks and stamps each with the moment, 
 one whose window had closed by then. A task already closed was left closed and unstamped, so a later void of its
 record set a live status from the clock: the task came back on a plan that no longer exists, and the sweep owed it
 whenever its window had closed, even after the deletion. A void that lands after the deletion now ends the task as a
-void that landed before it does: cancelled, under the deletion's stamp. Runs on test_community_help's fake database,
-with no MongoDB.
+void that landed before it does: cancelled, under the deletion's stamp, unless the plan has been brought back since.
+Runs on test_community_help's fake database, with no MongoDB.
 """
 import asyncio
 from datetime import timedelta
@@ -350,11 +350,12 @@ def test_guard_a_plans_deletion_leaves_its_old_closed_tasks_out_of_the_horses_re
     assert (row["updated_at"], fake._matches(row, reviews._worked(task_engine.now_utc()))) == (before, False)
 
 
-def test_guard_a_void_on_a_plan_an_edit_brought_back_after_its_deletion_reopens_the_task():
+@pytest.mark.parametrize("outcome", ["done", "skipped"])
+def test_guard_a_void_on_a_plan_an_edit_brought_back_after_its_deletion_reopens_the_task(outcome):
     """Passes on main. Catches a revival that leaves the deletion's stamp on a closed task: a void of its record would
     then cancel it on a plan that runs again."""
     db = _db()
-    _record(db, "groom-plan-0115")
+    _record(db, "groom-plan-0115", outcome)
     _delete_plan(db)
     _edit_plan(db)
 
@@ -455,3 +456,27 @@ def test_guard_a_meal_switched_back_on_after_its_plan_was_deleted_lets_a_void_re
 
     row = _row(db)
     assert (row["status"] in LIVE_TASK_STATUSES, PLAN_DELETED_FIELD in row) == (True, False)
+
+
+def test_guard_an_edit_read_before_the_plans_deletion_and_written_after_it_lets_a_void_reopen_the_task(monkeypatch):
+    """Passes on main. Catches an edit that decides from its earlier read whether it brings the plan back: a deletion
+    landing between that read and the edit's write leaves the plan running with its closed task stamped, and a void of
+    the task's record would then cancel it."""
+    db = _db()
+    _record(db, "groom-plan-0119")
+    templates, real, deleted = db.task_templates, db.task_templates.update_one, []
+
+    async def update_one(query, update, *args, **kwargs):
+        if not deleted:
+            deleted.append(True)
+            await _delete_plan_now(db)   # the whole deletion lands after the edit read the plan running
+        return await real(query, update, *args, **kwargs)
+
+    monkeypatch.setattr(templates, "update_one", update_one)
+    _edit_plan(db)
+    monkeypatch.setattr(templates, "update_one", real)
+    _void(db)
+
+    row = _row(db)
+    assert (templates.rows[0]["active"], row["status"] in LIVE_TASK_STATUSES, PLAN_DELETED_FIELD in row) == (
+        True, True, False)
