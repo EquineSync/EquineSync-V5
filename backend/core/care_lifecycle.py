@@ -4,8 +4,9 @@
 Missed care: the task engine derives "overdue" on read and nothing records
 that a horse's care was missed or tells anyone. The sweep (run from the
 materialize loop) stamps `missed_at` on a live task, or on one outside
-turnout that its plan's delete cancelled after its window had closed
-(G-092), once its window has closed plus a grace period, writes one `care_misses` row per task, and puts
+turnout cancelled under its plan's delete stamp after its window had closed
+(G-092; a void after the delete cancels a closed one so, G-129), once its window has closed plus a grace
+period, writes one `care_misses` row per task, and puts
 an inbox notification in front of barn management (admin, barn owner, barn
 manager) and each horse's assigned trainer (C79), never anyone the horse's
 owner removed (FD-27). Barn management or a trainer acknowledges a miss with
@@ -37,7 +38,8 @@ from pymongo.write_concern import WriteConcern
 # The statuses of a task not yet closed or cancelled. The missed-care sweep checks and claims these, and deleting a
 # plan cancels these (G-092): one list for both.
 LIVE_TASK_STATUSES = ["scheduled", "due", "overdue", "in_progress"]
-# G-092: deleting a plan (task_engine.delete_template) cancels each live instance and stamps it here with the moment.
+# G-092: deleting a plan (task_engine.delete_template) stamps here, once, the moment on each instance not cancelled,
+# and cancels each live one. A closed one keeps its status until a void of its record cancels it (G-129).
 PLAN_DELETED_FIELD = "plan_deleted_at"
 MISS_GRACE_MINUTES = 60
 # G-122: a miss whose notices are not all written has a row in care_miss_notices_owed (its id, barn, tenant and

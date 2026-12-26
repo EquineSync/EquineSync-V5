@@ -1446,14 +1446,15 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # sweep checks it at the same window end plus grace as a live one, and records it as missed only if no closing
         # record has landed (core.care_lifecycle._owed). A turnout one is never checked, since turnout refuses a
         # record on a cancelled task.
-        # G-129: its completed and skipped instances keep their status and take the same stamp, first, so a void of
-        # their record later ends them as this ends a live one (TaskEngine._settle_after_void). One cancelled
-        # otherwise is left unstamped: the sweep would owe it.
+        # G-129: first, every instance not cancelled and not yet stamped takes the stamp, with its status unchanged.
+        # A closed one stays closed, so a void of its record later ends it as this ends a live one
+        # (TaskEngine._settle_after_void), and one a record closes between these two writes is stamped already. A
+        # repeated delete moves no stamp. One cancelled otherwise is left unstamped: the sweep would owe it.
         from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
         stamp = iso(now_utc())
         await db.tasks.update_many(
             {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
-             "status": {"$in": sorted(TERMINAL_TASK_STATUSES - {"cancelled"})}},
+             "status": {"$ne": "cancelled"}, PLAN_DELETED_FIELD: {"$exists": False}},
             {"$set": {PLAN_DELETED_FIELD: stamp, "updated_at": stamp}},
         )
         await db.tasks.update_many(
