@@ -10,7 +10,7 @@ export default function AdminPlaceholder({ section, description }) {
       <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
         Admin Portal · {section}
       </div>
-      <div className="mt-6 rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center">
+      <div className="mt-6 rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-10 text-center">
         <div
           className="w-14 h-14 mx-auto rounded-full bg-equinesync-lilac/20 flex items-center justify-center"
           aria-hidden="true"

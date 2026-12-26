@@ -10,10 +10,11 @@ In order, before anything is sent:
    question spends against one shared monthly provider limit, so whoever the guard holds to a read-only barn (for
    nonpayment, or after a free period that ended unpaid) gets its usual refusal, before any count or call.
 2. Who may ask (``core.assistant.access``): 403 with the assistant's own notice, ``access.NOT_AVAILABLE``.
-3. ``payer``: the barn must be one that may spend a question. Refused: an account in its own private workspace, an
-   account whose stored barn is none and who holds no active membership in the barn (never the sign-in's "primary"
-   default alone), a barn with no record, a barn read-only or restricted for nonpayment, and a sign-up barn that never paid or whose
-   free period ended unpaid, whatever the role. A barn read that fails raises, before anything is reserved.
+3. ``payer``: the barn must be one that may spend a question. Refused: an account whose stored barn is none and who
+   holds no active membership in the barn (never the sign-in's "primary" default alone), a barn with no record, a barn
+   read-only or restricted for nonpayment, and a sign-up barn that never paid or whose free period ended unpaid,
+   whatever the role. An account in its own private workspace pays as a barn does, by the payment gate's own answer
+   for that person (step 1d). A barn read that fails raises, before anything is reserved.
 4. The body's shape: the question (at most ``MAX_QUESTION_CHARS``) and earlier turns as plain text only, roles user
    or assistant, at most ``MAX_EARLIER_TURNS`` and ``MAX_EARLIER_CHARS`` in all, starting with the person's own turn.
    Anything else is a 422. The client never sends tool calls or tool results, so it cannot write a record into the
@@ -25,12 +26,21 @@ In order, before anything is sent:
 The person is the one ``get_current_user`` resolved, with the barn their X-Active-Barn named; the tool requests carry
 the same headers (core/assistant/runner), so they read the same barn. The answer, its sources and what was withheld
 come back; the text is never logged.
+
+Step 1d adds, behind the same switch:
+
+- ``GET /api/assistant/chat/availability``: the same guard, ``asker`` and ``payer`` and the same key check, refused with
+  the same answers, then what the person may still ask today, read and never reserved;
+- ``POST /api/assistant/chat/reports``: Report This Answer, the reporter's copy of the conversation and the answer
+  (``Report``, core/assistant/reports), behind the same guard, ``asker`` and ``payer``;
+- ``GET /api/admin/assistant/reports`` (``build_staff_router``): those reports, for platform staff on a privileged
+  session, each read audited.
 """
 from __future__ import annotations
 
-from typing import List, Literal
+from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core import ai_features
@@ -38,6 +48,17 @@ from core import ai_features
 MAX_QUESTION_CHARS = 2000
 MAX_EARLIER_TURNS = 10
 MAX_EARLIER_CHARS = 16000
+# Step 1d: a reported answer (core/assistant/reports). The conversation the screen held before the answer, which is the
+# earlier turns and the question the answer replied to; one turn, or the answer, at most as long as the earlier turns
+# may be together; the conversation and the answer together at most what a question's body and its answer can be.
+REPORT_MAX_TURNS = MAX_EARLIER_TURNS + 1
+REPORT_MAX_TURN_CHARS = MAX_EARLIER_CHARS
+REPORT_MAX_CHARS = MAX_EARLIER_CHARS + MAX_QUESTION_CHARS + REPORT_MAX_TURN_CHARS
+REPORT_MAX_NOTE_CHARS = 1000
+STAFF_PAGE_DEFAULT = 50
+# A page's ids all go in its audit row, and core/audit keeps 50 items of a list (_MAX_LIST): a longer page would show
+# reports its row does not name.
+STAFF_PAGE_MAX = 50
 NOT_SET_UP = "The AI assistant isn't set up yet."
 # A barn that never paid (core/paywall_gate's barn rule), to someone in it who is not its management: the sentence the
 # app's free-period banner shows anyone who cannot choose the plan themselves (components/AppShell.jsx).
@@ -45,6 +66,25 @@ UNPAID_BARN = "Ask the account owner to choose a plan."
 # Its own code, in the header the free period's refusal uses (core/paywall_gate.REFUSAL_CODE_HEADER), so a screen can
 # tell a barn that never paid from one whose free period ended.
 UNPAID_BARN_CODE = "unpaid_barn"
+# Step 1d: a private workspace the payment gate refuses. The person is the one who chooses the plan, so the words say so
+# and the code is its own: the screen offers the plan page for it, and no link for UNPAID_BARN.
+UNPAID_WORKSPACE = "Choose a plan to use the AI assistant."
+UNPAID_WORKSPACE_CODE = "unpaid_workspace"
+
+
+async def _may_spend(db, barn_id) -> None:
+    """The barn's record, read for the payer: none, NOT_AVAILABLE; read-only for nonpayment
+    (FINANCE_FEATURES=nonpayment_read_only) or restricted at day 60, the guard's read-only words. A failed read
+    raises."""
+    from core.assistant.access import NOT_AVAILABLE
+    from core.dunning import read_only_enabled
+    from core.tenancy import READ_ONLY_DETAIL
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_read_only": 1, "dunning_restricted": 1})
+    # with this projection a barn holding neither flag reads as {}: tested against None, not for truth
+    if barn is None:
+        raise HTTPException(403, NOT_AVAILABLE)
+    if barn.get("dunning_restricted") or (read_only_enabled() and barn.get("dunning_read_only")):
+        raise HTTPException(403, READ_ONLY_DETAIL)
 
 
 async def _holds_membership(db, user, barn_id) -> bool:
@@ -94,6 +134,31 @@ class Question(BaseModel):
         return self
 
 
+class ReportedTurn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["user", "assistant"]
+    text: str = Field(min_length=1, max_length=REPORT_MAX_TURN_CHARS)
+
+
+class Report(BaseModel):
+    """An answer the person reports, with the conversation before it as their screen holds it (the reporter's copy)."""
+    model_config = ConfigDict(extra="forbid")
+    conversation: List[ReportedTurn] = Field(min_length=1, max_length=REPORT_MAX_TURNS)
+    answer: str = Field(min_length=1, max_length=REPORT_MAX_TURN_CHARS)
+    note: Optional[str] = Field(default=None, max_length=REPORT_MAX_NOTE_CHARS)
+
+    @model_validator(mode="after")
+    def _a_reported_answer(self):
+        if not self.answer.strip() or any(not turn.text.strip() for turn in self.conversation):
+            raise ValueError("A turn is empty.")
+        if self.conversation[0].role != "user" or self.conversation[-1].role != "user":
+            raise ValueError("The conversation must start with a question and end with the question answered.")
+        if sum(len(turn.text) for turn in self.conversation) + len(self.answer) > REPORT_MAX_CHARS:
+            raise ValueError("The report is too long.")
+        self.note = (self.note or "").strip() or None
+        return self
+
+
 def build_router(*, db, get_current_user):
     router = APIRouter(prefix="/assistant", tags=["assistant"])
 
@@ -106,9 +171,6 @@ def build_router(*, db, get_current_user):
         """A question spends the barn's day and the one shared provider limit, so the barn must be one that may spend.
         Refused, in this order:
 
-        - an account in its own private workspace (core/barn_joining.in_private_workspace, the field sign-up sets):
-          NOT_AVAILABLE before any barn is read, whether or not billing has since written a barn record for it.
-          Whether a private workspace may ask is decided with the chat screen (step 1d).
         - no barn the account holds: NOT_AVAILABLE. The barn is the one the request is in after the active-barn step
           (core/active_barn: the home barn, or one the person holds an active membership in). At home it must be the
           barn_id the account has stored, or one it holds an active facility membership in, never resolve_barn_id's
@@ -127,33 +189,62 @@ def build_router(*, db, get_current_user):
           or whose free period ended unpaid. The free period's own refusal, or UNPAID_BARN with its own refusal code
           for a barn that never paid, whose management the gate answers 402 (which the app takes to billing, a page
           its members cannot use).
+
+        An account in its own private workspace (core/barn_joining.in_private_workspace, the field sign-up sets; the
+        active-barn step sets it to "barn" for a request it moves into a barn, so this is the workspace at home) pays
+        as a barn does (step 1d), in this order: the barn is the workspace sign-up gave it, or NOT_AVAILABLE; the
+        payment gate's own answer for this person (core/paywall_gate.refusal, which reads the workspace and exempts
+        whoever the gate does not cover: a role whose switch is off, an account that is not a self-serve sign-up, a
+        limited trial, platform staff, and everyone while PAYWALL_GATE_DISABLED is on), first, so an unpaid owner
+        gets the plan's words and not NOT_AVAILABLE: the free period's own refusal, or UNPAID_WORKSPACE with its own
+        code; then no barn record (sign-up writes none; a checkout or a granted plan does): NOT_AVAILABLE; then the
+        same nonpayment states as a barn, read from that record. The facility guard asks the same gate first, so an
+        unpaid workspace it covers is answered there, 402 (a POST from one whose free period ended: its 403); this
+        answer stands behind it.
         """
         from core import paywall_gate
         from core.assistant.access import NOT_AVAILABLE
-        from core.barn_joining import in_private_workspace
-        from core.dunning import read_only_enabled
-        from core.tenancy import READ_ONLY_DETAIL
-        if in_private_workspace(user):
-            raise HTTPException(403, NOT_AVAILABLE)
+        from core.barn_joining import in_private_workspace, private_workspace_id
         barn_id = user.get("barn_id")
+        if in_private_workspace(user):
+            if not barn_id or barn_id != private_workspace_id(user):
+                raise HTTPException(403, NOT_AVAILABLE)
+            refused = await paywall_gate.refusal(db, user)
+            if refused == paywall_gate.FREE_PERIOD_READ_ONLY:
+                raise paywall_gate.free_period_read_only_refusal()
+            if refused:
+                raise HTTPException(403, UNPAID_WORKSPACE,
+                                    headers={paywall_gate.REFUSAL_CODE_HEADER: UNPAID_WORKSPACE_CODE})
+            await _may_spend(db, barn_id)
+            return user
         if not barn_id:
             raise HTTPException(403, NOT_AVAILABLE)
         if not ("home_barn_id" in user and barn_id != user["home_barn_id"]):   # not moved by the active-barn step
             stored = await db.users.find_one({"id": user["id"]}, {"_id": 0, "barn_id": 1})
             if (stored or {}).get("barn_id") != barn_id and not await _holds_membership(db, user, barn_id):
                 raise HTTPException(403, NOT_AVAILABLE)
-        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_read_only": 1, "dunning_restricted": 1})
-        # with this projection a barn holding neither flag reads as {}: tested against None, not for truth
-        if barn is None:
-            raise HTTPException(403, NOT_AVAILABLE)
-        if barn.get("dunning_restricted") or (read_only_enabled() and barn.get("dunning_read_only")):
-            raise HTTPException(403, READ_ONLY_DETAIL)
+        await _may_spend(db, barn_id)
         refused = await paywall_gate.barn_refusal(db, barn_id, reader=user)
         if refused == paywall_gate.FREE_PERIOD_READ_ONLY:
             raise paywall_gate.free_period_read_only_refusal()
         if refused:
             raise HTTPException(403, UNPAID_BARN, headers={paywall_gate.REFUSAL_CODE_HEADER: UNPAID_BARN_CODE})
         return user
+
+    @router.get("/chat/availability")
+    async def availability(response: Response, user=Depends(payer)):
+        """Whether the person may ask now, for the caller only: refused as the chat route refuses before a question is
+        read (the switch's 404, the guard's answers, NOT_AVAILABLE, the payment refusals with their codes, the
+        read-only words, NOT_SET_UP), and otherwise ``may_ask`` with what is left of today
+        (core/assistant/counters.remaining), read and never reserved. ``may_ask`` is False only when the person's or
+        the barn's day is used up."""
+        from core.assistant import counters, provider
+        response.headers["Cache-Control"] = "no-store, private"
+        if not provider.configured():
+            raise HTTPException(503, NOT_SET_UP)
+        left = await counters.remaining(db, user_id=user["id"], barn_id=user["barn_id"])   # payer's barn
+        return {"may_ask": left.questions_left > 0, "questions_left_today": left.questions_left,
+                "resets_at": left.resets_at}
 
     @router.post("/chat")
     async def chat(body: Question, request: Request, response: Response, user=Depends(payer)):
@@ -182,6 +273,60 @@ def build_router(*, db, get_current_user):
         await _settle(counters, db, reservation, spent, refusal=answer.refusal)
         return {"answer": answer.text, "sources": answer.sources, "withheld": answer.withheld,
                 "usage": {"questions_left_today": reservation.questions_left, "resets_at": reservation.resets_at}}
+
+    @router.post("/chat/reports", status_code=201)
+    async def report(body: Report, response: Response, user=Depends(payer)):
+        """Report This Answer (step 1d): the reporter's copy of the conversation and the answer, stored for platform
+        staff to read (core/assistant/reports). Whoever may ask in this barn may report; nothing is sent to the
+        provider and nothing is counted against the day's questions. At most reports.REPORTS_PER_DAY a person a day:
+        429 with the reset time."""
+        from core.assistant import reports
+        response.headers["Cache-Control"] = "no-store, private"
+        try:
+            row = await reports.store(db, user, conversation=[turn.model_dump() for turn in body.conversation],
+                                      answer=body.answer, note=body.note)
+        except reports.TooMany as full:
+            raise HTTPException(429, {"code": "report_limit", "message": reports.REPORT_LIMIT,
+                                      "resets_at": full.resets_at}) from None
+        return {"id": row["id"], "created_at": row["created_at"]}
+
+    return router
+
+
+def build_staff_router(*, db, get_current_user):
+    """GET /api/admin/assistant/reports: the reported answers, newest first, for platform staff (step 1d).
+
+    Behind the same switch as the chat (server.py mounts it with SWITCH), then sign-in, then
+    core/permissions.require_platform_role for core/assistant/reports.STAFF_ROLES, which also requires a privileged
+    session. Each read is audited, with the ids it shows, before anything is shown: an audit write that fails answers
+    503 and shows nothing. This is a platform read, so its row is filed with the platform, as core/audit_route does.
+    ``before`` and ``before_id`` are the ``next`` of the page before.
+    """
+    router = APIRouter(prefix="/admin/assistant", tags=["assistant"])
+
+    @router.get("/reports")
+    async def staff_reports(request: Request, response: Response, user=Depends(get_current_user),
+                            limit: int = Query(STAFF_PAGE_DEFAULT, ge=1, le=STAFF_PAGE_MAX),
+                            before: Optional[str] = Query(None, max_length=64),
+                            before_id: Optional[str] = Query(None, max_length=64)):
+        from core import audit
+        from core.assistant import reports
+        from core.permissions import require_platform_role
+        require_platform_role(user, *reports.STAFF_ROLES)
+        response.headers["Cache-Control"] = "no-store, private"
+        query = {}
+        if before:
+            query = {"$or": [{"created_at": {"$lt": before}}, {"created_at": before, "id": {"$lt": before_id or ""}}]}
+        rows = await db[reports.COLLECTION].find(query, {"_id": 0}).sort([("created_at", -1), ("id", -1)]) \
+            .to_list(limit + 1)
+        shown = [reports.staff_view(row) for row in rows[:limit]]
+        await audit.record_required(action="assistant.answer_reports.read", user=user, request=request,
+                                    barn_id=audit.PLATFORM_AUDIT_BARN_ID,
+                                    resource_type="assistant_answer_reports", resource_id=reports.COLLECTION,
+                                    metadata={"count": len(shown), "report_ids": [row["id"] for row in shown]})
+        last = shown[-1] if len(rows) > limit else None
+        return {"reports": shown, "retention_days": reports.RETENTION_DAYS,
+                "next": {"before": last["created_at"], "before_id": last["id"]} if last else None}
 
     return router
 

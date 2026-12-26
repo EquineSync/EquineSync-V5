@@ -370,6 +370,8 @@ class MessageIn(BaseModel):
     attachment_ids: Optional[list[str]] = None
     # FF-28-R009 PR 2 (COMMS_FEATURES=message_ack_required): ask the people named to acknowledge it.
     acknowledgment_required: Optional[bool] = None
+    # FF-27 D5 (PROVIDER_FEATURES=directory_shares): the directory listing this message shares.
+    shared_listing_id: Optional[str] = Field(None, max_length=64)
 
 
 class AttachmentIntentIn(BaseModel):
@@ -2800,6 +2802,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # route that records an open is mounted in server.py, its switch ahead of the facility gate.
     from core import message_opens
     from core import message_ack_required
+    from core import directory_shares
 
     @router.get("/messages")
     async def list_messages(response: Response, view: Optional[str] = None, user=Depends(get_current_user)):
@@ -2818,10 +2821,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             rows = await message_unread.staff_unread_rows(db, named, resolve_barn_id(user), user.get("id"))
         else:
             rows = await list_collection("messages", barn_filter(user, visible), sort_field="created_at")
+        # Outside barn staff, a message that names a minor must pass what the participant inbox asks of it.
+        from core import participant_message_reads
+        rows = await participant_message_reads.readable_rows(db, user, rows)
         from core import attachment_scan
         rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
         items = message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
         items = message_ack_required.annotate(rows, items)   # FF-28-R009 PR 2 (switched)
+        items = await directory_shares.annotate(db, rows, items)   # FF-27 D5 (switched): each shared listing as shown now
         # FF-28-R009 PR 1 (dormant): opens are recorded just by reading, so who opened what is for barn staff, as the staff
         # conversation view is. A participant calling this route directly gets none (CodeRabbit on #1913).
         return await message_opens.annotate(db, rows, items) if barn_scope.is_barn_staff(user) else items
@@ -2850,6 +2857,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core.communication_commands import send_message_once
         payload = body.model_dump()
         message_ack_required.take(payload, user)   # FF-28-R009 PR 2 (switched): an unticked box adds nothing
+        directory_shares.take(payload)   # FF-27 D5 (switched): no listing shared adds nothing
+        directory_shares.require_request_id(payload)   # FF-27 D5: so a retried share is stored once
         if not payload.get("horse_id"):
             if payload.get("selected_recipient_ids") or payload.get("recipient_context_version"):
                 raise HTTPException(422, "Choose the current horse-care context before sending to selected contacts.")
@@ -2977,8 +2986,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """A short-lived signed read for anyone who can read the message."""
         from storage import get_provider
         message = await db.messages.find_one(barn_filter(user, {"id": message_id}), {"_id": 0})
+        from core import participant_message_reads
         from core.minor_communication import with_minor_reader
-        if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])):
+        if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])) \
+                or not await participant_message_reads.readable(db, user, message):
             raise HTTPException(404, "Attachment not found")
         from core import attachment_scan
         row = await attachment_scan.readable_file(db, {"id": attachment_id, "message_id": message_id, "status": "uploaded"})

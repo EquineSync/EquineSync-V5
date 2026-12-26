@@ -27,9 +27,11 @@ dose. Facilities never writes Care's collections; the medication
 confirmation is Care's, through its own route.
 
 The owner's side is the horse's owner (directly or through a linked owner
-record), or a verified guardian of a minor who owns it; riders and
-lessees are not, and a minor does not act for themself (they may read their
-own horse's instructions). Barn management or the care lead includes a
+record), or a verified guardian of a minor who owns it, or of an adult owner
+whose guardian link was kept past 18 (guardian access doesn't end at 18: the
+owner, 21 Dec 2026; the lead on #1672, 7907057020); riders and lessees are
+not, and a minor does not act for themself (they may read their own horse's
+instructions). Barn management or the care lead includes a
 trainer, so a trainer who owns a horse may confirm its medication (founder,
 29 Oct 2026).
 
@@ -102,9 +104,10 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     """Why this person is on the horse's owner side, or None, in this order: their own authority before acting for
     someone else (Providers, 2 Nov 2026), so a record person who is also a minor co-owner's guardian is "record".
 
-    "owner": named on the horse as its owner. "guardian": a verified guardian of a minor who owns it, through a
-    guardian link that still stands (core.minor_safety.guardian_link_stands: active, not expired, suspended,
-    disputed or restricted, carrying authority, barn-proven). A guardian named on the horse record alone is not
+    "owner": named on the horse as its owner. "guardian": a verified guardian of a minor who owns it, or of an adult
+    owner whose link was kept past 18 (_minor_owners), through a guardian link that still stands
+    (core.minor_safety.guardian_link_stands: active, not expired, suspended, disputed or restricted, carrying authority,
+    barn-proven). A guardian named on the horse record alone is not
     enough (founder B7-5), and any link that is not fully valid fails closed, for reads and acts alike (lead, 1 Nov
     2026). With ``guardian_scope`` (an acting caller's minor_safety authority scope) the link must grant it.
     "record": a person on an owner record the horse names, in whichever barn it was written; on a minor's record
@@ -141,23 +144,26 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
 async def _wards_who_count(db, guarded: List[Dict[str, Any]], barn_id: str, *, known_only: bool = False) -> List[Dict[str, Any]]:
     """The wards a guardian link counts for. The list holds a rider of unknown age too, who may be an adult answering for
     their own horse: ``known_only`` leaves them out, as HLC_FEATURES=known_minor_guardians does for every caller. Each
-    age record is read on its own: one that says "unknown" never hides another that says minor."""
+    age record is read on its own: one that says "unknown" never hides another that says minor. An adult whose link was
+    kept (``adult_ward``) has an age on file, so always counts."""
     from core import hlc_features
     if not known_only and not hlc_features.known_minors_only():
         return guarded
     from core.leasee_grants import _known_minor
-    return [m for m in guarded if await _known_minor(db, m.get("user_id"), barn_id)]
+    return [m for m in guarded if m.get("adult_ward") or await _known_minor(db, m.get("user_id"), barn_id)]
 
 
 async def guardian_wards_on_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str, *,
                                   guardian_scope: Optional[str] = None) -> List[str]:
     """The ids of this horse's minor owners whom this person answers for as a verified guardian, by owner_side_basis's
     guardian rule (each ward that counts, through this person's own link that still stands, granting
-    ``guardian_scope`` when given). For a caller that acts for one ward at a time (#1597's clause approvals)."""
+    ``guardian_scope`` when given). For a caller that acts for one ward at a time (#1597's clause approvals). Minors
+    only: a clause is a contract term, which an adult rider agrees for themselves (agreements after 18 are out of the
+    turning-18 work: the lead on #1672, 7907057020)."""
     uid = user.get("id")
     if not uid:
         return []
-    guarded, _, _ = await _minor_owners(db, horse, barn_id)
+    guarded, _, _ = await _minor_owners(db, horse, barn_id, adults=False)
     return [m["user_id"] for m in await _wards_who_count(db, guarded, barn_id)
             if uid in (m.get("guardian_user_ids") or []) and await guardian_stands_for_minor(db, uid, m, guardian_scope)]
 
@@ -170,15 +176,16 @@ async def _guardian_among(db, uid: str, guarded: List[Dict[str, Any]], scope: Op
 
 
 async def guardian_of_minor_owner(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str, *,
-                                  guardian_scope: Optional[str] = None, known_only: bool = False) -> bool:
-    """A verified guardian of a minor who owns the horse, through a guardian link that stands, whatever else this
-    person is (a parent who also co-owns the horse is still the minor's guardian). Being named on the horse record
-    (guardian_user_id / guardian_user_ids) is never enough (founder B7-5; lead, 1 Nov 2026). ``known_only``: see
-    _wards_who_count."""
+                                  guardian_scope: Optional[str] = None, known_only: bool = False,
+                                  adults: bool = True) -> bool:
+    """A verified guardian of a minor who owns the horse, or of an adult owner whose link was kept past 18, through a
+    guardian link that stands, whatever else this person is (a parent who also co-owns the horse is still the minor's
+    guardian). Being named on the horse record (guardian_user_id / guardian_user_ids) is never enough (founder B7-5;
+    lead, 1 Nov 2026). ``known_only``: see _wards_who_count. ``adults=False`` is a minor's guardian only."""
     uid = user.get("id")
     if not uid:
         return False
-    guarded, _records, _people = await _minor_owners(db, horse, barn_id)
+    guarded, _records, _people = await _minor_owners(db, horse, barn_id, adults=adults)
     return await _guardian_among(db, uid, await _wards_who_count(db, guarded, barn_id, known_only=known_only), guardian_scope)
 
 
@@ -336,11 +343,15 @@ def _link_blocks(link: Dict[str, Any]) -> bool:
     return bool(link.get("suspended_at")) or bool(link.get("suspended")) or bool(link.get("disputed")) or restricted
 
 
-async def _minor_owners(db, horse: Dict[str, Any], barn_id: str
+async def _minor_owners(db, horse: Dict[str, Any], barn_id: str, *, adults: bool = True
                         ) -> Tuple[List[Dict[str, Any]], Set[str], Dict[str, Set[str]]]:
     """The horse's current minor owners, each with their verified guardians,
     the ids of the owner records whose own person is a minor, and each owner
-    record's own people. An owner
+    record's own people. With ``adults`` (the default) the wards also hold each
+    adult owner who has a guardian link (minor_communication.resolve_adult_wards,
+    marked ``adult_ward``): guardian access doesn't end at 18 (the owner, 21 Dec
+    2026; the lead on #1672, 7907057020). Their owner records stay their own:
+    only a minor's are in the second set. An owner
     named by an owner record (``owners``, wherever the record was written: a
     horse that moved keeps its records in the barn they were made in) is that
     record's own person; an account link on the record is not the owner
@@ -366,8 +377,13 @@ async def _minor_owners(db, horse: Dict[str, Any], barn_id: str
     minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(people))
     minor_ids = {m.get("user_id") for m in minors}
     minor_records = {rid for rid, own in person_of.items() if own & minor_ids}
-    current = set(await without_terminated_principals(db, sorted(minor_ids)))  # an ended minor account has no say
-    return [m for m in minors if m.get("user_id") in current], minor_records, person_of
+    wards = list(minors)
+    if adults:
+        from core.minor_communication import resolve_adult_wards
+        wards += await resolve_adult_wards(db, barn_id=barn_id, user_ids=sorted(people - minor_ids))
+    # An ended account has no say.
+    current = set(await without_terminated_principals(db, sorted({w.get("user_id") for w in wards})))
+    return [w for w in wards if w.get("user_id") in current], minor_records, person_of
 
 
 async def stopped_as_a_minor(db, user: Dict[str, Any], barn_id: str) -> bool:

@@ -235,9 +235,6 @@
  "features/dashboards/PersonalDashboard.jsx": {
   "white": 1
  },
- "features/directory/AdminDirectoryReview.jsx": {
-  "white": 8
- },
  "features/disputes/DisputeFields.jsx": {
   "white": 1
  },
@@ -249,9 +246,6 @@
  },
  "pages/AcceptInvite.jsx": {
   "name": 4
- },
- "pages/AdminBillingDashboard.jsx": {
-  "name": 1
  },
  "pages/BulkImport.jsx": {
   "name": 3
@@ -383,112 +377,7 @@
  "pages/WeightTrends.jsx": {
   "hex": 4
  },
- "pages/admin/AdminActivityFeed.jsx": {
-  "white": 1
- },
- "pages/admin/AdminAlerts.jsx": {
-  "white": 4
- },
- "pages/admin/AdminApprovals.jsx": {
-  "white": 2
- },
  "pages/admin/AdminAssist.jsx": {
   "white": 1
- },
- "pages/admin/AdminAuditLogDrawer.jsx": {
-  "white": 2
- },
- "pages/admin/AdminAuditLogs.jsx": {
-  "white": 5
- },
- "pages/admin/AdminBilling.jsx": {
-  "white": 15
- },
- "pages/admin/AdminCredentials.jsx": {
-  "white": 6
- },
- "pages/admin/AdminDashboard.jsx": {
-  "white": 2
- },
- "pages/admin/AdminEmergencyAccess.jsx": {
-  "white": 1
- },
- "pages/admin/AdminFacilities.jsx": {
-  "white": 4
- },
- "pages/admin/AdminFacilityDrawer.jsx": {
-  "white": 8
- },
- "pages/admin/AdminFeatures.jsx": {
-  "white": 1
- },
- "pages/admin/AdminHorses.jsx": {
-  "white": 7
- },
- "pages/admin/AdminIntegrationDrawer.jsx": {
-  "white": 1
- },
- "pages/admin/AdminIntegrations.jsx": {
-  "white": 4
- },
- "pages/admin/AdminKpiCards.jsx": {
-  "white": 3
- },
- "pages/admin/AdminMonitoringProof.jsx": {
-  "white": 1
- },
- "pages/admin/AdminPilotScorecard.jsx": {
-  "white": 1
- },
- "pages/admin/AdminPlaceholder.jsx": {
-  "white": 1
- },
- "pages/admin/AdminReports.jsx": {
-  "white": 4
- },
- "pages/admin/AdminSettings.jsx": {
-  "white": 3
- },
- "pages/admin/AdminSubscriptionDrawer.jsx": {
-  "white": 2
- },
- "pages/admin/AdminSubscriptionHealth.jsx": {
-  "white": 1
- },
- "pages/admin/AdminSubscriptions.jsx": {
-  "white": 6
- },
- "pages/admin/AdminSupport.jsx": {
-  "white": 4
- },
- "pages/admin/AdminSupportDrawer.jsx": {
-  "white": 4
- },
- "pages/admin/AdminTestimonialConsents.jsx": {
-  "white": 6
- },
- "pages/admin/AdminTopbar.jsx": {
-  "white": 1
- },
- "pages/admin/AdminUsers.jsx": {
-  "white": 5
- },
- "pages/admin/ConfirmActionModal.jsx": {
-  "white": 1
- },
- "pages/admin/FreePeriodsTab.jsx": {
-  "white": 7
- },
- "pages/admin/KycPayoutHold.jsx": {
-  "white": 1
- },
- "pages/admin/KycReviews.jsx": {
-  "white": 1
- },
- "pages/admin/StepUpDialog.jsx": {
-  "white": 1
- },
- "pages/admin/UserDetailDrawer.jsx": {
-  "white": 2
  }
 }

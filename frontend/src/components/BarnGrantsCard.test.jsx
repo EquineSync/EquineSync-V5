@@ -57,7 +57,7 @@ test("an owner turns a sharing group on; an account with no horses sees no card"
   const box = await screen.findByTestId("horse-sharing-h1-health");
   expect(box).not.toBeChecked();
   await userEvent.click(box);
-  await userEvent.click(screen.getByText("Save sharing choices"));
+  await userEvent.click(screen.getByText("Save Sharing Choices"));
   await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("save", { health: true }));
   await waitFor(() => expect(screen.getByTestId("horse-sharing-h1-health")).toBeChecked());
   unmount();
