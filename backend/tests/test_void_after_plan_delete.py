@@ -18,7 +18,7 @@ from core import care_instruction_reviews as reviews
 from core import care_lifecycle
 from core import horse_merge_same_work as same_work
 from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
-from task_engine import CompleteBody, TaskEngine, build_router, parse_iso
+from task_engine import CompleteBody, TaskEngine, TaskTemplateIn, build_router, parse_iso
 from tests import test_community_help as fake
 from tests.test_care_resends_finish_once import _fails_once, honest, mongo_keys  # noqa: F401  (fixtures)
 from tests.test_community_help import BARN, GROOM, MANAGER, _seeded_db, _task as _seed_task
@@ -83,6 +83,15 @@ async def _delete_plan_now(db):
 
 def _delete_plan(db):
     return asyncio.run(_delete_plan_now(db))
+
+
+def _edit_plan(db, active=True):
+    """An edit of the plan as its route makes it, by a manager. TaskTemplateIn's active defaults to True, so an edit
+    brings a deleted plan back unless it says otherwise."""
+    router = build_router(db=db, get_current_user=lambda: MANAGER)
+    route = next(r for r in router.routes if r.path == "/task-templates/{tpl_id}" and "PATCH" in r.methods)
+    body = TaskTemplateIn(category="feed", title="Feed Comet", active=active)
+    return asyncio.run(route.endpoint(tpl_id=PLAN, body=body, user=MANAGER, _active=None))
 
 
 def _sweep(monkeypatch, db, now):
@@ -334,3 +343,72 @@ def test_guard_a_plans_deletion_leaves_its_old_closed_tasks_out_of_the_horses_re
 
     row = _row(db)
     assert (row["updated_at"], fake._matches(row, reviews._worked(task_engine.now_utc()))) == (before, False)
+
+
+def test_guard_a_void_on_a_plan_an_edit_brought_back_after_its_deletion_reopens_the_task():
+    """Passes on main. Catches a revival that leaves the deletion's stamp on a closed task: a void of its record would
+    then cancel it on a plan that runs again."""
+    db = _db()
+    _record(db, "groom-plan-0115")
+    _delete_plan(db)
+    _edit_plan(db)
+
+    _void(db)
+
+    row = _row(db)
+    assert (row["status"] in LIVE_TASK_STATUSES, PLAN_DELETED_FIELD in row) == (True, False)
+
+
+def test_a_void_after_an_edit_that_keeps_a_deleted_plan_deleted_still_cancels_the_task():
+    """Catches a clear of the stamp on every edit of a deleted plan: a void of a closed task's record would then reopen
+    it on a plan that no longer runs."""
+    db = _db()
+    _record(db, "groom-plan-0116")
+    _delete_plan(db)
+    _edit_plan(db, active=False)
+
+    _void(db)
+
+    assert _ended(db) == ("cancelled", True)
+
+
+def test_guard_an_edit_bringing_a_deleted_plan_back_leaves_its_cancelled_tasks_cancelled_under_the_stamp():
+    """Passes on main. Catches a revival that clears the stamp on a task the deletion cancelled: the sweep would then
+    never owe it, though its window had closed by the deletion."""
+    db = _db()
+    _delete_plan(db)
+    stamp = _row(db)[PLAN_DELETED_FIELD]
+
+    _edit_plan(db)
+
+    assert (_row(db)["status"], _row(db).get(PLAN_DELETED_FIELD)) == ("cancelled", stamp)
+
+
+def test_guard_an_edit_bringing_a_deleted_plan_back_leaves_its_old_closed_tasks_out_of_the_horses_recent_work():
+    """Passes on main. Catches a revival whose write moves a closed task's updated_at, which care instruction reviews
+    read as the day it was recorded (as the deletion's own guard above)."""
+    db = _db(status="completed", hours_ago=24 * 30, assignee_user_id="groom-old")
+    before = _row(db)["updated_at"]
+    _delete_plan(db)
+
+    _edit_plan(db)
+
+    row = _row(db)
+    assert (row["updated_at"], fake._matches(row, reviews._worked(task_engine.now_utc()))) == (before, False)
+
+
+def test_guard_an_edit_bringing_a_deleted_plan_back_clears_no_stamp_of_another_plan_or_barn():
+    """Passes on main. Catches a revival's clear that reaches past the plan or the barn: a void of a closed task's
+    record on a plan still deleted would then reopen it."""
+    db = _db()
+    stamped = {PLAN_DELETED_FIELD: task_engine.iso(task_engine.now_utc())}
+    db.seed("tasks", [
+        _seed_task("task-other-plan", "feed", ["horse-1"], template_id="tpl-other", status="completed", **stamped),
+        _seed_task("task-other-barn", "feed", ["horse-3"], template_id=PLAN, status="completed", barn_id="barn-2",
+                   **stamped),
+    ])
+    _delete_plan(db)
+
+    _edit_plan(db)
+
+    assert [t for t in ("task-other-plan", "task-other-barn") if PLAN_DELETED_FIELD not in _row(db, t)] == []
