@@ -579,6 +579,25 @@ async def record_contact(db, *, user, barn_id: str, body: DirectContactIn, now: 
     return {"record": _public(doc), "replayed": False}
 
 
+# G-078 (CARE-WF-006, CARE-BR-008): how long a closed request stays in the asker's own list.
+MINE_CLOSED_FOR = timedelta(hours=24)
+
+
+async def my_requests(db, *, user, barn_id: str, now: Optional[datetime] = None,
+                      limit: int = 50) -> List[Dict[str, Any]]:
+    """The person who asked reads their own requests in this barn, newest first: open ones, and those closed in the
+    last ``MINE_CLOSED_FOR``. Each is the answer asking gave (``_answer``), so it says only what was recorded: who
+    saw it, who took it, its closure, who to contact while it reached nobody for sure, and who to call or find while
+    nobody has taken an urgent one, with the barn's emergency number where one is saved. Nobody else's requests,
+    and it reads whether or not the barn has Need Help on: an open request stays visible and closable."""
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    since = (now - MINE_CLOSED_FOR).isoformat()
+    rows = await db[REQUESTS].find({"barn_id": barn_id, "requested_by.user_id": user["id"],
+                                    "$or": [{"closure": None}, {"closure.at": {"$gte": since}}]}
+                                   ).sort("requested_at", -1).to_list(limit)
+    return [await with_emergency_number(db, barn_id, _answer(row, False)) for row in rows]
+
+
 async def list_requests(db, *, barn_id: str, limit: int = 100) -> List[Dict[str, Any]]:
     rows = await db[REQUESTS].find({"barn_id": barn_id}).sort("requested_at", -1).to_list(limit)
     return [_public(row) for row in rows]
