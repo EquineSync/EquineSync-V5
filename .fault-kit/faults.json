@@ -1,0 +1,234 @@
+{
+ "head": "31944c48532fdffa5a19dd437e8fa5fac009803d",
+ "tests": {
+  "share": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_messages_owner_inbox.py",
+   "name": "test_a_listing_a_provider_shares_shows_its_card_to_the_owner_it_names_and_nothing_to_another"
+  },
+  "told_once": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_messages_owner_inbox.py",
+   "name": "test_the_owner_and_the_guardian_a_provider_writes_to_each_read_it_and_are_told_once"
+  },
+  "named_only": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_messages_owner_inbox.py",
+   "name": "test_a_provider_message_is_listed_for_the_reader_it_names_and_hidden_from_everyone_else"
+  },
+  "question": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_messages_owner_inbox.py",
+   "name": "test_an_owners_question_to_a_visit_provider_and_the_providers_answer_both_list_for_that_owner"
+  },
+  "no_block": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_messages_owner_inbox.py",
+   "name": "test_block_is_neither_offered_nor_accepted_on_a_provider_message"
+  },
+  "ordinary_block": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff28_r008_block_writers.py",
+   "name": "test_an_adult_blocks_the_author_of_a_message_they_received"
+  }
+ },
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/participant_inbox.py",
+   "old": "'private', 'direct'} or provider_row(row))",
+   "new": "'private', 'direct'})",
+   "test": "share",
+   "expect": "caught",
+   "what": "a real fault: the inbox leaves a provider's message out, as on main"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/core/participant_inbox.py",
+   "old": "# G-096: a service provider's message about a horse, and an owner's question to a visit's provider.",
+   "new": "# G-096 (unchanged): a service provider's message about a horse, and an owner's question to a visit's provider.",
+   "test": "share",
+   "expect": "passed",
+   "what": "a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/participant_inbox.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport re as _kit_unused\n",
+   "test": "share",
+   "expect": "passed",
+   "what": "an import that exists, unused"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/participant_inbox.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport fault_kit_no_such_module\n",
+   "test": "share",
+   "expect": "not run",
+   "what": "an import that does not exist, in a module the test file imports"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/core/participant_inbox.py",
+   "old": "MAX_MESSAGE_ID = 256\n",
+   "new": "MAX_MESSAGE_ID = (256\n",
+   "test": "share",
+   "expect": "not run",
+   "what": "a syntax break in a module the test file imports"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1",
+   "file": "backend/core/participant_inbox.py",
+   "old": "'private', 'direct'} or provider_row(row))",
+   "new": "'private', 'direct'})",
+   "test": "told_once",
+   "what": "the inbox leaves a provider's message out, as on main"
+  },
+  {
+   "id": "F2",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "if root and inbox.provider_sent(root):\n            return",
+   "new": "if False:\n            return",
+   "test": "no_block",
+   "what": "the thread view offers Block on a provider's message"
+  },
+  {
+   "id": "F3",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "        if inbox.provider_sent(roots[0]):   # G-096: not offered on a provider's message, as the thread view shows\n",
+   "new": "        if False:   # G-096: not offered on a provider's message, as the thread view shows\n",
+   "test": "no_block",
+   "what": "POST /contact-blocks accepts a block on a provider's message"
+  },
+  {
+   "id": "F4",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "        if inbox.provider_sent(roots[0]):   # G-096: not offered on a provider's message, as the thread view shows\n            inbox.deny()\n",
+   "new": "        if inbox.provider_sent(roots[0]):   # G-096: not offered on a provider's message, as the thread view shows\n            raise HTTPException(409, \"Blocking isn't offered here.\", headers=PRIVATE)\n",
+   "test": "no_block",
+   "what": "a block on a provider's message is refused with a 409 and words of its own, not the 404"
+  },
+  {
+   "id": "F5",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "        if inbox.provider_sent(roots[0]):   # G-096: not offered on a provider's message, as the thread view shows\n",
+   "new": "        if True:   # G-096: not offered on a provider's message, as the thread view shows\n",
+   "test": "ordinary_block",
+   "what": "POST /contact-blocks refuses every block, an ordinary message's included"
+  },
+  {
+   "id": "F6",
+   "file": "backend/core/participant_inbox.py",
+   "old": "return row.get('visibility') == PROVIDER_VISIBILITY and row.get('provider_message') is True",
+   "new": "return row.get('visibility') == PROVIDER_VISIBILITY",
+   "test": "named_only",
+   "what": "visibility \"provider\" alone makes a provider's message, whoever sent it"
+  },
+  {
+   "id": "F7",
+   "file": "backend/core/participant_inbox.py",
+   "old": "return provider_sent(row) or (row.get('visibility') == PROVIDER_VISIBILITY and isinstance(visit, str) and bool(visit))",
+   "new": "return provider_sent(row)",
+   "test": "question",
+   "what": "an owner's question to a visit's provider is left out of the inbox"
+  },
+  {
+   "id": "F8",
+   "file": "backend/core/participant_inbox.py",
+   "old": "    if shared:\n        message[directory_shares.CARD] = shared\n",
+   "new": "    if shared and not provider_row(row):\n        message[directory_shares.CARD] = shared\n",
+   "test": "share",
+   "what": "a shared listing's card is left off a provider's message, so the owner it names doesn't see it"
+  },
+  {
+   "id": "F9",
+   "file": "backend/core/participant_inbox.py",
+   "old": "    people = audience(row)\n    if user['id'] not in people:\n        deny()\n    qualified, guard_tokens = await authorize_minors(db, user, context, row, people)\n    if not on_it_themselves(user, row) and user['id'] not in qualified:\n        deny()\n",
+   "new": "    people = audience(row)\n    if user['id'] not in people and not provider_row(row):\n        deny()\n    qualified, guard_tokens = await authorize_minors(db, user, context, row, people)\n    if not on_it_themselves(user, row) and user['id'] not in qualified and not provider_row(row):\n        deny()\n",
+   "test": "share",
+   "what": "a provider's message opens for a reader it doesn't name"
+  },
+  {
+   "id": "F10",
+   "file": "backend/core/participant_inbox.py",
+   "old": "    if shared:\n        message[directory_shares.CARD] = shared\n",
+   "new": "    if shared:\n        message[directory_shares.CARD] = shared\n        message['shared_listing_id'] = row.get('shared_listing_id')\n",
+   "test": "share",
+   "what": "the stored listing id is returned beside the card"
+  },
+  {
+   "id": "F11",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "if root and inbox.provider_sent(root):\n            return",
+   "new": "if root:\n            return",
+   "test": "no_block",
+   "what": "the thread view offers Block on no message, an ordinary one's included"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_barn_notice_management_only.py",
+  "backend/tests/test_build_next_5c_minor_communication_guard.py",
+  "backend/tests/test_c47_switch_and_ages.py",
+  "backend/tests/test_cgp006_iwp0002_guardian_minor_safeguarding.py",
+  "backend/tests/test_communication_recovery_receipts.py",
+  "backend/tests/test_ff06_r003_history_people.py",
+  "backend/tests/test_ff27_d5_directory_shares.py",
+  "backend/tests/test_ff28_r001_messages_views.py",
+  "backend/tests/test_ff28_r001_reply_notices.py",
+  "backend/tests/test_ff28_r001_unread.py",
+  "backend/tests/test_ff28_r001_unread_marks.py",
+  "backend/tests/test_ff28_r001_unread_visible.py",
+  "backend/tests/test_ff28_r008_block_writers.py",
+  "backend/tests/test_ff28_r008_contact_blocks.py",
+  "backend/tests/test_ff28_r009_ack_required.py",
+  "backend/tests/test_ff28_r009_opened_state.py",
+  "backend/tests/test_ff31_r002_atomic_claim.py",
+  "backend/tests/test_ff31_r002_read_recheck.py",
+  "backend/tests/test_ff31_r002_scan_evidence.py",
+  "backend/tests/test_ff31_r002_scan_gate.py",
+  "backend/tests/test_ff31_r002_withheld_placeholder.py",
+  "backend/tests/test_ff31_r012_send_receipt_reconcile.py",
+  "backend/tests/test_guardian_authority_fences.py",
+  "backend/tests/test_guardian_authority_review_regressions.py",
+  "backend/tests/test_guardian_authority_transactions.py",
+  "backend/tests/test_guardian_target_eligibility.py",
+  "backend/tests/test_in_app_notice_chokepoint.py",
+  "backend/tests/test_message_correction_records.py",
+  "backend/tests/test_message_corrections.py",
+  "backend/tests/test_message_notices.py",
+  "backend/tests/test_message_outcomes.py",
+  "backend/tests/test_message_response_privacy.py",
+  "backend/tests/test_message_summary_ff01_r003.py",
+  "backend/tests/test_minor_messaging_rules.py",
+  "backend/tests/test_minor_never_reached_by_account_link.py",
+  "backend/tests/test_ordinary_owner_authority_ambiguity.py",
+  "backend/tests/test_ordinary_owner_messages.py",
+  "backend/tests/test_owner_conversations.py",
+  "backend/tests/test_participant_acknowledge.py",
+  "backend/tests/test_participant_discovery_context_correction.py",
+  "backend/tests/test_participant_inbox_query_transport.py",
+  "backend/tests/test_participant_inbox_read_boundaries.py",
+  "backend/tests/test_participant_inbox_reads.py",
+  "backend/tests/test_participant_inbox_scalar_keys.py",
+  "backend/tests/test_participant_message_reads.py",
+  "backend/tests/test_participant_replies.py",
+  "backend/tests/test_participant_reply_discovery.py",
+  "backend/tests/test_participant_reply_release_boundaries.py",
+  "backend/tests/test_participant_reply_review_regressions.py",
+  "backend/tests/test_participant_reply_sender_display.py",
+  "backend/tests/test_provider_messages_owner_inbox.py",
+  "backend/tests/test_provider_service_closure.py",
+  "backend/tests/test_provider_visit_operations.py",
+  "backend/tests/test_rf10_service_provider_care_partner.py",
+  "backend/tests/test_rider_account_authority.py",
+  "backend/tests/test_rider_list_scoping.py",
+  "backend/tests/test_safeguarding_e5a.py",
+  "backend/tests/test_sample_barn_sends.py",
+  "backend/tests/test_service_provider_premium_entitlements.py"
+ ],
+ "jest_files": []
+}
