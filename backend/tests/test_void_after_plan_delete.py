@@ -14,6 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 import task_engine
+from core import care_instruction_reviews as reviews
 from core import care_lifecycle
 from core import horse_merge_same_work as same_work
 from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
@@ -320,3 +321,16 @@ def test_guard_a_plans_deletion_stamps_no_task_of_another_plan_or_barn():
     _delete_plan(db)
 
     assert [t for t in ("task-other-plan", "task-other-barn") if PLAN_DELETED_FIELD in _row(db, t)] == []
+
+
+def test_guard_a_plans_deletion_leaves_its_old_closed_tasks_out_of_the_horses_recent_work():
+    """Passes on main. Catches a stamp write that also moves a closed task's updated_at: care instruction reviews read
+    it as the day the task was recorded (core.care_instruction_reviews._worked), so everyone on the plan's old closed
+    tasks would count as working the horse for a day, and be asked to review its care changes."""
+    db = _db(status="completed", hours_ago=24 * 30, assignee_user_id="groom-old")
+    before = _row(db)["updated_at"]
+
+    _delete_plan(db)
+
+    row = _row(db)
+    assert (row["updated_at"], fake._matches(row, reviews._worked(task_engine.now_utc()))) == (before, False)
