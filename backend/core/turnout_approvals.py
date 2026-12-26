@@ -154,8 +154,11 @@ async def lock_authority(db, barn_id, horse_id, session):
     return EXISTING_HORSES_START_GRANTED
 
 
-async def has_authority(db, barn_id: str, horse_id: str) -> bool:
-    row = await db[AUTHORITY].find_one({"barn_id": barn_id, "horse_id": horse_id}, {"_id": 0, "granted": 1})
+async def has_authority(db, barn_id: str, horse_id: str, session=None) -> bool:
+    """The owner side's standing permission for barn management to change this horse's care directly. ``session``:
+    read in a caller's transaction (core/care_hay_change_paths, for a hay instruction change)."""
+    row = await db[AUTHORITY].find_one({"barn_id": barn_id, "horse_id": horse_id}, {"_id": 0, "granted": 1},
+                                       session=session)
     return EXISTING_HORSES_START_GRANTED if row is None else bool(row.get("granted"))
 
 

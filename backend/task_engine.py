@@ -979,6 +979,16 @@ class TaskEngine:
         if not task:
             raise HTTPException(404, "Task not found")
 
+        from core import care_hay_fed   # FF-08-R003: one feeding a day, when one off the plan is recorded all the same
+
+        async def _put_right(row):
+            # The feeding as it is stored once its day is right, whoever put it so: this request, its first try or
+            # another person's meanwhile. Any other task is answered as it is here.
+            if not care_hay_fed.change.follows(row):
+                return row
+            await care_hay_fed.settle(self, row, actor_id=user["id"])
+            return await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
+                                                {"_id": 0}) or row
         # Idempotency: same (task_id, client_completion_id) — return existing.
         existing = await self.db.task_completions.find_one(
             {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
@@ -995,7 +1005,7 @@ class TaskEngine:
             task = await self._finish_resent_completion(task, existing, tenant_id, barn_id)
             from core import care_dose_outcomes  # C58: a replay tells whoever its first attempt missed
             await care_dose_outcomes.after_record(self.db, task, existing, user)
-            return {"task": task, "completion": existing, "deduped": True}
+            return {"task": await _put_right(task), "completion": existing, "deduped": True}
 
         self._require_finite_cost(task, body)
 
@@ -1034,7 +1044,7 @@ class TaskEngine:
             finished = await self._finish_resent_completion(task, existing, tenant_id, barn_id)
             # C58: as a resend found by the lookup does, it tells whoever its first attempt missed, and no one twice.
             await care_dose_outcomes.after_record(self.db, task, existing, user)
-            return {"task": finished, "completion": existing, "deduped": True}
+            return {"task": await _put_right(finished), "completion": existing, "deduped": True}
 
         async def _as_duplicate(canonical_row):
             completion["voided"] = True
@@ -1051,7 +1061,7 @@ class TaskEngine:
             completion.pop("_id", None)
             await self._append_duplicate_note(canonical_row, body, user)
             await care_dose_outcomes.after_record(self.db, task, completion, user)   # a second dose is still an error
-            return {"task": task, "completion": canonical_row, "deduped": False,
+            return {"task": await _put_right(task), "completion": canonical_row, "deduped": False,
                     "duplicate_note_appended": True}
 
         # Concurrency: a different completion already canonicalized this task.
@@ -1130,6 +1140,7 @@ class TaskEngine:
                 {"$set": {f"payload_snapshot.{key}": value for key, value in side_effects.items()}})
         if not stays_open:  # C58: a medication error tells management, the owner side and a vet with a grant
             await care_dose_outcomes.after_record(self.db, task, completion, user)
+        task = await _put_right(task)
         try:
             res = self._track(f"task.{body.outcome}", {"task_id": task_id, "category": task.get("category")}, user["id"])
             # _track may be sync or async depending on how the engine was wired.
@@ -1154,7 +1165,8 @@ class TaskEngine:
     async def void_completion(self, task_id: str, reason: str, user: dict,
                               tenant_id: str = DEFAULT_TENANT_ID, *, client_void_id=None, expected_completion_id=None) -> dict:
         barn_id = resolve_barn_id(user)
-        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"category": 1})
+        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {
+            "category": 1, "id": 1, "barn_id": 1, "care_instruction_binding_id": 1})
         if (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import void
             return await void(self, task_id, reason or "voided", user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
@@ -1177,11 +1189,16 @@ class TaskEngine:
         canonical = await self.db.task_completions.find_one(
             {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0},
         )
+        from core import care_hay_fed   # FF-08-R003: what a record off the plan stood down is work again without it
         if not canonical:
             # Nothing closed the task; a partial recorded by mistake can still be voided.
             canonical = await self.db.task_completions.find_one(
                 {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0},
             )
+            # Unless a first try withdrew a hay feeding's record and stopped on the way: that one is finished here.
+            finished = await care_hay_fed.settle(self, category_row or {}, actor_id=user["id"])
+            if finished and expected in (None, finished):   # G-102: only the record this one names
+                return {"ok": True, "voided_completion_id": finished}
         if not canonical:
             raise HTTPException(404, "No active completion to void")
         if expected and expected != canonical["id"]:
@@ -1223,8 +1240,12 @@ class TaskEngine:
 
     async def _settle_after_void(self, task_id: str, withdrawn_id: str, reason: str, user: dict, tenant_id: str,
                                  barn_id: str, *, resend: bool = False) -> None:
-        """After a void, the task's status from what still stands, then the void's event, written once (G-102)."""
-        from core import care_task_outcomes
+        """After a void, the task's status from what still stands, then the void's event, written once (G-102).
+
+        A hay feeding's (FF-08-R003) is finished by core/care_hay_fed.settle: its status and its day's other feedings,
+        then the event."""
+        from core import care_hay_fed, care_task_outcomes
+        from core.care_hay_change import as_read, settled
         live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
         task = await self.db.tasks.find_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
@@ -1238,13 +1259,17 @@ class TaskEngine:
             if await self.db.task_completions.find_one(
                     {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
                 new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
+            new_status = settled(task, new_status)   # a hay feeding taken off the plan is off it again
             moved = await self.db.tasks.update_one(
-                {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
+                {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id, **as_read(task),
                  **({"status": {"$ne": "cancelled"}} if resend else {})},
                 {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
             )
             if moved.matched_count:
                 task["status"] = new_status
+        if care_hay_fed.change.follows(task):
+            await care_hay_fed.settle(self, task, actor_id=user["id"])
+            return
         await self._emit_once(
             tenant_id=tenant_id,
             event_type="task.voided",

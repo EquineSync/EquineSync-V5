@@ -175,6 +175,8 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
         both = [await _count(db, collection, barn_id, {"horse_id": h, **open_filter}) for h in (source_id, target_id)]
         if all(both):
             refused.append({"code": f"both_{collection}", "message": f"{message}. A person needs to end one first."})
+    from core import horse_merge_same_work as same_work
+    refused.extend(await same_work.care_bound_refusals(db, barn_id=barn_id, source=source_id, target=target_id))
     if await _hay_notice_left_owed(db, barn_id, source_id):
         refused.append({"code": "hay_notice_owed", "message": "The other profile's owners haven't yet been told about "
                                                               "a hay instruction. Try the merge again once that notice "

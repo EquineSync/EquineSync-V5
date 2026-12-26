@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import sys
 from pathlib import Path
 
@@ -12,11 +13,12 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from core import care_hay_notices as notices  # noqa: E402
+from core import care_instruction_versions as w1  # noqa: E402
 from core import care_item_instructions as ci  # noqa: E402
 from core import minor_communication  # noqa: E402
 from tests.test_care_hay_view import BARN, LEAD, _at, _fake, _instruction, _read  # noqa: E402
 
-VERSION = "bind-1-v1"
+VERSION, SAVE = "bind-1-v1", "receipt-1"   # the version saved, and the save that owes the notice
 _real_notify = notices._notify
 
 
@@ -60,10 +62,15 @@ def _setup(monkeypatch, *, owners=("owner-1",), minors=None, speaks=None, fail=(
     return db, sent
 
 
-def _owe(db, actor=LEAD):
-    asyncio.run(notices.owe(db, barn_id=BARN, version_id=VERSION, horse_id="horse-1",
-                            actor={**actor, "full_name": "Lee Lead"}))
-    return asyncio.run(notices.settle(db, barn_id=BARN, version_id=VERSION))
+def _owe(db, actor=LEAD, *, version=VERSION, before=None, starts=None, name="Lee Lead"):
+    """The row a save writes inside its own transaction, then the sender's check of that save."""
+    if not db[notices.OWED].rows:
+        _, _, row = w1.owed_notice(
+            {"receipt_id": SAVE, "barn_id": BARN, "horse_id": "horse-1", "version_id": version,
+             "before_version_id": before, "effective_from": starts or _at(days=1)},
+            actor_id=actor["id"], actor_name=name, staged_at=_at(days=-9))
+        db.seed(notices.OWED, [row])
+    return asyncio.run(notices.settle(db, barn_id=BARN, receipt_id=SAVE))
 
 
 def test_each_reader_is_told_once_what_it_is_and_was_who_set_it_and_when(monkeypatch):
@@ -74,22 +81,119 @@ def test_each_reader_is_told_once_what_it_is_and_was_who_set_it_and_when(monkeyp
     # The owner's own horse page shows no feed yet, so its label names the horse and promises no feed view.
     assert links == {"owner-1": ("/owner/horses/horse-1", "Open Comet"),
                      "trainer-owner": ("/horses/horse-1?tab=feed", "Open Feed")}
-    (_, version, _, title, summary) = sent[0]
-    assert (version, title) == (VERSION, "Hay Instruction Set")
-    assert summary == ("Lee Lead set Comet's morning hay on Dec 12. Before: no hay instruction. Now: 3.5 lb Orchard at "
-                       "6:30 AM, Dec 22 to Dec 24.")
+    (_, event, _, title, summary) = sent[0]
+    assert (event, title) == (SAVE, "Hay Instruction Set")
+    assert summary == ("Lee Lead set Comet's morning hay on Dec 12. Before: no hay instruction. From Dec 22 to Dec 24: "
+                       "3.5 lb Orchard at 6:30 AM.")
+
+
+def test_a_new_one_in_force_at_once_says_so(monkeypatch):
+    db, sent = _setup(monkeypatch)
+    db.care_instruction_versions.rows[0]["effective_from"] = _at(days=-9)
+    _owe(db, starts=_at(days=-9))
+    assert sent[0][4].endswith("Before: no hay instruction. Now: 3.5 lb Orchard at 6:30 AM, Dec 12 to Dec 24.")
 
 
 def test_who_and_when_survive_any_cut(monkeypatch):
     db, sent = _setup(monkeypatch)
     db.horses.rows[0]["name"] = "Northern Starlight Dancer of the Western Ridge"
     db.care_instruction_versions.rows[0]["source"]["content"]["hay_type"] = "Orchard Grass and Alfalfa Mix, " * 4
-    asyncio.run(notices.owe(db, barn_id=BARN, version_id=VERSION, horse_id="horse-1",
-                            actor={**LEAD, "full_name": "Alexandra Montgomery-Whitfield"}))
-    asyncio.run(notices.settle(db, barn_id=BARN, version_id=VERSION))
+    _owe(db, name="Alexandra Montgomery-Whitfield")
     summary = sent[0][4]
     assert len(summary) <= 200 and summary.startswith(
         "Alexandra Montgomery-Whitfield set Northern Starlight Dancer of the Western Ridge's morning hay on Dec 12.")
+
+
+def _changed(monkeypatch, *, hay=("Orchard", 3.5), to=("Timothy", 2), ends=False, starts=None, names=None):
+    """A second version replacing the first, or the first one ended."""
+    db, sent = _setup(monkeypatch)
+    if names:
+        db.horses.rows[0]["name"] = names[1]
+    if not ends:
+        old = db.care_instruction_versions.rows[0]
+        new = copy.deepcopy(old)
+        new.update(id="v-new", local_time="07:15", effective_from=starts or _at(days=-9), effective_until=_at(days=5))
+        new["source"]["content"].update(hay_type=to[0], hay_lbs=to[1])
+        old["source"]["content"].update(hay_type=hay[0], hay_lbs=hay[1])
+        db.care_instruction_versions.rows.append(new)
+    _owe(db, version=None if ends else "v-new", before=VERSION, starts=starts or _at(days=-9),
+         name=names[0] if names else "Lee Lead")
+    return sent
+
+
+def test_a_change_says_what_the_hay_really_was(monkeypatch):
+    (_, event, _, title, summary), = _changed(monkeypatch)
+    assert (event, title) == (SAVE, "Hay Instruction Changed")
+    assert summary == ("Lee Lead changed Comet's morning hay on Dec 12. Before: 3.5 lb Orchard at 6:30 AM. Now: 2 lb "
+                       "Timothy at 7:15 AM, Dec 12 to Dec 26.")
+
+
+def test_a_change_still_to_come_never_says_it_is_the_hay_now(monkeypatch):
+    (_, _, _, _, summary), = _changed(monkeypatch, starts=_at(days=2))
+    assert summary == ("Lee Lead changed Comet's morning hay on Dec 12. Before: 3.5 lb Orchard at 6:30 AM. From Dec 23 "
+                       "to Dec 26: 2 lb Timothy at 7:15 AM.")
+
+
+@pytest.mark.parametrize("starts,said", [(None, "at 7:15 AM, Dec 12 to Dec 26."), (2, "at 7:15 AM.")], ids=["now", "later"])
+def test_a_long_hay_type_is_shortened_and_its_time_and_days_are_still_read(monkeypatch, starts, said):
+    (_, _, _, _, summary), = _changed(monkeypatch, to=("Orchard Grass and Alfalfa Mix, " * 6, 2),
+                                      starts=starts and _at(days=starts))
+    assert len(summary) <= 200 and summary.endswith(said) and "Orchard Grass and Alfalfa Mix" in summary
+    assert "… " in summary and "Dec 26" in summary and "Before:" not in summary
+
+
+@pytest.mark.parametrize("starts,said", [(None, " at 7:15 AM, Dec 12 to Dec 26."), (2, " at 7:15 AM.")], ids=["now", "later"])
+@pytest.mark.parametrize("long", [60, 300])
+@pytest.mark.parametrize("hay", ["Timothy", "Orchard Grass and Alfalfa Mix, " * 6], ids=["short_hay", "long_hay"])
+def test_long_names_never_cut_the_time_or_the_days(monkeypatch, starts, said, long, hay):
+    """A date cut short is a wrong date: "Dec 3" for Dec 30."""
+    (_, _, _, _, summary), = _changed(monkeypatch, to=(hay, 12.25), starts=starts and _at(days=starts),
+                                      names=(("Alexandra " * 30)[:long], ("Starlight " * 30)[:long]))
+    assert len(summary) <= 200 and summary.endswith(said) and " on Dec 12. " in summary
+    assert summary.startswith("Alexandra ") and "'s morning hay" in summary and "12.25 lb " + hay[:7] in summary
+    if starts:
+        assert "From Dec 23 to Dec 26: " in summary
+
+
+def test_long_names_never_cut_when_an_end_starts(monkeypatch):
+    (_, _, _, _, summary), = _changed(monkeypatch, ends=True, starts=_at(days=3), names=("Alexandra " * 30, "Starlight " * 30))
+    assert len(summary) <= 200 and summary.endswith("hay instruction on Dec 12. From Dec 24: no hay instruction.")
+
+
+@pytest.mark.parametrize("starts,said", [(None, " Now: no hay instruction."), (3, " From Dec 24: no hay instruction.")],
+                         ids=["now", "later"])
+def test_an_end_is_always_said_to_its_full_stop(monkeypatch, starts, said):
+    for long in range(60, 110):   # wherever the whole sentence is one letter too long, a name gives way and not its end
+        (_, _, _, _, summary), = _changed(monkeypatch, ends=True, starts=starts and _at(days=starts),
+                                          names=(("Alexandra " * 4)[:40], ("Starlight " * 11)[:long]))
+        assert len(summary) <= 200 and summary.endswith(said), long
+
+
+def test_a_change_too_long_for_a_notice_still_says_what_the_hay_is_now(monkeypatch):
+    (_, _, _, _, summary), = _changed(monkeypatch, hay=("Orchard Grass and Alfalfa Mix, " * 4, 3.5))
+    assert summary == ("Lee Lead changed Comet's morning hay on Dec 12. Now: 2 lb Timothy at 7:15 AM, Dec 12 to "
+                       "Dec 26.")
+
+
+def test_an_end_in_force_says_there_is_no_hay_instruction_now(monkeypatch):
+    (_, event, _, title, summary), = _changed(monkeypatch, ends=True)
+    assert (event, title) == (SAVE, "Hay Instruction Ended")
+    assert summary == ("Lee Lead ended Comet's morning hay instruction on Dec 12. Before: 3.5 lb Orchard at 6:30 AM. "
+                       "Now: no hay instruction.")
+
+
+def test_an_end_still_to_come_never_says_it_is_over_now(monkeypatch):
+    (_, _, _, _, summary), = _changed(monkeypatch, ends=True, starts=_at(days=3))
+    assert summary.endswith("Before: 3.5 lb Orchard at 6:30 AM. From Dec 24: no hay instruction.")
+
+
+@pytest.mark.parametrize("missing", ["the_new_one", "the_one_before"])
+def test_a_notice_whose_versions_cannot_be_read_stays_owed_and_says_nothing(monkeypatch, missing):
+    db, sent = _setup(monkeypatch)
+    new, before = ("gone", VERSION) if missing == "the_new_one" else (VERSION, "gone")
+    with pytest.raises(w1.CareAssignmentHeld):
+        _owe(db, version=new, before=before)
+    assert sent == [] and db[notices.OWED].rows[0]["state"] == "owed"
 
 
 def test_a_notice_the_writer_held_back_is_not_counted_as_told(monkeypatch):
@@ -107,7 +211,7 @@ def test_two_tries_at_once_never_turn_written_back_into_owed(monkeypatch):
     db, _ = _setup(monkeypatch)
     _owe(db)
     db[notices.OWED].rows[0]["state"] = "written"
-    asyncio.run(notices._record(db, VERSION, people=["owner-1", "owner-9"], written={"owner-1"}))
+    asyncio.run(notices._record(db, SAVE, people=["owner-1", "owner-9"], written={"owner-1"}))
     assert db[notices.OWED].rows[0]["state"] == "written"
 
 
@@ -154,12 +258,12 @@ def test_the_person_who_set_it_is_not_told_and_another_barn_owes_nothing(monkeyp
     db, sent = _setup(monkeypatch, owners=("owner-1",))
     row = _owe(db, actor={"id": "owner-1"})
     assert row["state"] == "written" and row["told"] == [] and sent == []
-    assert asyncio.run(notices.settle(db, barn_id="other-barn", version_id=VERSION)) is None
+    assert asyncio.run(notices.settle(db, barn_id="other-barn", receipt_id=SAVE)) is None
 
 
 @pytest.mark.parametrize("state", ["owed", "written"])
 def test_how_many_were_told_and_never_whether_they_read_it(monkeypatch, state):
     db, _ = _setup(monkeypatch)
-    db.seed(notices.OWED, [{"_id": VERSION, "id": VERSION, "barn_id": BARN, "horse_id": "horse-1", "state": state,
+    db.seed(notices.OWED, [{"_id": SAVE, "id": SAVE, "version_id": VERSION, "barn_id": BARN, "horse_id": "horse-1", "state": state,
                             "told": ["owner-1"], "written_at": "2026-12-12T00:00:00Z"}])
     assert set(asyncio.run(notices.told(db, barn_id=BARN, version_ids=[VERSION]))[VERSION]) == {"state", "people", "at"}

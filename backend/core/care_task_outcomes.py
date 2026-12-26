@@ -331,7 +331,9 @@ async def _settle_status(db, engine, task: Dict[str, Any], barn_id: str, stamp: 
             status = OPEN_STATUS
         else:
             status = engine._derive_status({**task, "status": "scheduled"})
-        await db.tasks.update_one(scope, {"$set": {"status": status, "updated_at": stamp}})
+        from core.care_hay_change import as_read, settled   # FF-08-R003: one taken off the plan is never work again
+        status = settled(task, status)
+        await db.tasks.update_one({**scope, **as_read(task)}, {"$set": {"status": status, "updated_at": stamp}})
         # A completion that landed meanwhile wins: read again and settle once more.
         again = await db.task_completions.find_one(
             {"task_id": task["id"], "barn_id": barn_id, "voided": {"$ne": True}, **canonical_filter()},
@@ -481,6 +483,11 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                                                      "Reload and try again."})
     status = await _settle_status(db, engine, task, barn_id, stamp)
     task["status"] = status
+    from core import care_hay_fed   # FF-08-R003: one feeding a day, when one off the plan now counts as given, or no longer
+    if care_hay_fed.change.follows(task):
+        await care_hay_fed.settle(engine, task, actor_id=user["id"])
+        stored = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0, "status": 1}) or {}
+        task["status"] = status = stored.get("status") or status
     # The event is written before the row is marked applied, under an id taken
     # from the correction, so a retry or a resend neither loses nor repeats it.
     event_id = "evt_" + key

@@ -27,14 +27,14 @@ _MINUTES = re.compile(r"[0-9]{1,4}")
 
 # Why a new instruction cannot start for a meal, in words a barn manager can act on.
 BLOCKS = {
-    "create_not_open": "Versioned hay instructions are not available to start yet.",
-    "not_ready": "Versioned hay instructions are not set up here yet.",
+    "create_not_open": "Hay instructions are not available to start yet.",
+    "not_ready": "Hay instructions are not set up here yet.",
     "horse_merged": "This profile was merged into another horse. Use that horse's profile.",
-    "not_home_barn": "Only someone whose own barn this is can start a versioned instruction.",
-    "already_versioned": "This meal already has a versioned instruction.",
-    "already_scheduled": "This meal is on the feed schedule now, or was before, so it cannot start a versioned "
+    "not_home_barn": "Only someone whose own barn this is can start a hay instruction.",
+    "already_versioned": "This meal already has a hay instruction.",
+    "already_scheduled": "This meal is on the feed schedule now, or was before, so it cannot start a hay "
                          "instruction yet.",
-    "not_hay_only": "A versioned instruction covers hay only. This meal has something else in it.",
+    "not_hay_only": "A hay instruction covers hay only. This meal has something else in it.",
     "hay_missing": "This meal has no hay type or no hay amount.",
     "meal_unconfirmed": "How this meal was saved cannot be confirmed. Barn management can add it again in Setup and "
                         "remove this one, then start here.",
@@ -145,6 +145,10 @@ def _versions_shown(selection, versions, authors, now, owners_told=None) -> Opti
                 "version_id": version["id"], **_hay(says),
                 "effective_from": interval["from"], "effective_until": interval["until"],
                 "zone": says["zone"], "local_time": says["local_time"],
+                "window_minutes_before": version.get("window_minutes_before"),
+                "window_minutes_after": version.get("window_minutes_after"),
+                # Why it replaced the one before it, in the words of whoever changed it; None for a first one.
+                "change_reason": version.get("reason"),
                 "set_at": version["created_at"], "set_by": authors.get(version["id"]),
                 "owner_side": (owners_told or {}).get(version["id"])})
     except (w1.CareAssignmentHeld, KeyError, TypeError):
@@ -250,7 +254,7 @@ async def instructions_view(db, *, user: Mapping[str, Any], horse: Mapping[str, 
         binding = link[w1.MARKER]
         selection = selections.get(binding)
         shown = _versions_shown(selection, versions, authors, now, owners_told) if selection else None
-        state = w1.instruction_in_force(selection.get("intervals") or [], now)[0] if shown else w1.UNREADABLE
+        state = w1.instruction_in_force(selection["intervals"], now)[0] if shown else w1.UNREADABLE
         out.update(state=state, open_feedings=feedings.get(binding, []), planned_until=link.get("materialized_until"))
         if state != w1.UNREADABLE:
             out.update(current=next(iter(shown[w1.CURRENT]), None), scheduled=shown[w1.SCHEDULED],
