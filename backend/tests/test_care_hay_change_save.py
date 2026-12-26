@@ -20,6 +20,7 @@ from core import care_w1_activation as activation
 from core import editor_commands as commands
 from core import feed_schedule, turnout_approvals
 from core.care_task_outcomes import PROGRESS_FIELD
+from tests.test_care_hay_change import _relisted
 from tests.test_care_w1_activation import (  # noqa: F401  (the fixture opens the writer and restores the registries)
     BARN, GROOM, HORSE, LEAD, MEAL, PRODUCER_INPUT, _activate, _restore_registries, _run, _sha, _shipped)
 
@@ -385,8 +386,8 @@ def test_an_updated_record_that_is_not_what_was_planned_from_is_refused_by_ident
         real = change.change_records
 
         def told_otherwise(*args, **kwargs):
-            return [("update", r[1], {**r[2], "title": "Something else"}, {**r[3], "title": "Something else"})
-                    if r[:2] == ("update", "task_templates") else r for r in real(*args, **kwargs)]
+            return _relisted([("update", r[1], {**r[2], "title": "Something else"}, {**r[3], "title": "Something else"})
+                              if r[:2] == ("update", "task_templates") else r for r in real(*args, **kwargs)])
         monkeypatch.setattr(change, "change_records", told_otherwise)
         wrote = []
         for name in ("_insert_exact", "_update_exact"):
