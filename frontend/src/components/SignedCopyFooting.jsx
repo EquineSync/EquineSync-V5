@@ -8,7 +8,7 @@ import { readFailure } from "../lib/readFailure";
 // For each ground the server says the ground, who made it, and who made the tie to the child. The words here follow the
 // record and say no more than it does. Only the management of the request's barn is answered; nothing is asked until
 // the panel is opened.
-export const TITLE = "Trainers who can open the signed copy";
+export const TITLE = "Trainers Who Can Open the Signed Copy";
 export const NOBODY = "No trainer has a lesson, standing place or training agreement on record that lets them open "
   + "this signed copy now.";
 export const NOT_RECORDED = "not recorded";
@@ -24,7 +24,7 @@ export const DOES_NOT_APPLY = {
     + "They are not shown here.",
 };
 // #1747 PR 2: every open of this signed copy by a trainer, newest first, with the footing the open itself recorded.
-export const OPENED_TITLE = "Opened by";
+export const OPENED_TITLE = "Opened By";
 export const OPENED_NOBODY = "No trainer has opened this signed copy.";
 export const FOOTING_NOT_RECORDED = "Footing not recorded.";
 export const NO_LONGER_HOLDS = "This footing no longer holds.";

@@ -70,7 +70,7 @@ test("switched off, the list is one barn's, ungrouped, with nothing new on a car
 test("opening the sent text on another barn's card names that barn", async () => {
   wire({ contexts: true, barns: BARNS, documents: [doc("w1", "west", { sent_text_available: true })] });
   await show();
-  await act(async () => { fireEvent.click(within(card("w1")).getByRole("button", { name: "Read the agreement you were sent" })); });
+  await act(async () => { fireEvent.click(within(card("w1")).getByRole("button", { name: "Read the Agreement You Were Sent" })); });
   expect(api.get).toHaveBeenCalledWith("/owner-portal/documents/w1/sent-text", { params: { barn_id: "west" } });
 });
 

@@ -148,7 +148,7 @@ TRUTH_LABEL_CHECKS: tuple[TruthLabelCheck, ...] = (
         "forms_signatures_local_truth",
         "Forms and Signatures legal truth",
         "frontend/src/pages/FormsSignatures.jsx",
-        ("Local template registry", "No signing link is generated", "local acknowledgement"),
+        ("Local Template Registry", "No signing link is generated", "local acknowledgement"),
         "Forms and Signatures remains local acknowledgement/provider-readiness rather than live legal signature execution.",
     ),
 )

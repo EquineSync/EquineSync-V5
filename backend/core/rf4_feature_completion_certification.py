@@ -279,7 +279,7 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
                     "Envelope sending appears only after the signature provider is enabled",
                     "ready locally",
                     "acknowledged locally",
-                    "Record acknowledgement",
+                    "Record Acknowledgement",
                 ],
             )
             else "blocked",

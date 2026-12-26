@@ -133,7 +133,7 @@ function Findings({ review }) {
             <Horses horses={item.horses} />
             {item.sources.length > 0 && (
               <div className="text-sm">
-                <h4 className="font-semibold">Source records</h4>
+                <h4 className="font-semibold">Source Records</h4>
                 <ul className="mt-1 list-disc space-y-2 pl-5">
                   {item.sources.map(source => <Source key={`${source.kind}:${source.id}`} source={source} />)}
                 </ul>
@@ -203,7 +203,7 @@ function ReviewPanel() {
           <input id={input} value={subject} onChange={changeSubject} required autoComplete="off"
             className="w-full rounded-lg border border-equine-hairline bg-equine-soft px-3 py-2" />
         </div>
-        <button type="submit" className="btn-secondary" disabled={!subject.trim()}>Review paperwork</button>
+        <button type="submit" className="btn-secondary" disabled={!subject.trim()}>Review Paperwork</button>
       </form>
       {pending && <p role="status" className="mt-3">Loading paperwork review…</p>}
       {error && <p role="alert" className="mt-3">{error}</p>}

@@ -21,7 +21,7 @@ function wire(documents, sentText = () => Promise.resolve({ data: COPY })) {
 }
 const show = async () => { await act(async () => { render(<OwnerDocuments />); }); };
 const card = id => screen.getByTestId(`owner-document-card-${id}`);
-const openButton = () => screen.getByRole("button", { name: "Read the agreement you were sent" });
+const openButton = () => screen.getByRole("button", { name: "Read the Agreement You Were Sent" });
 const sentTextCalls = () => api.get.mock.calls.filter(([url]) => url.endsWith("/sent-text")).length;
 
 beforeEach(() => jest.clearAllMocks());
@@ -37,9 +37,9 @@ test("opening it loads that request's own sent text, shows it exactly, and moves
   wire([doc("r1", { sent_text_available: true }), doc("r2")]);
   await show();
   expect(within(card("r2")).queryByRole("button", { name: /read the agreement/i })).toBeNull();
-  await act(async () => { fireEvent.click(within(card("r1")).getByRole("button", { name: "Read the agreement you were sent" })); });
+  await act(async () => { fireEvent.click(within(card("r1")).getByRole("button", { name: "Read the Agreement You Were Sent" })); });
   expect(api.get).toHaveBeenCalledWith("/owner-portal/documents/r1/sent-text");
-  const heading = screen.getByRole("heading", { name: "Version 3, as sent to you on date(2026-11-10T12:00:00Z)" });
+  const heading = screen.getByRole("heading", { name: "Version 3, as Sent to You on date(2026-11-10T12:00:00Z)" });
   expect(heading).toHaveFocus();
   expect(screen.getByLabelText("Agreement text").textContent).toBe(TEXT);
   expect(screen.getByText(COPY.sha256)).toBeInTheDocument();
@@ -80,7 +80,7 @@ test("the download is the sent text byte for byte, named for the agreement and i
   try {
     await show();
     await act(async () => { fireEvent.click(openButton()); });
-    fireEvent.click(screen.getByRole("button", { name: "Download a copy (.txt)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Download a Copy (.txt)" }));
     expect(names).toEqual(["Boarding agreement (version 3).txt"]);
     expect(blobs).toHaveLength(1);
     const bytes = await new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsArrayBuffer(blobs[0]); });
@@ -119,7 +119,7 @@ test("one toggle opens and hides it, says which, and doesn't load it twice", asy
   expect(region).not.toBeVisible();
   await act(async () => { fireEvent.click(toggle); });
   expect(toggle).toHaveAttribute("aria-expanded", "true");
-  expect(toggle).toHaveAccessibleName("Hide the agreement you were sent");
+  expect(toggle).toHaveAccessibleName("Hide the Agreement You Were Sent");
   expect(region).toBeVisible();
   fireEvent.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "false");
