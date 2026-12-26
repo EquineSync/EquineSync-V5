@@ -191,6 +191,7 @@ def request(c, start, status="pending", kind="extra", **extra):
     rid = "lbr-" + uuid4().hex
     c.db.lesson_booking_requests.insert_one({
         "id": rid, "barn_id": c.barn, "version": 1, "status": status, "rider_id": c.rider, "kind": kind,
+        "create_request_id": rid, "dedupe_key": rid,  # each its own, as every ask has: both are unique in a barn
         "trainer_user_id": c.trainer, "start_time": start, "duration_min": 45, "created_at": "2026-12-01T00:00:00+00:00",
         **extra})
     return rid
