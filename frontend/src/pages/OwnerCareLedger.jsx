@@ -363,8 +363,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
           a handover or dormant-provider row above it, rare and read at the same moment, can move that landing. */}
       <OwnerProviderVisitsPanel horseId={horseId} onProviders={setVisitProviders} />
       {/* FF-46-R002: the owner side's service requests, behind their own reads (service_menu), below the visits so they
-          never move a visit notice's landing. The providers to ask are those on this horse's visits, so asking also
-          needs provider_visits on; a person's own requests, and withdrawing one, don't. Not in a manager's preview. */}
+          never move a visit notice's landing. The providers to ask are those on this horse's visits and those with a
+          current grant on it (from the eligibility read). Not in a manager's preview. */}
       {!staffPreview && <OwnerProviderServices horseId={horseId} providers={visitProviders} />}
       <ProviderRecommendationsPanel key={horseId} horseId={horseId} side="owner" />
       {/* FF-26-R004: a provider's visit prep for this horse (hidden while there is none, or the feature is off). */}

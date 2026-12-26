@@ -180,8 +180,13 @@ export default function ProviderServiceMenuCard() {
           </button>
         )}
       </div>
-      <p className="text-sm text-equine-inkMuted mb-5">
+      <p className="text-sm text-equine-inkMuted mb-2">
         You sell and provide each service, and you review every request. A request doesn&apos;t book a visit or charge anything.
+      </p>
+      {/* G-068: true of the owner's form, which offers the providers on the horse's visits and those with a current
+          grant on it (core/horse_granted_providers.py). */}
+      <p className="text-sm text-equine-inkMuted mb-5" data-testid="provider-service-menu-who">
+        Owners of horses shared with you, or with a visit from you, can see this menu and send you a request.
       </p>
       {failed && (
         <p className="text-sm text-equine-clay mb-4" data-testid="provider-service-menu-failed">

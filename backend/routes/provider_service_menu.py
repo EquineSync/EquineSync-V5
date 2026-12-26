@@ -16,7 +16,8 @@ Client (a horse's adult owner, or a minor owner's verified guardian):
   GET  /provider-menus/{provider_user_id}                  active services and the custom request
   POST /provider-menus/{provider_user_id}/requests         request a service, or a custom request
   GET  /me/provider-service-requests
-  GET  /me/provider-service-requests/eligibility?horse_id=   whether a request for this horse would be accepted
+  GET  /me/provider-service-requests/eligibility?horse_id=   whether a request for this horse would be accepted, and
+                                                           the providers with a current grant on it
   POST /me/provider-service-requests/{id}/withdraw
 """
 from __future__ import annotations
@@ -101,7 +102,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def decide(request_id: str, body: DecisionIn, request: Request, user=Depends(get_current_user)):
         row = await menu.decide(db, user, request_id, decision=body.decision, note=body.note)
         await _audit(f"request_{row['status']}", user, request, "provider_service_request", row)
-        return menu.provider_view(row)
+        return (await menu.for_provider(db, user, [row]))[0]
 
     @router.get("/provider-menus/{provider_user_id}", dependencies=gated)
     async def public(provider_user_id: str, user=Depends(get_current_user)):

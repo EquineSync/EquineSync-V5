@@ -92,7 +92,8 @@ def test_a_waiting_service_request_is_withdrawn_with_no_name_or_words_and_the_pr
                      "updated_at": after["updated_at"]}
     assert after["updated_at"] > before["updated_at"]
     listed = client.get("/api/service-provider/service-requests", headers=sm.h(sm.VET)).json()["items"]
-    assert [(r["status"], r["requester_name"], r["details"]) for r in listed] == [("withdrawn", NAME, None)]
+    # The provider holds no grant on the horse, so no name is served at all (provider_service_menu.for_provider).
+    assert [(r["status"], r["requester_name"], r["details"]) for r in listed] == [("withdrawn", None, None)]
     refused = client.post(f"/api/service-provider/service-requests/{rid}/decision", headers=sm.h(sm.VET),
                           json={"decision": "accept"})
     assert (refused.status_code, refused.json()["detail"]) \
@@ -144,7 +145,8 @@ def test_a_guardian_who_deletes_their_account_takes_the_minor_off_the_request_th
                      "updated_at": after["updated_at"]}   # requested_through stays: it is never shown
     assert sm.KID not in str(after)
     listed = client.get(sm.PROVIDER_LIST, headers=sm.h(sm.VET))
-    assert [(r["status"], r["requester_name"]) for r in listed.json()["items"]] == [("withdrawn", NAME)]
+    # As above: no grant on the horse, so no name is served, the deleted account's placeholder included.
+    assert [(r["status"], r["requester_name"]) for r in listed.json()["items"]] == [("withdrawn", None)]
     assert sm.KID not in listed.text and "on_behalf_of" not in listed.text
     refused = sm.decide(client, rid)
     assert (refused.status_code, refused.json()["detail"]) \
