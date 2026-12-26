@@ -80,7 +80,7 @@ def test_owner_guardian_rider_and_provider_dashboards_remain_safe_shells():
 
     # Current scoped views replace the earlier unbuilt owner placeholder;
     # this does not activate provider data or broaden participant records.
-    assert 'primary: { label: "View my horses", to: "/my-horses" }' in personal
+    assert 'primary: { label: "View My Horses", to: "/my-horses" }' in personal
     assert 'primary: { label: "View Rider Overview", to: "/my-lessons" }' in personal
     assert 'primary: { label: "View Schedule", to: "/my-lessons" }' in personal
     assert "stay hidden until your facility shares them" in personal

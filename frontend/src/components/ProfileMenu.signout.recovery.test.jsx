@@ -60,7 +60,7 @@ beforeEach(() => {
 async function openSignout() {
   const interaction = userEvent.setup();
   await interaction.click(await screen.findByRole("button", { name: "Open profile menu" }));
-  await interaction.click(screen.getByRole("menuitem", { name: "Sign out" }));
+  await interaction.click(screen.getByRole("menuitem", { name: "Sign Out" }));
   expect(await screen.findByRole("alertdialog")).toBeVisible();
   return interaction;
 }

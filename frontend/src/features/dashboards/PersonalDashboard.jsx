@@ -20,7 +20,7 @@ const DASHBOARDS = {
     subtitle:
       "A calm home for horse updates, care visibility, requests, documents, and messages once your facility connection is active.",
     testId: "dashboard-owner",
-    primary: { label: "View my horses", to: "/my-horses" },
+    primary: { label: "View My Horses", to: "/my-horses" },
     cards: [
       ["My Horse", "Choose a linked horse to view the care information currently available to your account.", Heart],
       ["Daily Care", "View current care instructions and the recorded care status for your horse.", ShieldCheck],
@@ -68,7 +68,7 @@ export default function PersonalDashboard({ profile }) {
   // way to create a barn or ask to join one, in place of a greyed-out button
   // that led nowhere. An account in a barn keeps its configured button.
   const primary = needsBarnAccess(user)
-    ? { label: "Create a barn or join one", to: BARN_ACCESS_ROUTE }
+    ? { label: "Create a Barn or Join One", to: BARN_ACCESS_ROUTE }
     : config.primary;
 
   return (

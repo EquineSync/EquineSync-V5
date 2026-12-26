@@ -210,7 +210,7 @@ test("a creation the server released is not listed as awaiting confirmation; a p
   expect(await screen.findByTestId("barn-access-create")).toBeInTheDocument();
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/barn-access/creation-receipts"));
   expect(screen.queryByText(/awaiting confirmation/)).toBeNull();
-  expect(screen.queryByText("Facility creation activity")).toBeNull();
+  expect(screen.queryByText("Facility Creation Activity")).toBeNull();
   first.unmount();
   receipts = [released, { request_id: "r-pending", adapter: "care_editor_barn_create", action: "create", state: "pending" }];
   render(<MemoryRouter><BarnAccess /></MemoryRouter>);

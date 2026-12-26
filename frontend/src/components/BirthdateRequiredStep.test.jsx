@@ -49,8 +49,8 @@ test("switch on: the step takes the place of the page, with sign out its only wa
   expect(screen.getByTestId("birthdate-required-step")).toBeInTheDocument();
   expect(screen.queryByTestId("the-page")).toBeNull();
   const buttons = Array.from(screen.getByTestId("birthdate-required-step").querySelectorAll("button")).map((b) => b.textContent.trim());
-  expect(buttons).toEqual(["Continue", "Sign out"]);
-  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Add your date of birth" }));
+  expect(buttons).toEqual(["Continue", "Sign Out"]);
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Add Your Date of Birth" }));
   fireEvent.click(screen.getByTestId("birthdate-required-sign-out"));
   expect(logout).toHaveBeenCalledTimes(1);
 });

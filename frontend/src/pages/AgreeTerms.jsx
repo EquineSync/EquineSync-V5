@@ -175,7 +175,7 @@ export default function AgreeTerms({ held = false, onAgreed }) {
             <div className="text-equine-clay font-medium">{error.words}</div>
             {error.next && (
               // A plain link, so the browser fetches the page again.
-              <a href={error.next} className="mt-2 inline-block text-equine-ink underline" data-testid="agree-error-next">Reload this page</a>
+              <a href={error.next} className="mt-2 inline-block text-equine-ink underline" data-testid="agree-error-next">Reload This Page</a>
             )}
           </div>
         )}
@@ -210,7 +210,7 @@ export default function AgreeTerms({ held = false, onAgreed }) {
                   setSignOutFailed(false);
                   try { Promise.resolve(logout()).catch(() => setSignOutFailed(true)); } catch { setSignOutFailed(true); }
                 }}>
-                Sign out
+                Sign Out
               </button>
               {signOutFailed && (
                 <p role="alert" className="mt-2 text-equine-clay" data-testid="agree-sign-out-error">{AGREE_HELD_SIGN_OUT_FAILED}</p>

@@ -67,7 +67,7 @@ def test_rf5_declares_required_enrollment_paths_without_public_phase_labels():
 
     assert "private land" in enrollment_paths
     assert "family and informal care" in enrollment_paths
-    assert "Setup details" in enrollment_page
+    assert "Setup Details" in enrollment_page
     assert "Depth continues in" not in enrollment_page
     assert "deferredPhase" not in enrollment_page
     assert "deferredPhase" not in enrollment_paths
@@ -103,9 +103,9 @@ def test_rf5_keeps_staff_invite_first_while_riders_and_guardians_enroll_publicly
     assert "facility_or_provider_contact" in signup
     assert 'data-testid="signup-step-limited-trial"' in signup
     assert 'data-testid="signup-finish-limited-trial"' in signup
-    assert "Continue with limited access" in signup
+    assert "Continue With Limited Access" in signup
     limited_branch = signup.split("enrollmentContext?.limitedAccess &&", 1)[1].split("{stepIdx === 2 && !enrollmentContext?.limitedAccess", 1)[0]
-    assert "14-day free trial" not in limited_branch
+    assert "14-day free trial" not in limited_branch.lower()
 
 
 def test_rf5_signup_preselects_and_displays_enrollment_context():
@@ -128,7 +128,7 @@ def test_rf5_records_leasee_invite_caveat_without_public_path():
 
     assert "LEASEE_INVITE_RULE" in enrollment_paths
     assert "horse owner or the horse's assigned trainer" in enrollment_paths
-    assert "Leasee access" in enrollment_page
+    assert "Leasee Access" in enrollment_page
     assert "not opened as a public enrollment path" in enrollment_page
 
 

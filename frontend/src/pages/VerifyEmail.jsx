@@ -69,7 +69,7 @@ export default function VerifyEmail() {
           {status === "success" && (
             <div data-testid="verify-success">
               <CheckCircle2 className="mx-auto mb-4 text-equine-ink" size={40} />
-              <h1 className="es-page-title text-equine-ink mb-3">Email confirmed</h1>
+              <h1 className="es-page-title text-equine-ink mb-3">Email Confirmed</h1>
               <p className="text-[15px] mb-8 text-equine-inkMuted">
                 Thank you — your email address is now verified. You're all set.
               </p>
@@ -78,7 +78,7 @@ export default function VerifyEmail() {
                 data-testid="verify-goto-login"
                 className={`${BUTTON_PRIMARY} w-full py-3 text-[15px] disabled:opacity-60`}
               >
-                Continue to sign in
+                Continue to Sign In
               </button>
             </div>
           )}
@@ -86,7 +86,7 @@ export default function VerifyEmail() {
           {status === "error" && (
             <div data-testid="verify-error">
               <AlertTriangle className="mx-auto mb-4 text-equine-clay" size={38} />
-              <h1 className="es-page-title text-equine-ink mb-3">Link unavailable</h1>
+              <h1 className="es-page-title text-equine-ink mb-3">Link Unavailable</h1>
               <p className="text-[15px] mb-7 text-equine-inkMuted">{error}</p>
 
               {resent ? (
@@ -109,7 +109,7 @@ export default function VerifyEmail() {
                     type="submit" disabled={resendLoading} data-testid="verify-resend-submit"
                     className={`${BUTTON_PRIMARY} w-full py-3 text-[15px] disabled:opacity-60`}
                   >
-                    {resendLoading ? "Sending…" : "Send a new link"}
+                    {resendLoading ? "Sending…" : "Send a New Link"}
                   </button>
                 </form>
               )}
@@ -119,7 +119,7 @@ export default function VerifyEmail() {
                 data-testid="verify-back-login"
                 className="mt-6 w-full text-center text-[15px] text-equine-ink hover:underline underline-offset-4"
               >
-                Back to sign in
+                Back to Sign In
               </button>
             </div>
           )}
