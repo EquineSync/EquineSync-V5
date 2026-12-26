@@ -1,0 +1,382 @@
+{
+ "head": "f30d24c43c49cf28b01222e80007a78a834b1c78",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/core/own_lessons.py",
+   "old": "                and await rider_billing.guardian_keeps(db, resolve_barn_id(current), student, current['id'])):",
+   "new": "                and True):",
+   "test": "reads",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment reworded",
+   "file": "backend/core/rider_assessments.py",
+   "old": "    # An adult rider's waiting notice still goes to a guardian who acts for them. With none, it is closed below.",
+   "new": "    # An adult rider's waiting notice still goes to a guardian who acts for them. With none, it's closed below.",
+   "test": "held_sent",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "file": "backend/core/rider_billing.py",
+   "old": "from fastapi import HTTPException\n",
+   "new": "from fastapi import HTTPException\nfrom core import no_such_module_planted  # noqa\n",
+   "test": "cancel",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/rider_billing.py",
+   "old": "from fastapi import HTTPException\n",
+   "new": "from fastapi import HTTPException\nimport re as _kit_unused  # noqa\n",
+   "test": "cancel",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-stopped-guardian-reads",
+   "what": "a guardian who stopped still reads the adult rider's lessons",
+   "file": "backend/core/own_lessons.py",
+   "old": "                and await rider_billing.guardian_keeps(db, resolve_barn_id(current), student, current['id'])):",
+   "new": "                and True):",
+   "test": "reads"
+  },
+  {
+   "id": "F27-nobody-ever-stops",
+   "what": "no guardian ever stops: one who stopped cancels the adult rider's lesson",
+   "file": "backend/core/rider_billing.py",
+   "old": "    if guardian_user_id in payers or payers.isdisjoint(await adulthood.rider_user_ids(db, student)):",
+   "new": "    if True:",
+   "test": "cancel"
+  },
+  {
+   "id": "F2-18-ends-a-guardian",
+   "what": "turning 18 ends a guardian, as before: one who still acts can't cancel",
+   "file": "backend/core/own_lessons.py",
+   "old": "        if (_available(student) and link.get('consent_status') == 'granted'",
+   "new": "        if (_available(student) and student.get('minor_status') != 'adult' and link.get('consent_status') == 'granted'",
+   "test": "cancel"
+  },
+  {
+   "id": "F3-paying-guardian-stops",
+   "what": "a guardian who still pays stops too once the rider takes over",
+   "file": "backend/core/rider_billing.py",
+   "old": "    if guardian_user_id in payers or payers.isdisjoint(await adulthood.rider_user_ids(db, student)):",
+   "new": "    if payers.isdisjoint(await adulthood.rider_user_ids(db, student)):",
+   "test": "cancel"
+  },
+  {
+   "id": "F4-billed-guardian-stops",
+   "what": "a guardian the barn bills for the rider stops",
+   "file": "backend/core/rider_billing.py",
+   "old": "    return not await _live_rows(db, barn_id, student, account_user_id=guardian_user_id)",
+   "new": "    return True",
+   "test": "billed"
+  },
+  {
+   "id": "F5-failed-read-lets-in",
+   "what": "a guardian is let in when who pays can't be read",
+   "file": "backend/core/rider_billing.py",
+   "old": "        raise WhoPaysUnreadable() from None",
+   "new": "        return True",
+   "test": "unread_lessons"
+  },
+  {
+   "id": "F6-failed-read-hides-the-cancel",
+   "what": "a failed read drops the rider from the ones they may cancel for, and the page still shows",
+   "file": "backend/core/lesson_booking_requests.py",
+   "old": "            if error.status_code == 503:  # it couldn't be checked, which isn't \"may not\": the page is refused\n                raise\n            continue",
+   "new": "            continue",
+   "test": "unread_lessons"
+  },
+  {
+   "id": "F7-failed-read-is-not-found",
+   "what": "a failed read on the rider profile says Rider not found",
+   "file": "backend/core/rider_profile.py",
+   "old": "        if error.status_code == 503:  # it couldn't be checked, which isn't \"not found\"\n            raise\n        raise HTTPException(404",
+   "new": "        raise HTTPException(404",
+   "test": "unread_profile"
+  },
+  {
+   "id": "F8-failed-read-hides-the-program",
+   "what": "a failed read leaves the program out of the rider profile",
+   "file": "backend/core/rider_programs.py",
+   "old": "            if error.status_code == 503:  # it couldn't be checked, which isn't \"not found\"\n                raise\n            denied()",
+   "new": "            denied()",
+   "test": "unread_profile"
+  },
+  {
+   "id": "F9-retry-error-refused",
+   "what": "a transaction's own retry error becomes a refusal, so the transaction never runs again",
+   "file": "backend/core/rider_billing.py",
+   "old": "        if isinstance(error, PyMongoError) and error.has_error_label(\"TransientTransactionError\"):\n            raise\n",
+   "new": "",
+   "test": "retry_error"
+  },
+  {
+   "id": "F10-staff-guardian-after-stopping",
+   "what": "a manager who is a guardian and stopped still reads the adult rider's assessments as family",
+   "file": "backend/core/practice_assignments.py",
+   "old": "                and await rider_billing.guardian_keeps(db, barn, student, user[\"id\"])):",
+   "new": "                and True):",
+   "test": "staff_family"
+  },
+  {
+   "id": "F11-consent-after-stopping",
+   "what": "a guardian who stopped still decides on location sharing",
+   "file": "backend/core/training_event_itinerary.py",
+   "old": "or await rider_billing.guardian_keeps(db, event[\"barn_id\"], students[sid], uid)):",
+   "new": "or True):",
+   "test": "consent"
+  },
+  {
+   "id": "F12-estimate-after-stopping",
+   "what": "a guardian who stopped still chooses the payer of an event estimate",
+   "file": "backend/core/event_estimate_authority.py",
+   "old": "        if not self.student.get(\"id\") or not await rider_billing.guardian_keeps(self.db, self.barn, self.student, uid):",
+   "new": "        if not self.student.get(\"id\"):",
+   "test": "estimate"
+  },
+  {
+   "id": "F13-notices-end-at-18",
+   "what": "an adult rider's guardians get no notice at all, as before",
+   "file": "backend/core/rider_assessments.py",
+   "old": "    return await _adult_links(db, barn, student, out) if minor_status_for_student(student) == \"adult\" else out",
+   "new": "    return [] if minor_status_for_student(student) == \"adult\" else out",
+   "test": "assess_told"
+  },
+  {
+   "id": "F14-stopped-guardian-in-the-links",
+   "what": "a guardian who stopped keeps a passing link",
+   "file": "backend/core/rider_assessments.py",
+   "old": "    return await _adult_links(db, barn, student, out) if minor_status_for_student(student) == \"adult\" else out",
+   "new": "    return out",
+   "test": "links"
+  },
+  {
+   "id": "F15-unread-counts-as-stopped",
+   "what": "a guardian is dropped as stopped when who pays can't be read, and never told",
+   "file": "backend/core/rider_assessments.py",
+   "old": "        except rider_billing.WhoPaysUnreadable:\n            keeps[guardian] = False",
+   "new": "        except rider_billing.WhoPaysUnreadable:\n            pass",
+   "test": "lesson_unread"
+  },
+  {
+   "id": "F16-another-link-hides-it",
+   "what": "another link's reason hides that who pays couldn't be read",
+   "file": "backend/core/rider_assessments.py",
+   "old": "    return [(link, reason if keeps[link[\"guardian_user_id\"]] else WHO_PAYS_UNREAD)",
+   "new": "    return [(link, reason if reason is not None or keeps[link[\"guardian_user_id\"]] else WHO_PAYS_UNREAD)",
+   "test": "links"
+  },
+  {
+   "id": "F17-adult-notice-waits",
+   "what": "an adult rider's assessment notice is held for a verified guardian",
+   "file": "backend/core/rider_assessments.py",
+   "old": "    if not minor:  # only a minor's notice waits for a verified guardian: an adult rider needs none\n        return out\n",
+   "new": "",
+   "test": "assess_unread"
+  },
+  {
+   "id": "F18-held-notice-dropped-at-18",
+   "what": "a notice held before 18 is closed, though the guardian still acts",
+   "file": "backend/core/rider_assessments.py",
+   "old": "    if minor or any(reason is None for _, reason in links):",
+   "new": "    if minor:",
+   "test": "held_sent"
+  },
+  {
+   "id": "F19-held-notice-closed-unread",
+   "what": "a held notice is closed while who pays can't be read",
+   "file": "backend/core/rider_assessments.py",
+   "old": "    if not minor and any(reason == WHO_PAYS_UNREAD for _, reason in links):",
+   "new": "    if False:",
+   "test": "held_closed"
+  },
+  {
+   "id": "F20-lesson-notices-end-at-18",
+   "what": "an adult rider's guardians get no lesson notice",
+   "file": "backend/core/lesson_notices.py",
+   "old": "        guardian: (\"guardian\", reason) for guardian, reason in audience[\"reasons\"].items()}",
+   "new": "        guardian: (\"guardian\", reason) for guardian, reason in audience[\"reasons\"].items() if rule != RULE_DIRECT}",
+   "test": "lesson_told"
+  },
+  {
+   "id": "F21-lesson-notice-not-owed",
+   "what": "a guardian's lesson notice isn't owed when who pays can't be read",
+   "file": "backend/core/lesson_notices.py",
+   "old": "audience[\"uncertain\"] and (rule != RULE_DIRECT or bool(out))",
+   "new": "audience[\"uncertain\"] and rule != RULE_DIRECT",
+   "test": "lesson_unread"
+  },
+  {
+   "id": "F22-adult-alone-stays-owed",
+   "what": "a failed safeguarding read keeps an adult's notice owed though they have no guardian",
+   "file": "backend/core/lesson_notices.py",
+   "old": "audience[\"uncertain\"] and (rule != RULE_DIRECT or bool(out))",
+   "new": "audience[\"uncertain\"]",
+   "test": "lesson_report"
+  },
+  {
+   "id": "F23-place-waits-on-the-guardian",
+   "what": "an adult rider's group place waits on their guardian's side",
+   "file": "backend/core/lesson_notices.py",
+   "old": "    own = permitted - guardians if await _adult_rider(store, lesson) else set()",
+   "new": "    own = set()",
+   "test": "place_unread"
+  },
+  {
+   "id": "F24-guardian-cannot-stand-in",
+   "what": "an adult rider with no login of their own never gets the place their guardian asked for",
+   "file": "backend/core/lesson_notices.py",
+   "old": "    candidates = own or (permitted & guardians if guardians else permitted)",
+   "new": "    candidates = own or (set() if await _adult_rider(store, lesson) else permitted & guardians if guardians else permitted)",
+   "test": "place_no_login"
+  },
+  {
+   "id": "F25-adult-recorded-as-not-told",
+   "what": "the delivery records the adult rider as skipped for want of a guardian's copy",
+   "file": "backend/core/lesson_notices.py",
+   "old": "\n                            and not await _adult_rider(db, lesson)):",
+   "new": "):",
+   "test": "place_unread"
+  },
+  {
+   "id": "F26-place-ignores-the-takeover",
+   "what": "the promotion's candidates include a linked guardian who stopped when the rider took over the billing",
+   "file": "backend/core/lesson_notices.py",
+   "old": "    guardians = {uid for uid, (role, _) in family.items() if role == \"guardian\"}",
+   "new": "    linked = await store.guardian_links.find({\"status\": \"active\", \"student_profile_id\": (await store.riders.find_one(\n        {\"id\": lesson[\"rider_id\"]}))[\"student_profile_id\"]}).to_list(None)\n    stopped = {link[\"guardian_user_id\"] for link in linked} - set(family)\n    family.update({uid: (\"guardian\", None) for uid in stopped})\n    permitted |= stopped\n    guardians = {uid for uid, (role, _) in family.items() if role == \"guardian\"}",
+   "test": "place_stopped"
+  }
+ ],
+ "tests": {
+  "cancel": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_lessons_past_18.py",
+   "name": "test_a_guardian_who_still_pays_cancels_an_adult_riders_lesson_and_one_who_stopped_is_refused"
+  },
+  "reads": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_lessons_past_18.py",
+   "name": "test_a_guardian_who_still_pays_keeps_my_lessons_and_one_who_pays_nothing_loses_it_once_the_rider_takes_over"
+  },
+  "unread_lessons": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_lessons_past_18.py",
+   "name": "test_when_who_pays_cannot_be_read_a_guardian_is_refused_and_shown_nothing[/my-lessons]"
+  },
+  "unread_profile": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_lessons_past_18.py",
+   "name": "test_when_who_pays_cannot_be_read_a_guardian_is_refused_and_shown_nothing[/riders/{rider}/profile]"
+  },
+  "retry_error": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_lessons_past_18.py",
+   "name": "test_only_a_transactions_own_retry_error_is_raised_as_it_is[transaction_retry]"
+  },
+  "staff_family": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_assessment_family.py",
+   "name": "test_a_manager_who_is_an_adult_riders_guardian_reads_as_family_until_the_rider_takes_over_the_billing"
+  },
+  "consent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_itinerary.py",
+   "name": "test_a_guardian_decides_for_a_ward_who_is_18_until_the_rider_takes_over_the_billing"
+  },
+  "billed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_duties.py",
+   "name": "test_the_shared_rule_says_which_guardians_stop[mum_holds_the_account-stops4]"
+  },
+  "estimate": {
+   "runner": "pytest",
+   "file": "backend/tests/test_event_estimate_review.py",
+   "name": "test_a_guardian_goes_on_choosing_the_payer_for_a_rider_who_is_18_until_she_takes_over_the_billing"
+  },
+  "lesson_told": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_an_adult_riders_guardians_are_told_until_the_rider_takes_over_and_the_riders_own_notice_is_unchanged"
+  },
+  "lesson_unread": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_when_who_pays_cannot_be_read_the_rider_is_told_at_once_and_the_guardian_by_the_retry"
+  },
+  "lesson_report": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_protected_report_withholds_an_adults_guardian_and_never_holds_up_the_rider"
+  },
+  "place_no_login": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_group_promotion.py",
+   "name": "test_an_adult_riders_guardian_who_enrolled_them_still_gets_them_the_place[False]"
+  },
+  "place_unread": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_group_promotion.py",
+   "name": "test_while_who_pays_cannot_be_read_an_adult_rider_never_loses_the_place[rider_a]"
+  },
+  "place_stopped": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_group_promotion.py",
+   "name": "test_a_guardian_who_stopped_at_the_billing_takeover_never_gets_an_adult_rider_the_place[after_takeover]"
+  },
+  "assess_told": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_assessment_family.py",
+   "name": "test_an_adult_riders_guardians_are_told_of_an_assessment_until_the_rider_takes_over_the_billing"
+  },
+  "assess_unread": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_assessment_family.py",
+   "name": "test_when_who_pays_cannot_be_read_an_adults_guardian_is_not_told_and_the_assessment_stands"
+  },
+  "links": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_assessment_family.py",
+   "name": "test_an_adult_riders_guardian_links_pass_only_while_that_guardian_acts_for_them"
+  },
+  "held_sent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_assessment_family.py",
+   "name": "test_a_notice_held_before_18_goes_to_a_guardian_who_still_acts_for_the_rider[False]"
+  },
+  "held_closed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_assessment_family.py",
+   "name": "test_a_notice_held_before_18_goes_to_a_guardian_who_still_acts_for_the_rider[True]"
+  }
+ },
+ "jest_files": [
+  "src/pages/TrainingEventDutiesResults.test.jsx",
+  "src/pages/TrainingEventDutyResultMessages.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_guardian_lessons_past_18.py",
+  "backend/tests/test_lesson_notices.py",
+  "backend/tests/test_lesson_group_promotion.py",
+  "backend/tests/test_rider_assessment_family.py",
+  "backend/tests/test_rider_assessments.py",
+  "backend/tests/test_assessment_saved_receipt_bookkeeping.py",
+  "backend/tests/test_practice_assignments.py",
+  "backend/tests/test_rider_profile.py",
+  "backend/tests/test_rider_programs.py",
+  "backend/tests/test_training_event_itinerary.py",
+  "backend/tests/test_training_event_duties.py",
+  "backend/tests/test_event_estimate_review.py",
+  "backend/tests/test_own_lessons.py",
+  "backend/tests/test_lesson_booking_requests.py",
+  "backend/tests/test_client_lesson_cancel.py"
+ ]
+}
