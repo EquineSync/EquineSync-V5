@@ -10,6 +10,7 @@ import TrainingWorkSession from "./TrainingWorkSession";
 import WorkUpdatePublication, { publicationChoice, usePublicationSession } from "./SelectedTrainingUpdate";
 import { isRow } from "../hooks/useWidgetRead";
 import { activityName, workChoiceLabels } from "../lib/trainingWork";
+import TrainingProgramsLink from "../features/trainingPrograms/TrainingProgramsLink";
 
 function Unavailable({ kind, focus = false }) {
   const ref = useRef(null);
@@ -260,6 +261,7 @@ function WorkQueue({ user, requestConfig, horses }) {
   const publishers = current ? [current] : [];
   if (heldPublication && heldPublication.key !== current?.key) publishers.push(heldPublication);
   return <>
+    <TrainingProgramsLink user={user} />
     <button type="button" className={actionClass} disabled={busy} aria-expanded={open} onClick={() => {
       setSelected(null);
       setOpen(!open);

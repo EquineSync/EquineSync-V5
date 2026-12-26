@@ -1,5 +1,6 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { api } from "../lib/api";
 import TrainingWorkQueue from "./TrainingWorkQueue";
 
@@ -17,8 +18,9 @@ test("a 401 from a closed queue cannot replace the reopened queue's confirmed em
     if (url === "/training-work/queue") return queue(config.params.date);
     throw new Error("Unexpected route");
   });
-  render(<TrainingWorkQueue user={{ id: "trainer", role: "trainer", barn_id: "barn" }}
-    requestConfig={{ _expectedUser: "trainer", _expectedBarn: "barn" }} horses={[]} />);
+  // In a router: beside Training work the queue links to Training Programs (FF-13-R001).
+  render(<MemoryRouter><TrainingWorkQueue user={{ id: "trainer", role: "trainer", barn_id: "barn" }}
+    requestConfig={{ _expectedUser: "trainer", _expectedBarn: "barn" }} horses={[]} /></MemoryRouter>);
 
   fireEvent.click(await screen.findByRole("button", { name: "Training work" }));
   await waitFor(() => expect(queue).toHaveBeenCalledWith(day));

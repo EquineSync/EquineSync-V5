@@ -304,10 +304,12 @@ async def decide_draft_terms(db, user, program_id: str, body: Dict[str, Any]) ->
     if decision not in ("apply", "discard"):
         raise HTTPException(422, "decision must be apply or discard.")
     kind = await _access(db, user, row)
-    if kind == "delegate" and not (decision == "discard" and row.get("draft_by_user_id") == user.get("id")):
-        raise HTTPException(403, "Only the trainer applies draft terms; a delegate may discard their own draft.")
+    # An exact replay answers before the delegate's check, which reads the draft's author: a discard clears it, so the
+    # same discard sent again (a Check Again after a lost answer) would otherwise be refused as if it had not landed.
     if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["draft_terms", body])):
         return program_view(row)
+    if kind == "delegate" and not (decision == "discard" and row.get("draft_by_user_id") == user.get("id")):
+        raise HTTPException(403, "Only the trainer applies draft terms; a delegate may discard their own draft.")
     if not row.get("draft_terms"):
         raise te._changed("no_draft", "There are no draft terms to decide.")
     if row["status"] == "archived":

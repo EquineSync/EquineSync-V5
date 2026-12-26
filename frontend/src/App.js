@@ -11,7 +11,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-route
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { Toaster } from "sonner";
 import { TOAST_TEXT } from "./lib/toastText";
-import { ROLE_GROUPS, canAccessRole, OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./lib/permissions";
+import { ROLE_GROUPS, can, canAccessRole, OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./lib/permissions";
 
 import AppShell from "./components/AppShell";
 import Login from "./pages/Login";
@@ -40,6 +40,7 @@ import Lessons from "./pages/Lessons";
 import GoogleCalendarReturn from "./pages/GoogleCalendarReturn";
 import { CALLBACK_PATH } from "./lib/googleCalendarReturn";
 import Training from "./pages/Training";
+import TrainingPrograms from "./pages/TrainingPrograms";
 import Health from "./pages/Health";
 import Medications from "./pages/Medications";
 import Feed from "./pages/Feed";
@@ -280,6 +281,11 @@ const AnalyticsRouteTracker = () => {
 };
 
 const permit = (element, roles) => <RoleProtected roles={roles}>{element}</RoleProtected>;
+// A page for whoever holds a capability, by role or by delegation, as the server counts it (lib/permissions.js can).
+const CapabilityProtected = ({ capability, children }) => {
+  const { user } = useAuth();
+  return can(user, capability) ? children : <Forbidden />;
+};
 // FF-12 arrivals: the server decides each person's projection.
 const HORSE_STAY_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student", "trainer", "horse_owner", "parent"];
 // FF-10 group provider visits: management organises; the owner side signs its own horses up. The server decides.
@@ -497,6 +503,8 @@ function App() {
               <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.ownerDirectory)} />
               <Route path="/lessons" element={permit(<Lessons />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
               <Route path="/training" element={permit(<Training />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
+              {/* FF-13-R001: the program editor, for whoever the program routes let write (training:write, delegates too). */}
+              <Route path="/training/programs" element={<CapabilityProtected capability="training:write"><TrainingPrograms /></CapabilityProtected>} />
               <Route path="/health" element={permit(<Health />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
               <Route path="/stall-rest" element={permit(<Rehab />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
               <Route path="/rehab" element={<Navigate to="/stall-rest" replace />} />
