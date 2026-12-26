@@ -156,13 +156,31 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
                            barn_id=visit.get("barn_id"), resource_type="provider_visit", resource_id=visit.get("id"),
                            metadata={"horse_id": horse_id, "result_version": latest.get("version"),
                                      "status": exc.status_code})
-        return {"ledger": "refused", "status": exc.status_code}
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return {"ledger": "refused", "status": exc.status_code, "code": detail.get("code")}
     except Exception:   # the result is saved; the ledger write did not happen, and a replay of the write heals it
         logging.getLogger(__name__).exception("Care ledger write failed for visit %s", visit.get("id"))
         await audit.record(action="provider_visit.ledger_failed", user=user, request=request,
                            barn_id=visit.get("barn_id"), resource_type="provider_visit", resource_id=visit.get("id"),
                            metadata={"horse_id": horse_id, "result_version": latest.get("version")})
         return {"ledger": "failed"}
+
+
+# FF-10-R010 (G-064): Care's entry for this visit was changing, so the write did not happen yet; a resend writes it.
+_RESEND_HEALS = ("provider_visit_entry_busy",)
+
+
+def ledger_outcome(synced: Any) -> Optional[str]:
+    """What the results answer says about the care ledger, from what sync_ledger returned: "failed" where sending the
+    same result again can write the entry (the write failed, or the entry was busy), "refused" where it can't (Care
+    refused it), and None when nothing went wrong or there was nothing to write."""
+    if not isinstance(synced, dict):
+        return None
+    if synced.get("ledger") == "failed":
+        return "failed"
+    if synced.get("ledger") == "refused":
+        return "failed" if synced.get("code") in _RESEND_HEALS else "refused"
+    return None
 
 
 async def link_for_invoice(db, provider: Dict[str, Any], *, visit_id: str, horse_id: str) -> str:
