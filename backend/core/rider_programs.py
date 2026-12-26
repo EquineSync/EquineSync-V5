@@ -14,6 +14,7 @@ from core import (
     minor_contact_restrictions,
     minor_safety,
     rider_access,
+    rider_billing,
     rider_profile,
     rider_program_starters,
     training_features,
@@ -188,7 +189,9 @@ async def _family(store, person, rider, student):
         return False
     if _owns_profile(person, student):
         return True  # _protect_minor_self already resolved age on the current records.
-    if minor_safety.minor_status_for_student(student) not in {"minor_13_to_17", "under_13"}:
+    # A minor's guardian, and an adult rider's until the rider has taken over the billing (core.rider_billing): turning
+    # 18 changes only the rider's messages with their trainer. An age that can't be read is refused, as before.
+    if minor_safety.minor_status_for_student(student) not in {"minor_13_to_17", "under_13", "adult"}:
         return False
     now = datetime.now(timezone.utc)
     pairs = await minor_safety.load_verified_guardian_linked_students(
@@ -209,7 +212,7 @@ async def _family(store, person, rider, student):
                 as_of=now,
             )
         ):
-            return True
+            return await rider_billing.guardian_keeps(store, rider["barn_id"], student, person["id"])
     return False
 
 
@@ -282,7 +285,9 @@ async def progress(db, user, rider_id, *, previous=None):
             await rider_profile._reader_rider(
                 store, person, rider_id, staff_roles=rider_access.RIDER_MANAGE_ROLES
             )
-        except HTTPException:
+        except HTTPException as error:
+            if error.status_code == 503:  # it couldn't be checked, which isn't "not found"
+                raise
             denied()
         rider = await _rider(store, person, rider_id)
         student = await _student(store, rider)

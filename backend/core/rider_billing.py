@@ -8,12 +8,27 @@ accepted, current record for the rider, until it ends, or the one whose account 
 rider's current rows count: an archived or deleted one bills no one and names no one (``rider_access.is_live_record``).
 
 Asked with the barn and the student profile, not a signed-in user, so a background job can ask too. Nothing is written.
-A read that fails raises; it is never an answer.
+A read that fails raises; it is never an answer. ``guardian_keeps``, which answers a person, refuses instead.
 """
 from __future__ import annotations
 
+import logging
 from datetime import date
 from typing import Any, Dict, Set
+
+from fastapi import HTTPException
+from pymongo.errors import PyMongoError
+
+logger = logging.getLogger(__name__)
+UNREADABLE = "Your access to this rider could not be checked. Try again."
+
+
+class WhoPaysUnreadable(HTTPException):
+    """Who pays for an adult rider can't be read, so whether a guardian still acts for them isn't known. The person
+    asking is refused; a notice to them waits."""
+
+    def __init__(self):
+        super().__init__(503, UNREADABLE)
 
 
 async def _live_rows(db, barn_id: str, student: Dict[str, Any], **match) -> list:
@@ -64,3 +79,23 @@ async def guardian_stops(db, barn_id: str, student: Dict[str, Any], guardian_use
     if guardian_user_id in payers or payers.isdisjoint(await adulthood.rider_user_ids(db, student)):
         return False
     return not await _live_rows(db, barn_id, student, account_user_id=guardian_user_id)
+
+
+async def guardian_keeps(db, barn_id: str, student: Dict[str, Any], guardian_user_id: str) -> bool:
+    """Whether a guardian's standing link still counts for what turning 18 doesn't change (everything but messages
+    between the rider and their trainer): always for a minor, and for an adult rider until ``guardian_stops``. The link
+    itself is the caller's to check first.
+
+    When who pays can't be read, the person asking is refused (WhoPaysUnreadable) and shown nothing: neither a page
+    with the rider missing nor one that says they have no access. A transaction's own retry error is raised as it is,
+    so the transaction can run again."""
+    from core.minor_safety import minor_status_for_student
+    if minor_status_for_student(student) != "adult":
+        return True
+    try:
+        return not await guardian_stops(db, barn_id, student, guardian_user_id)
+    except Exception as error:  # fail closed: a billing record that can't be read or makes no sense is no answer
+        if isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError"):
+            raise
+        logger.warning("Who pays for an adult rider could not be read (%s)", type(error).__name__)
+        raise WhoPaysUnreadable() from None

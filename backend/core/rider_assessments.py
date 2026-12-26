@@ -150,11 +150,15 @@ async def _is_family(db, user, rider: Dict[str, Any]) -> bool:
     return bool(await db.guardian_links.find_one({"student_profile_id": sid, "guardian_user_id": me}, {"_id": 0, "id": 1}))
 
 
+WHO_PAYS_UNREAD = "who_pays_unreadable"  # an adult rider's guardian who may still act for them: told once it can be read
+
+
 async def _guardian_links(db, rider: Dict[str, Any], *, limit=100) -> List[Tuple[Dict[str, Any], Optional[str]]]:
     """Each active guardian link of the rider's student profile, with why it fails the lesson workspace's
     verified rule (None when it passes). Pending and ended links are not current guardians and are left out.
     A link must also stand outright (minor_safety.guardian_link_stands, lead 1 Nov: fail closed): an expiry
-    that cannot be read, or a restriction of any scope or workflow, fails it."""
+    that cannot be read, or a restriction of any scope or workflow, fails it. An adult rider's links are
+    _adult_links'."""
     from datetime import datetime, timezone
     from core.minor_safety import (AUTHORITY_SCOPE_LESSON_PARTICIPATION, GUARDIAN_LINK_ACTIVE, WORKFLOW_LESSON_READY,
                                    _link_failure_reason, guardian_link_stands, minor_status_for_student)
@@ -162,8 +166,7 @@ async def _guardian_links(db, rider: Dict[str, Any], *, limit=100) -> List[Tuple
     if not sid or not barn:
         return []
     student = await db.student_profiles.find_one({"id": sid, "barn_id": barn}, {"_id": 0})
-    if (not student or student.get("deleted_at") or student.get("status") in {"deleted", "inactive", "archived"}
-            or minor_status_for_student(student) == "adult"):
+    if not student or student.get("deleted_at") or student.get("status") in {"deleted", "inactive", "archived"}:
         return []
     now = datetime.now(timezone.utc)
     query = {"student_profile_id": sid, "status": GUARDIAN_LINK_ACTIVE,
@@ -178,7 +181,28 @@ async def _guardian_links(db, rider: Dict[str, Any], *, limit=100) -> List[Tuple
                                                       required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now):
             reason = "link_does_not_stand"
         out.append((link, reason))
-    return out
+    return await _adult_links(db, barn, student, out) if minor_status_for_student(student) == "adult" else out
+
+
+async def _adult_links(db, barn_id: str, student: Dict[str, Any], links):
+    """Turning 18 changes only the rider's messages with their trainer, so an adult rider's guardian is still told: while
+    a link of theirs stands and they still act for the rider (core.rider_billing.guardian_keeps). Anyone else is left
+    out, with every link they have, as someone whose link has ended is. A guardian who stays keeps all their links, so a
+    restriction on any of them still counts. When who pays can't be read, every link of theirs fails for
+    WHO_PAYS_UNREAD, so another link's reason never hides that they may still have to be told."""
+    from core import rider_billing
+    keeps: Dict[str, bool] = {}
+    for link, reason in links:
+        guardian = link.get("guardian_user_id")
+        if reason is not None or not guardian or guardian in keeps:
+            continue
+        try:
+            if await rider_billing.guardian_keeps(db, barn_id, student, guardian):
+                keeps[guardian] = True
+        except rider_billing.WhoPaysUnreadable:
+            keeps[guardian] = False
+    return [(link, reason if keeps[link["guardian_user_id"]] else WHO_PAYS_UNREAD)
+            for link, reason in links if link.get("guardian_user_id") in keeps]
 
 
 async def has_verified_guardian(db, rider: Dict[str, Any]) -> bool:
@@ -596,7 +620,9 @@ async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
                     for s in full["standing"] if s["achieved"]]
         return {"rider_id": rider["id"], "reader": "rider", "levels_achieved": achieved,
                 "note": "Levels achieved in EquineSync's own rubric. They are not the certifications of any riding body."}
-    if minor and await pa.verified_guardian(db, user, rider):
+    # An adult rider's guardian reads on, and is told, until the rider has taken over the billing (pa.verified_guardian,
+    # guardian_audience).
+    if await pa.verified_guardian(db, user, rider):
         return {**await _full(db, rider), "reader": "guardian"}
     # The account that pays for an adult rider, or anyone else the lesson workspace lets see the rider.
     raise HTTPException(404, "Rider not found")
@@ -606,9 +632,10 @@ NOTICE_PREFIX = "rider-assessment-signed"
 
 
 async def notify_guardians(db, user, signed: Dict[str, Any], *, fresh: bool, request=None) -> Dict[str, List[str]]:
-    """Tell each verified guardian of a minor that an assessment was signed or corrected (lead, 31 Oct: an
-    in-app notice until a Messages guardian-thread send path exists). The notice names the minor and links
-    to the record; it carries none of the assessment.
+    """Tell each verified guardian of a minor, and of an adult rider while that guardian still acts for them
+    (_adult_links), that an assessment was signed or corrected (lead, 31 Oct: an in-app notice until a Messages
+    guardian-thread send path exists). The notice names the rider and links to the record; it carries none of the
+    assessment.
 
     * A guardian is told only when they could open the record: their account is usable and they pass the
       same verified-guardian rule the family read uses. A link that restricts communication or messaging,
@@ -643,14 +670,16 @@ def _restricts_communication(link: Dict[str, Any]) -> bool:
 
 
 async def guardian_audience(db, rider: Dict[str, Any], *, assessment=False, lock_sources=False) -> Dict[str, Any]:
-    """Which of a minor rider's guardians may be told about them, by the student profile (C47, HLF-115, C48).
+    """Which of a rider's guardians may be told about them, by the student profile (C47, HLF-115, C48): a minor's, and
+    an adult's while that guardian still acts for them (_adult_links).
 
     ``{"reasons": {guardian: None (tell) or why not}, "cases": {guardian: case id}, "uncertain": bool,
     "verified": bool}``. A guardian is told only when their own link stands for lesson participation (consent
     granted, not restricted or expired), their account is usable, communication is not restricted, they are a
     verified guardian of the rider, and safeguarding.notice_cases withholds no one from them. When that read fails,
-    every guardian is withheld (``uncertain``): no one is told while it cannot be known who is withheld. Shared by
-    assessment notices and lesson notices (FF-15-R010 slice 5)."""
+    every guardian is withheld (``uncertain``): no one is told while it cannot be known who is withheld. A guardian
+    for whom who pays can't be read is not told either, and that is ``uncertain`` too. Shared by assessment notices and
+    lesson notices (FF-15-R010 slice 5)."""
     snapshot = await _guardian_links(db, rider, limit=None if assessment else 100)
     uncertain = False
     # HLF-115: a guardian an open protected report names is never told (as messages, the inbox and adulthood do).
@@ -673,6 +702,7 @@ async def guardian_audience(db, rider: Dict[str, Any], *, assessment=False, lock
 
 
 async def _audience_from_snapshot(db, rider, snapshot, withheld, cases, uncertain, *, assessment=False, lock_sources=False):
+    from core.rider_billing import WhoPaysUnreadable
     pa = _pa()
     by_guardian: Dict[str, List[Tuple[Dict[str, Any], Optional[str]]]] = {}
     for link, reason in snapshot:
@@ -693,14 +723,15 @@ async def _audience_from_snapshot(db, rider, snapshot, withheld, cases, uncertai
             reason = "communication_restricted"
         elif not any(r is None for _, r in links):  # this guardian's own link must stand, not a sibling's
             reason = next((r for _, r in links if r), None) or "not_verified"
-        elif assessment:
-            reason = None if await _assessment_reader(db, account, rider, lock_sources=lock_sources) else "not_verified"
-        elif not await pa.verified_guardian(db, {**account, "barn_id": rider["barn_id"]}, rider):
-            reason = "not_verified"
         else:
-            reason = None
+            try:
+                reads = (await _assessment_reader(db, account, rider, lock_sources=lock_sources) if assessment else
+                         await pa.verified_guardian(db, {**account, "barn_id": rider["barn_id"]}, rider))
+                reason = None if reads else "not_verified"
+            except WhoPaysUnreadable:
+                reason = WHO_PAYS_UNREAD
         reasons[guardian] = reason
-    return {"reasons": reasons, "cases": cases, "uncertain": uncertain,
+    return {"reasons": reasons, "cases": cases, "uncertain": uncertain or WHO_PAYS_UNREAD in reasons.values(),
             "verified": any(reason is None for _, reason in snapshot)}
 
 
@@ -876,11 +907,14 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
     if rider is None:
         rider = await db.riders.find_one(barn_filter(user, {"id": signed["rider_id"]}), {"_id": 0})
     out: Dict[str, List[str]] = {"notified": [], "skipped": [], "failed": []}
-    if not rider or not await pa._is_minor(db, user, rider):  # an early exit: an adult's profile has no guardian links here
+    if not rider:
         return out
+    minor = await pa._is_minor(db, user, rider)
     corrected = (signed.get("version") or 1) > 1
     now = _te()._now()
     audience = await guardian_audience(db, rider, assessment=True, lock_sources=corrected)
+    if not minor and not audience["reasons"]:  # an adult rider with no guardian who still acts for them
+        return out
     verified, cases = audience["verified"], audience["cases"]  # the hold decision uses this same read
     actor, audit_request = user, request
     if corrected:
@@ -943,6 +977,8 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
             await audit.record(**_failed_notice_audit(actor, audit_request, rider, signed["id"], uid, cases), _db=db)
         if outcome in ("failed", "uncertain") and uid not in receipts:
             needs_recheck = lapsed_at_signing
+    if not minor:  # only a minor's notice waits for a verified guardian: an adult rider needs none
+        return out
     link_lapsed = not verified and not out["notified"] and not out["failed"]
     recover_unreached = (lapsed_at_signing and rechecking_delivery and verified and not out["notified"]
                          and not receipts.issuperset(audience["reasons"]))
@@ -1316,10 +1352,9 @@ async def _correction_notice(store, user, signed, *, fresh, request, recovery=Fa
             await _lock_recheck_source(store, "student_profiles", profile)
         await _lock_recheck_source(store, "riders", rider)
         if finished:
-            if await _pa()._is_minor(store, user, rider):
-                audience = await guardian_audience(store, rider, assessment=True, lock_sources=True)
-                parties, actor, audit_request = await _notice_audit_parties(store, rider, audience, user, request)
-                await _record_notice_skips(store, rider, signed, audience, parties, actor, audit_request)
+            audience = await guardian_audience(store, rider, assessment=True, lock_sources=True)
+            parties, actor, audit_request = await _notice_audit_parties(store, rider, audience, user, request)
+            await _record_notice_skips(store, rider, signed, audience, parties, actor, audit_request)
             return result
         if held and not held.get("released_at") and held.get("student_profile_id") != sid:
             # This newer signature supersedes the previous student's work. Settle its own
@@ -1554,8 +1589,12 @@ async def _recheck_held(store, held, sid, actor, request, *, ordinary, fresh_sig
 
     parked_receipts = await _account_parked_sources(store, held, rider, cases, anonymous)
 
-    if await _pa()._is_minor(store, actor, rider):
-        links = await _guardian_links(store, rider, limit=None)
+    links = await _guardian_links(store, rider, limit=None)
+    minor = await _pa()._is_minor(store, actor, rider)
+    if not minor and any(reason == WHO_PAYS_UNREAD for _, reason in links):
+        return None  # whether this adult rider's guardian is still told isn't known: the check stays owed
+    # An adult rider's waiting notice still goes to a guardian who acts for them. With none, it is closed below.
+    if minor or any(reason is None for _, reason in links):
         audience = await _audience_from_snapshot(store, rider, links, withheld, cases, False, assessment=True, lock_sources=True)
         if fresh_signature:
             parties, signer, audit_request = await _notice_audit_parties(store, rider, audience, actor, request,

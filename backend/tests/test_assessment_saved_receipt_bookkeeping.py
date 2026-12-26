@@ -126,6 +126,7 @@ def test_adult_closure_does_not_attribute_an_ordinary_later_signature_to_release
     saved_open_lineage(family, second, next(r for r in receipts if r["event_id"] == second["id"]))
     family.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult"}})
     family.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "adult"}})
+    fixtures._tia_pays(family, "minor_ra")  # and takes over the billing: their guardians stop
 
     prior = None
     for _ in range(2):
@@ -257,6 +258,7 @@ def test_adulthood_preserves_an_actual_superseding_release(client, family, monke
 
     family.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult"}})
     family.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "adult"}})
+    fixtures._tia_pays(family, "minor_ra")  # and takes over the billing: their guardians stop
     actor = family.users.find_one({"id": MANAGER}, {"_id": 0})
     for expected in (1, 0):
         assert client.portal.call(assessments.release_held_notices_for_guardian, app_store, actor, GUARDIAN) == expected

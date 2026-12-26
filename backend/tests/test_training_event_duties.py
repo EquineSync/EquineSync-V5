@@ -720,6 +720,20 @@ def test_the_shared_rule_says_which_guardians_stop(client, db, event, teen, chan
     assert {who: client.portal.call(rider_billing.guardian_stops, database.db, BARN, student, who) for who in stops} == stops
 
 
+@pytest.mark.parametrize("change,keeps", [
+    (lambda db: None, {"mum": True, "dad": True}),        # a rider under 18: every guardian keeps
+    (aged_out, {"mum": True, "dad": True}),               # 18, and the rider has taken over nothing
+    (responsibility_is_theirs, {"mum": False, "dad": False}),
+    (both_pay, {"mum": True, "dad": False}),              # a guardian who still pays part keeps their place
+])
+def test_a_guardian_who_still_pays_for_an_adult_rider_keeps_everything_but_the_messages(client, db, event, teen, change, keeps):
+    """The rule each training read asks once a guardian's link is no longer ended at 18."""
+    from core import db as database, rider_billing
+    change(db)
+    student = db.student_profiles.find_one({"id": "sp_teen"}, {"_id": 0})
+    assert {who: client.portal.call(rider_billing.guardian_keeps, database.db, BARN, student, who) for who in keeps} == keeps
+
+
 @pytest.mark.parametrize("broken", ["users", "riders", "billing_responsibilities", "trainer_billing_agreements"])
 def test_a_failed_read_of_who_pays_raises_and_never_answers(broken):
     from core import rider_billing

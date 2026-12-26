@@ -9,11 +9,11 @@ from typing import Any, Dict
 from fastapi import HTTPException
 from pymongo.errors import PyMongoError
 
-from core import barn_clock, billing_responsibility as br, lesson_allowance, lesson_arena, lesson_outcome, package_terms, rider_access
+from core import barn_clock, billing_responsibility as br, lesson_allowance, lesson_arena, lesson_outcome, package_terms, rider_access, rider_billing
 from core.billing_projection import project_package_purchase
 from core.minor_safety import (
     AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY,
-    _link_failure_reason, load_verified_guardian_linked_students, minor_status_for_student,
+    _link_failure_reason, load_verified_guardian_linked_students,
 )
 from core.tenancy import barn_filter, resolve_barn_id
 from core.trainer_billing_authority import version_at, subject
@@ -46,11 +46,13 @@ async def visible_riders(db, user):
         # Read authority uses the same central link restrictions, not a new
         # booking consent. A seeded/old relationship alone does not override a
         # suspension, expiry, dispute or scope restriction.
-        if (_available(student) and minor_status_for_student(student) != 'adult'
-                and link.get('consent_status') == 'granted'
+        # Turning 18 changes only the rider's messages with their trainer: a guardian goes on reading until the rider
+        # has taken over the billing and this guardian pays nothing for them (core.rider_billing).
+        if (_available(student) and link.get('consent_status') == 'granted'
                 and not _link_failure_reason(link, student=student, barn_id=resolve_barn_id(current),
                     workflow=WORKFLOW_LESSON_READY, required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION,
-                    as_of=datetime.now(timezone.utc))):
+                    as_of=datetime.now(timezone.utc))
+                and await rider_billing.guardian_keeps(db, resolve_barn_id(current), student, current['id'])):
             students.add(student['id'])
     out = []
     for r in candidates:

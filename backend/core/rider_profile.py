@@ -84,7 +84,9 @@ async def _reader_rider(db, user, rider_id: str, *, staff_roles=RIDER_STAFF_ROLE
         return rider, "staff"
     try:
         visible = await visible_riders(db, user)
-    except HTTPException:
+    except HTTPException as error:
+        if error.status_code == 503:  # it couldn't be checked, which isn't "not found"
+            raise
         raise HTTPException(404, "Rider not found") from None
     rider = next((r for r in visible if r.get("id") == rider_id), None)
     if not rider:
@@ -99,6 +101,9 @@ async def _reader_rider(db, user, rider_id: str, *, staff_roles=RIDER_STAFF_ROLE
         raise HTTPException(404, "Rider not found")
     if rider.get("account_user_id") == user.get("id"):
         return rider, "account_holder"
+    # An adult rider's guardian goes on until the rider has taken over the billing (core.rider_billing).
+    if await _verified_guardian(db, user, rider):
+        return rider, "guardian"
     raise HTTPException(404, "Rider not found")
 
 
@@ -113,8 +118,9 @@ async def _own_profile(db, user, rider) -> bool:
 
 async def _verified_guardian(db, user, rider) -> bool:
     """The reader's guardian link to this rider passes the lesson workspace's own rule."""
+    from core import rider_billing
     from core.minor_safety import (AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY, _link_failure_reason,
-                                   load_verified_guardian_linked_students, minor_status_for_student)
+                                   load_verified_guardian_linked_students)
     from core.tenancy import resolve_barn_id
     sid, barn = rider.get("student_profile_id"), resolve_barn_id(user)
     now = datetime.now(timezone.utc)
@@ -122,16 +128,18 @@ async def _verified_guardian(db, user, rider) -> bool:
         student, link = pair["student"], pair["guardian_link"]
         if (sid and student.get("id") == sid and not student.get("deleted_at")
                 and student.get("status") not in {"deleted", "inactive", "archived"}
-                and minor_status_for_student(student) != "adult"
                 and link.get("consent_status") == "granted"
                 and not _link_failure_reason(link, student=student, barn_id=barn, workflow=WORKFLOW_LESSON_READY,
-                                             required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now)):
+                                             required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now)
+                and await rider_billing.guardian_keeps(db, barn, student, user.get("id"))):
             return True
     return False
 
 
 async def _guardians(db, rider: Dict[str, Any], student: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Current guardians under the central link rule: barn-proven, active, unexpired, not suspended or disputed."""
+    """Current guardians under the central link rule: barn-proven, active, unexpired, not suspended or disputed. An adult
+    rider's guardian is listed until the rider has taken over the billing and that guardian pays nothing for them."""
+    from core import rider_billing
     from core.minor_safety import _link_failure_reason, load_guardian_minor_authority_rows
     sid = rider.get("student_profile_id")
     if not sid:
@@ -145,7 +153,7 @@ async def _guardians(db, rider: Dict[str, Any], student: Dict[str, Any]) -> List
     out = []
     for link in sorted(current, key=lambda l: str(l.get("id") or "")):
         person = users.get(str(link["guardian_user_id"]))
-        if not _active_person(person):
+        if not _active_person(person) or not await rider_billing.guardian_keeps(db, rider["barn_id"], student or {}, person["id"]):
             continue
         scopes = link.get("authority_scopes")
         out.append({"name": person.get("full_name"), "consent": link.get("consent_status") or "unknown",
@@ -205,7 +213,7 @@ async def profile(db, user, rider_id: str) -> Dict[str, Any]:
     }
     if staff and user.get("role") in GUARDIAN_READERS:
         view["rider"].update({"birthdate": rider.get("birthdate"), "minor_status_recorded": rider.get("minor_status")})
-        view["guardians"] = await _guardians(db, rider, student) if age_band != "adult" else []
+        view["guardians"] = await _guardians(db, rider, student)
     if not (relation == "self" and await practice._is_minor(db, user, rider)):  # a minor's own login gets no practice detail
         active = await db[practice.ITEMS].count_documents({"barn_id": rider["barn_id"], "rider_id": rider["id"], "status": "active"})
         view["practice"] = {"active_items": active}

@@ -132,9 +132,11 @@ async def minor_without_guardian(db, user, rider: Dict[str, Any]) -> bool:
 
 
 async def verified_guardian(db, user, rider: Dict[str, Any]) -> bool:
-    """The reader's guardian link to this rider passes the lesson workspace's own rule (own_lessons.visible_riders)."""
+    """The reader's guardian link to this rider passes the lesson workspace's own rule (own_lessons.visible_riders): an
+    adult rider's guardian goes on until the rider has taken over the billing (core.rider_billing)."""
+    from core import rider_billing
     from core.minor_safety import (AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY, _link_failure_reason,
-                                   load_verified_guardian_linked_students, minor_status_for_student)
+                                   load_verified_guardian_linked_students)
     from core.tenancy import resolve_barn_id
     sid, barn = rider.get("student_profile_id"), resolve_barn_id(user)
     if not sid or not user.get("id"):
@@ -144,9 +146,10 @@ async def verified_guardian(db, user, rider: Dict[str, Any]) -> bool:
         student, link = pair["student"], pair["guardian_link"]
         if (student.get("id") == sid and not student.get("deleted_at")
                 and student.get("status") not in {"deleted", "inactive", "archived"}
-                and minor_status_for_student(student) != "adult" and link.get("consent_status") == "granted"
+                and link.get("consent_status") == "granted"
                 and not _link_failure_reason(link, student=student, barn_id=barn, workflow=WORKFLOW_LESSON_READY,
-                                             required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now)):
+                                             required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now)
+                and await rider_billing.guardian_keeps(db, barn, student, user["id"])):
             return True
     return False
 
