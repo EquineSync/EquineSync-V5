@@ -41,6 +41,9 @@ class OfferIn(BaseModel):
     ends_on: Optional[str] = Field(None, max_length=10)
     continuation: Optional[str] = Field(None, max_length=20)
     continuation_terms: Optional[Dict[str, Any]] = None
+    # A repeat under the same id returns the plan already made (core/provider_service_plans.offer). Optional, so a
+    # copy of the app that sends none offers as before.
+    operation_id: Optional[str] = Field(None, max_length=120)
 
 
 class ProposeIn(BaseModel):
@@ -95,7 +98,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/service-provider/service-plans", status_code=201, dependencies=gated)
     async def offer(body: OfferIn, request: Request, user=Depends(get_current_user)):
         plan = await sp.offer(db, user, body.model_dump())
-        await _audit("offered", user, request, plan)
+        if not plan.pop("replayed", False):   # a repeat was audited when the plan was made
+            await _audit("offered", user, request, plan)
         return plan
 
     @router.get("/service-provider/service-plans", dependencies=gated)

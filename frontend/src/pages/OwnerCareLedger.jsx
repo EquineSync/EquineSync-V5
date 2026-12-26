@@ -42,6 +42,7 @@ import TrainingProgramOwnerUpdates from "../components/TrainingProgramOwnerUpdat
 import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import OwnerProviderServices from "../components/OwnerProviderServices";
+import { OwnerHorseServicePlans } from "../features/servicePlans/ServicePlanLinks";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
 import { ClinicalAskProvider } from "../components/ClinicalCorrectionRequests";
@@ -366,6 +367,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
           never move a visit notice's landing. The providers to ask are those on this horse's visits, so asking also
           needs provider_visits on; a person's own requests, and withdrawing one, don't. Not in a manager's preview. */}
       {!staffPreview && <OwnerProviderServices horseId={horseId} providers={visitProviders} />}
+      {/* FF-46-R006: the owner side's recurring service plans for this horse, when there are any (hidden while off). */}
+      {!staffPreview && <OwnerHorseServicePlans horseId={horseId} />}
       <ProviderRecommendationsPanel key={horseId} horseId={horseId} side="owner" />
       {/* FF-26-R004: a provider's visit prep for this horse (hidden while there is none, or the feature is off). */}
       <HorseVisitPrepPanel horseId={horseId} testid="owner-visit-prep" />
