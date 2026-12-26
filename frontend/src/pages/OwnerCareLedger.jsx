@@ -48,6 +48,7 @@ import { ClinicalAskProvider } from "../components/ClinicalCorrectionRequests";
 import CuratedTimeline from "../components/CuratedTimeline";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
 import LifeEventsPanel from "../components/LifeEventsPanel";
+import IdentityCapabilitiesCard from "../components/IdentityCapabilitiesCard";
 import HorseWeek from "../components/HorseWeek";
 import OwnerWellnessPulse from "../components/OwnerWellnessPulse";
 import OwnerCareRecords from "../components/OwnerCareRecords";
@@ -520,6 +521,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <AskTheBarnWords.Provider value={changeRequests.list === "on" ? ASK_THE_BARN_WORDS : null}>
         <RecentOwnerRequests requests={data.recent_owner_requests} />
       </AskTheBarnWords.Provider>
+      {/* FF-06-R011: the owner side reads which identity actions exist for its horse, who holds each and why the rest
+          are unavailable. Last on the page, so it never moves a link's landing; hidden where the server has no answer. */}
+      {!staffPreview && <IdentityCapabilitiesCard key={`capabilities-${horseId}`} horseId={horseId} />}
       </>}
 
       {drawerOpen ? (
