@@ -1402,6 +1402,17 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             if not now_row:
                 raise HTTPException(404, "Template not found")
             raise _ended_double(now_row.get("duplicate_of"))
+        if existing.get("active") is False and body.active:
+            # G-129: a deleted plan this edit brings back runs again, so its instances not cancelled lose the delete
+            # stamp, and a void of a closed one's record reopens it, as on any running plan. A cancelled one keeps the
+            # stamp (nothing here cancels it back), and only the stamp is written: a closed task's updated_at reads as
+            # the day it was recorded (core.care_instruction_reviews._worked).
+            from core.care_lifecycle import PLAN_DELETED_FIELD
+            await db.tasks.update_many(
+                {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
+                 "status": {"$ne": "cancelled"}, PLAN_DELETED_FIELD: {"$exists": True}},
+                {"$unset": {PLAN_DELETED_FIELD: ""}},
+            )
         # Re-materialize future, untouched occurrences.
         # Delete future scheduled (not yet started) tasks; preserve any that
         # are in_progress/completed/skipped/cancelled or have a completion.
