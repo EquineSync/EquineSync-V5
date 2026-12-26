@@ -207,17 +207,17 @@ async def after_acceptance(db, *, barn_id: Optional[str], payer_user_id: Optiona
                          payer_user_id)
 
 
-async def notice_applies(db, *, user_id: Optional[str]) -> bool:
-    """Whether the acceptance screens show this login the financial-independence line before it accepts (the product
-    owner's wording of 26 December 2026): only while the switch is on, and only for an adult rider's login whose profile
-    has an active guardian link, at any barn. The line is about the rider's profile, not the barn. A parent accepting is
-    no login of the rider's, so is never shown it."""
-    if not enabled() or not user_id:
+async def notice_applies(db, *, user_id: Optional[str], barn_id: Optional[str]) -> bool:
+    """Whether the acceptance screens show this login the financial-independence line before it accepts here (the
+    product owner's wording of 26 December 2026). The words name no barn, but accepting here settles only this barn's
+    links (after_acceptance), so the line shows only where it's true: while the switch is on, for an adult rider's login
+    with an active guardian link at this barn. A parent accepting is no login of the rider's, so is never shown it."""
+    if not enabled() or not user_id or not barn_id:
         return False
     from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
     for profile in await _profiles_of(db, user_id):
         if _adult(profile) and await db[GUARDIAN_LINK_COLLECTION].find_one(
-                {"student_profile_id": profile["id"], "status": GUARDIAN_LINK_ACTIVE}, {"_id": 1}):
+                {"student_profile_id": profile["id"], "barn_id": barn_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 1}):
             return True
     return False
 

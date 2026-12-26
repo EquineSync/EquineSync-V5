@@ -5,8 +5,8 @@ show "If you accept, you affirm financial independence from your parent/guardian
 for all billing matters as of {start date}. A parent/guardian who pays nothing for you will no longer oversee your
 account." The words name no barn, but the line shows only where they're true of today's code: accepting ends
 a guardian's link only at the barn where the rider accepts (billing_takeover.after_acceptance). So it shows while
-IDENTITY_FEATURES names billing_takeover_ends_link, for an adult rider's login with an active guardian link at this barn.
-Real app and MongoDB, synthetic people only."""
+IDENTITY_FEATURES names billing_takeover_ends_link, for an adult rider's login with an active guardian link at this
+barn. Real app and MongoDB, synthetic people only."""
 from __future__ import annotations
 
 import pytest
