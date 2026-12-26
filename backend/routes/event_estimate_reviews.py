@@ -34,6 +34,11 @@ def build_router(*, db, get_current_user):
     async def withdraw(event_id: str, rider_id: str, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         return await reviews.command(db, user, "withdraw", body, event=event_id, rider=rider_id)
 
+    @router.post(party + "/send-again")
+    async def send_again(event_id: str, rider_id: str, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        """FF-36-R001: a nominator shares the current estimate again after the last one expired unanswered."""
+        return await reviews.command(db, user, "send_again", body, event=event_id, rider=rider_id)
+
     @router.get(personal + "/capabilities")
     async def capabilities(user=Depends(get_current_user)):
         return await reviews.listings(db, user, capability=True)
