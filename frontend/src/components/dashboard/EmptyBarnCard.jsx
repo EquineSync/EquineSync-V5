@@ -47,7 +47,7 @@ export default function EmptyBarnCard({ summary, summaryFailed = false, refreshi
       <div>
         <div className="font-display text-xl text-equine-ivory">Your barn is ready for its first horse.</div>
         <div className="text-sm text-equine-inkMuted mt-1">Add a horse to start daily care, feed cards and the barn board.</div>
-        <Link to="/horses" className="btn-primary mt-3 inline-flex" data-testid="empty-barn-add-horse">Add a horse</Link>
+        <Link to="/horses" className="btn-primary mt-3 inline-flex" data-testid="empty-barn-add-horse">Add a Horse</Link>
       </div>
     </div>
   );

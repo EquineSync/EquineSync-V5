@@ -21,7 +21,7 @@ const FIELD_LABELS = {
 };
 const label = (key) => FIELD_LABELS[key] || String(key).replace(/_/g, " ");
 const show = (value) => (value == null || value === "" ? "—" : Array.isArray(value) ? value.join(", ") || "—" : String(value));
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 
 export default function HorseIdentityPanel({ horseId, onChanged, refresh = 0 }) {
   const [data, setData] = useState(null);
@@ -46,9 +46,9 @@ export default function HorseIdentityPanel({ horseId, onChanged, refresh = 0 }) 
     <div className="space-y-6" data-testid="horse-identity-panel">
       {merged && (
         <Card hover={false} data-testid="horse-identity-merged-banner">
-          <div className="text-equine-ivory">This profile was reconciled into another horse{data.merged_into?.target_horse_name ? `: ${data.merged_into.target_horse_name}` : ""}.</div>
+          <div className="text-equine-ink">This profile was reconciled into another horse{data.merged_into?.target_horse_name ? `: ${data.merged_into.target_horse_name}` : ""}.</div>
           <div className="text-sm text-equine-inkMuted mt-1">Reason: {data.merged_into?.reason || "—"} · {fmtDate(data.merged_into?.created_at)}{data.merged_into?.created_by_name ? ` · by ${data.merged_into.created_by_name}` : ""}</div>
-          {data.merged_into?.target_horse_id && <Link to={`/horses/${data.merged_into.target_horse_id}`} className="text-equine-deepIce text-sm mt-2 inline-block">Open the surviving profile</Link>}
+          {data.merged_into?.target_horse_id && <Link to={`/horses/${data.merged_into.target_horse_id}`} className="text-equine-deepIce text-sm mt-2 inline-block">Open the Surviving Profile</Link>}
         </Card>
       )}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -58,7 +58,7 @@ export default function HorseIdentityPanel({ horseId, onChanged, refresh = 0 }) 
       <HorsePassportView key={`${horseId}-passport-${passportRead}`} horseId={horseId} purpose="owner_view" />
       {data.identity_notes?.length > 0 && <Card data-testid="horse-identity-notes">
         <div className="label-eyebrow mb-1">Passport Notes</div>
-        <ul className="space-y-2 text-[15px] text-equine-ivory">
+        <ul className="space-y-2 text-[15px] text-equine-ink">
           {data.identity_notes.map((row) => <li key={row.id}>{fmtDate(row.created_at)}: {row.note}</li>)}
         </ul>
       </Card>}
@@ -72,10 +72,10 @@ export default function HorseIdentityPanel({ horseId, onChanged, refresh = 0 }) 
 const IdentityCard = ({ horse, fields }) => (
   <Card data-testid="horse-identity-fields">
     <div className="label-eyebrow mb-1">Identity</div>
-    <h3 className="font-display text-2xl text-equine-ivory mb-3">Registry and Marks</h3>
+    <h3 className="font-display text-2xl text-equine-ink mb-3">Registry and Marks</h3>
     <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-[15px]">
       {fields.filter((f) => !["name", "breed", "color", "age", "height_hands"].includes(f)).map((f) => (
-        <React.Fragment key={f}><dt className="text-equine-inkMuted">{label(f)}</dt><dd className="text-equine-ivory" data-testid={`horse-identity-${f}`}>{show(horse[f])}</dd></React.Fragment>
+        <React.Fragment key={f}><dt className="text-equine-inkMuted">{label(f)}</dt><dd className="text-equine-ink" data-testid={`horse-identity-${f}`}>{show(horse[f])}</dd></React.Fragment>
       ))}
     </dl>
     <div className="text-sm text-equine-inkMuted mt-3">Change any of these through a correction below, so the prior value stays in the horse's history.</div>
@@ -112,19 +112,19 @@ function PassportCard({ horseId, passport, onSaved, disabled }) {
   return (
     <Card data-testid="horse-passport-card">
       <div className="flex items-start justify-between gap-3">
-        <div><div className="label-eyebrow mb-1">Passport</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><BookOpen className="w-5 h-5 text-equine-lilac" /> Passport</h3></div>
-        {!editing && !disabled && <button type="button" onClick={begin} data-testid="horse-passport-edit" className="btn-secondary text-sm !py-2 !px-3">{passport ? "Update" : "Record passport"}</button>}
+        <div><div className="label-eyebrow mb-1">Passport</div><h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><BookOpen className="w-5 h-5 text-equine-lilac" /> Passport</h3></div>
+        {!editing && !disabled && <button type="button" onClick={begin} data-testid="horse-passport-edit" className="btn-secondary text-sm !py-2 !px-3">{passport ? "Update" : "Record Passport"}</button>}
       </div>
       <CareEditorStatus editor={editor} />
       {!editing ? (
         passport ? (
           <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-[15px] mt-3">
             {[["passport_number", "Passport number"], ["registry_name", "Registry"], ["microchip_number", "Microchip"], ["issued_by", "Issued by"]].map(([k, l]) => (
-              <React.Fragment key={k}><dt className="text-equine-inkMuted">{l}</dt><dd className="text-equine-ivory" data-testid={`horse-passport-${k}`}>{show(passport[k])}</dd></React.Fragment>
+              <React.Fragment key={k}><dt className="text-equine-inkMuted">{l}</dt><dd className="text-equine-ink" data-testid={`horse-passport-${k}`}>{show(passport[k])}</dd></React.Fragment>
             ))}
             {passport.document_url && <><dt className="text-equine-inkMuted">Document</dt><dd><a href={passport.document_url} target="_blank" rel="noreferrer" className="text-equine-deepIce underline underline-offset-2">Open</a></dd></>}
-            {passport.notes && <><dt className="text-equine-inkMuted">Notes</dt><dd className="text-equine-ivory">{passport.notes}</dd></>}
-            <dt className="text-equine-inkMuted">Recorded</dt><dd className="text-equine-ivory">{fmtDate(passport.updated_at)}</dd>
+            {passport.notes && <><dt className="text-equine-inkMuted">Notes</dt><dd className="text-equine-ink">{passport.notes}</dd></>}
+            <dt className="text-equine-inkMuted">Recorded</dt><dd className="text-equine-ink">{fmtDate(passport.updated_at)}</dd>
           </dl>
         ) : <div className="text-sm text-equine-inkMuted mt-3" data-testid="horse-passport-empty">No passport recorded yet.</div>
       ) : (
@@ -133,7 +133,7 @@ function PassportCard({ horseId, passport, onSaved, disabled }) {
             <label key={k} className="block"><div className="label-eyebrow mb-1.5">{l}</div><input disabled={editor.busy || editor.pending || editor.locked} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} data-testid={`horse-passport-input-${k}`} className={input} /></label>
           ))}
           <label className="block"><div className="label-eyebrow mb-1.5">Notes</div><textarea disabled={editor.busy || editor.pending || editor.locked} rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className={input} /></label>
-          <div className="flex gap-2 justify-end"><button type="button" onClick={() => editor.guardLeave(() => setEditing(false))} className="btn-secondary">Cancel</button><button type="submit" disabled={busy || editor.disabled} data-testid="horse-passport-save" className="btn-primary disabled:opacity-50">{busy ? "Saving…" : "Save passport"}</button></div>
+          <div className="flex gap-2 justify-end"><button type="button" onClick={() => editor.guardLeave(() => setEditing(false))} className="btn-secondary">Cancel</button><button type="submit" disabled={busy || editor.disabled} data-testid="horse-passport-save" className="btn-primary disabled:opacity-50">{busy ? "Saving…" : "Save Passport"}</button></div>
         </form>
       )}
     </Card>
@@ -163,7 +163,7 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
   return (
     <Card data-testid="horse-corrections-card">
       <div className="label-eyebrow mb-1">Corrections</div>
-      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><History className="w-5 h-5 text-equine-lilac" /> Reasoned Corrections</h3>
+      <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><History className="w-5 h-5 text-equine-lilac" /> Reasoned Corrections</h3>
       <p className="text-sm text-equine-inkMuted mt-1 mb-4">A correction changes the record and keeps what it replaced, with the reason and who made it.</p>
       <CareEditorStatus editor={editor} />
       {!disabled && (
@@ -175,15 +175,15 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
           <label className="block"><div className="label-eyebrow mb-1.5">Corrected value</div><input disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={(e) => setValue(e.target.value)} data-testid="horse-correction-value" placeholder={field === "registry_numbers" ? "Comma-separated" : ""} className={input} /></label>
           <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="horse-correction-reason" className={input} /></label>
           <label className="block md:col-span-3"><div className="label-eyebrow mb-1.5">Evidence link (optional)</div><input disabled={editor.busy || editor.pending || editor.locked} value={evidence} onChange={(e) => setEvidence(e.target.value)} data-testid="horse-correction-evidence" className={input} /></label>
-          <div className="flex items-end"><button type="submit" disabled={!canSubmit} data-testid="horse-correction-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Saving…" : "Record correction"}</button></div>
+          <div className="flex items-end"><button type="submit" disabled={!canSubmit} data-testid="horse-correction-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Saving…" : "Record Correction"}</button></div>
         </form>
       )}
       {corrections.length === 0 ? <div className="text-sm text-equine-inkMuted" data-testid="horse-corrections-empty">No corrections recorded.</div> : corrections.map((c) => (
         <div key={c.id} className="py-3 hairline" data-testid={`horse-correction-${c.id}`}>
           {Object.entries(c.updates || {}).map(([k, v]) => (
-            <div key={k} className="text-equine-ivory text-[15px]"><span className="text-equine-inkMuted">{label(k)}:</span> <span className="line-through text-equine-inkMuted">{show(c.previous?.[k])}</span> → {show(v)}</div>
+            <div key={k} className="text-equine-ink text-[15px]"><span className="text-equine-inkMuted">{label(k)}:</span> <span className="line-through text-equine-inkMuted">{show(c.previous?.[k])}</span> → {show(v)}</div>
           ))}
-          {Object.keys(c.updates || {}).length === 0 && <div className="text-equine-ivory text-[15px]">Note recorded, no field changed</div>}
+          {Object.keys(c.updates || {}).length === 0 && <div className="text-equine-ink text-[15px]">Note recorded, no field changed</div>}
           <div className="text-sm text-equine-inkMuted mt-0.5">{c.reason} · {fmtDate(c.created_at)}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{c.evidence_url ? <> · <a href={c.evidence_url} target="_blank" rel="noreferrer" className="text-equine-deepIce underline underline-offset-2">evidence</a></> : null}</div>
         </div>
       ))}
@@ -257,6 +257,9 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
       {preview.own_care_plan_stays === true && <p data-testid="merge-care-plan-stays">The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from "Merged Profiles" on this page.</p>}
       {Object.keys(preview.stays || {}).length > 0 && <p data-testid="merge-stays">Signed, financial and finished records, and records of work done, stay on the old profile, linked from this horse.</p>}
       {Object.keys(preview.running_money || {}).length > 0 && <p data-testid="merge-running-money">Recurring charges stay as they are. End them and set them up again here.</p>}
+      {(preview.same_work?.check || []).filter((item) => item.why === "hay_instruction_stays").map((item, index) => (
+        <p key={`hay-${index}`} data-testid="merge-hay-instruction-stays">Both profiles have a feed task for the {item.meal || "same"} meal, and one of them follows a hay instruction. The other profile's stays where it is, with its planned feedings. After the merge, check how this horse is fed at that meal.</p>
+      ))}
       {preview.same_medications?.length > 0 && <p>Both profiles list {preview.same_medications.join(", ")}. Check for doubles after the merge.</p>}
       {preview.differences?.length > 0 && <p>The other profile says something different for: {preview.differences.map((f) => label(f).toLowerCase()).join(", ")}. This horse's details stand.</p>}
       <p className="text-equine-inkMuted">{preview.name_only_note}</p>
@@ -267,7 +270,7 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
 function OtherPlanLink({ sourceId }) {
   // #care-plan-changes is CarePlanChangesPanel's card, where the change is listed; it scrolls itself into view once loaded.
   const to = `/horses/${encodeURIComponent(sourceId)}?tab=care#care-plan-changes`;
-  const label = "Open the other profile's care plan";
+  const label = "Open the Other Profile's Care Plan";
   if (isNativeShell()) return <Link to={to} data-testid="merge-urgent-change-open-plan" className="underline">{label}</Link>;
   return <><a href={to} target="_blank" rel="noopener noreferrer" data-testid="merge-urgent-change-open-plan" className="underline">{label}</a> (opens in a new tab)</>;
 }
@@ -326,14 +329,14 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
   return (
     <Card data-testid="horse-reconcile-card">
       <div className="label-eyebrow mb-1">Duplicates</div>
-      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><GitMerge className="w-5 h-5 text-equine-lilac" /> Merge Duplicate Profile</h3>
+      <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><GitMerge className="w-5 h-5 text-equine-lilac" /> Merge Duplicate Profile</h3>
       <p className="text-sm text-equine-inkMuted mt-1 mb-4">The other profile is marked merged into this one and kept, so nothing recorded under it is lost. A reason is required.</p>
       <CareEditorStatus editor={editor} />
       {candidates.length > 0 && (
         <div className="mb-4" data-testid="horse-duplicate-candidates">
           <div className="label-eyebrow mb-1.5">Likely Duplicates</div>
           {candidates.map((c) => (
-            <button type="button" key={c.id} onClick={() => setSourceId(c.id)} data-testid={`horse-duplicate-candidate-${c.id}`} className={`w-full text-left py-2 hairline flex items-center justify-between gap-3 ${sourceId === c.id ? "text-equine-deepIce font-medium" : "text-equine-ivory"}`}>
+            <button type="button" key={c.id} onClick={() => setSourceId(c.id)} data-testid={`horse-duplicate-candidate-${c.id}`} className={`w-full text-left py-2 hairline flex items-center justify-between gap-3 ${sourceId === c.id ? "text-equine-deepIce font-medium" : "text-equine-ink"}`}>
               <span>{c.name} <span className="text-equine-inkMuted text-sm">{[c.breed, c.color].filter(Boolean).join(" · ")}</span></span>
               <StatusPill tone="warning">same {c.match}</StatusPill>
             </button>
@@ -349,7 +352,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
           {/* The preview (and its tick) comes before the button, so a keyboard user ticks and then reaches Merge. It is
               a grid child only when shown, so without one the button keeps its place beside the two fields. */}
           <MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={previewed} readAgain={readAgain} urgentRead={urgentRead} onUrgentRead={setUrgentRead} />
-          <div className="flex items-end md:col-start-3"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge into ${horse.name || "this profile"}`}</button></div>
+          <div className="flex items-end md:col-start-3"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge Into ${horse.name || "This Profile"}`}</button></div>
         </form>
       )}
       {mergedFrom.length > 0 && (
@@ -357,7 +360,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
           <div className="label-eyebrow mb-1.5">Merged Profiles</div>
           {mergedFrom.map((m) => (
             <div key={m.id} className="py-2 hairline text-sm" data-testid={`horse-merged-from-${m.id}`}>
-              <Link to={`/horses/${m.source_horse_id}`} className="text-equine-ivory hover:text-equine-deepIce">{m.source_horse_name || m.source_horse_id}</Link>
+              <Link to={`/horses/${m.source_horse_id}`} className="text-equine-ink hover:text-equine-deepIce">{m.source_horse_name || m.source_horse_id}</Link>
               <span className="text-equine-inkMuted"> · {m.reason} · {fmtDate(m.created_at)}{m.created_by_name ? ` · by ${m.created_by_name}` : ""}</span>
             </div>
           ))}

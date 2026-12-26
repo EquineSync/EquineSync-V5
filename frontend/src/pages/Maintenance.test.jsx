@@ -71,13 +71,13 @@ test("an owner reports a place and sees the receipt; the draft is cleared", asyn
   serve();
   api.post.mockResolvedValue({ data: { receipt: { issue_id: "fmi_9", entered_at: "2026-10-25T14:00:00Z", routed_to_team: false }, issue: issue() } });
   renderAt("/maintenance");
-  const form = await screen.findByRole("form", { name: "Report a problem" });
+  const form = await screen.findByRole("form", { name: "Report a Problem" });
   const kinds = [...form.querySelector("select").options].map((o) => o.value);
   expect(kinds).toEqual(["place"]);
   fireEvent.change(screen.getByLabelText("Where"), { target: { value: "Hay barn roof" } });
   fireEvent.change(screen.getByLabelText("What did you see"), { target: { value: "Leak over bay 3" } });
   fireEvent.click(screen.getByLabelText("I don't know when"));
-  fireEvent.click(screen.getByText("Send report"));
+  fireEvent.click(screen.getByText("Send Report"));
   expect(await screen.findByTestId("report-receipt")).toHaveTextContent("Reference fmi_9");
   expect(screen.getByTestId("report-receipt")).toHaveTextContent("listed as unassigned");
   const [url, body] = api.post.mock.calls[0];
@@ -93,10 +93,10 @@ test("a lost answer says the report is not confirmed, keeps the text, and resend
   renderAt("/maintenance");
   fireEvent.change(await screen.findByLabelText("Where"), { target: { value: "Gate" } });
   fireEvent.change(screen.getByLabelText("What did you see"), { target: { value: "Latch broken" } });
-  fireEvent.click(screen.getByText("Send report"));
+  fireEvent.click(screen.getByText("Send Report"));
   expect(await screen.findByTestId("report-uncertain")).toHaveTextContent("Not confirmed");
   expect(screen.getByLabelText("What did you see")).toHaveValue("Latch broken");
-  fireEvent.click(screen.getByText("Send report"));
+  fireEvent.click(screen.getByText("Send Report"));
   await screen.findByTestId("report-receipt");
   expect(api.post.mock.calls[1][1].request_id).toBe(api.post.mock.calls[0][1].request_id);
 });
@@ -112,10 +112,10 @@ test("an unsent draft survives leaving the page", async () => {
   clearPrivateMaintenanceWork();
 });
 
-test("an item's own Report a problem link preselects it", async () => {
+test("an item's own Report a Problem link preselects it", async () => {
   serve();
   renderAt("/maintenance?kind=equipment_item&target=eq7&label=Mower");
-  const form = await screen.findByRole("form", { name: "Report a problem" });
+  const form = await screen.findByRole("form", { name: "Report a Problem" });
   expect(form.querySelector("select").value).toBe("equipment_item");
   expect(screen.getByLabelText("Equipment item")).toHaveValue("eq7");
 });
@@ -126,7 +126,7 @@ test("workers see unassigned issues called out, not shown as assigned", async ()
   renderAt("/maintenance");
   expect(await screen.findByTestId("unassigned-summary")).toHaveTextContent("1 open issue unassigned");
   expect(screen.getByTestId("unassigned")).toHaveTextContent("no responsible team");
-  expect(screen.getByRole("heading", { name: "Work list" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Work List" })).toBeInTheDocument();
 });
 
 test("an issue the reader may not see shows a safe unavailable state", async () => {
@@ -151,7 +151,7 @@ test("a change refused because someone else changed the issue shows what changed
     code: "issue_changed", message: "This issue changed. Review its current version.",
     current: issue({ version: 3, status: "in_progress", history: [] }) } } } });
   renderAt("/maintenance/issues/fmi_1");
-  fireEvent.click(await screen.findByText("Start work"));
+  fireEvent.click(await screen.findByText("Start Work"));
   expect(await screen.findByTestId("issue-conflict")).toHaveTextContent("Changed: status");
   expect(api.post.mock.calls[0][1]).toMatchObject({ action: "start", version: 2 });
 });
@@ -179,7 +179,7 @@ test("arriving from an item's link keeps an unsent report until the person disca
     description: "Latch broken", observed_at: "", observed_unknown: true, potential_hazard: false }));
   renderAt("/maintenance?kind=equipment_item&target=eq7&label=Mower");
   expect(await screen.findByLabelText("What did you see")).toHaveValue("Latch broken");
-  fireEvent.click(screen.getByText("Discard it and report Mower"));
+  fireEvent.click(screen.getByText("Discard It and Report Mower"));
   expect(screen.getByLabelText("What did you see")).toHaveValue("");
   expect(screen.getByLabelText("Equipment item")).toHaveValue("eq7");
 });
@@ -192,7 +192,7 @@ test("amending a resolution sends the changed fields with the reason", async () 
   api.post.mockResolvedValue({ data: { issue: resolved } });
   renderAt("/maintenance/issues/fmi_1");
   const form = await screen.findByRole("form", { name: "Amend resolution" });
-  const save = screen.getByText("Save amendment");
+  const save = screen.getByText("Save Amendment");
   expect(save).toBeDisabled();
   fireEvent.change(form.querySelector("textarea"), { target: { value: "Replaced socket" } });
   fireEvent.change(screen.getByLabelText("Why it is being amended"), { target: { value: "Wrong part" } });
@@ -212,7 +212,7 @@ test("capabilities are asked again for a different person", async () => {
   mockUser = { id: "owner-1", role: "horse_owner", barn_id: "barn-b" };
   serve();
   renderAt("/maintenance");
-  await screen.findByRole("heading", { name: "My reports" });
+  await screen.findByRole("heading", { name: "My Reports" });
   expect(screen.queryByRole("heading", { name: "Teams" })).not.toBeInTheDocument();
 });
 
@@ -220,13 +220,13 @@ test("with utility failures on, a report can name the failed utility and what wa
   serve({ caps: { ...CAPS, utility_kinds: ["water", "electrical"] } });
   api.post.mockResolvedValue({ data: { receipt: { issue_id: "fmi_10", entered_at: "2026-10-25T14:00:00Z", routed_to_team: false }, issue: issue() } });
   renderAt("/maintenance");
-  await screen.findByRole("form", { name: "Report a problem" });
+  await screen.findByRole("form", { name: "Report a Problem" });
   fireEvent.change(screen.getByLabelText("Where"), { target: { value: "Barn aisle" } });
   fireEvent.change(screen.getByLabelText("What did you see"), { target: { value: "No water at any tap" } });
   fireEvent.change(screen.getByTestId("report-utility-kind"), { target: { value: "water" } });
   expect(screen.getByText(/facility contacts are told at once/)).toBeInTheDocument();
   fireEvent.change(screen.getByTestId("report-action-taken"), { target: { value: "Filled buckets from the wash rack" } });
-  fireEvent.click(screen.getByText("Send report"));
+  fireEvent.click(screen.getByText("Send Report"));
   await screen.findByTestId("report-receipt");
   expect(api.post.mock.calls[0][1]).toMatchObject({ utility_kind: "water", action_taken: "Filled buckets from the wash rack" });
 });

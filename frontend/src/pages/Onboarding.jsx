@@ -4,6 +4,7 @@ import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api, track, activeBarn, fmtDateTime } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
+import { useLook } from "../lib/looks";
 import { BrandLoader } from "../components/BrandLoader";
 import { Check, ChevronRight, ChevronLeft, Rocket, Building2 } from "lucide-react";
 import { toast } from "sonner";
@@ -51,6 +52,7 @@ export default function Onboarding({ setupReadiness = null }) {
 }
 
 function OnboardingWorkspace({ user, barn, setupReadiness }) {
+  const look = useLook(user);
   const navigate = useNavigate();
   const location = useLocation();
   const requestedStep = useRef(new URLSearchParams(location.search).get("step"));
@@ -196,7 +198,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
 
   return (
     <div data-testid="onboarding-page" className="max-w-7xl">
-      <div className="mb-5"><Logo size={68} /></div>
+      <div className="mb-5"><Logo size={68} circuits={look} /></div>
       <PageHeader
         eyebrow="Guided setup"
         title="Welcome to your barn"

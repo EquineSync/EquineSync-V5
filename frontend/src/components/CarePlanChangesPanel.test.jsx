@@ -166,8 +166,12 @@ test("the history marks owner told only where the server says the owner was told
 // Item 8: the two text buttons are readable: their text colour has at least 4.5:1 contrast with the card behind them.
 test("the owner-preview and history buttons use a text colour with enough contrast", async () => {
   const colors = jest.requireActual("../../tailwind.config.js").theme.extend.colors.equine;
+  // A look setting holds its day colour as the fallback: "rgb(var(--look-ink, 42 42 50) / ...)".
+  const channels = (value) => (value.startsWith("#")
+    ? [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16))
+    : value.match(/, (\d+) (\d+) (\d+)\)/).slice(1).map(Number));
   const luminance = (hex) => {
-    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    const [r, g, b] = channels(hex).map((c) => c / 255)
       .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
@@ -211,7 +215,7 @@ test("the owner's view speaks of this horse, since a guardian reads it too", asy
   expect(await screen.findByText(/Changes the barn made to this horse's routine/)).toBeInTheDocument();
 });
 
-// The merge form's "Open the other profile's care plan" links to ?tab=care#care-plan-changes (#1469 B items, 15 Nov 2026).
+// The merge form's "Open the Other Profile's Care Plan" links to ?tab=care#care-plan-changes (#1469 B items, 15 Nov 2026).
 test("a link to the plan's changes lands on them once they have loaded", async () => {
   const scroll = jest.fn();
   window.location.hash = "#care-plan-changes";

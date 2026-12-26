@@ -145,7 +145,7 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
             <Megaphone strokeWidth={1.5} className="w-4 h-4 text-equine-lilac" />
           </div>
           <div>
-            <h3 className="font-display text-xl text-equine-ivory">New owner update</h3>
+            <h3 className="font-display text-xl text-equine-ivory">New Owner Update</h3>
             <div className="text-sm text-equine-inkMuted">
               A note for this horse&apos;s owner. Drafts stay private until published.
             </div>
@@ -153,15 +153,15 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
         </div>
         {draftOffered && (
           <div className="mb-4">
-            <CitedSummary kind="owner-update" subject={horseId} prepareLabel="Draft from this week's shared training"
-              useLabel="Use as the update text" onUse={(body) => setSeed({ body, at: Date.now() })} />
+            <CitedSummary kind="owner-update" subject={horseId} prepareLabel="Draft From This Week's Shared Training"
+              useLabel="Use as the Update Text" onUse={(body) => setSeed({ body, at: Date.now() })} />
           </div>
         )}
         <OwnerUpdateEditor horseId={horseId} seed={seed} onSuccess={() => { setSeed(null); toast.success("Draft saved."); load(); }} />
       </Card>
 
       {retained.error && <p role="alert" className="text-sm mb-3">{retained.error}</p>}
-      {retained.items.map(u => <Card key={`retained:${u.id}:${u.updated_at}`} className="mb-3"><h3>Unfinished update confirmation</h3><OwnerUpdateEditor horseId={horseId} update={u} openInitially onSuccess={() => { retained.remove(u.id); load(); }} /></Card>)}
+      {retained.items.map(u => <Card key={`retained:${u.id}:${u.updated_at}`} className="mb-3"><h3>Unfinished Update Confirmation</h3><OwnerUpdateEditor horseId={horseId} update={u} openInitially onSuccess={() => { retained.remove(u.id); load(); }} /></Card>)}
       {/* ───── List ───── */}
       {refreshFailed && (
         <div role="alert" className="mb-3 text-sm text-equine-ink" data-testid="owner-updates-refresh-failed">
@@ -206,7 +206,7 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
 
                 {u.status === "draft" && !editing[u.id] && !retained.items.some(old => old.id === u.id) && (
                   <div className="flex gap-2 mt-3 flex-wrap">
-                    <RowBtn testid={`update-submit-${u.id}`} onClick={() => act(u.id, "submit", "Submitted for review.")} icon={Send} label="Submit for review" busy={busy} />
+                    <RowBtn testid={`update-submit-${u.id}`} onClick={() => act(u.id, "submit", "Submitted for review.")} icon={Send} label="Submit for Review" busy={busy} />
                     {/* #1888 item 4: offered only where the server says this person may publish it. */}
                     {!u.sensitive && u.may_publish && (
                       <RowBtn testid={`update-publish-${u.id}`} onClick={() => review(u)} icon={Upload} label="Publish" busy={busy} primary />

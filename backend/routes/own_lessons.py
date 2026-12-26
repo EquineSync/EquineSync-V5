@@ -54,6 +54,10 @@ def build_router(*, db, get_current_user, operations_router=None):
             for lesson in view['lessons']:
                 lesson.pop('group', None)
                 lesson.pop('group_cancel_policy', None)
+            for row in view['allowances']:  # FF-14-R010 (a): a use names its lesson the same way
+                for use in row.get('uses') or []:
+                    if isinstance(use.get('lesson'), dict):
+                        use['lesson'].pop('group', None)
         return {**view, 'barn_timezone': getattr(zone, 'key', None),
                 'lesson_requests_available': may_ask,
                 **group_view,

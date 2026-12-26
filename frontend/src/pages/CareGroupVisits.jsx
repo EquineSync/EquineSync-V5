@@ -18,9 +18,9 @@ const STATUS = { draft: "Taking sign-ups", sent: "Sent to the provider", cancell
 const REQUEST_STATUS = { open: "Waiting for the provider", accepted: "Planned by the provider",
   declined: "Declined by the provider", withdrawn: "Withdrawn", expired: "Past its reply date" };
 
-const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
-const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-sm text-equine-inkMuted";
-const card = "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
+const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-inkMuted/10 px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-inkMuted/20 p-2 text-sm text-equine-inkMuted";
+const card = "rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4";
 
 const errorText = (e, fallback) => {
   const detail = e?.response?.data?.detail;
@@ -88,7 +88,7 @@ function Header({ eyebrow, title }) {
   return (
     <header className="space-y-2">
       <div className="label-eyebrow">{eyebrow}</div>
-      <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>{title}</FeatureHomeTitle></h1>
+      <h1 className="text-3xl sm:text-4xl font-serif text-equine-inkMuted"><FeatureHomeTitle>{title}</FeatureHomeTitle></h1>
     </header>
   );
 }
@@ -207,7 +207,7 @@ function CreateForm({ onMade }) {
   };
   return (
     <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-create">
-      <h2 className="font-serif text-xl text-equine-silver">New Group Visit</h2>
+      <h2 className="font-serif text-xl text-equine-inkMuted">New Group Visit</h2>
       <DetailFields form={form} set={set} prefix="group-visit" providers={providers} />
       {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
       <div><button type="submit" className={button} disabled={saving} data-testid="group-visit-create-submit">Create</button></div>
@@ -234,7 +234,7 @@ export function GroupVisitsList() {
       </p>
       {management ? (
         creating ? <CreateForm onMade={(g) => navigate(`${HOME}/${g.id}`)} />
-          : <button type="button" className={button} onClick={() => setCreating(true)} data-testid="group-visit-new">New group visit</button>
+          : <button type="button" className={button} onClick={() => setCreating(true)} data-testid="group-visit-new">New Group Visit</button>
       ) : null}
       {state.loading ? <p className="text-equine-inkMuted">Loading…</p> : null}
       {state.error && !state.loading ? <p role="alert" className="text-equine-inkMuted">{state.error}</p> : null}
@@ -244,9 +244,9 @@ export function GroupVisitsList() {
       <ul className="grid gap-3">
         {items.map((g) => (
           <li key={g.id}>
-            <button type="button" onClick={() => open(g.id)} className={`${card} w-full text-left hover:bg-equine-silver/5`}
+            <button type="button" onClick={() => open(g.id)} className={`${card} w-full text-left hover:bg-equine-inkMuted/5`}
               data-testid={`group-visit-row-${g.id}`}>
-              <div className="text-equine-silver font-serif text-lg">{g.service}</div>
+              <div className="text-equine-inkMuted font-serif text-lg">{g.service}</div>
               <div className="text-sm text-equine-inkMuted mt-1">
                 {CATEGORIES[g.category] || g.category} · {timingText(g.timing)} · {STATUS[g.status] || g.status}
                 {management ? ` · ${(g.roster || []).filter((r) => r.checked).length} horses checked` : ""}
@@ -267,14 +267,14 @@ function PrepPanel({ gid }) {
   const load = () => api.get(`${HOME}/${gid}/prep`).then((r) => setState(r.data))
     .catch((e) => setError(errorText(e, "Could not load the preparation.")));
   if (error) return <p role="alert" className="text-equine-inkMuted">{error}</p>;
-  if (!state) return <button type="button" className={button} onClick={load} data-testid="group-visit-prep-load">Show preparation</button>;
+  if (!state) return <button type="button" className={button} onClick={load} data-testid="group-visit-prep-load">Show Preparation</button>;
   if (!state.prep_available) return <p className="text-equine-inkMuted" data-testid="group-visit-prep-off">Visit preparation lists are not switched on here.</p>;
   return (
     <div className="grid gap-3" data-testid="group-visit-prep">
       <p className="text-sm text-equine-inkMuted">The provider's preparation lists for {fmtDate(state.day)}. Read only: the provider and the people they assigned record on them.</p>
       {state.horses.map((h) => (
         <div key={h.horse_id} className={card} data-testid={`group-visit-prep-${h.horse_id}`}>
-          <div className="font-serif text-equine-silver">{h.horse_name || h.horse_id}</div>
+          <div className="font-serif text-equine-inkMuted">{h.horse_name || h.horse_id}</div>
           {h.missing.map((m, i) => (
             <p key={i} className="text-sm text-equine-inkMuted" data-testid="group-visit-prep-missing">
               {m.kind === "no_list" ? "No preparation list from the provider for this day."
@@ -305,7 +305,7 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
   return (
     <li className={`${card} grid gap-2`} data-testid={`group-visit-horse-${row.horse_id}`}>
       <div className="flex flex-wrap items-center gap-3">
-        <label className="flex items-center gap-2 text-equine-silver">
+        <label className="flex items-center gap-2 text-equine-inkMuted">
           <input type="checkbox" checked={Boolean(row.checked)} disabled={closed || busy}
             onChange={(e) => onSet({ checked: e.target.checked })} data-testid={`group-visit-check-${row.horse_id}`} />
           {horseName}
@@ -331,7 +331,7 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
           onChange={(e) => { setNeed(e.target.value); setEditing(e.target.value !== (row.need || "")); }}
           placeholder="What this horse needs" aria-label={`What ${horseName} needs`} maxLength={500} />
         {!closed && need !== (row.need || "") ? (
-          <button type="button" className={button} disabled={busy} onClick={saveNeed}>Save need</button>
+          <button type="button" className={button} disabled={busy} onClick={saveNeed}>Save Need</button>
         ) : null}
         {!closed ? <button type="button" className={button} disabled={busy} onClick={onRemove}>Remove</button> : null}
       </div>
@@ -487,7 +487,7 @@ function GroupVisitPage({ gid }) {
       {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
 
       <section className="space-y-3">
-        <h2 className="font-serif text-xl text-equine-silver">Horses</h2>
+        <h2 className="font-serif text-xl text-equine-inkMuted">Horses</h2>
         {!(g.roster || []).length ? <p className="text-equine-inkMuted">No horses yet.</p> : null}
         <ul className="grid gap-2">
           {(g.roster || []).map((row) => (
@@ -511,12 +511,12 @@ function GroupVisitPage({ gid }) {
 
       {!closed ? (
         <section className="space-y-3">
-          <h2 className="font-serif text-xl text-equine-silver">Send to Provider</h2>
+          <h2 className="font-serif text-xl text-equine-inkMuted">Send to Provider</h2>
           {g.status === "draft" ? (
             <button type="button" className={button} disabled={busy} data-testid="group-visit-open-signup"
               onClick={() => act(() => api.post(`${HOME}/${gid}/open-sign-up`),
                 (d) => (d.told ? `Told ${d.told} ${d.told === 1 ? "person" : "people"} on the owner side.` : "Everyone on the roster was already told."))}>
-              Open sign-up
+              Open Sign-Up
             </button>
           ) : null}
           <label className="grid gap-1 text-sm text-equine-inkMuted sm:max-w-xs">Provider replies by
@@ -528,7 +528,7 @@ function GroupVisitPage({ gid }) {
               (d) => (d.not_sent?.length
                 ? `Sent. Not sent, because the provider has no access: ${d.not_sent.map((h) => names[h] || h).join(", ")}.`
                 : "Sent to the provider. A delivered request is not an acceptance."))}>
-            {g.status === "sent" ? "Send again" : "Send"}
+            {g.status === "sent" ? "Send Again" : "Send"}
           </button>
           <div className="flex flex-wrap gap-2 items-center">
             <input className={`${input} sm:max-w-sm`} value={reason} onChange={(e) => setReason(e.target.value)}
@@ -537,20 +537,20 @@ function GroupVisitPage({ gid }) {
               <>
                 <button type="button" className={button} disabled={busy} data-testid="group-visit-cancel-confirm"
                   onClick={() => { setConfirmCancel(false); act(() => api.post(`${HOME}/${gid}/cancel`, { reason: reason || null }), () => "Cancelled."); }}>
-                  Yes, cancel it{g.status === "sent" ? " and withdraw the request" : ""}
+                  Yes, Cancel It{g.status === "sent" ? " and Withdraw the Request" : ""}
                 </button>
-                <button type="button" className={button} onClick={() => setConfirmCancel(false)}>Keep it</button>
+                <button type="button" className={button} onClick={() => setConfirmCancel(false)}>Keep It</button>
               </>
             ) : (
               <button type="button" className={button} disabled={busy} data-testid="group-visit-cancel"
-                onClick={() => setConfirmCancel(true)}>Cancel group visit</button>
+                onClick={() => setConfirmCancel(true)}>Cancel Group Visit</button>
             )}
           </div>
         </section>
       ) : null}
 
       <section className="space-y-3">
-        <h2 className="font-serif text-xl text-equine-silver">Preparation</h2>
+        <h2 className="font-serif text-xl text-equine-inkMuted">Preparation</h2>
         <PrepPanel gid={gid} />
       </section>
     </div>
@@ -618,12 +618,12 @@ function OwnerGroupVisitPage({ gid }) {
       {message ? <p role="status" className="text-equine-inkMuted">{message}</p> : null}
       {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
       <section className="space-y-2">
-        <h2 className="font-serif text-xl text-equine-silver">Your Horses</h2>
+        <h2 className="font-serif text-xl text-equine-inkMuted">Your Horses</h2>
         {!(g.roster || []).length ? <p className="text-equine-inkMuted">None of your horses are on it yet.</p> : null}
         <ul className="grid gap-2">
           {(g.roster || []).map((r) => (
             <li key={r.horse_id} className={`${card} text-sm text-equine-inkMuted`} data-testid={`owner-group-visit-horse-${r.horse_id}`}>
-              <div className="font-serif text-equine-silver">{r.horse_name || r.horse_id}</div>
+              <div className="font-serif text-equine-inkMuted">{r.horse_name || r.horse_id}</div>
               <div data-testid={`owner-group-visit-line-${r.horse_id}`}>{ownerLine(g, r)}</div>
               {r.need ? <div>Needs: {r.need}</div> : null}
               {r.provider_access === false ? (
@@ -637,7 +637,7 @@ function OwnerGroupVisitPage({ gid }) {
       </section>
       {g.status === "draft" && signable.length ? (
         <section className="space-y-2">
-          <h2 className="font-serif text-xl text-equine-silver">Horse Sign-Up</h2>
+          <h2 className="font-serif text-xl text-equine-inkMuted">Horse Sign-Up</h2>
           <select className={input} value={choice} onChange={(e) => setChoice(e.target.value)} aria-label="Your horse"
             data-testid="owner-group-visit-choose">
             <option value="">Choose your horse</option>
@@ -646,7 +646,7 @@ function OwnerGroupVisitPage({ gid }) {
           <input className={input} value={need} onChange={(e) => setNeed(e.target.value)} maxLength={500}
             placeholder="What it needs (optional)" aria-label="What it needs" />
           <button type="button" className={button} disabled={!choice || busy} onClick={signUp} data-testid="owner-group-visit-sign-up">
-            Sign up
+            Sign Up
           </button>
         </section>
       ) : null}

@@ -10,6 +10,7 @@ import { RecoveryStatus } from "../context/InputRecoveryContext";
 import useParticipantReply from "../hooks/useParticipantReply";
 import { CorrectionLineage } from "../components/MessageCorrection";
 import OwnerConversationStart from "../components/OwnerConversationStart";
+import SharedListingCard from "../features/directory/SharedListing";
 import MarkAllRead from "../components/MarkAllRead";
 import { BLOCK_EXPLAINED, BLOCKED_PEOPLE_PATH } from "../components/BlockedPeopleCard";
 import { OPENS_NOTE } from "../lib/messageOpens";
@@ -347,6 +348,7 @@ function Conversation({ root, barn, request, listView, onOpened }) {
       <ol className="space-y-4 my-5">{dto.messages.map(m => <li key={m.id} className="border rounded-lg p-4 break-words">
         <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-sm">{messageTime(m.created_at)} · Saved in this conversation</div>
         <p className="whitespace-pre-wrap mt-3 text-[color:var(--es-text)]">{m.body}</p>
+        <SharedListingCard value={m.shared_listing} testid={`participant-shared-listing-${m.id}`} />
         {m.correction && <CorrectionLineage versions={m.correction.versions} correctedAt={m.correction.corrected_at} formatTime={messageTime} testId={`participant-lineage-${m.id}`} />}
         {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}
         {!m.correction && m.acknowledgment?.requested === true && !m.author.is_self && (dto.capabilities.acknowledge === true || m.acknowledgment.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} acknowledged={m.acknowledgment.acknowledged} version={1} words={ASKED_WORDS} />}
@@ -385,7 +387,7 @@ function ReplyEditor({ root, binding, readCurrent, stale, copyable, onWords, onE
       ? "Your earlier reply is recorded. Retained private copies still need review before another reply. Reviewing them does not send anything."
       : "This saved reply needs current conversation review. It remains private; it has not been sent or moved to another message."}</p>}
     {draft.form.attachment_ids.length > 0 && <p role="status">This saved reply includes retained files. Keep this draft; file review is not available in this form yet.</p>}
-    <label className="block">Your reply<textarea className="block w-full rounded-lg border p-3 mt-2 text-[color:var(--es-text)] bg-white" rows={5} maxLength={4000} value={draft.form.body}
+    <label className="block">Your reply<textarea className="block w-full rounded-lg border p-3 mt-2 text-[color:var(--es-text)] bg-equine-surface" rows={5} maxLength={4000} value={draft.form.body}
       readOnly={!canReply || !draft.recovery.ready} disabled={draft.busy || draft.pending || ((!canReply || !draft.recovery.ready) && !copyable)} onChange={e => draft.setForm(old => ({ ...old, body: e.target.value }))} /></label>
     {draft.pending ? <>
       {draft.preparation === "prepared" ? <><p role="status">No dispatch recorded in this verified journal. Your original prepared reply is retained.</p><button type="button" className="btn-primary min-h-11" disabled={draft.busy || !canReply || !draft.recovery.ready} onClick={draft.submit}>Send prepared reply</button></> : <p role="status">The original action needs confirmation. Checking it will not send another reply.</p>}

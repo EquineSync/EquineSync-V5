@@ -22,9 +22,9 @@ beforeEach(() => {
 
 test("the cited points become the composer text and nothing is saved until the trainer saves", async () => {
   let seed = null;
-  const view = render(<CitedSummary kind="owner-update" subject="h1" onUse={body => { seed = { body, at: 1 }; }} useLabel="Use as the update text" />);
+  const view = render(<CitedSummary kind="owner-update" subject="h1" onUse={body => { seed = { body, at: 1 }; }} useLabel="Use as the Update Text" />);
   fireEvent.click(await screen.findByTestId("summary-owner-update-prepare"));
-  fireEvent.click(await screen.findByText("Use as the update text"));
+  fireEvent.click(await screen.findByText("Use as the Update Text"));
   await waitFor(() => expect(seed).not.toBeNull());
   expect(seed.body).toBe("June worked well on transitions.\n\nHomework: hold the halt.");
   view.unmount();

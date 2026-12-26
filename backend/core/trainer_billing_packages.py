@@ -184,11 +184,13 @@ def refund_plan(purchase: dict, credits_to_refund: int, *, source: str = "remain
     total = int(purchase.get("lesson_credits_total") or 0)
     remaining = int(purchase.get("lesson_credits_remaining") or 0)
     already_refunded_credits = int(purchase.get("refunded_credits") or 0)
-    # Credits taken out at expiry (FF-14-R006) were neither used nor refunded
-    # here: they never count as consumed, and they are not in `remaining`, so
-    # they can never be refunded through this plan.
+    # Credits taken out at expiry (FF-14-R006) or removed by the trainer
+    # (FF-14-R007 b) were neither used nor refunded here: they never count as
+    # consumed, and they are not in `remaining`, so they can never be refunded
+    # through this plan.
     expired_out = int(purchase.get("forfeited_credits") or 0) + int(purchase.get("refund_due_credits") or 0)
-    consumed = total - remaining - already_refunded_credits - expired_out
+    taken_out = expired_out + int(purchase.get("removed_credits") or 0)
+    consumed = total - remaining - already_refunded_credits - taken_out
     credits_to_refund = int(credits_to_refund)
     # `source="refund_due"` refunds credits held at expiry (the trainer confirming a
     # refund due as cash); they come from refund_due_credits, never from `remaining`.
@@ -205,9 +207,10 @@ def refund_plan(purchase: dict, credits_to_refund: int, *, source: str = "remain
         full_unused = (consumed == 0 and already_refunded_credits == 0 and remaining == 0
                        and int(purchase.get("forfeited_credits") or 0) == 0 and credits_to_refund == total)
     else:
-        # A package with credits taken out at expiry is never "full unused": the fee
-        # is refunded only when every credit the buyer paid for comes back (Option C).
-        full_unused = (consumed == 0 and already_refunded_credits == 0 and expired_out == 0
+        # A package with credits taken out at expiry or removed by the trainer is never
+        # "full unused": the fee is refunded only when every credit the buyer paid for
+        # comes back (Option C).
+        full_unused = (consumed == 0 and already_refunded_credits == 0 and taken_out == 0
                        and credits_to_refund == remaining)
     if full_unused:
         proceeds_refunded = money["proceeds_cents"]
