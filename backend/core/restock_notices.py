@@ -4,7 +4,8 @@ Behind ``FACILITY_FEATURES=restock_requests``, the restock list's own switch. Wh
 cancels an approved or ordered one, the person who raised it gets one notice in the app and by email, with the
 reason as it was written. So does everyone whose request was combined into it (``combined_requesters``): their
 request is part of it, so they get the same words, each in an event of their own that the dispatcher treats as it
-treats the requester's. Nobody is told about a decision they made themselves.
+treats the requester's. When it sends one, the dispatcher asks again whether that person is still the requester or
+still has a request combined into it (``current_recipients``). Nobody is told about a decision they made themselves.
 
 The notice is one notification event, sent by the dispatcher (``notifications._dispatch_event``): the bell row goes
 through ``core.in_app_notices`` and the email through ``minor_communication.resolve_delivery_recipients`` and the
@@ -50,7 +51,7 @@ TENANT = "restock_notices"
 STATUS = {"decline": "declined", "cancel": "cancelled"}
 TITLES = {"decline": "Restock Request Declined", "cancel": "Restock Request Cancelled"}
 NO_REASON = "No reason was recorded."
-# The most combined requests read for one decision.
+# The most combined requests read for one request (the requests further on are not told, and a warning is logged).
 COMBINED_LIMIT = 500
 # The roles App.js lets open /inventory (BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow), where the restock list is.
 INVENTORY_PAGE_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
@@ -78,26 +79,41 @@ def summary(action: str, item_label: Any, reason: Any) -> str:
 
 async def combined_requesters(db, saved: Dict[str, Any]) -> List[str]:
     """Who raised the requests combined into this one, directly or through a request that was itself combined into
-    it. A combined request stays combined (no action reopens it), so ``combined_into`` alone says where it went."""
+    it. ``combined_into`` is set only while a request is combined (``restock_requests.act`` clears it when it undoes a
+    combine whose target closed meanwhile), so it alone says where a request went."""
     from core.restock_requests import COLLECTION
     seen, into, people = {saved["id"]}, [saved["id"]], []
     while into and len(seen) <= COMBINED_LIMIT:
+        room = COMBINED_LIMIT + 1 - len(seen)   # combined requests still to read
         rows = await db[COLLECTION].find({"barn_id": saved.get("barn_id"), "combined_into": {"$in": into}},
-                                         {"_id": 0, "id": 1, "requested_by.user_id": 1}).to_list(COMBINED_LIMIT)
+                                         {"_id": 0, "id": 1, "requested_by.user_id": 1}).to_list(room)
         fresh = [r for r in rows if r.get("id") not in seen]
         seen.update(r["id"] for r in fresh)
         into = [r["id"] for r in fresh]
         people += [(r.get("requested_by") or {}).get("user_id") for r in fresh]
+    if into:
+        logger.warning("restock notice: read the most combined requests (%s) under %s; any further on are not told",
+                       COMBINED_LIMIT, saved.get("id"))
     return [p for p in people if isinstance(p, str) and p]
 
 
 async def current_recipients(db, event: Dict[str, Any]) -> List[str]:
-    """The requester, while they are still a current member of the request's barn who may raise requests there."""
+    """Each person the event names, while they are still the request's requester or have a request combined into it,
+    and a current member of the request's barn who may raise requests there. Asked when the event is sent, so a
+    combine undone after the event was written (its target closed meanwhile) no longer tells that person."""
     from core.facility_maintenance import barn_principal
     from core.permissions import can
-    from core.restock_requests import RAISE_CAP
+    from core.restock_requests import COLLECTION, RAISE_CAP
+    request = await db[COLLECTION].find_one(
+        {"id": (event.get("payload_snapshot") or {}).get("restock_request_id"), "barn_id": event.get("barn_id")},
+        {"_id": 0, "id": 1, "barn_id": 1, "requested_by.user_id": 1})
+    if not request:
+        return []
+    still = {(request.get("requested_by") or {}).get("user_id"), *await combined_requesters(db, request)}
     out = []
     for uid in event.get("recipient_user_ids") or []:
+        if uid not in still:
+            continue
         person = await barn_principal(db, event.get("barn_id"), uid)
         if person and can(person, RAISE_CAP):
             out.append(person["id"])

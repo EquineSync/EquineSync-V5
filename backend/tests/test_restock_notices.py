@@ -65,14 +65,16 @@ def combine(client, row, into):
 HOW = ["raised", "combined"]
 
 
-def decline_the_groom_s(client, how):
-    """MGR declines the groom's request: the one the groom raised, or the one theirs was combined into (MGR2's)."""
+def decline_the_groom_s(client, db, how):
+    """MGR declines the groom's request: the one the groom raised, or the one theirs was combined into (MGR2's). Either
+    way the groom has an event of their own, so a test that finds them told nothing shows the dispatcher held it."""
     row = raise_(client, GROOM)
     if how == "combined":
         into = raise_(client, MGR2, "rstn-req-0002")
         combine(client, row, into)
         row = into
     assert act(client, row, "decline", reason="Duplicate").status_code == 200
+    assert db.task_events.count_documents({"recipient_user_ids": GROOM[0]}) == 1
 
 
 def not_mgr2(sent):
@@ -220,6 +222,23 @@ def test_when_the_combined_requests_cannot_be_read_the_requester_is_still_told(c
     assert [e["recipient_user_ids"] for e in db.task_events.find({}, {"_id": 0})] == [[MGR2[0]]]
 
 
+def test_a_combine_undone_before_the_notice_is_sent_tells_that_person_nothing(client, db):
+    """restock_requests.act undoes a combine whose target closed meanwhile. If the decision read that request while it
+    was still combined, the dispatcher, which asks again when it sends, does not tell its requester."""
+    main = raise_(client, MGR2)
+    theirs = combine(client, raise_(client, GROOM, "rstn-req-0002"), main)
+    assert act(client, main, "decline", reason="Duplicate").status_code == 200
+    assert db.task_events.count_documents({"recipient_user_ids": GROOM[0]}) == 1   # written while it was combined
+    # What the undo leaves (restock_requests.act, combine_target_closed): the status before, and no combined_into.
+    db.restock_requests.update_one({"id": theirs["id"]}, {"$set": {"status": "requested", "combined_into": None},
+                                                          "$inc": {"version": 1},
+                                                          "$push": {"history": {"action": "combine_undone"}}})
+    sent = []
+    dispatch(sent)
+    assert bells(db, GROOM[0]) == [] and len(bells(db, MGR2[0])) == 1
+    assert [e["to"] for e in sent] == [f"{MGR2[0]}@example.test"]
+
+
 def test_a_notice_that_cannot_be_written_for_one_person_is_still_written_for_the_others(client, db):
     main = raise_(client, MGR2)
     combine(client, raise_(client, GROOM, "rstn-req-0002"), main)
@@ -324,7 +343,7 @@ def test_email_off_sends_only_the_bell_and_a_rule_for_this_notice_still_decides(
 @pytest.mark.parametrize("change", [{"account_status": "suspended"}, {"role": "owner"}],
                          ids=["account-suspended", "role-cannot-raise-requests"])
 def test_a_requester_who_left_the_barn_or_can_no_longer_raise_requests_is_not_told(client, db, change, how):
-    decline_the_groom_s(client, how)
+    decline_the_groom_s(client, db, how)
     db.users.update_one({"id": GROOM[0]}, {"$set": change})
     sent = []
     dispatch(sent)
@@ -357,7 +376,7 @@ def test_a_young_requester_is_told_under_the_full_minor_rules(client, db, monkey
     make_minor(db, status)
     if c47:
         monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
-    decline_the_groom_s(client, how)
+    decline_the_groom_s(client, db, how)
     sent = []
     dispatch(sent)
     sent = not_mgr2(sent)
@@ -395,7 +414,7 @@ def test_a_guardian_s_contact_restriction_holds_the_bell_as_it_holds_the_email(c
     make_minor(db, "minor_13_to_17")
     monkeypatch.setenv("COMMS_FEATURES", "dispatch_ledger" + (",minor_sender_policy" if c47 else ""))
     restrict(db, named)
-    decline_the_groom_s(client, how)   # MGR decides
+    decline_the_groom_s(client, db, how)   # MGR decides
     sent = []
     dispatch(sent)
     sent = not_mgr2(sent)
@@ -429,7 +448,7 @@ def test_a_decider_who_is_the_requester_s_guardian_gets_no_copy_and_the_requeste
     guardian(db, MGR[0], "gl-rstn-mgr")
     if c47:
         monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
-    decline_the_groom_s(client, how)   # MGR, a guardian, decides
+    decline_the_groom_s(client, db, how)   # MGR, a guardian, decides
     sent = []
     dispatch(sent)
     sent = not_mgr2(sent)
@@ -459,7 +478,7 @@ def test_with_the_delivery_ledger_a_decider_who_is_the_only_guardian_is_counted_
     db.guardian_links.delete_many({})
     guardian(db, MGR[0], "gl-rstn-mgr")
     monkeypatch.setenv("COMMS_FEATURES", "dispatch_ledger,minor_sender_policy")
-    decline_the_groom_s(client, how)   # MGR, the only guardian, decides
+    decline_the_groom_s(client, db, how)   # MGR, the only guardian, decides
     sent = []
     dispatch(sent)
     teen = status == "minor_13_to_17"
@@ -478,7 +497,7 @@ def test_a_barn_wide_restriction_is_read_at_the_request_s_barn_whichever_barn_is
     db.minor_contact_restrictions.insert_one({"id": "mcr-rstn-org", "barn_id": BARN, "student_profile_id": "sp-rstn",
                                               "scope": "organization", "guardian_user_id": "mom_rstn",
                                               "status": "active"})
-    decline_the_groom_s(client, how)   # MGR decides, at BARN
+    decline_the_groom_s(client, db, how)   # MGR decides, at BARN
     db.users.update_one({"id": MGR[0]}, {"$set": {"barn_id": "home_rstn"}})   # and their home is another barn
     sent = []
     dispatch(sent)
@@ -491,7 +510,7 @@ def test_a_barn_wide_restriction_at_the_decider_s_home_barn_does_not_hold_a_deci
     db.minor_contact_restrictions.insert_one({"id": "mcr-rstn-home", "barn_id": "home_rstn",
                                               "student_profile_id": "sp-rstn", "scope": "organization",
                                               "guardian_user_id": "mom_rstn", "status": "active"})
-    decline_the_groom_s(client, how)   # MGR decides, at BARN
+    decline_the_groom_s(client, db, how)   # MGR decides, at BARN
     db.users.update_one({"id": MGR[0]}, {"$set": {"barn_id": "home_rstn"}})   # the restricted barn is their home
     sent = []
     dispatch(sent)
