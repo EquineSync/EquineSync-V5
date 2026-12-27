@@ -39,11 +39,8 @@ const wrongUses = (text) => Object.fromEntries([
 ].filter(([, n]) => n > 0));
 
 const [GRAPHITE_GROUND, , FROST_WORDS] = Object.keys(WRONG);
-// Two files another open change holds. Lower or remove an entry when its file moves to the roles; never add one.
-const BASELINE = {
-  "pages/admin/AdminAssist.jsx": { [GRAPHITE_GROUND]: 2, [FROST_WORDS]: 2 },
-  "pages/admin/AdminLayout.jsx": { [FROST_WORDS]: 2 },
-};
+// No file is allowed a wrong use. Never add an entry.
+const BASELINE = {};
 const increases = (found, baseline) => Object.entries(found).flatMap(([file, kinds]) => Object.entries(kinds)
   .filter(([why, n]) => n > (baseline[file]?.[why] || 0))
   .map(([why, n]) => `${file} has ${n} (allowed ${baseline[file]?.[why] || 0}) of ${why}`));

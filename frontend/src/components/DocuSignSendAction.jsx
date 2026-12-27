@@ -251,7 +251,7 @@ export default function DocuSignSendAction({ request, actions, mode, boardingTer
         </div>
       ) : (
         <div ref={panel} tabIndex={-1} role="group" aria-label={`${ACTION_LABELS[action]}: ${name}`}
-          className="rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-2 focus:outline-none">
+          className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-3 space-y-2 focus:outline-none">
           <div className="text-sm text-equine-ink">{confirmText(request, checkOnly, boardingTermsOn)}</div>
           {reviewed && (
             <div className="text-sm text-equine-ink" data-testid="docusign-send-text-version">

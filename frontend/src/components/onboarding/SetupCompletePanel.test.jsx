@@ -18,7 +18,7 @@ afterEach(() => { delete process.env.REACT_APP_ENABLE_STEAD; });
 
 test("shows the panel with Stead once setup is complete", () => {
   render(<SetupCompletePanel progress={{ completed: true }} />);
-  expect(screen.getByTestId("onboarding-complete-panel")).toHaveTextContent("Setup complete");
+  expect(screen.getByTestId("onboarding-complete-panel")).toHaveTextContent("Setup Complete");
   expect(screen.getByTestId("stead-badge")).toHaveAttribute("data-stead-surface", "onboarding_completion");
 });
 
@@ -44,7 +44,7 @@ test("with the flag off the completion panel is unchanged except that Stead is a
     else process.env.REACT_APP_ENABLE_STEAD = value;
     const off = render(<SetupCompletePanel progress={{ completed: true }} />);
     expect(off.queryByTestId("stead-badge")).toBeNull();
-    expect(off.getByTestId("onboarding-complete-panel")).toHaveTextContent("Setup complete");
+    expect(off.getByTestId("onboarding-complete-panel")).toHaveTextContent("Setup Complete");
     expect(off.container.innerHTML).toBe(withoutBadge);
     off.unmount();
   }

@@ -51,7 +51,7 @@ function RequestOptions({ horseId, path, refreshHistory }) {
   if (options.state === "refused") return <p role="status">Request submission is unavailable.</p>;
   if (options.state === "failed") {
     return <div><p role="alert">The request form could not be loaded.</p>
-      <button type="button" className="btn-secondary" onClick={() => { setOptions({ state: "loading" }); load(); }}>Load the form again</button></div>;
+      <button type="button" className="btn-secondary" onClick={() => { setOptions({ state: "loading" }); load(); }}>Load the Form Again</button></div>;
   }
   if (!options.may_ask) return <p role="status">{WHY_NOT[options.why_not] || "Request submission is unavailable."}</p>;
   return <RequestForm horseId={horseId} path={path} refreshHistory={refreshHistory} options={options} refreshOptions={load} />;
@@ -148,7 +148,7 @@ function RequestForm({ horseId, path, refreshHistory, options, refreshOptions })
         issued.current = false;
         focusNext.current = submitButton;
         setPhase("draft");
-        setMessage("Your sign-in was renewed and the request was not submitted. Select Submit request again.");
+        setMessage("Your sign-in was renewed and the request was not submitted. Select Submit Request again.");
       } else if (status === 401) setPhase("signedOut");
       else if (status === 403 || status === 404) setPhase("refused");
       else if (status === 422) {
@@ -183,7 +183,7 @@ function RequestForm({ horseId, path, refreshHistory, options, refreshOptions })
     return <div><p role="status">{phase === "carePending"
       ? "Care-change request recorded. It awaits review. Submitting this request did not change care instructions, tasks or medication."
       : "Request confirmed in history."}</p>
-      <button type="button" className="btn-secondary" onClick={() => startAgain(false)}>Start another request</button></div>;
+      <button type="button" className="btn-secondary" onClick={() => startAgain(false)}>Start Another Request</button></div>;
   }
   if (phase === "uncertain" || phase === "checking") {
     return <div className="space-y-2"><p role="status">{phase === "checking" ? "Checking request history…" : requestId
@@ -192,9 +192,9 @@ function RequestForm({ horseId, path, refreshHistory, options, refreshOptions })
       {phase === "uncertain" && compare && sent && <p className="whitespace-pre-line break-words">
         Look for it in the list above: {sent.requested}, {sent.start} to {sent.end}. An earlier request can read the same, so check when it was asked.</p>}
       {phase === "uncertain" && <div className="flex flex-wrap gap-3">
-        <button type="button" className="btn-secondary" onClick={refresh}>Refresh request history</button>
-        {compare && <button type="button" className="btn-secondary" onClick={() => startAgain(false)}>It's in the list</button>}
-        {compare && <button type="button" className="btn-secondary" onClick={() => startAgain(true)}>It isn't in the list</button>}
+        <button type="button" className="btn-secondary" onClick={refresh}>Refresh Request History</button>
+        {compare && <button type="button" className="btn-secondary" onClick={() => startAgain(false)}>It's in the List</button>}
+        {compare && <button type="button" className="btn-secondary" onClick={() => startAgain(true)}>It Isn't in the List</button>}
       </div>}
     </div>;
   }
@@ -203,7 +203,7 @@ function RequestForm({ horseId, path, refreshHistory, options, refreshOptions })
     || sent.documents.some(id => !offered(options.documents, id)));
   return (
     <form aria-labelledby="owner-service-form-title" className="space-y-3" onSubmit={submit}>
-      <h3 id="owner-service-form-title" ref={title} tabIndex={-1} className="font-display text-xl">{isCareChange ? "Request a temporary care change" : "Request a temporary service"}</h3>
+      <h3 id="owner-service-form-title" ref={title} tabIndex={-1} className="font-display text-xl">{isCareChange ? "Request a Temporary Care Change" : "Request a Temporary Service"}</h3>
       <label className="grid gap-1">Request type
         <select className="input" value={kind} disabled={phase === "sending"} onChange={event => {
           setKind(event.target.value); setMode(""); setMessage(""); setSent(null);
@@ -247,7 +247,7 @@ function RequestForm({ horseId, path, refreshHistory, options, refreshOptions })
         </label>
         {mode === "arrangement" && <label className="grid gap-1">Arrangement afterward
           <textarea className="input" name="arrangement" required maxLength={1000} defaultValue={sent?.arrangement} /></label>}
-        <button type="submit" ref={submitButton} className="btn-primary justify-self-start">{phase === "sending" ? "Submitting…" : "Submit request"}</button>
+        <button type="submit" ref={submitButton} className="btn-primary justify-self-start">{phase === "sending" ? "Submitting…" : "Submit Request"}</button>
       </fieldset>
       {message && <p role="alert">{message}</p>}
     </form>

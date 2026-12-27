@@ -1,6 +1,6 @@
 # Terms of Service and Privacy Policy pages
 
-Status: `DRAFT_PENDING_LEGAL_REVIEW` — the public `/terms` and `/privacy` pages exist, the sign-up consent checkboxes (FD-2026-09-09-06) link to them, and the version each page shows is the version the backend records against the account at sign-up. The text is engineering's draft of what is built and decided; it becomes binding when the founder records legal review and the version changes.
+Status: public, with no draft notice since version `2026-12-27` (FD-2026-12-27-01); no legal approval is recorded (`LEGAL_REVIEW_STATUS` is `not_recorded`). The public `/terms` and `/privacy` pages exist, the sign-up consent checkboxes (FD-2026-09-09-06) link to them, and the version each page shows is the version the backend records against the account at sign-up. The text says what is built and decided, and people agree to the version each page shows.
 
 **Public URLs (canonical host from cutover, cutover plan section 4.6):** `https://www.equine-sync.com/privacy` and `https://www.equine-sync.com/terms`. These are the URLs the App Store Connect and Google Play listings cite, and `https://www.equine-sync.com/privacy#deleting-your-account` is the account-deletion resource Google Play asks for. Each page is the **only** copy: the static `frontend/public/privacy` and `frontend/public/terms` files from the SMS opt-in work, and the `vercel.json` rewrites that served them ahead of the React routes, were removed on 14 Sep 2026 (version `2026-09-14`); their carrier-required SMS language now lives in privacy section 6 and terms section 8, so the URLs registered for the SMS program keep answering with that language.
 
@@ -17,7 +17,7 @@ The privacy text is structured so each section answers a question the store form
 | Encryption in transit, secure handling (Play) | 12 |
 | Retention and deletion (Play), in-app account deletion (Apple guideline 5.1.1(v), Play account-deletion policy) | 9 and 10, with the in-app path (Settings, Your Data, Delete Account), the email path, and the acknowledgement target |
 | Children (Play Families and COPPA-style questions) | 8: guardian-created accounts, no accounts for under-13s without a guardian, guardian-only or guardian-copy messaging per FD-2026-09-09-16 and -19; a parent or guardian can ask in the app that a named adult, or the whole barn, stop contacting their child electronically, and EquineSync refuses those messages until the guardian withdraws the request (FD-2026-09-20-02); the same guardian rules apply to any email or text message the platform sends to a child (FD-2026-09-20-03) |
-| Developer identity and contact (Play) | 1 and 15: `support@equine-sync.com`; the legal entity name and mailing address are added at legal review |
+| Developer identity and contact (Play) | 1 and 15: `support@equine-sync.com`; the legal entity name and mailing address are not on the page yet |
 | SMS program disclosures (carrier A2P registration) | 6, and terms section 8 for the program name, frequency, HELP/STOP, and carrier-liability sentences |
 
 ## Where the pieces are
@@ -36,13 +36,13 @@ A new version of either document is exactly three edits: the constant in `legalV
 
 ## Legal review gate
 
-`LEGAL_REVIEW_STATUS` is `draft_pending_legal_review`. Both pages show a draft notice and "Draft pending legal review" next to the version while it stays so. When the founder records legal approval:
+`LEGAL_REVIEW_STATUS` is `not_recorded` until the founder records legal approval, and no page shows it. Version `2026-12-27` (FD-2026-12-27-01) took the draft notice and the words next to the version off both pages, and took out the two sentences in the Privacy Policy (sections 1 and 15) that said when the legal entity name and mailing address would be added. Nothing else in either text changed. When the founder records legal approval:
 
 1. Apply legal's text changes to `LegalPage.jsx`.
 2. Set a new version in both constants.
 3. Set `LEGAL_REVIEW_STATUS` to `approved` and update the test pin in the same change.
 4. Record the approval and the version in `docs/FOUNDER_DECISIONS_2026-09-09.md`.
 
-## What the draft text commits to
+## What the text commits to
 
 Only what is built and decided: role- and grant-scoped access; guardian-controlled minor accounts and guardian-routed or guardian-copied messages (FD-16); Stripe for payments and Connected Accounts for payouts, and App Store / Google Play subscriptions through RevenueCat (FD-2026-09-11-03); the retention windows of the service register (the 30-day recovery window; no export after deletion: download first, then email support, founder 31-2, 14 Nov 2026; a 90-day deletion target subject to legal hold, seven-year legal records, database backups retained up to a year on the observed schedule, 90-day crash reports); self-service account deletion and export (`routes/account.py`); no sale of personal data, no advertising, no tracking; push tokens through Firebase Cloud Messaging; the named processors of the service provider register; short-lived signed document links; US processing. Version `2026-12-15` names Attio, the CRM: what a website demo request holds (from a visitor with no account, so not linked to one), why a customer record is kept for each barn, what it holds, and how a contact email and a demo request leave it. Deleting a demo request there is done by hand when a person asks; nothing does it on its own. Version `2026-12-17` says what a facility's own records keep after an account is deleted: a person's name and contact details stay on them (founder, 17 Dec 2026), except for what the deletion page lists as removed. Before it, section 9 said those details were removed, which the code never did. It also says, in section 2, what is kept on a person's device (founder, 17 Dec 2026): the session token, preferences, identifiers for that device, records waiting for a connection, drafts and attached files (which can stay there after they reach us), and what was typed at a sign-up that has to reload, never the password. Before it, that paragraph said the browser kept only the session token and preferences. That paragraph must change if analytics, session recording or another on-device identifier is ever turned on in production. SMS and DocuSign are described as "where enabled" because they sit behind founder gates. It makes no claim about live signatures, SMS, certification, or anything behind a founder gate.

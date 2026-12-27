@@ -10,7 +10,7 @@
 // Reads:
 //   GET /api/subscriptions/me        (status, plan tier, period, trial)
 //   GET /api/billing/usage           (soft-warn usage meters)
-//   GET /api/billing/plans           (catalog for the "Change plan" picker)
+//   GET /api/billing/plans           (catalog for the "Change Plan" picker)
 //
 // Writes:
 //   POST /api/subscriptions/checkout         (change plan / resume)
@@ -425,7 +425,7 @@ function SubscriptionBillingWorkspace() {
   // press would be refused for, whichever account each bills (a manager's grid sells for the barn and for themselves).
   const accountInForce = Boolean(me?.stripe_plan_in_force);
   // The account's billing was not read (its read failed, on the page a manager or a horse owner sees): nothing below may be
-  // shown as if it had been. The page said three things of such an account: usage at zero, an empty Change plan
+  // shown as if it had been. The page said three things of such an account: usage at zero, an empty Change Plan
   // section, and that Manage in Stripe comes after a first checkout (the lead's review of R-1c, 17 Nov 2026).
   const nothingRead = me === null;
   // The words for the plan (R-1b, R-1c): its name in the catalog, never its code.
@@ -672,7 +672,7 @@ function SubscriptionBillingWorkspace() {
             <div className="flex-1 min-w-[220px]">
               <div className="font-display text-xl text-equine-ink mb-1">
                 {pastDueInForce ? "Your subscription payment is past due."
-                  : expiredCheckout ? "Your checkout expired" : "Resume your membership"}
+                  : expiredCheckout ? "Your Checkout Expired" : "Resume Your Membership"}
               </div>
               {expiredCheckout ? (
                 <p className="text-[15px] text-equine-inkMuted leading-relaxed" data-testid="subscription-resume-words">
@@ -941,7 +941,7 @@ function SubscriptionBillingWorkspace() {
       {!ownOnly && (<>
       {/* USAGE METERS: left out when usage could not be read, so no meter shows a zero that was never counted. */}
       {!usageUnread && !nothingRead && (<>
-      <SectionEyebrow>Usage · Soft limits</SectionEyebrow>
+      <SectionEyebrow>Usage · Soft Limits</SectionEyebrow>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-12" data-testid="subscription-usage-grid">
         <UsageMeter
           label="Horses"
@@ -987,7 +987,7 @@ function SubscriptionBillingWorkspace() {
           </p>
         ) : (
           <>
-            <SectionEyebrow>Choose a plan</SectionEyebrow>
+            <SectionEyebrow>Choose a Plan</SectionEyebrow>
             <p className="text-[15px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed">
               Pick a plan to see the billing options offered for it. Plans renew through your device&apos;s subscription settings.
             </p>
@@ -1017,14 +1017,14 @@ function SubscriptionBillingWorkspace() {
         // Lead, 14 Nov 2026: with a paid plan in force a second Checkout would bill both, so none is offered and
         // the server refuses one. True of today's code only: how a plan change should work is with the founder.
         <>
-        <SectionEyebrow>Change plan</SectionEyebrow>
+        <SectionEyebrow>Change Plan</SectionEyebrow>
         <p className="text-[15px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
           {inForceNote}
         </p>
         </>
       ) : (
       <>
-      <SectionEyebrow>Change plan</SectionEyebrow>
+      <SectionEyebrow>Change Plan</SectionEyebrow>
       {someRefused && accountInForce && (
         // Some plans are left out: the account they bill already has a plan in force. The rest can still be bought
         // (a manager's own plans beside the barn's, or the barn's beside their own). The sentence is about the
@@ -1360,7 +1360,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
                 disabled={!storeMode && !isPlanCheckoutable(plan, c)}
                 className={`px-3 py-1.5 text-sm tracking-wide rounded-full transition-colors inline-flex items-center gap-1.5 ${
                   cycle === c
-                    ? "bg-equine-elevated text-equine-ink shadow-sm"
+                    ? "bg-equine-surface text-equine-ink shadow-sm"
                     : "text-equine-inkMuted hover:text-equine-ink disabled:opacity-40"
                 }`}
                 data-testid={`plan-cycle-${c}-${plan.tier_code}`}

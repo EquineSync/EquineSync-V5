@@ -35,6 +35,7 @@ import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
 import { ROLE_GROUPS, can } from "../lib/permissions";
 import ContextualAssistantAvailability from "../components/ContextualAssistantAvailability";
 import LifeEventsPanel from "../components/LifeEventsPanel";
+import IdentityCapabilitiesCard from "../components/IdentityCapabilitiesCard";
 import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
@@ -352,7 +353,9 @@ function HorseProfileBody({id,user}) {
             data-testid="horse-transfers-link">Transfers for this horse</Link>
         )}</Card>
         {!canAskIdentity && <HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
-      {tab === "Identity" && canAskIdentity && <><HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />{canManageIdentity && <HorseIdentityPanel key={id} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
+      {tab === "Identity" && canAskIdentity && <><HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />{canManageIdentity && <HorseIdentityPanel key={id} horseId={id} refresh={identityRead} onChanged={identityChanged} />}
+        {/* FF-06-R011: barn management reads which identity actions exist here, who holds each and why the rest are unavailable. */}
+        {canManageIdentity && <div className="mt-4"><IdentityCapabilitiesCard key={`capabilities-${id}:${identityRead}`} horseId={id} /></div>}</>}
       {tab === "Updates" && canUpdateOwners && <HorseOwnerUpdates key={id} horseId={id} />}
       {tab === "Leasee Access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />

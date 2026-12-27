@@ -373,7 +373,7 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         "frontend/src/pages/MobileReadiness.jsx",
         (
             "Limited field-recovery queue shape",
-            "Limited field recovery",
+            "Limited Field Recovery",
             "equinesync_offline_action_queue",
         ),
         "Mobile Readiness remains framed as limited field recovery, not a full offline app.",

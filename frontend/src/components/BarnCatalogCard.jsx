@@ -68,7 +68,7 @@ export default function BarnCatalogCard({ onChange }) {
   if (editor.locked) return <p>Protected price inputs are locked. Reopen after signing in.</p>;
   return (
     <Card className="mb-8" data-testid="barn-catalog">
-      <h2 className="font-display text-2xl mb-1">Services &amp; prices</h2>
+      <h2 className="font-display text-2xl mb-1">Services &amp; Prices</h2>
       <FinanceRecovery editor={editor} />
       <fieldset disabled={editor.disabled}>
       <div className="text-sm text-equine-inkMuted mb-4">What this barn bills for. Owners see these names on their invoices.</div>

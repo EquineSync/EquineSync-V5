@@ -54,7 +54,7 @@ test("an opted-in owner sees the board with today's task, not a white page", asy
   render(<MemoryRouter><CommunityHelp /></MemoryRouter>);
 
   expect(await screen.findByTestId("community-help-board")).toHaveTextContent("Morning feed · Valencia");
-  expect(screen.getByText(/Send an alert/i)).toBeInTheDocument();
+  expect(screen.getByText(/Send an Alert/i)).toBeInTheDocument();
 });
 
 test("a task the member reads but doesn't report shows no report controls (founder C103)", async () => {
@@ -68,7 +68,7 @@ test("a task the member reads but doesn't report shows no report controls (found
 
   expect(await screen.findByTestId("community-help-not-yours-t-1")).toHaveTextContent("Your guardian or the barn reports this one.");
   expect(screen.getByTestId("community-help-board")).toHaveTextContent("Morning feed · Valencia");
-  expect(screen.queryByRole("button", { name: /I did this/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /I Did This/i })).not.toBeInTheDocument();
   expect(screen.getByTestId("community-help-board")).not.toHaveTextContent("Your report is waiting");
   expect(screen.getByTestId("community-help-alert-closed")).toHaveTextContent("Your guardian or the barn sends alerts");
 });
@@ -129,7 +129,7 @@ const asMember = (more, v2 = false) => {
   render(<MemoryRouter initialEntries={[v2 ? "/community-help?view=mine" : "/community-help"]}><CommunityHelp /></MemoryRouter>);
 };
 
-test.each([["My activity", false, "community-help-my-activity"], ["My reports", true, "community-help-view-mine"]])(
+test.each([["My Activity", false, "community-help-my-activity"], ["My Reports", true, "community-help-view-mine"]])(
   "%s shows the member why a report was not approved, and nothing of an approval's note", async (_name, v2, place) => {
     asMember({ my_reports: decided }, v2);
     const list = await screen.findByTestId(place);

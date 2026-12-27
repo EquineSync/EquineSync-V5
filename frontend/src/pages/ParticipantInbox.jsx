@@ -198,6 +198,9 @@ function DiscardStuckReply({ copies, onScreen, saved, request, onDiscarded, onRe
 // when the thread says so (capabilities.block: the switch is on and this is an adult's account). The server decides who
 // can be blocked (POST /contact-blocks), and its words say why not.
 const BLOCK_FAILED = "This person couldn't be blocked. Try again.";
+// A blocked service provider's visit and invoice notices still come: they're records of the horse's care, not messages
+// (POST /contact-blocks answers provider: true for a provider's own message).
+const PROVIDER_STILL_TELLS = "You'll still get updates about your horse's visits and invoices.";
 const BLOCK_UNCONFIRMED = "We couldn't confirm that change. Check your blocked list before trying again.";
 const blockWords = e => {
   const status = e?.response?.status, detail = e?.response?.data?.detail;
@@ -217,8 +220,8 @@ function BlockAuthor({ message, root, request, onBlocked, onUnconfirmed }) {
     if (sending.current) return;
     sending.current = true; setBusy(true); setError("");
     try {
-      await api.post("/contact-blocks", { conversation_id: root, message_id: message.id }, request);
-      onBlocked(name);   // the thread is read again, and says so
+      const answer = await api.post("/contact-blocks", { conversation_id: root, message_id: message.id }, request);
+      onBlocked(name, answer?.data?.provider === true);   // the thread is read again, and says so
     } catch (e) {
       // Not confirmed (503), no answer at all, or a server failure: the block may have been made, so the thread is
       // read again to show which (CodeRabbit on #2075). A refusal (4xx) changed nothing and says why.
@@ -352,7 +355,7 @@ function Conversation({ root, barn, request, listView, onOpened }) {
         {m.correction && <CorrectionLineage versions={m.correction.versions} correctedAt={m.correction.corrected_at} formatTime={messageTime} testId={`participant-lineage-${m.id}`} />}
         {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}
         {!m.correction && m.acknowledgment?.requested === true && !m.author.is_self && (dto.capabilities.acknowledge === true || m.acknowledgment.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} acknowledged={m.acknowledgment.acknowledged} version={1} words={ASKED_WORDS} />}
-        {dto.capabilities.block === true && !m.author.is_self && <BlockAuthor message={m} root={root} request={request} onBlocked={who => blockSaid(`You blocked ${who}.`, true)} onUnconfirmed={words => blockSaid(words, false)} />}
+        {dto.capabilities.block === true && !m.author.is_self && <BlockAuthor message={m} root={root} request={request} onBlocked={(who, provider) => blockSaid(provider ? `You blocked ${who}. ${PROVIDER_STILL_TELLS}` : `You blocked ${who}.`, true)} onUnconfirmed={words => blockSaid(words, false)} />}
         {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.withheld ? "File withheld" : a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
       {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button>{mayDiscard && <DiscardStuckReply key={stuck.map(copy => `${copy.draft_id}:${copy.revision}`).join()} copies={stuck} onScreen={wordsInBox} saved={drafts.length > 0} request={request} onDiscarded={discarded} onRefused={acknowledgmentRefused} />}</>}
