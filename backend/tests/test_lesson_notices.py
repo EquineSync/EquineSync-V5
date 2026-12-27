@@ -310,6 +310,45 @@ def test_a_guardian_who_made_the_change_is_never_recorded_as_told_so_no_correcti
     assert db.notifications.count_documents({"user_id": "manager_br"}) == 0
 
 
+@pytest.mark.parametrize("who", ["linked-after-it", "completed-it"])
+def test_a_correction_reaches_the_rider_and_not_a_guardian_who_was_never_told_of_the_completion(client, db, monkeypatch, who):
+    """A guardian linked after the completion, or one who completed the lesson themselves, gets neither the correction nor
+    a copy of the rider's. The guardian who was told of it gets theirs, and so does the rider."""
+    _policy_on(monkeypatch)
+    _consent(db)
+    completed_by = "trainer_br"
+    if who == "completed-it":
+        _guardian_too(db, "manager_br")
+        completed_by = "manager_br"
+    lesson = _book(client, rider="r_m", user=completed_by)
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h(completed_by), json={}))
+    if who == "linked-after-it":
+        _guardian_too(db, "stranger_br")
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("trainer_br"), json={}))
+    assert _told(db, lesson["id"], "updated") == ["guardian_br", "minor_br"] and _copies(db) == []
+
+
+@pytest.mark.parametrize("why", ["link-ended", "withheld"])
+def test_a_minors_correction_is_held_when_no_guardian_told_of_the_completion_can_be_told_now(client, db, monkeypatch, why):
+    """Their one guardian was told of the completion and can't be told of the correction. Another, linked since, was never
+    told of the completion. No guardian may receive the rider's notice, so the inbox holds it: they aren't told alone."""
+    _policy_on(monkeypatch)
+    _consent(db)
+    lesson = _book(client, rider="r_m")
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("trainer_br"), json={}))
+    ref = db.lessons.find_one({"id": lesson["id"]})["completion_notice_ref"]
+    assert set(_record(db, lesson["id"], "completed", ref)["sent"]) == {"guardian_br", "minor_br"}
+    _guardian_too(db, "stranger_br")
+    if why == "withheld":
+        _report(db)
+    else:
+        db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked"}})
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("trainer_br"), json={}))
+    assert _told(db, lesson["id"], "updated") == [] and _copies(db) == []
+    record = _record(db, lesson["id"], "updated", ref)
+    assert (record.get("sent"), record["skipped"], record["done"]) == (None, 2, True) and _outbox(db, lesson["id"]) == []
+
+
 def test_a_minor_trainers_notice_is_still_copied_to_a_guardian_told_of_the_rider(client, db, monkeypatch):
     """What the guardian was told about their rider says nothing of the notice their other minor gets as the trainer."""
     _policy_on(monkeypatch)

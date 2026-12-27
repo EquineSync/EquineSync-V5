@@ -329,6 +329,9 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
         skipped: Dict[str, Tuple[str, str]] = {}
         failed = False
         guardians = {uid for uid, (its_role, _) in audience.items() if its_role == "guardian"}
+        if op == "updated":  # a correction's audience says nothing of a guardian who wasn't told of the completion
+            family = (await _rider_audience(db, lesson))[0]
+            guardians |= {uid for uid, (its_role, _) in family.items() if its_role == "guardian"}
         # The rider last: their notice needs to know which guardians this delivery told, and a correction's audience
         # comes in its stored record's order, which can put the rider first.
         for user, (role, reason) in sorted(audience.items(), key=lambda person: person[1][0] == "rider"):
