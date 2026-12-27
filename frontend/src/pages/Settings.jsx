@@ -26,6 +26,7 @@ import PushProofCard from "../components/PushProofCard";
 import RiderHealthCard from "../components/RiderHealthCard";
 import TestimonialConsentsCard from "../components/TestimonialConsentsCard";
 import { SETUP_ROUTE } from "../lib/roleLanding";
+import { isFacilitySetupVisible } from "../lib/roleLanding";  // apart from the line above, which a backend test reads
 import { canSetBarnClock } from "../lib/barnZones";
 
 const VISIBILITY_POLICY_ROLES = new Set(["admin", "barn_admin", "barn_owner", "barn_manager"]);
@@ -127,20 +128,23 @@ export default function Settings() {
       {/* FF-45-R005: the reader's own testimonial consents (and a guardian's for a minor); shows nothing while the switch is off */}
       <TestimonialConsentsCard className="mt-6" />
 
-      <Card className="mt-6">
-        <div className="flex items-start justify-between gap-4 flex-wrap">
-          <div className="flex-1 min-w-[260px]">
-            <div className="label-eyebrow">Guided Setup</div>
-            <h3 className="font-display text-2xl text-equine-ink mt-1">Re-Open Barn Setup Wizard</h3>
-            <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">
-              Restart the 10-step guided onboarding to add another barn, refresh templates, or correct configuration. Existing data (horses, owners, etc.) is preserved.
-            </p>
+      {/* FF-01-R008: only the roles POST /onboarding/reset admits, by the setup route's own rule */}
+      {isFacilitySetupVisible(user) && (
+        <Card className="mt-6">
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div className="flex-1 min-w-[260px]">
+              <div className="label-eyebrow">Guided Setup</div>
+              <h3 className="font-display text-2xl text-equine-ink mt-1">Re-Open Barn Setup Wizard</h3>
+              <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">
+                Restart the 10-step guided onboarding to add another barn, refresh templates, or correct configuration. Existing data (horses, owners, etc.) is preserved.
+              </p>
+            </div>
+            <button onClick={reopenSetup} disabled={resetting} data-testid="reopen-setup" className="btn-secondary inline-flex items-center gap-2 whitespace-nowrap">
+              <RotateCcw className="w-4 h-4" /> {resetting ? "Opening…" : "Re-Open Setup"}
+            </button>
           </div>
-          <button onClick={reopenSetup} disabled={resetting} data-testid="reopen-setup" className="btn-secondary inline-flex items-center gap-2 whitespace-nowrap">
-            <RotateCcw className="w-4 h-4" /> {resetting ? "Opening…" : "Re-Open Setup"}
-          </button>
-        </div>
-      </Card>
+        </Card>
+      )}
 
       {/* G1 WS-E identity: scoped delegation remains with workspace settings. */}
       {["admin", "barn_manager", "trainer", "groom", "working_student"].includes(user?.role) ? <DelegationCard className="mt-6" />

@@ -5,6 +5,7 @@ import Settings from "./Settings";
 import PrivateDrafts from "./PrivateDrafts";
 import { activeBarn, api } from "../lib/api";
 import { decryptDraft, encryptDraft, importDraftKey } from "../lib/protectedDraftJournal";
+import { SETUP_ROUTE } from "../lib/roleLanding";
 
 let mockUser;
 let mockRealRecovery = false;
@@ -82,6 +83,41 @@ test.each([["admin", "no"], ["barn_manager", "no"], ["trainer", "no"], ["groom",
     expect(cards).toHaveLength(1);
     expect(cards[0]).toHaveAttribute("data-offers-only", offersOnly);
   });
+
+// FF-01-R008 clause 1: POST /onboarding/reset admits admin, barn_owner and barn_manager only (BN16B_SETUP_ACCESS_ROLES
+// in routes/onboarding.py), so the card that calls it shows to those roles alone, by the same rule as the setup route
+// (isFacilitySetupVisible). Every other role that may open Settings (accountSettings in App.js) gets no card.
+test.each([["admin", true], ["barn_owner", true], ["barn_manager", true], ["trainer", false], ["groom", false],
+  ["working_student", false], ["horse_owner", false], ["parent", false], ["rider", false], ["service_provider", false],
+  ["veterinarian", false], ["farrier", false]])("the Re-Open Setup card for %s: %p", async (role, shown) => {
+    mockUser = { id: "u", barn_id: "barn", role };
+    await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+    expect(screen.queryAllByTestId("reopen-setup")).toHaveLength(shown ? 1 : 0);
+    expect(screen.queryAllByRole("heading", { name: "Re-Open Barn Setup Wizard" })).toHaveLength(shown ? 1 : 0);
+  });
+
+// The setup route sends a platform account away (isFacilitySetupVisible is false for one), so Settings offers it no
+// card either, whatever its role in the barn.
+test("a platform account with a barn setup role gets no Re-Open Setup card", async () => {
+  mockUser = { id: "u", barn_id: "barn", role: "admin", platform_role: "super_admin" };
+  await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+  expect(screen.queryByTestId("reopen-setup")).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Re-Open Barn Setup Wizard" })).toBeNull();
+});
+
+test("a barn manager's Re-Open Setup resets setup and opens the setup route", async () => {
+  mockUser = { id: "u", barn_id: "barn", role: "barn_manager" };
+  api.post.mockResolvedValue({ data: { ok: true } });
+  await act(async () => {
+    render(<MemoryRouter initialEntries={["/settings"]}><Routes>
+      <Route path="/settings" element={<Settings />} />
+      <Route path={SETUP_ROUTE} element={<div data-testid="setup-page" />} />
+    </Routes></MemoryRouter>);
+  });
+  await act(async () => { fireEvent.click(screen.getByTestId("reopen-setup")); });
+  expect(api.post).toHaveBeenCalledWith("/onboarding/reset");
+  expect(await screen.findByTestId("setup-page")).toBeInTheDocument();
+});
 
 test("Settings leads to Your Data and Delete Account by the names the Privacy Policy gives", async () => {
   mockUser = { id: "u", barn_id: "barn", role: "horse_owner" };
