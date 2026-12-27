@@ -80,10 +80,10 @@ export default function DayPlanCard() {
       </div>
       <div className="flex gap-2 flex-wrap items-center">
         <button type="button" className="btn-primary" disabled={busy || !count || context.configured === false} onClick={prepare}
-          data-testid="day-plan-prepare">{busy ? "Preparing..." : "Prepare day plan"}</button>
+          data-testid="day-plan-prepare">{busy ? "Preparing..." : "Prepare Day Plan"}</button>
         {attempt.current.id && attempt.current.key === context.source_version && !view && (
           <button type="button" className="btn-secondary" disabled={busy}
-            onClick={() => readReceipt(attempt.current.id).catch((err) => setMessage(refusalText(err, "Not ready yet.")))}>Check again</button>
+            onClick={() => readReceipt(attempt.current.id).catch((err) => setMessage(refusalText(err, "Not ready yet.")))}>Check Again</button>
         )}
         <span className="text-sm text-equine-inkMuted">{count ? `${count} record${count === 1 ? "" : "s"}` : "Nothing recorded for today."}
           {context.omitted > 0 && ` (${context.omitted} more not included; see the list below)`}</span>

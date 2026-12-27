@@ -15,7 +15,7 @@ const open = () => render(<LookFirstChoice onTry={onTry} />);
 
 test("the looks are shown with lilac picked, and nothing is saved until the button is pressed", () => {
   open();
-  expect(screen.getByRole("dialog", { name: "Choose your colors" })).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "Choose Your Colors" })).toBeInTheDocument();
   expect(screen.getAllByRole("radio").map((r) => r.value)).toEqual(["lilac", "blue-grey", "lagoon"]);
   expect(pick("Lilac")).toBeChecked();
   expect(screen.getByRole("button")).toHaveTextContent("Use Lilac");
@@ -51,7 +51,7 @@ test("a save that fails says so, stays open, and can be tried again or left", as
   await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Your colors were not saved. Try again."));
   expect(mockRefreshMe).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Use Lilac" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Not Now" }));
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 

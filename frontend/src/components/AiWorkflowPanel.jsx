@@ -40,6 +40,10 @@ const savedValues = (unit) => {
 };
 const TERMINAL = new Set(["completed", "partial", "rejected", "cancelled"]);
 const human = (value) => String(value || "Unavailable").replace(/_/g, " ");
+// An action or state code shown on a button: small words stay lowercase unless first or last. Sentences keep human().
+const SMALL_WORDS = new Set("a an the and but or nor for so yet as at by in of on per to via".split(" "));
+const inTitle = (value) => human(value).split(" ").map((word, at, words) => (
+  at > 0 && at < words.length - 1 && SMALL_WORDS.has(word) ? word : word.charAt(0).toUpperCase() + word.slice(1))).join(" ");
 const id = () => `workflow_${globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
 const newSource = () => ({ client_id: id(), label: "", source_type: "photo_inventory", source_text: "", prompt: "" });
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -442,32 +446,32 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   if (locked) return <p role="status">This private workflow is locked. Sign in and reopen it in the authorized facility.</p>;
   return <div className="mt-4 space-y-4" aria-label="Workflow editor" onClickCapture={(event) => { lastPressed.current = event.target.closest?.("button") || null; }}>
     <RecoveryStatus recovery={recovery} />
-    <div className="flex gap-2 flex-wrap"><button className={button} onClick={() => recovery.guardLeave(onBack)}>Back to workflows</button>{workflowId && <button className={button} onClick={load}>Refresh workflow</button>}</div>
+    <div className="flex gap-2 flex-wrap"><button className={button} onClick={() => recovery.guardLeave(onBack)}>Back to Workflows</button>{workflowId && <button className={button} onClick={load}>Refresh Workflow</button>}</div>
     <p ref={messageRef} role="status" tabIndex={-1} className={message ? undefined : "sr-only"}><span key={notice.seq}>{message}</span></p>
     {Object.entries(attempts).map(([slot, entry]) => <section key={slot} className="border rounded p-3" aria-label={`Pending ${human(entry.action)} request`}>
       <p>{human(entry.action)} request retained. Check its recorded outcome before any replacement.</p>
-      <button className={button} disabled={busy[`check:${slot}`]} onClick={() => check(slot, entry)}>Check {human(entry.action)} receipt</button>
+      <button className={button} disabled={busy[`check:${slot}`]} onClick={() => check(slot, entry)}>Check {inTitle(entry.action)} Receipt</button>
     </section>)}
     {!workflowId ? <>
       <label className="block">Workflow name<input className={input} maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} disabled={Boolean(attempts.create)} /></label>
       {sources.map((source, index) => <fieldset key={source.client_id} className="border rounded p-3" disabled={Boolean(attempts.create)}><legend>Source {index + 1}</legend>
         <label className="block">Source label<input className={input} maxLength={120} value={source.label} onChange={(event) => changeSource(source, { label: event.target.value })} /></label>
         <label className="block">Source type<select className={input} value={source.source_type} onChange={(event) => changeSource(source, { source_type: event.target.value })}>{types.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-        {sources.length > 1 && <button className={button} onClick={() => setSources((old) => old.filter((row) => row.client_id !== source.client_id))}>Remove source {index + 1}</button>}
+        {sources.length > 1 && <button className={button} onClick={() => setSources((old) => old.filter((row) => row.client_id !== source.client_id))}>Remove Source {index + 1}</button>}
       </fieldset>)}
-      <button className={button} disabled={sources.length >= 16 || Boolean(attempts.create)} onClick={() => setSources((old) => [...old, newSource()])}>Add source</button>
+      <button className={button} disabled={sources.length >= 16 || Boolean(attempts.create)} onClick={() => setSources((old) => [...old, newSource()])}>Add Source</button>
       <p>Creating a private workflow does not request AI extraction or save official records. Add each source and request its extraction separately.</p>
-      <button className="btn-primary" disabled={!recovery.ready || !title.trim() || !sources.length || sources.some((source) => !source.label.trim()) || Boolean(attempts.create) || busy.create} onClick={() => command("create", { title: title.trim(), sources: sources.map(({ client_id, label, source_type }) => ({ client_id, label: label.trim(), source_type })) }, "create")}>Create private workflow</button>
+      <button className="btn-primary" disabled={!recovery.ready || !title.trim() || !sources.length || sources.some((source) => !source.label.trim()) || Boolean(attempts.create) || busy.create} onClick={() => command("create", { title: title.trim(), sources: sources.map(({ client_id, label, source_type }) => ({ client_id, label: label.trim(), source_type })) }, "create")}>Create Private Workflow</button>
     </> : !workflow ? <p>Loading private workflow…</p> : <>
       <h3 className="font-display text-2xl">{workflow.title}</h3>
       <p>Workflow: {human(workflow.state)}. {units.filter((unit) => unit.state === "completed").length} saved; {units.filter((unit) => unit.state === "duplicate_skipped").length} duplicates skipped; {units.filter((unit) => !["completed", "duplicate_skipped", "cancelled"].includes(unit.state)).length} still need review or reconciliation.</p>
-      {(intakeSources.length > 0 || intakeUnits.length > 0) && <section aria-label="Cancel this intake" className="border rounded p-3 space-y-2">
+      {(intakeSources.length > 0 || intakeUnits.length > 0) && <section aria-label="Cancel This Intake" className="border rounded p-3 space-y-2">
         {!cancelAsk ? <>
-          <button ref={cancelIntakeRef} className={button} disabled={!recovery.ready || Boolean(attempts.cancel_intake) || intakeReading || intakeTooLarge} onClick={askCancelIntake}>Cancel this intake</button>
+          <button ref={cancelIntakeRef} className={button} disabled={!recovery.ready || Boolean(attempts.cancel_intake) || intakeReading || intakeTooLarge} onClick={askCancelIntake}>Cancel This Intake</button>
           {intakeTooLarge && <p className="text-sm">This intake has more open items than one cancellation can cover. Cancel its sources or items one at a time below.</p>}
         </> : <>
           <p ref={cancelAskRef} tabIndex={-1}>Cancel the remaining work for {intakeSources.length === 1 ? "1 source" : `${intakeSources.length} sources`}{intakeUnits.length ? ` and ${intakeUnits.length === 1 ? "1 item" : `${intakeUnits.length} items`}` : ""} in this intake? Extraction stops, unsaved items are cancelled and provider file cleanup is queued. Records already saved stay. This can't be undone.</p>
-          <div className="flex gap-2 flex-wrap"><button className="btn-primary" disabled={!recovery.ready || Boolean(attempts.cancel_intake) || intakeReading} onClick={cancelIntake}>Yes, cancel this intake</button><button className={button} onClick={() => setCancelAsk(false)}>Keep working</button></div>
+          <div className="flex gap-2 flex-wrap"><button className="btn-primary" disabled={!recovery.ready || Boolean(attempts.cancel_intake) || intakeReading} onClick={cancelIntake}>Yes, Cancel This Intake</button><button className={button} onClick={() => setCancelAsk(false)}>Keep Working</button></div>
         </>}
       </section>}
       {list(workflow.sources).map((source) => { const local = sourceInput(source); const approvedVersion = receiptVersion(source.id, local.attachment?.source_id); const needsReceiptReview = local.attachment?.origin === "gmail" && local.attachment.type === "application/pdf" && ["invoice", "service_invoice"].includes(source.source_type); const uploading = busy[`upload:${source.id}`]; const generating = inIntake(source.id) || attempts[`generate:${source.id}`] || attempts[`cancel_source:${source.id}`] || attempts[`source_failed:${source.id}`]; const importing = Boolean(busy[`inbox:${source.id}`]); return <section key={source.id} aria-label={`Source ${source.label}`} className="border rounded p-3 space-y-2">
@@ -487,30 +491,30 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
             onManualSelected={id => changeSource(source, { attachment: { ...local.attachment, manualSourceId: id || undefined } })}
             onConfirmed={result => setReceiptApprovals(old => ({ ...old, [source.id]: { sourceId: local.attachment.source_id, version: result.version } }))} />}
           {needsReceiptReview && approvedVersion && <button className={button}
-            onClick={() => clearReceipt(source.id)}>Review destination again</button>}
-          <button className={button} disabled={needsReceiptReview && !approvedVersion} onClick={() => generate(source)}>{source.attempt_count ? "Request another extraction" : "Request extraction"}</button>
+            onClick={() => clearReceipt(source.id)}>Review Destination Again</button>}
+          <button className={button} disabled={needsReceiptReview && !approvedVersion} onClick={() => generate(source)}>{source.attempt_count ? "Request Another Extraction" : "Request Extraction"}</button>
           <p>Each explicit extraction may use AI allowance. No automatic retry occurs.</p>
-          {local.attachment?.status === "upload_failed" && <button className={button} onClick={() => command("source_failed", { source_slot_id: source.id, expected_source_version: source.version, reason: "upload_failed" }, `source_failed:${source.id}`)}>Record failed upload</button>}
+          {local.attachment?.status === "upload_failed" && <button className={button} onClick={() => command("source_failed", { source_slot_id: source.id, expected_source_version: source.version, reason: "upload_failed" }, `source_failed:${source.id}`)}>Record Failed Upload</button>}
         </fieldset>}
-        {source.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || inIntake(source.id) || Boolean(attempts[`cancel_source:${source.id}`])} onClick={() => command("cancel", { sources: [{ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) }], units: [] }, `cancel_source:${source.id}`)}>Cancel remaining work for {source.label}</button>}
+        {source.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || inIntake(source.id) || Boolean(attempts[`cancel_source:${source.id}`])} onClick={() => command("cancel", { sources: [{ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) }], units: [] }, `cancel_source:${source.id}`)}>Cancel Remaining Work for {source.label}</button>}
         {source.source_type === "care_evidence" && <>
           <p>{inboxBoundary(inbox)}</p>
-          {(source.conversation || []).map((turn, index) => <details key={turn.job_id || index}><summary>Earlier response and clarification {index + 1}</summary>
+          {(source.conversation || []).map((turn, index) => <details key={turn.job_id || index}><summary>Earlier Response and Clarification {index + 1}</summary>
             {turn.job ? <MigrationSourceReview job={turn.job} previous /> : <p>The earlier response is unavailable.</p>}
-            <p>Your clarification: {turn.clarification}</p><details><summary>Context excerpt used for this follow-up</summary><p className="break-words">{turn.context_excerpt}</p></details>
+            <p>Your clarification: {turn.clarification}</p><details><summary>Context Excerpt Used for This Follow-Up</summary><p className="break-words">{turn.context_excerpt}</p></details>
           </details>)}
           <MigrationSourceReview job={source.job} earlierVetName={[...(source.conversation || [])].reverse().map(turn => turn.job?.certificate_answer?.veterinarian_name).find(Boolean)} />
           {source.capabilities?.can_clarify && <fieldset disabled={!recovery.ready || Boolean(generating)} className="space-y-2">
             <label className="block">Clarification for {source.label}<textarea className={input} maxLength={400} value={local.clarification || ""} onChange={event => changeSource(source, { clarification: event.target.value })} /></label>
             {asksVetName(source.job) && !source.job.certificate_filed && <p>A clarification goes to AI, so put the vet's name in the box above, not here.</p>}
             <p>A follow-up uses the same supplied source and a bounded excerpt of the previous response. It may use AI allowance; it does not apply care instructions. At most three extraction attempts are available for this source.</p>
-            <button className={button} disabled={!local.clarification?.trim() || local.clarification.length > 400 || !source.job?.output_version} onClick={() => command("clarify", { source_slot_id: source.id, expected_source_version: source.version, expected_output_version: source.job.output_version, clarification: local.clarification }, `generate:${source.id}`)}>Ask follow-up for {source.label}</button>
+            <button className={button} disabled={!local.clarification?.trim() || local.clarification.length > 400 || !source.job?.output_version} onClick={() => command("clarify", { source_slot_id: source.id, expected_source_version: source.version, expected_output_version: source.job.output_version, clarification: local.clarification }, `generate:${source.id}`)}>Ask Follow-Up for {source.label}</button>
           </fieldset>}
         </>}
         {source.source_type === "barn_walk" && source.job?.id && ["draft_ready", "draft_needs_manual_review"].includes(source.job.status) && <BarnWalkCarePanel jobId={source.job.id} />}
-        {source.job && <details><summary>Private source result</summary><pre className="whitespace-pre-wrap break-words text-sm">{JSON.stringify(source.job.draft_result || {}, null, 2)}</pre></details>}
+        {source.job && <details><summary>Private Source Result</summary><pre className="whitespace-pre-wrap break-words text-sm">{JSON.stringify(source.job.draft_result || {}, null, 2)}</pre></details>}
       </section>; })}
-      <h4 ref={itemsHeadingRef} tabIndex={-1} className="font-semibold">Review individual items</h4>
+      <h4 ref={itemsHeadingRef} tabIndex={-1} className="font-semibold">Review Individual Items</h4>
       {!units.length && <p>No candidate items are available yet. Source failures remain visible above.</p>}
       {units.map((unit) => { const fields = fieldsFor(unit); const permitted = Boolean(LANES[unit.lane]); const editable = unit.capabilities?.can_review && permitted && !unitPending(unit); const receiptId = unit.receipt?.saved_record?.id || unit.receipt?.existing_record_id; return <section key={unit.id} aria-label={`Item ${unit.fields?.name || unit.id}`} className="border rounded p-3 space-y-2">
         <h5 className="font-semibold">{unit.fields?.name || unit.receipt?.saved_record?.name || (unit.source_removed ? "Removed source" : "Unnamed candidate")}</h5><p>{LANES[unit.lane] || "Unsupported destination — manual review required"} · {human(unit.state)}</p>
@@ -527,7 +531,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           {unit.lane === "work_task_repair" && <div>
             {(fields.assigned_user_id || fields.assigned_role) && <p>An assignment is included. Confirm an available person from this facility or explicitly leave the ticket unassigned. The original suggestion remains in the private source result.</p>}
             {workflow.capabilities?.can_assign && <>
-              <button className={button} onClick={loadStaff}>Load available staff</button>
+              <button className={button} onClick={loadStaff}>Load Available Staff</button>
               <label className="block">Assign work ticket<select className={input} value={assignmentReady(unit) && fields.assigned_user_id ? fields.assigned_user_id : ""} onChange={(event) => {
                 const person = event.target.value;
                 if (!staffNameById(staff, person)) return;
@@ -543,15 +547,15 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           </div>}
           <label className="block">Review notes<textarea className={input} value={Array.isArray(fields.notes) ? fields.notes.join("\n") : fieldValue(fields.notes)} onChange={(event) => edit(unit, "notes", event.target.value.split("\n"))} /></label>
           {unit.lane === "work_task_repair" && <label className="block">Priority<select className={input} value={fields.priority || "standard"} onChange={(event) => edit(unit, "priority", event.target.value)}>{["critical", "standard", "informational"].map((priority) => <option key={priority}>{priority}</option>)}</select></label>}
-          {edits[unit.id] && edits[unit.id].version !== unit.version && <div><p role="alert">This item changed after your edits. Your private edits remain above. Compare the current version before reviewing.</p><pre className="whitespace-pre-wrap break-words text-sm">{JSON.stringify(unit.fields, null, 2)}</pre><button className={button} onClick={() => { clearReview(); setEdits((old) => { const next = { ...old }; delete next[unit.id]; return next; }); }}>Replace private edits with current version</button></div>}
-          <button className={button} disabled={!assignmentReady(unit) || Boolean(edits[unit.id] && edits[unit.id].version !== unit.version)} onClick={() => reviewUnit(unit)}>Save private review for {unit.fields?.name || unit.id}</button>
+          {edits[unit.id] && edits[unit.id].version !== unit.version && <div><p role="alert">This item changed after your edits. Your private edits remain above. Compare the current version before reviewing.</p><pre className="whitespace-pre-wrap break-words text-sm">{JSON.stringify(unit.fields, null, 2)}</pre><button className={button} onClick={() => { clearReview(); setEdits((old) => { const next = { ...old }; delete next[unit.id]; return next; }); }}>Replace Private Edits With Current Version</button></div>}
+          <button className={button} disabled={!assignmentReady(unit) || Boolean(edits[unit.id] && edits[unit.id].version !== unit.version)} onClick={() => reviewUnit(unit)}>Save Private Review for {unit.fields?.name || unit.id}</button>
         </fieldset>}
-        {unit.receipt && <div><p>{unit.state === "duplicate_skipped" ? "Existing record retained; no new record created." : "Saved outcome recorded."}</p>{receiptId && <a href={`#ai-official-record-${encodeURIComponent(receiptId)}`}>View recorded {unit.fields?.name || "item"}</a>}</div>}
-        {unit.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || unitInIntake(unit) || Boolean(attempts[`cancel_unit:${unit.id}`])} onClick={() => command("cancel", { sources: [], units: [{ unit_id: unit.id, expected_unit_version: unit.version }] }, `cancel_unit:${unit.id}`)}>Cancel remaining {unit.fields?.name || "item"}</button>}
+        {unit.receipt && <div><p>{unit.state === "duplicate_skipped" ? "Existing record retained; no new record created." : "Saved outcome recorded."}</p>{receiptId && <a href={`#ai-official-record-${encodeURIComponent(receiptId)}`}>View Recorded {unit.fields?.name || "Item"}</a>}</div>}
+        {unit.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || unitInIntake(unit) || Boolean(attempts[`cancel_unit:${unit.id}`])} onClick={() => command("cancel", { sources: [], units: [{ unit_id: unit.id, expected_unit_version: unit.version }] }, `cancel_unit:${unit.id}`)}>Cancel Remaining {unit.fields?.name || "Item"}</button>}
       </section>; })}
-      <button ref={reviewButtonRef} className="btn-primary" disabled={!recovery.ready || !workflow.capabilities?.can_confirm || !selectedUnitIds.length || pendingConfirmation || units.some((unit) => selectedUnitIds.includes(unit.id) && unitPending(unit))} onClick={prepareConfirm}>Review selected items</button>
+      <button ref={reviewButtonRef} className="btn-primary" disabled={!recovery.ready || !workflow.capabilities?.can_confirm || !selectedUnitIds.length || pendingConfirmation || units.some((unit) => selectedUnitIds.includes(unit.id) && unitPending(unit))} onClick={prepareConfirm}>Review Selected Items</button>
       {review && <section role="region" aria-label="Confirm selected items" className="border rounded p-4">
-        <h4 ref={reviewHeadingRef} tabIndex={-1}>Save only these reviewed items</h4><ul className="space-y-3">{review.names.map((name, index) => <li key={review.items[index].unit_id} className="border-t pt-2">
+        <h4 ref={reviewHeadingRef} tabIndex={-1}>Save Only These Reviewed Items</h4><ul className="space-y-3">{review.names.map((name, index) => <li key={review.items[index].unit_id} className="border-t pt-2">
           <p className="font-semibold">{name}</p>
           <p>Saves as: {review.rows[index].lane === "inventory_supply" ? "an inventory record" : "a work ticket"} in {review.facility}</p>
           <dl className="grid grid-cols-1 sm:grid-cols-[auto,minmax(0,1fr)] gap-x-3 text-sm">{review.rows[index].values.map(([label, value]) => <React.Fragment key={label}><dt className="font-medium">{label}</dt><dd className="mb-1 sm:mb-0 [overflow-wrap:anywhere]">{value}</dd></React.Fragment>)}</dl>
@@ -559,8 +563,8 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
         <p>If a matching record already exists, nothing new is saved for that item and its outcome names the existing record.</p>
         <p>Items are applied independently. If one fails, earlier completed records remain; later items are not automatically retried.</p>
         <label><input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} /> I reviewed these exact items and their destinations in the current facility.</label>
-        <button className="btn-primary" disabled={!checked || pendingConfirmation || !recovery.ready} onClick={() => command("confirm", { items: review.items }, "confirm")}>Confirm selected official saves</button>
-        <button className={button} onClick={() => { clearReview(); (reviewButtonRef.current?.disabled ? itemsHeadingRef : reviewButtonRef).current?.focus(); }}>Keep reviewing</button>
+        <button className="btn-primary" disabled={!checked || pendingConfirmation || !recovery.ready} onClick={() => command("confirm", { items: review.items }, "confirm")}>Confirm Selected Official Saves</button>
+        <button className={button} onClick={() => { clearReview(); (reviewButtonRef.current?.disabled ? itemsHeadingRef : reviewButtonRef).current?.focus(); }}>Keep Reviewing</button>
       </section>}
     </>}
   </div>;
@@ -584,7 +588,7 @@ export default function AiWorkflowPanel({ enabled = true, onRecordsChanged, guid
   };
   if (!enabled) return null;
   return <section aria-label="AI workflows" className="mb-6 border rounded p-4">
-    <h2 className="font-display text-2xl">{guidedMigration ? "Migrate your existing records with AI" : "Review several sources together"}</h2>
+    <h2 className="font-display text-2xl">{guidedMigration ? "Migrate Your Existing Records With AI" : "Review Several Sources Together"}</h2>
     {guidedMigration && <div className="space-y-2 my-3">
       <p>Start with the records you have. Add a feed-board photo and a care spreadsheet, tell the assistant what needs clarification, then review its source-based response. You can ask a deliberate follow-up using the same source.</p>
       <p>Upload PNG, JPEG, WebP, PDF or CSV, or paste text. Export spreadsheets as CSV; native Excel, Numbers and OpenDocument files are not supported here.</p>
@@ -593,8 +597,8 @@ export default function AiWorkflowPanel({ enabled = true, onRecordsChanged, guid
       <p>Care instructions remain private review candidates. Only existing authorized inventory and work-ticket destinations offer separate official-save controls. Setup readiness changes only when owning records are actually saved.</p>
     </div>}
     <p>Keep source progress and item receipts together. Select and confirm only the individual inventory or work-ticket items you have reviewed.</p>
-    {!open ? <button className={button} onClick={() => { setOpen(true); refresh(); }}>Open private workflows</button>
+    {!open ? <button className={button} onClick={() => { setOpen(true); refresh(); }}>Open Private Workflows</button>
       : selected !== null ? <WorkflowEditor key={selected} workflowId={selected === "new" ? null : selected} onCreated={setSelected} onBack={() => { setSelected(null); refresh(); }} onRecordsChanged={onRecordsChanged} guidedMigration={guidedMigration} barnWalk={barnWalk} inbox={guidedMigration ? inbox : null} onInboxChanged={amendInbox} />
-        : <div className="space-y-3 mt-3">{error && <p role="status">{error}</p>}<button className="btn-primary" onClick={() => setSelected("new")}>New workflow</button><button className={button} onClick={refresh}>Refresh workflows</button>{rows.map((row) => <button key={row.id} className={`${button} block`} onClick={() => setSelected(row.id)}>Open {row.title || "private workflow"} — {human(row.state)}</button>)}{!rows.length && !error && <p>No private workflows are listed.</p>}</div>}
+        : <div className="space-y-3 mt-3">{error && <p role="status">{error}</p>}<button className="btn-primary" onClick={() => setSelected("new")}>New Workflow</button><button className={button} onClick={refresh}>Refresh Workflows</button>{rows.map((row) => <button key={row.id} className={`${button} block`} onClick={() => setSelected(row.id)}>Open {row.title || "Private Workflow"} — {inTitle(row.state)}</button>)}{!rows.length && !error && <p>No private workflows are listed.</p>}</div>}
   </section>;
 }

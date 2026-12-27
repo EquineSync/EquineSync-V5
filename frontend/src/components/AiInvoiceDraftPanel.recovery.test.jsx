@@ -36,7 +36,7 @@ test("generation off with recovery on lists existing preparations and checks the
   expect(screen.getByRole("heading", { name: "Existing Preparations" })).toBeInTheDocument();
   expect(screen.getByText(/1 of 2 saved as drafts/)).toBeInTheDocument();
   expect(screen.queryByText("Open AI Draft Preparation")).not.toBeInTheDocument();
-  expect(screen.getByText("Use manual Billing")).toHaveAttribute("href", "/billing");
+  expect(screen.getByText("Use Manual Billing")).toHaveAttribute("href", "/billing");
   fireEvent.click(screen.getByRole("button", { name: "Check Saved Drafts" }));
   expect(await screen.findByText(/Outcome not confirmed/)).toBeInTheDocument();
   expect(screen.getByText(/look for this draft before creating another/)).toBeInTheDocument();

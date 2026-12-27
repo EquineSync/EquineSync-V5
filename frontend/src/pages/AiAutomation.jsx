@@ -51,7 +51,7 @@ const SOURCE_TYPES = [
 ];
 
 const REVIEW_ACTION_LABEL = {
-  approved_no_save: "Accept draft, no save",
+  approved_no_save: "Accept Draft, No Save",
   rejected: "Rejected",
 };
 
@@ -104,11 +104,13 @@ const OFFICIAL_SAVE_LANES = {
   inventory_supply: {
     label: "Save Official Inventory",
     collectionLabel: "Inventory",
+    confirmTitle: "Confirm Inventory Save",
     description: "Creates reviewed inventory, feed, tack, supply, or equipment records.",
   },
   work_task_repair: {
     label: "Save Official Work Ticket",
     collectionLabel: "Work tickets",
+    confirmTitle: "Confirm Work Tickets Save",
     description: "Creates reviewed work, task, repair, or barn-operations tickets.",
   },
 };
@@ -1075,7 +1077,7 @@ function AiWorkspace({ recoveryUser }) {
         <div className="flex items-start gap-3">
           <ShieldCheck className="w-5 h-5 text-equine-lilac mt-0.5 flex-shrink-0" />
           <div>
-            <div className="text-equine-ink font-display text-2xl mb-1">Draft-only guardrail</div>
+            <div className="text-equine-ink font-display text-2xl mb-1">Draft-Only Guardrail</div>
             <div className="text-sm text-equine-inkMuted leading-relaxed">
               This lane can extract and summarize. It cannot diagnose, charge, message, alter access, or write official horse, inventory, billing, schedule, or service records.
             </div>
@@ -1138,7 +1140,7 @@ function AiWorkspace({ recoveryUser }) {
                         </StatusPill>
                       </div>
                       <div>{lane.task} Effect: {LANE_EFFECT_LABELS[lane.effect] || lane.effect}. Reviewer: {lane.reviewer}.</div>
-                      {lane.reason && <div data-testid={`ai-lane-reason-${lane.id}`}>{lane.reason}{lane.manual_path ? <> <Link to={lane.manual_path}>Manual path</Link></> : null}</div>}
+                      {lane.reason && <div data-testid={`ai-lane-reason-${lane.id}`}>{lane.reason}{lane.manual_path ? <> <Link to={lane.manual_path}>Manual Path</Link></> : null}</div>}
                     </li>
                   ))}
                 </ul>
@@ -1270,7 +1272,7 @@ function AiWorkspace({ recoveryUser }) {
               onClick={createDraft}
               type="button"
             >
-              <FileUp className="w-4 h-4" /> {creating ? (pendingCreate ? "Checking extraction..." : "Creating draft...") : pendingCreate ? "Check extraction" : "Create draft extraction"}
+              <FileUp className="w-4 h-4" /> {creating ? (pendingCreate ? "Checking Extraction..." : "Creating Draft...") : pendingCreate ? "Check Extraction" : "Create Draft Extraction"}
             </button>
             {!pendingCreate && jobBudgetSpent && (
               <p className="text-sm text-equine-inkMuted mt-2" data-testid="ai-draft-budget-spent">
@@ -1602,7 +1604,7 @@ function AiWorkspace({ recoveryUser }) {
                       data-testid={`ai-draft-official-save-confirm-${job.id}`}
                     >
                       <div className="font-semibold text-equine-ink mb-1">
-                        Confirm {OFFICIAL_SAVE_LANES[officialSaveConfirm.lane].collectionLabel} Save
+                        {OFFICIAL_SAVE_LANES[officialSaveConfirm.lane].confirmTitle}
                       </div>
                       <div className="text-sm text-equine-inkMuted leading-relaxed mb-3">
                         {OFFICIAL_SAVE_LANES[officialSaveConfirm.lane].description} This will write official records for this barn context and create audit evidence.
@@ -1681,7 +1683,7 @@ function AiWorkspace({ recoveryUser }) {
                             </span>{" "}
                             <button type="button" className="underline" disabled={reviewLocked(job)}
                               data-testid={`ai-draft-inventory-unmerge-${job.id}-${index}`}
-                              onClick={() => clearDisposition(job, editKey)}>Undo merge</button>
+                              onClick={() => clearDisposition(job, editKey)}>Undo Merge</button>
                           </div>
                         );
                       }
@@ -1759,7 +1761,7 @@ function AiWorkspace({ recoveryUser }) {
                               onClick={() => markCandidateDisposition(job, editKey, "locally_reviewed")}
                               type="button"
                             >
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Mark reviewed
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Mark Reviewed
                             </button>
                             <button
                               className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-sm"
@@ -1768,7 +1770,7 @@ function AiWorkspace({ recoveryUser }) {
                               onClick={() => markCandidateDisposition(job, editKey, "duplicate")}
                               type="button"
                             >
-                              <Edit3 className="w-3.5 h-3.5" /> Mark duplicate
+                              <Edit3 className="w-3.5 h-3.5" /> Mark Duplicate
                             </button>
                             <button
                               className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-sm"
@@ -1777,7 +1779,7 @@ function AiWorkspace({ recoveryUser }) {
                               onClick={() => markCandidateDisposition(job, editKey, "rejected")}
                               type="button"
                             >
-                              <XCircle className="w-3.5 h-3.5" /> Reject candidate
+                              <XCircle className="w-3.5 h-3.5" /> Reject Candidate
                             </button>
                             {job.source_type === "photo_inventory" && !row.splitPart && !row.mergedFrom.length && (
                               <button
@@ -1787,7 +1789,7 @@ function AiWorkspace({ recoveryUser }) {
                                 onClick={() => splitCandidate(job, row)}
                                 type="button"
                               >
-                                Split into two items
+                                Split Into Two Items
                               </button>
                             )}
                             {row.splitPart && row.splitPart.part === 1 && (
@@ -1798,7 +1800,7 @@ function AiWorkspace({ recoveryUser }) {
                                 onClick={() => undoSplit(job, row)}
                                 type="button"
                               >
-                                Undo split
+                                Undo Split
                               </button>
                             )}
                             {job.source_type === "photo_inventory" && !row.mergedFrom.length

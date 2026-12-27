@@ -129,7 +129,7 @@ SOURCE_MARKERS: tuple[SourceMarker, ...] = (
         path="frontend/src/pages/MobileReadiness.jsx",
         required_terms=(
             "equinesync_offline_action_queue",
-            "Stage offline",
+            "Stage Offline",
             "/feature-modules/offline-sync",
             "localStorage",
         ),
