@@ -159,8 +159,9 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
     """{"keep", "update", "cancel", "reopen"}: the existing feedings, each in one; {"create", "hold", "skip"}: the new
     version's times that need a new feeding, whose own feeding can be neither updated nor reopened, or whose day
     already has a feeding that stays or came from another day; {"bare"}: feedings among the cancelled whose first day
-    would be left with none; {"counted"}: (feeding, time) for each kept at one of the new version's times, beside which
-    nothing is planned.
+    would be left with none; {"counted"}: (feeding, where it stands, whether that is for what staff wrote or recorded
+    on it) for each kept that stands for one of the new version's times. One stood down since its day was already given
+    is named as if it were still work.
 
     ``wanted``: each of the new version's times, with the id a feeding planned there gets; ``passed``: the same for the
     first day's time when it has gone by, whose feeding a person may have moved to later that day. ``versions``: every
@@ -186,6 +187,7 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
     out: Dict[str, List[Any]] = {k: [] for k in ("keep", "update", "cancel", "reopen", "create", "hold", "skip", "bare",
                                                  "counted")}
     cancelled, taken, fed = [], set(), set()
+    withdrawn = recorded - live   # a record that stands is why a feeding is left, not what staff did to it
     for when, row in rows:
         # The new version's time this feeding stands for: its own, or the one it was planned at before a person moved
         # it, whose id it still has, unless another feeding is at that time.
@@ -195,15 +197,14 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
             cancelled.append((when, slot, row))
             continue
         opened = w1.utc(row["window_start"]) <= moment if row.get("window_start") else True
-        moved = own.get(row["_id"]) != when
+        moved, stays = own.get(row["_id"]) != when, slot is not None and within(when)
         if (when < start or opened or row.get("status") != "scheduled" or row["_id"] in live
-                or row.get("instruction_version_id") not in versions
-                or moved and slot is not None and within(when) and touched(row, recorded)):
+                or row.get("instruction_version_id") not in versions or moved and stays and touched(row, recorded)):
             out["keep"].append(row)
             fed.add(day(when))
-            if when in slots:
-                out["counted"].append((row, slots[when]))
-        elif slot is not None and within(when):
+            if stays:
+                out["counted"].append((row, w1.stamp(when), moved and touched(row, withdrawn)))
+        elif stays:
             out["update"].append(row)
             if day(when) != day(slot):   # moved here from another day: this one is not given a second
                 fed.add(day(when))
@@ -215,6 +216,8 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
     for when, slot, row in cancelled:   # by the time it was planned for, wherever a person had moved it since
         if slot is None or slot in taken or day(slot) in fed:
             out["keep"].append(row)
+            if slot is not None and slot not in taken and within(when) and row.get("cancel_reason") == FED_REASON:
+                out["counted"].append((row, w1.stamp(when), own.get(row["_id"]) != when and touched(row, withdrawn)))
             continue
         taken.add(slot)
         if off_the_plan(row) and not touched(row, recorded) and within(when) and day(when) == day(slot):
@@ -483,7 +486,7 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
                        if row.get("assignee_user_id") and row["assignee_user_id"] not in state["can_act"]],
         "intervals": left + ([] if data.ends else [{"from": since, "until": until, "version_id": version_id}]),
         "updates": [{"collection": c, "id": row["_id"], "was": digest_of(row), "how": how} for c, row, how in rows],
-        "counted": [{"task_id": row["id"], "scheduled_at": w1.stamp(w1.utc(when))} for row, when in out["counted"]]}
+        "counted": [{"task_id": row["id"], "scheduled_at": when, "left": left} for row, when, left in out["counted"]]}
 
 
 # ---------------------------------------------------------------- the records
@@ -568,7 +571,7 @@ def change_records(plan: Dict[str, Any], digest: str, operation: Dict[str, Any],
         **common, "_id": plan["proof_id"], "id": plan["proof_id"], "operation": deepcopy(operation),
         "result": w1.proof_projection(plan, digest), "task_ids": [t["id"] for t in tasks],
         "event_ids": [r[-1]["id"] for r in events] + [e["id"] for e in created], "audit_id": plan["audit_id"],
-        # The feedings it planned nothing beside and left as they are: nothing else says so (care_hay_fed).
+        # The feedings that stand for its times and that it left as they are: nothing else says so (care_hay_fed).
         "updated": deepcopy(plan["updates"]), "counted": deepcopy(plan["counted"]), "authorization": None}))
     records.append(w1.owed_notice(plan, actor_id=actor_id, actor_name=actor_name, staged_at=staged_at))
     counts = {how: sum(u["how"] == how for u in plan["updates"]) for how in ("update", "cancel", "reopen")}
