@@ -1,22 +1,27 @@
-"""C54 and C56 (3 Nov 2026): an order names who may give it, from the people who may give the horse's doses, and nobody
-is named for the person; a dose of an order that names givers is checked again when it is recorded. Behind
-CARE_ORDER_GIVERS_ENABLED (core/medication_givers). What a dose by someone the order doesn't name does, and what an order
-that names no one allows, are not decided: both record as before. Real app and MongoDB."""
+"""C54 and C56 (3 Nov 2026), with Q16 "Record and hold" and Q17 "Your list" (27 Dec 2026).
+
+An order names who may give it, from the people who may give the horse's doses, and nobody is named for the person.
+Each dose is checked again as it is recorded: a named giver, or barn management, the horse's trainer or its owner side,
+gives it; anyone else's dose is recorded as given all the same and held for barn management to review, never refused.
+Behind CARE_ORDER_GIVERS_ENABLED (core/medication_givers). Real app and MongoDB."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 import uuid
 from datetime import datetime, timezone
 
 import pytest
 
+from core import horse_ledger_grants as hlg
 from core import medication_givers as givers
 from core import medication_orders as orders
 from test_c103_minor_owner_writes import BARN, _headers, _person, _seed
 
 ORDER = {"name": "Bute", "dosage": "1 g", "frequency": "daily"}
-STAFF = {"manager": "barn_manager", "groom": "groom", "coach": "trainer", "student": "working_student"}
+REFUSED = {"code": givers.NOT_LISTED_CODE, "message": givers.NOT_A_GIVER}
 
 
 @pytest.fixture
@@ -26,12 +31,15 @@ def barn(client, isolated_app_database, monkeypatch):   # after the client, whic
     _seed(db, client)   # manager (barn_manager), adult owns h_adult, the minor owns h_minor with a verified guardian
     db.users.insert_many([
         _person("groom", "groom", minor_status="adult"), _person("coach", "trainer", minor_status="adult"),
+        _person("other_trainer", "trainer", minor_status="adult"),
         _person("student", "working_student", minor_status="adult"),
         _person("removed_manager", "barn_manager", minor_status="adult"),
         _person("closed_groom", "groom", minor_status="adult", account_status="closed"),
-        _person("elsewhere_manager", "barn_manager", minor_status="adult", barn_id="barn_c103_b")])
-    db.horses.update_one({"id": "h_adult"}, {"$set": {"trainer_id": "coach",
-                                                     "removed_custodian_user_ids": ["removed_manager"]}})
+        _person("suspended_groom", "groom", minor_status="adult", role_status="suspended"),
+        _person("elsewhere_manager", "barn_manager", minor_status="adult", barn_id="barn_c103_b"),
+        _person("vet", "veterinarian", minor_status="adult", barn_id=None)])
+    db.horses.update_one({"id": "h_adult"},
+                         {"$set": {"trainer_id": "coach", "removed_custodian_user_ids": ["removed_manager"]}})
     return db
 
 
@@ -44,6 +52,10 @@ def _dose(client, order_id, uid, role, **extra):
     return client.post("/api/medication-logs", headers=_headers(uid, role), json=body)
 
 
+def _queued():
+    return {"client_write_id": f"cw-{uuid.uuid4().hex}", "queued_at": datetime.now(timezone.utc).isoformat()}
+
+
 def _run(db, coroutine_for):
     from motor.motor_asyncio import AsyncIOMotorClient
 
@@ -54,6 +66,11 @@ def _run(db, coroutine_for):
         finally:
             mongo.close()
     return asyncio.run(go())
+
+
+def _log(db, response):
+    assert response.status_code == 200, response.text
+    return db.medication_logs.find_one({"id": response.json()["id"]})
 
 
 # --- the field --------------------------------------------------------------------------------------------------------
@@ -79,22 +96,31 @@ def test_with_the_switch_off_givers_are_ignored(client, barn, monkeypatch):
     assert "givers" not in barn.medications.find_one({"id": made.json()["id"]})
 
 
-@pytest.mark.parametrize("horse,uid", [
-    ("h_adult", "stranger"),            # a parent with no tie to the horse
-    ("h_adult", "elsewhere_manager"),   # management of another barn
-    ("h_adult", "removed_manager"),     # someone the owner removed from the horse
-    ("h_adult", "closed_groom"),        # an ended account
-    ("h_adult", "nobody_at_all"),       # no such person
-    ("h_minor", "minor"),               # a minor owner: their guardian is the owner side (C55)
+def _guardian_link(db, **change):
+    db.guardian_links.update_many({"guardian_user_id": "guardian"}, {"$set": change})
+
+
+@pytest.mark.parametrize("horse,uid,link", [
+    ("h_adult", "stranger", None),            # a parent with no tie to the horse
+    ("h_adult", "elsewhere_manager", None),   # management of another barn
+    ("h_adult", "removed_manager", None),     # someone the owner removed from the horse
+    ("h_adult", "closed_groom", None),        # a closed account
+    ("h_adult", "suspended_groom", None),     # suspended at the barn
+    ("h_adult", "nobody_at_all", None),       # no such person
+    ("h_minor", "minor", None),               # a minor owner: their guardian is the owner side (C55)
+    ("h_minor", "guardian", {"disputed": True}),   # a guardian whose link no longer stands, though it still says active
+    ("h_minor", "guardian", {"expires_at": "2026-01-01T00:00:00+00:00"}),
 ])
-def test_someone_who_may_not_give_its_doses_is_refused(client, barn, horse, uid):
+def test_someone_who_may_not_give_its_doses_is_refused(client, barn, horse, uid, link):
+    if link:
+        _guardian_link(barn, **link)
     refused = _order(client, horse, givers=["groom", uid])
-    assert (refused.status_code, refused.json()["detail"]) == (422, givers.NOT_A_GIVER)
+    assert (refused.status_code, refused.json()["detail"]) == (422, REFUSED)
     assert barn.medications.count_documents({}) == 0
 
 
 @pytest.mark.parametrize("horse,uid", [("h_adult", "adult"), ("h_minor", "guardian"), ("h_adult", "manager"),
-                                       ("h_adult", "student"), ("h_adult", "coach")])
+                                       ("h_adult", "student"), ("h_adult", "coach"), ("h_adult", "other_trainer")])
 def test_the_owner_side_management_staff_and_the_trainer_may_be_named(client, barn, horse, uid):
     made = _order(client, horse, givers=[uid])
     assert made.status_code == 200, made.text
@@ -115,11 +141,12 @@ def test_the_form_offers_the_pool_with_nobody_chosen(client, barn, monkeypatch):
                         headers=_headers("manager", "barn_manager"))
     assert answer.status_code == 200, answer.text
     offered = {p["id"]: p for p in answer.json()["givers"]}
-    assert set(offered) == {"adult", "coach", "groom", "manager", "student"}
+    assert set(offered) == {"adult", "coach", "groom", "manager", "other_trainer", "student"}
+    assert set(offered["groom"]) == {"id", "name", "role"}   # who they are, and nothing ticked
     assert offered["groom"]["name"] == "groom" and offered["manager"]["role"]
-    assert not any(p.get("chosen") for p in answer.json()["givers"])
     monkeypatch.delenv(givers.GIVERS_ENV)
-    off = client.get("/api/care/order-entry", params={"horse_id": "h_adult"}, headers=_headers("manager", "barn_manager"))
+    off = client.get("/api/care/order-entry", params={"horse_id": "h_adult"},
+                     headers=_headers("manager", "barn_manager"))
     assert off.status_code == 200 and "givers" not in off.json()
 
 
@@ -135,9 +162,12 @@ def test_a_retry_naming_other_givers_is_another_order(client, barn, monkeypatch)
     assert barn.medications.count_documents({}) == 1
 
 
-def test_an_order_naming_no_one_keeps_its_fingerprint():
+def test_an_order_naming_no_one_keeps_its_v1_fingerprint():
     order = {"horse_id": "h", **ORDER, "route": None, "times": []}
-    assert orders._fingerprint(order) == orders._fingerprint({**order, "givers": None})
+    words = {k: order.get(k) for k in orders.FINGERPRINT_FIELDS}
+    v1 = hashlib.sha256(json.dumps(["medication-order-request:v1", words],
+                                   sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+    assert orders._fingerprint(order) == orders._fingerprint({**order, "givers": None}) == v1   # a request from before
     assert orders._fingerprint(order) != orders._fingerprint({**order, "givers": ["groom"]})
 
 
@@ -154,34 +184,86 @@ def test_a_private_draft_keeps_the_forms_givers(payload, problem):
 
 # --- the check, as each dose is recorded ------------------------------------------------------------------------------
 
-def test_a_dose_by_a_named_giver_records_the_check(client, barn):
+def test_a_dose_by_a_named_giver_is_not_held(client, barn):
     order = _order(client, givers=["groom"]).json()
-    dose = _dose(client, order["id"], "groom", "groom")
-    assert dose.status_code == 200, dose.text
-    assert barn.medication_logs.find_one({"id": dose.json()["id"]})["giver_check"] == givers.NAMED
+    row = _log(barn, _dose(client, order["id"], "groom", "groom"))
+    assert row["giver_check"] == givers.NAMED and "giver_hold" not in row
+    assert barn.notifications.count_documents({"event_type": givers.NOTICE_EVENT}) == 0
 
 
-@pytest.mark.parametrize("named", [["coach"], None])
-def test_a_dose_by_someone_else_or_of_an_order_naming_no_one_records_as_before(client, barn, named):
+@pytest.mark.parametrize("named", [None, ["groom"]])   # the order's names come on top of C56's list
+@pytest.mark.parametrize("uid,role", [("manager", "barn_manager"), ("coach", "trainer")])
+def test_management_and_the_horses_trainer_give_any_order(client, barn, named, uid, role):
     order = _order(client, **({"givers": named} if named else {})).json()
-    dose = _dose(client, order["id"], "groom", "groom")
-    assert dose.status_code == 200, dose.text   # not decided: recorded as before, without the check
-    assert "giver_check" not in barn.medication_logs.find_one({"id": dose.json()["id"]})
+    row = _log(barn, _dose(client, order["id"], uid, role))
+    assert row["giver_check"] == givers.BY_ROLE and "giver_hold" not in row
+
+
+def test_the_owner_side_gives_any_order_and_a_minor_owner_does_not(client, barn):
+    """Only barn staff record on /medication-logs, so the owner side is judged by the check itself."""
+    adult, minor = _order(client).json(), _order(client, "h_minor").json()
+    found = _run(barn, lambda db: asyncio.gather(givers.check_at_recording(db, adult, "adult"),
+                                                 givers.check_at_recording(db, minor, "guardian"),
+                                                 givers.check_at_recording(db, minor, "minor")))
+    assert list(found) == [givers.BY_ROLE, givers.BY_ROLE, givers.HELD]
+    _guardian_link(barn, disputed=True)   # a guardian's link that no longer stands
+    assert _run(barn, lambda db: givers.check_at_recording(db, minor, "guardian")) == givers.HELD
+
+
+def _held_ok(client, barn, response, uid):
+    """A held dose: answered as recorded, stored as given by ``uid``, held, and read back as given."""
+    row = _log(barn, response)
+    assert response.json()["giver_check"] == givers.HELD
+    assert (row["completed_by"], row["status"], row["giver_check"]) == (uid, "given", givers.HELD)
+    assert row["giver_hold"]["state"] == givers.OPEN and row["giver_hold"]["held_at"]
+    listed = client.get("/api/medication-logs", params={"medication_id": row["medication_id"]},
+                        headers=_headers("manager", "barn_manager"))
+    assert listed.status_code == 200, listed.text
+    mine = [r for r in listed.json() if r["id"] == row["id"]]
+    assert len(mine) == 1 and mine[0]["status"] == "given" and mine[0]["giver_check"] == givers.HELD
+    return row
+
+
+@pytest.mark.parametrize("named,uid,role", [
+    (None, "groom", "groom"),                    # staff, on an order naming no one: until staff can be marked (G-157)
+    (None, "other_trainer", "trainer"),          # a trainer at the barn who doesn't train this horse
+    (["coach"], "groom", "groom"),               # staff the order doesn't name
+])
+def test_a_dose_outside_the_orders_givers_is_recorded_and_held(client, barn, named, uid, role):
+    order = _order(client, **({"givers": named} if named else {})).json()
+    _held_ok(client, barn, _dose(client, order["id"], uid, role), uid)
+
+
+def test_a_held_dose_tells_barn_management_and_a_vet_with_a_grant(client, barn):
+    barn.horse_ledger_grants.insert_one({
+        "id": "g1", "horse_id": "h_adult", "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER,
+        "status": hlg.STATUS_ACTIVE, "grantee_user_id": "vet", "barn_id": BARN})
+    order = _order(client).json()
+    row = _held_ok(client, barn, _dose(client, order["id"], "groom", "groom"), "groom")
+    told = {n["user_id"]: n for n in barn.notifications.find({"event_type": givers.NOTICE_EVENT})}
+    assert set(told) == {"manager", "vet"}   # not the groom, who recorded it, nor staff or the owner
+    assert told["manager"]["title"] == "Dose held for review: Bute for Adult's"
+    assert told["manager"]["summary"].startswith("groom recorded this dose")
+    assert told["manager"]["event_id"] == row["id"]
 
 
 def test_with_the_switch_off_no_dose_is_checked(client, barn, monkeypatch):
     order = _order(client, givers=["groom"]).json()
     monkeypatch.delenv(givers.GIVERS_ENV)
-    dose = _dose(client, order["id"], "groom", "groom")
-    assert dose.status_code == 200 and "giver_check" not in barn.medication_logs.find_one({"id": dose.json()["id"]})
+    for uid, role, slot in (("groom", "groom", "2026-12-21"), ("student", "working_student", "2026-12-22")):
+        row = _log(barn, _dose(client, order["id"], uid, role, scheduled_time=f"{slot}T08:00:00+00:00"))
+        assert "giver_check" not in row and "giver_hold" not in row
 
 
-def test_a_queued_dose_replayed_by_a_named_giver_records_the_check(client, barn):
+def test_a_queued_dose_replayed_by_a_named_giver_is_not_held(client, barn):
     order = _order(client, givers=["groom"]).json()
-    queued = datetime.now(timezone.utc).isoformat()
-    dose = _dose(client, order["id"], "groom", "groom", client_write_id=f"cw-{uuid.uuid4().hex}", queued_at=queued)
-    assert dose.status_code == 200, dose.text
-    assert barn.medication_logs.find_one({"id": dose.json()["id"]})["giver_check"] == givers.NAMED
+    assert _log(barn, _dose(client, order["id"], "groom", "groom", **_queued()))["giver_check"] == givers.NAMED
+
+
+def test_a_queued_dose_whose_giver_left_the_order_before_it_synced_is_held_not_refused(client, barn):
+    order = _order(client, givers=["groom"]).json()
+    barn.horses.update_one({"id": "h_adult"}, {"$set": {"removed_custodian_user_ids": ["groom"]}})
+    _held_ok(client, barn, _dose(client, order["id"], "groom", "groom", **_queued()), "groom")
 
 
 def _held(client, barn, order_id, uid, role):
@@ -205,20 +287,71 @@ def test_a_held_queued_dose_written_on_resolve_is_checked_for_the_person_who_que
     _resolve(client, _held(client, barn, order["id"], "groom", "groom"))
     written = barn.medication_logs.find_one({"written_from_sync_conflict_id": {"$exists": True}})
     assert written["completed_by"] == "groom" and written["giver_check"] == givers.NAMED
+    assert "giver_hold" not in written
 
 
-def test_a_named_giver_who_no_longer_qualifies_when_the_held_dose_is_written_is_not_checked_in(client, barn):
+def test_a_named_giver_who_no_longer_qualifies_when_the_queued_dose_is_written_is_held(client, barn):
     order = _order(client, givers=["groom"]).json()
     conflict = _held(client, barn, order["id"], "groom", "groom")
     barn.users.update_one({"id": "groom"}, {"$set": {"account_status": "closed"}})   # checked again at the write
-    _resolve(client, conflict)
+    _resolve(client, conflict)   # never refused
     written = barn.medication_logs.find_one({"written_from_sync_conflict_id": {"$exists": True}})
-    assert written["completed_by"] == "groom" and "giver_check" not in written
+    assert (written["completed_by"], written["giver_check"]) == ("groom", givers.HELD)
+    assert written["giver_hold"]["state"] == givers.OPEN
+    assert barn.notifications.count_documents({"event_type": givers.NOTICE_EVENT, "event_id": written["id"]}) == 1
 
 
 def test_the_check_reads_the_pool_as_it_stands_when_the_dose_is_recorded(client, barn):
-    order = _order(client, givers=["groom", "coach"]).json()
-    barn.horses.update_one({"id": "h_adult"}, {"$set": {"removed_custodian_user_ids": ["coach"]}})
+    order = _order(client, givers=["groom", "student"]).json()
+    barn.horses.update_one({"id": "h_adult"}, {"$set": {"removed_custodian_user_ids": ["student"]}})
     found = _run(barn, lambda db: asyncio.gather(givers.check_at_recording(db, order, "groom"),
-                                                 givers.check_at_recording(db, order, "coach")))
-    assert list(found) == [givers.NAMED, None]
+                                                 givers.check_at_recording(db, order, "student")))
+    assert list(found) == [givers.NAMED, givers.HELD]
+
+
+# --- barn management's review -----------------------------------------------------------------------------------------
+
+def test_barn_management_reviews_a_held_dose(client, barn):
+    order = _order(client).json()
+    row = _held_ok(client, barn, _dose(client, order["id"], "groom", "groom"), "groom")
+    manager = _headers("manager", "barn_manager")
+    listed = client.get("/api/care/giver-holds", headers=manager)
+    assert listed.status_code == 200, listed.text
+    [item] = listed.json()["items"]
+    assert (item["id"], item["horse_name"], item["medication_name"], item["recorded_by_name"]) == \
+        (row["id"], "Adult's", "Bute", "groom")
+    assert client.get("/api/care/giver-holds", headers=_headers("groom", "groom")).status_code == 403
+    groom = _headers("groom", "groom")
+    assert client.post(f"/api/care/giver-holds/{row['id']}/review", headers=groom).status_code == 403
+    reviewed = client.post(f"/api/care/giver-holds/{row['id']}/review", headers=manager)
+    assert reviewed.status_code == 200, reviewed.text
+    hold = barn.medication_logs.find_one({"id": row["id"]})["giver_hold"]
+    assert (hold["state"], hold["reviewed_by"]) == (givers.REVIEWED, "manager") and hold["reviewed_at"]
+    assert barn.medication_logs.find_one({"id": row["id"]})["status"] == "given"   # the dose stands as recorded
+    assert client.get("/api/care/giver-holds", headers=manager).json()["items"] == []
+    again = client.post(f"/api/care/giver-holds/{row['id']}/review", headers=manager)
+    assert again.status_code == 200 and again.json()["giver_hold"]["reviewed_at"] == hold["reviewed_at"]
+    assert barn.audit_log.count_documents({"action": "medication_log.giver_hold_reviewed"}) == 1
+
+
+def test_a_dose_that_was_never_held_has_no_review(client, barn):
+    order = _order(client, givers=["groom"]).json()
+    row = _log(barn, _dose(client, order["id"], "groom", "groom"))
+    missing = client.post(f"/api/care/giver-holds/{row['id']}/review", headers=_headers("manager", "barn_manager"))
+    assert (missing.status_code, missing.json()["detail"]) == (404, "Medication log not found")
+
+
+def test_with_the_switch_off_there_is_no_review(client, barn, monkeypatch):
+    monkeypatch.delenv(givers.GIVERS_ENV)
+    manager = _headers("manager", "barn_manager")
+    assert client.get("/api/care/giver-holds", headers=manager).status_code == 404
+    assert client.post("/api/care/giver-holds/ml_x/review", headers=manager).status_code == 404
+
+
+def test_a_held_dose_written_before_the_hold_was_reviewed_counts_once(client, barn):
+    """Held is a mark on the one dose record: a second dose of the same slot meets it as any given dose."""
+    order = _order(client).json()
+    _held_ok(client, barn, _dose(client, order["id"], "groom", "groom"), "groom")
+    second = _dose(client, order["id"], "manager", "barn_manager")
+    assert second.status_code == 409 and second.json()["detail"]["code"] == "schedule_conflict_review_required"
+    assert barn.medication_logs.count_documents({"medication_id": order["id"]}) == 1

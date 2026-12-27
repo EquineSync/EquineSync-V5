@@ -109,14 +109,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "schedule_conflict_state": "override_accepted",
             "written_from_sync_conflict_id": conflict["id"],
         }
-        # C56, checked again now the dose is recorded: for the person who queued it (core/medication_givers).
+        # C56, checked again now the dose is recorded, for the person who queued it (core/medication_givers). Never
+        # refused: a dose outside the order's givers is written as theirs and held for barn management's review.
         from core import medication_givers
-        giver_check = await medication_givers.check_at_recording(
+        medication_givers.mark(doc, await medication_givers.check_at_recording(
             db, {"id": inc.get("medication_id"), "barn_id": conflict["barn_id"], "horse_id": doc["horse_id"]},
-            doc["completed_by"])
-        if giver_check:
-            doc["giver_check"] = giver_check
+            doc["completed_by"]))
         await db.medication_logs.insert_one(doc)
+        await medication_givers.after_write(db, doc)
         return log_id
 
     async def _meet_the_queued_workers_hold(conflict: Dict[str, Any], med_horse: Optional[str]) -> None:

@@ -85,3 +85,74 @@ test("a kept draft keeps its choices, and someone no longer listed is not sent",
   expect(sent.givers).toEqual(["u-sam"]);
   expect(draft.preserve.mock.calls[0][0].form.givers).toEqual(["u-sam", "u-gone"]);   // the draft keeps what was chosen
 });
+
+// A save waiting to be confirmed (FF-10-R010), kept with the people it names.
+const RID = "8c1f6a2e-4b7d-4e0a-9c3b-2d5e6f7a8b9c";
+const BODY = { name: "Bute", dosage: "1 g", frequency: "daily", route: null, times: [] };
+const waitingWith = (names) => {
+  draft.restore = { form: { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [], givers: names },
+    submission: { state: "unknown", request_id: RID, body: { ...BODY, givers: names } } };
+};
+const press = (name) => act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+const openWaiting = async () => {
+  render(<MedicationOrderEntry horseId="h-1" requestConfig={{}} onCreated={jest.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "New medication order" }));
+  await screen.findByRole("checkbox", { name: "Sam, Groom" });
+};
+
+test("a waiting save refused for who it names was never made, so it is let go and can be changed", async () => {
+  answer({ ...ON, operations: true, givers: POOL });
+  waitingWith(["u-sam"]);
+  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: {
+    code: "medication_givers_not_listed", message: "Choose who may give it from the people listed for this horse." } } } });
+  await openWaiting();
+  expect(screen.getByLabelText("Medicine")).toBeDisabled();   // waiting: the same save is sent again
+  await press("Save order");
+  expect(api.post.mock.calls[0][1]).toEqual({ horse_id: "h-1", ...BODY, givers: ["u-sam"], request_id: RID });
+  expect(screen.getByRole("alert")).toHaveTextContent("Choose who may give it from the people listed for this horse.");
+  expect(screen.getByLabelText("Medicine")).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Stop waiting for this save" })).toBeNull();
+});
+
+test("another refusal of a waiting save keeps it waiting, as it may have been made", async () => {
+  answer({ ...ON, operations: true, givers: POOL });
+  waitingWith(["u-sam"]);
+  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: "Medication dosage is not valid" } } });
+  await openWaiting();
+  await press("Save order");
+  expect(screen.getByLabelText("Medicine")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Stop waiting for this save" })).toBeInTheDocument();
+});
+
+test("saving a moved horse's order again names only the people listed here", async () => {
+  answer({ ...ON, operations: true, givers: POOL });
+  waitingWith(["u-sam", "u-old-barn"]);
+  draft.complete.mockImplementation(async () => { draft.restore = null; return true; });
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: { randomUUID: () => "second-request-0002" } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+    code: "medication_request_other_barn", message: "The server's own words", moved_copy: false } } } })
+    .mockResolvedValueOnce({ data: { id: "m-5", name: "Bute" } });
+  await openWaiting();
+  await press("Save order");
+  await press("Save it in its current barn");
+  expect(api.post.mock.calls[1][1]).toEqual({ horse_id: "h-1", ...BODY, givers: ["u-sam"], request_id: "second-request-0002" });
+});
+
+test("with nobody listed the draft keeps no givers", async () => {
+  answer({ ...ON, operations: true });
+  api.post.mockResolvedValue({ data: { id: "m-6", name: "Bute" } });
+  await openAndFill();
+  await save();
+  expect(draft.preserve.mock.calls[0][0].form).not.toHaveProperty("givers");   // the draft's shape as before
+  expect(draft.preserve.mock.calls[0][0].submission.body).not.toHaveProperty("givers");
+});
+
+test("a discarded draft leaves nobody ticked", async () => {
+  answer({ ...ON, givers: POOL });
+  await openAndFill();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Kim" }));
+  expect(screen.getByRole("checkbox", { name: "Kim" })).toBeChecked();
+  const { onDiscard } = useProtectedDraft.mock.calls[useProtectedDraft.mock.calls.length - 1][0];
+  act(() => { onDiscard(); });
+  expect(screen.getByRole("checkbox", { name: "Kim" })).not.toBeChecked();
+});

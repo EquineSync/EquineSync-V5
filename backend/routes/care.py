@@ -681,6 +681,23 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Not found")
         return await medication_orders.quick_entry(db, user, horse_id)
 
+    @router.get("/care/giver-holds")
+    async def list_giver_holds(user=Depends(get_current_user)):
+        """C56 with C57: doses recorded by someone outside the order's givers, waiting for barn management's review
+        (core/medication_givers; 404 while CARE_ORDER_GIVERS_ENABLED is off)."""
+        if not medication_givers.enabled():
+            raise HTTPException(404, "Not found")
+        barn_scope.require_barn_management(user)
+        return {"items": await medication_givers.held_doses(db, barn_filter(user))}
+
+    @router.post("/care/giver-holds/{log_id}/review")
+    async def review_giver_hold(log_id: str, user=Depends(get_current_user)):
+        """Barn management marks a held dose reviewed. The dose itself stands as recorded."""
+        if not medication_givers.enabled():
+            raise HTTPException(404, "Not found")
+        barn_scope.require_barn_management(user)
+        return clean(await medication_givers.review(db, barn_filter(user), log_id, user))
+
     @router.get("/medication-logs")
     async def list_med_logs(medication_id: Optional[str] = None, user=Depends(get_current_user)):
         if is_provider_user(user):
@@ -734,6 +751,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             )
             if existing:
                 _fr.require_replay_author(existing, "completed_by", user)
+                await medication_givers.after_write(db, existing)   # a retry tells whoever a lost reply left untold
                 return {**clean(existing), "duplicate": True} if queued else clean(existing)
         if queued:
             held = await _fr.held_repeat(db, kind="medication_log", barn_id=med["barn_id"],
@@ -784,10 +802,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["status"] = _validate_med_log_status(doc.get("status"))
         doc.update({"id": new_id(), "horse_id": med.get("horse_id"), "completed_by": user["id"],
                     "completed_at": _iso(_now_utc())})
-        # C56, checked again as the dose is recorded (core/medication_givers; CARE_ORDER_GIVERS_ENABLED).
-        giver_check = await medication_givers.check_at_recording(db, med, user["id"])
-        if giver_check:
-            doc["giver_check"] = giver_check
+        # C56, checked again as the dose is recorded (core/medication_givers; CARE_ORDER_GIVERS_ENABLED). Never refused:
+        # a dose from someone outside the order's givers is recorded as theirs and held for barn management's review.
+        medication_givers.mark(doc, await medication_givers.check_at_recording(db, med, user["id"]))
         if not is_provider_user(user):
             stamp_barn(user, doc)
         if conflict["state"] != "clear":
@@ -821,6 +838,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 # A concurrent request stored this key first; it answers only its author.
                 _fr.require_replay_author(row, "completed_by", user)
                 return {**row, "duplicate": True}
+            await medication_givers.after_write(db, row)
             return row
         # No key: preserve the original shape — don't persist/return client_log_id: null.
         doc.pop("client_log_id", None)
@@ -828,6 +846,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await db.medication_logs.insert_one(doc)
         except DuplicateKeyError:
             return await lost_the_dose()
+        await medication_givers.after_write(db, doc)
         return clean(doc)
 
     @router.patch("/medication-logs/{log_id}")

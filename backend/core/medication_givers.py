@@ -5,35 +5,59 @@ C54: the order form makes "who is authorized to give the medicine" quick to ente
 person. C56: approved staff, the facility owner or manager, the trainer, or the owner may give a dose, and this is
 checked again when the dose is recorded. With the switch on:
 
-* An order may name who may give it (``givers``: user ids), chosen from the horse's pool (``giver_pool``). Naming a
-  staff member on the order is that member's approval for it: no separate mark exists. Never filled in: an order that
-  names no one stores no ``givers``.
-* When a dose of an order that names givers is recorded, the person it is recorded for is checked again, against the
-  order and against the pool as it stands then. A named giver who still qualifies gets ``giver_check: "named"`` on the
-  dose. The dose writes that name an order: POST /api/medication-logs with its queued replay, and the held queued dose
-  a sync-conflict resolve writes, which is the queued person's.
-* Not decided yet, so unchanged: a dose recorded by someone the order doesn't name, or who no longer qualifies, and what
-  an order that names no one allows. Those doses are recorded as before, with no ``giver_check``.
+* An order may name who may give it (``givers``: user ids), chosen from the horse's pool (``giver_pool``): the barn's
+  current staff, the horse's trainer and its owner side. Never filled in: an order that names no one stores no
+  ``givers``.
+* When a dose is recorded, the person it is recorded for is judged against the order and the pool as they stand then
+  (``check_at_recording``). The order's names come on top of C56's list (27 Dec 2026, "Your list"):
+  - named on the order, and still in the pool: ``giver_check: "named"``;
+  - barn management, the horse's trainer, or its owner side (a minor's guardian through a link that stands, never the
+    minor), whether or not the order names anyone: ``"by_role"``;
+  - anyone else, such as a staff member the order doesn't name (staff need naming until barn management can mark them,
+    G-157), or someone who no longer qualifies: ``"held"``. The dose is recorded as given by them all the same, never
+    refused (27 Dec 2026, "Record and hold"), and held for barn management to review (``giver_hold``). Barn
+    management and any vet holding a grant on the horse are told in the app.
+* A held dose counts as given wherever doses are read: it is the same dose record, marked, never hidden.
 
-A medication task (the Medications screen, Today) and a Health Care Logs entry name no order, so this can't reach them.
-Off, ``givers`` is ignored where sent and nothing here is read.
+The dose writes this reaches are the ones that name an order: POST /api/medication-logs with its queued replay, and the
+held queued dose a sync-conflict resolve writes, which is the queued person's. A medication task (the Medications
+screen, Today) and a Health Care Logs entry name no order, so it can't reach them yet (G-156). Off, ``givers`` is
+ignored where sent, nothing here is read, and the review is not there (404).
 """
 from __future__ import annotations
 
+import logging
 import os
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
+_log = logging.getLogger(__name__)
+
 GIVERS_ENV = "CARE_ORDER_GIVERS_ENABLED"
-MAX_GIVERS = 20
+MAX_GIVERS = 100
 NAMED = "named"
+BY_ROLE = "by_role"
+HELD = "held"
+OPEN = "open"
+REVIEWED = "reviewed"
+ROLE_BASES = frozenset({"management", "trainer", "owner_side"})
+NOTICE_EVENT = "care.dose_giver_held"
+NOTICE_CATEGORY = "medication"
 GIVERS_INVALID = "Medication givers is not valid"
 NOT_A_GIVER = "Choose who may give it from the people listed for this horse."
+NOT_LISTED_CODE = "medication_givers_not_listed"   # checked only after a retry finds no order made: never made
+HELD_TITLE = "Dose held for review: {medicine} for {horse}"
+HELD_SUMMARY = "{recorder} recorded this dose but isn't one of the order's givers, so barn management will review it."
 
 
 def enabled() -> bool:
     return str(os.environ.get(GIVERS_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def normalized(value: Any) -> Optional[List[str]]:
@@ -54,38 +78,60 @@ def draft_givers_fit(value: Any) -> bool:
     return isinstance(value, list) and len(value) <= MAX_GIVERS and all(_an_id(uid) for uid in value)
 
 
-async def giver_pool(db, horse: Dict[str, Any]) -> Dict[str, str]:
-    """{user id: basis} for who may be named to give this horse's doses (C56): the current staff of the horse's barn
-    ("management" for its admin, owner or manager, else "staff"), the horse's trainer ("trainer"), and its owner side
-    ("owner_side": the people named on it or on its owner records, a minor's verified guardians in the minor's place).
-    Someone the owner removed from the horse is never in it, nor anyone whose account has ended."""
-    from core import barn_members
-    from core.account_memberships import principal_is_current
-    from core.barn_scope import BARN_MANAGEMENT_ROLES, BARN_STAFF_ROLES
-    from core.community_help import assigned_trainer_id
+async def _owner_side(db, horse: Dict[str, Any], person: Dict[str, Any]) -> bool:
+    """On the horse's owner side by the rule an order's author is judged by (C55, core/medication_orders): its owner,
+    or a verified guardian of a minor who owns it through a link that still stands; never the minor's own account."""
+    from core.care_item_instructions import speaks_for_horse, stopped_as_a_minor
+    barn_id = horse["barn_id"]
+    return await speaks_for_horse(db, person, horse, barn_id) and not await stopped_as_a_minor(db, person, barn_id)
+
+
+async def _basis(db, horse: Dict[str, Any], person: Dict[str, Any], staff_role: Optional[str],
+                 trainer: Optional[str]) -> Optional[str]:
+    from core.barn_members import person_is_current
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
     from core.horse_ledger_grants import is_removed_custodian
+    if not person_is_current(person) or is_removed_custodian(person, horse):
+        return None
+    if staff_role in BARN_MANAGEMENT_ROLES:
+        return "management"
+    if trainer and person["id"] == trainer:
+        return "trainer"
+    if await _owner_side(db, horse, person):
+        return "owner_side"
+    return "staff" if staff_role else None
+
+
+async def giver_pool(db, horse: Dict[str, Any]) -> Dict[str, str]:
+    """{user id: basis} for who may be named to give this horse's doses (C56), in this order: "management" (the
+    barn's admin, owner or manager), "trainer" (the horse's own), "owner_side" (see _owner_side), "staff" (anyone else
+    on the barn's staff, another trainer included). Someone the owner removed from the horse is never in it, nor anyone
+    whose account is closed, suspended or ended."""
+    from core import barn_members
+    from core.barn_scope import BARN_STAFF_ROLES
+    from core.community_help import assigned_trainer_id
     from core.turnout_approvals import owner_side_recipients
     barn_id = horse.get("barn_id")
     if not isinstance(barn_id, str) or not barn_id:
         return {}
-    pool: Dict[str, str] = {}
-    for uid in await owner_side_recipients(db, barn_id, horse):
-        pool[uid] = "owner_side"
-    for uid, role in (await barn_members.members(db, barn_id, BARN_STAFF_ROLES)).items():
-        pool[uid] = "management" if role in BARN_MANAGEMENT_ROLES else "staff"
+    staff = await barn_members.members(db, barn_id, BARN_STAFF_ROLES)
     trainer = await assigned_trainer_id(db, barn_id, horse)
-    if trainer:
-        pool[trainer] = "trainer"
-    people = await db.users.find({"id": {"$in": sorted(pool)}}, {"_id": 0}).to_list(None) if pool else []
-    current = {p["id"] for p in people if principal_is_current(p) and not is_removed_custodian(p, horse)}
-    return {uid: basis for uid, basis in pool.items() if uid in current}
+    candidates = set(staff) | set(await owner_side_recipients(db, barn_id, horse)) | ({trainer} if trainer else set())
+    people = await db.users.find({"id": {"$in": sorted(candidates)}}, {"_id": 0}).to_list(None) if candidates else []
+    pool: Dict[str, str] = {}
+    for person in people:
+        basis = await _basis(db, horse, person, staff.get(person["id"]), trainer)
+        if basis:
+            pool[person["id"]] = basis
+    return pool
 
 
 async def require_in_pool(db, horse: Dict[str, Any], givers: List[str]) -> None:
-    """Refuses a new order naming anyone who isn't in the horse's pool now."""
+    """Refuses a new order naming anyone who isn't in the horse's pool now. Its code tells the form the order was
+    never made (create_medication_order checks this after a retry's lookup), so a held save is let go, not kept."""
     pool = await giver_pool(db, horse)
     if any(uid not in pool for uid in givers):
-        raise HTTPException(422, NOT_A_GIVER)
+        raise HTTPException(422, {"code": NOT_LISTED_CODE, "message": NOT_A_GIVER})
 
 
 async def offered(db, horse: Dict[str, Any]) -> List[Dict[str, Optional[str]]]:
@@ -93,6 +139,7 @@ async def offered(db, horse: Dict[str, Any]) -> List[Dict[str, Optional[str]]]:
     horse's barn (core/care_dose_list's, as a dose's giver is shown), by name. Nobody is chosen for the person."""
     from core import barn_members
     from core.care_dose_list import profile_type
+    from core.tenancy import resolve_barn_id
     pool = await giver_pool(db, horse)
     if not pool:
         return []
@@ -104,7 +151,7 @@ async def offered(db, horse: Dict[str, Any]) -> List[Dict[str, Optional[str]]]:
     for person in people:
         name = (person.get("display_name") or person.get("full_name") or "").strip()
         role = rows.get(person["id"])
-        home = person.get("barn_id") == horse["barn_id"]
+        home = resolve_barn_id(person) == horse["barn_id"]
         out.append({"id": person["id"], "name": name or None,
                     "role": profile_type(str(role or "").strip().lower(), person.get("profile_type") if home else None)
                     if role else None})
@@ -112,17 +159,121 @@ async def offered(db, horse: Dict[str, Any]) -> List[Dict[str, Optional[str]]]:
 
 
 async def check_at_recording(db, order: Dict[str, Any], person_id: Any) -> Optional[str]:
-    """What a dose of ``order`` recorded for ``person_id`` keeps of the giver check, read when the dose is recorded:
-    ``NAMED`` when the order names this person and they are still in the horse's pool; else None, and the dose is
-    recorded as before (a refusal, and what an order that names no one allows, are not decided yet)."""
+    """How a dose of ``order`` recorded for ``person_id`` meets C56, read now (``NAMED``, ``BY_ROLE`` or ``HELD``; see
+    the module docstring); None with the switch off. Never refuses: a held dose is still recorded."""
     if not enabled() or not isinstance(person_id, str) or not person_id:
         return None
     row = await db.medications.find_one({"id": order.get("id"), "barn_id": order.get("barn_id")},
-                                        {"_id": 0, "givers": 1, "horse_id": 1})
-    givers = (row or {}).get("givers")
-    if not isinstance(givers, list) or person_id not in givers:
-        return None
+                                        {"_id": 0, "givers": 1, "horse_id": 1}) or {}
     horse = await db.horses.find_one({"id": row.get("horse_id") or order.get("horse_id")}, {"_id": 0})
-    if not horse or person_id not in await giver_pool(db, horse):
-        return None
-    return NAMED
+    if not horse or not isinstance(horse.get("barn_id"), str) or not horse["barn_id"]:
+        return HELD
+    pool = await giver_pool(db, horse)
+    basis = pool.get(person_id)
+    givers = row.get("givers")
+    if basis and isinstance(givers, list) and person_id in givers:
+        return NAMED
+    if basis in ROLE_BASES:
+        return BY_ROLE
+    if basis is None:
+        # The pool's owner side is who hears about the horse; a guardian kept past a ward's 18th birthday isn't on that
+        # list, so the owner-side rule itself decides for them.
+        person = await db.users.find_one({"id": person_id}, {"_id": 0})
+        if person and await _basis(db, horse, person, None, None) == "owner_side":
+            return BY_ROLE
+    return HELD
+
+
+def mark(doc: Dict[str, Any], verdict: Optional[str]) -> None:
+    """Writes the check's answer on a dose about to be stored; a held dose opens its review."""
+    if not verdict:
+        return
+    doc["giver_check"] = verdict
+    if verdict == HELD:
+        doc["giver_hold"] = {"state": OPEN, "held_at": _now()}
+
+
+async def after_write(db, row: Dict[str, Any]) -> List[str]:
+    """After a held dose is stored: one in-app notice for each person in barn management and each vet holding a grant
+    on the horse (C57's held record). The dose stands whatever happens here: nothing is raised, and a retry tells
+    whoever was missed and no one twice. Returns who was told."""
+    if (row.get("giver_hold") or {}).get("state") != OPEN or row.get("giver_check") != HELD:
+        return []
+    try:
+        return await _tell(db, row)
+    except Exception:  # noqa: BLE001 - the dose is recorded; its review list still shows it
+        _log.exception("care: held dose notices not sent for medication log %s", row.get("id"))
+        return []
+
+
+async def _tell(db, row: Dict[str, Any]) -> List[str]:
+    from core import in_app_notices
+    from core.account_memberships import without_terminated_principals
+    from core.barn_members import member_ids
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    from core.care_dose_outcomes import _vets_with_a_grant   # C58's rule for "a vet holding a grant" on the horse
+    from core.horse_ledger_grants import is_removed_custodian
+    barn_id = row.get("barn_id")
+    horse = await db.horses.find_one({"id": row.get("horse_id"), "barn_id": barn_id}, {"_id": 0}) or {}
+    order = await db.medications.find_one({"id": row.get("medication_id"), "barn_id": barn_id},
+                                          {"_id": 0, "name": 1}) or {}
+    recorder = await db.users.find_one({"id": row.get("completed_by")}, {"_id": 0, "full_name": 1}) or {}
+    told = set(await member_ids(db, barn_id, BARN_MANAGEMENT_ROLES))
+    if horse.get("id"):
+        told |= set(await _vets_with_a_grant(db, horse))
+    told = {uid for uid in told if not (horse and is_removed_custodian({"id": uid}, horse))}
+    told = set(await without_terminated_principals(db, sorted(told)))
+    title = HELD_TITLE.format(medicine=str(order.get("name") or "a medication")[:80],
+                              horse=str(horse.get("name") or "a horse")[:80])
+    summary = HELD_SUMMARY.format(recorder=str(recorder.get("full_name") or "Barn staff")[:80])
+    stamp = (row.get("giver_hold") or {}).get("held_at") or _now()
+    written = []
+    for uid in sorted(told):
+        nid = f"{NOTICE_EVENT}:{row['id']}:{uid}"
+        try:
+            await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
+                "id": nid, "user_id": uid, "event_id": row["id"], "event_type": NOTICE_EVENT,
+                "category": NOTICE_CATEGORY, "barn_id": barn_id, "title": title[:200], "summary": summary[:200],
+                "link": None, "subject_horse_ids": [horse["id"]] if horse.get("id") else [],
+                "occurred_at": stamp, "read_at": None, "created_at": stamp}}, upsert=True)
+            written.append(uid)
+        except Exception:  # noqa: BLE001 - one lost notice never blocks the others
+            _log.warning("care: held dose notice not written for %s", uid, exc_info=True)
+    return written
+
+
+async def held_doses(db, scope: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The barn's doses waiting for review, oldest first, each with its horse, medicine and who recorded it."""
+    rows = await db.medication_logs.find({**scope, "giver_hold.state": OPEN}, {"_id": 0}) \
+        .sort("giver_hold.held_at", 1).to_list(200)
+    horses = {h["id"]: h.get("name") for h in await db.horses.find(
+        {"id": {"$in": sorted({r.get("horse_id") for r in rows if r.get("horse_id")})}},
+        {"_id": 0, "id": 1, "name": 1}).to_list(None)} if rows else {}
+    orders = {m["id"]: m.get("name") for m in await db.medications.find(
+        {"id": {"$in": sorted({r.get("medication_id") for r in rows if r.get("medication_id")})}},
+        {"_id": 0, "id": 1, "name": 1}).to_list(None)} if rows else {}
+    people = {u["id"]: u.get("full_name") for u in await db.users.find(
+        {"id": {"$in": sorted({r.get("completed_by") for r in rows if r.get("completed_by")})}},
+        {"_id": 0, "id": 1, "full_name": 1}).to_list(None)} if rows else {}
+    return [{**r, "horse_name": horses.get(r.get("horse_id")), "medication_name": orders.get(r.get("medication_id")),
+             "recorded_by_name": people.get(r.get("completed_by"))} for r in rows]
+
+
+async def review(db, scope: Dict[str, Any], log_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """Barn management closes a held dose's review. The dose itself is unchanged. Reviewing one already reviewed
+    answers with that review."""
+    from core import audit
+    now = _now()
+    done = await db.medication_logs.update_one(
+        {**scope, "id": log_id, "giver_hold.state": OPEN},
+        {"$set": {"giver_hold.state": REVIEWED, "giver_hold.reviewed_by": user["id"],
+                  "giver_hold.reviewed_at": now}})
+    row = await db.medication_logs.find_one({**scope, "id": log_id}, {"_id": 0})
+    if not row or not isinstance(row.get("giver_hold"), dict):
+        raise HTTPException(404, "Medication log not found")
+    if done.modified_count:
+        await audit.record(action="medication_log.giver_hold_reviewed", user=user, barn_id=row.get("barn_id"),
+                           resource_type="medication_log", resource_id=log_id,
+                           metadata={"horse_id": row.get("horse_id"), "medication_id": row.get("medication_id"),
+                                     "recorded_by": row.get("completed_by")})
+    return row

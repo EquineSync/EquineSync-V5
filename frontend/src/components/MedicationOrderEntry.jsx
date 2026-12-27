@@ -36,6 +36,7 @@ const ACCOUNT_NOT_UPDATED = "Your account couldn't be updated, so another device
 const LET_GO = { form: { name: "", dosage: "", frequency: "", route: "", times: [] }, submission: null };
 // A person on the list whose account has no name (core/medication_givers.offered).
 const NO_NAME = "No name on file";
+const NOT_LISTED = "medication_givers_not_listed";   // core/medication_givers.NOT_LISTED_CODE
 // A save's outcome stands when this device couldn't clear its draft: the draft may open again, and sending its save
 // again answers with the order already made (CodeRabbit on #2056).
 const NOT_CLEARED = "Its private draft couldn't be cleared on this device, so it may open again; saving it again won't make a second order.";
@@ -107,7 +108,8 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     : times.some((t) => !t) ? "Enter each time, or remove it."
     : null;
   // Only the people still offered are sent: a draft kept from before may name someone no longer on the list.
-  const chosen = givers.filter((id) => offered.some((p) => p.id === id));
+  const listed = (ids) => (Array.isArray(ids) ? ids : []).filter((id) => offered.some((p) => p.id === id));
+  const chosen = listed(givers);
   const order = () => ({ name: name.trim(), dosage: dosage.trim(), frequency: frequency.trim(), route: route.trim() || null, times,
     ...(chosen.length ? { givers: chosen } : {}) });
   const waiting = operations && submission;   // an unconfirmed save is sent again exactly as it was
@@ -116,6 +118,12 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
   // Whether this device's copy of the draft was cleared: useProtectedDraft answers false when its cleanup failed.
   const clearDraft = async () => {
     try { return (await recovery.complete()) === true; } catch { return false; }
+  };
+  // A renewed order names only the people still offered here: the horse's new barn has its own list.
+  const renewed = () => {
+    const { givers: kept, ...body } = submission.body;
+    const still = listed(kept);
+    return still.length ? { ...body, givers: still } : body;
   };
   // ``renew``: the same order under a new request (a moved horse's "Save it again"), kept in the draft before it is sent.
   const send = async ({ renew = false } = {}) => {
@@ -129,7 +137,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     let pending = waiting && !renew ? submission : null, sent = false;
     try {
       if (operations && !pending) {
-        pending = { state: "unknown", request_id: newRequestId(), body: renew ? submission.body : order() };
+        pending = { state: "unknown", request_id: newRequestId(), body: renew ? renewed() : order() };
         try {
           // On the account, not only this device: a save resumed elsewhere still sends this request id.
           await recovery.preserve({ form, submission: pending }, { accountAcknowledgement: true });
@@ -164,9 +172,11 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       }
       const said = typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : null;
       const refusedOutright = status >= 400 && status < 500 && ![408, 409, 429].includes(status);
-      // A first save the server refused outright was never made; a refused retry may have been made before, so it stays.
-      if (pending && fresh && sent && refusedOutright) hold(null);
-      setRefused(said || (pending && !(refusedOutright && fresh) ? UNCONFIRMED
+      // A first save the server refused outright was never made; a refused retry may have been made before, so it stays,
+      // unless it was refused for who it names, which the server checks only once it finds no order made under it.
+      const neverMade = refusedOutright && (fresh || detail?.code === NOT_LISTED);
+      if (pending && sent && neverMade) hold(null);
+      setRefused(said || (pending && !neverMade ? UNCONFIRMED
         : "This order was not saved. Check your connection and try again."));
       return false;
     } finally {
