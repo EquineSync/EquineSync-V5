@@ -412,6 +412,26 @@ def test_the_proof_says_what_a_record_kept_from_it_and_where_that_stood(ends):
          "window_start": "2026-12-26T14:30:00+00:00", "version_id": its, "off": False},
         {"task_id": down["id"], "recorded": False, "noted": False, "scheduled_at": seven(27),
          "window_start": down["window_start"], "version_id": its, "off": False}]
+    assert proof["off_plan"] == []
+
+
+@pytest.mark.parametrize("ends", [False, True], ids=["changed", "ended"])
+def test_the_proof_says_how_a_change_found_each_other_feeding_off_the_plan(ends):
+    """The 25th is before its first day, and the 27th's was called off by the barn itself: neither is listed."""
+    state = saved()
+    before, off, theirs, noted = (next(t for t in state["tasks"] if t["scheduled_at"] == seven(d)) for d in (25, 26, 27, 28))
+    before.update(status="cancelled", cancel_reason=change.CANCEL_REASON)
+    off.update(status="cancelled", cancel_reason=change.CANCEL_REASON, scheduled_at="2026-12-26T15:00:00+00:00")
+    theirs.update(status="cancelled", cancel_reason="Horse shows today")
+    noted.update(status="cancelled", cancel_reason=change.END_REASON, notes="Soaked")
+    _, _, records = made(state, asked(state, **({"ends": True} if ends else {"local_time": "10:00"})))
+    [proof] = rows_of(records, policies.PROOFS)
+    [its] = state["versions"]
+    assert proof["held"] == [] and proof["off_plan"] == [
+        {"task_id": off["id"], "noted": False, "scheduled_at": "2026-12-26T15:00:00+00:00",
+         "window_start": off["window_start"], "version_id": its},
+        {"task_id": noted["id"], "noted": True, "scheduled_at": seven(28), "window_start": noted["window_start"],
+         "version_id": its}]
 
 
 def test_a_change_never_cancels_todays_feeding_with_none_in_its_place():
