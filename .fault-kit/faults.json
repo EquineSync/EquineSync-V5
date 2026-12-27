@@ -1,0 +1,431 @@
+{
+ "head": "515021c279f0518351cac6f3db3b09589e8b5789",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/routes/operations.py",
+   "old": "    # Nobody was chosen, so the record names no trainer: whoever makes it is not always the one who teaches it.\n    return doc\n",
+   "new": "    doc[\"trainer_name\"] = user.get(\"full_name\")\n    return doc\n",
+   "test": "lesson_none",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment reworded",
+   "file": "backend/routes/operations.py",
+   "old": "    # Nobody was chosen, so the record names no trainer:",
+   "new": "    # No one was chosen, so the record names no trainer:",
+   "test": "lesson_none",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "file": "backend/routes/operations.py",
+   "old": "\nLESSON_ATTENDANCE = (\"attended\", \"no_show\", \"late_cancel\", \"not_recorded\")\n",
+   "new": "\nfrom core import no_such_module_planted  # noqa\nLESSON_ATTENDANCE = (\"attended\", \"no_show\", \"late_cancel\", \"not_recorded\")\n",
+   "test": "lesson_none",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/routes/operations.py",
+   "old": "\nLESSON_ATTENDANCE = (\"attended\", \"no_show\", \"late_cancel\", \"not_recorded\")\n",
+   "new": "\nimport re as _kit_unused  # noqa\nLESSON_ATTENDANCE = (\"attended\", \"no_show\", \"late_cancel\", \"not_recorded\")\n",
+   "test": "lesson_none",
+   "expect": "passed"
+  },
+  {
+   "id": "C5-a-syntax-break",
+   "what": "control: a syntax break at module level, in the same place as C3",
+   "file": "backend/routes/operations.py",
+   "old": "\nLESSON_ATTENDANCE = (\"attended\", \"no_show\", \"late_cancel\", \"not_recorded\")\n",
+   "new": "\n)  # planted\nLESSON_ATTENDANCE = (\"attended\", \"no_show\", \"late_cancel\", \"not_recorded\")\n",
+   "test": "lesson_none",
+   "expect": "not run"
+  },
+  {
+   "id": "C6-screen-real",
+   "what": "control: a real screen fault (F19's)",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "trainer_id: choosesTrainer && form.trainer_id && form.trainer_id !== \"__none__\" ? form.trainer_id : null,",
+   "new": "trainer_id: null,",
+   "test": "s_sent",
+   "expect": "caught"
+  },
+  {
+   "id": "C7-screen-comment",
+   "what": "control: a screen comment reworded",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "// A trainer's own booking names them; barn management chooses who teaches it, or leaves it open.",
+   "new": "// A trainer's own booking names them; barn management says who teaches it, or leaves it open.",
+   "test": "s_sent",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-the-makers-name-again",
+   "what": "with nobody chosen, the maker's own name is stored as the trainer's",
+   "file": "backend/routes/operations.py",
+   "old": "    # Nobody was chosen, so the record names no trainer: whoever makes it is not always the one who teaches it.\n    return doc\n",
+   "new": "    doc[\"trainer_name\"] = user.get(\"full_name\")\n    return doc\n",
+   "test": "lesson_none"
+  },
+  {
+   "id": "F2-a-blank-name",
+   "what": "with nobody chosen, an empty name is stored instead of none",
+   "file": "backend/routes/operations.py",
+   "old": "    # Nobody was chosen, so the record names no trainer: whoever makes it is not always the one who teaches it.\n    return doc\n",
+   "new": "    doc[\"trainer_name\"] = None\n    return doc\n",
+   "test": "lesson_none"
+  },
+  {
+   "id": "F3-sessions-still-stamped",
+   "what": "a training session with nobody chosen still stores its maker's name",
+   "file": "backend/routes/operations.py",
+   "old": "        await _stamp_trainer_identity(db, user, doc)\n        doc.update({\"id\": new_id(), \"created_at\": _iso(_now_utc()), \"created_by_user_id\": user.get(\"id\")})\n",
+   "new": "        await _stamp_trainer_identity(db, user, doc)\n        doc.setdefault(\"trainer_name\", user.get(\"full_name\"))\n        doc.update({\"id\": new_id(), \"created_at\": _iso(_now_utc()), \"created_by_user_id\": user.get(\"id\")})\n",
+   "test": "session_none"
+  },
+  {
+   "id": "F4-lessons-still-stamped",
+   "what": "a lesson with nobody chosen still stores its maker's name",
+   "file": "backend/routes/operations.py",
+   "old": "        await _stamp_trainer_identity(db, user, doc)\n        # Who made this lesson: the signed-in person whose act builds the row.",
+   "new": "        await _stamp_trainer_identity(db, user, doc)\n        doc.setdefault(\"trainer_name\", user.get(\"full_name\"))\n        # Who made this lesson: the signed-in person whose act builds the row.",
+   "test": "lesson_none"
+  },
+  {
+   "id": "F5-the-makers-name-for-the-chosen",
+   "what": "a lesson booked for a trainer stores its maker's name beside the trainer's id",
+   "file": "backend/routes/operations.py",
+   "old": "        doc[\"trainer_id\"] = trainer[\"id\"]\n        doc[\"trainer_name\"] = trainer.get(\"full_name\") or trainer.get(\"email\") or trainer[\"id\"]\n",
+   "new": "        doc[\"trainer_id\"] = trainer[\"id\"]\n        doc[\"trainer_name\"] = user.get(\"full_name\")\n",
+   "test": "lesson_chosen"
+  },
+  {
+   "id": "F6-the-chosen-id-is-dropped",
+   "what": "a session logged for a trainer keeps the trainer's name without the id",
+   "file": "backend/routes/operations.py",
+   "old": "        doc[\"trainer_id\"] = trainer[\"id\"]\n        doc[\"trainer_name\"] = trainer.get(\"full_name\") or trainer.get(\"email\") or trainer[\"id\"]\n",
+   "new": "        doc[\"trainer_id\"] = None\n        doc[\"trainer_name\"] = trainer.get(\"full_name\") or trainer.get(\"email\") or trainer[\"id\"]\n",
+   "test": "session_chosen"
+  },
+  {
+   "id": "F7-own-records-name-nobody",
+   "what": "a trainer's own records name nobody",
+   "file": "backend/routes/operations.py",
+   "old": "    if _is_trainer(user):\n        if trainer_id and trainer_id != user.get(\"id\"):",
+   "new": "    if _is_trainer(user) and trainer_id:\n        if trainer_id and trainer_id != user.get(\"id\"):",
+   "test": "own"
+  },
+  {
+   "id": "F8-who-logged-is-not-stored",
+   "what": "a training session doesn't store who logged it",
+   "file": "backend/routes/operations.py",
+   "old": "        await _stamp_trainer_identity(db, user, doc)\n        doc.update({\"id\": new_id(), \"created_at\": _iso(_now_utc()), \"created_by_user_id\": user.get(\"id\")})\n",
+   "new": "        await _stamp_trainer_identity(db, user, doc)\n        doc.update({\"id\": new_id(), \"created_at\": _iso(_now_utc())})\n",
+   "test": "session_none"
+  },
+  {
+   "id": "F10-draft-does-not-know-the-field",
+   "what": "the form's saved draft refuses the trainer, so the choice isn't kept with the draft",
+   "file": "backend/core/input_recovery.py",
+   "old": "\"quick_add_lesson\": {\"rider_id\", \"horse_id\", \"trainer_id\", ",
+   "new": "\"quick_add_lesson\": {\"rider_id\", \"horse_id\", ",
+   "test": "d_kept"
+  },
+  {
+   "id": "F11-draft-asks-nobody",
+   "what": "a draft may newly name a trainer of another barn",
+   "file": "backend/core/input_recovery.py",
+   "old": "NEW_NAME_REFERENCES[\"quick_add_lesson\"].update({\"rider_id\": _rider_here, \"trainer_id\": _lesson_trainer})",
+   "new": "NEW_NAME_REFERENCES[\"quick_add_lesson\"].update({\"rider_id\": _rider_here})",
+   "test": "d_new"
+  },
+  {
+   "id": "F12-draft-takes-any-staff",
+   "what": "a draft may newly name a groom as the trainer",
+   "file": "backend/core/input_recovery.py",
+   "old": "NEW_NAME_REFERENCES[\"quick_add_lesson\"].update({\"rider_id\": _rider_here, \"trainer_id\": _lesson_trainer})",
+   "new": "NEW_NAME_REFERENCES[\"quick_add_lesson\"].update({\"rider_id\": _rider_here, \"trainer_id\": _staff_here})",
+   "test": "d_groom"
+  },
+  {
+   "id": "F13-draft-takes-a-trainer-who-left",
+   "what": "a draft may newly name a trainer the booking then refuses (the training plan's looser rule)",
+   "file": "backend/core/input_recovery.py",
+   "old": "NEW_NAME_REFERENCES[\"quick_add_lesson\"].update({\"rider_id\": _rider_here, \"trainer_id\": _lesson_trainer})",
+   "new": "NEW_NAME_REFERENCES[\"quick_add_lesson\"].update({\"rider_id\": _rider_here, \"trainer_id\": _plan_trainer})",
+   "test": "d_left"
+  },
+  {
+   "id": "F14-draft-refuses-a-visitor",
+   "what": "a visiting trainer the booking accepts is refused in the draft",
+   "file": "backend/core/input_recovery.py",
+   "old": "    try:\n        await _stamp_trainer_identity(db, user, {\"trainer_id\": trainer_id})\n    except HTTPException:\n        _unavailable()\n",
+   "new": "    if not await db.users.find_one({\"id\": trainer_id, \"barn_id\": row[\"barn_id\"], \"role\": \"trainer\"}):\n        _unavailable()\n",
+   "test": "d_visit"
+  },
+  {
+   "id": "F15-draft-lets-a-trainer-name-another",
+   "what": "a trainer's draft may name another trainer",
+   "file": "backend/core/input_recovery.py",
+   "old": "    try:\n        await _stamp_trainer_identity(db, user, {\"trainer_id\": trainer_id})\n    except HTTPException:\n        _unavailable()\n",
+   "new": "    try:\n        await _stamp_trainer_identity(db, {**user, \"role\": \"barn_manager\"}, {\"trainer_id\": trainer_id})\n    except HTTPException:\n        _unavailable()\n",
+   "test": "d_self"
+  },
+  {
+   "id": "F16-draft-forgets-the-rider",
+   "what": "adding the trainer's check drops the rider's",
+   "file": "backend/core/input_recovery.py",
+   "old": "NEW_NAME_REFERENCES[\"quick_add_lesson\"].update({\"rider_id\": _rider_here, \"trainer_id\": _lesson_trainer})",
+   "new": "NEW_NAME_REFERENCES[\"quick_add_lesson\"].update({\"trainer_id\": _lesson_trainer})",
+   "test": "d_rider"
+  },
+  {
+   "id": "F17-nobody-is-looked-up",
+   "what": "the empty choice is looked up as a person, so a form set back to nobody is refused",
+   "file": "backend/core/input_recovery.py",
+   "old": "field in (\"horse_id\", \"trainer_id\") and value == \"__none__\"",
+   "new": "field == \"horse_id\" and value == \"__none__\"",
+   "test": "d_none"
+  },
+  {
+   "id": "F18-screen-sends-the-empty-choice",
+   "what": "the empty choice is sent as a trainer's id",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "trainer_id: choosesTrainer && form.trainer_id && form.trainer_id !== \"__none__\" ? form.trainer_id : null,",
+   "new": "trainer_id: choosesTrainer && form.trainer_id ? form.trainer_id : null,",
+   "test": "s_back"
+  },
+  {
+   "id": "F19-screen-drops-the-choice",
+   "what": "the chosen trainer isn't sent",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "trainer_id: choosesTrainer && form.trainer_id && form.trainer_id !== \"__none__\" ? form.trainer_id : null,",
+   "new": "trainer_id: null,",
+   "test": "s_sent"
+  },
+  {
+   "id": "F20-screen-picks-one-itself",
+   "what": "with the field left alone, the first trainer is sent",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "trainer_id: choosesTrainer && form.trainer_id && form.trainer_id !== \"__none__\" ? form.trainer_id : null,",
+   "new": "trainer_id: choosesTrainer && form.trainer_id && form.trainer_id !== \"__none__\" ? form.trainer_id : (choosesTrainer ? trainers[0]?.id : null),",
+   "test": "s_alone"
+  },
+  {
+   "id": "F21-screen-asks-a-trainer",
+   "what": "a trainer is asked who teaches their own lesson",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "    ...(!choosesTrainer ? [] : [{\n",
+   "new": "    ...(false ? [] : [{\n",
+   "test": "s_trainer"
+  },
+  {
+   "id": "F22-screen-asks-nobody",
+   "what": "the field is missing for a manager",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "    ...(!choosesTrainer ? [] : [{\n",
+   "new": "    ...(true ? [] : [{\n",
+   "test": "s_list"
+  },
+  {
+   "id": "F23-screen-lists-all-staff",
+   "what": "grooms and managers are offered as trainers",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "...staffOptions(trainers)]",
+   "new": "...staffOptions(staff)]",
+   "test": "s_list"
+  },
+  {
+   "id": "F24-screen-forgets-visitors",
+   "what": "a visiting trainer isn't offered",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "...staffOptions(trainers)]",
+   "new": "...staffOptions(staff.filter((person) => person.role === \"trainer\"))]",
+   "test": "s_list"
+  },
+  {
+   "id": "F25-screen-forgets-admins",
+   "what": "an admin has no trainer field",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "[\"admin\", \"barn_manager\"].includes(user?.role);  // books for a trainer",
+   "new": "[\"barn_manager\"].includes(user?.role);  // books for a trainer",
+   "test": "s_admin"
+  },
+  {
+   "id": "F26-screen-asks-a-barn-owner",
+   "what": "a barn owner gets a field the trainer directory refuses to fill",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "[\"admin\", \"barn_manager\"].includes(user?.role);  // books for a trainer",
+   "new": "[\"admin\", \"barn_manager\", \"barn_owner\"].includes(user?.role);  // books for a trainer",
+   "test": "s_owner"
+  },
+  {
+   "id": "F27-screen-falls-back-to-staff",
+   "what": "when the trainers can't be read, all home staff are offered instead",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "...staffOptions(trainers)]",
+   "new": "...staffOptions(trainers.length ? trainers : staff)]",
+   "test": "s_unread"
+  },
+  {
+   "id": "F28-screen-has-no-empty-choice",
+   "what": "a trainer once chosen can't be set back to nobody",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "opts: [{ v: \"__none__\", l: \"Choose a trainer\" }, ...staffOptions(trainers)],",
+   "new": "opts: staffOptions(trainers),",
+   "test": "s_list"
+  },
+  {
+   "id": "F29-screen-sends-a-hidden-choice",
+   "what": "a trainer's older saved form sends the other trainer it named, in a field they can't see",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "trainer_id: choosesTrainer && form.trainer_id && form.trainer_id !== \"__none__\" ? form.trainer_id : null,",
+   "new": "trainer_id: form.trainer_id && form.trainer_id !== \"__none__\" ? form.trainer_id : null,",
+   "test": "s_saved"
+  }
+ ],
+ "tests": {
+  "lesson_none": {
+   "runner": "pytest",
+   "file": "backend/tests/test_record_made_without_a_trainer.py",
+   "name": "test_a_lesson_a_manager_books_with_no_trainer_names_no_trainer"
+  },
+  "session_none": {
+   "runner": "pytest",
+   "file": "backend/tests/test_record_made_without_a_trainer.py",
+   "name": "test_a_training_session_a_manager_logs_with_no_trainer_names_no_trainer"
+  },
+  "lesson_chosen": {
+   "runner": "pytest",
+   "file": "backend/tests/test_record_made_without_a_trainer.py",
+   "name": "test_a_lesson_a_manager_books_for_a_trainer_names_that_trainer"
+  },
+  "session_chosen": {
+   "runner": "pytest",
+   "file": "backend/tests/test_record_made_without_a_trainer.py",
+   "name": "test_a_training_session_a_manager_logs_for_a_trainer_names_that_trainer"
+  },
+  "own": {
+   "runner": "pytest",
+   "file": "backend/tests/test_record_made_without_a_trainer.py",
+   "name": "test_a_trainers_own_records_name_them"
+  },
+  "d_kept": {
+   "runner": "pytest",
+   "file": "backend/tests/test_drafts_people_named_on_a_new_save.py",
+   "name": "test_a_lesson_draft_keeps_its_trainer_choice[a-trainer-here]"
+  },
+  "d_new": {
+   "runner": "pytest",
+   "file": "backend/tests/test_drafts_people_named_on_a_new_save.py",
+   "name": "test_a_save_that_newly_names_someone_not_here_is_refused[lesson-trainer]"
+  },
+  "d_rider": {
+   "runner": "pytest",
+   "file": "backend/tests/test_drafts_people_named_on_a_new_save.py",
+   "name": "test_a_save_that_newly_names_someone_not_here_is_refused[lesson-rider]"
+  },
+  "d_groom": {
+   "runner": "pytest",
+   "file": "backend/tests/test_drafts_people_named_on_a_new_save.py",
+   "name": "test_a_lesson_draft_names_exactly_the_trainers_the_booking_accepts[s1-False]"
+  },
+  "d_visit": {
+   "runner": "pytest",
+   "file": "backend/tests/test_drafts_people_named_on_a_new_save.py",
+   "name": "test_a_lesson_draft_names_exactly_the_trainers_the_booking_accepts[visiting-True]"
+  },
+  "d_left": {
+   "runner": "pytest",
+   "file": "backend/tests/test_drafts_people_named_on_a_new_save.py",
+   "name": "test_a_lesson_draft_names_exactly_the_trainers_the_booking_accepts[not-current-False]"
+  },
+  "d_self": {
+   "runner": "pytest",
+   "file": "backend/tests/test_drafts_people_named_on_a_new_save.py",
+   "name": "test_a_trainers_lesson_draft_names_only_themselves[t2-404]"
+  },
+  "d_none": {
+   "runner": "pytest",
+   "file": "backend/tests/test_drafts_people_named_on_a_new_save.py",
+   "name": "test_a_lesson_draft_keeps_its_trainer_choice[nobody-chosen]"
+  },
+  "s_list": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.trainerChoice.test.jsx",
+   "name": "G-149 barn_manager is offered the barn's trainers, one who visits included, and no other staff"
+  },
+  "s_admin": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.trainerChoice.test.jsx",
+   "name": "G-149 admin is offered the barn's trainers, one who visits included, and no other staff"
+  },
+  "s_unread": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.trainerChoice.test.jsx",
+   "name": "G-149 a manager can still book when the trainers can't be read"
+  },
+  "s_owner": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.trainerChoice.test.jsx",
+   "name": "G-149 a barn owner, whom the trainer directory refuses, has no trainer field and never asks it"
+  },
+  "s_sent": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.trainerChoice.test.jsx",
+   "name": "G-149 the chosen trainer is sent with the lesson and held in its draft"
+  },
+  "s_alone": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.trainerChoice.test.jsx",
+   "name": "G-149 a lesson booked with the trainer left alone names no trainer"
+  },
+  "s_back": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.trainerChoice.test.jsx",
+   "name": "G-149 a trainer chosen and then taken back is not sent"
+  },
+  "s_trainer": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.trainerChoice.test.jsx",
+   "name": "G-149 a trainer booking their own lesson is not asked who teaches it"
+  },
+  "s_saved": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.trainerChoice.test.jsx",
+   "name": "G-149 a saved form that named another trainer is not sent once its author is a trainer"
+  }
+ },
+ "jest_files": [
+  "src/pages/Lessons.trainerChoice.test.jsx",
+  "src/pages/Lessons.calendarLinks.test.jsx",
+  "src/pages/Lessons.complete.test.jsx",
+  "src/pages/Lessons.coverage.test.jsx",
+  "src/pages/Lessons.creditReturn.test.jsx",
+  "src/pages/Lessons.lateCancelHeld.test.jsx",
+  "src/pages/Lessons.packageRefresh.test.jsx",
+  "src/pages/Lessons.reschedule.test.jsx",
+  "src/pages/Lessons.reviewScreens.test.jsx",
+  "src/pages/Lessons.safetyStop.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_record_made_without_a_trainer.py",
+  "backend/tests/test_drafts_people_named_on_a_new_save.py",
+  "backend/tests/test_lesson_created_by.py",
+  "backend/tests/test_lesson_booking_requests.py",
+  "backend/tests/test_rf9_trainer_operating_center.py",
+  "backend/tests/test_training_session_logging.py",
+  "backend/tests/test_training_ledger_publication.py",
+  "backend/tests/test_training_share_with_owner.py",
+  "backend/tests/test_training_publication_context.py",
+  "backend/tests/test_owner_training_performance_projection.py",
+  "backend/tests/test_drafts_horse_named_on_a_new_save.py"
+ ]
+}
