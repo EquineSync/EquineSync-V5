@@ -28,7 +28,7 @@ export default function BarnWalkCarePanel({ jobId }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (jobId) load(); }, [jobId]);
   if (!jobId || scope.locked) return null;
-  return <section className="my-4 rounded-lg border border-equine-cloud bg-white p-3 text-equine-ink" aria-label="Barn Walk Observations">
+  return <section className="my-4 rounded-lg border border-equine-cloud bg-equine-surface p-3 text-equine-ink" aria-label="Barn Walk Observations">
     <h3 className="font-semibold">Barn Walk Observations</h3>
     <p className="text-sm">Choose the horse for each one and send it to a care editor (a barn manager or admin). It reaches the horse's care log only when they record it. Sending one does not complete a task or change a care plan.</p>
     {error && <p role="alert">{error}</p>}
@@ -66,7 +66,7 @@ function Observation({ view, item, horses, scope, onSent }) {
       </select></label>
       {horseId && <label className="flex items-start gap-2 mt-2"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
         I checked this exact passage and the horse. Send it to a care editor to record or dismiss.</label>}
-      <button type="button" className="btn-secondary mt-2" disabled={!horseId || !checked || busy} onClick={send}>Send to a care editor</button>
+      <button type="button" className="btn-secondary mt-2" disabled={!horseId || !checked || busy} onClick={send}>Send to a Care Editor</button>
     </>}
     {error && <p role="alert">{error}</p>}
   </article>;

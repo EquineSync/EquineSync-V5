@@ -45,9 +45,9 @@ test("a barn keeping its plan pays the fee on a button that says so, and no plan
   api.post.mockResolvedValue({ data: { url: "https://provider.invalid/fee" } });
   try {
     view();
-    const pay = await screen.findByRole("button", { name: "Pay the $50 reinstatement fee" });
+    const pay = await screen.findByRole("button", { name: "Pay the $50 Reinstatement Fee" });
     expect(screen.queryByRole("button", { name: /Switch to/ })).not.toBeInTheDocument();
-    for (const button of screen.getAllByRole("button", { name: "Settle your balance first" })) expect(button).toBeDisabled();
+    for (const button of screen.getAllByRole("button", { name: "Settle Your Balance First" })) expect(button).toBeDisabled();
     await userEvent.click(pay);
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post.mock.calls[0][0]).toBe("/subscriptions/reinstatement-fee/checkout");
@@ -60,20 +60,20 @@ test("a barn keeping its plan pays the fee on a button that says so, and no plan
 test("what is left of an undercharged fee is the amount on the button", async () => {
   answer({ fee_cents: 2500, fee_next_cents: 2500, balance_cents: 0, invoice_urls: [], fee_only: true });
   view();
-  expect(await screen.findByRole("button", { name: "Pay the $25 reinstatement fee" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "Pay the $25 Reinstatement Fee" })).toBeEnabled();
 });
 
 test("two ended plans: the button is what this payment covers, and what remains is said", async () => {
   answer({ fee_cents: 10000, fee_next_cents: 5000, balance_cents: 0, invoice_urls: [], fee_only: true });
   view();
-  expect(await screen.findByRole("button", { name: "Pay the $50 reinstatement fee" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "Pay the $50 Reinstatement Fee" })).toBeEnabled();
   expect(screen.getByTestId("subscription-debt-fee-remaining")).toHaveTextContent("Another $50 in fees remains after it");
 });
 
 test("an amount Stripe couldn't confirm isn't stated: the button names the fee and the page says checkout shows it", async () => {
   answer({ fee_cents: 5000, fee_next_cents: 5000, fee_confirmed: false, balance_cents: 0, invoice_urls: [], fee_only: true });
   view();
-  expect(await screen.findByRole("button", { name: "Pay the reinstatement fee" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "Pay the Reinstatement Fee" })).toBeEnabled();
   const card = screen.getByTestId("subscription-debt-card");
   expect(card).toHaveTextContent("The exact amount shows at checkout");
   expect(card.textContent).not.toMatch(/\$/);
@@ -96,14 +96,14 @@ test("with tax added at checkout, the page says the amount is before it", async 
 test("a fee billed on an invoice has no fee button, only that invoice to pay", async () => {
   answer({ fee_cents: 0, fee_next_cents: 0, balance_cents: 17000, invoice_urls: ["https://invoice.invalid/fee"], fee_only: true });
   view();
-  expect(await screen.findByRole("link", { name: "Pay invoice" })).toHaveAttribute("href", "https://invoice.invalid/fee");
+  expect(await screen.findByRole("link", { name: "Pay Invoice" })).toHaveAttribute("href", "https://invoice.invalid/fee");
   expect(screen.queryByTestId("subscription-pay-fee-btn")).not.toBeInTheDocument();
 });
 
 test("a barn with a store plan pays on the web, beside the store's own note", async () => {
   answer({ fee_cents: 5000, fee_next_cents: 5000, balance_cents: 0, invoice_urls: [], fee_only: true }, { ...LIVE, billing_provider: "apple" });
   view();
-  expect(await screen.findByRole("button", { name: "Pay the $50 reinstatement fee" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "Pay the $50 Reinstatement Fee" })).toBeEnabled();
   expect(screen.getByTestId("subscription-store-managed-plan-note")).toBeInTheDocument();
 });
 
@@ -112,14 +112,14 @@ test("with no plan, the fee is named before the plan buttons that carry it, and 
   view();
   expect(await screen.findByTestId("subscription-debt-fee-on-plan")).toHaveTextContent("A $50 reinstatement fee is added when you choose a plan");
   expect(screen.queryByTestId("subscription-pay-fee-btn")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Settle your balance first" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Settle Your Balance First" })).not.toBeInTheDocument();
 });
 
 test("an unpaid invoice shows what is owed and a link to pay it", async () => {
   answer({ fee_cents: 0, fee_next_cents: 0, balance_cents: 12000, invoice_urls: ["https://invoice.invalid/1"], fee_only: true });
   view();
   expect(await screen.findByTestId("subscription-debt-balance")).toHaveTextContent("$120 in unpaid invoices is still owed");
-  expect(screen.getByRole("link", { name: "Pay invoice" })).toHaveAttribute("href", "https://invoice.invalid/1");
+  expect(screen.getByRole("link", { name: "Pay Invoice" })).toHaveAttribute("href", "https://invoice.invalid/1");
   expect(screen.queryByTestId("subscription-pay-fee-btn")).not.toBeInTheDocument();
 });
 
@@ -215,7 +215,7 @@ describe("a plan of the person's own that ended owing", () => {
     answerOwn({ mine: { barn_id: "acct_owner_t1", subscription: { ...LIVE, plan_tier_code: "trainer_no_lesson" }, account: OWN, debt: FEE_ONLY } });
     await withAssign(async () => {
       view();
-      await userEvent.click(await screen.findByRole("button", { name: "Pay the $50 reinstatement fee" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Pay the $50 Reinstatement Fee" }));
       expect(api.post).toHaveBeenCalledWith("/subscriptions/reinstatement-fee/checkout", { origin_url: "http://localhost" }, expect.anything());
       await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://provider.invalid/fee"));
     });
@@ -238,7 +238,7 @@ describe("a plan of the person's own that ended owing", () => {
       expect(within(own).getByTestId("subscription-debt-title")).toHaveTextContent("Own Plan Balance");
       // The barn owes nothing, so the only balance card is their own.
       expect(screen.getAllByTestId("subscription-debt-card")).toHaveLength(1);
-      await userEvent.click(within(own).getByRole("button", { name: "Pay the $50 reinstatement fee" }));
+      await userEvent.click(within(own).getByRole("button", { name: "Pay the $50 Reinstatement Fee" }));
       expect(api.post).toHaveBeenCalledWith("/subscriptions/reinstatement-fee/checkout",
         { origin_url: "http://localhost", scope: "own" }, expect.anything());
     });
@@ -271,7 +271,7 @@ describe("a plan of the person's own that ended owing", () => {
       answerOwn({ mine: BARN, own: { ...THEIRS, debt: FEE_ONLY } });
       view("/billing/subscription?reinstatement=paid");
       const own = await screen.findByTestId("subscription-own-debt");
-      expect(within(own).getByRole("button", { name: "Pay the $50 reinstatement fee" })).toBeInTheDocument();
+      expect(within(own).getByRole("button", { name: "Pay the $50 Reinstatement Fee" })).toBeInTheDocument();
       expect(within(own).queryByTestId("subscription-debt-fee-paid")).not.toBeInTheDocument();
       const settled = screen.getByTestId("subscription-debt-settled");
       expect(own).not.toContainElement(settled);
@@ -285,8 +285,8 @@ describe("a plan of the person's own that ended owing", () => {
       view("/billing/subscription?reinstatement=paid&scope=own");
       const own = await screen.findByTestId("subscription-own-debt");
       expect(within(own).getByTestId("subscription-debt-settled").textContent).toBe(" The reinstatement fee on your own plan is paid.");
-      expect(screen.getByRole("button", { name: "Pay the $50 reinstatement fee" })).toBeInTheDocument();   // the barn's
-      expect(own).not.toContainElement(screen.getByRole("button", { name: "Pay the $50 reinstatement fee" }));
+      expect(screen.getByRole("button", { name: "Pay the $50 Reinstatement Fee" })).toBeInTheDocument();   // the barn's
+      expect(own).not.toContainElement(screen.getByRole("button", { name: "Pay the $50 Reinstatement Fee" }));
     });
 
     // CodeRabbit, #960: a failed read of their own account is not "they owe nothing there".
@@ -323,7 +323,7 @@ describe("a plan of the person's own that ended owing", () => {
     const same = { barn_id: "acct_owner_adult-a", subscription: LIVE, debt: FEE_ONLY };
     answerOwn({ mine: { ...same, account: { scope: "barn" } }, own: { ...same, account: OWN } });
     view();
-    await screen.findByRole("button", { name: "Pay the $50 reinstatement fee" });
+    await screen.findByRole("button", { name: "Pay the $50 Reinstatement Fee" });
     expect(screen.getAllByTestId("subscription-debt-card")).toHaveLength(1);
     expect(screen.queryByTestId("subscription-own-debt")).not.toBeInTheDocument();
   });

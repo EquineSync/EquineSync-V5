@@ -120,7 +120,7 @@ export function FamilySettings({ family, choice, onChange, disabled, onPreview, 
       </label>
       <button type="button" className="btn-secondary text-sm" disabled={disabled || saveBlocked || Boolean(incomplete) || !name.trim()}
         onClick={() => onSave(name.trim(), () => setName(""))} aria-label={`Save ${family.label} report setting`}>
-        Save setting</button>
+        Save Setting</button>
     </div>
     {incomplete && <p className="mt-1 text-sm" role="status">{incomplete}</p>}
   </details>;
@@ -166,7 +166,7 @@ export function SavedSettings({ items, families, disabled, onUse, onDelete }) {
   const [confirming, setConfirming] = React.useState(null);
   const label = (key) => families.find((family) => family.key === key)?.label || key;
   return <section className="mt-4 rounded-xl border border-equine-hairline p-4" aria-labelledby="saved-report-settings-title">
-    <h3 id="saved-report-settings-title" className="font-semibold text-equine-ink">Saved report settings</h3>
+    <h3 id="saved-report-settings-title" className="font-semibold text-equine-ink">Saved Report Settings</h3>
     <p className="mt-1 text-sm text-equine-inkMuted">A saved setting keeps your choices, never the records. Each run uses your access at that time. Only you can see your saved settings for this facility.</p>
     {items.length === 0 ? <p className="mt-2 text-sm">No saved settings yet.</p>
       : <ul className="mt-2 space-y-2">{items.map((item) => <li key={item.id} className="flex flex-wrap items-center gap-2 text-sm">
@@ -179,7 +179,7 @@ export function SavedSettings({ items, families, disabled, onUse, onDelete }) {
         {confirming === item.id
           ? <>
             <button type="button" className="btn-secondary text-sm" disabled={disabled}
-              onClick={() => { setConfirming(null); onDelete(item); }} aria-label={`Confirm delete ${item.name}`}>Confirm delete</button>
+              onClick={() => { setConfirming(null); onDelete(item); }} aria-label={`Confirm Delete ${item.name}`}>Confirm Delete</button>
             <button type="button" className="btn-secondary text-sm" onClick={() => setConfirming(null)}
               aria-label={`Keep report setting ${item.name}`}>Keep</button>
           </>

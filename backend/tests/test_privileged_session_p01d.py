@@ -239,6 +239,32 @@ def test_pd3_remembered_device_never_substitutes_for_a_platform_role(client, iso
         or db.audit_log.count_documents({"action": "auth.login.mfa_device_ignored"}) >= 1
 
 
+@pytest.mark.parametrize("account_role,platform_role", [
+    ("horse_owner", None), ("barn_owner", None),
+    ("horse_owner", "super_admin"), ("horse_owner", "platform_admin"), ("horse_owner", "support_admin"),
+    ("horse_owner", "billing_admin"), ("horse_owner", "read_only_auditor"),
+])
+def test_pd3b_the_challenge_says_whether_this_account_can_be_remembered(client, isolated_app_database,
+                                                                       account_role, platform_role):
+    """The sign-in screen offered "Remember this device" to every account, though a platform role is never
+    remembered (pd3). The challenge now says which (can_remember_device), its other fields stay, and the answer
+    matches what mfa/verify does with remember_device=True."""
+    db = isolated_app_database
+    email, s = _signup(client, account_role)
+    if platform_role:
+        db.users.update_one({"id": s["user"]["id"]}, {"$set": {"platform_role": platform_role}})
+    secret, _, _ = _enrol(client, s["token"])
+    login = client.post("/api/auth/login", json={"email": email, "password": SECRET_PWD})
+    assert login.status_code == 200, login.text
+    challenge = login.json()
+    assert challenge["mfa_required"] is True and challenge["challenge"] and challenge["expires_in_seconds"] == 300
+    assert challenge["can_remember_device"] is (platform_role is None)
+    ok = client.post("/api/auth/mfa/verify", json={"challenge": challenge["challenge"], "code": mfa.totp_now(secret),
+                                                   "remember_device": True})
+    assert ok.status_code == 200, ok.text
+    assert ("device_token" in ok.json()) is challenge["can_remember_device"]
+
+
 def test_pd4_a_token_without_a_session_or_without_proof_is_refused(client, isolated_app_database):
     db = isolated_app_database
     email, secret, _, sess = _platform_account(client, db)

@@ -10,7 +10,7 @@ export default function MyProfile() {
   const canOpenProfile = intakePath.startsWith("/role-intake/");
   return (
     <div data-testid="my-profile-page">
-      <PageHeader eyebrow="Your workspace" title="My Profile" subtitle="Your identity and the profile for your current role." />
+      <PageHeader eyebrow="Your Workspace" title="My Profile" subtitle="Your identity and the profile for your current role." />
       <Card>
         <dl className="grid grid-cols-1 sm:grid-cols-2 gap-6">
           <div><dt className="label-eyebrow">Name</dt><dd className="mt-1 break-words">{user?.full_name || "Not provided"}</dd></div>
@@ -21,11 +21,11 @@ export default function MyProfile() {
         <p className="mt-6 text-sm text-equine-inkMuted">Name and sign-in email changes are not available here yet. <Link to="/support" className="underline">Contact support</Link> for help.</p>
       </Card>
       {canOpenProfile ? <Card className="mt-6">
-        <h2 className="font-display text-2xl">Your role profile</h2>
+        <h2 className="font-display text-2xl">Your Role Profile</h2>
         <p className="mt-2 text-sm text-equine-inkMuted">Review and update the details in your existing role profile.</p>
-        <Link className="btn-primary inline-flex mt-4" to={intakePath}>Open role profile</Link>
+        <Link className="btn-primary inline-flex mt-4" to={intakePath}>Open Role Profile</Link>
       </Card> : <Card className="mt-6">
-        <h2 className="font-display text-2xl">Your role profile</h2>
+        <h2 className="font-display text-2xl">Your Role Profile</h2>
         <p className="mt-2 text-sm text-equine-inkMuted">A separate role profile editor is not available for this role yet.</p>
       </Card>}
       <p className="mt-6 text-sm text-equine-inkMuted">Manage sign-in security in <Link to="/account" className="underline">Account</Link> and preferences in <Link to="/settings" className="underline">Settings</Link>.</p>

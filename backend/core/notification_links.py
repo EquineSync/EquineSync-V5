@@ -72,7 +72,12 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return _horse_page(notification, role)
     if et.startswith("task."):
         return ("/today", "Open Today's Tasks") if role in STAFF_ROLES else _horse_page(notification, role)
-    if et.startswith("incident."):
+    if et.startswith("incident."):   # /incidents admits staff only; the owner side reads its horse's Incidents part
+        if role in OWNER_ROLES:
+            horse = _one_horse(notification)
+            if horse:
+                return f"/owner/horses/{horse}#incidents", "Open incidents"
+            return "/owner-portal", "Open owner portal"
         return "/incidents", "Open incidents"
     if et.startswith("document."):
         return ("/owner-documents", "Open documents") if role in OWNER_ROLES else ("/documents", "Open documents")
@@ -86,8 +91,12 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return ("/dashboard/service-provider", "Open Home") if role in PROVIDER_ROLES else ("/owner-portal", "Open owner portal")
     if et in HANDOVER_TO_OWNERS:
         return _horse_page(notification, role)
-    if et.startswith(("provider.kyc.", "practice.membership.")):
+    if et.startswith(("provider.kyc.", "practice.membership.", "provider.payout.")):   # payout: FF-33-R007 PR 2
         return "/billing", "Open billing"
+    if et.startswith("restock_request."):
+        # FF-24-R003: the restock list is on the inventory page, which only these roles open (App.js).
+        from core.restock_notices import INVENTORY_PAGE_ROLES
+        return ("/inventory", "Open Inventory") if role in INVENTORY_PAGE_ROLES else None
     if et == "message.received":
         # FF-28-R001: the participant inbox and the staff Messaging page both
         # open the conversation itself (the frontend's conversationHref);

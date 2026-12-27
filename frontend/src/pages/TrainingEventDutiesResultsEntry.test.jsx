@@ -40,7 +40,7 @@ test.each([["parent", true], ["veterinarian", false]])("FF-17 a %s with event ac
   });
   render(<MemoryRouter initialEntries={[base]}><Routes><Route path="/training-events/:eventId" element={<TrainingEventDetail />} /></Routes></MemoryRouter>);
   if (permitted) await screen.findByRole("heading", { name: "Spring clinic" });
-  else await screen.findByRole("button", { name: "Try again" });
+  else await screen.findByRole("button", { name: "Try Again" });
   expect(screen.queryByRole("link", { name: "Duties and attendance" })?.getAttribute("href")).toBe(permitted ? base + "/duties" : undefined);
   expect(screen.queryByRole("link", { name: "Results and review" })?.getAttribute("href")).toBe(permitted ? base + "/results" : undefined);
 });

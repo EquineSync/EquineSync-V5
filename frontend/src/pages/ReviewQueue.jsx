@@ -20,7 +20,7 @@ const without = (rows, id) => Object.fromEntries(Object.entries(rows).filter(([k
  *
  * Reviewers ({admin, barn_owner, barn_manager, trainer}; B12: a Barn Owner is barn management in the active barn for
  * ordinary owner updates) clear `pending_review` Owner Updates:
- * Approve (-> published) or Request changes (-> draft, optional note). Four-eyes is
+ * Approve (-> published) or Request Changes (-> draft, optional note). Four-eyes is
  * enforced in the UI (and by the backend): a reviewer cannot approve a SENSITIVE
  * update they authored. After each action a `owner-updates-changed` window event
  * refreshes the sidebar pending badge instantly. No backend changes.
@@ -78,7 +78,7 @@ function ReviewQueueWorkspace({ user }) {
 
   const horseName = (id) => horses.find((h) => h.id === id)?.name || "Horse";
   // #1888 item 4: Approve follows the server's per-row may_publish. Sending an update back needs only the review
-  // capability, so every row stays listed with Request changes (the review of this successor, finding 6).
+  // capability, so every row stays listed with Request Changes (the review of this successor, finding 6).
   const rows = items;
   const ping = () => window.dispatchEvent(new Event("owner-updates-changed"));
 
@@ -144,7 +144,7 @@ function ReviewQueueWorkspace({ user }) {
       />
 
       {retained.error && <p role="alert" className="text-sm mb-3">{retained.error}</p>}
-      {retained.items.map(u => <Card key={`retained:${u.id}:${u.updated_at}`} className="mb-3"><h3>Unfinished review confirmation</h3><ReviewNoteEditor update={u} open={noteFor === u.id} onOpen={() => setNoteFor(u.id)} onClose={() => setNoteFor(null)} onSuccess={() => { retained.remove(u.id); ping(); load(); }} /></Card>)}
+      {retained.items.map(u => <Card key={`retained:${u.id}:${u.updated_at}`} className="mb-3"><h3>Unfinished Review Confirmation</h3><ReviewNoteEditor update={u} open={noteFor === u.id} onOpen={() => setNoteFor(u.id)} onClose={() => setNoteFor(null)} onSuccess={() => { retained.remove(u.id); ping(); load(); }} /></Card>)}
       {refreshFailed && (
         <div role="alert" className="mb-3 text-sm text-equine-ink" data-testid="owner-updates-refresh-failed">
           {items === null ? "Could not load the queue." : "Could not refresh the queue. Showing the last loaded queue; it may be out of date."}{" "}

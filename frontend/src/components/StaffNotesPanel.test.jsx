@@ -69,12 +69,12 @@ test('a stale edit shows the current text before it can be saved over, then save
   await screen.findByTestId('staff-note-n1');
   fireEvent.click(screen.getByText('Edit'));
   fireEvent.change(screen.getByTestId('staff-note-edit-text'),{target:{value:'My edit'}});
-  fireEvent.click(screen.getByText('Save changes'));
+  fireEvent.click(screen.getByText('Save Changes'));
   expect(await screen.findByTestId('staff-note-current')).toHaveTextContent('Changed by the manager');
   expect(screen.getByTestId('staff-note-message')).toHaveTextContent('Someone changed this note');
   expect(screen.getByTestId('staff-note-edit-text')).toHaveValue('My edit');
   expect(api.patch).toHaveBeenNthCalledWith(1,'/horses/h1/staff-notes/n1',{version:1,text:'My edit'},expect.anything());
-  fireEvent.click(screen.getByText('Save changes'));
+  fireEvent.click(screen.getByText('Save Changes'));
   await waitFor(()=>expect(api.patch).toHaveBeenCalledTimes(2));
   expect(api.patch).toHaveBeenNthCalledWith(2,'/horses/h1/staff-notes/n1',{version:2,text:'My edit'},expect.anything());
 });
@@ -86,7 +86,7 @@ test('the edit keeps the version it was opened on even when the list refreshes u
   await screen.findByTestId('staff-note-n1');
   fireEvent.click(screen.getByRole('button',{name:/Edit the staff note/}));
   fireEvent.change(screen.getByTestId('staff-note-edit-text'),{target:{value:'Edited'}});
-  fireEvent.click(screen.getByText('Save changes'));
+  fireEvent.click(screen.getByText('Save Changes'));
   await waitFor(()=>expect(api.patch).toHaveBeenCalledWith('/horses/h1/staff-notes/n1',{version:1,text:'Edited'},expect.anything()));
 });
 

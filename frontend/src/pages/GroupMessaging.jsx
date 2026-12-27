@@ -110,7 +110,7 @@ export default function GroupMessaging() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="group-messaging-add">
-              <Plus className="w-4 h-4" /> New message
+              <Plus className="w-4 h-4" /> New Message
             </button>
           </div>
         }
@@ -133,7 +133,7 @@ export default function GroupMessaging() {
             className="btn-secondary text-sm py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
             data-testid="push-preview-export"
           >
-            <Download className="w-3.5 h-3.5" /> {previewingPush ? "Preparing" : "Preview push"}
+            <Download className="w-3.5 h-3.5" /> {previewingPush ? "Preparing" : "Preview Push"}
           </button>
         </div>
       </Card>
@@ -178,10 +178,10 @@ export default function GroupMessaging() {
       ) : records.length === 0 ? (
         <Empty>
           <MessageSquare strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No group messages</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No group messages</div>
           <div className="text-sm text-equine-inkMuted mb-4">Draft the first announcement for staff, owners, or trainers.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="group-messaging-empty-add">
-            <Plus className="w-4 h-4" /> Create first message
+            <Plus className="w-4 h-4" /> Create First Message
           </button>
         </Empty>
       ) : (
@@ -204,7 +204,7 @@ export default function GroupMessaging() {
                 <div className="hairline mt-4 pt-3 flex flex-wrap items-center gap-2">
                   {status !== "sent" ? (
                     <button type="button" onClick={() => setStatus(record, status === "draft" ? "queued" : "sent")} className="btn-secondary text-sm py-2 px-4 inline-flex items-center gap-1">
-                      <Send className="w-3.5 h-3.5" /> {status === "draft" ? "Queue" : "Log locally and hold"}
+                      <Send className="w-3.5 h-3.5" /> {status === "draft" ? "Queue" : "Log Locally and Hold"}
                     </button>
                   ) : <span className="text-sm text-equine-inkMuted">Local communication log, held (not delivered)</span>}
                   {data.minor_recipient_policy && (
@@ -231,7 +231,7 @@ export default function GroupMessaging() {
         endpoint="/feature-modules/group-messaging/records"
         initialValues={{ audience: "all_staff", channel: "in_app", status: "draft" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save message"
+        submitLabel="Save Message"
         testidPrefix="group-messaging-add"
         onCreated={load}
       />

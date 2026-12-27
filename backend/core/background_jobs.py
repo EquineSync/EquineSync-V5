@@ -111,6 +111,11 @@ JOBS: Tuple[JobSpec, ...] = (
             "held as refund due for the trainer to confirm) only while TRAINING_FEATURES names packages and "
             "credit_expiry; with packages alone it only resends notices still owed; no-op without packages.",
             "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 10 min warm-up"),
+    JobSpec("estimate_expiry", "_estimate_expiry_loop", "DISABLE_ESTIMATE_EXPIRY", True,
+            "Records an event estimate shared for planning and left unanswered for 30 days as expired, and writes "
+            "one in-app notice to each family member who sent it and emails them once; no-op unless TRAINING_FEATURES "
+            "names events and FINANCE_FEATURES names estimate_review.", "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE),
+            "hourly after an 11 min warm-up"),
     JobSpec("calendar_link_expiry", "_calendar_link_expiry_loop", "DISABLE_CALENDAR_LINK_EXPIRY", True,
             "Removes calendar links unused for 12 months and queues an in-app notice for the supplier. "
             "Requires CALENDAR_LINK_RETENTION_ENABLED and continues after public imports are disabled.",

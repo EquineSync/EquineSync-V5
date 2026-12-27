@@ -67,7 +67,7 @@ def test_admin_horse_directory_has_mobile_cards_and_keeps_desktop_table():
     src = _read("frontend/src/pages/admin/AdminHorses.jsx")
     assert 'data-testid="admin-horses-mobile-cards"' in src
     assert "admin-horses-card-" in src
-    assert 'className="hidden md:table w-full text-[13px]"' in src
+    assert 'className="hidden md:table w-full text-[14px]"' in src
     assert "summary-only drawer" in src
 
 

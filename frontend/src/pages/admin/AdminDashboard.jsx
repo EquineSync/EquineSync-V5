@@ -63,13 +63,13 @@ export default function AdminDashboard() {
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-dashboard">
       <div className="mb-8">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal · Dashboard
         </div>
         <h1 className="font-display text-3xl md:text-4xl font-medium text-equinesync-graphite mt-2">
           Welcome back{user?.full_name ? `, ${user.full_name.split(" ")[0]}` : ""}.
         </h1>
-        <p className="mt-2 text-[14px] text-equinesync-graphite/65 max-w-2xl">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           You&apos;re signed into the EquineSync platform control center as
           <span className="text-equinesync-slate font-medium"> {getPlatformRole(user) || "—"}</span>.
           Numbers update every 30 seconds; the dashboard is intentionally read-only.
@@ -80,7 +80,7 @@ export default function AdminDashboard() {
 
       {meErr && (
         <div
-          className="mb-6 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+          className="mb-6 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
           data-testid="admin-dashboard-error"
         >
           {meErr}
@@ -102,13 +102,13 @@ export default function AdminDashboard() {
 
       {/* Access summary — useful for QA + reviewers, harmless */}
       <div
-        className="mt-8 rounded-xl border border-equinesync-graphite/10 bg-white p-5"
+        className="mt-8 rounded-xl border border-equinesync-graphite/10 bg-equine-surface p-5"
         data-testid="admin-access-summary"
       >
-        <div className="text-[11px] tracking-[0.22em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 font-medium">
           Access summary
         </div>
-        <div className="mt-3 text-[13px] text-equinesync-graphite/75">
+        <div className="mt-3 text-[14px] text-equinesync-graphite/75">
           {me ? (
             <>
               <span className="text-equinesync-graphite">Platform role:</span>{" "}
@@ -117,7 +117,7 @@ export default function AdminDashboard() {
                 {(me.sections || []).map((s) => (
                   <span
                     key={s}
-                    className="px-2 py-0.5 rounded-full text-[10.5px] tracking-wide uppercase bg-equinesync-lilac/15 text-equinesync-graphite/70"
+                    className="px-2 py-0.5 rounded-full text-[14px] tracking-wide uppercase bg-equinesync-lilac/15 text-equinesync-graphite/70"
                   >
                     {s.replace(/_/g, " ")}
                   </span>
@@ -125,7 +125,7 @@ export default function AdminDashboard() {
               </div>
             </>
           ) : (
-            <span className="text-equinesync-graphite/40">Loading…</span>
+            <span className="text-equinesync-graphite/70">Loading…</span>
           )}
         </div>
       </div>

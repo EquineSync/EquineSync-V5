@@ -161,6 +161,20 @@ def test_a_budget_is_private_unless_the_adult_shares_it(client, db, event):
     assert estimate(client, event)["shared_budgets"] == {} and estimate(client, event, "adult_tc")["my_budgets"] == {}
 
 
+def test_setting_a_limit_leaves_every_share_as_it_was(client, db, event):
+    # FF-36-R006 C3: a spending limit is the family's ceiling, never an input to the split. Set below the adult's own
+    # share and shared with their trainer, it changes no one's lines or totals.
+    _trainer_of(db, "r_adult")
+    ok(set_items(client, event))
+
+    def shares():
+        return {rid: (party["lines"], party["total_cents"]) for rid, party in estimate(client, event)["parties"].items()}
+    before = shares()
+    ok(budget(client, event, "adult_tc", "tc-limit-1", rider_id="r_adult", max_cents=20000, share_with_trainer=True))
+    assert (before["r_adult"][1] > 20000 and estimate(client, event)["shared_budgets"] == {"r_adult": 20000}
+            and shares() == before)
+
+
 @pytest.mark.parametrize("user,rider", [("teen_tc", "r_teen"), ("other_tc", "r_adult"), ("adult_tc", "r_teen"), ("trainer_tc", "r_adult")])
 def test_only_the_riders_adult_sets_their_budget(client, event, user, rider):
     response = budget(client, event, user, f"tc-nb-{user}", rider_id=rider, max_cents=1000)
@@ -172,6 +186,27 @@ def test_the_guardian_sets_a_minors_budget(client, db, event):
     ok(budget(client, event, "guardian_tc", "tc-gb-1", rider_id="r_teen", max_cents=50000, share_with_trainer=True))
     assert estimate(client, event)["shared_budgets"] == {"r_teen": 50000}
     assert estimate(client, event, "teen_tc")["my_budgets"] == {}
+
+
+def test_a_guardian_keeps_the_estimate_and_budget_past_18_until_the_rider_takes_over_the_billing(client, db, event):
+    db.student_profiles.update_one({"id": "sp_teen_tc"}, {"$set": {"minor_status": "adult"}})
+    assert list(estimate(client, event, "guardian_tc")["parties"]) == ["r_teen"]
+    ok(budget(client, event, "guardian_tc", "tc-18-1", rider_id="r_teen", max_cents=50000))
+    teen = estimate(client, event, "teen_tc")
+    assert teen["parties"] == {} and teen["my_budgets"] == {}
+    assert budget(client, event, "teen_tc", "tc-18-2", rider_id="r_teen", max_cents=1000).status_code == 404
+
+    db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": "teen_tc"}})  # staff set it: nothing is accepted
+    assert estimate(client, event, "teen_tc")["parties"] == {} and list(estimate(client, event, "guardian_tc")["parties"]) == ["r_teen"]
+
+    db.billing_responsibilities.insert_one({
+        "id": "br_tc", "barn_id": BARN, "payer_user_id": "teen_tc", "rider_id": "r_teen", "status": "active", "version": 1,
+        "accepted_version": 1, "effective_from": "2026-01-01", "effective_through": None})
+    assert list(estimate(client, event, "teen_tc")["parties"]) == ["r_teen"]
+    ok(budget(client, event, "teen_tc", "tc-18-3", rider_id="r_teen", max_cents=40000))
+    guardian = estimate(client, event, "guardian_tc")
+    assert guardian["parties"] == {} and guardian["my_budgets"] == {}
+    assert budget(client, event, "guardian_tc", "tc-18-4", rider_id="r_teen", max_cents=1000).status_code == 404
 
 
 @pytest.mark.parametrize("items", [[{"kind": "fuel", "amount_cents": 1, "basis": "shared"}], [{"kind": "coaching", "amount_cents": 1.5, "basis": "per_rider"}],

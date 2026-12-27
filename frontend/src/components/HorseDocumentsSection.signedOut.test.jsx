@@ -70,7 +70,7 @@ test("a 401 on a refresh clears the rows, the stale note and the open question, 
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByText("Not authenticated")).toBeNull();
   // The section's own heading stays, and no further read is started.
-  expect(screen.getByTestId("horse-documents")).toHaveTextContent("Horse documents");
+  expect(screen.getByTestId("horse-documents")).toHaveTextContent("Horse Documents");
   expect(documentReads()).toBe(3);
 });
 

@@ -19,24 +19,24 @@ export default function AdminPlatformRoles() {
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-platform-roles-page">
       <div className="mb-6">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium"><span className="normal-case">EquineSync</span> Admin · Platform roles</div>
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium"><span className="normal-case">EquineSync</span> Admin · Platform roles</div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Platform role holders</h1>
-        <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Every account carrying a platform role. These are EquineSync personnel only, never a client. Roles are
           assigned and removed only by the Founder through the bootstrap script, which writes an audit entry; no page
           or route can change them. Attest this list before the pilot, before hard launch, and at each quarter end.
         </p>
       </div>
-      {error && <div role="alert" data-testid="admin-platform-roles-error" className="text-[13px] font-medium text-equinesync-graphite">{error}</div>}
+      {error && <div role="alert" data-testid="admin-platform-roles-error" className="text-[14px] font-medium text-equinesync-graphite">{error}</div>}
       {data && (
         <>
-          <div className="text-[12.5px] text-equinesync-graphite/60 mb-3" data-testid="admin-platform-roles-count">
+          <div className="text-[14px] text-equinesync-graphite/70 mb-3" data-testid="admin-platform-roles-count">
             {data.count} holder{data.count === 1 ? "" : "s"} · assignment path {data.assignment_path}
           </div>
           <div className="overflow-hidden rounded-xl border border-equinesync-graphite/15">
             <AdminTableScroll label="Platform roles table">
-              <table className="w-full text-[13px]">
-                <thead className="text-left text-[11px] uppercase tracking-[0.16em] text-equinesync-graphite/55">
+              <table className="w-full text-[14px]">
+                <thead className="text-left text-[14px] uppercase tracking-[0.16em] text-equinesync-graphite/70">
                   <tr><th className="px-3 py-2">Email</th><th className="px-3 py-2">Name</th><th className="px-3 py-2">Platform role</th><th className="px-3 py-2">Set at</th><th className="px-3 py-2">Set by</th></tr>
                 </thead>
                 <tbody>
@@ -50,7 +50,7 @@ export default function AdminPlatformRoles() {
                     </tr>
                   ))}
                   {data.items.length === 0 && (
-                    <tr><td colSpan={5} className="px-3 py-6 text-center text-equinesync-graphite/55">No platform roles are set.</td></tr>
+                    <tr><td colSpan={5} className="px-3 py-6 text-center text-equinesync-graphite/70">No platform roles are set.</td></tr>
                   )}
                 </tbody>
               </table>

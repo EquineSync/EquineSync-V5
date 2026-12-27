@@ -84,9 +84,11 @@ async def reset_sessions(db, raw_token, password_hash, now):
         await db.auth_tokens.update_many(
             {"user_id": user_id, "purpose": PURPOSE_PASSWORD_RESET, "used": False},
             {"$set": {"used": True, "used_at": stamp}}, session=session)
+        # Every device's session ends here, as with sign out everywhere: the reason (core/lost_device.py
+        # ALL_SESSIONS_ENDED) keeps each one on the person's device list, so a lost one can still be reported.
         await db.refresh_tokens.update_many(
             {"user_id": user_id, "revoked": False},
-            {"$set": {"revoked": True}}, session=session)
+            {"$set": {"revoked": True, "revoked_reason": "all_sessions_ended"}}, session=session)
         # Audit receives only the existing actor identity fields after commit. ``verified_now`` says the address was
         # proven by this write, so the route binds what was addressed to it, as verify-email does; it is not audited.
         return {**{key: user[key] for key in ("id", "email", "role", "barn_id") if key in user},

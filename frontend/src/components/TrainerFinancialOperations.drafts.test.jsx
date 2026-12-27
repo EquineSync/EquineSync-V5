@@ -14,7 +14,7 @@ const receipt=(body,action)=>({request_id:body.request_id,adapter:'trainer_finan
 const initialForm={agreement_id:'agreement',agreement_version:'1',service_from:'2026-11-01',service_through:'2026-11-30',due_date:'2026-11-30'};
 async function ready(){
  const r=render(<TrainerFinancialOperations workspace={workspace}/>);fireEvent.change(screen.getByLabelText('Program'),{target:{value:'program'}});
- await screen.findByText('Save unsent program invoice draft');
+ await screen.findByText('Save Unsent Program Invoice Draft');
  fireEvent.change(screen.getByLabelText('Accepted agreement version'),{target:{value:'agreement:1'}});
  for(const [label,value] of [['Service period begins','2026-11-01'],['Service period ends','2026-11-30'],['Due date','2026-11-30']])fireEvent.change(screen.getByLabelText(label),{target:{value}});
  fireEvent.click(screen.getByLabelText('I reviewed the selected source, current version and details for this action.'));return r;
@@ -25,17 +25,17 @@ beforeEach(()=>{
  api.post.mockImplementation((path,body)=>{const action=path.split('/').at(-1);if(action==='draft')mockDrafts=[draft];return Promise.resolve({data:receipt(body,action)});});
 });
 test('saving the actual program draft calls only draft after preserving exact raw input',async()=>{
- await ready();fireEvent.click(screen.getByText('Save unsent program invoice draft'));
+ await ready();fireEvent.click(screen.getByText('Save Unsent Program Invoice Draft'));
  await screen.findByText(/Unsent draft — no payer notification/);
  expect(api.post).toHaveBeenCalledTimes(1);expect(api.post.mock.calls[0][0]).toBe('/editor-commands/trainer_financial_operations/draft');
  expect(mockPreserve.mock.calls[0][0].form).toMatchObject(initialForm);expect(mockPreserve.mock.calls[0][0].pendingCreate.action).toBe('draft');
  expect(mockPreserve.mock.invocationCallOrder[0]).toBeLessThan(api.post.mock.invocationCallOrder[0]);
  expect(screen.getByLabelText('Service period begins')).toHaveValue('2026-11-01');
- expect(screen.queryByText('Issue reviewed draft and notify adult payer')).not.toBeInTheDocument();
+ expect(screen.queryByText('Issue Reviewed Draft and Notify Adult Payer')).not.toBeInTheDocument();
 });
 test('saved draft issuance requires its own fresh approval and exact target/version',async()=>{
- mockDrafts=[draft];await ready();fireEvent.click(screen.getByText('Review this draft for issuance'));
- const action=screen.getByText('Issue reviewed draft and notify adult payer');expect(action).toBeDisabled();
+ mockDrafts=[draft];await ready();fireEvent.click(screen.getByText('Review This Draft for Issuance'));
+ const action=screen.getByText('Issue Reviewed Draft and Notify Adult Payer');expect(action).toBeDisabled();
  // Ordinary form confirmation cannot stand in for the saved draft's issue approval.
  fireEvent.click(screen.getByLabelText('I reviewed the selected source, current version and details for this action.'));expect(action).toBeDisabled();
  fireEvent.click(screen.getByLabelText('I reviewed this saved draft and separately approve issuance and payer notification.'));
@@ -44,9 +44,9 @@ test('saved draft issuance requires its own fresh approval and exact target/vers
  expect(api.post.mock.calls[0][1].data).toEqual({target_id:draft.id,payload:{request_id:'replaced-by-command',program_id:'program',expected_version:1,expected_source_hash:draft.source_hash,confirmed:true}});
 });
 test('unknown draft acknowledgment holds exact identity and receipt check uses GET only',async()=>{
- api.post.mockRejectedValue(new Error('reply lost'));await ready();fireEvent.click(screen.getByText('Save unsent program invoice draft'));
- const check=await screen.findByText('Check saved action');const pending=mockValue.pendingCreate;
- expect(screen.getByText('Save unsent program invoice draft')).toBeDisabled();
+ api.post.mockRejectedValue(new Error('reply lost'));await ready();fireEvent.click(screen.getByText('Save Unsent Program Invoice Draft'));
+ const check=await screen.findByText('Check Saved Action');const pending=mockValue.pendingCreate;
+ expect(screen.getByText('Save Unsent Program Invoice Draft')).toBeDisabled();
  api.get.mockImplementation(path=>path.endsWith(pending.request_id)?Promise.resolve({data:{request_id:pending.request_id,adapter:'trainer_financial_operations',action:'draft',state:'pending',message:'held'}}):Promise.resolve({data:[]}));
  fireEvent.click(check);await waitFor(()=>expect(screen.getByRole('alert')).toHaveTextContent('awaiting a verified receipt'));
  expect(api.post).toHaveBeenCalledTimes(1);expect(mockValue.pendingCreate).toEqual(pending);
@@ -54,21 +54,21 @@ test('unknown draft acknowledgment holds exact identity and receipt check uses G
 test('restored pending issue retains original receipt key and no approval',async()=>{
  mockDrafts=[draft];await ready();
  act(()=>mockRestore({form:initialForm,baseVersion:'source-v1',pendingCreate:{request_id:'original-issue-id',action:'issue_draft',state:'unknown'}}));
- expect(screen.getByText('Check saved action')).toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
- expect(screen.queryByText('Issue reviewed draft and notify adult payer')).not.toBeInTheDocument();
+ expect(screen.getByText('Check Saved Action')).toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
+ expect(screen.queryByText('Issue Reviewed Draft and Notify Adult Payer')).not.toBeInTheDocument();
  expect(screen.getByLabelText('I reviewed the selected source, current version and details for this action.')).not.toBeChecked();
 });
 test('draft-only or stale source has no enabled issuance action',async()=>{
  mockDrafts=[{...draft,can_issue:false,current_source_status:'requires_review'}];await ready();
- expect(screen.getByText('Review this draft for issuance')).toBeDisabled();expect(api.post).not.toHaveBeenCalled();
+ expect(screen.getByText('Review This Draft for Issuance')).toBeDisabled();expect(api.post).not.toHaveBeenCalled();
 });
 test('current read-only operator is not offered a save-draft action',async()=>{
  mockCanSave=false;mockUser={...mockUser,id:'staff',role:'groom'};render(<TrainerFinancialOperations workspace={workspace}/>);
  fireEvent.change(screen.getByLabelText('Program'),{target:{value:'program'}});await screen.findByText('Saved Drafts');
- expect(screen.queryByText('Save unsent program invoice draft')).not.toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
+ expect(screen.queryByText('Save Unsent Program Invoice Draft')).not.toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
 });
 test('program context change fences a late save acknowledgment',async()=>{
- let resolve;api.post.mockImplementation(()=>new Promise(done=>{resolve=done;}));await ready();fireEvent.click(screen.getByText('Save unsent program invoice draft'));
+ let resolve;api.post.mockImplementation(()=>new Promise(done=>{resolve=done;}));await ready();fireEvent.click(screen.getByText('Save Unsent Program Invoice Draft'));
  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));const first=api.post.mock.calls[0][1];
  fireEvent.change(screen.getByLabelText('Program'),{target:{value:''}});
  await act(async()=>resolve({data:receipt(first,'draft')}));
@@ -85,7 +85,7 @@ test('same-price same-period drafts expose exact saved parties and source before
  expect(card.getByText('Saved beneficiary: horse horse-2 · Current horse label (agreement version name)')).toBeInTheDocument();
  expect(card.getByText('Accepted agreement: agreement-2 · version 3')).toBeInTheDocument();
  expect(screen.getByText('Saved payer: payer-1')).toBeInTheDocument();
- fireEvent.click(card.getByText('Review this draft for issuance'));
+ fireEvent.click(card.getByText('Review This Draft for Issuance'));
  const review=within(screen.getByRole('region',{name:'Saved draft issuance review'}));
  expect(review.getByText('Saved payer: payer-2 · Current payer label (current directory name)')).toBeInTheDocument();
  expect(review.getByText('Saved beneficiary: horse horse-2 · Current horse label (agreement version name)')).toBeInTheDocument();
@@ -93,7 +93,7 @@ test('same-price same-period drafts expose exact saved parties and source before
  expect(review.getByText('Source reference: Second accepted terms')).toBeInTheDocument();
  expect(review.queryByText(/payer-1/)).not.toBeInTheDocument();
  fireEvent.click(review.getByLabelText('I reviewed this saved draft and separately approve issuance and payer notification.'));
- fireEvent.click(review.getByText('Issue reviewed draft and notify adult payer'));
+ fireEvent.click(review.getByText('Issue Reviewed Draft and Notify Adult Payer'));
  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
  expect(api.post.mock.calls[0][1].data).toEqual({target_id:second.id,payload:{request_id:'replaced-by-command',program_id:'program',expected_version:1,expected_source_hash:second.source_hash,confirmed:true}});
 });

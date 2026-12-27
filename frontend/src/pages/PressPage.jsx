@@ -11,21 +11,25 @@ import { MarketingShell, PageIntro } from "./Landing";
 const H2 = ({ children }) => <h2 className="es-hero text-3xl md:text-4xl text-equine-charcoal">{children}</h2>;
 
 function CopyAbout() {
-  const [copied, setCopied] = useState(false);
+  const [result, setResult] = useState(null); // "copied" or "failed"
+  const copied = result === "copied";
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(PRESS.about.text);
-      setCopied(true);
+      setResult("copied");
     } catch {
-      setCopied(false);
+      setResult("failed");
     }
   };
   if (!navigator.clipboard) return null;
   return (
-    <button type="button" onClick={copy} className={`${BUTTON_OUTLINE} mt-6 px-5 py-2.5 text-base`} data-testid="press-copy-about">
-      {copied ? <Check className="w-4 h-4" aria-hidden="true" /> : <Copy className="w-4 h-4" aria-hidden="true" />}
-      {copied ? "Copied" : "Copy Text"}
-    </button>
+    <>
+      <button type="button" onClick={copy} className={`${BUTTON_OUTLINE} mt-6 px-5 py-2.5 text-base`} data-testid="press-copy-about">
+        {copied ? <Check className="w-4 h-4" aria-hidden="true" /> : <Copy className="w-4 h-4" aria-hidden="true" />}
+        {copied ? "Copied" : "Copy Text"}
+      </button>
+      {result === "failed" && <p role="alert" className="mt-3 text-[15px]">Couldn't copy. Select the text above instead.</p>}
+    </>
   );
 }
 
