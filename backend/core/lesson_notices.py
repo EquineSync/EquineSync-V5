@@ -2,7 +2,8 @@
 
 When a lesson is booked, cancelled, completed or stopped, the rider (a minor's guardians, by the one minors policy
 every message follows) and the trainer are told; a safety stop also tells barn management. Undoing a completion
-sends one short correction to whoever was told it was completed and may still be told, and nothing when no one was.
+sends one short correction to whoever was told it was completed and may still be told (a 13 to 17 rider only
+beside a guardian), and nothing when no one was.
 
 **Owed with the effect.** Each operation records what it owes on the lesson in the same write as its effect
 (``notice_outbox``: ``{"op", "ref", "by", "at"}``, nothing about any recipient), so a notice is owed exactly when the
@@ -307,8 +308,9 @@ async def booked_audience(db, lesson: Dict[str, Any], by: Optional[str]):
 
 
 async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
-    """Send what a lesson owes. Returns counts: sent, skipped, failed, owed (entries left)."""
-    from core import audit
+    """Send what a lesson owes. Returns counts: sent, skipped (withheld, or held by the inbox), failed, owed (entries
+    left)."""
+    from core import audit, in_app_notices
     from core.barn_clock import barn_zone
     from core.safeguarding import record_case_row
     counts = {"sent": 0, "skipped": 0, "failed": 0, "owed": 0}
@@ -327,25 +329,45 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
         sent: Dict[str, str] = {}
         skipped: Dict[str, Tuple[str, str]] = {}
         failed = False
-        for user, (role, reason) in audience.items():
+        guardians = {uid for uid, (its_role, _) in audience.items() if its_role == "guardian"}
+        knows = {owed.get("by")}  # a guardian who made the change knows of it
+        if op == "updated":
+            # A correction's audience comes from its record. It names no guardian who wasn't told of the completion, and
+            # can name one who isn't the rider's guardian any more: as the person undoing it, they don't count as one.
+            family, _, unread, _ = await _rider_audience(db, lesson)
+            uncertain = uncertain or unread
+            guardians |= {uid for uid, (its_role, _) in family.items() if its_role == "guardian"}
+            knows &= {uid for uid, (_, why) in family.items() if why is None}
+        # The rider last: their notice needs to know which guardians this delivery told, and a correction's audience
+        # comes in its stored record's order, which can put the rider first.
+        for user, (role, reason) in sorted(audience.items(), key=lambda person: person[1][0] == "rider"):
             if reason is not None:
                 skipped[user] = (role, reason)
                 continue
             notice = _recipient_notice(lesson, owed, user, role, name, when)
             try:
-                if op == "booked" and lesson.get("group_waitlist_entry_id"):
-                    from core import in_app_notices
-                    notified = {uid for uid, sent_role in sent.items() if sent_role == "guardian"}
-                    if (role == "rider" and not notified and any(r == "guardian" for r, _ in audience.values())
-                            and not await _adult_rider(db, lesson)):
+                if role == "rider":
+                    told = set(sent) | knows
+                    # A minor is never told alone (canon §27). _rider_audience answers for the other notices, but a
+                    # correction's readers come from the stored record, and a place's guardian can lose the app since.
+                    if ((op == "updated" or (op == "booked" and lesson.get("group_waitlist_entry_id")))
+                            and not guardians & told and not await _adult_rider(db, lesson)):
                         skipped[user] = (role, "no_guardian_copy")
                         continue
-                    result = await _write(db, notice, notified_guardians=notified)
-                    if in_app_notices.outcome(result) is not None:
-                        skipped[user] = (role, "recipient_routed_or_held")
-                        continue
+                    # The inbox's minors' policy follows the lesson rule: a guardian told above gets no copy of the
+                    # rider's notice as well, and one the rule left out gets none at all. With no guardian to tell, it is
+                    # held. The usual copy still goes to a guardian this delivery wrote to whose own notice the inbox
+                    # didn't give them, and to one the rule has no answer for (only another barn's record names them, say).
+                    # Whoever made the change gets no copy of it, and isn't in ``sent``: a correction isn't owed to them.
+                    held = {uid for uid, (_, why) in skipped.items() if why == "recipient_routed_or_held"}
+                    aware, left_out = told | {owed.get("by")}, guardians - told - held
+                    with in_app_notices.told_already(aware), in_app_notices.excluding_guardians(left_out):
+                        result = await _write(db, notice)
                 else:
-                    await _write(db, notice)
+                    result = await _write(db, notice)
+                if in_app_notices.outcome(result) is not None:
+                    skipped[user] = (role, "recipient_routed_or_held")
+                    continue
                 sent[user] = role
             except Exception:
                 logger.exception("lesson %s: %s notice to a recipient not written; it stays owed", lesson_id, op)
