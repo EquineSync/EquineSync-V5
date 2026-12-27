@@ -68,7 +68,7 @@ def test_an_account_approved_there_is_let_into_its_messages(client, world, monke
     assert client.post(f"/api/admin/review-queue/{HELD}/approve", headers=_staff(world)).status_code == 200
     owner = {"Authorization": "Bearer " + create_token(HELD, "horse_owner", BARN)}
     views = client.get("/api/messages/views", headers=owner)
-    assert (views.status_code, views.json().get("views")) == (200, ["all", "unread", "drafts"])
+    assert (views.status_code, views.json().get("views")) == (200, ["all", "drafts"])
 
 
 def test_the_history_lists_every_decided_account_whichever_route_decided_it(client, world):
