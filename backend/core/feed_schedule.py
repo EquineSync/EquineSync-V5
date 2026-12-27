@@ -482,7 +482,6 @@ async def _fill_horse(db, row: Dict[str, Any], *, meal: Dict[str, Any], amounts:
     # A template with its own amount keeps it; one that names another feed, or none (a horse taken off it), gets none.
     filled = {f: v for f, v in amounts.items()
               if payload.get(_type_of(f)) == meal.get(_type_of(f)) and set_amount(payload.get(f)) is None}
-    current = row
     revisions = care_recurrence.enabled()
     if filled:
         after = {**payload, **filled}
@@ -498,9 +497,10 @@ async def _fill_horse(db, row: Dict[str, Any], *, meal: Dict[str, Any], amounts:
         if written.matched_count != 1:
             raise FieldConflict()           # changed since it was read: `_fill_horse_as_it_is` reads it again
         progress["task_templates_updated"] += 1
-        current = await db.task_templates.find_one(key, {"_id": 0})
-    if not current or not current.get("active"):
-        return                              # switched off: no feedings; switching it on makes them with the amount
+    # Read again just before the feedings, written or not, so they take the template as it is now.
+    current = await db.task_templates.find_one(key, {"_id": 0})
+    if not current or not current.get("active") or _care_marked(current):
+        return    # switched off: no feedings, and switching it on makes them with the amount; or a care instruction's
     tpl, revision = current.get("payload_defaults") or {}, int(current.get("revision") or 0)
     now = iso(now_utc())
     # Not yet due as Today shows it: its window has not opened (task_engine `_derive_status`), or, a feeding with no
@@ -508,8 +508,8 @@ async def _fill_horse(db, row: Dict[str, Any], *, meal: Dict[str, Any], amounts:
     not_yet_due = {"$or": [{"window_start": {"$gt": now}}, {"window_start": None, "scheduled_at": {"$gt": now}}]}
     for field in amounts:
         kind = _type_of(field)
-        if not tpl.get(kind) or set_amount(tpl.get(field)) is None:
-            continue
+        if not tpl.get(kind) or set_amount(tpl.get(field)) is None or tpl.get(field) != amounts[field]:
+            continue    # only the amount this save carries: a horse with its own amount keeps its feedings as made
         # A feeding not yet due (still scheduled, its window not yet open) that names this feed and has no amount for
         # it takes the amount where it is, moved or not. One with its own amount, another feed, already due or done
         # keeps what it has, and the rest of every feeding, a person's change included, is left as it is.

@@ -175,10 +175,10 @@ const CrudStep = ({ kind, onAnyChange }) => {
     return Object.fromEntries(cfg.amounts(it).filter(([key]) => carried[key] != null).map(([key]) => [key, String(carried[key])]));
   };
   const openAmount = (it) => {
-    setAmountFor(it.id); setAmountError("");
+    setAmountFor(it.id); setAmountError(""); amountRefocus.current = false;
     setAmountForm(carriedAmounts(it));
   };
-  const closeAmount = (it) => { amountReturn.current = [`${kind}-add-amount-${it.id}`, `${kind}-remove-${it.id}`]; setAmountFor(null); };
+  const closeAmount = (it) => { amountReturn.current = [`${kind}-add-amount-${it.id}`, `${kind}-remove-${it.id}`]; amountRefocus.current = false; setAmountFor(null); };
   const amountReady = (it) => cfg.amounts(it).some(([key]) => String(amountForm[key] ?? "").trim());
   const saveAmount = async (e, it) => {
     e.preventDefault();

@@ -25,7 +25,7 @@ if str(BACKEND) not in sys.path:
 from core import care_recurrence  # noqa: E402
 from core import feed_schedule as fs  # noqa: E402
 from core.helpers import iso, now_utc  # noqa: E402
-from task_engine import TaskEngine  # noqa: E402
+from task_engine import TaskEngine, parse_iso  # noqa: E402
 from routes.horse_feed import build_router as build_feed_router  # noqa: E402
 from routes.onboarding import build_router as build_onboarding_router  # noqa: E402
 from tests.test_community_help import BARN, GROOM, MANAGER, TRAINER, _DB  # noqa: E402
@@ -642,9 +642,12 @@ def _not_yet_due(task, now):
 
 
 def _move(task, when):
-    """As PATCH /tasks moves one occurrence: it keeps the time the series gave it as its key."""
+    """As PATCH /tasks moves one occurrence: it keeps the time the series gave it as its key, and its window moves."""
     task[care_recurrence.KEY_FIELD] = task.get(care_recurrence.KEY_FIELD) or task["scheduled_at"]
-    task.update({care_recurrence.EXCEPTION_FIELD: True, "scheduled_at": when})
+    at = parse_iso(when)
+    task.update({care_recurrence.EXCEPTION_FIELD: True, "scheduled_at": when,
+                 "window_start": iso(at - timedelta(minutes=int(task.get("window_minutes_before", 30) or 30))),
+                 "window_end": iso(at + timedelta(minutes=int(task.get("window_minutes_after", 120) or 120)))})
 
 
 def test_a_feeding_done_while_this_save_runs_is_not_changed_and_the_save_finishes(monkeypatch):
@@ -980,3 +983,108 @@ def test_a_feeding_with_no_window_is_due_at_its_time(monkeypatch):
 
     rows = {t["id"]: t for t in db.tasks.rows}
     assert (rows["ahead"]["payload"]["hay_lbs"], rows["passed"]["payload"]["hay_lbs"]) == (5, None)
+
+
+def _feeding(db, horse_id, tid, when):
+    """One more feeding of the horse's template, at `when`, with its window, as the series makes one."""
+    base = copy.deepcopy(_tasks(db, horse_id)[0])
+    base.update({"id": tid, "scheduled_at": iso(when), "window_start": iso(when - timedelta(minutes=30)),
+                 "window_end": iso(when + timedelta(minutes=120))})
+    db.tasks.rows.append(base)
+    return base
+
+
+def test_a_feeding_moved_out_of_its_opened_window_to_a_later_time_takes_the_amount(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    at = now_utc()
+    _move(_feeding(db, "horse-1", "later", at + timedelta(minutes=10)), iso(at + timedelta(hours=3)))
+
+    assert _add(client, hay_lbs=5).status_code == 200
+
+    assert next(t for t in db.tasks.rows if t["id"] == "later")["payload"]["hay_lbs"] == 5
+
+
+def test_a_feeding_moved_into_an_opened_window_keeps_what_it_has(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    at = now_utc()
+    _move(_feeding(db, "horse-1", "sooner", at + timedelta(hours=5)), iso(at + timedelta(minutes=10)))
+
+    assert _add(client, hay_lbs=5).status_code == 200
+
+    assert next(t for t in db.tasks.rows if t["id"] == "sooner")["payload"]["hay_lbs"] is None
+
+
+def test_feedings_take_the_template_as_it_is_now_not_as_this_save_first_read_it(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    monkeypatch.setattr(care_recurrence, "enabled", lambda: True)
+    template = _template(db, "horse-1")
+    template.update({"revision": 4, "payload_defaults": {**template["payload_defaults"], "hay_lbs": 5},
+                     "description": "5 lb Timothy"})   # a save that stopped wrote it; a later edit made revision 4
+    _meal(db)[MARK] = {"hay_lbs": 5}
+    templates, find = db.task_templates, db.task_templates.find
+
+    def read_before_the_edit(query=None, projection=None):
+        cursor = find(query, projection)
+        cursor.rows = [{**r, "revision": 3} for r in cursor.rows]
+        return cursor
+    monkeypatch.setattr(templates, "find", read_before_the_edit)
+    now = iso(now_utc())
+
+    assert _add(client, hay_lbs=5).status_code == 200
+
+    assert all((t["payload"]["hay_lbs"], t[care_recurrence.REVISION_FIELD]) == (5, 4)
+               for t in _tasks(db, "horse-1") if _not_yet_due(t, now))
+
+
+def test_a_horse_template_a_care_instruction_took_after_this_save_read_it_keeps_its_feedings(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    template = _template(db, "horse-1")
+    template.update({"payload_defaults": {**template["payload_defaults"], "hay_lbs": 5}, "description": "5 lb Timothy",
+                     "care_instruction_binding_id": "binding-1"})   # a save that stopped wrote it; then it was bound
+    _meal(db)[MARK] = {"hay_lbs": 5}
+    templates, find, find_one = db.task_templates, db.task_templates.find, db.task_templates.find_one
+
+    def read_before_it_was_taken(query=None, projection=None):
+        cursor = find(query, projection)
+        cursor.rows = [{k: v for k, v in r.items() if k != "care_instruction_binding_id"} for r in cursor.rows]
+        return cursor
+
+    async def held_before_it_was_taken(query, projection=None, **options):
+        if (query or {}).get("care_instruction_binding_id") == {"$exists": True}:
+            return None   # the hold at the start read it before it was bound
+        return await find_one(query, projection, **options)
+    monkeypatch.setattr(templates, "find", read_before_it_was_taken)
+    monkeypatch.setattr(templates, "find_one", held_before_it_was_taken)
+    now = iso(now_utc())
+
+    assert _add(client, hay_lbs=5).status_code == 200
+
+    assert all(t["payload"]["hay_lbs"] is None for t in _tasks(db, "horse-1") if _not_yet_due(t, now))
+
+
+def test_a_horse_with_its_own_amount_keeps_its_feedings_as_they_were_made(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    template = _template(db, "horse-1")
+    template["payload_defaults"]["hay_lbs"] = 7   # set for this horse on its own
+    at = now_utc()
+    _move(_feeding(db, "horse-1", "moved", at + timedelta(hours=5)), iso(at + timedelta(hours=7)))   # left as moved
+
+    assert _add(client, hay_lbs=5).status_code == 200
+
+    assert template["payload_defaults"]["hay_lbs"] == 7
+    assert next(t for t in db.tasks.rows if t["id"] == "moved")["payload"]["hay_lbs"] is None
