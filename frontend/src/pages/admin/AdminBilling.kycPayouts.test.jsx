@@ -78,7 +78,8 @@ test("reading an account again sends the reason, says what changed and reloads t
   await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
   const loads = api.get.mock.calls.filter(([url]) => url === "/admin/billing/kyc/accounts/individual/u1").length;
   await userEvent.click(submit);
-  expect(api.post).toHaveBeenCalledWith("/admin/billing/kyc/accounts/individual/u1/resync", { reason: "Webhook lost" });
+  expect(api.post).toHaveBeenCalledWith("/admin/billing/kyc/accounts/individual/u1/resync", { reason: "Webhook lost" },
+    { headers: { "Idempotency-Key": expect.stringMatching(/^kyc-resync-/) } });
   expect((await screen.findByTestId("admin-billing-kyc-resync-result")).textContent).toBe("When Stripe was read, this account went from pending_verification to eligible.");
   await screen.findByTestId("admin-billing-kyc-detail");
   expect(api.get.mock.calls.filter(([url]) => url === "/admin/billing/kyc/accounts/individual/u1").length).toBe(loads + 1);
@@ -93,6 +94,166 @@ test("a step-up request or Stripe's refusal is said plainly and nothing is claim
   api.post.mockRejectedValueOnce({ response: { status: 502, data: { detail: "Stripe could not be read; nothing was changed. Try again." } } });
   await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
   expect(await screen.findByText("Stripe could not be read; nothing was changed. Try again.")).toBeInTheDocument();
+});
+
+// The runner's own sentences (backend/core/admin_action_claims.py), as the server sends them.
+const RUNNER = {
+  in_progress: [409, { code: "admin_action_in_progress", message: "Another attempt may be applying this action. Repeat it with the same Idempotency-Key in a moment; it will not be applied twice." }],
+  unresolved: [409, { code: "admin_action_unresolved", message: "This action may already have run and its result could not be confirmed, so it is not run again automatically. Check the current state; to run it again, send a new Idempotency-Key." }],
+  stopped: [503, { code: "admin_action_uncertain", audit_outcome: "uncertain", message: "This action started and its result could not be confirmed, so some of it may have been applied. Repeat it with the same Idempotency-Key: it is not run again, and it answers with the result if that was saved. If it was not, check the current state and send a new key to run it again." }],
+  done: [503, { code: "admin_action_uncertain", audit_outcome: "success", audit_outcome_recorded: true, message: "The account's status was refreshed from Stripe. Only its closing record couldn't be saved. It is done: don't run it again." }],
+  store: [503, { code: "admin_action_store_unavailable", message: "The action record could not be read or saved, so this request applied nothing. An earlier attempt may have been applied: repeat it with the same Idempotency-Key, not a new one." }],
+  not_applied: [409, { code: "admin_action_not_applied", message: "Not applied. A later action on this record was saved first. Review the current record; to apply this one, send a new key." }],
+  mismatch: [409, { code: "admin_action_mismatch", message: "This Idempotency-Key belongs to a different request. Use a new key." }],
+  changed: [409, { code: "admin_action_target_changed", message: "This account changed while Stripe was being read (a Stripe update, or a hold, lift or review); nothing was changed. Open it again to see the latest." }],
+  key_required: [428, { code: "admin_action_key_required", message: "Send this action with an Idempotency-Key header that names it; repeat the same key to confirm it after a lost answer. Nothing was applied." }],
+  key_invalid: [422, { code: "admin_action_key_invalid", message: "Idempotency-Key must be 6 to 128 letters, digits, '-' or '_'." }],
+};
+const runnerRefusal = (name) => ({ response: { status: RUNNER[name][0], data: { detail: RUNNER[name][1] } } });
+const SAID = {
+  in_progress: "This account may still be being read again. Press Read again in a moment: it won't run twice.",
+  unresolved: "This account may already have been read again, and the result couldn't be confirmed. Check its status. To read it again, press Read again.",
+  stopped: "This account may have been read again, and the result couldn't be confirmed. Check its status, then press Read again to confirm it: it won't run twice.",
+  done: RUNNER.done[1].message,
+  store: "The record of this action couldn't be read or saved, so this try changed nothing. Wait a minute, then press Read again.",
+  not_applied: "Nothing was changed. To read the account from Stripe, press Read again.",
+  mismatch: "Nothing was changed. To read the account from Stripe, press Read again.",
+  changed: RUNNER.changed[1].message,
+  key_required: "Nothing was changed. To read the account from Stripe, press Read again.",
+  key_invalid: "Nothing was changed. To read the account from Stripe, press Read again.",
+};
+const accountReads = () => api.get.mock.calls.filter(([url]) => url === "/admin/billing/kyc/accounts/individual/u1").length;
+const readAgain = async (error) => {
+  api.post.mockReset();
+  api.post.mockRejectedValueOnce(error);
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+};
+
+// The person has a button, not a key: no answer of the runner tells them what to do with one. After an answer that may
+// have changed the account, the account is read again.
+test.each(Object.keys(RUNNER))("the runner's answer %s is said in terms of the button", async (name) => {
+  await openAccount({ ...detail, resync_enabled: true });
+  const reads = accountReads();
+  await readAgain(runnerRefusal(name));
+  await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent).toBe(SAID[name]));
+  expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent).not.toMatch(/idempotency|\bkey\b/i);
+  await screen.findByTestId("admin-billing-kyc-detail");
+  expect(accountReads()).toBe(reads + (["unresolved", "stopped", "done"].includes(name) ? 1 : 0));
+});
+
+test("a resync that is done keeps its sentence while the account is read again, and when that read fails", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  api.get.mockImplementation((url) => (url === "/admin/billing/kyc/accounts" ? Promise.resolve({ data: roster }) : refused()));
+  await readAgain(runnerRefusal("done"));
+  expect(await screen.findByTestId("admin-billing-kyc-detail-error")).toBeInTheDocument();
+  expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent).toBe(SAID.done);
+});
+
+test("an unconfirmed try says who can check it once the form is no longer offered", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/admin/billing/kyc/accounts" ? roster : { ...detail, resync_enabled: false } }));
+  await readAgain(runnerRefusal("stopped"));
+  await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent)
+    .toBe(`${SAID.stopped} You can't read accounts again from here now, so ask someone who can to check this one.`));
+  expect(screen.queryByTestId("admin-billing-kyc-resync")).not.toBeInTheDocument();
+});
+
+// Decision 3 (17 Dec 2026): the server runs one resync once per key, so a retry sends the same key and the same reason
+// until the server answers for it: with a result, or with a 409 other than "still running". A 403 or a 429 keeps the
+// key; a new reason starts a new resync. So does the next press after such a 409.
+test("a retry after the record could not be saved sends the same key, and a refusal or a new reason a new one", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  const keyOf = (n) => api.post.mock.calls[n][2].headers["Idempotency-Key"];
+  const blocked = "The account's status wasn't refreshed from Stripe, because we couldn't record the action. Nothing was changed. Wait a minute and try once more. If it is refused again, stop: the audit notice at the top of the Admin Portal shows recent audit failures.";
+  api.post.mockReset();
+  api.post.mockRejectedValueOnce({ response: { status: 503, data: { detail: { code: "audit_unavailable", message: blocked } } } });
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  expect(await screen.findByTestId("admin-billing-kyc-resync-notice")).toHaveTextContent(blocked);
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "admin_action_target_changed",
+    message: "This account changed while Stripe was being read (a Stripe update, or a hold, lift or review); nothing was changed. Open it again to see the latest." } } } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  expect(await screen.findByText(/a hold, lift or review\); nothing was changed\. Open it again/)).toBeInTheDocument();
+  expect(keyOf(1)).toBe(keyOf(0));
+  api.post.mockRejectedValueOnce({ response: { status: 503, data: { detail: { code: "audit_unavailable", message: blocked } } } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  expect(keyOf(2)).not.toBe(keyOf(1));
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), " again");
+  api.post.mockResolvedValueOnce({ data: { changed: false, previous_status: "eligible", status: "eligible",
+    notice: "The account's status was refreshed from Stripe. Only its closing record couldn't be saved. It is done: don't run it again." } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  expect(keyOf(3)).not.toBe(keyOf(2));
+  expect(api.post.mock.calls[3][1]).toEqual({ reason: "Webhook lost again" });
+  expect((await screen.findByTestId("admin-billing-kyc-resync-result")).textContent).toBe(
+    "When Stripe was read, this account's status stayed eligible. The account's status was refreshed from Stripe. Only its closing record couldn't be saved. It is done: don't run it again.");
+});
+
+test("a lost answer is not said to have changed nothing, and its retry sends the same key", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  api.post.mockReset();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  const notice = await screen.findByTestId("admin-billing-kyc-resync-notice");
+  expect(notice.textContent).toBe("The answer didn't arrive, so it isn't known yet whether the account was read again. "
+    + "Press Read again: it won't run twice.");
+  api.post.mockResolvedValueOnce({ data: { changed: false, previous_status: "eligible", status: "eligible" } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][2].headers["Idempotency-Key"]).toBe(api.post.mock.calls[0][2].headers["Idempotency-Key"]);
+});
+
+test("after a lost answer, a refusal before the resync keeps the key and says the earlier try is not confirmed", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  const keyOf = (n) => api.post.mock.calls[n][2].headers["Idempotency-Key"];
+  const press = async (error, words) => {
+    api.post.mockRejectedValueOnce(error);
+    await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+    await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent).toBe(words));
+  };
+  const refused = (status, detailBody) => ({ response: { status, data: { detail: detailBody } } });
+  const earlier = "Your earlier try is not confirmed yet: press Read again, and it won't run twice.";
+  const stepUp = { response: { status: 403, headers: { "x-privileged-session": "step_up_required" }, data: { detail: "Privileged session refused." } } };
+  const code = "Enter your authenticator code in the box that opened, then press Read again.";
+  api.post.mockReset();
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  await press(stepUp, `${code} Nothing was read yet.`);
+  await press(new Error("Network Error"), "The answer didn't arrive, so it isn't known yet whether the account was read again. "
+    + "Press Read again: it won't run twice.");
+  await press(stepUp, `${code} ${earlier}`);
+  await press(refused(429, "Too many requests."), `Too many requests. ${earlier}`);
+  await press(Object.assign(new Error("The signed-in session changed in another tab."), { notSent: true }),
+    `The signed-in session changed in another tab. ${earlier}`);
+  await press(runnerRefusal("store"), `${SAID.store} ${earlier}`);
+  await press(runnerRefusal("in_progress"), SAID.in_progress);
+  await press(runnerRefusal("unresolved"), SAID.unresolved);
+  await screen.findByTestId("admin-billing-kyc-resync-submit");  // the account was read again
+  expect([1, 2, 3, 4, 5, 6, 7].map(keyOf)).toEqual(Array(7).fill(keyOf(0)));
+  await press(stepUp, `${code} Nothing was read yet.`);  // the server answered for that key: this is a new resync
+  expect(keyOf(8)).not.toBe(keyOf(0));
+});
+
+test("a lost try keeps its reason and its key when the account is left and opened again", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  api.post.mockReset();
+  api.post.mockRejectedValueOnce({ response: { status: 408, data: {} } });
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  await screen.findByText(/isn't known yet/);
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-open-u1"));
+  const reason = await screen.findByTestId("admin-billing-kyc-resync-reason");
+  await userEvent.type(reason, " again");
+  expect(reason).toHaveValue("Webhook lost");  // another reason would be another resync
+  expect(screen.getByText(/isn't known yet/)).toBeInTheDocument();
+  api.post.mockRejectedValueOnce({ response: { status: 502, data: { detail: "Stripe could not be read; nothing was changed. Try again." } } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent)
+    .toBe("Stripe could not be read; nothing was changed. Try again."));  // answered: the earlier try changed nothing
+  expect(api.post.mock.calls[1][2].headers["Idempotency-Key"]).toBe(api.post.mock.calls[0][2].headers["Idempotency-Key"]);
+  await userEvent.type(reason, " again");
+  expect(reason).toHaveValue("Webhook lost again");
 });
 
 test("opening another account starts the read-again form afresh", async () => {

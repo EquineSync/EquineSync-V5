@@ -25,6 +25,8 @@ Step 1c: a person's own documents (``kind`` "person", the only ones with a ``use
 (``export_view``) and are removed when their account is deleted (core/account_lifecycle). Every document, a person's
 or a barn's, is removed by the retention job 90 days after the ``day`` it counts (core/retention,
 ASSISTANT_COUNT_RETENTION_DAYS).
+
+Step 1d: ``remaining`` reads what a person may still ask today without reserving anything, for the chat screen.
 """
 from __future__ import annotations
 
@@ -202,6 +204,26 @@ async def reserve(db, *, user_id: str, barn_id: str) -> Reservation:
         raise DailyLimit("barn", resets)
     left = min(PERSON_DAILY - person["questions"], BARN_DAILY - barn["questions"])
     return Reservation(person=mine, barn=barns, day=day, questions_left=max(left, 0), resets_at=resets)
+
+
+@dataclass(frozen=True)
+class Remaining:
+    questions_left: int
+    resets_at: str
+
+
+async def remaining(db, *, user_id: str, barn_id: str) -> Remaining:
+    """What this person may still ask in this barn today (UTC), read and never reserved (step 1d, the chat screen's
+    availability): the smaller of what is left of the person's day and of the barn's, never below 0; a day with no
+    document has all of it. The same number ``reserve`` answers after a question, read before one. Questions in
+    flight are counted, as reserve counts them; a question answered with nothing billed is given back by then."""
+    now = now_utc()
+    day = day_of(now)
+    mine, barns = person_key(user_id, day), barn_key(barn_id, day)
+    rows = await db[COLLECTION].find({"id": {"$in": [mine, barns]}}, {"_id": 0, "id": 1, "questions": 1}).to_list(2)
+    used = {row["id"]: int(row.get("questions") or 0) for row in rows}
+    left = min(PERSON_DAILY - used.get(mine, 0), BARN_DAILY - used.get(barns, 0))
+    return Remaining(questions_left=max(left, 0), resets_at=resets_at(now))
 
 
 async def release(db, reservation: Reservation) -> None:

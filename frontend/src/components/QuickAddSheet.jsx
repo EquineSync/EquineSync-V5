@@ -9,6 +9,11 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { quickAddRecoveryAdapter } from "../lib/recoveryAdapters";
+import { browserOffline } from "../lib/saveOutcome";
+
+// A queued save (an incident report) is either sent now or waits on this device for the connection.
+const QUEUED_ONLINE = "Saved. Sending now.";
+const QUEUED_OFFLINE = "Saved on this device. It will be sent when the connection returns.";
 
 /**
  * Shallow-equal for primitive object comparisons — used to gate the
@@ -209,7 +214,8 @@ function QuickAddEditor({
         await recovery.complete();
         if(!current())return false;
         setForm({ ...(initialValues || {}) }); setEdited(false);
-        toast.success("Saved. It will send when you have signal.");
+        // FF-39-R004: the queue starts sending at once when connected (lib/writeQueue.js), so only offline does it wait.
+        toast.success(browserOffline() ? QUEUED_OFFLINE : QUEUED_ONLINE);
         onCreated?.(null, id);
         onClose?.();
         return true;

@@ -216,6 +216,10 @@ _D08A_ACTION_SUBTYPE = {
     ("POST", "/api/admin/billing/payouts/backfill"): "financial_reconciliation",
     ("POST", "/api/admin/billing/resync"): "financial_reconciliation",
     ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"): "financial_reconciliation",
+    # P-a: the KYC account resync, classed by decision 3 of the 17 Dec 2026 admin plan (fail closed, with the blocked
+    # message), not by the 18 Oct table, which has no row for it. Its subtype is that table's own: it reads Stripe and
+    # writes local payout-eligibility records, with no provider write and no money movement, as the resyncs above.
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"): "financial_reconciliation",
     # G4: the three support ticket writes and their editor commands, which run the same handlers.
     ("POST", "/api/admin/portal/support/{ticket_ref}/status"): "administrative_mutation",
     ("POST", "/api/admin/portal/support/{ticket_ref}/assign"): "administrative_mutation",
@@ -265,7 +269,6 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/portal/users/{user_id}/reject"),
     ("POST", "/api/admin/portal/users/{user_id}/request-info"),
     # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
-    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
     # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
     # FINANCE_FEATURES=provider_checkout_lookup).
     # Not in the Founder's D-08 classification, so listed here; each route is already fail-closed for its

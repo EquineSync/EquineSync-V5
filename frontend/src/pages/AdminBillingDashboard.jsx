@@ -103,7 +103,7 @@ export default function AdminBillingDashboard() {
             onClick={refresh}
             disabled={refreshing}
             data-testid="admin-billing-refresh"
-            className="inline-flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.2em] text-equine-inkMuted hover:text-equine-ink transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-lilac/50"
+            className="inline-flex items-center gap-1.5 text-[14px] uppercase tracking-[0.2em] text-equine-inkMuted hover:text-equine-ink transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-lilac/50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
             {refreshing ? "Refreshing…" : "Refresh"}
@@ -113,7 +113,7 @@ export default function AdminBillingDashboard() {
 
       {err && (
         <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="admin-billing-error">
-          <div className="flex items-center gap-2 text-equine-clay text-[13.5px]">
+          <div className="flex items-center gap-2 text-equine-clay text-[14px]">
             <AlertTriangle className="w-4 h-4" /> {err}
           </div>
         </Card>
@@ -148,7 +148,7 @@ export default function AdminBillingDashboard() {
         />
       </div>
       {overview?.recurring_revenue && (
-        <div data-testid="admin-billing-recurring-detail" className="-mt-6 mb-10 text-[11px] text-equine-inkMuted space-y-0.5">
+        <div data-testid="admin-billing-recurring-detail" className="-mt-6 mb-10 text-[14px] text-equine-inkMuted space-y-0.5">
           <div data-testid="admin-billing-recurring-label" className="font-medium text-equine-inkMuted">{overview.recurring_revenue.label}</div>
           <div>{overview.mrr?.definition}</div>
           <div>{recurringCoverage(overview.recurring_revenue)}</div>
@@ -194,7 +194,7 @@ export default function AdminBillingDashboard() {
               value={q}
               onChange={(e) => { setQ(e.target.value); setPage(1); }}
               placeholder="Search by owner email or barn id"
-              className="w-full pl-9 pr-3 py-2 text-[13px] bg-equine-soft/50 border border-equine-hairline rounded-full focus:outline-none focus:border-equine-inkMuted"
+              className="w-full pl-9 pr-3 py-2 text-[14px] bg-equine-soft/50 border border-equine-hairline rounded-full focus:outline-none focus:border-equine-inkMuted"
               data-testid="admin-billing-search"
             />
           </div>
@@ -202,7 +202,7 @@ export default function AdminBillingDashboard() {
             value={statusFilter}
             onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
             data-testid="admin-billing-status-filter"
-            className="text-[12.5px] px-3 py-2 bg-equine-soft/50 border border-equine-hairline rounded-full"
+            className="text-[14px] px-3 py-2 bg-equine-soft/50 border border-equine-hairline rounded-full"
           >
             <option value="">All statuses</option>
             <option value="active">Active</option>
@@ -215,7 +215,7 @@ export default function AdminBillingDashboard() {
             value={tierFilter}
             onChange={(e) => { setTierFilter(e.target.value); setPage(1); }}
             data-testid="admin-billing-tier-filter"
-            className="text-[12.5px] px-3 py-2 bg-equine-soft/50 border border-equine-hairline rounded-full"
+            className="text-[14px] px-3 py-2 bg-equine-soft/50 border border-equine-hairline rounded-full"
           >
             <option value="">All tiers</option>
             {PLAN_FILTER_OPTIONS.map((tier) => (
@@ -225,9 +225,9 @@ export default function AdminBillingDashboard() {
         </div>
 
         <div className="overflow-x-auto -mx-1" data-testid="admin-billing-subs-table">
-          <table className="w-full text-[13px]">
+          <table className="w-full text-[14px]">
             <thead>
-              <tr className="text-equine-inkMuted text-[10.5px] tracking-[0.2em] uppercase border-b border-equine-hairline">
+              <tr className="text-equine-inkMuted text-[14px] tracking-[0.2em] uppercase border-b border-equine-hairline">
                 <th className="text-left px-2 py-2 font-medium">Barn / Owner</th>
                 <th className="text-left px-2 py-2 font-medium">Tier</th>
                 <th className="text-left px-2 py-2 font-medium">Status</th>
@@ -239,13 +239,13 @@ export default function AdminBillingDashboard() {
             </thead>
             <tbody>
               {subs.length === 0 && (
-                <tr><td colSpan={7} className="text-center py-10 text-equine-inkMuted text-[13px]" data-testid="admin-billing-subs-empty">No subscriptions match.</td></tr>
+                <tr><td colSpan={7} className="text-center py-10 text-equine-inkMuted text-[14px]" data-testid="admin-billing-subs-empty">No subscriptions match.</td></tr>
               )}
               {subs.map((s) => (
                 <tr key={s.subscription_id} className="border-b border-equine-hairline/60 hover:bg-equine-soft/40 cursor-pointer" onClick={() => setDetailId(s.subscription_id)} data-testid={`admin-billing-row-${s.subscription_id}`}>
                   <td className="px-2 py-3">
                     <div className="text-equine-ink">{s.barn_name || s.barn_id || "—"}</div>
-                    <div className="text-equine-inkMuted text-[11.5px]">{s.owner_email || "—"}</div>
+                    <div className="text-equine-inkMuted text-[14px]">{s.owner_email || "—"}</div>
                   </td>
                   <td className="px-2 py-3 capitalize">{s.plan_tier_code || "—"}</td>
                   <td className="px-2 py-3">
@@ -266,7 +266,7 @@ export default function AdminBillingDashboard() {
         </div>
 
         {/* Pagination */}
-        <div className="mt-4 flex items-center justify-between text-[11.5px] text-equine-inkMuted">
+        <div className="mt-4 flex items-center justify-between text-[14px] text-equine-inkMuted">
           <div data-testid="admin-billing-pager-info">
             Showing {(subs.length === 0 ? 0 : (page - 1) * PAGE_SIZE + 1)}–{(page - 1) * PAGE_SIZE + subs.length} of {total}
           </div>
@@ -365,7 +365,7 @@ function MetricCard({ label, value, subtext, testid }) {
       <div className="font-display text-3xl text-equine-ink leading-none" data-testid={`${testid}-value`}>
         {value}
       </div>
-      <div className="mt-2 text-[11px] text-equine-inkMuted">{subtext}</div>
+      <div className="mt-2 text-[14px] text-equine-inkMuted">{subtext}</div>
     </Card>
   );
 }
@@ -394,19 +394,19 @@ function StuckPanel({ title, subtitle, loadPath, count, renderRow, testid }) {
       <div className="flex items-start justify-between gap-2 mb-2">
         <div>
           <div className="font-display text-lg text-equine-ink">{title}</div>
-          <div className="text-[12px] text-equine-inkMuted mt-0.5">{subtitle}</div>
+          <div className="text-[14px] text-equine-inkMuted mt-0.5">{subtitle}</div>
         </div>
         <StatusPill tone={tone} dot>{count}</StatusPill>
       </div>
       <button
         onClick={() => setOpen((o) => !o)}
         data-testid={`${testid}-toggle`}
-        className="text-[12px] tracking-wide text-equine-inkMuted hover:text-equine-ink mt-2"
+        className="text-[14px] tracking-wide text-equine-inkMuted hover:text-equine-ink mt-2"
       >
         {open ? "Hide details" : count > 0 ? "Show details" : "Show recent (none)"}
       </button>
       {open && (
-        <div className="mt-3 border-t border-equine-hairline pt-3 text-[12.5px] space-y-2" data-testid={`${testid}-list`}>
+        <div className="mt-3 border-t border-equine-hairline pt-3 text-[14px] space-y-2" data-testid={`${testid}-list`}>
           {loadErr && <div className="text-equine-clay">{loadErr}</div>}
           {rows === null && !loadErr && <div className="text-equine-inkMuted">Loading…</div>}
           {rows && rows.length === 0 && <div className="text-equine-inkMuted" data-testid={`${testid}-empty`}>Nothing stuck.</div>}
@@ -426,9 +426,9 @@ function RowKey({ label, subLabel, time }) {
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0">
         <div className="text-equine-ink truncate">{label}</div>
-        <div className="text-equine-inkMuted text-[11px] truncate">{subLabel}</div>
+        <div className="text-equine-inkMuted text-[14px] truncate">{subLabel}</div>
       </div>
-      <div className="text-equine-inkMuted text-[11px] flex-shrink-0">{fmtDateTime(time, "")}</div>
+      <div className="text-equine-inkMuted text-[14px] flex-shrink-0">{fmtDateTime(time, "")}</div>
     </div>
   );
 }
@@ -457,7 +457,7 @@ function SubscriptionDetailDrawer({ subscriptionId, onClose }) {
     >
       <div className="absolute inset-0 bg-equine-ink/20" />
       <div
-        className="relative w-full max-w-2xl bg-equine-elevated h-full overflow-y-auto p-8 shadow-2xl"
+        className="relative w-full max-w-2xl bg-equine-surface h-full overflow-y-auto p-8 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-6">
@@ -473,11 +473,11 @@ function SubscriptionDetailDrawer({ subscriptionId, onClose }) {
         </div>
 
         {loading && <BrandLoader label="Loading subscription…" />}
-        {err && <div className="text-equine-clay text-[13px]">{err}</div>}
+        {err && <div className="text-equine-clay text-[14px]">{err}</div>}
 
         {!loading && data && (
           <>
-            <div className="grid grid-cols-2 gap-4 text-[13px] mb-8" data-testid="admin-billing-drawer-summary">
+            <div className="grid grid-cols-2 gap-4 text-[14px] mb-8" data-testid="admin-billing-drawer-summary">
               <Detail label="Barn" value={data.subscription.barn_name || data.subscription.barn_id} />
               <Detail label="Owner" value={data.subscription.owner_email} />
               <Detail label="Tier" value={data.subscription.plan_tier_code} />
@@ -496,7 +496,7 @@ function SubscriptionDetailDrawer({ subscriptionId, onClose }) {
               )}
             </div>
             {isStoreManaged(data.subscription) && (
-              <div className="mb-8 rounded-lg bg-equine-soft p-3 text-[12.5px] text-equine-inkMuted" data-testid="admin-billing-drawer-store-note">
+              <div className="mb-8 rounded-lg bg-equine-soft p-3 text-[14px] text-equine-inkMuted" data-testid="admin-billing-drawer-store-note">
                 {storeManagedAdminNote(data.subscription)}
               </div>
             )}
@@ -544,8 +544,8 @@ function DetailList({ title, items, testid, emptyText, render }) {
   return (
     <div className="mb-6" data-testid={testid}>
       <div className="label-eyebrow mb-3">{title}</div>
-      <div className="space-y-2 text-[12.5px]">
-        {(!items || items.length === 0) && <div className="text-equine-inkMuted text-[12px]" data-testid={`${testid}-empty`}>{emptyText}</div>}
+      <div className="space-y-2 text-[14px]">
+        {(!items || items.length === 0) && <div className="text-equine-inkMuted text-[14px]" data-testid={`${testid}-empty`}>{emptyText}</div>}
         {items && items.map((it, i) => (
           <div key={i} className="border-b border-equine-hairline/40 pb-2 last:border-0" data-testid={`${testid}-row-${i}`}>{render(it)}</div>
         ))}

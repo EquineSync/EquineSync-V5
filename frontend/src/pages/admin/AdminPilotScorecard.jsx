@@ -33,8 +33,8 @@ const JOURNEY_STATUS = {
 };
 const words = (map, value) => map[value] || String(value ?? "").replace(/_/g, " ");
 const BUCKETS = [["blocker", "Classified as blockers"], ["review", "For founder review"], ["non_blocking", "Classified non-blocking"]];
-const CAPTION = "text-[11px] tracking-[0.22em] uppercase text-equinesync-graphite/75 font-medium";
-const NOTE = "text-[12.5px] text-equinesync-graphite/80";
+const CAPTION = "text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/75 font-medium";
+const NOTE = "text-[14px] text-equinesync-graphite/80";
 
 const identityKey = (user) =>
   JSON.stringify([user?.id, activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id, user?.role, user?.platform_role]);
@@ -63,7 +63,7 @@ function Scorecard() {
 
   if (!answer) return null;
   return (
-    <section className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-white p-6" data-testid="admin-pilot-scorecard">
+    <section className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-6" data-testid="admin-pilot-scorecard">
       <div className={CAPTION}>Pilot-close scorecard</div>
       <Body body={answer.body} />
     </section>
@@ -88,7 +88,7 @@ function Body({ body }) {
   const checks = Array.isArray(body.founder_checks) ? body.founder_checks : [];
   return (
     <>
-      <p className="mt-2 text-[13px] text-equinesync-graphite/80 max-w-3xl">
+      <p className="mt-2 text-[14px] text-equinesync-graphite/80 max-w-3xl">
         Read-only: each close-of-pilot criterion and where its evidence comes from. Read {fmtDateTime(body.generated_at)}.
       </p>
       <p className="mt-4 text-[15px] text-equinesync-graphite" data-testid="admin-pilot-scorecard-verdict">
@@ -108,8 +108,8 @@ function Body({ body }) {
         {rows.map((row) => (
           <li key={row.key} className="py-3" data-testid={`admin-pilot-scorecard-row-${row.key}`}>
             <div className="flex items-start justify-between gap-3 flex-wrap">
-              <span className="text-[13.5px] text-equinesync-graphite font-medium">{row.criterion}</span>
-              <span className="rounded-full border border-equinesync-graphite/25 px-2 py-0.5 text-[11.5px] text-equinesync-graphite"
+              <span className="text-[14px] text-equinesync-graphite font-medium">{row.criterion}</span>
+              <span className="rounded-full border border-equinesync-graphite/25 px-2 py-0.5 text-[14px] text-equinesync-graphite"
                 data-testid={`admin-pilot-scorecard-status-${row.key}`}>{ROW_STATUS[row.status] || row.status}</span>
             </div>
             <p className={`mt-1 ${NOTE}`} data-testid={`admin-pilot-scorecard-evidence-${row.key}`}>{evidenceOf(row, journeys)}</p>
@@ -133,7 +133,7 @@ function Body({ body }) {
           {/* core/pilot_close_scorecard.py _findings always counts all three buckets; a count is never stood in for. */}
           {BUCKETS.map(([key, label]) => (
             <div key={key} className="rounded-lg border border-equinesync-graphite/10 p-3">
-              <div className="text-[12px] text-equinesync-graphite/80">{label}</div>
+              <div className="text-[14px] text-equinesync-graphite/80">{label}</div>
               <div className="font-display tabular-nums text-xl text-equinesync-graphite" data-testid={`admin-pilot-scorecard-count-${key}`}>
                 {counts[key]}
               </div>

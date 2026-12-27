@@ -43,7 +43,7 @@ function Rows({ testId, ids, label, columns, result }) {
           </li>
         ))}
       </ul>
-      {ids.length > SHOWN_AT_FIRST && <button type="button" className="underline min-h-11" onClick={() => setAll(value => !value)}>{all ? "Show fewer" : `Show all ${ids.length}`}</button>}
+      {ids.length > SHOWN_AT_FIRST && <button type="button" className="underline min-h-11" onClick={() => setAll(value => !value)}>{all ? "Show Fewer" : `Show All ${ids.length}`}</button>}
     </>
   );
 }
@@ -198,10 +198,10 @@ function Capacity({ result }) {
 }
 
 const VIEWS = {
-  "trainer.coaching_time": { title: "Trainer coaching time", Body: Coaching },
+  "trainer.coaching_time": { title: "Trainer Coaching Time", Body: Coaching },
   "facility.turnout_intervals": { title: "Turnout", Body: Turnout },
   "facility.capacity_snapshot": { title: "Capacity", Body: Capacity },
-  "adoption.barn_setup_progress": { title: "Barn setup progress", Body: Setup },
+  "adoption.barn_setup_progress": { title: "Barn Setup Progress", Body: Setup },
 };
 
 function Measure({ metric }) {
@@ -231,7 +231,7 @@ function Measure({ metric }) {
       {view && state.phase === "loading" && <p role="status" className="text-sm mt-1">Loading…</p>}
       {view && state.phase === "error" && <>
         <p role="alert" className="text-sm mt-1">This measure could not be loaded.</p>
-        <button type="button" className="btn-secondary min-h-11 mt-2" onClick={() => load(() => true)}>Try again</button>
+        <button type="button" className="btn-secondary min-h-11 mt-2" onClick={() => load(() => true)}>Try Again</button>
       </>}
       {view && state.phase === "loaded" && <view.Body result={state.data} />}
     </Card>
@@ -253,13 +253,13 @@ export default function BarnMetrics({ refresh = 0 }) {
   if (failed) return (
     <div className="mt-8">
       <p role="alert">Barn measures could not be loaded.</p>
-      <button type="button" className="btn-secondary min-h-11 mt-2" onClick={() => setReads(n => n + 1)}>Try again</button>
+      <button type="button" className="btn-secondary min-h-11 mt-2" onClick={() => setReads(n => n + 1)}>Try Again</button>
     </div>
   );
   if (!metrics || !metrics.length) return null;
   return (
     <section className="mt-8" aria-labelledby="barn-metrics-heading" data-testid="barn-metrics">
-      <h2 id="barn-metrics-heading" className="font-display text-2xl">Barn measures</h2>
+      <h2 id="barn-metrics-heading" className="font-display text-2xl">Barn Measures</h2>
       <div className="grid gap-5 lg:grid-cols-2 mt-3">
         {metrics.map(metric => <Measure key={`${metric.id}:${refresh}:${reads}`} metric={metric} />)}
       </div>

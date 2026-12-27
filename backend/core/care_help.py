@@ -429,6 +429,9 @@ async def _notify(db, doc: Dict[str, Any], now: datetime) -> None:
     ts = now.isoformat()
     urgent = doc["urgency"] == "urgent"
     who = doc["requested_by"].get("name") or "A team member"
+    from core import phone_notifications   # call time: harnesses stub core modules
+    # Phone notifications PR 1: an urgent request is a safety push; the title's prefix is words, the row says it.
+    flagged = phone_notifications.flags(urgent=urgent)
     failed = False
     for recipient in doc["recipients"]:
         nid = notification_id(doc["id"], recipient["user_id"])
@@ -440,7 +443,7 @@ async def _notify(db, doc: Dict[str, Any], now: datetime) -> None:
                 "title": ("Urgent: " if urgent else "") + f"{who} asked for help",
                 "summary": doc["message"][:200], "task_id": doc["task_id"],
                 "subject_horse_ids": [doc["horse_id"]] if doc["horse_id"] else [],
-                "occurred_at": ts, "read_at": None, "created_at": ts,
+                "occurred_at": ts, "read_at": None, "created_at": ts, **flagged,
             })
         except DuplicateKeyError:  # this recipient was already told on an earlier attempt
             await _attempt(db, doc["id"], recipient["user_id"], ts, "already_written")

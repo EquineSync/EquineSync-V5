@@ -45,7 +45,7 @@ export function CreditWalletList({ title, wallets, nameKey, fallbackName, spendS
         {held.map((w) => (
           <div key={w.wallet_id} className="py-2 hairline flex items-center justify-between gap-3 text-sm" data-testid={`${testId}-${w.wallet_id}`}>
             <span className="text-equine-ink">{w[nameKey] || fallbackName}</span>
-            <span className="text-equine-ivory font-display">{centsToMoney(w.balance_cents)}</span>
+            <span className="text-equine-ink font-display">{centsToMoney(w.balance_cents)}</span>
           </div>
         ))}
       </div>

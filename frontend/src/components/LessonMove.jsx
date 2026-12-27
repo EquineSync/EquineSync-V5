@@ -1,5 +1,5 @@
 /**
- * LessonMove — FF-15-R008 A2a, "Ask to move it" on My lessons (lead, 17 Nov 2026; behind TRAINING_FEATURES=lesson_series_scope).
+ * LessonMove — FF-15-R008 A2a, "Ask to Move It" on My lessons (lead, 17 Nov 2026; behind TRAINING_FEATURES=lesson_series_scope).
  * A family asks to move one lesson to one of its trainer's open times for its rider (GET /my-lessons/{id}/replacements,
  * then a lesson request of kind "reschedule"). The lesson stays booked until the trainer confirms. Asking isn't a
  * cancellation, so it's never a late cancel (lead Q3, a default the founder may change). The words say nothing about
@@ -93,7 +93,7 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
   };
 
   if (sent) return <p className="mt-3 text-sm" role="status">Sent to your trainer. Your lesson stays booked until they confirm the new time.</p>;
-  if (times === null) return <button type="button" className="btn-secondary mt-3 ml-2" onClick={read}>Ask to move it</button>;
+  if (times === null) return <button type="button" className="btn-secondary mt-3 ml-2" onClick={read}>Ask to Move It</button>;
   // A time from an opening of another length changes the lesson's length: said beside it (lead's reviewer, 17 Nov).
   const length = (time) => `${time.duration_min} minutes${lesson.duration_min && time.duration_min !== lesson.duration_min
     ? ` (your lesson is ${lesson.duration_min} now)` : ""}`;
@@ -102,7 +102,7 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
     <p>Asking to move isn't a cancellation, so it's never a late cancel.</p>
     <p className="text-sm text-equine-inkMuted">This moves this lesson only.</p>
     {times === "loading" ? <p role="status">Loading your trainer's open times…</p>
-      : times === "failed" ? <p role="alert">Open times couldn't be loaded. <button type="button" className="underline" onClick={read}>Try again</button></p>
+      : times === "failed" ? <p role="alert">Open times couldn't be loaded. <button type="button" className="underline" onClick={read}>Try Again</button></p>
         : times.refused ? <p role="alert">{times.refused}</p>
         : times.length === 0 ? <p>Your trainer has no open times for this rider coming up. Ask your trainer about another time.</p>
           : <fieldset className="mt-2 border-0 p-0" disabled={busy}>
@@ -120,8 +120,8 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
     {problem && <p role="alert">{problem}</p>}
     <div className="mt-2 flex flex-wrap gap-2">
       {Array.isArray(times) && times.length > 0 && <button type="button" className="btn-secondary" disabled={busy || chosen === null} onClick={send}>
-        {busy ? "Sending…" : "Send the request"}</button>}
-      <button type="button" className="btn-secondary" disabled={busy} onClick={keep}>Keep it as it is</button>
+        {busy ? "Sending…" : "Send the Request"}</button>}
+      <button type="button" className="btn-secondary" disabled={busy} onClick={keep}>Keep as Is</button>
     </div>
   </div>;
 }

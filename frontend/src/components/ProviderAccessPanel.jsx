@@ -57,7 +57,7 @@ export default function ProviderAccessPanel({ testid = "provider-access-panel" }
         })}
       </div>
 
-      <div className="mt-4 rounded-lg border border-equine-hairline bg-white/55 p-4" data-testid="provider-access-stop-rules">
+      <div className="mt-4 rounded-lg border border-equine-hairline bg-equine-surface/55 p-4" data-testid="provider-access-stop-rules">
         <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted font-semibold mb-3">
           What this does not include
         </div>

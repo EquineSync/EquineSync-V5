@@ -40,7 +40,7 @@ export default function CertificateVetName({ job, earlierName = "" }) {
     <label className="block text-sm">{question}
       <input className="input-luxe mt-1 w-full" maxLength={160} value={name} onChange={(event) => setName(event.target.value)} data-testid={`${testid}-input`} />
     </label>
-    <button type="button" className="btn-primary text-sm min-h-11 disabled:opacity-50" disabled={busy || !name.trim() || name.trim() === saved} onClick={save} data-testid={`${testid}-save`}>Save name</button>
+    <button type="button" className="btn-primary text-sm min-h-11 disabled:opacity-50" disabled={busy || !name.trim() || name.trim() === saved} onClick={save} data-testid={`${testid}-save`}>Save Name</button>
     {error && <p role="alert" className="text-sm text-equine-clay">{error}</p>}
     {!saved && earlierName && name === earlierName && <p className="text-sm">This is the name you gave before. Save it to keep it with this draft.</p>}
     {saved && <p role="status" className="text-sm">Saved as you typed it. It is not sent to AI. When you add this certificate to one of your horses' documents, the name is offered there for 30 days. If you can't add it, because a horse's owner or their provider does that, the name stays with this draft.</p>}

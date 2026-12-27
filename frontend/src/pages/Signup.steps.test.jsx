@@ -82,8 +82,8 @@ test("Continue says what is still missing", () => {
 });
 
 test.each([
-  ["/signup?role=horse_owner", "Tell us about your horse"],
-  ["/signup?profile_type=farrier&role=service_provider", "Tell us about the services you provide"],
+  ["/signup?role=horse_owner", "Tell Us About Your Horse"],
+  ["/signup?profile_type=farrier&role=service_provider", "Tell Us About the Services You Provide"],
 ])("the profile step of %s asks in words that fit", (path, words) => {
   open(path);
   fillAccount();
@@ -125,7 +125,7 @@ test("a custom plan is asked for at the support address", async () => {
 
 test("the path someone chose is named once, with one way to change it", () => {
   open("/signup?profile_type=farrier&role=service_provider");
-  expect(screen.getByTestId("signup-enrollment-context")).toHaveTextContent("You're signing up as");
+  expect(screen.getByTestId("signup-enrollment-context")).toHaveTextContent("You're Signing Up As");
   expect(screen.getByTestId("signup-enrollment-context")).toHaveTextContent("Farrier");
   expect(screen.getByTestId("signup-change-enrollment")).toHaveAttribute("href", "/enroll");
   expect(screen.queryByTestId("signup-role-grid")).toBeNull();

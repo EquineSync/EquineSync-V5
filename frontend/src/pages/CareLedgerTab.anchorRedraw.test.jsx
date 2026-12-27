@@ -38,7 +38,8 @@ for (const anchor of ["care-plan", "care-history"]) {
     };
     answerLedgerWith({ get data() { version += 1; notify(); return LEDGER; } });
     window.history.replaceState(null, "", `/horses/h1?tab=care#${anchor}`);
-    render(<MemoryRouter><OtherStore /><CareLedgerTab horseId="h1" /></MemoryRouter>);
+    // The landing reads the router's address, which in the app is the browser's (BrowserRouter).
+    render(<MemoryRouter initialEntries={[`/horses/h1?tab=care#${anchor}`]}><OtherStore /><CareLedgerTab horseId="h1" /></MemoryRouter>);
     await waitFor(() => expect(document.getElementById(anchor)).not.toBeNull(), { timeout: 4000 });
     expect(drewWhileLoading).toEqual([true]);   // the draw this test is about did happen
     await waitFor(() => expect(scrolled).toEqual([anchor]));
@@ -48,7 +49,7 @@ for (const anchor of ["care-plan", "care-history"]) {
 test("a later reload leaves the page where the reader has it", async () => {
   answerLedgerWith({ data: LEDGER });
   window.history.replaceState(null, "", "/horses/h1?tab=care#care-history");
-  render(<MemoryRouter><CareLedgerTab horseId="h1" /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={["/horses/h1?tab=care#care-history"]}><CareLedgerTab horseId="h1" /></MemoryRouter>);
   await waitFor(() => expect(document.getElementById("care-history")).not.toBeNull(), { timeout: 4000 });
   await waitFor(() => expect(scrolled).toEqual(["care-history"]));
   // A queued check finishing its send reloads the ledger, as a saved edit does: "Loading" is shown, then the ledger.

@@ -23,6 +23,7 @@ import HorseEquipmentLinks from "../components/HorseEquipmentLinks";
  * the read view is unchanged from 1-A.
  */
 import useCareEditor from "../hooks/useCareEditor";
+import useHashLanding from "../hooks/useHashLanding";
 import CareEditorStatus from "../components/CareEditorStatus";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -57,6 +58,8 @@ const SECTION_LABELS = {
   riding_training:   "Riding & Training",
 };
 
+// FF-09-R009: the sections a link to this tab can name (#care-plan, #care-history).
+const LEDGER_SECTIONS = ["care-plan", "care-history"];
 const MUTATOR_ROLES = new Set(["admin", "barn_manager"]);
 // Barn management (barn_scope.is_barn_management): amends another person's check, reopens an alert and bypasses the
 // experience gate. Care-profile edits stay with MUTATOR_ROLES.
@@ -86,7 +89,7 @@ const STATUS_LABELS = {
 const KV = ({ label, value }) => (
   <div className="py-1.5 flex gap-3 text-sm">
     <div className="text-equine-inkMuted min-w-[140px]">{label}</div>
-    <div className="text-equine-silver">{value ?? "—"}</div>
+    <div className="text-equine-inkMuted">{value ?? "—"}</div>
   </div>
 );
 
@@ -95,7 +98,7 @@ const EditButton = ({ section, onClick }) => (
     type="button"
     onClick={onClick}
     data-testid={`horse-ledger-edit-${section}`}
-    className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-2.5 py-1 rounded transition-colors"
+    className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-inkMuted/15 px-2.5 py-1 rounded transition-colors"
   >
     Edit
   </button>
@@ -104,7 +107,7 @@ const EditButton = ({ section, onClick }) => (
 const SectionShell = ({ id, title, canEdit, onEdit, children }) => (
   <section
     data-testid={`horse-ledger-section-${id}`}
-    className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+    className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4"
   >
     <div className="flex items-center justify-between mb-2">
       <div className="label-eyebrow">{title}</div>
@@ -121,11 +124,11 @@ const StructuredLegacyEnvelope = ({ envelope, renderStructured }) => {
     <>
       {structured && renderStructured ? renderStructured(structured) : null}
       {legacy && (
-        <div className="mt-3 pt-3 border-t border-equine-silver/10">
+        <div className="mt-3 pt-3 border-t border-equine-inkMuted/10">
           <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted mb-1">
             Legacy value (from existing record)
           </div>
-          <div className="text-sm text-equine-silver/70 whitespace-pre-wrap">
+          <div className="text-sm text-equine-inkMuted/70 whitespace-pre-wrap">
             {Array.isArray(legacy) ? legacy.join(", ") : String(legacy)}
           </div>
         </div>
@@ -163,12 +166,12 @@ export function LedgerHadNote({ field, value, onDismiss }) {
   };
   return (
     <div className="pb-1.5 sm:pl-[152px] text-sm text-equine-inkMuted break-words" data-testid={`ledger-had-${field}`}>
-      Care Ledger had: <span className="text-equine-silver">{String(value)}</span>
+      Care Ledger had: <span className="text-equine-inkMuted">{String(value)}</span>
       <span className="block text-equine-inkMuted">Kept from before the horse record held this field. It clears when the field's value changes, or when you dismiss it.</span>
       {onDismiss && (
         <button type="button" disabled={busy} onClick={dismiss} data-testid={`ledger-had-dismiss-${field}`}
                 className="mt-1 min-h-10 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink disabled:opacity-40">
-          Dismiss note
+          Dismiss Note
         </button>
       )}
       {failed && <span className="block text-equine-clay" role="alert">The note could not be dismissed. Try again.</span>}
@@ -225,11 +228,11 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
         onClick={onClose}
         data-testid="horse-ledger-drawer-backdrop"
       />
-      <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 shadow-2xl flex flex-col">
-        <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 sticky top-0 bg-equine-black z-10 flex items-start justify-between gap-4">
+      <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-inkMuted/15 shadow-2xl flex flex-col">
+        <header className="shrink-0 px-5 py-4 border-b border-equine-inkMuted/10 sticky top-0 bg-equine-black z-10 flex items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="label-eyebrow text-sm text-equine-inkMuted">{eyebrow}</div>
-            <div className="text-[18px] font-serif text-equine-silver mt-1 truncate">{title}</div>
+            <div className="text-[18px] font-serif text-equine-inkMuted mt-1 truncate">{title}</div>
           </div>
           <button
             type="button"
@@ -237,7 +240,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
             disabled={saving}
             aria-label="Close"
             data-testid="horse-ledger-drawer-close"
-            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 disabled:opacity-40"
+            className="min-h-11 min-w-11 rounded border border-equine-inkMuted/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-inkMuted/10 disabled:opacity-40"
           >
             ×
           </button>
@@ -250,7 +253,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
           {children}
           {error ? (
             <div
-              className="text-sm text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
+              className="text-sm text-equine-inkMuted border border-equine-inkMuted/30 bg-equine-inkMuted/5 px-3 py-2 rounded"
               data-testid="horse-ledger-drawer-error"
             >
               {error}
@@ -259,7 +262,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
           {/* hidden submit so Enter works */}
           <button type="submit" hidden />
         </form>
-        <footer className="shrink-0 px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-equine-silver/10 flex justify-end gap-2 sticky bottom-0 bg-equine-black">
+        <footer className="shrink-0 px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-equine-inkMuted/10 flex justify-end gap-2 sticky bottom-0 bg-equine-black">
           <button
             type="button"
             onClick={onClose}
@@ -274,7 +277,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
             onClick={onSave}
             disabled={saving}
             data-testid="horse-ledger-drawer-save"
-            className="min-h-11 text-sm tracking-[0.06em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
+            className="min-h-11 text-sm tracking-[0.06em] uppercase bg-equine-inkMuted/15 hover:bg-equine-inkMuted/25 text-equine-inkMuted border border-equine-inkMuted/25 px-5 py-2 rounded disabled:opacity-40"
           >
             {saving ? "Saving…" : saveLabel}
           </button>
@@ -298,7 +301,7 @@ const Field = ({ label, name, value, onChange, type = "text", placeholder, testi
       placeholder={placeholder}
       onChange={(e) => onChange(name, e.target.value)}
       data-testid={testid}
-      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none"
+      className="min-h-11 w-full bg-equine-black/60 border border-equine-inkMuted/15 rounded px-3 py-2 text-sm text-equine-inkMuted focus:border-equine-inkMuted/35 outline-none"
     />
   </label>, ownerReads, horseId);
 
@@ -311,7 +314,7 @@ const TextArea = ({ label, name, value, onChange, placeholder, testid, rows = 3,
       placeholder={placeholder}
       onChange={(e) => onChange(name, e.target.value)}
       data-testid={testid}
-      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none resize-y"
+      className="min-h-11 w-full bg-equine-black/60 border border-equine-inkMuted/15 rounded px-3 py-2 text-sm text-equine-inkMuted focus:border-equine-inkMuted/35 outline-none resize-y"
     />
   </label>, ownerReads, horseId);
 
@@ -322,7 +325,7 @@ const Select = ({ label, name, value, onChange, options, testid }) => (
       value={value ?? ""}
       onChange={(e) => onChange(name, e.target.value)}
       data-testid={testid}
-      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none"
+      className="min-h-11 w-full bg-equine-black/60 border border-equine-inkMuted/15 rounded px-3 py-2 text-sm text-equine-inkMuted focus:border-equine-inkMuted/35 outline-none"
     >
       <option value="">—</option>
       {options.map((o) => (
@@ -334,14 +337,14 @@ const Select = ({ label, name, value, onChange, options, testid }) => (
 
 const Toggle = ({ label, name, value, onChange, testid }) => (
   <label className="flex min-h-11 items-center justify-between gap-3 py-2">
-    <span className="text-sm text-equine-silver">{label}</span>
+    <span className="text-sm text-equine-inkMuted">{label}</span>
     <button
       type="button"
       onClick={() => onChange(name, !value)}
       data-testid={testid}
-      className={`min-h-11 min-w-11 rounded-full transition-colors flex items-center justify-center ${value ? "bg-equine-silver/20" : "bg-equine-silver/5"}`}
+      className={`min-h-11 min-w-11 rounded-full transition-colors flex items-center justify-center ${value ? "bg-equine-inkMuted/20" : "bg-equine-inkMuted/5"}`}
     >
-      <span className={`block w-8 h-5 rounded-full border border-equine-silver/20 relative ${value ? "bg-equine-silver/60" : "bg-equine-silver/15"}`}>
+      <span className={`block w-8 h-5 rounded-full border border-equine-inkMuted/20 relative ${value ? "bg-equine-inkMuted/60" : "bg-equine-inkMuted/15"}`}>
         <span className={`absolute top-0.5 block w-4 h-4 rounded-full bg-equine-black transition-transform ${value ? "translate-x-3.5" : "translate-x-0.5"}`} />
       </span>
     </button>
@@ -352,7 +355,7 @@ const SchedulePresetPicker = ({ section, value, onPreset, testid }) => {
   const rows = Array.isArray(value) ? value : [];
   const presets = SCHEDULE_PRESETS[section] || [];
   return (
-    <div data-testid={testid} className="border border-equine-silver/10 rounded p-3 bg-equine-black/35">
+    <div data-testid={testid} className="border border-equine-inkMuted/10 rounded p-3 bg-equine-black/35">
       <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted mb-2">
         Schedule
       </div>
@@ -363,7 +366,7 @@ const SchedulePresetPicker = ({ section, value, onPreset, testid }) => {
             type="button"
             onClick={() => onPreset(preset.rows)}
             data-testid={`${testid}-preset-${preset.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
-            className="min-h-10 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-2 rounded"
+            className="min-h-10 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-inkMuted/15 px-3 py-2 rounded"
           >
             {preset.label}
           </button>
@@ -378,7 +381,7 @@ const SchedulePresetPicker = ({ section, value, onPreset, testid }) => {
       {rows.length > 0 ? (
         <div className="mt-3 space-y-1" data-testid={`${testid}-preview`}>
           {rows.map((row, idx) => (
-            <div key={`${idx}-${row.time || row.label}`} className="text-sm text-equine-silver/85">
+            <div key={`${idx}-${row.time || row.label}`} className="text-sm text-equine-inkMuted/85">
               {Object.entries(row).map(([k, v]) => `${k}: ${v}`).join(" · ")}
             </div>
           ))}
@@ -408,14 +411,14 @@ const POLICY_KEYS = {
 const SCHEDULE_PRESETS = {
   feeding: [
     {
-      label: "AM / PM feed",
+      label: "AM / PM Feed",
       rows: [
         { time: "AM", label: "Morning feed", amount: "standard" },
         { time: "PM", label: "Evening feed", amount: "standard" },
       ],
     },
     {
-      label: "Three meals",
+      label: "Three Meals",
       rows: [
         { time: "AM", label: "Breakfast", amount: "light" },
         { time: "Midday", label: "Lunch", amount: "light" },
@@ -425,13 +428,13 @@ const SCHEDULE_PRESETS = {
   ],
   turnout: [
     {
-      label: "AM turnout",
+      label: "AM Turnout",
       rows: [
         { time: "AM", label: "Morning turnout", duration: "4h", paddock: "assigned" },
       ],
     },
     {
-      label: "Split turnout",
+      label: "Split Turnout",
       rows: [
         { time: "AM", label: "Morning turnout", duration: "3h", paddock: "assigned" },
         { time: "PM", label: "Afternoon turnout", duration: "2h", paddock: "assigned" },
@@ -518,19 +521,14 @@ export default function CareLedgerTab({ horseId }) {
     return () => { cancelled = true; };
   }, [horseId,read]);
 
-  // FF-09-R009 / FF-08-R009: a link to this horse's care plan or care history lands on it the first time the ledger is
-  // shown. The sections are hidden until `loading` ends, and React may draw between the data arriving and that. A later
-  // reload shows "Loading" again and must not move the reader.
+  // FF-09-R009 / FF-08-R009: a link to this horse's care plan or care history lands on it once the ledger is first
+  // shown, and stays on it while the sections above finish loading (hooks/useHashLanding.js). The sections are hidden
+  // until `loading` ends, and React may draw between the data arriving and that. `shownOnce` stays true after that
+  // first time: a later reload shows "Loading" again, and must not land again and move the reader.
   const ledgerShown = !!data && !loading;
-  const landed = useRef(false);
-  useEffect(() => {
-    if (!ledgerShown || landed.current) return;
-    landed.current = true;
-    const hash = window.location.hash;
-    if (hash === "#care-plan" || hash === "#care-history") {
-      document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: "start" });
-    }
-  }, [ledgerShown]);
+  const [shownOnce, setShownOnce] = useState(false);
+  useEffect(() => { if (ledgerShown) setShownOnce(true); }, [ledgerShown]);
+  useHashLanding(shownOnce, LEDGER_SECTIONS);
 
   if (loading) return <div className="text-equine-inkMuted" data-testid="horse-ledger-loading">Loading Care Ledger…</div>;
   if (err) return <div className="text-equine-inkMuted" data-testid="horse-ledger-error">{err}</div>;
@@ -564,17 +562,17 @@ export default function CareLedgerTab({ horseId }) {
               type="button"
               onClick={() => openDrawer("visibility_policy")}
               data-testid="horse-ledger-edit-visibility_policy"
-              className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-1.5 rounded"
+              className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-inkMuted/15 px-3 py-1.5 rounded"
             >
-              Owner visibility
+              Owner Visibility
             </button>
             <button
               type="button"
               onClick={() => openDrawer("visibility_template")}
               data-testid="horse-ledger-edit-visibility_template"
-              className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-1.5 rounded"
+              className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-inkMuted/15 px-3 py-1.5 rounded"
             >
-              Barn template
+              Barn Template
             </button>
           </div>
         ) : null}
@@ -647,7 +645,7 @@ export default function CareLedgerTab({ horseId }) {
           <ul className="space-y-1.5">
             {data.equipment.map((eq) => (
               <li key={eq.id} className="flex items-center justify-between text-sm">
-                <span className="text-equine-silver">
+                <span className="text-equine-inkMuted">
                   {eq.category}{eq.label ? ` — ${eq.label}` : ""}
                   {eq.status && eq.status !== "active" ? (
                     <span className="ml-2 text-sm uppercase tracking-[0.06em] text-equine-inkMuted">
@@ -683,7 +681,7 @@ export default function CareLedgerTab({ horseId }) {
         ) : (
           <ul className="space-y-1.5">
             {(data.service_providers || []).map((sp, idx) => (
-              <li key={sp.id || idx} className="text-sm text-equine-silver/80 flex items-center justify-between">
+              <li key={sp.id || idx} className="text-sm text-equine-inkMuted/80 flex items-center justify-between">
                 <span>{sp.category}{sp.name ? ` — ${sp.name}` : ""}</span>
                 {canEdit && !isOwner && sp.id ? (
                   <button
@@ -706,7 +704,7 @@ export default function CareLedgerTab({ horseId }) {
             data-testid="horse-ledger-assignment-new"
             className="mt-3 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink"
           >
-            + Assign provider to horse
+            + Assign Provider to Horse
           </button>
         ) : null}
       </SectionShell>
@@ -804,7 +802,7 @@ function ManagerPulse() {
     return (
       <div
         data-testid="horse-ledger-manager-pulse-error"
-        className="rounded-lg border border-equine-silver/15 bg-equine-silver/5 px-4 py-3 text-sm text-equine-inkMuted"
+        className="rounded-lg border border-equine-inkMuted/15 bg-equine-inkMuted/5 px-4 py-3 text-sm text-equine-inkMuted"
       >
         {err}
       </div>
@@ -815,7 +813,7 @@ function ManagerPulse() {
   return (
     <section
       data-testid="horse-ledger-manager-pulse"
-      className="rounded-lg border border-equine-silver/10 bg-equine-black/35 p-4"
+      className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/35 p-4"
     >
       <div className="flex items-center justify-between gap-3 mb-3">
         <div>
@@ -830,10 +828,10 @@ function ManagerPulse() {
           <div
             key={item.horse_id}
             data-testid={`horse-ledger-manager-pulse-${item.horse_id}`}
-            className="rounded border border-equine-silver/10 bg-equine-black/45 px-3 py-2"
+            className="rounded border border-equine-inkMuted/10 bg-equine-black/45 px-3 py-2"
           >
             <div className="flex items-center justify-between gap-3">
-              <div className="text-sm text-equine-silver">{item.horse_name}</div>
+              <div className="text-sm text-equine-inkMuted">{item.horse_name}</div>
               <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted">
                 {item.top_severity}
               </div>
@@ -1048,7 +1046,7 @@ export function CareProfileSectionDrawer({ section, title, eyebrow, horseId, ini
         if (f.name === "staff_only_warnings") return (
           <div key={f.name}>
             {String(initial?.[f.name] || "").trim() ? (  // text written while the field was staff-only, not new typing
-              <p className="mb-2 rounded border border-equine-lilac/30 bg-equine-lilac/10 px-3 py-2 text-sm text-equine-ivory"
+              <p className="mb-2 rounded border border-equine-lilac/30 bg-equine-lilac/10 px-3 py-2 text-sm text-equine-ink"
                  role="note" data-testid="handling-warnings-move-banner">
                 This field was once staff-only; the owner can now read it. Move anything the barn keeps from the owner
                 into a staff note, then clear it here.
@@ -1121,7 +1119,7 @@ function EquipmentDrawer({ horseId, mode, equipment, onClose, onSaved }) {
 
   return (
     <Drawer open={true}
-            title={mode === "edit" ? "Edit equipment" : "Add equipment"}
+            title={mode === "edit" ? "Edit Equipment" : "Add Equipment"}
             eyebrow="Equipment · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
@@ -1249,7 +1247,7 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
 
   return (
     <Drawer open={true}
-            title={mode === "edit" ? "Edit provider assignment" : "Assign provider"}
+            title={mode === "edit" ? "Edit Provider Assignment" : "Assign Provider"}
             eyebrow="Providers · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
@@ -1329,19 +1327,19 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
         transfer.
       </p>
       {Object.entries(POLICY_KEYS).map(([section, keys]) => (
-        <div key={section} className="border border-equine-silver/10 rounded p-3"
+        <div key={section} className="border border-equine-inkMuted/10 rounded p-3"
              data-testid={`horse-ledger-policy-section-${section}`}>
           <div className="label-eyebrow text-sm mb-2">{SECTION_LABELS[section] || section}</div>
           <div className="space-y-1">
             {keys.map((k) => (
               <label key={k} className="flex items-center justify-between gap-3 text-sm py-1 cursor-pointer">
-                <span className="text-equine-silver/85">{k}</span>
+                <span className="text-equine-inkMuted/85">{k}</span>
                 <input disabled={editor.busy || editor.pending || editor.locked}
                   type="checkbox"
                   checked={(allow[section] || []).includes(k)}
                   onChange={() => toggleKey(section, k)}
                   data-testid={`horse-ledger-policy-${section}-${k}`}
-                  className="accent-equine-silver"
+                  className="accent-equine-inkMuted"
                 />
               </label>
             ))}
@@ -1429,7 +1427,7 @@ export function VisibilityTemplateDrawer({ onClose }) {
             eyebrow="Privacy · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={saveTemplate}
             saving={saving || editor.disabled} error={error}
-            saveLabel={saving ? "Saving…" : "Save template"}>
+            saveLabel={saving ? "Saving…" : "Save Template"}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       <p className="text-sm text-equine-inkMuted leading-relaxed">
         Set the default owner-visible fields for this barn, then apply it
@@ -1439,25 +1437,25 @@ export function VisibilityTemplateDrawer({ onClose }) {
       {message ? (
         <div
           data-testid="horse-ledger-template-message"
-          className="text-sm text-equine-silver border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
+          className="text-sm text-equine-inkMuted border border-equine-inkMuted/20 bg-equine-inkMuted/5 px-3 py-2 rounded"
         >
           {message}
         </div>
       ) : null}
       {Object.entries(POLICY_KEYS).map(([section, keys]) => (
-        <div key={section} className="border border-equine-silver/10 rounded p-3"
+        <div key={section} className="border border-equine-inkMuted/10 rounded p-3"
              data-testid={`horse-ledger-template-section-${section}`}>
           <div className="label-eyebrow text-sm mb-2">{SECTION_LABELS[section] || section}</div>
           <div className="space-y-1">
             {keys.map((k) => (
               <label key={k} className="flex items-center justify-between gap-3 text-sm py-1 cursor-pointer">
-                <span className="text-equine-silver/85">{k}</span>
+                <span className="text-equine-inkMuted/85">{k}</span>
                 <input disabled={editor.busy || editor.pending || editor.locked}
                   type="checkbox"
                   checked={(allow[section] || []).includes(k)}
                   onChange={() => toggleKey(section, k)}
                   data-testid={`horse-ledger-template-${section}-${k}`}
-                  className="accent-equine-silver"
+                  className="accent-equine-inkMuted"
                 />
               </label>
             ))}
@@ -1469,9 +1467,9 @@ export function VisibilityTemplateDrawer({ onClose }) {
         onClick={applyTemplate}
         disabled={applying || saving || editor.disabled}
         data-testid="horse-ledger-template-apply-all"
-        className="w-full text-sm tracking-[0.06em] uppercase text-equine-silver border border-equine-silver/25 bg-equine-silver/10 hover:bg-equine-silver/15 px-3 py-2 rounded disabled:opacity-40"
+        className="w-full text-sm tracking-[0.06em] uppercase text-equine-inkMuted border border-equine-inkMuted/25 bg-equine-inkMuted/10 hover:bg-equine-inkMuted/15 px-3 py-2 rounded disabled:opacity-40"
       >
-        {applying ? "Applying…" : "Apply saved template to all horses"}
+        {applying ? "Applying…" : "Apply Saved Template to All Horses"}
       </button>
     </fieldset></Drawer>
   );
@@ -1486,21 +1484,21 @@ export function VisibilityTemplateDrawer({ onClose }) {
 // =====================================================================
 
 const QUICK_ACTIONS = [
-  { type: "feed",    label: "Feed given" },
-  { type: "hay",     label: "Hay checked" },
-  { type: "hay_net", label: "Hay net refilled" },
-  { type: "water",   label: "Water checked" },
-  { type: "bedding", label: "Bedding checked" },
+  { type: "feed",    label: "Feed Given" },
+  { type: "hay",     label: "Hay Checked" },
+  { type: "hay_net", label: "Hay Net Refilled" },
+  { type: "water",   label: "Water Checked" },
+  { type: "bedding", label: "Bedding Checked" },
 ];
 
 const StatusBadge = ({ status }) => {
   // Approved EquineSync palette only, with muted non-red status treatment.
   const tone = ({
     ok:              "border-equine-lilac text-equine-inkMuted",
-    needs_attention: "border-equine-silver text-equine-ink",
+    needs_attention: "border-equine-inkMuted text-equine-ink",
     missed:          "border-equine-clay text-equine-clay",
-    not_applicable:  "border-equine-silver/15 text-equine-inkMuted",
-  })[status] || "border-equine-silver/15 text-equine-inkMuted";
+    not_applicable:  "border-equine-inkMuted/15 text-equine-inkMuted",
+  })[status] || "border-equine-inkMuted/15 text-equine-inkMuted";
   return (
     <span
       className={`text-sm tracking-[0.06em] uppercase px-2 py-0.5 rounded border ${tone}`}
@@ -1529,7 +1527,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
   return (
     <section
       data-testid="horse-ledger-section-daily_checks"
-      className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+      className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4"
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Daily Checks</div>
@@ -1542,10 +1540,10 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
       {isBlocked ? (
         <div
           data-testid="daily-check-experience-block"
-          className="mb-3 text-sm text-equine-inkMuted border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
+          className="mb-3 text-sm text-equine-inkMuted border border-equine-inkMuted/20 bg-equine-inkMuted/5 px-3 py-2 rounded"
         >
           This horse requires{" "}
-          <span className="uppercase tracking-[0.16em] text-equine-silver/90">
+          <span className="uppercase tracking-[0.16em] text-equine-inkMuted/90">
             {requiredExperience}
           </span>{" "}
           experience for operational checks. General notes are still available.
@@ -1565,8 +1563,8 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
               data-testid={`daily-check-quick-${a.type}`}
               className={`min-h-11 text-sm tracking-[0.06em] uppercase border px-3 py-2.5 rounded transition-colors ${
                 disabled
-                  ? "border-equine-silver/10 bg-equine-silver/0 text-equine-inkMuted opacity-40 cursor-not-allowed"
-                  : "border-equine-silver/25 bg-equine-silver/5 text-equine-silver/90 hover:bg-equine-silver/10"
+                  ? "border-equine-inkMuted/10 bg-equine-inkMuted/0 text-equine-inkMuted opacity-40 cursor-not-allowed"
+                  : "border-equine-inkMuted/25 bg-equine-inkMuted/5 text-equine-inkMuted/90 hover:bg-equine-inkMuted/10"
               }`}
             >
               {a.label}
@@ -1577,7 +1575,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
           type="button"
           onClick={() => onAddCheck("general")}
           data-testid="daily-check-quick-general"
-          className="min-h-11 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-2.5 rounded transition-colors"
+          className="min-h-11 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-inkMuted/15 px-3 py-2.5 rounded transition-colors"
         >
           + Note
         </button>
@@ -1585,7 +1583,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
 
       {/* WS-D4: unsent, sending, not-saved and held items for this horse, then the held-for-review list */}
       <PendingWrites kinds={["daily_check", "daily_check_amend"]} horseId={horseId} testid="daily-check-pending" />
-      <SyncConflictsCard horseId={horseId} title="Daily checks held for review" />
+      <SyncConflictsCard horseId={horseId} title="Held for Review" />
 
       {/* Recent list */}
       {checks.length === 0 ? (
@@ -1598,13 +1596,13 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
           {checks.map((c) => (
             <li key={c.id}
                 data-testid={`daily-check-row-${c.id}`}
-                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm py-2.5 border-b border-equine-silver/5 last:border-b-0">
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm py-2.5 border-b border-equine-inkMuted/5 last:border-b-0">
               <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
                 <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted min-w-[68px]">
                   {CHECK_TYPE_LABELS[c.check_type] || c.check_type}
                 </span>
                 <StatusBadge status={c.status} />
-                <span className="text-equine-silver/75 text-sm">
+                <span className="text-equine-inkMuted/75 text-sm">
                   {c.ai_care_review ? "Report recorded " : ""}{fmtWhen(c.checked_at)}
                 </span>
                 {c.notes ? (
@@ -1616,8 +1614,8 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
                 {c.ai_care_review && <details className="basis-full text-sm" data-testid={`daily-check-ai-review-${c.id}`}>
                   <summary>Reviewed transcript and original care plan</summary>
                   <p>This item was individually confirmed. It did not complete a task or record medication administration. Later amendments do not replace this original review.</p>
-                  <p className="font-semibold mt-2">Original reported action</p><p>{c.ai_care_review.actual_snapshot?.notes}</p><p>Actual care time was not recorded or inferred from the transcript.</p>
-                  <p className="font-semibold mt-2">Plan at confirmation</p><CarePlanSnapshot plan={c.ai_care_review.planned_snapshot} />
+                  <p className="font-semibold mt-2">Original Reported Action</p><p>{c.ai_care_review.actual_snapshot?.notes}</p><p>Actual care time was not recorded or inferred from the transcript.</p>
+                  <p className="font-semibold mt-2">Plan at Confirmation</p><CarePlanSnapshot plan={c.ai_care_review.planned_snapshot} />
                 </details>}
               </div>
               {canAmend(c) ? (
@@ -1625,7 +1623,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
                   type="button"
                   onClick={() => onAmend(c)}
                   data-testid={`daily-check-amend-${c.id}`}
-                  className="self-start sm:self-auto min-h-11 px-3 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/10 rounded"
+                  className="self-start sm:self-auto min-h-11 px-3 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-inkMuted/10 rounded"
                 >
                   Amend
                 </button>
@@ -1879,10 +1877,10 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
   return (
     <Drawer
       open={true}
-      eyebrow={isAmend ? "Amend · Daily check" : "New · Daily check"}
-      title={CHECK_TYPE_LABELS[checkType] || "Daily check"}
+      eyebrow={isAmend ? "Amend · Daily Check" : "New · Daily Check"}
+      title={CHECK_TYPE_LABELS[checkType] || "Daily Check"}
       onClose={() => recovery.guardLeave(onClose)} onSave={save} saving={saving} error={error}
-      saveLabel={isAmend ? "Save amendment" : "Record check"}
+      saveLabel={isAmend ? "Save Amendment" : "Record Check"}
     >
       <RecoveryStatus recovery={recovery} />
       {submission && !sentAlready && (
@@ -1892,7 +1890,7 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
         <div role="region" aria-labelledby="daily-check-held-title" data-testid="daily-check-held"
           className="rounded-lg border border-equine-hairline p-3 mb-3 text-sm">
           <div id="daily-check-held-title" className="label-eyebrow mb-1">Held Check</div>
-          <p className="text-equine-ink">{heldCheckSentAlready(isAmend ? "Save amendment" : "Record check")}</p>
+          <p className="text-equine-ink">{heldCheckSentAlready(isAmend ? "Save Amendment" : "Record Check")}</p>
           {/* Always there and empty until an answer, so a screen reader announces the answer written into it. */}
           <p role="status" className={heldAnswer ? "text-equine-ink mt-2" : undefined}>
             {heldAnswer ? HELD_CHECK_ANSWERS[heldAnswer] : ""}
@@ -1955,9 +1953,9 @@ const SeverityBadge = ({ severity }) => {
   // Approved EquineSync palette only. No red/orange warning wash here.
   const tone = ({
     info:      "border-equine-lilac text-equine-inkMuted",
-    attention: "border-equine-silver text-equine-ink",
+    attention: "border-equine-inkMuted text-equine-ink",
     urgent:    "border-equine-clay text-equine-clay",
-  })[severity] || "border-equine-silver/15 text-equine-inkMuted";
+  })[severity] || "border-equine-inkMuted/15 text-equine-inkMuted";
   return (
     <span
       className={`text-sm tracking-[0.06em] uppercase px-2 py-0.5 rounded border ${tone}`}
@@ -1970,7 +1968,7 @@ const SeverityBadge = ({ severity }) => {
 
 const AlertStatusPill = ({ status }) => (
   <span
-    className="text-sm tracking-[0.06em] uppercase px-1.5 py-0.5 rounded bg-equine-silver/10 text-equine-inkMuted"
+    className="text-sm tracking-[0.06em] uppercase px-1.5 py-0.5 rounded bg-equine-inkMuted/10 text-equine-inkMuted"
     data-testid={`alert-status-${status}`}
   >
     {ALERT_STATUS_LABELS[status] || status}
@@ -1998,7 +1996,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
   return (
     <section
       data-testid="horse-ledger-section-alerts"
-      className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+      className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4"
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Alerts</div>
@@ -2013,7 +2011,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
           <span
             key={sev}
             data-testid={`alerts-severity-counter-${sev}`}
-            className="text-sm tracking-[0.06em] uppercase border border-equine-silver/20 bg-equine-silver/5 text-equine-silver/85 px-3 py-1.5 rounded"
+            className="text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/20 bg-equine-inkMuted/5 text-equine-inkMuted/85 px-3 py-1.5 rounded"
           >
             {counts[sev] || 0} {SEVERITY_LABELS[sev]}
           </span>
@@ -2033,7 +2031,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
             <li
               key={a.id}
               data-testid={`alert-row-${a.id}`}
-              className="flex items-center justify-between gap-3 text-sm py-1.5 border-b border-equine-silver/5 last:border-b-0"
+              className="flex items-center justify-between gap-3 text-sm py-1.5 border-b border-equine-inkMuted/5 last:border-b-0"
             >
               <div className="flex items-center gap-3 min-w-0 flex-wrap">
                 <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted min-w-[64px]">
@@ -2123,7 +2121,7 @@ function AlertCloseDrawer({ horseId, alert, onClose, onSaved }) {
       onSave={save}
       saving={saving || editor.disabled}
       error={error}
-      saveLabel="Close alert"
+      saveLabel="Close Alert"
     >
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       <TextArea
@@ -2173,7 +2171,7 @@ export function HistorySection({ horseId }) {
   return (
     <section
       data-testid="horse-ledger-section-history"
-      className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+      className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4"
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">History</div>
@@ -2193,7 +2191,7 @@ export function HistorySection({ horseId }) {
             <li
               key={`${it.entry_type}-${it.id || idx}-${it.ts}`}
               data-testid={`history-entry-${it.entry_type}-${it.id || idx}`}
-              className={`flex items-center gap-3 text-sm py-1 border-b border-equine-silver/5 last:border-b-0${it.shared_words ? " flex-wrap" : ""}`}
+              className={`flex items-center gap-3 text-sm py-1 border-b border-equine-inkMuted/5 last:border-b-0${it.shared_words ? " flex-wrap" : ""}`}
             >
               <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted min-w-[80px]">
                 {it.entry_type === "daily_check" ? "Check"
@@ -2201,7 +2199,7 @@ export function HistorySection({ horseId }) {
                   : it.entry_type === "provider_visit" ? "Visit"
                   : "Audit"}
               </span>
-              <span className="text-equine-silver/80 truncate">
+              <span className="text-equine-inkMuted/80 truncate">
                 {it.entry_type === "daily_check"
                   ? `${CHECK_TYPE_LABELS[it.check_type] || it.check_type} · ${it.status}`
                   : it.entry_type === "alert"
@@ -2215,7 +2213,7 @@ export function HistorySection({ horseId }) {
                 {fmtDateTime(it.ts)}
               </span>
               {it.shared_words && (
-                <div className="basis-full space-y-0.5 pb-1 text-equine-ivory" data-testid={`history-shared-words-${it.id}`}>
+                <div className="basis-full space-y-0.5 pb-1 text-equine-ink" data-testid={`history-shared-words-${it.id}`}>
                   {it.shared_words.service_performed && <div className="break-words">{it.shared_words.service_performed}</div>}
                   {it.shared_words.remaining_work && <div className="break-words">Still to do: {it.shared_words.remaining_work}</div>}
                   {it.shared_words.notes && <div className="whitespace-pre-wrap break-words">{it.shared_words.notes}</div>}
@@ -2229,7 +2227,7 @@ export function HistorySection({ horseId }) {
       {more && (
         <div className="mt-2 flex items-center gap-3 flex-wrap">
           <button type="button" className="btn-secondary min-h-11" disabled={loadingMore} onClick={showMore} data-testid="history-show-more">
-            {loadingMore ? "Loading..." : "Show more"}
+            {loadingMore ? "Loading..." : "Show More"}
           </button>
           {moreFailed && <span className="text-sm text-equine-clay" role="status" data-testid="history-more-error">Could not load more history.</span>}
         </div>
@@ -2270,7 +2268,7 @@ function OwnerRequestsSection({ horseId }) {
   return (
     <section
       data-testid="horse-ledger-section-owner_requests"
-      className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+      className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4"
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Owner Requests</div>
@@ -2291,13 +2289,13 @@ function OwnerRequestsSection({ horseId }) {
             <li
               key={r.id}
               data-testid={`staff-owner-request-row-${r.id}`}
-              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm py-1.5 border-b border-equine-silver/5 last:border-b-0"
+              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm py-1.5 border-b border-equine-inkMuted/5 last:border-b-0"
             >
               <div className="min-w-0">
                 <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted">
                   {r.request_type} · {r.preferred_contact}
                 </div>
-                <div className={r.message ? "text-equine-silver/85 truncate" : "text-equine-silver/85 break-words"}>{r.message || (r.sender_deleted_at && CARE_MESSAGE_REMOVED)}</div>
+                <div className={r.message ? "text-equine-inkMuted/85 truncate" : "text-equine-inkMuted/85 break-words"}>{r.message || (r.sender_deleted_at && CARE_MESSAGE_REMOVED)}</div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <select
@@ -2305,13 +2303,13 @@ function OwnerRequestsSection({ horseId }) {
                   disabled={Boolean(busy) || editor.busy || editor.locked || Boolean(editor.pending)}
                   onChange={(e) => setForm({ requestId: r.id, status: e.target.value })}
                   data-testid={`staff-owner-request-status-mutator-${r.id}`}
-                  className="bg-equine-black/60 border border-equine-silver/15 rounded px-2 py-1 text-sm text-equine-silver"
+                  className="bg-equine-black/60 border border-equine-inkMuted/15 rounded px-2 py-1 text-sm text-equine-inkMuted"
                 >
                   <option value="new">New</option>
                   <option value="in_progress">In progress</option>
                   <option value="resolved">Resolved</option>
                 </select>
-                {form.requestId === r.id && <button type="button" className="btn-secondary" disabled={editor.disabled || Boolean(busy)} onClick={() => setStatus(form.requestId, form.status)}>Save status</button>}
+                {form.requestId === r.id && <button type="button" className="btn-secondary" disabled={editor.disabled || Boolean(busy)} onClick={() => setStatus(form.requestId, form.status)}>Save Status</button>}
               </div>
             </li>
           ))}
@@ -2328,7 +2326,7 @@ function OwnerRequestsSection({ horseId }) {
 // Barn management, or the trainer assigned to the horse, reads every request on it, cancels one with a reason, writes
 // to the person who asked and records the end-of-dates review (core/care_owner_requests.py reads_all). Every route
 // answers 404 while CARE_OWNER_REQUESTS_ENABLED is off, and the list does to anyone it doesn't serve: nothing shows.
-const REQUEST_FIELD = "min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver";
+const REQUEST_FIELD = "min-h-11 w-full bg-equine-black/60 border border-equine-inkMuted/15 rounded px-3 py-2 text-sm text-equine-inkMuted";
 const RELATIONS = { owner: "Owner", trainer: "Trainer", barn_management: "Barn management", assigned_care_staff: "Assigned care staff" };
 const UNCONFIRMED = "nothing is sent again on its own";
 
@@ -2355,7 +2353,7 @@ export function CareOwnerRequestsSection({ horseId }) {
   const replace = (next) => setList((now) => ({ ...now, items: now.items.map((item) => (item.id === next.id ? next : item)) }));
   if (list.state !== "on" && list.state !== "failed") return null;
   return (
-    <section data-testid="horse-ledger-section-care_owner_requests" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+    <section data-testid="horse-ledger-section-care_owner_requests" className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div className="label-eyebrow">Owner Care Requests</div>
         <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">Barn management + the horse's trainer</span>
@@ -2370,7 +2368,7 @@ export function CareOwnerRequestsSection({ horseId }) {
         </ul>
       )}
       <button type="button" className="btn-secondary min-h-11 mt-3" onClick={() => setRetry((n) => n + 1)}>
-        {list.state === "failed" ? "Try again" : "Refresh requests"}
+        {list.state === "failed" ? "Try Again" : "Refresh Requests"}
       </button>
     </section>
   );
@@ -2385,15 +2383,15 @@ function BarnCareRequestRow({ item, horseId, scope, onReplaced }) {
   const openPanel = (name) => { setNotice(""); setPanel(name); };
   const done = (next, words) => { setPanel(null); setNotice(words); if (next) onReplaced(next); };
   return (
-    <li data-testid={`barn-care-request-${item.id}`} className="space-y-2 py-2 border-b border-equine-silver/5 last:border-b-0">
+    <li data-testid={`barn-care-request-${item.id}`} className="space-y-2 py-2 border-b border-equine-inkMuted/5 last:border-b-0">
       <CareOwnerRequestDetails item={item} audience="barn" />
       {notice && <p role="status" className="text-sm">{notice}</p>}
       {/* Reading the request's messages stays open beside any panel: it is how an unclear send is seen to have gone. */}
       <div className="flex flex-wrap gap-2">
-        {!panel && open && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("cancel")}>Cancel request</button>}
-        {!panel && reviewDue && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("review")}>Record the end review</button>}
-        {!panel && !item.sender_deleted && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("message")}>Message the person who asked</button>}
-        <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide messages" : "Messages about this request"}</button>
+        {!panel && open && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("cancel")}>Cancel Request</button>}
+        {!panel && reviewDue && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("review")}>Record the End Review</button>}
+        {!panel && !item.sender_deleted && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("message")}>Message the Person Who Asked</button>}
+        <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide Messages" : "Messages About This Request"}</button>
       </div>
       {panel === "cancel" && <CancelCareRequest item={item} horseId={horseId} scope={scope} onClose={() => setPanel(null)}
         onDone={(next) => done(next, "The request was cancelled.")} />}
@@ -2444,8 +2442,8 @@ function CancelCareRequest({ item, horseId, scope, onDone, onClose }) {
       <p className="text-sm text-equine-inkMuted">Cancelling closes the request for good.</p>
       {command.error && <p role="alert" className="text-sm text-equine-clay">{command.error}</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Cancelling…" : "Cancel the request"}</button>
-        <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={onClose}>Keep it open</button>
+        <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Cancelling…" : "Cancel the Request"}</button>
+        <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={onClose}>Keep It Open</button>
       </div>
     </form>
   );
@@ -2483,7 +2481,7 @@ function EndReviewCareRequest({ item, horseId, scope, onDone, onClose }) {
       <p className="text-sm text-equine-inkMuted">Recording the review changes no care plan, and the request's status stays as it is.</p>
       {command.error && <p role="alert" className="text-sm text-equine-clay">{command.error}</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Saving…" : "Record the review"}</button>
+        <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Saving…" : "Record the Review"}</button>
         <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={onClose}>Close</button>
       </div>
     </form>
@@ -2491,7 +2489,7 @@ function EndReviewCareRequest({ item, horseId, scope, onDone, onClose }) {
 }
 
 // Closing the message panel with a send that was never confirmed: what the row says afterwards.
-const UNCLEAR_CLOSED = "The last message may have been sent. Open Messages about this request to see what was sent before writing again.";
+const UNCLEAR_CLOSED = "The last message may have been sent. Open Messages About This Request to see what was sent before writing again.";
 
 function MessageCareRequester({ item, horseId, scope, onSent, onClose }) {
   const [draft, setDraft] = useState({ state: "loading" });
@@ -2516,7 +2514,7 @@ function MessageCareRequester({ item, horseId, scope, onSent, onClose }) {
                    suggested: (data.suggested_recipient_ids || []).filter((id) => ids.includes(id)) });
         setSelected((now) => (now === null ? (data.suggested_recipient_ids || []).filter((id) => ids.includes(id)) : now.filter((id) => ids.includes(id))));
       } catch (e) {
-        // A refusal is the server's answer (a lessee's request, say: its messages are held), so it offers no Try again.
+        // A refusal is the server's answer (a lessee's request, say: its messages are held), so it offers no Try Again.
         if (current()) setDraft(refused(e) ? { state: "refused", text: serverText(e, "A message about this request can't be started here.") }
           : { state: "failed", text: "The message draft could not be loaded. Try again in a moment." });
       }
@@ -2572,7 +2570,7 @@ function MessageCareRequester({ item, horseId, scope, onSent, onClose }) {
       {draft.state === "loading" ? <p role="status" className="text-sm">Loading the message draft…</p>
         : <p role="alert" className="text-sm text-equine-clay">{draft.text}</p>}
       <div className="flex flex-wrap gap-2">
-        {draft.state === "failed" && <button type="button" className="btn-secondary min-h-11" onClick={() => setReload((n) => n + 1)}>Try again</button>}
+        {draft.state === "failed" && <button type="button" className="btn-secondary min-h-11" onClick={() => setReload((n) => n + 1)}>Try Again</button>}
         <button type="button" className="btn-secondary min-h-11" onClick={() => onClose(false)}>Close</button>
       </div>
     </div>
@@ -2598,9 +2596,9 @@ function MessageCareRequester({ item, horseId, scope, onSent, onClose }) {
       <p className="text-sm text-equine-inkMuted">Nothing is stored until you send. A sent message is kept in Messages, linked to this request.</p>
       {command.error && <p role="alert" className="text-sm text-equine-clay">{command.error}</p>}
       <div className="flex flex-wrap gap-2">
-        {!attempt && <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Sending…" : "Send message"}</button>}
-        {attempt && <button type="button" className="btn-secondary min-h-11" disabled={command.busy || scope.locked} onClick={check}>Check the message</button>}
-        {attempt?.checked && <button type="button" className="btn-secondary min-h-11" disabled={command.busy || scope.locked} onClick={resend}>Send it again</button>}
+        {!attempt && <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Sending…" : "Send Message"}</button>}
+        {attempt && <button type="button" className="btn-secondary min-h-11" disabled={command.busy || scope.locked} onClick={check}>Check the Message</button>}
+        {attempt?.checked && <button type="button" className="btn-secondary min-h-11" disabled={command.busy || scope.locked} onClick={resend}>Send It Again</button>}
         {/* Close is always offered once nothing is in flight; an unclear send says so on the row when it closes. */}
         <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={() => onClose(Boolean(attempt))}>Close</button>
       </div>

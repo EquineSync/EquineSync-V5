@@ -11,7 +11,7 @@ const URL = "/service-provider/recommendations";
 const STATUS = { open: ["neutral", "Waiting for a decision"], accepted: ["success", "Accepted"],
   declined: ["warning", "Declined"], withdrawn: ["neutral", "Withdrawn"],
   merged: ["neutral", "Combined with your other one after a horse merge"] };
-const FIELD = "w-full rounded-md border border-equine-hairline bg-white px-3 py-2 text-sm text-equine-ink";
+const FIELD = "w-full rounded-md border border-equine-hairline bg-equine-surface px-3 py-2 text-sm text-equine-ink";
 const LABEL = "block text-sm text-equine-ink";
 const EMPTY = { horse_id: "", kind: "", text: "", name: "", dosage: "", frequency: "", start_date: "" };
 const detail = (error, fallback) => {
@@ -86,7 +86,7 @@ export default function ProviderRecommendations() {
       {state.failed && (
         <Card hover={false}>
           <p className="text-sm text-equine-clay" role="status">Recommendations couldn't be loaded.</p>
-          <button type="button" className="btn-secondary mt-3" onClick={load}>Try again</button>
+          <button type="button" className="btn-secondary mt-3" onClick={load}>Try Again</button>
         </Card>
       )}
       {state.items && (
@@ -122,7 +122,7 @@ export default function ProviderRecommendations() {
                 <textarea className={FIELD} rows={3} maxLength={2000} value={form.text} onChange={set("text")} data-testid="recommendation-text" />
               </label>
               {notice && <p className={`text-sm ${notice.tone === "problem" ? "text-equine-clay" : "text-equine-ink"}`} role="status" data-testid="recommendation-notice">{notice.text}</p>}
-              <button type="submit" className="btn-secondary" disabled={!ready || busy} data-testid="recommendation-send">{busy ? "Sending..." : "Send recommendation"}</button>
+              <button type="submit" className="btn-secondary" disabled={!ready || busy} data-testid="recommendation-send">{busy ? "Sending..." : "Send Recommendation"}</button>
             </form>
           </Card>
           <Card hover={false}>

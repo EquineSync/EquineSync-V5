@@ -58,7 +58,7 @@ import {
   STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL, NO_PLAN_NAME, FREE_PLAN_NAME, NO_PLAN_YET,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
-  CONTACT_SALES_MAILTO, CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
+  CONTACT_SALES_MAILTO, CYCLE_BUTTON, CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
 } from "../lib/subscriptionBilling";
 
 // Gate 7: manual/free access tiers never go through Stripe. Mirrors the
@@ -359,7 +359,7 @@ function SubscriptionBillingWorkspace() {
 
   // Phase 15.C — guard against a 500 from /subscriptions/checkout when the
   // backend `plans` row is missing its STRIPE_PRICE_* IDs. Surface a
-  // "Billing setup pending" state instead of letting the user click into a
+  // "Billing Setup Pending" state instead of letting the user click into a
   // server error. Memoized above the early-return so hook order stays stable.
   const planTier = me?.subscription?.plan_tier_code || usage?.plan_tier_code || "free";
   const currentPlan = useMemo(
@@ -727,7 +727,7 @@ function SubscriptionBillingWorkspace() {
                   data-testid={`subscription-store-resume-${planTier}`}
                   className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                 >
-                  {busyAction === `store:${planTier}` ? "Opening…" : "Resume in the app"} <ArrowRight className="w-3.5 h-3.5" />
+                  {busyAction === `store:${planTier}` ? "Opening…" : "Resume in the App"} <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
               {!nativeShell && storeSourced && (
@@ -756,7 +756,7 @@ function SubscriptionBillingWorkspace() {
                         title={!ok ? `${CYCLE_TITLE[c]} cycle is unavailable for this plan`
                           : expiredCheckout ? `Start a new checkout on the ${CYCLE_SENTENCE[c]} cycle` : `Resume on the ${CYCLE_SENTENCE[c]} cycle`}
                       >
-                        {expiredCheckout ? "Start" : "Resume"} {CYCLE_SENTENCE[c]} {i === 0 && <ArrowRight className="w-3.5 h-3.5" />}
+                        {expiredCheckout ? "Start" : "Resume"} {CYCLE_BUTTON[c]} {i === 0 && <ArrowRight className="w-3.5 h-3.5" />}
                       </button>
                     );
                   })}
@@ -813,7 +813,7 @@ function SubscriptionBillingWorkspace() {
                     data-testid="subscription-store-manage-btn"
                     className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                   >
-                    {busyAction === "store-manage" ? "Opening…" : "Manage subscription"}
+                    {busyAction === "store-manage" ? "Opening…" : "Manage Subscription"}
                   </button>
                 ) : webSourcedInShell ? (
                   <div
@@ -867,7 +867,7 @@ function SubscriptionBillingWorkspace() {
                   data-testid="subscription-store-restore-btn"
                   className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted hover:text-equine-ink transition-colors disabled:opacity-40"
                 >
-                  {busyAction === "restore" ? "Restoring…" : "Restore purchases"}
+                  {busyAction === "restore" ? "Restoring…" : "Restore Purchases"}
                 </button>
               )}
             </div>
@@ -1069,7 +1069,7 @@ function SubscriptionBillingWorkspace() {
 // =============================================================================
 
 // A person with no plan of their own. Three cases, and each sentence has to be true of the person reading it.
-// Inside the app, Restore purchases stays reachable here: a plan bought in the store may not have reached us yet.
+// Inside the app, Restore Purchases stays reachable here: a plan bought in the store may not have reached us yet.
 // A plan chosen at sign-up and never paid for gets the way to pay for it (lead, 13 Nov 2026: before this the card said
 // "not active yet" and offered nothing). On the web it is Stripe Checkout, one button per cycle the plan can be bought
 // on, each saying what that Checkout does today. Inside the app it is the store's own sheet, which states its price
@@ -1115,7 +1115,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
               data-testid="subscription-own-pay-store-btn"
               className="mt-4 px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
             >
-              {busyAction === `store:${awaiting}` ? "Opening…" : `Choose ${planName || "this plan"}`} <ArrowRight className="w-3.5 h-3.5" />
+              {busyAction === `store:${awaiting}` ? "Opening…" : `Choose ${planName || "This Plan"}`} <ArrowRight className="w-3.5 h-3.5" />
             </button>
           ) : cycles.length > 0 ? (
             <div className="mt-4 space-y-3" data-testid="subscription-own-pay">
@@ -1130,7 +1130,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
                       aria-describedby={`${describedBy}-words-${cycle} ${describedBy}-terms-${cycle}`}
                       className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
                     >
-                      {busy ? "Opening…" : `Continue to ${CYCLE_SENTENCE[cycle]} payment`} <ArrowRight className="w-3.5 h-3.5" />
+                      {busy ? "Opening…" : `Continue to ${CYCLE_BUTTON[cycle]} Payment`} <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                     <span id={`${describedBy}-words-${cycle}`} className="text-sm text-equine-inkMuted" data-testid={`subscription-own-pay-words-${cycle}`}>
                       {payWords(cycle)}
@@ -1167,7 +1167,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
           data-testid="subscription-store-restore-btn"
           className="mt-4 text-sm uppercase tracking-[0.06em] text-equine-inkMuted hover:text-equine-ink transition-colors disabled:opacity-40"
         >
-          {restoring ? "Restoring…" : "Restore purchases"}
+          {restoring ? "Restoring…" : "Restore Purchases"}
         </button>
       )}
     </Card>
@@ -1312,22 +1312,22 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
   };
 
   const ctaCopy = contactSales
-    ? "Contact sales"
+    ? "Contact Sales"
     : settleFirst
-    ? "Settle your balance first"
+    ? "Settle Your Balance First"
     : storeMode
-    ? (isCurrent ? "Current plan" : busy ? "Opening…" : `Choose ${plan.name || "this plan"}`)
+    ? (isCurrent ? "Current Plan" : busy ? "Opening…" : `Choose ${plan.name || "This Plan"}`)
     : noCyclesAvailable
-    ? "Billing setup pending"
+    ? "Billing Setup Pending"
     : !checkoutable
-    ? `${CYCLE_TITLE[cycle]} unavailable`
+    ? `${CYCLE_BUTTON[cycle]} Unavailable`
     : isCurrentCycle
-    ? "Current plan"
+    ? "Current Plan"
     : isCurrent
-    ? `Switch to ${CYCLE_SENTENCE[cycle]}`
+    ? `Switch to ${CYCLE_BUTTON[cycle]}`
     : busy
     ? "Opening…"
-    : `Switch to ${plan.name || "this plan"}`;
+    : `Switch to ${plan.name || "This Plan"}`;
 
   const ctaDisabled = storeMode
     ? (busy || isCurrent)

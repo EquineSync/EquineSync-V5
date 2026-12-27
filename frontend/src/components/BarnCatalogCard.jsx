@@ -89,7 +89,7 @@ export default function BarnCatalogCard({ onChange }) {
           ) : (
             <>
               <div className="font-display text-xl min-w-24 whitespace-nowrap text-right">{money(item.unit_amount)}</div>
-              {item.active && <button type="button" className="btn-secondary !py-1.5 !px-3 text-sm" onClick={() => setEditing({ ...editing, [item.id]: String(item.unit_amount) })} data-testid={`catalog-price-edit-${item.id}`}>Change price</button>}
+              {item.active && <button type="button" className="btn-secondary !py-1.5 !px-3 text-sm" onClick={() => setEditing({ ...editing, [item.id]: String(item.unit_amount) })} data-testid={`catalog-price-edit-${item.id}`}>Change Price</button>}
             </>
           )}
           <button type="button" className="text-sm text-equine-inkMuted underline" onClick={() => setActive(item, !item.active)} data-testid={`catalog-toggle-${item.id}`}>{item.active ? "Retire" : "Restore"}</button>
@@ -109,7 +109,7 @@ export default function BarnCatalogCard({ onChange }) {
             Board level (stall, pasture, dry lot)
           </label>
         )}
-        <button type="submit" disabled={busy} className="btn-primary text-sm disabled:opacity-50" data-testid="catalog-add-submit">Add to catalogue</button>
+        <button type="submit" disabled={busy} className="btn-primary text-sm disabled:opacity-50" data-testid="catalog-add-submit">Add to Catalogue</button>
       </form>
       </fieldset>
     </Card>

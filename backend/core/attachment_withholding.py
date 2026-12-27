@@ -18,7 +18,8 @@ and when, is recorded". The lead's start (#1701, 7 Dec 2026): the uploader may w
   answers the same, with no second audit entry.
 * A commit whose answer is lost is read back: a file now withheld answers withheld; otherwise 503
   ``WITHHOLD_UNCONFIRMED``, and nothing is claimed.
-* Readers then see a neutral placeholder with no filename, and nothing opens the file (core/attachment_scan.py).
+* Readers then see a neutral placeholder, never the file's own name, type or size, and nothing opens the file
+  (core/attachment_scan.py, ``placeholder``).
 * A withhold stops new reads and new links, not ones already under way (B5, the lead on #2110). A download link issued
   before the withhold is a signed link to the store, which nothing here can revoke: it may still be followed until it
   expires, up to 15 minutes after it was issued. A download already fetching the file's bytes when the withhold

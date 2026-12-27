@@ -27,6 +27,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 REASON = "merged_duplicate"
 TOO_MANY = "it has too many open tasks to end in one step; a person ends it"   # a template left whole, its tasks with it
+# A feed template that follows a hay instruction, or meets one, is never merged into the kept horse's own for that meal:
+# it is left whole with its tasks, and the kept horse's own stands (FF-08-R001/R003).
+CARE_BOUND_STAYS = "the kept horse already has its own feed task for this meal, and one of them follows a hay instruction"
+LEFT_WITH_TASKS = (TOO_MANY, CARE_BOUND_STAYS)
 _FAR = datetime.max.replace(tzinfo=timezone.utc)
 CARE_MARKER = "care_instruction_binding_id"   # core/care_instruction_versions.MARKER: a care-bound template or task
 OPEN_TASK = ("scheduled", "in_progress")
@@ -303,6 +307,40 @@ def _visible(user: Optional[Dict[str, Any]], fenced: set, *rows: Dict[str, Any])
     return not any({*(row.get("linked_horse_ids") or []), row.get("feed_horse_id")} & fenced for row in rows)
 
 
+async def care_bound_meal(db, row_id: Any, target: str, session=None) -> bool:
+    """This feed template and the kept horse's own for the same meal, when either follows a hay instruction: moving it
+    would give the kept horse two feed tasks for one meal, one of them read as its own instruction. Such a template is
+    left whole on the old profile with its tasks (CARE_BOUND_STAYS), and the preview lists the meal for a person."""
+    row = await db.task_templates.find_one({"_id": row_id}, {"_id": 0, "barn_id": 1, "feed_template_id": 1,
+                                                             CARE_MARKER: 1}, session=session)
+    meal = (row or {}).get("feed_template_id")
+    if not isinstance(meal, str):
+        return False
+    kept = await db.task_templates.find(
+        {"barn_id": row.get("barn_id"), "feed_horse_id": target, "feed_template_id": meal},
+        {"_id": 0, CARE_MARKER: 1}, session=session).to_list(5)
+    return bool(kept) and (CARE_MARKER in row or any(CARE_MARKER in k for k in kept))
+
+
+async def care_bound_stays(db, *, barn_id: str, source: str, target: str) -> List[Dict[str, Any]]:
+    """Every template of the old profile the run leaves for a hay instruction: chosen as the run chooses templates (by
+    either field that names the horse, switched on or off), so the preview names each one the run will leave."""
+    rows = await db.task_templates.find(
+        {"barn_id": barn_id, "$or": [{"linked_horse_ids": source}, {"feed_horse_id": source}]},
+        {"_id": 1, "id": 1, "feed_template_id": 1}).to_list(None)
+    return [row for row in rows if await care_bound_meal(db, row["_id"], target)]
+
+
+async def care_bound_meals(db, rows: List[Dict[str, Any]], barn_id: str) -> List[Dict[str, Any]]:
+    """Those templates as the preview lists them, by the meal's own name."""
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        meal = await db.feed_templates.find_one({"id": row.get("feed_template_id"), "barn_id": barn_id},
+                                                {"_id": 0, "meal": 1}) or {}
+        out.append({"kind": "recurring", "why": "hay_instruction_stays", "meal": meal.get("meal")})
+    return out
+
+
 async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[Dict[str, Any]], zone: Any) -> Dict[str, Any]:
     """The preview's ``same_work``: what will end as an exact double, the pairs to check, and the older feed tasks that
     move as they are (counted, never matched). Inside the preview's version, so a double that appears or goes since
@@ -312,12 +350,18 @@ async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[
     will_end: List[Dict[str, Any]] = []
     check: List[Dict[str, Any]] = []
     context = {"zone": zone, "barn_id": barn_id, "source": source, "target": target}
+    # Left whole for a hay instruction, with their tasks: listed once, by meal, never paired or ended as a double.
+    staying = await care_bound_stays(db, barn_id=barn_id, source=source, target=target)
+    staying_ids = {row.get("id") for row in staying} | {row["_id"] for row in staying}
     for collection in ("task_templates", "tasks"):
         candidates = await kept_work(db, collection, target)
         mine = {**open_query(collection, source), "barn_id": barn_id}
         for dup in await db[collection].find(mine, projection(collection)).to_list(5000):
             verdict, kept = best(collection, dup, candidates, **context)
             if verdict is None:
+                continue
+            if (dup.get("_id") in staying_ids if collection == "task_templates"
+                    else dup.get("template_id") in staying_ids):
                 continue
             item: Dict[str, Any] = {"kind": "recurring" if collection == "task_templates" else "task",
                                     "title": dup.get("title") if _visible(user, fenced, dup, kept) else None}
@@ -338,6 +382,7 @@ async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[
                                       "title": task.get("title") if _visible(user, fenced, task, kept) else None})
             else:
                 check.append({**item, "why": verdict})
+    check.extend(await care_bound_meals(db, staying, barn_id))
     order = lambda item: (item["kind"], str(item.get("time") or item.get("at") or ""), str(item.get("title") or ""))  # noqa: E731
     older = await db.feed_tasks.count_documents({"barn_id": barn_id, "horse_id": source, "completed": {"$ne": True}})
     return {"will_end": sorted(will_end, key=order), "check": sorted(check, key=order), "older_feed_tasks": older}

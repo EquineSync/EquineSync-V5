@@ -159,7 +159,7 @@ export default function ProviderCredentialsCard() {
       </p>
       {failed && (
         <p className="text-sm text-equine-clay mb-4" data-testid="provider-credentials-failed">
-          Your credentials could not be loaded. <button type="button" className="underline" onClick={load}>Try again</button>
+          Your credentials could not be loaded. <button type="button" className="underline" onClick={load}>Try Again</button>
         </p>
       )}
       {items?.length === 0 && !failed && (
@@ -197,7 +197,7 @@ export default function ProviderCredentialsCard() {
                   <div className="text-sm text-equine-inkMuted">Declined. You can answer this once with new evidence.</div>
                   {answering !== row.id && (
                     <button type="button" className="text-sm underline text-equine-inkMuted mt-1" disabled={answerBusy} onClick={() => openAnswer(row.id)} data-testid={`provider-credential-answer-open-${row.id}`}>
-                      Answer with new evidence
+                      Answer With New Evidence
                     </button>
                   )}
                 </div>
@@ -213,7 +213,7 @@ export default function ProviderCredentialsCard() {
                   <p className="text-sm text-equine-inkMuted">You can answer once. A different reviewer decides it, and you can't withdraw the claim afterwards.</p>
                   <div className="flex gap-3 items-center">
                     <button type="submit" className="btn-primary" disabled={!answer.evidence.trim() || answerBusy} data-testid={`provider-credential-answer-send-${row.id}`}>
-                      {answerBusy ? "Sending..." : "Send my answer"}
+                      {answerBusy ? "Sending..." : "Send My Answer"}
                     </button>
                     <button type="button" className="text-sm underline text-equine-inkMuted" disabled={answerBusy} onClick={() => setAnswering(null)}>Cancel</button>
                   </div>
@@ -255,7 +255,7 @@ export default function ProviderCredentialsCard() {
         {notice && <p className="text-sm text-equine-clay sm:col-span-2" data-testid="provider-credential-notice">{notice}</p>}
         <div className="sm:col-span-2">
           <button type="submit" className="btn-primary" disabled={!ready || busy} data-testid="provider-credential-submit">
-            {busy ? "Sending..." : "Send for review"}
+            {busy ? "Sending..." : "Send for Review"}
           </button>
         </div>
       </form>

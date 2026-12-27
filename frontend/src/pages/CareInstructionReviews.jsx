@@ -211,7 +211,7 @@ export function InstructionReviewStatus() {
   const data = state.data;
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="instruction-review-status">
-      <Header eyebrow="Care" title={data?.horse_name ? `${data.horse_name}: instruction reviews` : "Instruction reviews"} />
+      <Header eyebrow="Care" title={data?.horse_name ? `${data.horse_name}: Instruction Reviews` : "Instruction Reviews"} />
       <Link to={REVIEWS_HOME} className="min-h-11 inline-flex items-center text-sm underline">Back to changed instructions</Link>
       {state.loading ? <p className="text-equine-inkMuted">Loading…</p> : null}
       {state.error && !state.loading ? <p role="alert" className="text-equine-ink">{state.error}</p> : null}

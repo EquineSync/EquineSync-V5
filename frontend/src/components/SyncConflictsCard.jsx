@@ -19,7 +19,7 @@ const RESOLVER_ROLES = new Set(["admin", "barn_owner", "barn_manager"]);  // bar
 // Its rows, each a record with its own id, or a failed read (never a row the card cannot show).
 const pick = listWhere((c) => isText(c.kind) && isText(c.item_label) && isTextList(c.differences) && isText(c.queued_at));
 
-export default function SyncConflictsCard({ horseId = null, title = "Held for review", timezone }) {
+export default function SyncConflictsCard({ horseId = null, title = "Held for Review", timezone }) {
   const { user } = useAuth();
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);   // a decision that could not be saved
@@ -77,13 +77,13 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
                 <button type="button" disabled={busy === c.id} onClick={() => resolve(c.id, "keep_existing")}
                         data-testid={`sync-conflict-keep-${c.id}`}
                         className="min-h-9 text-sm tracking-[0.06em] uppercase border border-equine-silver/25 px-3 py-1.5 rounded">
-                  {c.incoming_written_id ? "Noted, keep both" : "Keep existing"}
+                  {c.incoming_written_id ? "Noted, Keep Both" : "Keep Existing"}
                 </button>
                 {!c.incoming_written_id && (
                   <button type="button" disabled={busy === c.id} onClick={() => resolve(c.id, "both_distinct")}
                           data-testid={`sync-conflict-both-${c.id}`}
                           className="min-h-9 text-sm tracking-[0.06em] uppercase border border-equine-lilac/40 text-equine-ink px-3 py-1.5 rounded">
-                    Both were real, save it
+                    Both Were Real, Save It
                   </button>
                 )}
               </div>

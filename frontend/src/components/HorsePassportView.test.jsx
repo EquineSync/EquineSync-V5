@@ -43,7 +43,7 @@ test("a refused or switched-off read shows nothing", async () => {
 test.each([
   ["a server error", { response: { status: 500 } }],
   ["no answer at all", new Error("Network Error")],
-])("%s says the passport could not be loaded, and Try again reads it again", async (_name, failure) => {
+])("%s says the passport could not be loaded, and Try Again reads it again", async (_name, failure) => {
   api.get.mockReset();
   api.get.mockRejectedValueOnce(failure).mockResolvedValueOnce({ data: {
     purpose: "owner_view", generated_at: "2026-11-01", notice: "n", fields: { name: field({ value: "Bella", state: "known" }) } } });

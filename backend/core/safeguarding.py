@@ -31,6 +31,7 @@ from fastapi import HTTPException
 from core.community_help import notify_users
 from core import emergency_vet_record
 from core import emergency_vet_lists as vet_lists
+from core import emergency_procedures as procedures
 
 REPORTS_COLLECTION = "safeguarding_reports"
 LEAD_ROLES = {"admin", "barn_manager"}
@@ -500,6 +501,11 @@ def authorization_view(horse: Dict[str, Any]) -> Dict[str, Any]:
     view.update(vet_lists.stored(row))
     if vet_lists.enabled():
         view["vet_lists_offered"] = True
+    # #1588: the emergency procedure approvals, whenever stored (an earlier owner's row is {} here); with the switch on
+    # the owner is offered them.
+    view.update(procedures.stored(row))
+    if procedures.enabled():
+        view["procedures_offered"] = True
     offered = clause_choice_offered()
     if offered:
         view["clause_choice_offered"] = True
@@ -543,6 +549,8 @@ def validate_authorization(body: Dict[str, Any]) -> Dict[str, Any]:
         out[k] = (str(body.get(k) or "").strip()[:1000]) or None
     if vet_lists.enabled():     # #1588: off, the body's lists are not read (the route keeps any stored ones)
         out.update(vet_lists.validate(body, out["preferred_vet"]))
+    if procedures.enabled():    # #1588: off, the body's procedure approvals are not read (the route keeps stored ones)
+        out.update(procedures.validate(body))
     if clause_choice_offered():
         choice = body.get("clause_applies")
         if choice is not None and choice != "" and not (isinstance(choice, str) and choice in CLAUSE_APPLIES):
