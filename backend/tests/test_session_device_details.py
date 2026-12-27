@@ -74,8 +74,8 @@ def test_the_switch_is_its_own_token():
 
 def test_with_the_switch_off_a_device_row_is_as_before(client, owner, monkeypatch):
     _switch(monkeypatch, False)
-    _session(owner, "dev-owner", rid="r-pwd-otp", claims={"sid": "s1", "amr": ["pwd", "otp"],
-                                                         "auth_time": (_now() - timedelta(days=3)).isoformat()})
+    claims = {"sid": "s1", "amr": ["pwd", "otp"], "auth_time": (_now() - timedelta(days=3)).isoformat()}
+    _session(owner, "dev-owner", rid="r-pwd-otp", claims=claims)
     assert set(_devices(client, "dev-owner")["r-pwd-otp"]) == TODAY
 
 
@@ -113,8 +113,8 @@ def test_a_session_with_no_claims_says_when_its_row_began_and_names_no_method(cl
 def test_a_platform_role_holder_is_given_no_end_time(client, owner, monkeypatch):
     _switch(monkeypatch, True)
     _person(owner, "dev-staff", role="admin", platform_role="support_admin")
-    _session(owner, "dev-staff", rid="r-staff", claims={"sid": "s9", "amr": ["pwd", "otp"],
-                                                       "auth_time": _now().isoformat()})
+    claims = {"sid": "s9", "amr": ["pwd", "otp"], "auth_time": _now().isoformat()}
+    _session(owner, "dev-staff", rid="r-staff", claims=claims)
     headers = {"Authorization": "Bearer " + establish_privileged_session(owner, "dev-staff", role="admin",
                                                                          barn_id=BARN)}
     row = _devices(client, "dev-staff", headers)["r-staff"]
@@ -124,6 +124,6 @@ def test_a_platform_role_holder_is_given_no_end_time(client, owner, monkeypatch)
 def test_no_address_is_ever_served(client, owner, monkeypatch):
     _switch(monkeypatch, True)
     _session(owner, "dev-owner", rid="r-ip", claims={"sid": "s1", "amr": ["pwd"], "auth_time": _now().isoformat()})
-    got = client.get("/api/auth/devices", headers={"Authorization": "Bearer " + create_token("dev-owner",
-                                                                                            "horse_owner", BARN)})
+    token = create_token("dev-owner", "horse_owner", BARN)
+    got = client.get("/api/auth/devices", headers={"Authorization": "Bearer " + token})
     assert "203.0.113.9" not in got.text
