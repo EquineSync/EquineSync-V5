@@ -3,7 +3,8 @@
 
 With ``IDENTITY_FEATURES=audit_context,correction_record_dose`` on, ``POST /api/tasks/{id}/void`` on a dose writes, in
 one transaction with the void itself:
-- the record: target the task completion, ``fields: ["voided"]``, ``before: {voided: false}``, ``after: {voided: true}``,
+- the record: target the task completion, ``fields: ["voided"]``, ``before: {voided: false}``,
+  ``after: {voided: true}``,
   the void's required reason, and what allowed it (barn management by its role, else the recorder within the day);
 - the void, as today.
 
@@ -210,9 +211,22 @@ def test_other_care_writes_no_record(world, monkeypatch):
     _features(monkeypatch, BOTH)
 
     async def scenario(db, as_):
-        done = await TaskEngine(db).complete_task("task-vet", CompleteBody(client_completion_id="vet-done-1",
-                                                                            outcome="done"), GROOM)
+        body = CompleteBody(client_completion_id="vet-done-1", outcome="done")
+        done = await TaskEngine(db).complete_task("task-vet", body, GROOM)
         voided = await _void(as_(MANAGER), task_id="task-vet")
         assert voided.status_code == 200, getattr(voided, "text", voided)
         assert ((await _completion(db, done["completion"]["id"])).get("voided"), await _records(db)) == (True, [])
+    world(scenario)
+
+
+def test_a_record_that_cannot_be_made_refuses_the_void_before_anything_is_written(world, monkeypatch):
+    _features(monkeypatch, BOTH)
+    monkeypatch.setattr(dose_corrections, "authority", lambda user, recorded_by: {"kind": "unknown", "ref": "x"})
+
+    async def scenario(db, as_):
+        cid = await _dose(db)
+        refused = await _void(as_(MANAGER))
+        stored = await _completion(db, cid)
+        assert (refused.status_code, bool(stored.get("voided")), await _records(db)) == (503, False, [])
+        assert refused.json()["detail"]["code"] == "correction_record_invalid"
     world(scenario)
