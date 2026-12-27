@@ -677,6 +677,10 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         "neither are messages. Horses are listed by reference only, not exported in full - a horse's record is not "
         "your personal data. A section marked in cut_off reached the limit of 2000 records."
     )
+    # FF-43-R001 (IDENTITY_FEATURES=export_manifest): what the file holds and what it leaves out, made from the file.
+    from core import export_manifest
+    if export_manifest.enabled():
+        out = export_manifest.with_manifest(out)
     return out
 
 
