@@ -160,7 +160,7 @@ WALK_EVIDENCE_KEY="$(<command that prints the stored key>)" node walks/open-evid
    in their `NEEDS_NO_DATA`. A step reports the root cause first: a write the
    guard stopped (`write-stopped`), then a read of the API that failed in
    that step (an error status or no answer; a read the page cancelled
-   does not count), which turns a `data` failure into `read-failed` naming
+   does not count) or still waiting after 5 seconds, which turns a `data` failure into `read-failed` naming
    the read, since an empty list after a failed read may not mean missing
    data.
 4. A card that can fail to read shows a failed form ("Unavailable", a

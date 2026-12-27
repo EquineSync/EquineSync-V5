@@ -113,7 +113,8 @@ const matches = (rules, method, url) =>
   rules.some((rule) => rule.method === method && rule.host === url.hostname && rule.path === url.pathname);
 
 // report: { production(host), offsite(), quiet(), write(method, url),
-// readFailed(method, url, status) }. A
+// readFailed(method, url, status) }. It returns { waitingReads(ms) }, the
+// reads of the staging API sent at least ms ago and not yet answered. A
 // request goes through the route handler, but a redirect hop and a WebSocket do
 // not, so the request and websocket events are watched too. A hop to production
 // fails the row, and so does a write to staging that the route never saw (a
@@ -124,11 +125,13 @@ async function guardContext(context, report, policy = POLICY) {
   const hostOf = (url) => { try { return new URL(url).hostname; } catch (_) { return ''; } };
   const watchProduction = (url) => { const host = hostOf(url); if (policy.isProduction(host)) report.production(host); };
   const watch = (page) => page.on('websocket', (socket) => watchProduction(socket.url()));
+  const waiting = new Map();
   context.on('request', (request) => {
     watchProduction(request.url());
     let url = null;
     try { url = new URL(request.url()); } catch (_) { return; }
     const method = request.method().toUpperCase();
+    if (url.hostname === policy.apiHost && READ_METHODS.has(method)) waiting.set(request, Date.now());
     if (!policy.hosts.includes(url.hostname) || READ_METHODS.has(method)) return;
     if (!matches(policy.letThrough, method, url) && !matches(policy.stopQuietly, method, url)) report.write(method, request.url());
   });
@@ -144,7 +147,9 @@ async function guardContext(context, report, policy = POLICY) {
     if (url.hostname === policy.apiHost && READ_METHODS.has(method)) report.readFailed(method, request.url(), status);
   };
   context.on('response', (response) => { if (response.status() >= 400) readFailed(response.request(), response.status()); });
+  context.on('requestfinished', (request) => waiting.delete(request));
   context.on('requestfailed', (request) => {
+    waiting.delete(request);
     const failure = request.failure();
     if (!failure || !/\bERR_ABORTED\b/.test(failure.errorText)) readFailed(request, null);
   });
@@ -167,6 +172,10 @@ async function guardContext(context, report, policy = POLICY) {
     else report.write(method, request.url());
     await route.abort('blockedbyclient');
   });
+  return {
+    waitingReads: (ms) => [...waiting].filter(([, sent]) => Date.now() - sent >= ms)
+      .map(([request]) => [request.method().toUpperCase(), request.url()]),
+  };
 }
 
 module.exports = {

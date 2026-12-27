@@ -109,6 +109,7 @@ class Recorder {
     this.blocked = new Set();
     this.writes = new Set();
     this.readsFailed = [];
+    this.waitingReads = null;
     this.result = {
       schema: SCHEMA,
       run: entry.run,
@@ -208,10 +209,15 @@ class Recorder {
       entry.outcome = 'fail';
       // The root cause first: what the guard stopped, then a read that failed
       // under what looks like missing data, then the error itself.
-      const failedReads = [...new Set(this.readsFailed.slice(readsBefore))];
+      // A read still waiting counts only after 5s: the list's own read began
+      // with the page, and a poll that has just started is no cause.
+      const failedReads = [...new Set([
+        ...this.readsFailed.slice(readsBefore),
+        ...(this.waitingReads ? this.waitingReads(5000) : []).map(([method, url]) => `${method} ${maskedPath(url)} still waiting`),
+      ])];
       let reason = this.guardFailure() || error;
       if (reason === error && error instanceof WalkFailure && error.kind === 'data' && failedReads.length) {
-        reason = new WalkFailure(`a read failed in this step, so the empty list may not mean missing data: ${failedReads.join(', ')}`, 'read-failed');
+        reason = new WalkFailure(`a read failed or is still waiting, so the empty list may not mean missing data: ${failedReads.join(', ')}`, 'read-failed');
       }
       entry.failure = { kind: failureKind(reason), summary: summarize(reason) };
       this.note(`step ${entry.n} ${id}`, error);
@@ -321,13 +327,14 @@ function walk(meta, body) {
       writable: false,
       configurable: false,
     });
-    await guardContext(context, {
+    const guard = await guardContext(context, {
       production: (host) => recorder.onBlocked(host),
       offsite: () => { recorder.result.requests_stopped.other_hosts += 1; },
       quiet: () => { recorder.result.requests_stopped.app_analytics += 1; },
       write: (method, url) => recorder.onWrite(method, url),
       readFailed: (method, url, status) => recorder.onReadFailed(method, url, status),
     });
+    recorder.waitingReads = guard.waitingReads;
     recorder.result.staging.before = await readStagingRelease(request);
     recorder.write();
     const problem = stagingProblem(recorder.result.staging.before);
