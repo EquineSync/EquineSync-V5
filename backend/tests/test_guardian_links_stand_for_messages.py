@@ -183,7 +183,7 @@ def test_a_guardian_with_many_rows_doesnt_push_the_other_guardians_rows_out_of_t
     db = _world()
     # gran-1's rows in another barn come first and fill the one read for both guardians (two times 51), so
     # aunt-1's row is read on its own.
-    db.guardian_links.rows[:0] = [{**GRAN_LINK, "id": f"gl-g-{n}", "barn_id": "barn-2"} for n in range(101)]
+    db.guardian_links.rows[:0] = [{**GRAN_LINK, "id": f"gl-g-{n}", "barn_id": "barn-2"} for n in range(102)]
     (teen,) = asyncio.run(mc.resolve_minor_recipients(db, barn_id="barn-1", user_ids=["teen-1"]))
     assert teen["guardian_user_ids"] == ["aunt-1"]
 
