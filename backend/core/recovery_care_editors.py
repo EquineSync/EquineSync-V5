@@ -30,6 +30,8 @@ FORMS = {
     "task_evidence": {"files"},
     "task_completion_queue": set(),
     "daily_check_queue": set(),
+    "incident_queue": set(),
+    "bulk_completion_queue": set(),
     "provider": {"category", "name", "company", "phone", "email"},
     "assignment": {"provider_id", "category", "interval_days", "is_primary_for_horse", "notes", "status"},
     "visibility": {"allow"},
@@ -109,6 +111,10 @@ FIELDS["care_editor_task_completion_queue"] = set()
 # FF-39-R003: as the task key, this one per horse and person lends its key to the device queue's daily checks and
 # amendments of that horse, and never keeps a queued body on the account.
 FIELDS["care_editor_daily_check_queue"] = set()
+# FF-39-R003: one key per barn and person each, lent to the device queue's incident reports and bulk task completions
+# made in that barn. Neither ever keeps a queued body on the account.
+FIELDS["care_editor_incident_queue"] = set()
+FIELDS["care_editor_bulk_completion_queue"] = set()
 # #1888, Question 1 (approved 9 Dec 2026): a held care-plan save keeps its exact input on its attempt, so the editor can send
 # the identical command again once its receipt read finds the claim (useRegisteredEditor resendOnRecovery). Only the save's
 # own fields are kept, each of its own kind; no other care editor keeps an input on its attempt.
@@ -173,6 +179,14 @@ async def authorize(db, user, context):
         if record is not None: deny(status=422)
         if not await db.tasks.find_one({"id": subject, "barn_id": barn, "tenant_id": "default"}, {"id": 1}):
             deny(status=404)
+        return
+    if name in {"incident_queue", "bulk_completion_queue"}:
+        # FF-39-R003: released only to barn staff (barn_scope.BARN_STAFF_ROLES: the incident screen's roles and the
+        # bulk-complete route's) of the barn they are signed in to. The routes still decide each send.
+        from core import barn_scope
+        if not barn_scope.is_barn_staff(user): deny()
+        if subject != barn: deny()
+        if record is not None: deny(status=422)
         return
     if name == "daily_check_queue":
         # FF-39-R003: released only to someone the ledger takes a daily check from (barn_scope.DAILY_CHECK_ROLES), for a
