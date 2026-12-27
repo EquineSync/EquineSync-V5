@@ -78,7 +78,10 @@ def current_writer(monkeypatch):
             'context_version': 'a' * 64, 'capabilities': {'reply': True},
             'messages': [{'id': 'root'}]}
 
-    async def authority(store, current_user, context, current_root):
+    async def authority(store, current_user, context, current_root, *, live=None):
+        # As core/participant_replies.authority: the preflight passes no `live`; the in-transaction check passes the
+        # live database beside its snapshot store (G-096, core/provider_replies), and never anything else.
+        assert live is None or live is db
         return {'owner', 'trainer'}, guarded, 'guarded-authority-token'
 
     async def transact(store, callback):
@@ -163,7 +166,7 @@ def test_existing_current_authority_denial_has_no_new_display_or_message_effect(
     writer = current_writer
     before = deepcopy(writer.db.messages.rows)
 
-    async def denied(*args):
+    async def denied(*args, **kwargs):
         raise HTTPException(404, 'This conversation is unavailable.')
 
     monkeypatch.setattr(replies, 'authority', denied)
