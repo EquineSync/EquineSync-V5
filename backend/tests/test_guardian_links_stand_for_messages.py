@@ -345,8 +345,8 @@ def test_each_guardian_is_judged_on_all_their_rows_for_a_testimonial_consent(cas
 
 # ---- callers that judge each listed guardian again with their own scope: the list asks no scope for them
 
-def _gran_counts_for(caller: str, db) -> bool:
-    from core import care_item_instructions, hlc_notices, in_app_notices, lease_terms, provider_dormancy
+def _gran_counts_for(caller: str, db, scope: Optional[str] = None) -> bool:
+    from core import care_item_instructions, hlc_notices, in_app_notices, lease_terms, missing_ages, provider_dormancy
     horse = next(h for h in db.horses.rows if h["id"] == "h1")
     if caller == "hlc_notices":            # a notice reaches them as the minor's guardian
         return ("gran-1", True) in asyncio.run(hlc_notices.routed(db, barn_id="barn-1", user_ids=["teen-1"]))
@@ -364,21 +364,39 @@ def _gran_counts_for(caller: str, db) -> bool:
             return sorted({row[key] for row in db.users.rows if row.get("id") in wanted})
         db.users.distinct = distinct
         return "gran-1" in asyncio.run(provider_dormancy.deciders(db, horse))
-    if caller == "care_item_instructions":   # the owner side reads them as the minor owner's guardian
-        return asyncio.run(care_item_instructions.guardian_of_minor_owner(db, dict(GRAN), horse, "barn-1"))
+    if caller == "care_item_instructions":   # the owner side: a read (no scope) or an act with its own scope
+        return asyncio.run(care_item_instructions.guardian_of_minor_owner(db, dict(GRAN), horse, "barn-1",
+                                                                          guardian_scope=scope))
+    if caller == "missing_ages":           # staff read "no guardian linked" for a rider with no age on file
+        _refuse_aunt(db, {"status": "revoked"})
+        for row in db.student_profiles.rows:
+            if row["id"] == "sp-teen":
+                row.pop("birthdate", None)
+        admin = next(u for u in db.users.rows if u["id"] == "admin-1")
+        found = asyncio.run(missing_ages.ages_to_record(db, "barn-1", admin))["items"]
+        return next(i for i in found if i.get("user_id") == "teen-1")["has_guardian"]
     raise AssertionError(caller)
 
 
-CALLERS_WHO_JUDGE = ("care_item_instructions", "hlc_notices", "in_app_notices", "lease_terms", "provider_dormancy")
-NO_COMMUNICATION = {**GRAN_LINK, "authority_scopes": ["RELATIONSHIP_ADMINISTRATION", "BILLING_PAYMENT"]}
+# Each caller with the scope it asks of each guardian (None: no scope).
+CALLERS_WHO_JUDGE = [pytest.param("care_item_instructions", None, id="owner_side_read"),
+                     pytest.param("care_item_instructions", "RELATIONSHIP_ADMINISTRATION", id="owner_side_act"),
+                     pytest.param("care_item_instructions", "DOCUMENT_SIGNATURE", id="emergency_care_clause"),
+                     pytest.param("hlc_notices", None, id="hlc_notices"),
+                     pytest.param("in_app_notices", None, id="in_app_notices"),
+                     pytest.param("lease_terms", None, id="lease_terms"),
+                     pytest.param("provider_dormancy", None, id="provider_dormancy"),
+                     pytest.param("missing_ages", None, id="missing_ages")]
+NO_COMMUNICATION = {**GRAN_LINK, "authority_scopes": ["RELATIONSHIP_ADMINISTRATION", "DOCUMENT_SIGNATURE",
+                                                      "BILLING_PAYMENT"]}
 
 
-@pytest.mark.parametrize("caller", CALLERS_WHO_JUDGE)
-def test_a_caller_that_judges_each_guardian_itself_still_counts_one_whose_link_grants_no_communication(caller):
-    assert _gran_counts_for(caller, _world(gran_link=NO_COMMUNICATION)) is True, caller
+@pytest.mark.parametrize("caller, scope", CALLERS_WHO_JUDGE)
+def test_a_caller_that_judges_each_guardian_itself_still_counts_one_whose_link_grants_no_communication(caller, scope):
+    assert _gran_counts_for(caller, _world(gran_link=NO_COMMUNICATION), scope) is True, caller
 
 
-@pytest.mark.parametrize("caller", CALLERS_WHO_JUDGE)
-def test_a_caller_that_judges_each_guardian_itself_still_refuses_an_expired_link(caller):
+@pytest.mark.parametrize("caller, scope", CALLERS_WHO_JUDGE)
+def test_a_caller_that_judges_each_guardian_itself_still_refuses_an_expired_link(caller, scope):
     expired = {**NO_COMMUNICATION, "expires_at": "2020-01-01T00:00:00+00:00"}
-    assert _gran_counts_for(caller, _world(gran_link=expired)) is False, caller
+    assert _gran_counts_for(caller, _world(gran_link=expired), scope) is False, caller

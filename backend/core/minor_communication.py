@@ -1109,7 +1109,8 @@ def guardians_judged_by_the_caller():
     """Within this block resolve_minor_recipients lists a minor's guardians whose rows stand with no scope asked,
     not only those granting COMMUNICATION. For callers that judge every listed guardian again themselves
     (care_item_instructions.guardian_stands_for_minor, with their own scope or none), so the rule decided for them
-    stays theirs: a notice asks no scope (lead, 1 Nov 2026), an owner's act its own. Message routing never uses it."""
+    stays theirs: a notice asks no scope (lead, 1 Nov 2026), an owner's act its own. Also for missing_ages, whose
+    "no guardian linked" states a fact about the record. Message routing never uses it."""
     token = _LIST_SCOPE.set(None)
     try:
         yield
