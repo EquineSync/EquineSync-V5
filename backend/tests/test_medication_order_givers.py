@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import pytest
 
 from core import horse_ledger_grants as hlg
+from core import leasee_grants
 from core import medication_givers as givers
 from core import medication_orders as orders
 from test_c103_minor_owner_writes import BARN, _headers, _person, _seed
@@ -38,7 +39,7 @@ def barn(client, isolated_app_database, monkeypatch):   # after the client, whic
         _person("suspended_groom", "groom", minor_status="adult", role_status="suspended"),
         _person("elsewhere_manager", "barn_manager", minor_status="adult", barn_id="barn_c103_b"),
         _person("vet", "veterinarian", minor_status="adult", barn_id=None),
-        _person("rider_a", "rider", minor_status="adult")])
+        _person("rider_a", "rider", minor_status="adult"), _person("lessee", "horse_owner", minor_status="adult")])
     db.horses.update_one({"id": "h_adult"},
                          {"$set": {"trainer_id": "coach", "removed_custodian_user_ids": ["removed_manager"]}})
     return db
@@ -546,10 +547,15 @@ def test_readers_who_arent_barn_staff_see_the_dose_held_but_not_its_review(clien
         assert rows.status_code == 200, rows.text
         [mine] = [r for r in rows.json() if r["id"] == row["id"]]
         assert mine["giver_check"] == givers.HELD and "giver_hold" not in mine and "reviewed_by" not in rows.text
-    summary = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("adult", "horse_owner"))
-    assert summary.status_code == 200, summary.text
-    [logged] = [r for r in summary.json()["health"]["medication_logs_30d"] if r["id"] == row["id"]]
-    assert logged["giver_check"] == givers.HELD and "giver_hold" not in logged
+    barn.horses.update_one({"id": "h_adult"}, {"$set": {leasee_grants.HORSE_FIELD: ["lessee"]}})
+    barn[leasee_grants.COLLECTION].insert_one({
+        "id": "lease-1", "horse_id": "h_adult", "barn_id": BARN, "grant_type": leasee_grants.GRANT_TYPE,
+        "grantee_user_id": "lessee", "status": leasee_grants.STATUS_ACTIVE})
+    for uid in ("adult", "lessee"):   # the owner side; a lessee, who doesn't speak for the horse
+        summary = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers(uid, "horse_owner"))
+        assert summary.status_code == 200, summary.text
+        [logged] = [r for r in summary.json()["health"]["medication_logs_30d"] if r["id"] == row["id"]]
+        assert logged["giver_check"] == givers.HELD and "giver_hold" not in logged
     staff = client.get("/api/medication-logs", headers=manager, params=params).json()
     assert [r["giver_hold"]["reviewed_by"] for r in staff if r["id"] == row["id"]] == ["manager"]
 
