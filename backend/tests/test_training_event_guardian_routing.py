@@ -545,15 +545,18 @@ def test_a_waiting_request_goes_on_waiting_for_a_guardian_who_still_pays(client,
     assert states(client, event) == TRAINERS_TURN
 
 
-@pytest.mark.parametrize("gone", ["link", "account"])
+@pytest.mark.parametrize("gone", ["link", "account", "barn"])
 def test_an_adults_request_does_not_wait_for_a_guardian_who_can_no_longer_review(client, db, on, gone):
-    """She hasn't taken over the billing, but her guardian's link, or their account, has ended."""
+    """She hasn't taken over the billing, but her guardian's link has ended, or their account, or their place in this
+    barn. Deleting an account ends it before its links. Moving barns with a horse ends no link."""
     event = open_event(client)
     ok(request(client, event, "teen_gr", "r_teen", "n18-req"))
     if gone == "link":
         db.guardian_links.update_one({"id": "gl_sp_teen"}, {"$set": {"status": "revoked"}})
-    else:
+    elif gone == "account":
         db.users.update_one({"id": "guardian_gr"}, {"$set": {"account_status": "deleted"}})
+    else:
+        db.users.update_one({"id": "guardian_gr"}, {"$set": {"barn_id": "barn_next", "role": "horse_owner"}})
     entry = staff_entry(client, event, "r_teen")
     minor = admit(client, event, entry, "n18-minor")  # a minor's request always waits for a guardian
     assert minor.status_code == 409 and code(minor) == "guardian_review_required"

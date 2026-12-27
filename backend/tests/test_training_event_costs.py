@@ -209,6 +209,22 @@ def test_a_guardian_keeps_the_estimate_and_budget_past_18_until_the_rider_takes_
     assert budget(client, event, "guardian_tc", "tc-18-4", rider_id="r_teen", max_cents=1000).status_code == 404
 
 
+def test_when_who_pays_cannot_be_read_an_adult_riders_guardian_is_refused_the_estimate_and_the_budget(client, db, event, monkeypatch):
+    from pymongo.errors import AutoReconnect
+    from core import rider_billing
+    db.student_profiles.update_one({"id": "sp_teen_tc"}, {"$set": {"minor_status": "adult"}})
+    version, before = estimate(client, event, "guardian_tc")["version"], list(db[tc.COSTS].find({}))
+
+    async def unreadable(*args, **kwargs):
+        raise AutoReconnect("synthetic outage")
+    monkeypatch.setattr(rider_billing, "accepted_payers", unreadable)
+    answers = [client.get(f"{ROOT}/{event['id']}/estimate", headers=h("guardian_tc")),
+               client.put(f"{ROOT}/{event['id']}/budget", headers=h("guardian_tc"),
+                          json={"request_id": "tc-18-out", "version": version, "rider_id": "r_teen", "max_cents": 1000})]
+    assert [(r.status_code, r.json()["detail"]) for r in answers] == [(503, rider_billing.UNREADABLE)] * 2
+    assert list(db[tc.COSTS].find({})) == before
+
+
 @pytest.mark.parametrize("items", [[{"kind": "fuel", "amount_cents": 1, "basis": "shared"}], [{"kind": "coaching", "amount_cents": 1.5, "basis": "per_rider"}],
                                    [{"kind": "coaching", "amount_cents": -1, "basis": "per_rider"}], [{"kind": "coaching", "amount_cents": 1, "basis": "per_trip"}],
                                    [{"kind": "coaching", "amount_cents": True, "basis": "per_rider"}], "not a list"])

@@ -182,15 +182,18 @@ async def may_review(db, user, rider: Dict[str, Any], student: Dict[str, Any], e
 
 async def past_review(db, user, event_id: str, student: Dict[str, Any]) -> bool:
     """Whether a request waiting for this rider's guardian has nobody left to review it: the rider is an adult, and no
-    linked guardian with a current account still acts for them (``may_review``'s own check, asked of each). Raises
-    ``rider_billing.WhoPaysUnreadable`` when who pays can't be read. A minor's request always waits for a guardian."""
-    from core.account_memberships import without_terminated_principals
+    linked guardian who is a current member of this barn still acts for them (``may_review``'s own check, asked of
+    each). A guardian whose account has moved to another barn can't open this event, though their link here stands.
+    Raises ``rider_billing.WhoPaysUnreadable`` when who pays can't be read. A minor's request always waits for a
+    guardian."""
+    from core.facility_maintenance import barn_principals
     if band(student) != MINOR_STATUS_ADULT:
         return False
+    barn = resolve_barn_id(user)
     links, _consents = await load_guardian_minor_authority_rows(
-        db, barn_id=resolve_barn_id(user), student_profile_ids=[student.get("id")], workflow=WORKFLOW_EVENT_SIGNUP)
+        db, barn_id=barn, student_profile_ids=[student.get("id")], workflow=WORKFLOW_EVENT_SIGNUP)
     linked = sorted({link["guardian_user_id"] for link in links if isinstance(link.get("guardian_user_id"), str)})
-    for uid in await without_terminated_principals(db, linked):
+    for uid in await barn_principals(db, barn, linked):
         if await _still_acts(db, user, event_id, student, uid):
             return False
     return True
