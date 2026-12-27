@@ -392,10 +392,10 @@ async def add_meal_amounts(db, *, barn_id: str, feed_template_id: str, amounts: 
 
     Only a named feed whose amount is not set takes one; a set amount is never changed here. The amount reaches every
     horse's feed template of this meal that names the same feed, active or not, unless that template has its own
-    amount; each feeding of an active one that is not yet done (its window not yet closed) and has no amount of its own
-    takes it where it is, so it shows from the next feeding (A10) and anything else in a feeding, a person's change
-    included, is kept. A horse switched on to the meal while the save runs takes the amount it carries
-    (`carried_meal`, `_take_amount_added_meanwhile`). A meal a care instruction manages is refused before anything is
+    amount; each feeding of an active one that is not yet due and has no amount of its own takes it where it is, so it
+    shows from the next feeding (A10) and anything else in a feeding, a person's change included, is kept. A horse
+    switched on to the meal while the save runs takes the amount it carries (`carried_meal`,
+    `_take_amount_added_meanwhile`). A meal a care instruction manages is refused before anything is
     written (A11). The meal is marked first with the amounts this save carries, and takes them last, so
     saving the same amount again finishes a save that stopped part way, and changes nothing once it has finished.
     `progress` counts what was written, for the audit row of a save that stops."""
@@ -463,7 +463,7 @@ async def add_meal_amounts(db, *, barn_id: str, feed_template_id: str, amounts: 
 
 async def _fill_horse(db, row: Dict[str, Any], *, meal: Dict[str, Any], amounts: Dict[str, float], barn_id: str,
                       progress: Dict[str, Any]) -> None:
-    """One horse's template of the meal, and its feedings not yet done, take the amounts they lack."""
+    """One horse's template of the meal, and its feedings not yet due, take the amounts they lack."""
     from core import care_recurrence
     from core.onboarding_commands import FieldConflict
     if _care_marked(row):
@@ -500,13 +500,12 @@ async def _fill_horse(db, row: Dict[str, Any], *, meal: Dict[str, Any], amounts:
         kind = _type_of(field)
         if not tpl.get(kind) or set_amount(tpl.get(field)) is None:
             continue
-        # A feeding not yet done (still scheduled, its window not closed) that names this feed and has no amount for
-        # it takes the amount where it is, moved or not. One with its own amount, another feed, or done keeps what it
-        # has, and the rest of every feeding, a person's change included, is left as it is.
+        # A feeding not yet due (still scheduled, and after now) that names this feed and has no amount for it takes
+        # the amount where it is, moved or not. One with its own amount, another feed, already due or done keeps what
+        # it has, and the rest of every feeding, a person's change included, is left as it is.
         lacking = {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": row["id"], "status": "scheduled",
-                   f"payload.{kind}": tpl[kind],
-                   "$and": [{"$or": [{"window_end": {"$gt": now}}, {"window_end": None, "scheduled_at": {"$gt": now}}]},
-                            {"$or": [{f"payload.{field}": None}, {f"payload.{field}": {"$lte": 0}}]}]}
+                   "scheduled_at": {"$gt": now}, f"payload.{kind}": tpl[kind],
+                   "$or": [{f"payload.{field}": None}, {f"payload.{field}": {"$lte": 0}}]}
         fill = {f"payload.{field}": tpl[field], "updated_at": now}
         if bumped:
             # Made from the revision before this write, it now matches this one, as a feeding made again would. One

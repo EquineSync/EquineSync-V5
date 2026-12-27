@@ -1,9 +1,9 @@
 """FF-05-R002-A2 (words approved 27 Dec 2026, card Q29 A8 to A11): Add Amount on a meal saved without one.
 
 A barn manager fills in a missing hay or grain amount on a saved setup meal. The amount reaches every horse's feed
-template of the meal that names the same feed, and each feeding not yet done (its window not yet closed) that has no
-amount takes it where it is, so it shows from the next feeding (A10) and anything else in a feeding is kept. A set
-amount is never changed here, and a meal a care instruction manages is refused before anything is written (A11).
+template of the meal that names the same feed, and each feeding not yet due that has no amount takes it where it is,
+so it shows from the next feeding (A10) and anything else in a feeding is kept. A set amount is never changed here,
+and a meal a care instruction manages is refused before anything is written (A11).
 """
 from __future__ import annotations
 
@@ -118,7 +118,7 @@ def _message(response):
     return detail["message"] if isinstance(detail, dict) else detail
 
 
-def test_the_amount_reaches_the_meal_every_horse_template_and_the_feedings_not_yet_done(monkeypatch):
+def test_the_amount_reaches_the_meal_every_horse_template_and_the_feedings_not_yet_due(monkeypatch):
     _no_audit(monkeypatch)
     db = _db()
     client = _client(MANAGER, db)
@@ -818,7 +818,7 @@ def test_a_horse_switched_back_on_around_a_whole_save_makes_its_feedings_from_it
     assert upcoming and all((t["payload"]["hay_lbs"], t[care_recurrence.REVISION_FIELD]) == (5, 4) for t in upcoming)
 
 
-def test_the_feeding_open_now_takes_the_amount_and_one_whose_time_has_passed_does_not(monkeypatch):
+def test_a_feeding_whose_window_has_opened_or_whose_time_has_passed_keeps_what_it_has(monkeypatch):
     _no_audit(monkeypatch)
     db = _db()
     client = _client(MANAGER, db)
@@ -833,8 +833,11 @@ def test_the_feeding_open_now_takes_the_amount_and_one_whose_time_has_passed_doe
     assert _add(client, hay_lbs=5).status_code == 200
 
     rows = {t["id"]: t for t in db.tasks.rows}
-    assert rows["open-now"]["payload"]["hay_lbs"] == 5    # the next feeding to give: it shows the amount now
-    assert rows["missed"]["payload"]["hay_lbs"] is None   # its time has passed: kept as it was made
+    assert rows["open-now"]["payload"]["hay_lbs"] is None   # due: someone may be giving it now
+    assert rows["missed"]["payload"]["hay_lbs"] is None     # its time has passed: kept as it was made
+    now = iso(now_utc())
+    upcoming = [t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now]
+    assert upcoming and all(t["payload"]["hay_lbs"] == 5 for t in upcoming)
 
 
 def test_feedings_of_the_revision_it_replaces_take_the_new_one_and_one_kept_from_before_keeps_its_own(monkeypatch):
