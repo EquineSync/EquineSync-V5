@@ -1,9 +1,9 @@
 // Turning 18 (#1672): before accepting a trainer agreement, an adult rider with an active guardian link at this barn
 // is told that accepting affirms their financial independence, in the words approved on 27 December 2026, with the
-// version's start date. The server says when the line applies (GET /billing/guardian-access-notice); a failed read
-// hides it.
+// version's start date; with no start date there is no note. The server says when the line applies (GET
+// /billing/guardian-access-notice); a failed read hides it.
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import TrainerBillingAgreements from './TrainerBillingAgreements';
 import { api } from '../lib/api';
@@ -14,11 +14,11 @@ jest.mock('../hooks/useProtectedDraft', () => ({ __esModule: true, default: () =
 const LINE = "If you accept, you affirm financial independence from your parent/guardian, and you will be responsible for paying this yourself as of 2026-10-14. A parent/guardian who pays nothing for you here will no longer oversee your account at this barn.";
 const NOTICE = '/billing/guardian-access-notice';
 const version = { version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, pricing_disclosure: { hash: 'quote-hash', quote: { buyer_price_cents: 32100 } }, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', effective_from: '2026-10-14', reviewed_terms: 'Two private lessons each week.' };
-const workspace = (payer = 'payer') => ({ programs: [], payers: [], beneficiaries: [], can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ ...version, payer_user_id: payer }] }] });
+const workspace = (payer = 'payer', extra = {}) => ({ programs: [], payers: [], beneficiaries: [], can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ ...version, payer_user_id: payer, ...extra }] }] });
 const page = () => <MemoryRouter initialEntries={['/billing/trainer-agreements']}><TrainerBillingAgreements /></MemoryRouter>;
-const serve = (notice, payer = 'payer') => api.get.mockImplementation(async (url) => {
+const serve = (notice, payer = 'payer', extra = {}) => api.get.mockImplementation(async (url) => {
   if (url === NOTICE) return notice();
-  return { data: workspace(payer) };
+  return { data: workspace(payer, extra) };
 });
 
 beforeEach(() => {
@@ -48,6 +48,22 @@ test('a failed read hides the line and the rider can still accept', async () => 
   await screen.findByText('Accept responsibility');
   await waitFor(() => expect(api.get.mock.calls.map(([path]) => path)).toContain(NOTICE));
   expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText(/I reviewed this exact version/));
+  fireEvent.click(screen.getByText('Accept responsibility'));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith('/billing/trainer-bindings/agreements/agreement/respond',
+    { version: 1, accept: true, confirmed: true }, expect.anything()));
+});
+
+test('with no start date, no note is shown and the rider can still accept', async () => {
+  let answered;
+  const told = new Promise((resolve) => { answered = resolve; });
+  serve(async () => { answered(); return { data: { show: true } }; }, 'payer', { effective_from: null });
+  render(page());
+  await screen.findByText('Accept responsibility');
+  // The notice is read after the agreements render: wait for its answer to settle before looking for the note.
+  await told;
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(screen.queryAllByRole("note").filter((note) => !note.textContent.trim() || note.textContent.includes("If you accept"))).toHaveLength(0);
   fireEvent.click(screen.getByLabelText(/I reviewed this exact version/));
   fireEvent.click(screen.getByText('Accept responsibility'));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith('/billing/trainer-bindings/agreements/agreement/respond',
