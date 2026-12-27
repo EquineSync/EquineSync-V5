@@ -174,7 +174,8 @@ def _feeding(hour, day=DAY, *, planned=None, hay="old", status="scheduled", **mo
 def _replayed(rows, *asks, live=(), waited=None, since="2026-12-26T06:00:00.000000Z"):
     """What becomes of the day once each change was asked again. ``asks``: (when it was saved, the hour it plans or None
     for an end, what it left because of a record: {id: noted}, more). ``more``: ``recorded``, whether those of ``live``
-    were by then; ``until``, the end of its days; and ``then``, where one it left stood, if elsewhere: {id: feeding}."""
+    were by then; ``until``, the end of its days; ``then``, where one it left stood, if elsewhere: {id: feeding}; and
+    ``off_plan``, what else it found off the plan: {id: noted}."""
     versions = {"old": _version("old", 8), "new": _version("new", 9)}
     proofs = [{"created_at": EARLY, "result": {"version_id": "old"}}]   # the first: it has no first day of its own
     now = {r["_id"]: r for r in rows}
@@ -186,7 +187,10 @@ def _replayed(rows, *asks, live=(), waited=None, since="2026-12-26T06:00:00.0000
                           "held": [{"task_id": one, "recorded": more.get("recorded", one in live), "noted": noted,
                                     "version_id": now[one]["instruction_version_id"], "off": False,
                                     **{k: {**now, **more.get("then", {})}[one][k] for k in ("scheduled_at", "window_start")}}
-                                   for one, noted in held.items()]})
+                                   for one, noted in held.items()],
+                          "off_plan": [{"task_id": one, "noted": noted, "version_id": now[one]["instruction_version_id"],
+                                        **{k: now[one][k] for k in ("scheduled_at", "window_start")}}
+                                       for one, noted in more.get("off_plan", {}).items()]})
     saves = fed.changes(proofs, versions, ZoneInfo(ZONE), lambda when: when)
     waited = {r["_id"]: {s["saved"] for s in saves if r["_id"] in s["held"]} for r in rows
               if any(r["_id"] in s["held"] for s in saves)} if waited is None else waited
@@ -204,6 +208,16 @@ def _after(rows, *asks, **more):
 
 EIGHT = eight(DAY)
 OFF, OVER = (change.CANCEL_REASON,), (change.END_REASON,)
+
+
+@pytest.mark.parametrize("since", [{"notes": "Soaked"}, {"community_review_state": "pending"}], ids=["a_note", "a_report"])
+@pytest.mark.parametrize("by_then", [False, True], ids=["since", "by_then"])
+def test_what_staff_wrote_since_a_change_is_not_what_it_found_on_one_off_the_plan(by_then, since):
+    """9:00 is on the plan again, and staff have written on it. The change to 9:00 found it off, and gives it its hay unless
+    they had written on it by then: then it stays as staff put it right."""
+    nine, ten = _feeding(9, **since), _feeding(10)
+    gone = _after([nine, ten], (EIGHT, 9, {ten["_id"]: False}, {"off_plan": {nine["_id"]: by_then}}))
+    assert gone == {nine["scheduled_at"]: ("old",) if by_then else ("v0",), TEN_O_CLOCK: OFF}
 
 
 def test_each_change_is_asked_again_as_it_was_saved():
