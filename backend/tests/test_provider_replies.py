@@ -241,6 +241,20 @@ def test_a_grant_with_no_barn_of_its_own_still_lets_the_owner_reply(client, isol
     assert stored(db) == 1
 
 
+def test_a_grant_with_no_barn_is_held_once_its_horse_is_in_another_barn(client, isolated_app_database, monkeypatch):
+    # A move (core/horse_moves) leaves provider assignments as they are, so a grant with no barn still finds the horse
+    # in its new barn. The horse's own barn is what holds a reply here about it.
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database)
+    root = from_provider(client)
+    db.horse_provider_assignments.update_one({"id": "hpa-vet"}, {"$unset": {"barn_id": ""}})
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": "barn-moved-to"}})
+    assert opened(client, root)["capabilities"]["reply"] is False
+    _, response = reply(client, root)
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
+
+
 def test_a_reply_between_a_shares_review_and_its_issue_leaves_the_review_good(client, isolated_app_database, monkeypatch):
     # FF-07-R003: a share is issued only at the version its issuer reviewed, hashed over the horse's ledger as the
     # recipient would see it, the provider's assignment row included. A reply in between changes nothing there.
