@@ -333,7 +333,8 @@ async def _may_have_stopped(db, tenant_id: str, barn_id: str, feedings: Dict[str
 
     * whose status is not what their records say;
     * recorded as given though a change had taken them off the plan: another may still be on it;
-    * stood down for one that no longer counts as given."""
+    * stood down for one that no longer counts as given;
+    * whose record was corrected: a change may have planned nothing that day for what it said before."""
     from core import care_task_outcomes as outcomes
     from task_engine import TaskEngine
 
@@ -347,7 +348,7 @@ async def _may_have_stopped(db, tenant_id: str, barn_id: str, feedings: Dict[str
     for record in await db.task_completions.find(
             {**here, "task_id": {"$in": sorted({*feedings, *given.values()} - {None})}},
             {"_id": 0, "id": 1, "task_id": 1, "voided": 1, "voided_by_user_id": 1, "outcome": 1,
-             outcomes.PROGRESS_FIELD: 1}).to_list(None):
+             "correction_ids": 1, outcomes.PROGRESS_FIELD: 1}).to_list(None):
         records.setdefault(record["task_id"], []).append(record)
     live = {i: [r for r in rows if not r.get("voided")] for i, rows in records.items()}
     fed = {i for i, rows in live.items() if any(
@@ -355,6 +356,7 @@ async def _may_have_stopped(db, tenant_id: str, barn_id: str, feedings: Dict[str
         for r in rows)}
     found: Dict[str, Optional[str]] = {i: None for i, f in feedings.items() if (
         i in fed and f.get("cancel_reason") in change.OURS or i in given and given[i] not in fed
+        or any(r.get("correction_ids") for r in live.get(i, ()))
         or recorded_status(f, live.get(i, [])) != f["status"])}
     # One kept as a double was voided by nobody, and has no event (settle).
     withdrawn = {r["id"]: r for i in feedings for r in records.get(i, ()) if r.get("voided_by_user_id")}

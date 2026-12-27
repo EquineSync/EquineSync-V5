@@ -1806,6 +1806,23 @@ def test_the_sweep_finishes_a_correction_that_stopped_too(client, morning, monke
     assert morning.stands()[1] == TO_DO and bool(morning.task(morning.eight).get("missed_at")) == missed
 
 
+@pytest.mark.parametrize("outcome", ["refused", "partial"])
+def test_the_sweep_plans_what_a_change_did_not_when_the_correction_that_should_have_stopped(client, morning, monkeypatch, outcome):
+    """Today's 8:00 is on the 27th, where a person moved it, so nothing is stood down for 7:00. The change to 10:00 plans
+    nothing today because of 7:00's record, which is then corrected by a server that stops before the day is put right."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    _moved(morning, morning.eight, "2026-12-27T17:00:00+00:00")
+    recorded = morning.record(client, morning.seven)["completion"]["id"]
+    morning.change_again(local_time="10:00", hay_type="Brome", hay_lbs=2.5)
+    _day_not_put_right(monkeypatch, lambda: client.portal.call(
+        _correcting(morning.seven, recorded, outcome), *_connection(morning)))
+    assert morning.db.tasks.count_documents({"scheduled_at": TEN}) == 0
+    assert _swept(client, BEFORE_IT_CLOSED) == []
+    assert morning.at(TEN)["status"] == "scheduled"
+    events = morning.db.task_events.count_documents({})
+    assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.db.task_events.count_documents({}) == events
+
+
 @pytest.mark.parametrize("stopped", ["a_record", "a_correction_to_given"])
 def test_the_sweep_takes_off_the_feeding_beside_one_given_when_that_stopped(client, morning, monkeypatch, stopped):
     """7:00 is given from the old page, or is corrected to given, and the server stops before 8:00 comes off the plan."""
