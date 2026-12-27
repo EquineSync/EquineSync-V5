@@ -129,13 +129,15 @@ These rules are already enforced for the six admitted lanes (`backend/core/ai_la
   - Every effect goes through a person pressing an existing button on an existing route, with that route's own checks.
   - The AI saves nothing official by itself.
 - **Every point cites its source records.** A sentence with no citation is dropped, not shown.
-- **Reserved, never made or recorded by AI (FF-38-R009):**
+- **Reserved, never made or recorded by AI (FF-38-R008, R009):**
   - diagnosis;
   - a treatment or dose change;
   - safeguarding adjudication;
   - identity or ownership resolution;
   - a legal act or liability decision;
   - a payment or debt decision;
+  - a settlement decision;
+  - an adverse action;
   - a message send;
   - an access-control change;
   - a schedule change;
