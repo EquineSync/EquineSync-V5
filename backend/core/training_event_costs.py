@@ -32,7 +32,8 @@ limit has its own count in ``budget_versions.<rider_id>``, kept apart from the
 limit so that removing one doesn't start its count again, and a limit write
 sets that rider's limit alone. A record from before has no counts: each starts
 at 0. A limit saved before any lines makes a record with no ``version``, which
-reads as 0.
+reads as 0. An older screen reads and sends one version only, so a family's
+read adds its own riders' counts to it (``family_version``).
 """
 from __future__ import annotations
 
@@ -182,6 +183,14 @@ async def adult_payer_riders(db, user, event_id: str) -> List[str]:
     return [rider_id for rider_id, standing in (await payer_standing(db, user, event_id)).items() if standing == PAYS]
 
 
+def family_version(record, rider_ids) -> int:
+    """The one version a family's read carries: the lines' version plus the counts of its own riders' limits. An older
+    screen sends it back with a limit, so its save is refused once the lines or one of those limits changed, and
+    another family's limit never moves it. Each part only goes up, so an equal sum means nothing changed."""
+    counts = record.get("budget_versions") or {}
+    return record["version"] + sum(counts.get(rider_id, 0) for rider_id in rider_ids)
+
+
 async def adult_riders(db, user, rider_ids) -> List[str]:
     """Which of these riders are adults, by the band the money rule reads (training_event_guardians.band)."""
     te = _te()
@@ -210,7 +219,7 @@ async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
     entries = roster[:ROSTER_LIMIT]
     estimates = party_estimates(record["items"], entries)
     # The figures depend on the inputs and on who is entered, so the estimate's
-    # own version covers both; ``version`` is the lines' write version.
+    # own version covers both; ``version`` is the lines' write version (a family's read adds its own limits' counts).
     basis = estimate_version(record, entries)
     base = {"event_id": event["id"], "version": record["version"], "estimate_version": basis, "label": LABEL}
     if finance_features.enabled(finance_features.ESTIMATE_REVIEW):
@@ -223,7 +232,7 @@ async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
     mine = await adult_payer_riders(db, user, event["id"])
     budgets = record.get("budgets") or {}
     counts = record.get("budget_versions") or {}
-    return {**base, "parties": {rid: estimates[rid] for rid in mine if rid in estimates},
+    return {**base, "version": family_version(record, mine), "parties": {rid: estimates[rid] for rid in mine if rid in estimates},
             "my_budgets": {rid: {k: budgets[rid].get(k) for k in ("max_cents", "share_with_trainer", "at")} for rid in mine if rid in budgets},
             # What a limit write names as the version it read (issue 1764, item 3).
             "limit_versions": {rid: counts.get(rid, 0) for rid in mine},
@@ -309,9 +318,6 @@ async def set_budget(db, user, event_id: str, body: Dict[str, Any]) -> Dict[str,
         raise HTTPException(422, "share_with_trainer must be true or false.")
 
     async def change(event, record):
-        # Only a rider this account pays for, so the id below is one of its own riders' stored ids.
-        if rider_id not in await adult_payer_riders(db, user, event["id"]) or "." in rider_id or rider_id.startswith("$"):
-            raise HTTPException(404, "Rider not found")
         if max_cents is None:
             return None
         # A share already made stays until the family stops it; a new one needs a trainer to see it.
@@ -332,8 +338,8 @@ def _limit_version(body: Dict[str, Any]) -> int:
 async def _step(db, user, event_id, body, op, change, rider_id=None):
     te = _te()
     request_id = te.request_id_of(body.get("request_id"))
-    # A limit write names the version of that rider's limit. An older screen sends only the lines' version, which is
-    # still checked, as before.
+    # A limit write names the version of that rider's limit. An older screen sends only the one version its read
+    # carried (family_version), which is still checked.
     own_count = rider_id is not None and "limit_version" in body
     version = _limit_version(body) if own_count else te._version(body)
 
@@ -355,8 +361,16 @@ async def _step(db, user, event_id, body, op, change, rider_id=None):
         body_hash = te._digest([op, body])
         if te._logged(record, request_id, body_hash):
             return
-        count = (record.get("budget_versions") or {}).get(rider_id, 0) if rider_id is not None else None
-        if version != (count if own_count else record["version"]):
+        expected = record["version"]
+        if rider_id is not None:
+            # Only a rider this account pays for, so the id below is one of its own riders' stored ids. Asked before the
+            # version is compared: a refused version would say whether another family has set a limit.
+            mine = await adult_payer_riders(db, user, event["id"])
+            if rider_id not in mine or "." in rider_id or rider_id.startswith("$"):
+                raise HTTPException(404, "Rider not found")
+            count = (record.get("budget_versions") or {}).get(rider_id, 0)
+            expected = count if own_count else family_version(record, mine)
+        if version != expected:
             raise changed()
         changes = await change(current, record)
         if options:
