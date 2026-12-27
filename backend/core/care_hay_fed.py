@@ -21,7 +21,8 @@ and it is written.
   nothing on a day that was already given, so its feeding is planned here. When that change's own time had gone by
   that day, the one stood down comes back at its time. An instruction that ended plans none, and one a person moved
   past its end does not come back.
-* One that comes back has the hay of the version in force at the time it stands at.
+* One that comes back has the hay of the version in force at the time it stands at, but for one a change took and left
+  with the hay it had, since staff had written on it.
 * It goes to the horse its template is on, and stays with whoever had it while they can still be given it.
 * **One recorded before a change, whose record is withdrawn after it**, is what that change would have made of it: it
   gives way to the feeding planned now, is off the plan with an instruction that ended, and otherwise gets the new
@@ -170,8 +171,9 @@ def decide(rows: List[Dict[str, Any]], own: set, planned: Optional[str], row: Op
             steps = [("back", row)]
     if old:
         return None, [("replace", old), *steps] if steps or standing or old["_id"] in over else [("renew", old)]
-    if not steps and not standing and row is None:
-        # Nothing can be planned: a change's time had gone by that day. The day still has the one stood down for it.
+    if not steps and not standing and all(r is not row for r in rows):
+        # Nothing can be planned: a change's time had gone by that day, or its feeding is where a person moved it, on
+        # another day. The day still has the one stood down for it.
         last = next((r for r in reversed(rows) if r["_id"] in own - over and change.off_the_plan(r)
                      and r["cancel_reason"] == change.FED_REASON), None)
         steps = [("back", last)] if last else []
@@ -336,33 +338,40 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
             await db.tasks.update_one({"_id": feeding["_id"]}, {"$set": {"status": status, "updated_at": now}},
                                       session=session)
 
-    # One a person had moved here, and a change then took as this day's own: it stands at that change's own time that
-    # day, and the change's event says it stood there then. Once a person moves it on it stands at another, and is again
-    # a feeding a person put where it is, as one a change gave its hay at any other time is all along.
-    written = await db.task_events.find(
-        {"tenant_id": w1.TENANT, "barn_id": scope["barn_id"], "event_type": change.EVENT_TYPE,
-         "task_id": {"$in": [r["id"] for r in rows]}}, {"_id": 0, "task_id": 1, "payload_snapshot": 1},
+    proofs = await db.care_assignment_proofs.find(
+        scope, {"_id": 0, "created_at": 1, "result.effective_from": 1, "result.version_id": 1, "counted": 1},
         session=session).to_list(None)
-    stood = {(e["task_id"], when) for e in written for when in due.get(e["payload_snapshot"].get("version_id"), ())
-             if when == e["payload_snapshot"].get("scheduled_at")}
+    # One a person had moved here, and a change then took as this day's own: it stands at that change's own time that
+    # day, where the change found it. The change says so in the feeding's event, or in its own proof when it left the
+    # feeding as it was. One a person moves on stands at another time, and is again a feeding a person put where it is,
+    # also once it is back here if a later change found it elsewhere. So is one at any time that change does not plan.
+    ids = [r["id"] for r in rows]
+    written = await db.task_events.find(
+        {"tenant_id": w1.TENANT, "barn_id": scope["barn_id"], "event_type": change.EVENT_TYPE, "task_id": {"$in": ids}},
+        {"_id": 0, "task_id": 1, "occurred_at": 1, "payload_snapshot": 1}, session=session).to_list(None)
+    found = [(e["occurred_at"], e["task_id"], said.get("version_id"), said["scheduled_at"]) for e in written
+             for said in [e["payload_snapshot"]] if said.get("scheduled_at")]
+    found += [(p["created_at"], c["task_id"], p["result"]["version_id"], c["scheduled_at"]) for p in proofs
+              for c in p.get("counted") or () if c["task_id"] in ids]
+    stood: Dict[str, tuple] = {}   # each one's last: (the time it was found at, whether as the day's own there)
+    for _, one, version_id, when in sorted(found, key=lambda f: w1.utc(f[0])):
+        stood[one] = (when, when in due.get(version_id, ()) or stood.get(one) == (when, True))
     took = {r["_id"]: when for r in rows for when in [w1.stamp(w1.utc(r["scheduled_at"]))]
-            if (r["id"], when) in stood and r["_id"] != key(when)}
+            if stood.get(r["id"]) == (when, True) and r["_id"] != key(when)}
     dues.update(took)
 
     def in_force(feeding) -> Optional[str]:
         """The version whose days hold the time that feeding stands at."""
         when = w1.utc(feeding["scheduled_at"])
         return next((i["version_id"] for i in intervals if w1.utc(i["from"]) <= when < w1.utc(i["until"])), None)
-    proofs = await db.care_assignment_proofs.find(scope, {"_id": 0, "created_at": 1, "result.effective_from": 1},
-                                                  session=session).to_list(None)
     saves = sorted((p["created_at"], p["result"]["effective_from"]) for p in proofs
                    if (p.get("result") or {}).get("effective_from"))
     times = {name: when[0] for name, when in due.items() if when}
     name = planned_now(intervals, times)
     planned = key(times[name]) if name else None
     there = [r for r in rows if name and w1.utc(r["scheduled_at"]) == w1.utc(times[name])]
-    # One a person had moved here stands for the time planned now when it is at that time, or has its id. A change then
-    # leaves it with the hay it has once staff wrote on it.
+    # One a person had moved here stands for the time planned now when it is at that time, or has its id. Once staff
+    # wrote on it, a change leaves it with the hay it has, and so do the steps below.
     left = {r["_id"] for r in rows if r["_id"] in took and (r in there or r["_id"] == planned)
             and change.touched(r, set())}
     old = next((r for r in rows if r["_id"] not in left and outlived(
@@ -393,7 +402,8 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
                           **({"superseded_by_version_id": by} if by else {}))
         else:
             fields["linked_horse_ids"] = [horse_id]
-            if by != moved.get("instruction_version_id"):   # else it has that hay, and whatever staff wrote on it
+            # One that has that hay keeps whatever staff wrote on it, and one a change left with its hay keeps both.
+            if by != moved.get("instruction_version_id") and moved["_id"] not in left:
                 fields.update(change.terms(version, by, version["plan_digest"], moved["scheduled_at"]))
         if how == "back":
             started = await db.task_completions.find_one(
@@ -414,6 +424,6 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
             "subject_horse_ids": [horse_id], "location_id": None, "actor_user_id": actor_id, "occurred_at": now,
             "payload_snapshot": {"status": fields.get("status", moved["status"]),
                                  "given_task_id": (given or {}).get("id"),
-                                 # as a change's own event says it: the day's from now on, though a person had moved it
+                                 # as a change's own event says it: at a time that version plans, the day's from now on
                                  **({"version_id": by, "scheduled_at": stands} if how == "back"
                                     and moved["_id"] != key(stands) else {})}}, session=session)
