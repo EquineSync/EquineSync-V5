@@ -1,0 +1,1342 @@
+{
+ "head": "442c206f1918ae4774247daa2d14a230788f1b96",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "HELD = (\"cost\", \"document_url\", \"horse_name\")\n",
+   "new": "HELD = (\"document_url\", \"horse_name\")\n",
+   "test": "held_vet_b",
+   "what": "control: a real fault (the cost shown)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "HELD = (\"cost\", \"document_url\", \"horse_name\")\n",
+   "new": "HELD = (\"cost\", \"document_url\", \"horse_name\")  # a comment and nothing else\n",
+   "test": "held_vet_b",
+   "expect": "passed",
+   "what": "a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string  # unused\n",
+   "test": "held_vet_b",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_no_such_module\n",
+   "test": "held_vet_b",
+   "expect": "not run",
+   "what": "an import that does not exist, in a module the test file imports"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "HELD = (\"cost\", \"document_url\", \"horse_name\")\n",
+   "new": "HELD = (\"cost\", \"document_url\", \"horse_name\")\n)\n",
+   "test": "held_vet_b",
+   "expect": "not run",
+   "what": "a syntax break at module level, in a module the test file imports"
+  },
+  {
+   "id": "C6-screen-real",
+   "file": "frontend/src/pages/Health.jsx",
+   "old": "data-testid={`vet-cost-${v.id}`}>{money(v.cost)}</div>}",
+   "new": "data-testid={`vet-cost-${v.id}`}>{\"\"}</div>}",
+   "test": "j_zero",
+   "what": "control: a real screen fault (the cost line empty)",
+   "expect": "caught"
+  },
+  {
+   "id": "C7-screen-comment",
+   "file": "frontend/src/pages/Health.jsx",
+   "old": "{/* G-071: a cost the server holds (null) is no cost line, never \"$0.00\". */}",
+   "new": "{/* G-071 (unchanged): a cost the server holds (null) is no cost line, never \"$0.00\". */}",
+   "test": "j_held",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "S1",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "    return any(not (isinstance(h, str) and h) or h not in may for h in named_horses(row))\n",
+   "new": "    return False\n",
+   "test": "held_vet_b",
+   "what": "no visit reads as shared: everyone reads it whole"
+  },
+  {
+   "id": "S2",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "    if many not in (None, [], ()) and not isinstance(many, (list, tuple)):\n        return True\n",
+   "new": "    if many not in (None, [], ()) and not isinstance(many, (list, tuple)):\n        return False\n",
+   "test": "odd_scalar",
+   "what": "a horse list that is not a list is read as the reader's own"
+  },
+  {
+   "id": "S3",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "        out[\"title\"] = TITLES[collection]\n",
+   "new": "        pass\n",
+   "test": "held_vet_b",
+   "what": "the title typed for the whole visit is shown"
+  },
+  {
+   "id": "S4",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "            out[key] = None\n",
+   "new": "            pass\n",
+   "test": "held_vet_b",
+   "what": "the cost and the document link are shown"
+  },
+  {
+   "id": "S5",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "            out[note] = SHARED_NOTE\n",
+   "new": "            pass\n",
+   "test": "held_vet_w",
+   "what": "the note typed for the whole visit is shown"
+  },
+  {
+   "id": "S6",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "            out[\"notes_state\"] = SHARED_TASK\n",
+   "new": "            pass\n",
+   "test": "held_vet_w",
+   "what": "the sentence carries no notes_state"
+  },
+  {
+   "id": "S7",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "        out[\"horse_ids\"] = mine\n",
+   "new": "        pass\n",
+   "test": "held_vet_b",
+   "what": "the record keeps the other family's horse id"
+  },
+  {
+   "id": "S8",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "        out[\"horse_id\"] = (prefer if prefer in mine else row[\"horse_id\"] if row[\"horse_id\"] in mine\n",
+   "new": "        out[\"horse_id\"] = (row[\"horse_id\"] if row[\"horse_id\"] in mine\n",
+   "test": "prefer",
+   "what": "the horse being read is not the one named"
+  },
+  {
+   "id": "S9",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "        out[\"corrections\"] = [_version(e, held) for e in out[\"corrections\"]]\n",
+   "new": "        pass\n",
+   "test": "correction_history",
+   "what": "earlier versions keep the held values"
+  },
+  {
+   "id": "S10",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "    out = {k: v for k, v in entry.items() if k != \"reason\"}\n",
+   "new": "    out = dict(entry)\n",
+   "test": "correction_history",
+   "what": "a correction keeps the reason typed for the whole visit"
+  },
+  {
+   "id": "S11",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "            wider.append({\"$or\": [{\"horse_id\": value}, {\"horse_ids\": value}]})\n",
+   "new": "            out[key] = value\n",
+   "test": "by_id",
+   "what": "a visit lists under its first horse only"
+  },
+  {
+   "id": "S12",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "    return isinstance(condition, dict) and set(condition) == {\"$in\"} and isinstance(condition[\"$in\"], (list, tuple))\n",
+   "new": "    return isinstance(condition, dict)\n",
+   "test": "fence_kept",
+   "what": "a fence ($nin) is widened onto horse_ids, where it matches every record that lists none"
+  },
+  {
+   "id": "S13",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "        if \"$or\" in out:\n",
+   "new": "        if False:\n",
+   "test": "or_kept",
+   "what": "a query's own $or is replaced by the horse clause"
+  },
+  {
+   "id": "S14",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "    for barn in barns[:OTHER_BARNS]:\n",
+   "new": "    for barn in barns[:0]:\n",
+   "test": "moved_barns",
+   "what": "the reader's horse at another barn is read as another family's"
+  },
+  {
+   "id": "S15",
+   "file": "backend/core/shared_visit_records.py",
+   "old": "            and (not g.get(\"barn_id\") or g.get(\"barn_id\") == barn_id)}\n",
+   "new": "            and True}\n",
+   "test": "other_barn",
+   "what": "a grant for a horse at another barn counts at this one"
+  },
+  {
+   "id": "V1",
+   "file": "backend/routes/care.py",
+   "old": "        if barn_scope.is_barn_staff(user):\n            return rows\n        mine = await shared_visit_records.own_horses_on(db, user, rows)\n",
+   "new": "        mine = await shared_visit_records.own_horses_on(db, user, rows)\n",
+   "test": "staff_before",
+   "what": "barn staff read the visit held"
+  },
+  {
+   "id": "V2",
+   "file": "backend/routes/care.py",
+   "old": "        return shared_visit_records.for_readers(rows, mine, collection, prefer=horse_id)\n",
+   "new": "        return rows\n",
+   "test": "held_vet_w",
+   "what": "the owner side reads the visit whole"
+  },
+  {
+   "id": "V3",
+   "file": "backend/routes/care.py",
+   "old": "        listed = shared_visit_records.listing_every_horse(query)\n",
+   "new": "        listed = query\n",
+   "test": "by_id",
+   "what": "/vet-records lists the visit under its first horse only"
+  },
+  {
+   "id": "V4",
+   "file": "backend/routes/care.py",
+   "old": "        fence = await fence_clause(db, user, \"horse_ids\") if barn_scope.is_barn_staff(user) else {}\n",
+   "new": "        fence = {}\n",
+   "test": "fenced_b",
+   "what": "FD-27: staff removed from the other horse read the visit under this one"
+  },
+  {
+   "id": "V5",
+   "file": "backend/routes/care.py",
+   "old": "        return shared_visit_records.for_providers(rows, grants, collection, prefer=horse_id)\n",
+   "new": "        return rows\n",
+   "test": "provider_b",
+   "what": "a provider granted one horse reads the visit whole"
+  },
+  {
+   "id": "V7",
+   "file": "backend/routes/care.py",
+   "old": "        fence = await fence_clause(db, user, \"horse_ids\") if barn_scope.is_barn_staff(user) else {}\n",
+   "new": "        fence = await fence_clause(db, user, \"horse_ids\")\n",
+   "test": "once_removed_b",
+   "what": "FD-27 fences the owner side too: an owner removed from the other horse loses the visit under her own"
+  },
+  {
+   "id": "V6",
+   "file": "backend/routes/care.py",
+   "old": "        query = shared_visit_records.listing_every_horse(await _provider_care_scope(user, horse_id, grants))\n",
+   "new": "        query = await _provider_care_scope(user, horse_id, grants)\n",
+   "test": "provider_w",
+   "what": "a provider reads the visit under its first horse only"
+  },
+  {
+   "id": "L1",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        fence = await fence_clause(db, user, \"horse_ids\") if barn_scope.is_barn_staff(user) else {}\n        vet_records = without_author([\n",
+   "new": "        fence = {}\n        vet_records = without_author([\n",
+   "test": "fenced_ledger_b",
+   "what": "FD-27: the staff ledger shows a visit naming a horse the reader was removed from"
+  },
+  {
+   "id": "L2",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "removed them is closed.\n        from core import shared_visit_records\n        listed = shared_visit_records.listing_every_horse(here)\n",
+   "new": "removed them is closed.\n        from core import shared_visit_records\n        listed = here\n",
+   "test": "staff_ledger_second",
+   "what": "the staff ledger lists the visit under its first horse only"
+  },
+  {
+   "id": "L3",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        if owner_view:   # this horse is the reader's to read here, wherever it is now; a visit's others are checked\n",
+   "new": "        if False:\n",
+   "test": "owner_ledger_b",
+   "what": "the owner ledger reads the visit whole"
+  },
+  {
+   "id": "L4",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            vet_records = shared_visit_records.for_readers(vet_records, mine | {horse[\"id\"]}, shared_visit_records.VET,\n",
+   "new": "            vet_records = shared_visit_records.for_readers(vet_records, mine, shared_visit_records.VET,\n",
+   "test": "alone_ledger",
+   "what": "the owner ledger holds the horse's own visit where the own-horse list leaves it out"
+  },
+  {
+   "id": "L5",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        fence = await fence_clause(db, user, \"horse_ids\") if barn_scope.is_barn_staff(user) else {}\n        vet_records = await db.vet_records.find(",
+   "new": "        fence = {}\n        vet_records = await db.vet_records.find(",
+   "test": "fenced_ledger_w",
+   "what": "FD-27: the preview shows a visit naming a horse the manager was removed from"
+  },
+  {
+   "id": "L9",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        fence = await fence_clause(db, user, \"horse_ids\") if barn_scope.is_barn_staff(user) else {}\n        vet_records = without_author([\n",
+   "new": "        fence = await fence_clause(db, user, \"horse_ids\")\n        vet_records = without_author([\n",
+   "test": "once_removed_b",
+   "what": "FD-27 fences the owner ledger: an owner removed from the other horse loses the visit under her own"
+  },
+  {
+   "id": "L10",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        fence = await fence_clause(db, user, \"horse_ids\") if barn_scope.is_barn_staff(user) else {}\n        vet_records = await db.vet_records.find(",
+   "new": "        fence = await fence_clause(db, user, \"horse_ids\")\n        vet_records = await db.vet_records.find(",
+   "test": "once_removed_b",
+   "what": "FD-27 fences the owner summary: an owner removed from the other horse loses the visit under her own"
+  },
+  {
+   "id": "L6",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            mine = set.intersection(*theirs) if theirs else set()\n",
+   "new": "            mine = {h for r in vet_records for h in shared_visit_records.named_horses(r)}\n",
+   "test": "preview_b_false",
+   "what": "the manager's preview reads the visit whole where the owner reads it held"
+  },
+  {
+   "id": "L7",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            people = await fd08.people_behind(db, owner_user_ids(horse))\n",
+   "new": "            people = owner_user_ids(horse)\n",
+   "test": "owner_record",
+   "what": "the preview leaves out an owner named by an owner record"
+  },
+  {
+   "id": "L8",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "\n        vet_records = shared_visit_records.for_readers(vet_records, mine | {horse[\"id\"]}, shared_visit_records.VET,\n",
+   "new": "\n        vet_records = shared_visit_records.for_readers(vet_records, mine, shared_visit_records.VET,\n",
+   "test": "alone_summary",
+   "what": "the owner summary holds the horse's own visit where the own-horse list leaves it out"
+  },
+  {
+   "id": "A1",
+   "file": "backend/core/ai_horse_week.py",
+   "old": "    vets = svr.for_readers(vets, mine, svr.VET, prefer=horse[\"id\"])\n",
+   "new": "    vets = vets\n",
+   "test": "aiweek_b",
+   "what": "the AI week reads the visit whole"
+  },
+  {
+   "id": "A2",
+   "file": "backend/core/ai_horse_week.py",
+   "old": "    source_rule=\"g071-shared-visits-held\",\n",
+   "new": "    source_rule=\"ff11-r005-published-audience\",\n",
+   "test": "aiweek_stale",
+   "what": "a week stored before the hold is still served"
+  },
+  {
+   "id": "G1",
+   "file": "backend/core/horse_ledger_grants.py",
+   "old": "        return rows if every_barn else svr.for_readers(rows, {horse_id}, collection)\n",
+   "new": "        return rows\n",
+   "test": "share_b",
+   "what": "a share of one horse carries the visit whole"
+  },
+  {
+   "id": "G2",
+   "file": "backend/core/horse_ledger_grants.py",
+   "old": "    listed = here if every_barn else svr.listing_every_horse(here)\n",
+   "new": "    listed = here\n",
+   "test": "share_w",
+   "what": "a share of the second horse leaves the visit out"
+  },
+  {
+   "id": "M1",
+   "file": "backend/core/horse_moves.py",
+   "old": "                    row = svr.for_reader(row, {horse_id}, name, prefer=horse_id)\n",
+   "new": "                    pass\n",
+   "test": "move_b",
+   "what": "a moving horse takes the visit whole"
+  },
+  {
+   "id": "M2",
+   "file": "backend/core/horse_moves.py",
+   "old": "                    new[\"notes_state\"] = row[\"notes_state\"]   # the sentence travels as a state, not a typed note\n",
+   "new": "                    pass\n",
+   "test": "move_b",
+   "what": "the copy's sentence loses its notes_state"
+  },
+  {
+   "id": "M3",
+   "file": "backend/core/horse_moves.py",
+   "old": "            if origin and await db[name].find_one(svr.listing_every_horse(there) if visit else there,\n",
+   "new": "            if origin and await db[name].find_one(there,\n",
+   "test": "comes_back",
+   "what": "a horse coming back brings the visit a second time"
+  },
+  {
+   "id": "M4",
+   "file": "backend/core/horse_moves.py",
+   "old": "        rows = await db[name].find({**(svr.listing_every_horse(here) if visit else here),\n",
+   "new": "        rows = await db[name].find({**here,\n",
+   "test": "move_w",
+   "what": "the second horse on the visit moves without it"
+  },
+  {
+   "id": "P1",
+   "file": "backend/core/provider_reports.py",
+   "old": "                      lambda raw, c=collection: safe_care(svr.for_providers([raw], grants, c)[0]), fam.date_field)\n",
+   "new": "                      safe_care, fam.date_field)\n",
+   "test": "export_1",
+   "what": "the provider export carries the visit whole"
+  },
+  {
+   "id": "P2",
+   "file": "backend/core/provider_reports.py",
+   "old": "            query = svr.listing_every_horse(grant_care_filter(grants)) if grants else None\n",
+   "new": "            query = grant_care_filter(grants) if grants else None\n",
+   "test": "export_2",
+   "what": "the provider export lists the visit under its first horse only"
+  },
+  {
+   "id": "O1",
+   "file": "backend/routes/service_provider_center.py",
+   "old": "        vet_records = svr.for_providers(await db.vet_records.find(",
+   "new": "        vet_records = (lambda rows, *_: rows)(await db.vet_records.find(",
+   "test": "center_b",
+   "what": "the operating center shows the visit whole"
+  },
+  {
+   "id": "O2",
+   "file": "backend/routes/service_provider_center.py",
+   "old": "        listed = svr.listing_every_horse(grant_care_filter(grants))\n",
+   "new": "        listed = grant_care_filter(grants)\n",
+   "test": "center_w",
+   "what": "the operating center lists the visit under its first horse only"
+  },
+  {
+   "id": "R1",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "    entry = await db[collection].find_one(svr.listing_every_horse(here) if collection == svr.VET else here, {\"_id\": 0})\n",
+   "new": "    entry = await db[collection].find_one(here, {\"_id\": 0})\n",
+   "test": "second_asks_cost",
+   "what": "the owner of the second horse can't ask about the visit"
+  },
+  {
+   "id": "R2",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "        reader = user if collection == shared_visit_records.VET else None\n",
+   "new": "        reader = None\n",
+   "test": "never_confirms_cost",
+   "what": "a request is read against the stored values, so a refusal confirms a held one"
+  },
+  {
+   "id": "R3",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "            mine = await svr.own_horses_on(db, reader, [entry], horse.get(\"barn_id\")) | {horse[\"id\"]}\n",
+   "new": "            mine = await svr.own_horses_on(db, reader, [entry], horse.get(\"barn_id\"))\n",
+   "test": "own_visit_whole",
+   "what": "the horse asked about is held where the own-horse list leaves it out"
+  },
+  {
+   "id": "R4",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "    if row.get(\"horse_id\") not in {entry.get(\"horse_id\"), *(others if isinstance(others, list) else [])}:\n",
+   "new": "    if row.get(\"horse_id\") not in {entry.get(\"horse_id\")}:\n",
+   "test": "on_the_visit",
+   "what": "a request from the second horse reads as merged"
+  },
+  {
+   "id": "R5",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    if not request or asked == (horse or {}).get(\"id\"):\n",
+   "new": "    if True:\n",
+   "test": "left_barn",
+   "what": "applying judges a request on the stored horse, not the one it was asked from"
+  },
+  {
+   "id": "R6",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "    if collection != svr.VET or not svr.shared_for(entry, {asked_on}):\n",
+   "new": "    if True:\n",
+   "test": "as_asked_stored_w",
+   "what": "\"as asked\" is judged on the stored values, so it confirms a held one"
+  },
+  {
+   "id": "R7",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "    mine = (await svr.own_horses_on(db, asker, [entry], entry.get(\"barn_id\")) if asker else set()) | {asked_on}\n",
+   "new": "    mine = {asked_on}\n",
+   "test": "told_as_asked_w",
+   "what": "an owner of every horse is never told it was as asked"
+  },
+  {
+   "id": "K1",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    on = ({\"$or\": [{\"horse_id\": on_horse}, {\"horse_ids\": on_horse}]} if collection == \"vet_records\"\n",
+   "new": "    on = ({\"horse_id\": on_horse} if collection == \"vet_records\"\n",
+   "test": "apply_w",
+   "what": "a request from the second horse is refused as changed at every apply"
+  },
+  {
+   "id": "K2",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    return {**scope, \"$and\": [_at_version(expected), on]}\n",
+   "new": "    return {**scope, **_at_version(expected)}\n",
+   "test": "merge_moved",
+   "what": "a request whose horse a merge moved off the visit is applied"
+  },
+  {
+   "id": "K3",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    seen = await requests.as_its_asker_reads(db, request, collection, {**row, **changes})\n",
+   "new": "    seen = {**row, **changes}\n",
+   "test": "as_asked_stored_b",
+   "what": "correct() judges \"as asked\" on the stored values"
+  },
+  {
+   "id": "K4",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "answered in the same transaction.\"\"\"\n    _check(user, row, await asked_horse(db, request, horse), expected_version)\n",
+   "new": "answered in the same transaction.\"\"\"\n    _check(user, row, horse, expected_version)\n",
+   "test": "other_trainer_w",
+   "what": "correct() judges who may apply on the stored horse"
+  },
+  {
+   "id": "K5",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    if held or asks_only_held(collection, (request or {}).get(\"changes\")):   # with a request or without\n",
+   "new": "    if (held and request is None) or asks_only_held(collection, (request or {}).get(\"changes\")):\n",
+   "test": "held_notes_b",
+   "what": "a held field from a request needs only the request's horse"
+  },
+  {
+   "id": "D1",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    if held or asks_only_held(collection, (request or {}).get(\"changes\")):   # with a request or without\n",
+   "new": "    if (held and request is not None) or asks_only_held(collection, (request or {}).get(\"changes\")):\n",
+   "test": "d_held_notes_b",
+   "what": "a direct held-field change needs only the writer's horse"
+  },
+  {
+   "id": "R9",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    if held or asks_only_held(collection, (request or {}).get(\"changes\")):   # with a request or without\n",
+   "new": "    if held:\n",
+   "test": "held_alone_w",
+   "what": "a request for held fields alone is closed as applied by someone with its horse alone"
+  },
+  {
+   "id": "K6",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "        raise HTTPException(422, NOT_A_MARK)\n    _check(user, row, await asked_horse(db, request, horse), expected_version)\n",
+   "new": "        raise HTTPException(422, NOT_A_MARK)\n    _check(user, row, horse, expected_version)\n",
+   "test": "left_mark_w",
+   "what": "mark() judges who may apply on the stored horse"
+  },
+  {
+   "id": "K7",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    refused = _every_horse_refusal_in(user, collection, row, horses)   # a marking labels every horse's record\n    if refused:\n",
+   "new": "    refused = _every_horse_refusal_in(user, collection, row, horses)   # a marking labels every horse's record\n    if refused and request is None:\n",
+   "test": "marking_b",
+   "what": "a marking from a request needs only the request's horse"
+  },
+  {
+   "id": "D2",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    refused = _every_horse_refusal_in(user, collection, row, horses)   # a marking labels every horse's record\n    if refused:\n",
+   "new": "    refused = _every_horse_refusal_in(user, collection, row, horses)   # a marking labels every horse's record\n    if refused and request is not None:\n",
+   "test": "d_mark_b",
+   "what": "a direct marking needs only the writer's horse"
+  },
+  {
+   "id": "MC1",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "label_copies=state == WRONG_HORSE and stored_here,",
+   "new": "label_copies=state == WRONG_HORSE,",
+   "test": "copy_alone",
+   "what": "a marking from another horse labels the moved horse's copy at its new barn"
+  },
+  {
+   "id": "MC2",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "label_copies=state == WRONG_HORSE and stored_here,",
+   "new": "label_copies=False,",
+   "test": "copy_back",
+   "what": "a wrong-horse marking never labels the copies a move carried"
+  },
+  {
+   "id": "K8",
+   "file": "backend/core/clinical_corrections.py",
+   "old": " if h in horses and horses[h].get(\"barn_id\") == row.get(\"barn_id\")]\n",
+   "new": " if h in horses]\n",
+   "test": "left_fix_b",
+   "what": "a horse that moved away holds up every held-field change"
+  },
+  {
+   "id": "K9",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "SHARED_FACTS = {\"vet_records\": (\"type\", \"date\", \"vet_name\")}",
+   "new": "SHARED_FACTS = {\"vet_records\": (\"type\", \"date\")}",
+   "test": "fact_b",
+   "what": "the vet's name is treated as held"
+  },
+  {
+   "id": "R8",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "    if refused and (asked_on is horse or cc.refusal(user, entry, asked_on)):\n",
+   "new": "    if refused:\n",
+   "test": "fact_w",
+   "what": "to_apply refuses the request's horse's trainer on a visit stored under the other horse"
+  },
+  {
+   "id": "D3",
+   "file": "backend/routes/care.py",
+   "old": "        acting = horse if request else await _acting_horse(collection, row, horse, body.horse_id)\n        saved = await clinical_corrections.correct(",
+   "new": "        acting = horse\n        saved = await clinical_corrections.correct(",
+   "test": "d_fact_w",
+   "what": "a direct correction is judged on the stored horse, not the page's"
+  },
+  {
+   "id": "D4",
+   "file": "backend/routes/care.py",
+   "old": "        acting = horse if request else await _acting_horse(collection, row, horse, body.horse_id)\n        saved = await clinical_corrections.mark(",
+   "new": "        acting = horse\n        saved = await clinical_corrections.mark(",
+   "test": "d_moved_mark_w",
+   "what": "a direct marking is judged on the stored horse, not the page's"
+  },
+  {
+   "id": "D5",
+   "file": "backend/routes/care.py",
+   "old": "            return await db.horses.find_one({\"id\": horse_id}, {\"_id\": 0})\n        raise HTTPException(403, clinical_corrections.NOT_YOURS)\n",
+   "new": "            return await db.horses.find_one({\"id\": horse_id}, {\"_id\": 0})\n        return horse\n",
+   "test": "d_not_on",
+   "what": "a horse not on the visit falls back to the stored horse"
+  },
+  {
+   "id": "D6",
+   "file": "backend/routes/care.py",
+   "old": "            return await db.horses.find_one({\"id\": horse_id}, {\"_id\": 0})\n",
+   "new": "            return horse\n",
+   "test": "d_other_w",
+   "what": "a named horse on the visit is judged as the stored horse"
+  },
+  {
+   "id": "D7",
+   "file": "backend/routes/care.py",
+   "old": "        row = await db[collection].find_one({\"$and\": [query, fence]} if fence else query, {\"_id\": 0})\n",
+   "new": "        row = await db[collection].find_one(query, {\"_id\": 0})\n",
+   "test": "d_fenced_b",
+   "what": "FD-27 missing on the write path"
+  },
+  {
+   "id": "W1",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "        on = acting if isinstance(acting, str) and acting in _on(row) else stored\n",
+   "new": "        on = stored\n",
+   "test": "row_willow_b",
+   "what": "rows judged on the stored horse, not the list's"
+  },
+  {
+   "id": "W2",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "\"can_correct\": older is not None,",
+   "new": "\"can_correct\": older == ALL,",
+   "test": "row_bella_stored_b",
+   "what": "older copies lose their buttons at 'shared'"
+  },
+  {
+   "id": "W7",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "\"can_correct\": older is not None,",
+   "new": "\"can_correct\": level is not None,",
+   "test": "older_copy_w",
+   "what": "can_correct judged from the page's horse: older copies get buttons that always fail"
+  },
+  {
+   "id": "W8",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "        if on != stored:\n",
+   "new": "        if False:\n",
+   "test": "older_copy_lost",
+   "what": "can_correct judged from the page's horse: older copies lose buttons they had"
+  },
+  {
+   "id": "W9",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "**({} if marked else {\"can_apply\": level})",
+   "new": "**({\"can_apply\": level} if level else {})",
+   "test": "row_none_key",
+   "what": "can_apply left out when no level applies, so the new app falls back to can_correct"
+  },
+  {
+   "id": "W10",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "**({} if marked else {\"can_apply\": level})",
+   "new": "**{\"can_apply\": level}",
+   "test": "row_marked",
+   "what": "a marked row gains a key"
+  },
+  {
+   "id": "W3",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    if row.get(\"correction_state\") in MARKED or refusal(user, row, acting):\n",
+   "new": "    if refusal(user, row, acting):\n",
+   "test": "row_marked",
+   "what": "a marked row offers corrections"
+  },
+  {
+   "id": "W4",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    return SHARED if _every_horse_refusal_in(user, collection, row, horses) else ALL\n",
+   "new": "    return SHARED\n",
+   "test": "row_one_horse",
+   "what": "every row reads 'shared'"
+  },
+  {
+   "id": "W5",
+   "file": "backend/core/clinical_corrections.py",
+   "old": "    return SHARED if _every_horse_refusal_in(user, collection, row, horses) else ALL\n",
+   "new": "    return ALL\n",
+   "test": "row_bella_shared_w",
+   "what": "every row reads 'all'"
+  },
+  {
+   "id": "W6",
+   "file": "backend/routes/care.py",
+   "old": "        return await _clinical_for_readers(user, rows, \"vet_records\", horse_id)\n",
+   "new": "        return await _clinical_for_readers(user, rows, \"vet_records\", None)\n",
+   "test": "row_willow_b",
+   "what": "the vet list passes no horse"
+  },
+  {
+   "id": "F1",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "        only_held = row.get(\"kind\") == MARKING or cc.asks_only_held(row[\"collection\"], row.get(\"changes\"))\n",
+   "new": "        only_held = cc.asks_only_held(row[\"collection\"], row.get(\"changes\"))\n",
+   "test": "req_mark_bella",
+   "what": "a marking request offered at 'shared'"
+  },
+  {
+   "id": "F3",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "        only_held = row.get(\"kind\") == MARKING or cc.asks_only_held(row[\"collection\"], row.get(\"changes\"))\n",
+   "new": "        only_held = row.get(\"kind\") == MARKING\n",
+   "test": "req_note_bella",
+   "what": "a request for held fields alone offered at 'shared'"
+  },
+  {
+   "id": "F4",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "        if level and await _fenced_on_the_visit(db, user, entry):\n",
+   "new": "        if False:\n",
+   "test": "fenced_req_bella_w",
+   "what": "can_apply sent to staff fenced from a horse on the visit"
+  },
+  {
+   "id": "F5",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "    return bool(set(await fenced_horse_ids(db, user)) & set(svr.named_horses(entry)))\n",
+   "new": "    return bool(set(await fenced_horse_ids(db, user)) & {entry.get(\"horse_id\")})\n",
+   "test": "fenced_req_manager_b",
+   "what": "the fence on can_apply checks only the stored horse"
+  },
+  {
+   "id": "F2",
+   "file": "backend/core/clinical_correction_requests.py",
+   "old": "        level = await cc.apply_level(db, user, row[\"collection\"], entry, horse) \\\n",
+   "new": "        level = await cc.apply_level(db, user, row[\"collection\"], entry, await db.horses.find_one({\"id\": entry.get(\"horse_id\")}, {\"_id\": 0})) \\\n",
+   "test": "req_bella_w",
+   "what": "a request's level judged on the stored horse"
+  },
+  {
+   "id": "SC1",
+   "file": "frontend/src/components/ClinicalCorrection.jsx",
+   "old": "  return row.can_correct ? \"all\" : null;\n};",
+   "new": "  return null;\n};",
+   "test": "j_older",
+   "what": "a row from an older server offers nothing"
+  },
+  {
+   "id": "SC11",
+   "file": "frontend/src/components/ClinicalCorrection.jsx",
+   "old": "  if (Object.prototype.hasOwnProperty.call(row, \"can_apply\")) return row.can_apply || null;\n",
+   "new": "  if (row.can_apply) return row.can_apply;\n",
+   "test": "j_null",
+   "what": "a row with can_apply null falls back to can_correct"
+  },
+  {
+   "id": "SC2",
+   "file": "frontend/src/components/ClinicalCorrection.jsx",
+   "old": "(level === \"shared\" ? fields.filter(([k]) => SHARED_FACTS.includes(k)) : fields)",
+   "new": "(fields)",
+   "test": "j_shared",
+   "what": "'shared' offers every field"
+  },
+  {
+   "id": "SC3",
+   "file": "frontend/src/components/ClinicalCorrection.jsx",
+   "old": "          {level === \"all\" && (\n            <button type=\"button\" className=\"btn-secondary min-h-11\" onClick={() => setMode(\"mark\")}",
+   "new": "          {level && (\n            <button type=\"button\" className=\"btn-secondary min-h-11\" onClick={() => setMode(\"mark\")}",
+   "test": "j_shared",
+   "what": "'shared' offers Mark"
+  },
+  {
+   "id": "SC4",
+   "file": "frontend/src/components/ClinicalCorrection.jsx",
+   "old": "request_id: request.id } : horseId ? { horse_id: horseId } : {}),\n      });\n      toast.success(request ? \"Corrected.",
+   "new": "request_id: request.id } : {}),\n      });\n      toast.success(request ? \"Corrected.",
+   "test": "j_horse",
+   "what": "a direct correction names no horse"
+  },
+  {
+   "id": "SC5",
+   "file": "frontend/src/components/ClinicalCorrection.jsx",
+   "old": "replaced_by: replacedBy || null,\n        ...(request ? { request_id: request.id } : horseId ? { horse_id: horseId } : {}),",
+   "new": "replaced_by: replacedBy || null,\n        ...(request ? { request_id: request.id } : {}),",
+   "test": "j_horse",
+   "what": "a direct marking names no horse"
+  },
+  {
+   "id": "SC6",
+   "file": "frontend/src/components/ClinicalCorrectionRequests.jsx",
+   "old": "  const level = request.changed_since ? null : request.can_apply;\n",
+   "new": "  const level = request.changed_since ? null : (request.can_apply || (row.can_correct ? \"all\" : null));\n",
+   "test": "jr_none",
+   "what": "a request with no can_apply falls back to the row"
+  },
+  {
+   "id": "SC7",
+   "file": "frontend/src/components/ClinicalCorrectionRequests.jsx",
+   "old": "(level === \"all\" || level === \"shared\")",
+   "new": "(level === \"all\")",
+   "test": "jr_shared",
+   "what": "a request at 'shared' offers no Correct"
+  },
+  {
+   "id": "SC8",
+   "file": "frontend/src/components/ClinicalCorrectionRequests.jsx",
+   "old": "          {level === \"all\" && (\n            <button type=\"button\" className=\"btn-secondary min-h-11\" onClick={() => setMode(\"mark\")}",
+   "new": "          {level && (\n            <button type=\"button\" className=\"btn-secondary min-h-11\" onClick={() => setMode(\"mark\")}",
+   "test": "jr_shared",
+   "what": "a request at 'shared' offers Mark"
+  },
+  {
+   "id": "SC9",
+   "file": "frontend/src/components/ClinicalCorrectionRequests.jsx",
+   "old": "fields={fieldsAt(level, fields)} request={request}",
+   "new": "fields={fields} request={request}",
+   "test": "jr_shared",
+   "what": "a request at 'shared' offers every field"
+  },
+  {
+   "id": "SC10",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": " replacements={vet} onSaved={retry} horseId={id} />",
+   "new": " replacements={vet} onSaved={retry} />",
+   "test": "jh_mark",
+   "what": "the horse page names no horse"
+  },
+  {
+   "id": "H1",
+   "file": "frontend/src/pages/Health.jsx",
+   "old": "{v.cost != null && <div className=\"text-equine-inkMuted text-sm\" data-testid={`vet-cost-${v.id}`}>{money(v.cost)}</div>}",
+   "new": "{<div className=\"text-equine-inkMuted text-sm\" data-testid={`vet-cost-${v.id}`}>{money(v.cost)}</div>}",
+   "test": "j_held",
+   "what": "a held cost shows as $0.00"
+  },
+  {
+   "id": "H2",
+   "file": "frontend/src/pages/Health.jsx",
+   "old": "{v.cost != null && <div className=",
+   "new": "{Boolean(v.cost) && <div className=",
+   "test": "j_zero",
+   "what": "a recorded cost of zero shows no cost line"
+  }
+ ],
+ "tests": {
+  "held_vet_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_owner_of_either_horse_reads_the_shared_vet_visit_held[h-bella]"
+  },
+  "held_vet_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_owner_of_either_horse_reads_the_shared_vet_visit_held[h-willow]"
+  },
+  "by_id": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_shared_vet_visit_lists_under_the_second_horse_asked_for_by_id"
+  },
+  "staff_before": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_barn_staff_read_the_shared_visit_as_before"
+  },
+  "correction_history": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_correction_on_the_shared_visit_shows_no_earlier_held_value"
+  },
+  "provider_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_provider_granted_one_horse_reads_the_shared_vet_visit_held[h-willow]"
+  },
+  "provider_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_provider_granted_one_horse_reads_the_shared_vet_visit_held[h-bella]"
+  },
+  "center_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_operating_center_shows_a_provider_granted_one_horse_the_visit_untitled[h-willow]"
+  },
+  "center_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_operating_center_shows_a_provider_granted_one_horse_the_visit_untitled[h-bella]"
+  },
+  "owner_ledger_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_owner_ledger_lists_the_shared_visit_held[h-bella]"
+  },
+  "alone_ledger": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_visit_for_the_horse_alone_stays_whole_where_the_own_horse_list_leaves_it_out[/api/horse-ledger/h-bella]"
+  },
+  "alone_summary": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_visit_for_the_horse_alone_stays_whole_where_the_own_horse_list_leaves_it_out[/api/horse-ledger/h-bella/owner-summary]"
+  },
+  "aiweek_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_ai_horse_week_reads_the_shared_visit_untitled[h-bella]"
+  },
+  "share_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_share_of_one_horse_carries_the_shared_visit_held[h-bella]"
+  },
+  "share_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_share_of_one_horse_carries_the_shared_visit_held[h-willow]"
+  },
+  "never_confirms_cost": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_correction_request_never_confirms_what_a_held_field_holds[cost]"
+  },
+  "second_asks_cost": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_owner_of_the_second_horse_can_ask_for_a_correction_and_is_shown_nothing_held[cost]"
+  },
+  "on_the_visit": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_request_from_the_second_horse_is_on_the_visit_and_one_from_neither_is_not"
+  },
+  "staff_ledger_second": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_staff_ledger_lists_the_shared_visit_in_full_under_the_second_horse"
+  },
+  "preview_b_false": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_manager_preview_of_the_owner_summary_reads_the_shared_visit_as_the_owner_does[h-bella-False]"
+  },
+  "other_barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_provider_granted_the_other_horse_at_another_barn_only_reads_the_visit_held"
+  },
+  "moved_barns": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_an_owner_of_every_horse_on_the_visit_reads_it_whole_after_one_has_moved_barns"
+  },
+  "own_visit_whole": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_correction_request_on_her_horses_own_visit_is_read_whole_where_her_own_horse_list_leaves_it_out"
+  },
+  "export_2": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_provider_care_export_carries_the_shared_visit_untitled_under_the_granted_horse[horse-2]"
+  },
+  "export_1": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_provider_care_export_carries_the_shared_visit_untitled_under_the_granted_horse[horse-1]"
+  },
+  "move_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_horse_that_moves_takes_the_shared_visit_cut_for_it_alone[h-bella]"
+  },
+  "move_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_horse_that_moves_takes_the_shared_visit_cut_for_it_alone[h-willow]"
+  },
+  "comes_back": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_horse_that_comes_back_does_not_bring_the_shared_visit_twice"
+  },
+  "apply_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_correction_asked_from_either_horse_is_written_on_the_shared_visit[h-willow]"
+  },
+  "merge_moved": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_correction_from_a_horse_a_merge_moved_off_the_visit_is_refused_as_changed"
+  },
+  "as_asked_stored_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_whether_a_correction_was_as_asked_is_judged_on_what_the_asker_reads[stored-h-bella]"
+  },
+  "as_asked_stored_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_whether_a_correction_was_as_asked_is_judged_on_what_the_asker_reads[stored-h-willow]"
+  },
+  "told_as_asked_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_an_owner_of_every_horse_on_the_visit_is_told_it_was_as_asked[h-willow]"
+  },
+  "fenced_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_staff_the_owner_removed_from_the_other_horse_read_no_shared_visit_under_this_one[h-bella]"
+  },
+  "fenced_ledger_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_manager_removed_from_the_other_horse_reads_no_shared_visit_on_the_ledger_or_the_preview[h-bella]"
+  },
+  "fenced_ledger_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_manager_removed_from_the_other_horse_reads_no_shared_visit_on_the_ledger_or_the_preview[h-willow]"
+  },
+  "once_removed_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_an_owner_once_removed_from_the_other_horse_still_reads_the_visit_held_under_her_own[h-bella]"
+  },
+  "fact_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_shared_fact_asked_from_one_horse_is_applied_by_that_horses_trainer[h-willow]"
+  },
+  "fact_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_shared_fact_asked_from_one_horse_is_applied_by_that_horses_trainer[h-bella]"
+  },
+  "other_trainer_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_shared_fact_asked_from_one_horse_is_not_applied_by_the_other_horses_trainer[h-willow]"
+  },
+  "held_notes_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_held_field_is_applied_only_by_someone_who_may_correct_every_horse_on_the_visit[notes-h-bella]"
+  },
+  "left_mark_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_held_field_is_not_held_up_by_a_horse_that_left_the_barn[marking-h-willow]"
+  },
+  "left_fix_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_held_field_is_not_held_up_by_a_horse_that_left_the_barn[correction-h-bella]"
+  },
+  "marking_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_marking_asked_from_one_horse_is_applied_only_by_someone_who_may_correct_every_horse[h-bella]"
+  },
+  "owner_record": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_the_preview_finds_the_owners_an_owner_record_names"
+  },
+  "left_barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_request_whose_horse_left_the_barn_goes_stale_when_applied_from_the_visit"
+  },
+  "odd_scalar": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records_rule.py",
+   "name": "test_anything_on_the_record_that_is_not_a_horse_id_counts_as_another_horse[h-b]"
+  },
+  "fence_kept": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records_rule.py",
+   "name": "test_a_fence_is_left_as_it_is[condition0]"
+  },
+  "or_kept": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records_rule.py",
+   "name": "test_a_query_that_already_has_an_or_keeps_it_beside_the_horse_clause"
+  },
+  "prefer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records_rule.py",
+   "name": "test_the_horse_being_read_is_named_before_another_of_the_readers_horses"
+  },
+  "aiweek_stale": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_horse_week.py",
+   "name": "test_a_summary_built_before_shared_vet_visits_were_held_is_stale_and_the_next_ask_rebuilds"
+  },
+  "d_fact_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_shared_fact_is_corrected_directly_from_a_horse_by_that_horses_trainer[h-willow-h-bella]"
+  },
+  "d_other_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_direct_correction_from_a_horse_the_writer_doesnt_manage_is_refused[h-willow]"
+  },
+  "d_not_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_direct_correction_from_a_horse_not_on_the_visit_is_refused"
+  },
+  "d_held_notes_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_direct_held_field_or_marking_is_refused_to_a_trainer_of_one_horse[notes-h-bella]"
+  },
+  "d_mark_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_direct_held_field_or_marking_is_refused_to_a_trainer_of_one_horse[marking-h-bella]"
+  },
+  "d_moved_mark_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_with_one_horse_moved_away_a_held_change_is_made_directly[marking-trainer of the horse still here-h-willow]"
+  },
+  "d_fenced_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_staff_the_owner_removed_from_the_other_horse_cannot_change_the_shared_visit[vet_name-h-bella]"
+  },
+  "row_willow_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_each_row_says_how_much_its_reader_may_apply_from_the_horse_they_read_it_under[willow-h-willow-shared-h-bella]"
+  },
+  "row_bella_shared_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_each_row_says_how_much_its_reader_may_apply_from_the_horse_they_read_it_under[bella-h-bella-shared-h-willow]"
+  },
+  "row_marked": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_marked_visit_offers_nothing"
+  },
+  "row_one_horse": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_visit_for_one_horse_reads_all_for_its_trainer"
+  },
+  "req_mark_bella": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_each_request_says_how_much_of_it_its_reader_may_apply[marking-bella-None-h-bella]"
+  },
+  "req_bella_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_each_request_says_how_much_of_it_its_reader_may_apply[typed_wrong-bella-shared-h-willow]"
+  },
+  "held_alone_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_request_for_a_held_field_alone_is_not_applied_by_someone_with_its_horse_alone[h-willow]"
+  },
+  "req_note_bella": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_request_for_a_held_field_alone_offers_its_horses_trainer_decline_only[note-bella-h-bella]"
+  },
+  "fenced_req_manager_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_request_offers_nothing_to_apply_to_staff_the_owner_removed_from_another_horse_on_the_visit[manager-h-bella]"
+  },
+  "fenced_req_bella_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_request_offers_nothing_to_apply_to_staff_the_owner_removed_from_another_horse_on_the_visit[bella-h-willow]"
+  },
+  "copy_alone": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_a_wrong_horse_marking_made_from_the_horse_still_here_leaves_the_moved_horses_copy_alone[management-direct]"
+  },
+  "copy_back": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_with_the_horse_it_is_stored_under_back_here_a_wrong_horse_marking_labels_its_copies_as_before"
+  },
+  "older_copy_w": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_an_older_copy_shows_correct_only_where_its_save_of_a_shared_fact_succeeds[willow-h-willow-h-bella]"
+  },
+  "older_copy_lost": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_an_older_copy_shows_correct_only_where_its_save_of_a_shared_fact_succeeds[willow-h-bella-h-willow]"
+  },
+  "row_bella_stored_b": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_each_row_says_how_much_its_reader_may_apply_from_the_horse_they_read_it_under[bella-h-bella-shared-h-bella]"
+  },
+  "row_none_key": {
+   "runner": "pytest",
+   "file": "backend/tests/test_shared_visit_records.py",
+   "name": "test_each_row_says_how_much_its_reader_may_apply_from_the_horse_they_read_it_under[willow-h-bella-None-h-willow]"
+  },
+  "j_null": {
+   "runner": "jest",
+   "file": "src/components/ClinicalCorrection.test.jsx",
+   "name": "3b: a row whose can_apply is null offers nothing, though can_correct is true for older copies"
+  },
+  "j_shared": {
+   "runner": "jest",
+   "file": "src/components/ClinicalCorrection.test.jsx",
+   "name": "3b: with 'shared', Correct offers only the type, date and vet, and there is no Mark"
+  },
+  "j_older": {
+   "runner": "jest",
+   "file": "src/components/ClinicalCorrection.test.jsx",
+   "name": "3b: a row from an older server, with can_correct and no can_apply, offers everything as before"
+  },
+  "j_horse": {
+   "runner": "jest",
+   "file": "src/components/ClinicalCorrection.test.jsx",
+   "name": "3b: made from a horse's page, a correction and a marking name that horse"
+  },
+  "jr_shared": {
+   "runner": "jest",
+   "file": "src/components/ClinicalCorrectionRequests.test.jsx",
+   "name": "3b: a request at 'shared' is corrected with only the type, date and vet, and offers no Mark"
+  },
+  "jr_none": {
+   "runner": "jest",
+   "file": "src/components/ClinicalCorrectionRequests.test.jsx",
+   "name": "3b: a request with no can_apply offers Decline only, whatever the row says"
+  },
+  "jh_mark": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.loadStates.test.jsx",
+   "name": "3b: a marking made on this horse's Health tab names this horse, whichever horse the visit is stored under"
+  },
+  "j_held": {
+   "runner": "jest",
+   "file": "src/pages/Health.sharedVisit.test.jsx",
+   "name": "a held cost shows no cost line"
+  },
+  "j_zero": {
+   "runner": "jest",
+   "file": "src/pages/Health.sharedVisit.test.jsx",
+   "name": "a recorded cost shows, zero included"
+  }
+ },
+ "jest_files": [
+  "src/pages/Health.sharedVisit.test.jsx",
+  "src/pages/Health.loadStates.test.jsx",
+  "src/pages/Health.signedOut.test.jsx",
+  "src/components/ClinicalCorrection.test.jsx",
+  "src/components/ClinicalCorrectionRequests.test.jsx",
+  "src/components/ClinicalCorrectionRequests.rows.test.jsx",
+  "src/components/ClinicalCorrectionRequests.deletedSender.test.jsx",
+  "src/pages/HorseProfile.loadStates.test.jsx",
+  "src/pages/HealthCareLogs.injuryCorrections.test.jsx",
+  "src/lib/textColours.test.js"
+ ],
+ "pytest_files": [
+  "backend/tests/test_shared_visit_records.py",
+  "backend/tests/test_shared_visit_records_rule.py",
+  "backend/tests/test_ai_horse_week.py",
+  "backend/tests/test_clinical_correction_requests.py",
+  "backend/tests/test_clinical_correction_request_rules.py",
+  "backend/tests/test_clinical_corrections.py",
+  "backend/tests/test_clinical_corrections_guards.py",
+  "backend/tests/test_owner_sees_everything.py",
+  "backend/tests/test_role_scoping_audit_batch2.py",
+  "backend/tests/test_horse_moves_fd49.py",
+  "backend/tests/test_horse_moves_owner_leaves_barn.py",
+  "backend/tests/test_ledger_rows_after_a_move.py",
+  "backend/tests/test_ledger_reads_what_a_move_carries.py",
+  "backend/tests/test_owner_side_guardian_links.py",
+  "backend/tests/test_owner_side_lessee.py",
+  "backend/tests/test_owner_sees_every_care_item.py",
+  "backend/tests/test_service_provider_advanced_reporting.py",
+  "backend/tests/test_shared_task_notes.py",
+  "backend/tests/test_care_owner_dose_list.py",
+  "backend/tests/test_care_show_notes.py",
+  "backend/tests/test_care_lessee_medication_lists.py",
+  "backend/tests/test_vet_record_operations.py",
+  "backend/tests/test_owner_summary_care_state.py",
+  "backend/tests/test_owner_summary_record_presence.py",
+  "backend/tests/test_owner_care_read_boundaries.py",
+  "backend/tests/test_rf10_service_provider_care_partner.py",
+  "backend/tests/test_ai_review_off_owner_paths.py",
+  "backend/tests/test_service_provider_premium_readiness.py",
+  "backend/tests/test_every_barn_only_for_support.py",
+  "backend/tests/test_ai_care_handoffs.py",
+  "backend/tests/test_service_provider_premium_entitlements.py",
+  "backend/tests/test_report_selection_completeness.py",
+  "backend/tests/test_provider_grant_extension.py",
+  "backend/tests/test_horse_ledger_grants.py",
+  "backend/tests/test_fd27_survives_a_move.py",
+  "backend/tests/test_correction_records.py",
+  "backend/tests/test_care_fd27_fence_care_lists.py",
+  "backend/tests/test_feature_module_health_fence.py",
+  "backend/tests/test_owner_never_fenced.py",
+  "backend/tests/test_clinical_rows_record_author.py",
+  "backend/tests/test_lessee_rider_read_no_author.py",
+  "backend/tests/test_owner_sees_who_recorded_it.py",
+  "backend/tests/test_delegated_reach_health_writes.py",
+  "backend/tests/test_account_deletion_more_requests.py",
+  "backend/tests/test_account_deletion_record_requests.py",
+  "backend/tests/test_ff31_r002_read_recheck.py",
+  "backend/tests/test_ff31_r002_scan_evidence.py",
+  "backend/tests/test_ff31_r002_scan_gate.py",
+  "backend/tests/test_account_lifecycle.py"
+ ]
+}
