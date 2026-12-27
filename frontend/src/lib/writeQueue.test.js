@@ -191,25 +191,36 @@ const secondTab = () => {
   return { queue, transport };
 };
 
+// A store of the other tab's own, for a record it writes before that record reaches the shared one.
+const separateStore = (target) => () => ({ get length() { return Object.keys(target).length; },
+  key: (index) => Object.keys(target)[index] ?? null, getItem: (key) => target[key] ?? null,
+  setItem: (key, value) => { target[key] = value; }, removeItem: (key) => { delete target[key]; } });
+
 test("two tabs interleaving enqueue writes retain both immutable commands", async () => {
+  // Each tab seals its command before storing it (FF-39-R003), then reads and writes with nothing between. The other
+  // tab's sealed command lands here in the instant between this tab's last read and its own write.
   const other = secondTab();
+  const otherStore = {};
+  other.queue.__setStorageForTests(separateStore(otherStore));
   api.post.mockRejectedValue(new Error("offline"));
   other.transport.post.mockRejectedValue(new Error("offline"));
+  await other.queue.enqueue("incident", { path: "/incidents", body: { client_write_id: "second-command", title: "second" } });
+  const [otherKey, otherRecord] = Object.entries(otherStore).find(([, raw]) => JSON.parse(raw).type === "command");
   let interleaved = false;
-  let otherSaved;
   const base = storageAdapter();
   wq.__setStorageForTests(() => ({ ...base,
     get length() { return base.length; },
     setItem: (key, raw) => {
       if (!interleaved && JSON.parse(raw).type === "command") {
         interleaved = true;
-        otherSaved = other.queue.enqueue("incident", { path: "/incidents", body: { client_write_id: "second-command", title: "second" } });
+        store[otherKey] = otherRecord;
       }
       base.setItem(key, raw);
     },
   }));
   await wq.enqueue("incident", { path: "/incidents", body: { client_write_id: "first-command", title: "first" } });
-  await otherSaved;
+  expect(interleaved).toBe(true);
+  other.queue.__setStorageForTests(storageAdapter);
   await settle();
   expect(new Set(wq.load().map((item) => item.id))).toEqual(new Set(["first-command", "second-command"]));
   expect(new Set(other.queue.load().map((item) => item.id))).toEqual(new Set(["first-command", "second-command"]));
@@ -235,9 +246,7 @@ test("a concurrent same-id different-body enqueue is held with both copies", asy
   // and its own write, as a second tab's write can.
   const other = secondTab();
   const otherStore = {};
-  other.queue.__setStorageForTests(() => ({ get length() { return Object.keys(otherStore).length; },
-    key: (index) => Object.keys(otherStore)[index] ?? null, getItem: (key) => otherStore[key] ?? null,
-    setItem: (key, value) => { otherStore[key] = value; }, removeItem: (key) => { delete otherStore[key]; } }));
+  other.queue.__setStorageForTests(separateStore(otherStore));
   let finishOther;
   other.transport.post.mockImplementationOnce(() => new Promise((resolve) => { finishOther = resolve; }));
   await other.queue.enqueue("incident", { path: "/incidents", body: { client_write_id: "same-id", title: "second input" } });
@@ -256,8 +265,11 @@ test("a concurrent same-id different-body enqueue is held with both copies", asy
     },
   }));
   await wq.enqueue("incident", { path: "/incidents", body: { client_write_id: "same-id", title: "first input" } });
+  // The other tab's late answer is written where both tabs read: it cannot override the held copies.
+  other.queue.__setStorageForTests(storageAdapter);
   finishOther({ status: 200, data: { id: "one-record" } });
   await settle();
+  expect(Object.values(store).some((raw) => JSON.parse(raw).change?.state === "synced")).toBe(true);
   expect(wq.load()[0]).toMatchObject({ state: "held" });
   expect(wq.load()[0].commandCopies).toHaveLength(2);
   expect(api.post.mock.calls.every((call) => call[1].title !== "first input")).toBe(true);

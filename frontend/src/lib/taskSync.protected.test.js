@@ -4,6 +4,7 @@ import {api} from "./api";
 import * as queue from "./writeQueue";
 import {encryptDraft, importDraftKey} from "./protectedDraftJournal";
 import {enqueueComplete, enqueueSkip, enqueueBulkComplete} from "./taskSync";
+import {UNSAVED_TASK} from "./taskCompletionProtection";
 jest.mock("./api", () => ({api: {post: jest.fn()}}));
 Object.defineProperty(globalThis, "crypto", {value: webcrypto, configurable: true});
 globalThis.TextEncoder = TextEncoder;
@@ -190,7 +191,18 @@ test("a missing turnout key prevents a mixed selection from submitting its other
   issueKey = false;
   await expect(enqueueBulkComplete(["feed", task], {turnout_task_ids: [task]})).rejects.toThrow(/keep.*open|unsaved/i);
   expect(queue.load()).toEqual([]);
-  expect(api.post.mock.calls.map(([path]) => path)).toEqual(["/recovery-drafts/open"]);
+  // Only key requests: the turnout's and, for the other task, the barn's (FF-39-R003).
+  expect(api.post.mock.calls.map(([path]) => path)).toEqual(["/recovery-drafts/open", "/recovery-drafts/open"]);
+});
+
+test("a missing barn key prevents a mixed selection from queuing its turnouts (FF-39-R003)", async () => {
+  const open = api.post.getMockImplementation();
+  api.post.mockImplementation(async (path, body, config) => {
+    if (path === "/recovery-drafts/open" && body.adapter === "care_editor_bulk_completion_queue") throw new Error("unavailable");
+    return open(path, body, config);
+  });
+  await expect(enqueueBulkComplete(["feed", task], {turnout_task_ids: [task]})).rejects.toThrow(UNSAVED_TASK);
+  expect(queue.load()).toEqual([]);
 });
 
 const skipOptions = {client_completion_id: "fixture-skip", completed_at: "2026-10-16T15:05:00.000Z",

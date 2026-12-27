@@ -128,10 +128,13 @@ export const prepareDailyCheckKey = async horseId => {
   try { await context.protection.keyFor("daily_check", horseId); } catch { /* the save reports not saved if still unavailable */ }
 };
 
-export const withCompletionKeys = async (ids, submit) => {
+// Every key a selection needs is fetched before any of it is queued, so a missing key queues none of it: each listed
+// task's, and for the rest of the selection (`bulk`) the barn's bulk-completion key (FF-39-R003).
+export const withCompletionKeys = async (ids, submit, { bulk = false } = {}) => {
   const context = currentContext;
   if (!context) throw new Error(UNSAVED_TASK);
-  await Promise.all(ids.map(id => context.protection.key(id)));
+  await Promise.all([...ids.map(id => context.protection.key(id)),
+    ...(bulk ? [context.protection.keyFor("task_bulk_complete", context.barnId)] : [])]);
   if (context !== currentContext) throw new Error(UNSAVED_TASK);
   return submit();
 };
@@ -297,6 +300,18 @@ const bulkRefusals = (item, data) => {
   }));
 };
 
+// What a status of an encrypted entry keeps: no path, and since a server error may quote input, its outcome/status
+// and safe UI wording; for a batch's refused tasks, their count (FF-39-R003). The Terms hold's own sentence is kept:
+// it quotes nothing, and an older app's refusal by the hold is known by it.
+const keptStatus = ({ path: _path, method: _method, ...change }, item) => {
+  if (change.error && change.state !== "held" && !change.termsHold && change.error !== TERMS_HOLD_REFUSAL) change.error = change.partial
+    && Array.isArray(change.failedTaskIds) && Array.isArray(item.body?.items)
+    ? `${change.failedTaskIds.length} of ${item.body.items.length} tasks were not saved.`
+    : change.errorStatus ? `The server returned HTTP ${change.errorStatus}.` : "Waiting for a connection.";
+  if (change.result?.differences) change.result = {existing_id: change.result.existing_id};
+  return change;
+};
+
 const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
   const current = load(context).find((entry) => entry.id === item.id);
   if (!current || current.state === "synced" || (current.state === "held" && item.state !== "synced")) return false;
@@ -304,18 +319,8 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
   // only a saved receipt or the person's explicit retry may replace it.
   if (current.state === "failed" && !current.tooOld && item.state !== "synced" && !explicitRetry) return false;
   const { body: _body, meta: _meta, protectedBody: _cipher, commandCopies: _copies, tooOld: _aged, sealedAfter: _sealed,
-    keyRefused: _refused, keyWait: _waiting, keyStatus: _keyStatus, keyOverdue: _overdue, ...change } = item;
-  if (item.protectedBody) {
-    delete change.path;
-    delete change.method;
-    // A server error may quote input. Keep its outcome/status and safe UI wording: for a batch's refused tasks, their
-    // count (FF-39-R003).
-    if (change.error && change.state !== "held" && !change.termsHold) change.error = change.partial
-      && Array.isArray(change.failedTaskIds) && Array.isArray(item.body?.items)
-      ? `${change.failedTaskIds.length} of ${item.body.items.length} tasks were not saved.`
-      : change.errorStatus ? `The server returned HTTP ${change.errorStatus}.` : "Waiting for a connection.";
-    if (change.result?.differences) change.result = {existing_id: change.result.existing_id};
-  }
+    keyRefused: _refused, keyWait: _waiting, keyStatus: _keyStatus, keyOverdue: _overdue, ...status } = item;
+  const change = item.protectedBody ? keptStatus(status, item) : status;
   const opened = openedOnlyStatus(item) && protectedKind(item.kind) ? {[OPENED_COPY]: true} : {};
   append({ type: "event", id: item.id, change, ...opened }, context);
   return true;
@@ -354,6 +359,11 @@ async function prepareStoredTask(id, context) {
       const serialized = JSON.stringify({...original, item: sealed});
       target.setItem(key, serialized);
       if (target.getItem(key) !== serialized) throw new Error(UNSAVED_TASK);
+      // What its older version recorded about it may quote the server's words: it keeps what this version keeps.
+      for (const { key: statusKey, ...status } of records(context).filter(row => row.type === "event" && row.id === id)) {
+        const change = keptStatus(status.change || {}, item);
+        if (JSON.stringify(change) !== JSON.stringify(status.change || {})) target.setItem(statusKey, JSON.stringify({...status, change}));
+      }
     }
   }
   return opened;

@@ -194,6 +194,42 @@ test("an incident report or bulk completion an older app stored readable is seal
   expect(wq.load().map((row) => [row.id, row.state])).toEqual([["old-inc", "synced"], ["old-bulk", "synced"]]);
 });
 
+test("what an older app recorded about an entry it stored readable keeps only this version's words once it is sealed",
+  async () => {
+  legacy("old-bulk", "task_bulk_complete", "/tasks/bulk-complete",
+    { client_completion_id: "old-bulk", items: ITEMS, shared_note: null }, { task_ids: ["t1", "t2"] });
+  store[`${wq.__queueStorageKeyForTests()}old-bulk-status`] = JSON.stringify({ type: "event", id: "old-bulk",
+    eventId: "old-bulk-status", order: 2, change: { state: "failed", partial: true, failedTaskIds: ["t2"], errorStatus: 200,
+      error: "1 of 2 tasks were not saved: Stall 4 water low" } });
+  await wq.processQueue();
+  for (let i = 0; i < 4; i += 1) await flush();
+  expect(stored()).not.toContain("Stall 4 water low");
+  expect(wq.load()[0]).toMatchObject({ id: "old-bulk", state: "failed", error: "1 of 2 tasks were not saved." });
+});
+
+test.each([
+  ["incident", () => report(), "/incidents", "cw-inc-1", { id: "inc-1" }],
+  ["task_bulk_complete", () => bulk(), "/tasks/bulk-complete", "cc-bulk-1",
+    { results: [{ task_id: "t1", ok: true }, { task_id: "t2", ok: true }] }],
+])("%s: an unsent entry older than 14 days waits for the person to confirm it, then is sent", async (kind, save, path, id,
+  reply) => {
+  offline();
+  await save();
+  await flush();
+  const enqueued = Date.parse(wq.load()[0].enqueuedAt);
+  jest.spyOn(Date, "now").mockReturnValue(enqueued + 14 * 86400000 + 1);
+  expect(wq.load()[0]).toMatchObject({ id, kind, state: "failed", tooOld: true });
+  const before = api.post.mock.calls.length;
+  wq.retryFailed();
+  await flush(); await flush();
+  expect(api.post.mock.calls.length).toBe(before);
+  api.post.mockReset().mockResolvedValue({ data: reply });
+  expect(wq.confirmAgedCompletion(id)).toBe(true);
+  for (let i = 0; i < 4; i += 1) await flush();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(path, expect.anything(), expect.anything());
+});
+
 test("the screens ask for their barn's queue key ahead of time, and only for a queue keyed by the barn", async () => {
   await wq.prepareQueueKey("incident");
   expect(openKey).toHaveBeenLastCalledWith("barn", undefined, "care_editor_incident_queue");

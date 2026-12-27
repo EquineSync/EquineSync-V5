@@ -65,7 +65,7 @@ export const enqueueBulkComplete = (task_ids, { shared_note, turnout_task_ids = 
       const error = new Error(`${accepted.length} of ${results.length} submissions were queued. Review their status before submitting the remaining tasks.`);
       error.partialQueueSave = true;
       throw error;
-    });
+    }, { bulk: otherIds.length > 0 });
   }
   const items = task_ids.map((tid) => ({
     task_id: tid, client_completion_id: newClientCompletionId(), outcome: "done", completed_at: new Date().toISOString(),
