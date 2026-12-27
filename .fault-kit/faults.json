@@ -1,0 +1,243 @@
+{
+ "head": "2b67c3e08e086e932155a9cfa7ad810032ac6967",
+ "controls": [
+  {
+   "id": "S1-a-comment-changes-nothing",
+   "file": "backend/core/assistant/minors.py",
+   "old": "            kept_as = records.get(row_id) if isinstance(row_id, str) else None\n",
+   "new": "            kept_as = records.get(row_id) if isinstance(row_id, str) else None\n            # kit self-test: this line changes nothing\n",
+   "test": "a-row-is-withheld-without-its-stored-record-in-the-readers-barn",
+   "expect": "passed",
+   "what": "a comment changes nothing"
+  },
+  {
+   "id": "S2-a-broken-import-at-the-top-of-a-module-the-test-file-imports",
+   "file": "backend/core/assistant/minors.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport kit_selftest_no_such_module  # noqa: F401\n",
+   "test": "a-row-is-withheld-without-its-stored-record-in-the-readers-barn",
+   "expect": "not run",
+   "what": "a broken import at the top of a module the test file imports"
+  },
+  {
+   "id": "S4-a-real-fault-L1s-edit",
+   "file": "backend/core/assistant/runner.py",
+   "old": "tool.person_names, tool.stored)",
+   "new": "tool.person_names)",
+   "test": "a-familys-lesson-is-judged-by-everyone-its-record-names",
+   "expect": "caught",
+   "what": "a real fault L1s edit"
+  }
+ ],
+ "faults": [
+  {
+   "id": "L1-the-runner-does-not-pass-the-stored-record",
+   "file": "backend/core/assistant/runner.py",
+   "old": "tool.person_names, tool.stored)",
+   "new": "tool.person_names)",
+   "test": "a-familys-lesson-is-judged-by-everyone-its-record-names",
+   "what": "the runner does not pass the stored record"
+  },
+  {
+   "id": "L2-the-lessons-tool-declares-no-record",
+   "file": "backend/core/assistant/tools.py",
+   "old": "    stored=(\"lessons\", \"id\"),\n",
+   "new": "",
+   "test": "a-familys-lesson-is-judged-by-everyone-its-record-names",
+   "what": "the lessons tool declares no record"
+  },
+  {
+   "id": "L3-the-start-up-check-does-not-ask-for-a-record",
+   "file": "backend/core/assistant/runner.py",
+   "old": "if tool.person_fields and tool.stored is None:",
+   "new": "if False:",
+   "test": "a-tool-declaration-the-rules-do-not-allow-fails-start-up-people-with-n",
+   "what": "the start up check does not ask for a record"
+  },
+  {
+   "id": "L4-a-row-with-no-stored-record-is-kept",
+   "file": "backend/core/assistant/minors.py",
+   "old": "if kept_as else [None]",
+   "new": "if kept_as else []",
+   "test": "a-row-is-withheld-without-its-stored-record-in-the-readers-barn",
+   "what": "a row with no stored record is kept"
+  },
+  {
+   "id": "L5-only-the-first-stored-record-is-read",
+   "file": "backend/core/assistant/minors.py",
+   "old": "for record in kept_as]",
+   "new": "for record in kept_as[:1]]",
+   "test": "a-row-is-withheld-without-its-stored-record-in-the-readers-barn",
+   "what": "only the first stored record is read"
+  },
+  {
+   "id": "L6-a-record-of-any-barn-counts",
+   "file": "backend/core/assistant/minors.py",
+   "old": "barn_filter(reader, {id_field: {\"$in\": ids}})",
+   "new": "{id_field: {\"$in\": ids}}",
+   "test": "a-row-is-withheld-without-its-stored-record-in-the-readers-barn",
+   "what": "a record of any barn counts"
+  },
+  {
+   "id": "L7-the-answers-own-fields-are-not-judged",
+   "file": "backend/core/assistant/minors.py",
+   "old": "views = [_people(row, person_fields, names)]",
+   "new": "views = [_people(row, person_fields, names)] if not stored else []",
+   "test": "a-row-is-withheld-without-its-stored-record-in-the-readers-barn",
+   "what": "the answers own fields are not judged"
+  },
+  {
+   "id": "L8-the-stored-names-are-not-read",
+   "file": "backend/core/assistant/minors.py",
+   "old": "[*person_fields, *names]",
+   "new": "[*person_fields]",
+   "test": "a-familys-lesson-is-judged-by-everyone-its-record-names",
+   "what": "the stored names are not read"
+  },
+  {
+   "id": "L9-the-stored-profile-tie-is-not-read",
+   "file": "backend/core/assistant/minors.py",
+   "old": "[*person_fields, *names]",
+   "new": "[\"rider_id\", \"substitute_rider_id\", *names]",
+   "test": "a-familys-lesson-is-judged-by-everyone-its-record-names",
+   "what": "the stored profile tie is not read"
+  },
+  {
+   "id": "L10-the-stored-substitute-is-not-read",
+   "file": "backend/core/assistant/minors.py",
+   "old": "[*person_fields, *names]",
+   "new": "[\"rider_id\", \"student_profile_id\"]",
+   "test": "a-familys-lesson-is-judged-by-everyone-its-record-names",
+   "what": "the stored substitute is not read"
+  },
+  {
+   "id": "L11-a-row-with-no-readable-id-is-kept",
+   "file": "backend/core/assistant/minors.py",
+   "old": "            kept_as = records.get(row_id) if isinstance(row_id, str) else None\n",
+   "new": "            kept_as = records.get(row_id) if isinstance(row_id, str) else [{}]\n",
+   "test": "a-row-is-withheld-without-its-stored-record-in-the-readers-barn",
+   "what": "a row with no readable id is kept"
+  },
+  {
+   "id": "L12-the-familys-own-list-carries-the-substitute",
+   "file": "backend/core/own_lessons.py",
+   "old": "FAMILY_LESSON_FIELDS = ('id', 'rider_id', ",
+   "new": "FAMILY_LESSON_FIELDS = ('id', 'rider_id', 'substitute_rider_id', ",
+   "test": "a-familys-lesson-is-judged-by-everyone-its-record-names",
+   "what": "the familys own list carries the substitute"
+  },
+  {
+   "id": "D1-the-familys-day-is-not-applied",
+   "file": "backend/routes/operations.py",
+   "old": "return rows if local_day is None else [",
+   "new": "return rows if True else [",
+   "test": "a-family-gets-the-day-it-asks-for-however-many-lessons-came-before",
+   "what": "the familys day is not applied"
+  },
+  {
+   "id": "D2-the-familys-day-is-read-in-utc",
+   "file": "backend/routes/operations.py",
+   "old": "if _on_local_day(row[\"start_time\"], local_day, zone)]\n        q",
+   "new": "if _on_local_day(row[\"start_time\"], local_day, timezone.utc)]\n        q",
+   "test": "a-family-reads-its-riders-lessons-of-the-day",
+   "what": "the familys day is read in utc"
+  },
+  {
+   "id": "D3-an-empty-day-is-ignored-for-a-family",
+   "file": "backend/routes/operations.py",
+   "old": "            if day is not None:\n                from core import barn_clock\n                local_day = _asked_day(day)[0]",
+   "new": "            if day:\n                from core import barn_clock\n                local_day = _asked_day(day)[0]",
+   "test": "a-family-is-refused-a-day-that-is-not-a-date",
+   "what": "an empty day is ignored for a family"
+  },
+  {
+   "id": "D4-a-basic-form-day-is-taken-family",
+   "file": "backend/routes/operations.py",
+   "old": "if not _DAY.fullmatch(day):",
+   "new": "if False:",
+   "test": "a-family-is-refused-a-day-that-is-not-a-date-20261123",
+   "what": "a basic form day is taken family"
+  },
+  {
+   "id": "D4-a-basic-form-day-is-taken-staff",
+   "file": "backend/routes/operations.py",
+   "old": "            local_day, window = _asked_day(day)\n",
+   "new": "            local_day, window = _asked_day(f\"{day[:4]}-{day[4:6]}-{day[6:]}\" if len(day) == 8 and day.isdigit() else day)\n",
+   "test": "a-day-that-is-not-a-date-is-refused-20261123",
+   "what": "a basic form day is taken staff"
+  },
+  {
+   "id": "D5-the-familys-list-is-empty-when-no-day-is-asked",
+   "file": "backend/routes/operations.py",
+   "old": "return rows if local_day is None else [",
+   "new": "return [] if local_day is None else [",
+   "test": "without-a-day-a-family-reads-every-lesson-as-before",
+   "what": "the familys list is empty when no day is asked"
+  },
+  {
+   "id": "D6-a-familys-start-is-matched-by-its-text",
+   "file": "backend/routes/operations.py",
+   "old": "if _on_local_day(row[\"start_time\"], local_day, zone)]\n        q",
+   "new": "if str(row[\"start_time\"]).startswith(day)]\n        q",
+   "test": "a-familys-day-reads-basic-form-and-padded-starts-too",
+   "what": "a familys start is matched by its text"
+  }
+ ],
+ "tests": {
+  "a-row-is-withheld-without-its-stored-record-in-the-readers-barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_tool_runner.py",
+   "name": "test_a_row_is_withheld_without_its_stored_record_in_the_readers_barn"
+  },
+  "a-familys-lesson-is-judged-by-everyone-its-record-names": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_tool_runner.py",
+   "name": "test_a_familys_lesson_is_judged_by_everyone_its_record_names"
+  },
+  "a-tool-declaration-the-rules-do-not-allow-fails-start-up-people-with-n": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_tool_runner.py",
+   "name": "test_a_tool_declaration_the_rules_do_not_allow_fails_start_up[people_with_no_stored_record]"
+  },
+  "a-family-gets-the-day-it-asks-for-however-many-lessons-came-before": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_tool_runner.py",
+   "name": "test_a_family_gets_the_day_it_asks_for_however_many_lessons_came_before"
+  },
+  "a-family-reads-its-riders-lessons-of-the-day": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lessons_day_ff01_r003.py",
+   "name": "test_a_family_reads_its_riders_lessons_of_the_day"
+  },
+  "a-family-is-refused-a-day-that-is-not-a-date": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lessons_day_ff01_r003.py",
+   "name": "test_a_family_is_refused_a_day_that_is_not_a_date[]"
+  },
+  "a-family-is-refused-a-day-that-is-not-a-date-20261123": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lessons_day_ff01_r003.py",
+   "name": "test_a_family_is_refused_a_day_that_is_not_a_date[20261123]"
+  },
+  "a-day-that-is-not-a-date-is-refused-20261123": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lessons_day_ff01_r003.py",
+   "name": "test_a_day_that_is_not_a_date_is_refused[20261123]"
+  },
+  "without-a-day-a-family-reads-every-lesson-as-before": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lessons_day_ff01_r003.py",
+   "name": "test_without_a_day_a_family_reads_every_lesson_as_before"
+  },
+  "a-familys-day-reads-basic-form-and-padded-starts-too": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lessons_day_ff01_r003.py",
+   "name": "test_a_familys_day_reads_basic_form_and_padded_starts_too"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_assistant_tool_runner.py",
+  "backend/tests/test_lessons_day_ff01_r003.py"
+ ]
+}
