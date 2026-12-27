@@ -750,10 +750,83 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "medication_logs", await care_read_filter(db, user, extra), sort_field="scheduled_time"
         )
 
+    async def _dose_queued_before_access_ended(user, body: MedLogIn, med: Dict) -> Dict:
+        """C56 with FD-27 (the main lead and the Care and Safety lead, 27 Dec 2026): a dose queued before the person's
+        access to the horse ended (medication_givers.queued_before_access_ended) is recorded as theirs and held for
+        barn management's review, as any held dose is. They get back their own receipt only, as the incident route
+        gives one: what they sent, the dose's id, and who recorded it and when. No horse name, no order details, no
+        held or review state, nothing others added; a repeat gives the same receipt and stores nothing twice. Anything
+        here that would refuse or hold the dose another way answers as the fence does, with nothing stored: the
+        receipt or the fence's 404 are all they ever see."""
+        fence = HTTPException(404, "Medication not found")
+        if body.client_write_id and not body.client_log_id:
+            body.client_log_id = body.client_write_id
+        sent = {k: v for k, v in body.model_dump().items() if k != "allow_schedule_conflict"}
+
+        def receipt(row: Dict, repeat: bool) -> Dict:
+            return {**sent, "id": row.get("id"), "completed_by": row.get("completed_by"),
+                    "completed_at": row.get("completed_at"), **({"duplicate": True} if repeat else {})}
+
+        key = barn_filter(user, {"client_log_id": body.client_log_id})
+        try:
+            existing = await db.medication_logs.find_one(key, {"_id": 0})
+            if existing:
+                _fr.require_replay_author(existing, "completed_by", user)
+                await medication_givers.after_write(db, existing)
+                return receipt(existing, True)
+            if await _fr.held_repeat(db, kind="medication_log", barn_id=med["barn_id"],
+                                     client_write_id=body.client_write_id, user=user):
+                raise fence   # an earlier send of it is already held for staff
+            instant = _med_instant(body.scheduled_time)
+            if any(_med_instant(row.get("scheduled_time")) == instant for row in await db.medication_logs.find(
+                    barn_filter(user, {"medication_id": body.medication_id, "status": "voided"}),
+                    {"_id": 0, "scheduled_time": 1}).to_list(500)):
+                raise fence   # the slot was voided since: never recorded again
+            status = _validate_med_log_status(body.status)
+            await _meet_the_dose_hold(user, med["barn_id"], [med.get("horse_id")], status,
+                                      queued_at=body.queued_at, scheduled_time=body.scheduled_time)
+            doc = {**sent, "status": status, "id": new_id(), "horse_id": med.get("horse_id"),
+                   "completed_by": user["id"], "completed_at": _iso(_now_utc())}
+            medication_givers.mark(doc, medication_givers.HELD)
+            stamp_barn(user, doc)
+            for attempt in (1, 2):
+                # Another dose for the slot is noted on this one, never a reason to lose it: management sees both.
+                conflict = await _classify_medication_log_conflict(
+                    barn_id=med["barn_id"], medication_id=body.medication_id, scheduled_time=body.scheduled_time,
+                    allow_override=False)
+                doc.pop(MED_OCCURRENCE_FIELD, None)
+                if conflict["state"] != "clear":
+                    doc.update(schedule_conflict_state=conflict["state"], schedule_conflict_details=conflict)
+                elif status != "voided" and await care_task_outcomes.ensure_med_occurrence_index(db):
+                    doc[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], body.medication_id, body.scheduled_time)
+                try:
+                    await db.medication_logs.update_one(key, {"$setOnInsert": doc}, upsert=True)
+                    break
+                except DuplicateKeyError:
+                    if await db.medication_logs.find_one(key, {"_id": 1}):
+                        break   # the same send landed first: its receipt, below
+                    if attempt == 2:
+                        raise
+            row = await db.medication_logs.find_one(key, {"_id": 0})
+            if row.get("id") != doc["id"]:
+                _fr.require_replay_author(row, "completed_by", user)
+                return receipt(row, True)
+        except (HTTPException, DuplicateKeyError):
+            raise fence from None
+        await medication_givers.after_write(db, row)
+        return receipt(row, False)
+
     @router.post("/medication-logs")
     async def create_med_log(body: MedLogIn, user=Depends(get_current_user)):
         _reject_provider_care_write(user)
-        med = await _require_medication(user, body.medication_id)
+        try:
+            med = await _require_medication(user, body.medication_id)
+        except HTTPException as refusal:
+            held = refusal.status_code == 404 and await medication_givers.queued_before_access_ended(
+                db, user, body.model_dump())
+            if not held:
+                raise
+            return await _dose_queued_before_access_ended(user, body, held)
         if body.client_write_id and not body.client_log_id:
             body.client_log_id = body.client_write_id
         queued = bool(body.client_write_id and body.queued_at)

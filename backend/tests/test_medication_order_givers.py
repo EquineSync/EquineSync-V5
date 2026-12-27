@@ -270,13 +270,104 @@ def test_a_queued_dose_whose_giver_no_longer_qualifies_when_it_syncs_is_held_not
     _held_ok(client, barn, _dose(client, order["id"], "groom", "groom", **_queued()), "groom")
 
 
-def test_a_queued_dose_from_someone_the_owner_removed_meets_the_fence_first(client, barn):
-    """FD-27 answers before the giver check: the person may not reach the horse at all, so nothing is stored.
-    (An open question for the Care and Safety lead against Q16; this pins what the code does today.)"""
+# --- a dose queued before the person's access to the horse ended (FD-27 with Q16; both leads, 27 Dec 2026) ----------
+
+REMOVED_AT = "2026-12-26T12:00:00+00:00"
+BEFORE, AFTER = "2026-12-26T11:59:00+00:00", "2026-12-26T12:01:00+00:00"
+
+
+def _removal(barn, effective_at=REMOVED_AT, status=hlg.REMOVAL_APPROVED, **extra):
+    """The server's record of the owner removing removed_manager (on h_adult's fence) from h_adult."""
+    barn[hlg.REMOVAL_COLLECTION].insert_one({
+        "id": f"rm-{uuid.uuid4().hex}", "barn_id": BARN, "horse_id": "h_adult", "target_user_id": "removed_manager",
+        "target_role": "barn_manager", "status": status, **({"effective_at": effective_at} if effective_at else {}),
+        **extra})
+
+
+def _vet_grant(barn):
+    barn.horse_ledger_grants.insert_one({
+        "id": "g1", "horse_id": "h_adult", "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER,
+        "status": hlg.STATUS_ACTIVE, "grantee_user_id": "vet", "barn_id": BARN})
+
+
+def _from_removed(client, order_id, **sent):
+    return _dose(client, order_id, "removed_manager", "barn_manager", **sent)
+
+
+def test_a_dose_queued_before_the_persons_access_to_the_horse_ended_is_recorded_and_held(client, barn):
+    _vet_grant(barn)
     order = _order(client).json()
-    refused = _dose(client, order["id"], "removed_manager", "barn_manager", **_queued())   # removed from h_adult
+    _removal(barn)
+    answer = _from_removed(client, order["id"], client_write_id="cw-before-removal", queued_at=BEFORE,
+                           notes="Given at the gate")
+    assert answer.status_code == 200, answer.text
+    row = barn.medication_logs.find_one({"id": answer.json()["id"]})
+    assert (row["completed_by"], row["status"], row["giver_check"], row["giver_hold"]["state"]) == \
+        ("removed_manager", "given", givers.HELD, givers.OPEN)
+    # Their own receipt only, as the incident route gives one: what they sent, its id, who recorded it and when.
+    assert answer.json() == {
+        "medication_id": order["id"], "scheduled_time": "2026-12-20T08:00:00+00:00", "status": "given",
+        "notes": "Given at the gate", "client_log_id": "cw-before-removal", "client_write_id": "cw-before-removal",
+        "queued_at": BEFORE, "id": row["id"], "completed_by": "removed_manager", "completed_at": row["completed_at"]}
+    told = {n["user_id"] for n in barn.notifications.find({"event_type": givers.NOTICE_EVENT, "event_id": row["id"]})}
+    assert told == {"manager", "vet"}   # never the person removed, though they manage the barn
+    manager, removed = _headers("manager", "barn_manager"), _headers("removed_manager", "barn_manager")
+    assert [i["id"] for i in client.get("/api/care/giver-holds", headers=manager).json()["items"]] == [row["id"]]
+    assert client.get("/api/care/giver-holds", headers=removed).json()["items"] == []
+    assert client.post(f"/api/care/giver-holds/{row['id']}/review", headers=removed).status_code == 404
+    listed = client.get("/api/medication-logs", params={"medication_id": order["id"]}, headers=manager).json()
+    assert [(r["id"], r["status"]) for r in listed] == [(row["id"], "given")]   # it counts as given
+    fenced = client.get("/api/medication-logs", params={"medication_id": order["id"]}, headers=removed)
+    assert row["id"] not in fenced.text   # their reads of the horse stay fenced
+
+
+@pytest.mark.parametrize("sent,removals", [
+    ({"client_write_id": "cw-late", "queued_at": AFTER}, [{}]),        # queued after the access ended
+    ({}, [{}]),                                                          # sent live, after it ended
+    ({"queued_at": BEFORE}, [{}]),                                       # a time, but not a queued write
+    ({"client_write_id": "cw-odd", "queued_at": "not a time"}, [{}]),
+    ({"client_write_id": "cw-none", "queued_at": BEFORE}, []),          # no removal on record
+    ({"client_write_id": "cw-untimed", "queued_at": BEFORE}, [{"effective_at": None}, {}]),   # one has no time
+    # The first end decides: removed at 11:00 and put back, removed again at 12:00.
+    ({"client_write_id": "cw-between", "queued_at": BEFORE},
+     [{"effective_at": "2026-12-26T11:00:00+00:00", "status": hlg.REMOVAL_UNDONE,
+       "undone_at": "2026-12-26T11:30:00+00:00"}, {}]),
+    ({"client_write_id": "cw-bad-status", "queued_at": BEFORE, "status": "nonsense"}, [{}]),   # never a 422
+], ids=["queued_after", "live", "time_not_queued", "unreadable_time", "no_removal", "untimed_removal",
+        "first_end_decides", "bad_status"])
+def test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored(client, barn, sent, removals):
+    order = _order(client).json()
+    for change in removals:
+        _removal(barn, **change)
+    refused = _from_removed(client, order["id"], **sent)
     assert (refused.status_code, refused.json()["detail"]) == (404, "Medication not found")
     assert barn.medication_logs.count_documents({"medication_id": order["id"]}) == 0
+    assert barn.notifications.count_documents({"event_type": givers.NOTICE_EVENT}) == 0
+
+
+def test_with_the_switch_off_a_dose_queued_before_the_access_ended_meets_the_fence(client, barn, monkeypatch):
+    order = _order(client).json()
+    _removal(barn)
+    monkeypatch.delenv(givers.GIVERS_ENV)
+    refused = _from_removed(client, order["id"], client_write_id="cw-off", queued_at=BEFORE)
+    assert (refused.status_code, refused.json()["detail"]) == (404, "Medication not found")
+    assert barn.medication_logs.count_documents({"medication_id": order["id"]}) == 0
+
+
+def test_a_replay_from_the_removed_person_gives_the_same_receipt_and_stores_nothing_twice(client, barn):
+    order = _order(client).json()
+    _removal(barn)
+    sent = {"client_write_id": "cw-replayed", "queued_at": BEFORE, "notes": "Given at the gate"}
+    first = _from_removed(client, order["id"], **sent)
+    assert first.status_code == 200, first.text
+    corrected = client.patch(f"/api/medication-logs/{first.json()['id']}", headers=_headers("manager", "barn_manager"),
+                             json={"notes": "Given in the stall", "reason": "Corrected after a check"})
+    assert corrected.status_code == 200, corrected.text
+    again = _from_removed(client, order["id"], **sent)
+    assert again.status_code == 200, again.text
+    assert again.json() == {**first.json(), "duplicate": True}   # what they sent: never the correction
+    assert barn.medication_logs.count_documents({"medication_id": order["id"]}) == 1
+    assert [n["user_id"] for n in barn.notifications.find({"event_type": givers.NOTICE_EVENT})] == ["manager"]
 
 
 def _held(client, barn, order_id, uid, role):

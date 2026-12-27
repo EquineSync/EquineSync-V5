@@ -18,6 +18,10 @@ checked again when the dose is recorded. With the switch on:
     refused (27 Dec 2026, "Record and hold"), and held for barn management to review (``giver_hold``). Barn
     management and any vet holding a grant on the horse are told in the app.
 * A held dose counts as given wherever doses are read: it is the same dose record, marked, never hidden.
+* A dose queued before the person's access to the horse ended (FD-27; the main lead and the Care and Safety lead,
+  27 Dec 2026) is recorded and held the same way (``queued_before_access_ended``), though they may no longer reach
+  the horse. They get back their own receipt only, are never told, and never see the review. Anything else after
+  their access ended meets the fence's 404 as before, with nothing stored.
 
 The dose writes this reaches are the ones that name an order: POST /api/medication-logs with its queued replay, and the
 held queued dose a sync-conflict resolve writes, which is the queued person's. A medication task (the Medications
@@ -192,6 +196,46 @@ def mark(doc: Dict[str, Any], verdict: Optional[str]) -> None:
     doc["giver_check"] = verdict
     if verdict == HELD:
         doc["giver_hold"] = {"state": OPEN, "held_at": _now()}
+
+
+def _instant(value: Any) -> Optional[datetime]:
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+async def _access_ended_at(db, horse_id: str, user_id: str) -> Optional[datetime]:
+    """When the server first recorded this person's access to the horse ending: the earliest removal of them from it
+    that took effect, undone or not. A removal can be undone, and a person put back by assignment leaves no time, so
+    only the first end is certain. None when a removal that took effect has no time on record, or there is none (the
+    fence's answer then stands)."""
+    from core import horse_ledger_grants as hlg
+    rows = await db[hlg.REMOVAL_COLLECTION].find(
+        {"horse_id": horse_id, "target_user_id": user_id, "status": {"$in": list(hlg.FENCE_DATED)}},
+        {"_id": 0, "effective_at": 1}).to_list(200)
+    times = [_instant(r.get("effective_at")) if r.get("effective_at") else None for r in rows]
+    return min(times) if times and all(times) else None
+
+
+async def queued_before_access_ended(db, user: Dict[str, Any], sent: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """C56 with FD-27 and Q16 (the main lead and the Care and Safety lead, 27 Dec 2026): a dose queued before the
+    person's access to the horse ended is recorded and held, never lost. Only a queued write
+    (field_reliability.is_queued_write) counts, and only when its queued time is before the time the server recorded
+    for that access ending; otherwise, with no such time on record, or with the switch off, the fence's 404 stands.
+    Returns the order (id, horse_id, barn_id) to record it against, or None."""
+    from core import field_reliability as fr
+    from core.horse_scope import fenced_horse_ids
+    from core.tenancy import barn_filter
+    if not enabled() or not fr.is_queued_write(sent):
+        return None
+    med = await db.medications.find_one(barn_filter(user, {"id": sent.get("medication_id")}),
+                                        {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1})
+    if not med or med.get("horse_id") not in await fenced_horse_ids(db, user, med.get("barn_id")):
+        return None
+    ended, queued = await _access_ended_at(db, med["horse_id"], user["id"]), _instant(sent.get("queued_at"))
+    return med if ended and queued and queued < ended else None
 
 
 def for_reader(row: Dict[str, Any]) -> Dict[str, Any]:
