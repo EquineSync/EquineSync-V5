@@ -334,7 +334,8 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
         if op == "updated":
             # A correction's audience comes from its record. It names no guardian who wasn't told of the completion, and
             # can name one who isn't the rider's guardian any more: as the person undoing it, they don't count as one.
-            family = (await _rider_audience(db, lesson))[0]
+            family, _, unread, _ = await _rider_audience(db, lesson)
+            uncertain = uncertain or unread
             guardians |= {uid for uid, (its_role, _) in family.items() if its_role == "guardian"}
             knows &= {uid for uid, (_, why) in family.items() if why is None}
         # The rider last: their notice needs to know which guardians this delivery told, and a correction's audience
@@ -346,7 +347,7 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
             notice = _recipient_notice(lesson, owed, user, role, name, when)
             try:
                 if role == "rider":
-                    told = set(sent) | knows  # not in ``sent``: a correction isn't owed to whoever made the change
+                    told = set(sent) | knows
                     # A minor is never told alone (canon §27). _rider_audience answers for the other notices, but a
                     # correction's readers come from the stored record, and a place's guardian can lose the app since.
                     if ((op == "updated" or (op == "booked" and lesson.get("group_waitlist_entry_id")))
@@ -355,10 +356,12 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
                         continue
                     # The inbox's minors' policy follows the lesson rule: a guardian told above gets no copy of the
                     # rider's notice as well, and one the rule left out gets none at all. With no guardian to tell, it is
-                    # held. The usual copy still goes to a guardian the rule allows whose own notice the inbox didn't
-                    # give them, and to one it has no answer for (only another barn's record names them, say).
+                    # held. The usual copy still goes to a guardian this delivery wrote to whose own notice the inbox
+                    # didn't give them, and to one the rule has no answer for (only another barn's record names them, say).
+                    # Whoever made the change gets no copy of it, and isn't in ``sent``: a correction isn't owed to them.
                     held = {uid for uid, (_, why) in skipped.items() if why == "recipient_routed_or_held"}
-                    with in_app_notices.told_already(told), in_app_notices.excluding_guardians(guardians - told - held):
+                    aware, left_out = told | {owed.get("by")}, guardians - told - held
+                    with in_app_notices.told_already(aware), in_app_notices.excluding_guardians(left_out):
                         result = await _write(db, notice)
                 else:
                     result = await _write(db, notice)

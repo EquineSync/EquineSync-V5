@@ -50,9 +50,9 @@ def test_with_notices_off_nothing_is_owed_written_or_sent(client, db, monkeypatc
     assert _staff(client, lesson["id"])["outcome"]["notice"] == "not_sent"
 
 
-def _consent(db):
+def _consent(db, guardian="guardian_br"):
     db.guardian_workflow_consents.insert_one({
-        "id": "consent_m", "barn_id": BARN, "student_profile_id": "s_m", "guardian_user_id": "guardian_br",
+        "id": "consent_m", "barn_id": BARN, "student_profile_id": "s_m", "guardian_user_id": guardian,
         "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope("s_m", WORKFLOW_LESSON_READY),
         "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
 
@@ -366,12 +366,54 @@ def test_whoever_undoes_the_completion_counts_as_the_riders_guardian_only_while_
     assert _copies(db) == []
 
 
+def test_whoever_undoes_the_completion_gets_no_copy_when_only_another_barns_record_names_them_a_guardian(client, db, monkeypatch):
+    """Ada is an adult here and a minor by another barn's record, whose guardian is this barn's manager. The manager gets
+    the inbox's copy of the completion, and none of their own undo. Ada is told of both."""
+    _policy_on(monkeypatch)
+    db.student_profiles.insert_one({"id": "s_x", "barn_id": "barn_x", "minor_status": "minor_13_to_17", "linked_user_id": "rider_br"})
+    db.guardian_links.insert_one({
+        "id": "gl_x", "barn_id": "barn_x", "guardian_user_id": "manager_br", "student_profile_id": "s_x", "status": "active",
+        "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    lesson = _book(client)
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("trainer_br"), json={}))
+    assert _told(db, lesson["id"], "completed") == ["manager_br", "rider_br"]
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("manager_br"), json={}))
+    assert _told(db, lesson["id"], "updated") == ["rider_br"]
+
+
+def test_a_correction_stays_owed_when_who_is_withheld_cannot_be_read_for_the_guardian_undoing_it(
+        client, db, monkeypatch, minors_policy):
+    """The manager, the rider's only guardian now, undoes the completion. Whether they may still be told can't be read, so
+    the rider isn't told yet. The retry sends it."""
+    from core import lesson_notices, safeguarding
+    real_family, real_cases, reads = lesson_notices._rider_audience, safeguarding.notice_cases, []
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("reports unreadable")
+
+    async def second_read_fails(*args, **kwargs):
+        reads.append(1)
+        monkeypatch.setattr(safeguarding, "notice_cases", down if len(reads) == 2 else real_cases)
+        return await real_family(*args, **kwargs)
+    _consent(db)
+    _guardian_too(db, "manager_br")
+    lesson = _book(client, rider="r_m")
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("trainer_br"), json={}))
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked"}})
+    monkeypatch.setattr(lesson_notices, "_rider_audience", second_read_fails)
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("manager_br"), json={}))
+    assert len(reads) == 2 and _told(db, lesson["id"], "updated") == [] and _outbox(db, lesson["id"]) == ["updated"]
+    _sweep(db)
+    assert _told(db, lesson["id"], "updated") == ["minor_br"] and _outbox(db, lesson["id"]) == []
+
+
 def test_a_guardian_the_inbox_gives_no_notice_of_their_own_still_gets_the_riders_copy(client, db, monkeypatch):
     """Their own age isn't recorded, so the inbox holds the guardian's own notice. The lesson rule allows them, so they
     get the usual copy of the rider's notice, and the rider is told."""
     _policy_on(monkeypatch)
-    _consent(db)
+    _consent(db, "rider_br")
     forget_ada_age(db)
+    db.users.update_one({"id": "rider_br"}, {"$unset": {"minor_status": ""}})
     guards_tia(db, "rider_br")
     db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked"}})   # they are the only guardian
     lesson = _book(client, rider="r_m")
