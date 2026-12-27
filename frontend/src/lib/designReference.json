@@ -1,7 +1,7 @@
 {
   "name": "EquineSync design reference",
-  "about": "The app's colours, its three looks, its type rules and its font files, in one place (FF-47-R009). The app does not read this file: designReference.test.js reads the files the app does use and fails when they differ from it.",
-  "toRead": "A colour written { hex, look } is one a look can change: hex is drawn where no look is on, and look names the setting each look gives its own value under looks.colours. Variables and type rules are listed by the CSS selector they apply to.",
+  "about": "One reference for what the app draws: its colours, its three looks, its type rules and its font files (FF-47-R009). The app does not read this file: designReference.test.js reads the files the app does use and fails when they differ from it. docs/brand/brand-colors.json is the approved brand palette, for logos, print and marketing.",
+  "toRead": "Variables and type rules are listed by where they apply: the CSS layer, any media query, then the selector. A colour written { hex, look } is one a look can change: hex is drawn where no look is on, and look names the setting each look gives its own value under looks.colours. The --look- settings are shown here as hex; index.css writes them as three channels (184 174 207), and a hex there would not draw.",
   "toChange": "Edit the app and this file in the same pull request, and only for an approved change. The test names each value that differs.",
   "sources": {
     "colours": "frontend/tailwind.config.js",
@@ -10,7 +10,7 @@
     "typography": "frontend/tailwind.config.js and frontend/src/index.css",
     "fonts": "frontend/public/index.html and frontend/public/fonts/typography"
   },
-  "notHeld": "Spacing, corner sizes, motion, focus and control states, how screens fit narrow widths, and colours written straight into a rule or a screen.",
+  "notHeld": "Spacing, corner sizes, motion, focus and control states and how screens fit narrow widths, except where index.css sets one as a variable, such as --radius. Colours written straight into a CSS rule. Colours and type written straight into a screen.",
   "colours": {
     "equine": {
       "black": { "hex": "#F7F5FA", "look": "--look-black" },
@@ -308,7 +308,7 @@
     }
   },
   "variables": {
-    ":root": {
+    "@layer base :root": {
       "--font-hero": "'Bodoni Moda', Didot, Georgia, 'Times New Roman', serif",
       "--font-display": "'Libre Bodoni', Didot, Georgia, 'Times New Roman', serif",
       "--font-interface": "'Source Sans 3', 'Segoe UI', Arial, sans-serif",
@@ -376,7 +376,7 @@
       "--ring": "261 24% 75%",
       "--radius": "0.875rem"
     },
-    ".dark": {
+    "@layer base .dark": {
       "--bg": "var(--es-graphite)",
       "--surface": "var(--es-slate)",
       "--surface-2": "#30384F",
@@ -413,102 +413,102 @@
       "--input": "232 14% 21%",
       "--ring": "222 56% 79%"
     },
-    "@media (min-width: 40rem) :root": {
+    "@layer base @media (min-width: 40rem) :root": {
       "--font-size-page-title": "2rem",
       "--font-size-section-title": "1.5rem",
       "--font-size-display": "3rem",
       "--font-size-wordmark": "1.75rem"
     },
-    ".es-light .es-logo:focus-visible, .es-light .group\\/logo:focus-visible": {
+    "@layer components .es-light .es-logo:focus-visible, .es-light .group\\/logo:focus-visible": {
       "--tw-ring-color": "#1E2128"
     },
-    ".es-hero-logo": {
+    "@layer components .es-hero-logo": {
       "--es-mark-width": "min(74vw, 27rem, 42vh)"
     },
-    ".es-hero-words": {
+    "@layer components .es-hero-words": {
       "--es-hero-name-size": "clamp(3.25rem, 8.5vw, 6rem)"
     },
-    ".es-hero-tagline span": {
+    "@layer components .es-hero-tagline span": {
       "--es-tagline-step": "max(0px, min(2.2em, 50cqi - 2.85em))"
     },
-    ".es-who-owners": {
+    "@layer components .es-who-owners": {
       "--es-light": "#A7C8F0",
       "--es-glow": "#3A6788"
     },
-    ".es-who-riders": {
+    "@layer components .es-who-riders": {
       "--es-light": "#F0B9CB",
       "--es-glow": "#8B5E6B"
     },
-    ".es-who-barns": {
+    "@layer components .es-who-barns": {
       "--es-light": "#AEE0C2",
       "--es-glow": "#7AA08A"
     },
-    ".es-who-trainers": {
+    "@layer components .es-who-trainers": {
       "--es-light": "#E3D9FF",
       "--es-glow": "#8E7CC3"
     },
-    ".es-who-care": {
+    "@layer components .es-who-care": {
       "--es-light": "#8FE0E2",
       "--es-glow": "#73B2B4"
     },
-    ".es-pulse-core": {
+    "@layer components .es-pulse-core": {
       "--es-dash": "9px"
     },
-    ".es-pulse-tail-1": {
+    "@layer components .es-pulse-tail-1": {
       "--es-dash": "18px"
     },
-    ".es-pulse-tail-2": {
+    "@layer components .es-pulse-tail-2": {
       "--es-dash": "29px"
     },
-    ".es-pulse-tail-3": {
+    "@layer components .es-pulse-tail-3": {
       "--es-dash": "42px"
     },
-    ".es-pulse-halo": {
+    "@layer components .es-pulse-halo": {
       "--es-dash": "26px"
     },
-    ".es-tagline--stepped .es-tagline-line": {
+    "@layer components .es-tagline--stepped .es-tagline-line": {
       "--es-tagline-step": "max(0px, min(2.2em, 50cqi - 2.85em))"
     },
-    "html[data-look] .fab": {
+    "@layer components html[data-look] .fab": {
       "--fab-edge": "var(--es-lilac)"
     },
-    ".status-label[data-tone=\"urgent\"]": {
+    "@layer components .status-label[data-tone=\"urgent\"]": {
       "--status-tint": "#9E2B3A",
       "--status-ink": "#FFFFFF"
     },
-    ".status-label[data-tone=\"critical\"]": {
+    "@layer components .status-label[data-tone=\"critical\"]": {
       "--status-tint": "#FADDE0",
       "--status-ink": "#8E2233"
     },
-    ".status-label[data-tone=\"warning\"]": {
+    "@layer components .status-label[data-tone=\"warning\"]": {
       "--status-tint": "#F1ECF8",
       "--status-ink": "#4A2C82",
       "--status-edge": "inset 0 0 0 1.5px #6B4FA0"
     },
-    ".status-label[data-tone=\"success\"]": {
+    "@layer components .status-label[data-tone=\"success\"]": {
       "--status-tint": "#DDF2E7",
       "--status-ink": "#17603F"
     },
-    ".status-label[data-tone=\"info\"]": {
+    "@layer components .status-label[data-tone=\"info\"]": {
       "--status-tint": "#E1E9FB",
       "--status-ink": "#274690"
     },
-    ".status-label[data-tone=\"brass\"]": {
+    "@layer components .status-label[data-tone=\"brass\"]": {
       "--status-tint": "#E2E5F0",
       "--status-ink": "#2E3550"
     },
-    ".status-label[data-tone=\"saddle\"]": {
+    "@layer components .status-label[data-tone=\"saddle\"]": {
       "--status-tint": "#ECE4F9",
       "--status-ink": "#5B3A9E"
     },
-    ".status-label[data-tone=\"neutral\"]": {
+    "@layer components .status-label[data-tone=\"neutral\"]": {
       "--status-tint": "#ECEEF2",
       "--status-ink": "#4F5664"
     },
-    ".status-label-dark[data-tone=\"urgent\"]": {
+    "@layer components .status-label-dark[data-tone=\"urgent\"]": {
       "--status-ring": "0 0 0 1px var(--es-frost)"
     },
-    ".status-label-photo": {
+    "@layer components .status-label-photo": {
       "--status-ring": "0 0 0 1px var(--es-frost)"
     }
   },
@@ -521,151 +521,151 @@
       }
     },
     "rules": {
-      "html": {
+      "@layer base html": {
         "font-synthesis": "none"
       },
-      "body": {
+      "@layer base body": {
         "font-family": "var(--font-interface)",
         "font-size": "1rem",
         "font-weight": "var(--font-weight-regular)",
         "line-height": "1.5"
       },
-      "h1, h2, h3, h4, h5, h6": {
+      "@layer base h1, h2, h3, h4, h5, h6": {
         "font-family": "var(--font-interface)",
         "font-weight": "var(--font-weight-medium)",
         "letter-spacing": "0"
       },
-      ".font-display": {
+      "@layer base .font-display": {
         "font-family": "var(--font-display)",
         "font-weight": "var(--font-weight-medium)",
         "letter-spacing": "-0.014em"
       },
-      "input, textarea, select": {
+      "@layer base input, textarea, select": {
         "font-family": "var(--font-interface)",
         "font-size": "1rem",
         "line-height": "1.5"
       },
-      ".es-page-title, .es-section-title, .es-display": {
+      "@layer components .es-page-title, .es-section-title, .es-display": {
         "font-family": "var(--font-display)",
         "font-weight": "var(--font-weight-semibold)",
         "letter-spacing": "-0.005em"
       },
-      ".es-page-title": {
+      "@layer components .es-page-title": {
         "font-size": "var(--font-size-page-title)",
         "line-height": "1.3"
       },
-      ".es-section-title": {
+      "@layer components .es-section-title": {
         "font-size": "var(--font-size-section-title)",
         "line-height": "1.4"
       },
-      ".es-display": {
+      "@layer components .es-display": {
         "font-size": "var(--font-size-display)",
         "font-weight": "var(--font-weight-semibold)",
         "line-height": "1.25"
       },
-      ".es-hero": {
+      "@layer components .es-hero": {
         "font-family": "var(--font-display)",
         "font-weight": "var(--font-weight-semibold)",
         "letter-spacing": "-0.01em",
         "line-height": "1.05"
       },
-      ".es-hero-accent": {
+      "@layer components .es-hero-accent": {
         "font-style": "italic"
       },
-      ".es-hero-name": {
+      "@layer components .es-hero-name": {
         "font-family": "var(--font-display)",
         "font-size": "var(--es-hero-name-size)",
         "font-weight": "var(--font-weight-semibold)",
         "line-height": "1.1",
         "letter-spacing": "-0.02em"
       },
-      ".es-hero-tagline": {
+      "@layer components .es-hero-tagline": {
         "font-family": "var(--font-display)",
         "font-size": "max(1.25rem, calc(var(--es-hero-name-size) * 0.33))",
         "font-style": "italic",
         "font-weight": "500",
         "line-height": "1.22"
       },
-      ".es-hero-tagline .es-hero-tagline-sync": {
+      "@layer components .es-hero-tagline .es-hero-tagline-sync": {
         "font-weight": "700"
       },
-      ".es-hero-key": {
+      "@layer components .es-hero-key": {
         "font-size": "0.9375rem",
         "line-height": "1.5"
       },
-      ".es-interface-heading, .es-body, .es-label, .es-operational": {
+      "@layer components .es-interface-heading, .es-body, .es-label, .es-operational": {
         "font-family": "var(--font-interface)",
         "letter-spacing": "0"
       },
-      ".es-interface-heading": {
+      "@layer components .es-interface-heading": {
         "font-size": "1.125rem",
         "font-weight": "var(--font-weight-medium)",
         "line-height": "1.4"
       },
-      ".es-body": {
+      "@layer components .es-body": {
         "font-size": "1rem",
         "font-weight": "var(--font-weight-regular)",
         "line-height": "1.5"
       },
-      ".es-label": {
+      "@layer components .es-label": {
         "font-size": "0.875rem",
         "font-weight": "var(--font-weight-medium)",
         "line-height": "1.5"
       },
-      ".es-operational": {
+      "@layer components .es-operational": {
         "font-weight": "var(--font-weight-regular)",
         "font-variant-numeric": "tabular-nums",
         "line-height": "1.5"
       },
-      ".es-wordmark": {
+      "@layer components .es-wordmark": {
         "font-family": "var(--font-display)",
         "font-size": "var(--es-wordmark-size, var(--font-size-wordmark))",
         "font-weight": "var(--font-weight-semibold)",
         "line-height": "1.2",
         "letter-spacing": "-0.02em"
       },
-      ".es-tagline": {
+      "@layer components .es-tagline": {
         "font-family": "var(--font-interface)",
         "font-size": "var(--es-tagline-size, 0.875rem)",
         "font-weight": "var(--font-weight-medium)",
         "line-height": "1.5",
         "letter-spacing": "0"
       },
-      ".es-tagline--stepped": {
+      "@layer components .es-tagline--stepped": {
         "font-family": "var(--font-display)",
         "font-size": "calc(var(--es-tagline-size, 0.875rem) * 1.2)",
         "font-style": "italic",
         "font-weight": "500",
         "line-height": "1.22"
       },
-      ".es-tagline--stepped .es-tagline-line--sync": {
+      "@layer components .es-tagline--stepped .es-tagline-line--sync": {
         "font-weight": "700"
       },
-      ".label-eyebrow": {
+      "@layer components .label-eyebrow": {
         "@apply": "es-label",
         "text-transform": "none"
       },
-      ".label-eyebrow-muted": {
+      "@layer components .label-eyebrow-muted": {
         "@apply": "es-label",
         "text-transform": "none"
       },
-      ".btn-primary": {
+      "@layer components .btn-primary": {
         "@apply": "font-medium"
       },
-      ".btn-chosen": {
+      "@layer components .btn-chosen": {
         "@apply": "font-medium"
       },
-      ".btn-secondary": {
+      "@layer components .btn-secondary": {
         "@apply": "font-medium"
       },
-      ".btn-accent": {
+      "@layer components .btn-accent": {
         "@apply": "font-medium"
       },
-      ".pill": {
+      "@layer components .pill": {
         "@apply": "es-label",
         "text-transform": "none"
       },
-      ".status-label": {
+      "@layer components .status-label": {
         "@apply": "es-label",
         "text-transform": "none"
       }
