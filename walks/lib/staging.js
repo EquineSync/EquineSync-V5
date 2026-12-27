@@ -9,11 +9,13 @@
 const STAGING_SITE = 'https://equine-sync-v5-git-main-equine-sync.vercel.app';
 const STAGING_API = 'https://equinesync-api-app-development.onrender.com';
 
-// Production lives under this domain. A walk never reaches it, in three ways:
-// the browser cannot resolve the domain at all (RESOLVER_RULE, a Chromium
-// switch the config passes, which also covers redirect hops and WebSockets),
-// the context aborts any request to it, and any request or WebSocket seen
-// going there fails the row (see guardContext).
+// The only hosts a walk's browser may reach.
+const STAGING_HOSTS = [new URL(STAGING_SITE).hostname, new URL(STAGING_API).hostname];
+
+// Production lives under this domain. A walk never reaches it: the browser
+// resolves only STAGING_HOSTS (RESOLVER_RULE), the context aborts any request to
+// another host, and any request or WebSocket seen going to this domain fails the
+// row (see guardContext).
 const PRODUCTION_DOMAIN = 'equine-sync.com';
 
 function hostIsUnder(domain, hostname) {
@@ -21,12 +23,15 @@ function hostIsUnder(domain, hostname) {
   return host === domain || host.endsWith('.' + domain);
 }
 
-// Chromium's resolver answers "not found" for the domain and every subdomain.
-function resolverRule(domain) {
-  return `--host-resolver-rules=MAP ${domain} ~NOTFOUND, MAP *.${domain} ~NOTFOUND`;
+// A Chromium switch, passed by the config: every name but the listed hosts
+// answers "not found", in any form (a subdomain, a trailing full stop, another
+// platform's name for the same service). It also covers redirect hops and
+// WebSockets, which a route handler never sees.
+function resolverRule(hosts) {
+  return `--host-resolver-rules=MAP * ~NOTFOUND, ${hosts.map((host) => `EXCLUDE ${host}`).join(', ')}`;
 }
 
-const RESOLVER_RULE = resolverRule(PRODUCTION_DOMAIN);
+const RESOLVER_RULE = resolverRule(STAGING_HOSTS);
 
 function isProductionHost(hostname) {
   return hostIsUnder(PRODUCTION_DOMAIN, hostname);
@@ -41,59 +46,95 @@ for (const origin of [STAGING_SITE, STAGING_API]) {
 
 // What staging runs right now, read without signing in: the API's
 // /api/health/ready release.commit (its /api/health "version" is a stale
-// label), and the site's /version.json. Never throws: an unread value is null
-// and the result says so.
+// label), and the site's /version.json. These reads go from Node, not the
+// browser, so they follow no redirect: a reply that is not a 200 from the host
+// asked is unread. Never throws: an unread value is null, and its status says
+// why.
+async function readOne(request, url, timeout) {
+  try {
+    const reply = await request.get(url, { timeout, failOnStatusCode: false, maxRedirects: 0 });
+    const status = reply.status();
+    if (status !== 200 || new URL(reply.url()).hostname !== new URL(url).hostname) return { status, body: null };
+    return { status, body: await reply.json().catch(() => null) };
+  } catch (_) {
+    return { status: null, body: null };
+  }
+}
+
 async function readStagingRelease(request) {
-  const out = { api_commit: null, site_commit: null, site_ref: null, site_env: null, site_built_at: null };
-  try {
-    const reply = await request.get(STAGING_API + '/api/health/ready', { timeout: 60_000, failOnStatusCode: false });
-    const body = await reply.json().catch(() => ({}));
-    const commit = body && body.release && body.release.commit;
-    if (typeof commit === 'string' && /^[0-9a-f]{40}$/.test(commit)) out.api_commit = commit;
-  } catch (_) { /* recorded as null */ }
-  try {
-    const reply = await request.get(STAGING_SITE + '/version.json', { timeout: 30_000, failOnStatusCode: false });
-    const body = await reply.json().catch(() => ({}));
-    if (typeof body.commit === 'string' && /^[0-9a-f]{40}$/.test(body.commit)) out.site_commit = body.commit;
-    if (typeof body.ref === 'string' && /^[\w./-]{1,100}$/.test(body.ref)) out.site_ref = body.ref;
-    if (typeof body.vercel_env === 'string' && /^[a-z]{1,20}$/.test(body.vercel_env)) out.site_env = body.vercel_env;
-    if (typeof body.built_at === 'string' && /^[0-9TZ:.-]{10,30}$/.test(body.built_at)) out.site_built_at = body.built_at;
-  } catch (_) { /* recorded as null */ }
+  const out = {
+    api_status: null, api_commit: null,
+    site_status: null, site_commit: null, site_ref: null, site_env: null, site_built_at: null,
+  };
+  const api = await readOne(request, STAGING_API + '/api/health/ready', 60_000);
+  out.api_status = api.status;
+  const commit = api.body && api.body.release && api.body.release.commit;
+  if (typeof commit === 'string' && /^[0-9a-f]{40}$/.test(commit)) out.api_commit = commit;
+  const site = await readOne(request, STAGING_SITE + '/version.json', 30_000);
+  out.site_status = site.status;
+  const body = site.body || {};
+  if (typeof body.commit === 'string' && /^[0-9a-f]{40}$/.test(body.commit)) out.site_commit = body.commit;
+  if (typeof body.ref === 'string' && /^[\w./-]{1,100}$/.test(body.ref)) out.site_ref = body.ref;
+  if (typeof body.vercel_env === 'string' && /^[a-z]{1,20}$/.test(body.vercel_env)) out.site_env = body.vercel_env;
+  if (typeof body.built_at === 'string' && /^[0-9TZ:.-]{10,30}$/.test(body.built_at)) out.site_built_at = body.built_at;
   return out;
 }
 
 // A site that reports itself as production is not staging, whatever its address.
 function stagingProblem(release) {
+  for (const [what, status] of [['API', release.api_status], ['site', release.site_status]]) {
+    if (status >= 300 && status < 400) return `the staging ${what} answered a read with a redirect`;
+  }
   if (release.site_env === 'production') return 'the staging site reports vercel_env production';
   if (release.site_ref && release.site_ref !== 'main') return 'the staging site is not built from main';
   return null;
 }
 
-// Abort every request to a blocked host, and remember any request or WebSocket
-// that went for one, so the row fails. A route handler sees only the first URL
-// of a redirect; the request event sees every hop.
-async function guardContext(context, onBlocked, isBlocked = isProductionHost) {
-  const seen = (url) => {
-    let host = '';
-    try { host = new URL(url).hostname; } catch (_) { /* not a URL we can read */ }
-    if (!isBlocked(host)) return false;
-    onBlocked(host);
-    return true;
-  };
-  const watch = (page) => page.on('websocket', (socket) => seen(socket.url()));
-  context.on('request', (request) => seen(request.url()));
+// What a walk's browser may do. A read (GET, HEAD, OPTIONS) to a staging host
+// goes through. So does the one write a walk needs, signing in. The app's own
+// analytics event on sign-in is stopped without failing the row; every other
+// write is stopped and fails the row. Nothing reaches any other host.
+const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const POLICY = {
+  hosts: STAGING_HOSTS,
+  isProduction: isProductionHost,
+  letThrough: [{ method: 'POST', host: new URL(STAGING_API).hostname, path: '/api/auth/login' }],
+  stopQuietly: [{ method: 'POST', host: new URL(STAGING_API).hostname, path: '/api/events' }],
+};
+
+const matches = (rules, method, url) =>
+  rules.some((rule) => rule.method === method && rule.host === url.hostname && rule.path === url.pathname);
+
+// report: { production(host), offsite(), quiet(), write(method, url) }. Every
+// request goes through the route handler; a redirect hop and a WebSocket do not,
+// so the request and websocket events are watched for production as well.
+async function guardContext(context, report, policy = POLICY) {
+  const hostOf = (url) => { try { return new URL(url).hostname; } catch (_) { return ''; } };
+  const watchProduction = (url) => { const host = hostOf(url); if (policy.isProduction(host)) report.production(host); };
+  const watch = (page) => page.on('websocket', (socket) => watchProduction(socket.url()));
+  context.on('request', (request) => watchProduction(request.url()));
   context.pages().forEach(watch);
   context.on('page', watch);
   await context.route('**/*', async (route) => {
-    if (seen(route.request().url())) {
+    const request = route.request();
+    let url = null;
+    try { url = new URL(request.url()); } catch (_) { /* aborted below */ }
+    if (url && (url.protocol === 'data:' || url.protocol === 'blob:')) { await route.continue(); return; }
+    if (!url || !policy.hosts.includes(url.hostname)) {
+      if (url && policy.isProduction(url.hostname)) report.production(url.hostname);
+      else report.offsite();
       await route.abort('blockedbyclient');
       return;
     }
-    await route.continue();
+    const method = request.method().toUpperCase();
+    if (READ_METHODS.has(method) || matches(policy.letThrough, method, url)) { await route.continue(); return; }
+    if (matches(policy.stopQuietly, method, url)) report.quiet();
+    else report.write(method, request.url());
+    await route.abort('blockedbyclient');
   });
 }
 
 module.exports = {
-  STAGING_SITE, STAGING_API, RESOLVER_RULE,
+  STAGING_SITE, STAGING_API, STAGING_HOSTS, RESOLVER_RULE, POLICY,
   hostIsUnder, resolverRule, isProductionHost, readStagingRelease, stagingProblem, guardContext,
 };

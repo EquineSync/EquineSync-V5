@@ -11,13 +11,30 @@ It never runs from a pull request.
 
 ## Staging only
 
-The site and API are constants in `lib/staging.js`. Production is kept out
-three ways: Chromium is started unable to resolve the production domain or any
-subdomain of it (which also stops redirect hops and WebSockets), the browser
-context aborts any request to it, and any request or WebSocket seen going there
-fails the row. Specs send no requests of their own; the guard tests in
-`backend/tests/test_staging_walks_workflow.py` refuse an absolute URL or a
-request API in a spec.
+The site and API are constants in `lib/staging.js`. A walk's browser reaches
+them and nothing else:
+
+- Chromium is started able to resolve only those two hosts
+  (`--host-resolver-rules`). Every other name, including production, its
+  subdomains, a name with a trailing full stop or another platform's name for
+  the same service, answers "not found". That covers redirect hops and
+  WebSockets too.
+- The browser context aborts any request to another host, and any request or
+  WebSocket seen going to the production domain fails the row.
+- A read (`GET`, `HEAD`, `OPTIONS`) goes through. Signing in is the one write
+  let through. The app's own analytics event (`POST /api/events`) is stopped
+  without failing the row. Every other write is stopped and fails the row, so
+  a spec cannot save, send or agree even by mistake.
+- The runner's own reads of staging's commits go from Node, not the browser.
+  They follow no redirect, and a redirect stops the walk before it signs in.
+
+Specs send no requests of their own and load nothing but `lib/walk`; the guard
+tests in `backend/tests/test_staging_walks_workflow.py` refuse anything else.
+
+The app still writes what it writes for anyone who reads: signing in stores a
+session and an audit row; the manager dashboard can create its setup-progress
+record; a horse read can settle a stale record; a refused call (403) writes an
+audit row. A first run may make such a write and a later one not.
 
 ## Walks and run ids
 
@@ -100,6 +117,13 @@ WALK_EVIDENCE_KEY="$(<command that prints the stored key>)" node walks/open-evid
    failed form: a read that failed must never pass.
 5. The guard tests refuse controls that save, send or agree, typing anywhere
    but the search box, and any request a spec makes itself.
+
+## Changing the runner
+
+The workflow and every file here but the specs, `rows.json` and this README
+are pinned by digest in the guard tests. A change to one fails them until
+its entry in `RUNNER_DIGESTS` is updated in the same change, so the change
+shows in review. Check it against the rules at the top of that test file.
 
 ## Running locally
 

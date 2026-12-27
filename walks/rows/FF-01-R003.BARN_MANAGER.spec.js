@@ -4,16 +4,22 @@
 // components/dashboard/TodayForYou.jsx, components/FacilityReadinessPanel.jsx).
 // C5 has nothing on a screen to check, so it is not walked.
 //
-// Each card can also show a failed read ("Unavailable", or a "Checked" time
-// with an alert), so every check here first waits for the card's answer and
-// then refuses the failed form: a read that failed is never a pass. C2 reads
+// Each card can also show a failed read ("Unavailable", "Unknown" with
+// "could not be read", or a "Checked" time with an alert), so every check here
+// first waits for the card's answer and then refuses the failed form: a read
+// that failed is never a pass. C2 reads
 // the tasks assigned to this account, so it needs one open task assigned to
 // the script account; with none it fails and says so.
 'use strict';
 
 const { walk, WalkFailure } = require('../lib/walk');
 
-const STATES = /^(Configured|Awaiting review|Unavailable|Unknown)$/;
+// Billing and Documents show "Unknown" only when their source could not be read
+// (backend/core/facility_readiness.py), so Unknown is not a state that passes.
+const STATES = /^(Configured|Awaiting review|Unavailable)$/;
+// FacilityReadinessPanel.jsx SOURCE_LABEL; "its source" is the panel's
+// fallback for an area the server did not answer.
+const FROM = /^From (Stripe Connect|DocuSign|EquineSync) as of \S/;
 const DUE = /(Overdue · needs action|Due now|In progress|Upcoming|Open|For information)/;
 
 walk({ row: 'FF-01-R003', person: 'BARN_MANAGER' }, async ({ page, step, expect }) => {
@@ -52,7 +58,10 @@ walk({ row: 'FF-01-R003', person: 'BARN_MANAGER' }, async ({ page, step, expect 
       const card = page.getByTestId(`readiness-${area}`);
       await expect(card).toBeVisible();
       await expect(card.getByText(STATES).first()).toBeVisible();
-      await expect(page.getByTestId(`readiness-${area}-as-of`)).toContainText(/^From .+ as of/);
+      await expect(card, `${area} was read`).not.toContainText(/could not be (read|checked)/i);
+      const asOf = page.getByTestId(`readiness-${area}-as-of`);
+      await expect(asOf).toContainText(FROM);
+      await expect(asOf.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/);
     }
     await expect(page.getByTestId('facility-readiness-panel-failed'), 'the readiness sources were read').toHaveCount(0);
     await expect(page.getByTestId('readiness-permissions').getByText('Unavailable', { exact: true }).first()).toBeVisible();

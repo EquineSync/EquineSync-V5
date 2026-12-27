@@ -103,6 +103,7 @@ class Recorder {
     fs.mkdirSync(path.join(this.dir, 'private'), { recursive: true });
     this.page = null;
     this.blocked = new Set();
+    this.writes = new Set();
     this.result = {
       schema: SCHEMA,
       run: entry.run,
@@ -118,6 +119,10 @@ class Recorder {
       staging: { before: null, after: null, changed_during_walk: null },
       account: null,
       blocked_production_hosts: [],
+      // Writes the guard stopped (method and route, ids masked): any one fails
+      // the row. The counts are requests stopped without failing it.
+      writes_stopped: [],
+      requests_stopped: { other_hosts: 0, app_analytics: 0 },
       failure: null,
       steps_passed: 0,
       steps_total: 0,
@@ -141,6 +146,18 @@ class Recorder {
   onBlocked(host) {
     this.blocked.add(host);
     this.result.blocked_production_hosts = [...this.blocked].sort();
+  }
+
+  onWrite(method, url) {
+    this.writes.add(`${method} ${maskedPath(url)}`);
+    this.result.writes_stopped = [...this.writes].sort();
+  }
+
+  // What the guard saw that fails the row, if anything.
+  guardFailure() {
+    if (this.blocked.size) return new WalkFailure('a request to a production host was blocked', 'production-request');
+    if (this.writes.size) return new WalkFailure(`a write was stopped: ${[...this.writes].sort().join(', ')}`, 'write-stopped');
+    return null;
   }
 
   async screenshot(entry) {
@@ -174,7 +191,8 @@ class Recorder {
     const started = Date.now();
     try {
       await fn();
-      if (this.blocked.size) throw new WalkFailure('a request to a production host was blocked', 'production-request');
+      const stopped = this.guardFailure();
+      if (stopped) throw stopped;
       entry.outcome = 'pass';
     } catch (error) {
       entry.outcome = 'fail';
@@ -204,7 +222,8 @@ class Recorder {
       || (before.site_commit && after.site_commit && before.site_commit !== after.site_commit),
     );
     const allPassed = r.steps_total > 0 && r.steps_passed === r.steps_total;
-    r.outcome = testInfo.status === 'passed' && allPassed && !this.blocked.size ? 'pass' : 'fail';
+    const stopped = this.guardFailure();
+    r.outcome = testInfo.status === 'passed' && allPassed && !stopped ? 'pass' : 'fail';
     if (r.outcome === 'fail' && !r.failure) {
       const failed = r.steps.find((s) => s.outcome !== 'pass');
       if (failed && failed.failure) r.failure = { step: failed.id, ...failed.failure };
@@ -212,7 +231,7 @@ class Recorder {
       else if (testInfo.error) {
         r.failure = { step: failed ? failed.id : null, kind: failureKind(testInfo.error), summary: summarize(testInfo.error) };
         this.note('row', testInfo.error.stack || testInfo.error.message);
-      } else if (this.blocked.size) r.failure = { step: null, kind: 'production-request', summary: 'a request to a production host was blocked' };
+      } else if (stopped) r.failure = { step: null, kind: stopped.kind, summary: summarize(stopped) };
       else r.failure = { step: null, kind: 'error', summary: 'the row ended without passing a step' };
     }
     this.write();
@@ -270,7 +289,12 @@ function walk(meta, body) {
   test(entry.run, async ({ page, context, request }) => {
     recorder = new Recorder(entry);
     recorder.page = page;
-    await guardContext(context, (host) => recorder.onBlocked(host));
+    await guardContext(context, {
+      production: (host) => recorder.onBlocked(host),
+      offsite: () => { recorder.result.requests_stopped.other_hosts += 1; },
+      quiet: () => { recorder.result.requests_stopped.app_analytics += 1; },
+      write: (method, url) => recorder.onWrite(method, url),
+    });
     recorder.result.staging.before = await readStagingRelease(request);
     recorder.write();
     const problem = stagingProblem(recorder.result.staging.before);
