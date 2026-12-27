@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -109,11 +110,11 @@ def open_form(client, adapter):
     return client.post("/api/recovery-drafts/open", headers=h(), json={"adapter": adapter})
 
 
-def save(client, opened, payload):
+def save(client, opened, payload, headers=None):
     nonce = secrets.token_bytes(12)
     aad = recovery.canonical({**opened["binding"], "revision": opened["revision"] + 1})
     cipher = AESGCM(recovery.unb64(opened["key_b64"])).encrypt(nonce, recovery.canonical(payload), aad)
-    return client.put(f"/api/recovery-drafts/{opened['draft_id']}", headers=h(), json={
+    return client.put(f"/api/recovery-drafts/{opened['draft_id']}", headers=headers or h(), json={
         "expected_revision": opened["revision"], "write_id": f"w-{secrets.token_hex(4)}",
         "nonce_b64": recovery.b64(nonce), "ciphertext_b64": recovery.b64(cipher)})
 
@@ -219,10 +220,44 @@ def test_a_trainer_names_only_themselves_on_a_training_plan(client, isolated_app
     assert (refused.status_code, refused.json().get("detail")) == (403, UNAVAILABLE)
 
 
-def test_a_lesson_draft_with_no_trainer_chosen_names_nobody(client, isolated_app_database):
-    """Schedule Lesson holds its empty trainer choice as ``__none__``: a first save of it is kept."""
+@pytest.mark.parametrize("trainer, accepted", [
+    ("t1", True), ("visiting", True), ("visit-ended", False), ("not-current", False), ("s1", False), ("t9", False)])
+def test_a_lesson_draft_names_exactly_the_trainers_the_booking_accepts(
+        client, isolated_app_database, trainer, accepted):
+    """A trainer whose home is here or who visits; not one whose visit ended or who isn't current, a groom or another
+    barn's trainer. The draft's answer and the booking's are read side by side, so the two can't drift apart."""
+    db = isolated_app_database
+    seed(db)
+    db.riders.update_one({"id": "r1"}, {"$set": {"minor_status": "adult"}})
+    db.users.insert_many([person("visiting", "trainer", ELSEWHERE), person("visit-ended", "trainer", ELSEWHERE),
+                          {**person("not-current", "trainer"), "role_status": "pending_review"}])
+    db.account_memberships.insert_many([
+        {"id": f"m_{uid}", "user_id": uid, "barn_id": BARN, "account_id": BARN, "account_type": "facility",
+         "membership_status": state, "source": "invite", "role": "trainer"}
+        for uid, state in (("visiting", "active"), ("visit-ended", "ended"))])
+    kept = save(client, reopened(client, "quick_add_lesson"), {"form": {"trainer_id": trainer, "duration_min": 60}})
+    start = (datetime.now(timezone.utc) + timedelta(days=5)).isoformat()
+    booked = client.post("/api/lessons", headers=h(), json={"rider_id": "r1", "start_time": start, "duration_min": 60,
+                                                            "trainer_id": trainer})
+    assert (kept.status_code, booked.status_code) == ((200, 200) if accepted else (404, 422)), (kept.text, booked.text)
+
+
+@pytest.mark.parametrize("trainer, status", [("t1", 200), ("t2", 404)])
+def test_a_trainers_lesson_draft_names_only_themselves(client, isolated_app_database, trainer, status):
     seed(isolated_app_database)
-    payload = {"form": {"trainer_id": "__none__", "duration_min": 60, "focus": "Canter work"}}
+    isolated_app_database.users.insert_one(person("t2", "trainer"))
+    as_t1 = {"Authorization": f"Bearer {create_token('t1', 'trainer', BARN)}"}
+    opened = client.post("/api/recovery-drafts/open", headers=as_t1, json={"adapter": "quick_add_lesson"})
+    assert opened.status_code == 200, opened.text
+    saved = save(client, opened.json(), {"form": {"trainer_id": trainer, "duration_min": 60}}, headers=as_t1)
+    assert saved.status_code == status, saved.text
+
+
+@pytest.mark.parametrize("trainer", ["t1", "__none__"], ids=["a-trainer-here", "nobody-chosen"])
+def test_a_lesson_draft_keeps_its_trainer_choice(client, isolated_app_database, trainer):
+    """Schedule Lesson holds its empty trainer choice as ``__none__``, which names nobody, so a save keeps it."""
+    seed(isolated_app_database)
+    payload = {"form": {"trainer_id": trainer, "duration_min": 60, "focus": "Canter work"}}
     kept = save(client, reopened(client, "quick_add_lesson"), payload)
     assert kept.status_code == 200, kept.text
     assert snapshot(reopened(client, "quick_add_lesson")) == payload

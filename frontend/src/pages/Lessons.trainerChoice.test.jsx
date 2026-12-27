@@ -28,12 +28,13 @@ import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import Lessons from "./Lessons";
 
-const STAFF = [
+const TRAINERS = [
   { id: "t1", full_name: "Tess Trainer", role: "trainer" },
-  { id: "g1", full_name: "Gail Groom", role: "groom" },
-  { id: "m1", full_name: "Mona Manager", role: "barn_manager" },
   { id: "t2", full_name: "Theo Trainer", role: "trainer" },
 ];
+// The staff directory lists home staff of every role; the trainer directory adds a trainer who visits.
+const STAFF = [...TRAINERS, { id: "g1", full_name: "Gail Groom", role: "groom" }, { id: "m1", full_name: "Mona Manager", role: "barn_manager" }];
+const VISITING = { id: "v1", full_name: "Vera Visiting", role: "trainer" };
 const sheet = () => within(screen.getByTestId("lessons-add-sheet"));
 const trainerField = () => sheet().getByLabelText("Trainer");
 const choose = async (name, value) => {
@@ -62,14 +63,15 @@ beforeEach(() => {
     "/riders": [{ id: "r1", full_name: "Riley", minor_status: "adult" }],
     "/horses": [{ id: "h1", name: "Comet" }],
     "/staff-portal/staff-directory": { items: STAFF },
+    "/trainer/directory": { items: [...TRAINERS, VISITING] },
   }[url] || [] }));
   api.post.mockResolvedValue({ data: { id: "l1" } });
 });
 
-test("G-149 a manager chooses the trainer from the barn's trainers only", async () => {
+test("G-149 a manager is offered the barn's trainers, one who visits included, and no other staff", async () => {
   await openForm("barn_manager");
   await waitFor(() => expect(within(trainerField()).getAllByRole("option").map((o) => o.textContent))
-    .toEqual(["Choose…", "Not chosen yet", "Tess Trainer (trainer)", "Theo Trainer (trainer)"]));
+    .toEqual(["Choose…", "Choose a trainer", "Tess Trainer (trainer)", "Theo Trainer (trainer)", "Vera Visiting (trainer)"]));
 });
 
 test("G-149 the chosen trainer is sent with the lesson and held in its draft", async () => {
@@ -82,14 +84,15 @@ test("G-149 the chosen trainer is sent with the lesson and held in its draft", a
 
 test("G-149 a lesson booked with the trainer left alone names no trainer", async () => {
   await openForm("barn_manager");
+  await sheet().findByRole("option", { name: "Tess Trainer (trainer)" });
   await book();
   expect(posted().trainer_id ?? null).toBeNull();
 });
 
-test("G-149 a trainer set back to not chosen yet is not sent", async () => {
+test("G-149 a trainer chosen and then taken back is not sent", async () => {
   await openForm("admin");
   await choose("Tess Trainer (trainer)", "t1");
-  await choose("Not chosen yet", "__none__");
+  await choose("Choose a trainer", "__none__");
   await book();
   expect(posted().trainer_id ?? null).toBeNull();
 });

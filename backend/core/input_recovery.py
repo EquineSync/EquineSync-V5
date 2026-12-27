@@ -684,8 +684,7 @@ async def _rider_here(db, user, row, rider_id, payload=None):
 
 
 async def _plan_trainer(db, user, row, trainer_id, payload=None):
-    """A training plan's trainer, or a lesson's: a trainer names only themselves; anyone named is a trainer of this
-    barn."""
+    """A training plan's trainer: a trainer names only themselves; anyone named is a trainer of this barn."""
     if user.get("role") == "trainer" and trainer_id != user["id"]:
         fail(403, "recovery_denied", "This recovery context is unavailable.")
     from core.barn_members import members
@@ -694,6 +693,15 @@ async def _plan_trainer(db, user, row, trainer_id, payload=None):
     if not isinstance(trainer_id, str) or (trainer_id not in await members(db, barn, {"trainer"}, only=[trainer_id])
                                            and not await db.users.find_one({"id": trainer_id, "barn_id": barn,
                                                                             "role": "trainer"})):
+        _unavailable()
+
+
+async def _lesson_trainer(db, user, row, trainer_id, payload=None):
+    """A lesson's trainer, asked by the booking's own rule, so a draft names exactly who the booking would accept."""
+    from routes.operations import _stamp_trainer_identity
+    try:
+        await _stamp_trainer_identity(db, user, {"trainer_id": trainer_id})
+    except HTTPException:
         _unavailable()
 
 
@@ -834,7 +842,7 @@ NEW_NAME_REFERENCES.update({
         "guardian_user_ids": _guardian_here,
         "authorization_horse_id": _horse_here},
 })
-NEW_NAME_REFERENCES["quick_add_lesson"].update({"rider_id": _rider_here, "trainer_id": _plan_trainer})
+NEW_NAME_REFERENCES["quick_add_lesson"].update({"rider_id": _rider_here, "trainer_id": _lesson_trainer})
 NEW_NAME_REFERENCES["quick_add_training_plans"]["trainer_user_id"] = _plan_trainer
 # Billing, provider and the decision drafts (PR 4; the decision drafts on the lead's word on #2111, 7830347890), in the
 # order they were asked before. Invoice send attempts name their invoices by the keys of ``attempts``.

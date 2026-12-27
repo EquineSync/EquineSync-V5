@@ -33,9 +33,6 @@ import { useSummaryOffered } from "../components/CitedSummary";
 
 const CONFLICT_WINDOW_MIN = 60;
 
-// The barn's trainers, to choose from when a lesson is scheduled or its trainer is substituted.
-const trainerChoices = (staff) => staffOptions((staff || []).filter((person) => person.role === "trainer"));
-
 function defaultStart() {
   // Next round half-hour
   const d = new Date();
@@ -70,6 +67,7 @@ function LessonsWorkspace() {
   const [riders, setRiders] = useState([]);
   const [horses, setHorses] = useState([]);
   const [staff, setStaff] = useState([]);
+  const [trainers, setTrainers] = useState([]);
   const [addOpen, setAddOpen] = useState(false);
   const [action, setAction] = useState(null);
   const [menuFor, setMenuFor] = useState(null);
@@ -115,7 +113,9 @@ function LessonsWorkspace() {
     api.get("/riders",requestConfig).then(r=>{if(current())setRiders(r.data);}).catch(()=>{if(current())setRiders([]);});
     api.get("/horses",requestConfig).then(r=>{if(current())setHorses(r.data);}).catch(()=>{if(current())setHorses([]);});
     api.get("/staff-portal/staff-directory",requestConfig).then(r=>{if(current())setStaff(normalizeStaffDirectory(r.data));}).catch(()=>{if(current())setStaff([]);});
-  },[load,loadStops,capture,requestConfig]);
+    // The trainers a booking accepts here, a visiting trainer included; the staff directory lists only home staff.
+    if(!isTrainer)api.get("/trainer/directory",requestConfig).then(r=>{if(current())setTrainers(normalizeStaffDirectory(r.data));}).catch(()=>{if(current())setTrainers([]);});
+  },[load,loadStops,capture,requestConfig,isTrainer]);
 
   const stoppedSubjects = useMemo(() => new Set([...stops.map((st) => st.subject_id), ...stoppedByRecord(recordFlags.flags)]),
     [stops, recordFlags]);
@@ -134,12 +134,12 @@ function LessonsWorkspace() {
     // A trainer's own booking names them; anyone else chooses who teaches it, or leaves it open.
     ...(isTrainer ? [] : [{
       key: "trainer_id", label: "Trainer", kind: "select", full: true,
-      opts: [{ v: "__none__", l: "Not chosen yet" }, ...trainerChoices(staff)],
+      opts: [{ v: "__none__", l: "Choose a trainer" }, ...staffOptions(trainers)],
     }]),
     { key: "start_time", label: "Start time", type: "datetime-local", required: true },
     { key: "duration_min", label: "Duration (min)", type: "number", placeholder: "Minutes" },
     { key: "focus", label: "Focus", full: true, placeholder: "Lesson focus" },
-  ], [riders, horses, staff, isTrainer]);
+  ], [riders, horses, trainers, isTrainer]);
 
   const transform = (form) => ({
     ...form,
@@ -464,7 +464,7 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
       return onSubmit();
     } });
   const canSubmit = (isReschedule ? Boolean(newStart) : reason.trim().length > 0) && !saving && !editor.disabled;
-  const trainerOptions = trainerChoices(staff);
+  const trainerOptions = staffOptions((staff || []).filter((person) => person.role === "trainer"));
 
   const submit = async (e) => {
     e.preventDefault();
