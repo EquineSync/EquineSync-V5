@@ -837,7 +837,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 await db.medication_logs.update_one(key, {"$setOnInsert": doc}, upsert=True)
             except DuplicateKeyError:
                 return await lost_the_dose()
-            row = clean(await db.medication_logs.find_one(not_archived(key), {"_id": 0}))
+            # A log the old barn's removal archived still holds its id, so the upsert found it and nothing was
+            # inserted, but it isn't read back: an empty row answers as one whose id is in use (the lead on #2298,
+            # 8116391425), the existing 409, and nothing is written.
+            row = clean(await db.medication_logs.find_one(not_archived(key), {"_id": 0})) or {}
             if row.get("id") != doc["id"]:
                 # A concurrent request stored this key first; it answers only its author.
                 _fr.require_replay_author(row, "completed_by", user)
