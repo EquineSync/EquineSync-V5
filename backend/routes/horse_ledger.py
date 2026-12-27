@@ -801,7 +801,7 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
         NO hay-net instructions, NO behavior warnings — field-path
         only + section + sensitivity enum."""
         import uuid as _uuid
-        await (store if store is not None else db).horse_ledger_audit.insert_one({
+        row = {
             "id": audit_id or f"hla_{_uuid.uuid4().hex[:24]}",
             "horse_id": horse_id, "barn_id": barn_id,
             "ts": datetime.now(timezone.utc).isoformat(),
@@ -812,7 +812,14 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
             "field_paths": sorted(field_paths),
             "sensitivity": sensitivity,
             "owner_visible_eligible": sensitivity == "owner_visible",
-        })
+        }
+        if audit_id:
+            row["_id"] = audit_id   # a fixed id is written once, even by two requests at the same moment
+        try:
+            await (store if store is not None else db).horse_ledger_audit.insert_one(row)
+        except DuplicateKeyError:
+            if not audit_id:
+                raise
 
     # Per-section writable whitelists (every other field → 422).
     _SECTION_WRITABLE: Dict[str, set] = {
@@ -2914,8 +2921,17 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
 
     _EDITED_SINCE_HOLD = "This check was edited after this change was held, so it cannot be applied. Choose Keep Existing."
 
+    async def _held_change_on_check(conflict):
+        """True when an Apply already wrote this held change to its check and did not finish."""
+        check = await db.horse_daily_check_logs.find_one(
+            {"id": conflict.get("existing_id"), "barn_id": conflict["barn_id"]},
+            {"_id": 0, "applied_amend_client_write_ids": 1})
+        held_id = conflict.get("incoming_client_write_id")
+        return bool(held_id and held_id in ((check or {}).get("applied_amend_client_write_ids") or []))
+
     if held_change_appliers is not None:
         held_change_appliers["daily_check_amend"] = _apply_held_check_change
+        held_change_appliers["daily_check_amend_on_record"] = _held_change_on_check
 
     # =================================================================
     # Phase HorseOps-1D — alert lifecycle endpoints.

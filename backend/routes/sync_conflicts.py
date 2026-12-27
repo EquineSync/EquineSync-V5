@@ -156,6 +156,10 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
             raise HTTPException(409, "Sync conflict already resolved.")
         if body.decision not in decisions_for(conflict["kind"]):
             raise HTTPException(422, f"decision must be one of {list(decisions_for(conflict['kind']))}")
+        if conflict["kind"] == "daily_check_amend" and body.decision == "keep_existing" \
+                and appliers.get("daily_check_amend_on_record") and await appliers["daily_check_amend_on_record"](conflict):
+            # An Apply already wrote this change and did not finish: the check cannot be kept as it was.
+            raise HTTPException(409, "This change is already on this check. Choose Apply This Change to finish its review.")
         written_id = None
         if body.decision in ("write_incoming", "both_distinct") and not conflict.get("incoming_written_id"):
             if conflict["kind"] == "daily_check_amend":

@@ -170,6 +170,7 @@ def test_apply_this_change_writes_it_through_the_ledger_with_its_alert(client, w
     assert row["status"] == "needs_attention" and row["notes"] == "bucket cracked"
     assert row["payload"]["water"] == {"bucket_ok": False}
     assert body["client_write_id"] in row["applied_amend_client_write_ids"]
+    assert row["last_reviewed_amended_at"] == row["amended_at"]   # the version this Apply wrote
     # The ledger's own amendment path ran: its audit row and the alert the change calls for.
     assert db.horse_ledger_audit.count_documents({"horse_id": world["hid"], "section": "daily_checks"}) == audits + 1
     assert db.horse_ledger_audit.find_one({"id": f"hla_{answer['sync_conflict_id']}"})   # one row per applied change
@@ -320,6 +321,44 @@ def test_an_apply_that_wrote_the_check_but_did_not_finish_is_finished_on_retry(c
     assert db.sync_conflicts.find_one({"id": answer["sync_conflict_id"]})["status"] == "resolved"
     # The ledger audit row the first attempt never wrote, written once.
     assert db.horse_ledger_audit.count_documents({"id": f"hla_{answer['sync_conflict_id']}"}) == 1
+
+
+def test_a_retried_apply_with_nothing_written_since_leaves_the_other_held_change_open_to_apply(client, world):
+    """A real Apply wrote the check; its row and the other row's move were lost. The retry restores both."""
+    db = world["db"]
+    check_id, url = _check(client, world)
+    _manager_edits(client, world, url)
+    first = _late_change(notes="made first", queued_at=_iso(_now() - timedelta(minutes=60)))
+    second = _late_change(notes="made second", queued_at=_iso(_now() - timedelta(minutes=30)))
+    held = [client.patch(url, json=b, headers=world["groom"]).json() for b in (first, second)]
+    held_version = db.sync_conflicts.find_one({"id": held[1]["sync_conflict_id"]})["existing_amended_at"]
+    applied = client.post(f"/api/sync-conflicts/{held[0]['sync_conflict_id']}/resolve",
+                          json={"decision": "write_incoming"}, headers=world["mgr"])
+    assert applied.status_code == 200, applied.text
+    db.sync_conflicts.update_one({"id": held[0]["sync_conflict_id"]}, {"$set": {"status": "open"}})
+    db.sync_conflicts.update_one({"id": held[1]["sync_conflict_id"]}, {"$set": {"existing_amended_at": held_version}})
+    retried = client.post(f"/api/sync-conflicts/{held[0]['sync_conflict_id']}/resolve",
+                          json={"decision": "write_incoming"}, headers=world["mgr"])
+    assert retried.status_code == 200, retried.text
+    assert db.horse_ledger_audit.count_documents({"id": f"hla_{held[0]['sync_conflict_id']}"}) == 1
+    then = client.post(f"/api/sync-conflicts/{held[1]['sync_conflict_id']}/resolve",
+                       json={"decision": "write_incoming"}, headers=world["mgr"])
+    assert then.status_code == 200, then.text
+    assert db.horse_daily_check_logs.find_one({"id": check_id})["notes"] == "made second"
+
+
+def test_keep_existing_is_refused_for_a_change_an_apply_already_wrote(client, world):
+    db = world["db"]
+    check_id, url, body, answer = _held(client, world)
+    db.horse_daily_check_logs.update_one({"id": check_id}, {
+        "$set": {"notes": "bucket cracked", "last_amend_client_write_id": body["client_write_id"]},
+        "$push": {"applied_amend_client_write_ids": body["client_write_id"]}})
+    kept = client.post(f"/api/sync-conflicts/{answer['sync_conflict_id']}/resolve",
+                       json={"decision": "keep_existing"}, headers=world["mgr"])
+    assert kept.status_code == 409, kept.text
+    assert kept.json()["detail"] == ("This change is already on this check. Choose Apply This Change to finish its "
+                                     "review.")
+    assert db.sync_conflicts.find_one({"id": answer["sync_conflict_id"]})["status"] == "open"
 
 
 def test_a_retried_apply_does_not_open_the_other_held_change_to_an_edit_made_since(client, world):
