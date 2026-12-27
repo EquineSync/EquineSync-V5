@@ -191,7 +191,7 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             elif one in acting:
                 later.add(one)   # not listed, so no record kept it from that save
                 row = {**row, "status": "cancelled" if row.get("cancel_reason") in change.OURS else "scheduled"}
-            elif said and row["id"] not in save["held"] and (on_day(row["scheduled_at"]) or on_day(there[one]["scheduled_at"])):
+            elif said and row["id"] not in save["held"] and on_day(row["scheduled_at"]):
                 later.add(one)   # off the plan by then, with no record on it, whatever became of it since
                 row.update(status="cancelled", cancel_reason=change.CANCEL_REASON, notes=said["noted"],
                            community_review_state=None)
