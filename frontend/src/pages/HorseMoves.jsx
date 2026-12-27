@@ -65,7 +65,7 @@ function MoveRow({ move, onSaved, minor }) {
           )}
           {move.can_cancel && !minor && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "cancel")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-cancel-${move.id}`}>Cancel</button>}
           {move.can_delete_own_training && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-my-training")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-delete-training-${move.id}`}>Delete my training records</button>}
-          {move.can_delete_retained && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-retained")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-delete-${move.id}`}>Remove the Records We Kept</button>}
+          {move.can_delete_retained && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-retained")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-delete-${move.id}`}>Remove Kept Records</button>}
         </div>
       </div>
       {move.status === "completed" && move.kind === "facility" && move.owner_account_outcome && (
