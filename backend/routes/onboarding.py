@@ -783,12 +783,11 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         if not amounts:
             raise HTTPException(422, "Review the required setup fields.")
         from core import feed_schedule as fs
-        from task_engine import TaskEngine
         progress: Dict[str, Any] = {}
         finished = False
         try:
-            result = await fs.add_meal_amounts(db, TaskEngine(db), user=user, barn_id=resolve_barn_id(user),
-                                               feed_template_id=tid, amounts=amounts, progress=progress)
+            result = await fs.add_meal_amounts(db, barn_id=resolve_barn_id(user), feed_template_id=tid,
+                                               amounts=amounts, progress=progress)
             finished = True
         finally:
             # One row for every save that wrote anything, finished or stopped part way; a save again that finds

@@ -1,13 +1,15 @@
 """FF-05-R002-A2 (words approved 27 Dec 2026, card Q29 A8 to A11): Add Amount on a meal saved without one.
 
 A barn manager fills in a missing hay or grain amount on a saved setup meal. The amount reaches every horse's feed
-template of the meal that names the same feed, and each feeding not yet due that has no amount takes it where it is,
-so it shows from the next feeding (A10) and a person's change to a feeding is kept. A set amount is never changed here,
-and a meal a care instruction manages is refused before anything is written (A11).
+template of the meal that names the same feed, and each feeding not yet done (its window not yet closed) that has no
+amount takes it where it is, so it shows from the next feeding (A10) and anything else in a feeding is kept. A set
+amount is never changed here, and a meal a care instruction manages is refused before anything is written (A11).
 """
 from __future__ import annotations
 
+import copy
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -43,7 +45,25 @@ def _db(**meal) -> _DB:
     db.seed("task_templates", [])
     db.seed("tasks", [])
     db.seed("barns", [{"id": BARN, "timezone": "America/New_York"}])
+    _sets_by_path(db.tasks)
     return db
+
+
+def _sets_by_path(coll):
+    """As Mongo does, a $set key with a dot sets that field inside the document. The shared fake sets the key as
+    written, which would hide a fill that overwrote the rest of a feeding."""
+    apply = coll._apply
+
+    def run(row, update):
+        dotted = {k: v for k, v in (update.get("$set") or {}).items() if "." in k}
+        apply(row, {**update, "$set": {k: v for k, v in (update.get("$set") or {}).items() if k not in dotted}})
+        for key, value in dotted.items():
+            *path, last = key.split(".")
+            cur = row
+            for part in path:
+                cur = cur.setdefault(part, {})
+            cur[last] = copy.deepcopy(value)
+    coll._apply = run
 
 
 def _client(user, db) -> TestClient:
@@ -98,7 +118,7 @@ def _message(response):
     return detail["message"] if isinstance(detail, dict) else detail
 
 
-def test_the_amount_reaches_the_meal_every_horse_template_and_the_feedings_not_yet_due(monkeypatch):
+def test_the_amount_reaches_the_meal_every_horse_template_and_the_feedings_not_yet_done(monkeypatch):
     _no_audit(monkeypatch)
     db = _db()
     client = _client(MANAGER, db)
@@ -106,8 +126,9 @@ def test_the_amount_reaches_the_meal_every_horse_template_and_the_feedings_not_y
     _on(client, "horse-2")
     assert client.put("/api/horses/horse-2/feed/meal-am", json={"on": False}).status_code == 200
     assert _template(db, "horse-1")["description"] == "Timothy, amount not set"
-    past = {**_tasks(db, "horse-1")[0], "id": "fed-earlier", "scheduled_at": "2026-12-01T12:00:00+00:00"}
-    db.tasks.rows.append(past)   # a feeding already due keeps what it was made with
+    past = {**copy.deepcopy(_tasks(db, "horse-1")[0]), "id": "fed-earlier", "scheduled_at": "2026-12-01T12:00:00+00:00",
+            "window_start": "2026-12-01T10:00:00+00:00", "window_end": "2026-12-01T14:00:00+00:00"}
+    db.tasks.rows.append(past)   # a feeding whose time has passed keeps what it was made with
 
     response = _add(client, hay_lbs=5)
 
@@ -549,33 +570,42 @@ def test_a_meal_whose_mark_changed_before_its_last_write_is_not_reported_as_save
     assert len(calls) == 2 and stored.rows[0]["hay_lbs"] is None
 
 
-def test_a_moved_feeding_changed_while_this_save_was_reading_it_keeps_its_change(monkeypatch):
+def _just_before_the_fill(monkeypatch, db, change):
+    """`change` reaches the feedings after this save has written the horse's template and before its fill does."""
+    tasks = db.tasks
+    write = tasks.update_many
+    done = []
+
+    async def changed_first(query, update, **options):
+        if not done:
+            done.append(True)
+            change()
+        return await write(query, update, **options)
+    monkeypatch.setattr(tasks, "update_many", changed_first)
+
+
+def test_a_feeding_changed_while_this_save_runs_keeps_the_change_and_the_save_finishes(monkeypatch):
     _no_audit(monkeypatch)
     db = _db()
     client = _client(MANAGER, db)
     _on(client, "horse-1")
     now = iso(now_utc())
-    moved = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])[0]
-    _move(moved, "2099-01-01T15:30:00+00:00")
-    stale = {**moved, "payload": dict(moved["payload"])}
-    moved["payload"] = {**moved["payload"], "hay_lbs": 9}   # set on that feeding after this save read it
-    tasks = db.tasks
-    find = tasks.find
-    monkeypatch.setattr(tasks, "find", _reads_stale(find, stale))
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
+    _move(upcoming[0], "2099-01-01T15:30:00+00:00")
 
-    first = _add(client, hay_lbs=5)
+    def meanwhile():
+        upcoming[0]["payload"]["hay_lbs"] = 9                     # a person's own amount on the moved feeding
+        upcoming[1]["payload"]["supplements"] = "electrolytes"   # and another change to the next one
+    _just_before_the_fill(monkeypatch, db, meanwhile)
 
-    assert first.status_code == 409 and _message(first) == STALE
-    kept = [t for t in tasks.rows if t["id"] == moved["id"]]
-    assert len(kept) == 1 and kept[0]["payload"]["hay_lbs"] == 9
-    assert _meal(db)["hay_lbs"] is None and _meal(db).get(MARK) == {"hay_lbs": 5}   # so saving again finishes it
+    response = _add(client, hay_lbs=5)
 
-    monkeypatch.setattr(tasks, "find", find)
-    again = _add(client, hay_lbs=5)
-
-    assert again.status_code == 200, again.text
-    assert [t["payload"]["hay_lbs"] for t in tasks.rows if t["id"] == moved["id"]] == [9]
-    assert _meal(db)["hay_lbs"] == 5
+    assert response.status_code == 200, response.text
+    after = {t["id"]: t["payload"] for t in _tasks(db, "horse-1")}
+    assert after[upcoming[0]["id"]]["hay_lbs"] == 9
+    assert (after[upcoming[1]["id"]]["hay_lbs"], after[upcoming[1]["id"]]["supplements"]) == (5, "electrolytes")
+    assert all(after[t["id"]]["hay_lbs"] == 5 for t in upcoming[2:])
+    assert _meal(db)["hay_lbs"] == 5 and MARK not in _meal(db)
 
 
 def _move(task, when):
@@ -584,41 +614,24 @@ def _move(task, when):
     task.update({care_recurrence.EXCEPTION_FIELD: True, "scheduled_at": when})
 
 
-def _reads_stale(find, stale):
-    """The feedings this save reads include `stale` as it was before someone changed it."""
-    def read(query=None, projection=None):
-        cursor = find(query, projection)
-        if "template_id" in (query or {}) and "$or" in (query or {}):
-            cursor.rows = [r for r in cursor.rows if r["id"] != stale["id"]] + [stale]
-        return cursor
-    return read
-
-
-def test_a_feeding_done_while_this_save_was_reading_it_is_not_changed(monkeypatch):
+def test_a_feeding_done_while_this_save_runs_is_not_changed_and_the_save_finishes(monkeypatch):
     _no_audit(monkeypatch)
     db = _db()
     client = _client(MANAGER, db)
     _on(client, "horse-1")
     now = iso(now_utc())
-    done = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])[0]
-    stale = {**done, "payload": dict(done["payload"])}
-    done["status"] = "completed"   # done after this save read it
-    tasks = db.tasks
-    find = tasks.find
-    monkeypatch.setattr(tasks, "find", _reads_stale(find, stale))
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
 
-    first = _add(client, hay_lbs=5)
+    def meanwhile():
+        upcoming[0]["status"] = "completed"
+    _just_before_the_fill(monkeypatch, db, meanwhile)
 
-    assert first.status_code == 409 and _message(first) == STALE
-    assert [t["payload"]["hay_lbs"] for t in tasks.rows if t["id"] == done["id"]] == [None]
+    response = _add(client, hay_lbs=5)
 
-    monkeypatch.setattr(tasks, "find", find)
-    again = _add(client, hay_lbs=5)
-
-    assert again.status_code == 200, again.text
-    assert [t["payload"]["hay_lbs"] for t in tasks.rows if t["id"] == done["id"]] == [None]
-    others = [t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now and t["id"] != done["id"]]
-    assert others and all(t["payload"]["hay_lbs"] == 5 for t in others)
+    assert response.status_code == 200, response.text
+    after = {t["id"]: t for t in _tasks(db, "horse-1")}
+    assert (after[upcoming[0]["id"]]["status"], after[upcoming[0]["id"]]["payload"]["hay_lbs"]) == ("completed", None)
+    assert all(after[t["id"]]["payload"]["hay_lbs"] == 5 for t in upcoming[1:])
 
 
 def test_a_feeding_a_person_changed_keeps_its_change(monkeypatch):
@@ -676,11 +689,12 @@ def test_a_horse_switched_on_after_this_save_read_the_meals_horses_is_given_the_
     _on(client, "horse-1")
     horse = _seed_horse_3(db)
     fill = fs._fill_horse
-    switched = []
+    switched, started = [], []
 
     async def switched_on_meanwhile(db_, row, **kw):
         await fill(db_, row, **kw)
-        if not switched:   # its switch read the meal before this save marked it, so its template has no amount
+        if not started:   # its switch read the meal before this save marked it, so its template has no amount
+            started.append(True)
             unmarked = {k: v for k, v in _meal(db).items() if k != MARK}
             switched.append(await fs.set_horse_meal(db_, TaskEngine(db_), user=MANAGER, barn_id=BARN, horse=horse,
                                                     feed_template=unmarked, on=True))
@@ -745,3 +759,125 @@ def test_the_meal_takes_the_amount_only_while_it_is_as_this_save_left_it(monkeyp
 
     assert response.status_code == 409 and _message(response) == STALE
     assert {k: _meal(db).get(k) for k in kept} == kept
+
+
+async def _save_hay_5(db):
+    return await fs.add_meal_amounts(db, barn_id=BARN, feed_template_id="meal-am", amounts={"hay_lbs": 5})
+
+
+def test_a_horse_switched_on_by_a_switch_that_read_the_meal_before_a_whole_save_takes_the_amount(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    _seed_horse_3(db)
+    real = fs.meal_dtstart
+    saved = []
+
+    async def whole_save_meanwhile(*args, **kwargs):   # after the switch read the meal, before it writes the template
+        if not saved:
+            saved.append(await _save_hay_5(db))
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(fs, "meal_dtstart", whole_save_meanwhile)
+
+    _on(client, "horse-3")
+
+    assert saved and _meal(db)["hay_lbs"] == 5 and MARK not in _meal(db)
+    assert _template(db, "horse-3")["payload_defaults"]["hay_lbs"] == 5
+    assert _template(db, "horse-3")["description"] == "5 lb Timothy"
+    now = iso(now_utc())
+    upcoming = [t for t in _tasks(db, "horse-3") if t["scheduled_at"] > now]
+    assert upcoming and all(t["payload"]["hay_lbs"] == 5 for t in upcoming)
+
+
+def test_a_horse_switched_back_on_around_a_whole_save_makes_its_feedings_from_its_template_as_it_is(monkeypatch):
+    _no_audit(monkeypatch)
+    from core import care_lifecycle
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    _on(client, "horse-2")
+    assert client.put("/api/horses/horse-2/feed/meal-am", json={"on": False}).status_code == 200
+    _template(db, "horse-2")["revision"] = 3
+    monkeypatch.setattr(care_recurrence, "enabled", lambda: True)
+    real = care_lifecycle.clear_plan_deleted_stamp
+    saved = []
+
+    async def whole_save_meanwhile(*args, **kwargs):   # after the switch read its template, before its feedings
+        if not saved:
+            saved.append(await _save_hay_5(db))
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(care_lifecycle, "clear_plan_deleted_stamp", whole_save_meanwhile)
+
+    _on(client, "horse-2")
+
+    assert saved and _template(db, "horse-2")["payload_defaults"]["hay_lbs"] == 5
+    assert _template(db, "horse-2")["revision"] == 4
+    now = iso(now_utc())
+    upcoming = [t for t in _tasks(db, "horse-2") if t["scheduled_at"] > now]
+    assert upcoming and all((t["payload"]["hay_lbs"], t[care_recurrence.REVISION_FIELD]) == (5, 4) for t in upcoming)
+
+
+def test_the_feeding_open_now_takes_the_amount_and_one_whose_time_has_passed_does_not(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    base, at = _tasks(db, "horse-1")[0], now_utc()
+    db.tasks.rows.append({**copy.deepcopy(base), "id": "open-now", "scheduled_at": iso(at - timedelta(minutes=30)),
+                          "window_start": iso(at - timedelta(minutes=90)),
+                          "window_end": iso(at + timedelta(minutes=90))})
+    db.tasks.rows.append({**copy.deepcopy(base), "id": "missed", "scheduled_at": iso(at - timedelta(hours=4)),
+                          "window_start": iso(at - timedelta(hours=5)), "window_end": iso(at - timedelta(hours=2))})
+
+    assert _add(client, hay_lbs=5).status_code == 200
+
+    rows = {t["id"]: t for t in db.tasks.rows}
+    assert rows["open-now"]["payload"]["hay_lbs"] == 5    # the next feeding to give: it shows the amount now
+    assert rows["missed"]["payload"]["hay_lbs"] is None   # its time has passed: kept as it was made
+
+
+def test_feedings_of_the_revision_it_replaces_take_the_new_one_and_one_kept_from_before_keeps_its_own(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    _template(db, "horse-1")["revision"] = 3
+    now = iso(now_utc())
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
+    for task in upcoming:
+        task[care_recurrence.REVISION_FIELD] = 3
+    _move(upcoming[0], "2099-01-01T15:30:00+00:00")
+    upcoming[0][care_recurrence.REVISION_FIELD] = 2   # moved on its own under an earlier revision, and kept since
+    monkeypatch.setattr(care_recurrence, "enabled", lambda: True)
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 200, response.text
+    assert _template(db, "horse-1")["revision"] == 4
+    after = {t["id"]: t for t in _tasks(db, "horse-1")}
+    kept = after[upcoming[0]["id"]]
+    assert (kept["payload"]["hay_lbs"], kept[care_recurrence.REVISION_FIELD]) == (5, 2)
+    assert all((after[t["id"]]["payload"]["hay_lbs"], after[t["id"]][care_recurrence.REVISION_FIELD]) == (5, 4)
+               for t in upcoming[1:])
+
+
+def test_a_grain_amount_and_both_amounts_reach_each_feeding_one_amount_at_a_time(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db(grain_type="sweet feed")
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    now = iso(now_utc())
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
+    upcoming[0]["payload"]["hay_lbs"] = 8   # a person set this feeding's hay only
+
+    response = _add(client, hay_lbs=5, grain_lbs=3)
+
+    assert response.status_code == 200, response.text
+    assert (_meal(db)["hay_lbs"], _meal(db)["grain_lbs"]) == (5, 3)
+    own = _template(db, "horse-1")["payload_defaults"]
+    assert (own["hay_lbs"], own["grain_lbs"]) == (5, 3)
+    assert _template(db, "horse-1")["description"] == "5 lb Timothy, 3 lb sweet feed"
+    after = {t["id"]: t["payload"] for t in _tasks(db, "horse-1")}
+    assert (after[upcoming[0]["id"]]["hay_lbs"], after[upcoming[0]["id"]]["grain_lbs"]) == (8, 3)
+    assert all((after[t["id"]]["hay_lbs"], after[t["id"]]["grain_lbs"]) == (5, 3) for t in upcoming[1:])

@@ -219,3 +219,38 @@ test("after a save, focus moves to the row's next control, since Add Amount has 
   await waitFor(() => expect(screen.getByTestId("feed_templates-remove-f1")).toHaveFocus());
   expect(screen.queryByTestId("feed_templates-add-amount-f1")).not.toBeInTheDocument();
 });
+
+test("a refusal whose list cannot be read again keeps the form and what was typed", async () => {
+  rows = [MISSING_BOTH];
+  api.put.mockRejectedValue({ response: { status: 409, data: { detail: STALE } } });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  api.get.mockImplementation(() => Promise.reject(new Error("Network Error")));   // the list cannot be read now
+  change("feed_templates-amount-hay_lbs", "5");
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  expect(await screen.findByText("The current list could not be loaded.")).toBeInTheDocument();
+  expect(form().getByRole("alert")).toHaveTextContent(STALE);
+  expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveValue("5");
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+test("after a refusal, focus goes back to the form's first field", async () => {
+  rows = [MISSING_BOTH];
+  api.put.mockRejectedValue({ response: { status: 500, data: {} } });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  change("feed_templates-amount-grain_lbs", "2");
+  screen.getByTestId("feed_templates-save-amount").focus();
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  expect(await form().findByRole("alert")).toHaveTextContent("That could not be saved. Try again.");
+  await waitFor(() => expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveFocus());
+});
+
+test("the amount fields are named by their meal's row, so a screen reader says which meal they are for", async () => {
+  rows = [MISSING_BOTH];
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  const group = screen.getByRole("group", { name: /Timothy, amount not set/ });
+  expect(within(group).getByTestId("feed_templates-amount-hay_lbs")).toBeInTheDocument();
+  expect(within(group).getByTestId("feed_templates-amount-grain_lbs")).toBeInTheDocument();
+});

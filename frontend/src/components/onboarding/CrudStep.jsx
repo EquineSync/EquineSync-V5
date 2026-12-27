@@ -134,6 +134,9 @@ const CrudStep = ({ kind, onAnyChange }) => {
     const to = back?.map(id => document.querySelector(`[data-testid="${id}"]`)).find(Boolean);
     to?.focus();
   }, [amountFor]);
+  useEffect(() => {
+    if (amountFor && amountError && !amountBusy) amountFormRef.current?.querySelector("input")?.focus();
+  }, [amountFor, amountError, amountBusy]);
   const updateForm = (k, v) => { setForm(current => ({ ...current, [k]: v })); onAnyChange?.(); };
   const submit = async (e) => {
     e.preventDefault();
@@ -193,8 +196,9 @@ const CrudStep = ({ kind, onAnyChange }) => {
       const message = amountFailure(failure);
       setAmountError(message);
       if (failure?.response?.status === 409) {   // the meal changed: the list shows it as it is now
-        const now = (await load())?.find?.(row => row.id === it.id);
-        if (current() && !(now && cfg.amounts(now).length)) { closeAmount(it); toast.error(message); }
+        const list = await load();               // a list that could not be read keeps the form and what was typed
+        const now = list?.find?.(row => row.id === it.id);
+        if (current() && list && !(now && cfg.amounts(now).length)) { closeAmount(it); toast.error(message); }
       }
     } finally { if (current()) { amountGate.current = false; setAmountBusy(false); } }
   };
@@ -262,9 +266,10 @@ const CrudStep = ({ kind, onAnyChange }) => {
             </div>
           </div>
           {amountFor === it.id && cfg.amounts?.(it).length > 0 && (
-            <form ref={amountFormRef} onSubmit={(e) => saveAmount(e, it)} aria-describedby={`${kind}-row-${it.id}`}
+            <form ref={amountFormRef} onSubmit={(e) => saveAmount(e, it)}
               className="p-4 rounded-lg border border-equine-graphite/40" data-testid={`${kind}-amount-form-${it.id}`}>
-              <fieldset disabled={editor.disabled || amountBusy} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <fieldset disabled={editor.disabled || amountBusy} aria-labelledby={`${kind}-row-${it.id}`}
+                className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {cfg.amounts(it).map(([key, label]) => (
                   <Field key={key} label={label} type="text" inputMode="decimal" value={amountForm[key] ?? ""}
                     onChange={(v) => setAmountForm(current => ({ ...current, [key]: v }))} testid={`${kind}-amount-${key}`} />
