@@ -2,12 +2,18 @@
 // row, with that row's spec file and that row's person's secrets.
 'use strict';
 
+const path = require('path');
 const { defineConfig } = require('@playwright/test');
 const { STAGING_SITE, RESOLVER_RULE } = require('./lib/staging');
 
+// A walk is a file directly in rows/. A spec in a folder under it would match
+// the workflow's file filter and run beside the real one, with its secrets.
+const ROWS = path.join(__dirname, 'rows');
+const ONLY_IN_ROWS = new RegExp(`^${ROWS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\\\/][^\\\\/]+\\.spec\\.js$`);
+
 module.exports = defineConfig({
-  testDir: './rows',
-  testMatch: '*.spec.js',
+  testDir: ROWS,
+  testMatch: ONLY_IN_ROWS,
   workers: 1,
   fullyParallel: false,
   // No retries: a row that passes only on a second try is not a checked row.

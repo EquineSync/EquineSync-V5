@@ -91,28 +91,45 @@ function stagingProblem(release) {
 }
 
 // What a walk's browser may do. A read (GET, HEAD, OPTIONS) to a staging host
-// goes through. So does the one write a walk needs, signing in. The app's own
-// analytics event on sign-in is stopped without failing the row; every other
-// write is stopped and fails the row. Nothing reaches any other host.
+// goes through. So do two writes: signing in, and the private draft the app
+// opens by itself for a form on the page (one per form and person, reused
+// after; nothing is typed into it). The app's own analytics event is stopped
+// without failing the row; every other write is stopped and fails the row.
+// Nothing reaches any other host.
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const API_HOST = new URL(STAGING_API).hostname;
 const POLICY = {
   hosts: STAGING_HOSTS,
   isProduction: isProductionHost,
-  letThrough: [{ method: 'POST', host: new URL(STAGING_API).hostname, path: '/api/auth/login' }],
-  stopQuietly: [{ method: 'POST', host: new URL(STAGING_API).hostname, path: '/api/events' }],
+  letThrough: [
+    { method: 'POST', host: API_HOST, path: '/api/auth/login' },
+    { method: 'POST', host: API_HOST, path: '/api/recovery-drafts/open' },
+  ],
+  stopQuietly: [{ method: 'POST', host: API_HOST, path: '/api/events' }],
 };
 
 const matches = (rules, method, url) =>
   rules.some((rule) => rule.method === method && rule.host === url.hostname && rule.path === url.pathname);
 
-// report: { production(host), offsite(), quiet(), write(method, url) }. Every
-// request goes through the route handler; a redirect hop and a WebSocket do not,
-// so the request and websocket events are watched for production as well.
+// report: { production(host), offsite(), quiet(), write(method, url) }. A
+// request goes through the route handler, but a redirect hop and a WebSocket do
+// not, so the request and websocket events are watched too. A hop to production
+// fails the row, and so does a write to staging that the route never saw (a
+// let-through write redirected to another path); that one is caught only after
+// it was sent. A request a page sends as it unloads (a keepalive fetch, a
+// beacon) reaches neither; a test checks the app sends none.
 async function guardContext(context, report, policy = POLICY) {
   const hostOf = (url) => { try { return new URL(url).hostname; } catch (_) { return ''; } };
   const watchProduction = (url) => { const host = hostOf(url); if (policy.isProduction(host)) report.production(host); };
   const watch = (page) => page.on('websocket', (socket) => watchProduction(socket.url()));
-  context.on('request', (request) => watchProduction(request.url()));
+  context.on('request', (request) => {
+    watchProduction(request.url());
+    let url = null;
+    try { url = new URL(request.url()); } catch (_) { return; }
+    const method = request.method().toUpperCase();
+    if (!policy.hosts.includes(url.hostname) || READ_METHODS.has(method)) return;
+    if (!matches(policy.letThrough, method, url) && !matches(policy.stopQuietly, method, url)) report.write(method, request.url());
+  });
   context.pages().forEach(watch);
   context.on('page', watch);
   await context.route('**/*', async (route) => {

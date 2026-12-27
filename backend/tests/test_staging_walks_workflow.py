@@ -8,19 +8,26 @@ safe:
   each runs exactly the command pinned here;
 - the dispatch input is read in one place only and never becomes part of a
   shell command;
-- the browser resolves only the staging pair, stops every write but signing
-  in, and no spec sends a request of its own;
+- the browser resolves only the staging pair and stops every write but
+  signing in and the draft the app opens by itself; the app sends nothing as a
+  page unloads, which the guard could not see;
 - only result.json, the sealed evidence and the summary are uploaded;
-- every walk in walks/rows.json has one spec file naming the same row and
-  person, and no spec does anything that saves, sends or agrees.
+- every walk in walks/rows.json has one spec file directly in walks/rows naming
+  the same row and person. A spec uses only the names and members listed here,
+  so it cannot reach Node or the browser context past the guard, and names no
+  control that saves, sends or agrees in plain sight.
 
 The workflow and the runner (everything under walks/ but the specs, rows.json
 and the README) are also pinned by digest: any change to them fails here until
 RUNNER_DIGESTS is updated in the same change, so every such change shows in
-review. The rules above say what that review must check.
+review. The rules above say what that review must check. These tests catch
+mistakes and plain-sight breaks; they are not a sandbox against someone who
+can commit to main, who could change this file too. Review of every change is
+that boundary.
 """
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -90,7 +97,12 @@ def _step(job, name):
     return matches[0]
 
 
+# The top-level folders of walks/ that an install or a run makes. Only these
+# are skipped: a folder of the same name further down is checked like any other.
 SKIPPED_DIRS = {"node_modules", "results", "test-results", "playwright-report"}
+# A walk's spec is a file directly in walks/rows. Any other file there, or in a
+# folder under it, counts as a runner file, so it fails the digest pin.
+SPEC = re.compile(r"rows/[^/]+\.spec\.js")
 
 # The commands of the two steps that hold a secret.
 WALK_RUN = 'npx playwright test --config playwright.config.js "rows/${WALK_RUN}.spec.js"'
@@ -105,22 +117,30 @@ RUNNER_DIGESTS = {
     "walks/lib/registry.js": "dd97e31afe917b7bfec864a27671f4bb111ea2fc2e800eebd9b04a61eb729d1a",
     "walks/lib/reporter.js": "8932ea4e90e87e4801ff67aa627fa2a57e7093040228e190fc08bfb86991ff6d",
     "walks/lib/sealed.js": "41e63caaee6153f8b85b3275e7ec5ac1d560e00daea0ccf88fb33b6c4dd04e9b",
-    "walks/lib/staging.js": "ca4c02c65560676f7bc2269180e033f3d99dbacd077bf612beaf4cf79c94e077",
+    "walks/lib/staging.js": "0d77b71ce1e482e9b1c850afc5aca22af22679e3f8380d98bee7b7463ca9d974",
     "walks/lib/walk.js": "b48819b37a1b32bd50a5d186936bd7144706a150c9b9b232bf764bd174d8a9e1",
     "walks/list-rows.js": "be424565b9f7f3db2e60cd054eaa2e71519dfdf07a623d1ac06354861b4252e3",
     "walks/open-evidence.js": "30033ee6b828a849be88ae826759b0ef912c791b0e459017f871deada509908d",
     "walks/package-lock.json": "aea7f99aae3ce7f26f99edae6508182bc9531149a2ec6e7129cded4382a034ee",
     "walks/package.json": "3dbfd6bbcd6a8f74befaa1651188baa3c6a075e9b486b11d2f7c0eb3e679f8a3",
-    "walks/playwright.config.js": "babf3a75f9cee118a0ef42decefbbf652d0986326c05d68e814e5785772722fb",
+    "walks/playwright.config.js": "6c4556df0a6a05a79e8fd3a06d1ced44822ad02ae686a6e25c4bb47602325ae9",
     "walks/seal-evidence.js": "1ee942eced2ef61ca172b7d7eaab44130f0a749a7b5bb231234457abdcad1b42",
     "walks/summarise.js": "200aab38b80497baba079b035b6ac990ea82bad929d5bef8c29524cbb018e9e9",
 }
 
 
 def _all_walk_files():
-    for path in sorted(WALKS.rglob("*")):
-        if path.is_file() and not SKIPPED_DIRS.intersection(path.relative_to(WALKS).parts):
-            yield path
+    """Every file under walks/ but the top-level folders an install or a run
+    makes. A link fails: the digests read files, not where a link points."""
+    found = []
+    for top, dirs, files in os.walk(WALKS):
+        here = Path(top)
+        if here == WALKS:
+            dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS]
+        for name in dirs + files:
+            assert not (here / name).is_symlink(), f"{(here / name).relative_to(ROOT)} is a link"
+        found += [here / name for name in files]
+    return sorted(found)
 
 
 def _walk_files():
@@ -133,14 +153,14 @@ def _runner_files():
     files = {".github/workflows/staging-walks.yml": WORKFLOW}
     for path in _all_walk_files():
         rel = path.relative_to(WALKS).as_posix()
-        if rel in {"rows.json", "README.md"} or (rel.startswith("rows/") and rel.endswith(".spec.js")):
+        if rel in {"rows.json", "README.md"} or SPEC.fullmatch(rel):
             continue
         files["walks/" + rel] = path
     return files
 
 
 def _specs():
-    return sorted((WALKS / "rows").glob("*.spec.js"))
+    return [path for path in _all_walk_files() if SPEC.fullmatch(path.relative_to(WALKS).as_posix())]
 
 
 def test_starts_only_by_hand_or_on_the_timer():
@@ -252,17 +272,30 @@ def test_targets_the_staging_pair_and_the_browser_cannot_reach_anything_else():
     assert "const STAGING_HOSTS = [new URL(STAGING_SITE).hostname, new URL(STAGING_API).hostname];" in source
     assert "return `--host-resolver-rules=MAP * ~NOTFOUND, ${hosts.map((host) => `EXCLUDE ${host}`).join(', ')}`;" in source
     assert "const RESOLVER_RULE = resolverRule(STAGING_HOSTS);" in source
-    # Signing in is the one write let through; the app's analytics event is the
-    # one write stopped without failing the row.
-    assert "letThrough: [{ method: 'POST', host: new URL(STAGING_API).hostname, path: '/api/auth/login' }]," in source
-    assert "stopQuietly: [{ method: 'POST', host: new URL(STAGING_API).hostname, path: '/api/events' }]," in source
+    # Two writes are let through: signing in, and the private draft the app
+    # opens by itself for a form on the page. The app's analytics event is the
+    # one write stopped without failing the row. A write the route never sees (a
+    # redirect hop) still fails the row through the request event.
     assert "const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);" in source
+    assert "const API_HOST = new URL(STAGING_API).hostname;" in source
+    assert (
+        "  letThrough: [\n"
+        "    { method: 'POST', host: API_HOST, path: '/api/auth/login' },\n"
+        "    { method: 'POST', host: API_HOST, path: '/api/recovery-drafts/open' },\n"
+        "  ],\n"
+        "  stopQuietly: [{ method: 'POST', host: API_HOST, path: '/api/events' }],\n"
+    ) in source
+    assert (
+        "    if (!matches(policy.letThrough, method, url) && !matches(policy.stopQuietly, method, url)) "
+        "report.write(method, request.url());"
+    ) in source
     # The runner's own reads, from Node, follow no redirect.
     assert source.count("request.get(") == 1 and "maxRedirects: 0" in source
     walk = (WALKS / "lib/walk.js").read_text(encoding="utf-8")
     assert walk.count("await guardContext(context, {") == 1
     config = (WALKS / "playwright.config.js").read_text(encoding="utf-8")
     assert "baseURL: STAGING_SITE" in config
+    assert "testDir: ROWS,\n  testMatch: ONLY_IN_ROWS," in config
     assert "retries: 0" in config
     assert "serviceWorkers: 'block'" in config
     assert "launchOptions: { args: [RESOLVER_RULE] }" in config
@@ -277,71 +310,297 @@ def test_targets_the_staging_pair_and_the_browser_cannot_reach_anything_else():
     assert mentions == [("lib/staging.js", "const PRODUCTION_DOMAIN = 'equine-sync.com';")]
 
 
-def _code_of(spec):
-    """A spec without its comments."""
-    text = spec.read_text(encoding="utf-8")
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return "\n".join(re.sub(r"(^|\s)//.*$", "", line) for line in text.splitlines())
+# --- What a spec may say ------------------------------------------------------
+# A spec is read as tokens. It may use only the names and members listed here
+# and the names it declares itself; it may not reach a member by a computed
+# name, add strings together or escape a letter. That keeps Node, the process
+# and the browser context's own controls (its routes, its request API) out of a
+# spec's reach, which is what lets the guard in lib/ hold. The write-word check
+# is a plain-sight one: string methods on page text could still spell a word,
+# and the guard stops at run time any write that a click on it would send.
+SPEC_KEYWORDS = {
+    "async", "await", "const", "let", "for", "of", "if", "else", "return", "throw",
+    "try", "catch", "finally", "new", "function", "true", "false", "null",
+}
+# What lib/walk gives a spec: walk() and WalkFailure from require, and page, step
+# and expect as the walk's arguments.
+SPEC_API = {"require", "walk", "WalkFailure", "page", "step", "expect"}
+SPEC_MEMBERS = {
+    # the page and its locators
+    "boundingBox", "click", "context", "count", "fill", "filter", "first", "getAttribute", "getByRole",
+    "getByTestId", "getByText", "goBack", "goto", "innerText", "locator", "nth", "scrollIntoViewIfNeeded",
+    "setOffline", "waitForTimeout", "y",
+    # assertions
+    "not", "toBe", "toBeEnabled", "toBeGreaterThan", "toBeGreaterThanOrEqual", "toBeLessThan",
+    "toBeLessThanOrEqual", "toBeVisible", "toContainText", "toEqual", "toHaveAttribute", "toHaveCount",
+    "toHaveText", "toHaveURL", "toHaveValue", "toMatch",
+    # page text
+    "find", "length", "match", "replace", "slice", "split", "startsWith", "test", "trim",
+}
+SPEC_KEYS = {"row", "person", "name", "exact"}
+SPEC_ROLES = {
+    "alert", "cell", "heading", "img", "link", "list", "listbox", "listitem", "main", "navigation",
+    "region", "row", "status", "table",
+}
+WRITE_WORDS = {
+    "save", "submit", "send", "accept", "agree", "confirm", "delete", "remove", "approve",
+    "acknowledge", "ack", "pay", "sign", "publish", "invite", "complete",
+}
+
+_JS_NAME = re.compile(r"[A-Za-z_$][\w$]*")
+_JS_NUMBER = re.compile(r"\d[\d_]*(?:\.\d+)?")
+_JS_PUNCT = re.compile(
+    r"=>|\.\.\.|\?\.|===|!==|[+\-*/%&|^<>!=]=|&&|\|\||\?\?|\+\+|--|[{}()\[\];,.:?+\-*/%<>=!&|^~]"
+)
+_REGEX_AFTER = {"return", "throw", "of", "in", "typeof", "case", "do", "else", "new", "await"}
 
 
-def _literals(code):
-    """Every string, template and regex literal in the code, leaving out step
-    titles and the walk's row and person (checked against rows.json below)."""
-    code = re.sub(r"(\bstep\(\s*'[^']*'\s*,\s*)('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")", r"\1''", code)
-    code = re.sub(r"\bwalk\(\{ row: '[^']*', person: '[^']*' \}", "walk({}", code)
-    strings = re.findall(r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"|`((?:[^`\\]|\\.)*)`", code)
-    regexes = re.findall(r"(?:^|[(,=:\[!&|?{}])\s*/((?:[^/\\\n]|\\.)+)/[a-z]*", code, flags=re.M)
-    return [next(part for part in parts if part) for parts in strings if any(parts)] + regexes
+def _js_tokens(text):
+    """A spec as (kind, value) tokens: name, number, string, template, regex or
+    punct, comments dropped. A template's value is (parts, names): its text and
+    what is put between the parts; a regex's is (source, flags)."""
+    out, i, n = [], 0, len(text)
+
+    def regex_may_start():
+        kind, value = out[-1] if out else ("punct", "")
+        return value not in {")", "]", "}"} if kind == "punct" else kind == "name" and value in _REGEX_AFTER
+
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            i += 1
+        elif text.startswith("//", i):
+            i = text.find("\n", i) % (n + 1) if "\n" in text[i:] else n
+        elif text.startswith("/*", i):
+            i = text.index("*/", i + 2) + 2
+        elif c in "'\"":
+            j = i + 1
+            while text[j] != c:
+                assert text[j] != "\n", "a string runs past its line"
+                j += 2 if text[j] == "\\" else 1
+            out.append(("string", text[i + 1:j]))
+            i = j + 1
+        elif c == "`":
+            parts, names, j, start = [], [], i + 1, i + 1
+            while text[j] != "`":
+                if text[j] == "\\":
+                    j += 2
+                elif text.startswith("${", j):
+                    end = text.index("}", j)
+                    parts.append(text[start:j])
+                    names.append(text[j + 2:end])
+                    j = start = end + 1
+                else:
+                    j += 1
+            parts.append(text[start:j])
+            out.append(("template", (parts, names)))
+            i = j + 1
+        elif c == "/" and regex_may_start():
+            j, in_class = i + 1, False
+            while in_class or text[j] != "/":
+                assert text[j] != "\n", "a regex runs past its line"
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                in_class = (in_class or text[j] == "[") and text[j] != "]"
+                j += 1
+            k = j + 1
+            while k < n and text[k].isalpha():
+                k += 1
+            out.append(("regex", (text[i + 1:j], text[j + 1:k])))
+            i = k
+        else:
+            for kind, pattern in (("name", _JS_NAME), ("number", _JS_NUMBER), ("punct", _JS_PUNCT)):
+                match = pattern.match(text, i)
+                if match:
+                    out.append((kind, match.group()))
+                    i = match.end()
+                    break
+            else:
+                raise AssertionError(f"an unexpected character {c!r}")
+    return out
 
 
-def test_specs_send_no_request_of_their_own():
-    # A spec reaches staging only through the page, which the guard watches, and
-    # loads nothing but the walk library.
-    forbidden = re.compile(
-        r"https?://|wss?://|\.request\b|\brequest\s*[,}]|\bfetch\s*\(|WebSocket|\.evaluate\w*\s*\(|"
-        r"\.(route|unroute|addInitScript|exposeFunction|exposeBinding|newPage|newContext)\s*\(|"
-        r"setExtraHTTPHeaders|\bprocess\b|\bimport\b|\bglobalThis\b|\beval\b|\bFunction\s*\("
-    )
+def _closing(tokens, start):
+    """The index of the bracket that closes the one at start."""
+    depth = 0
+    for i in range(start, len(tokens)):
+        if tokens[i][0] == "punct" and tokens[i][1] in "([{":
+            depth += 1
+        elif tokens[i][0] == "punct" and tokens[i][1] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return i
+    raise AssertionError("an unclosed bracket")
+
+
+def _opening(tokens, end):
+    """The index of the bracket that the one at end closes."""
+    depth = 0
+    for i in range(end, -1, -1):
+        if tokens[i][0] == "punct" and tokens[i][1] in ")]}":
+            depth += 1
+        elif tokens[i][0] == "punct" and tokens[i][1] in "([{":
+            depth -= 1
+            if depth == 0:
+                return i
+    raise AssertionError("an unopened bracket")
+
+
+def _declared(tokens):
+    """The names a spec declares: after const, let or function, and the plain
+    parameters of its arrows and functions (destructured ones are keys)."""
+    names = set()
+
+    def parameters(open_at, close_at):
+        depth = 0
+        for kind, value in tokens[open_at + 1:close_at]:
+            if kind == "punct" and value in "([{":
+                depth += 1
+            elif kind == "punct" and value in ")]}":
+                depth -= 1
+            elif kind == "name" and depth == 0:
+                names.add(value)
+
+    for i, (kind, value) in enumerate(tokens):
+        if kind == "name" and value in {"const", "let", "function"} and tokens[i + 1][0] == "name":
+            names.add(tokens[i + 1][1])
+        if kind == "name" and value == "function":
+            at = i + 1 + (tokens[i + 1][0] == "name")
+            parameters(at, _closing(tokens, at))
+        if (kind, value) == ("punct", "=>"):
+            if tokens[i - 1][0] == "name":
+                names.add(tokens[i - 1][1])
+            elif tokens[i - 1] == ("punct", ")"):
+                parameters(_opening(tokens, i - 1), i - 1)
+    return names - SPEC_KEYWORDS
+
+
+def _uses(tokens):
+    """Each name a spec uses, as (name, how): 'member' after a dot, 'key' as an
+    object key or a destructured name, else 'bare'."""
+    stack = []
+    for i, (kind, value) in enumerate(tokens):
+        if kind == "punct" and value in "([{":
+            stack.append(value)
+        elif kind == "punct" and value in ")]}":
+            stack.pop()
+        elif kind == "template":
+            yield from ((name.strip(), "bare") for name in value[1])
+        elif kind == "name":
+            before = tokens[i - 1] if i else ("", "")
+            after = tokens[i + 1] if i + 1 < len(tokens) else ("", "")
+            if before in {("punct", "."), ("punct", "?.")}:
+                yield value, "member"
+            elif stack[-1:] == ["{"] and before[1] in {"{", ","} and after[1] in {",", "}", ":"}:
+                yield value, "key"
+            else:
+                yield value, "bare"
+
+
+def test_specs_use_only_the_listed_names_and_members():
     for spec in _specs():
-        code = _code_of(spec)
-        for number, line in enumerate(code.splitlines(), 1):
-            assert not forbidden.search(line), f"{spec.name}:{number}: {line.strip()}"
-        assert re.findall(r"\brequire\s*\(([^)]*)\)", code) == ["'../lib/walk'"], spec.name
+        tokens = _js_tokens(spec.read_text(encoding="utf-8"))
+        bare_ok = SPEC_KEYWORDS | SPEC_API | _declared(tokens)
+        for name, how in _uses(tokens):
+            allowed = {"member": SPEC_MEMBERS, "key": SPEC_KEYS | SPEC_API, "bare": bare_ok}[how]
+            assert _JS_NAME.fullmatch(name) and name in allowed, f"{spec.name} uses {how} {name!r}"
+        for i, (kind, value) in enumerate(tokens):
+            before = tokens[i - 1] if i else ("punct", "")
+            after = tokens[i + 1] if i + 1 < len(tokens) else ("punct", "")
+            literal = {"string", "template", "regex"}
+            # No member by a computed name: page['request'], x?.[k], f?.().
+            if (kind, value) == ("punct", "["):
+                assert before[0] == "punct" and before[1] not in {")", "]", "?."} or before[1] in SPEC_KEYWORDS, (
+                    f"{spec.name} reaches a member by a computed name"
+                )
+            if (kind, value) == ("punct", "?."):
+                assert after[0] == "name", f"{spec.name} calls or indexes through ?."
+            # No strings added together: + only adds a number.
+            if kind == "punct" and value in {"+", "+="}:
+                assert after[0] == "number" and before[0] not in literal, f"{spec.name} adds to a string"
+            # Plain text only: an escape may stand for a quote or a backslash, not a letter.
+            texts = [value] if kind == "string" else value[0] if kind == "template" else []
+            for text in texts:
+                assert set(re.findall(r"\\(.)", text)) <= {"'", '"', "\\", "`"}, f"{spec.name} escapes {text!r}"
+                assert "://" not in text and not text.startswith("//"), f"{spec.name} names an address: {text!r}"
+            if kind == "regex":
+                assert not re.search(r"\\[uxcpPk0-9]", value[0]), f"{spec.name} escapes a letter in /{value[0]}/"
+            # A template puts in only a name, never against a letter or another name.
+            if kind == "template":
+                parts, names = value
+                for k, name in enumerate(names):
+                    assert _JS_NAME.fullmatch(name.strip()), f"{spec.name} puts {name!r} in a template"
+                    assert not parts[k][-1:].isalnum() and not parts[k + 1][:1].isalnum(), f"{spec.name} joins a word"
+                    assert k + 1 == len(names) or parts[k + 1], f"{spec.name} puts two names together"
+        # It loads the walk library and nothing else.
+        loads = [i for i, (kind, value) in enumerate(tokens) if (kind, value) == ("name", "require")]
+        assert len(loads) == 1, spec.name
+        assert tokens[loads[0] + 1:loads[0] + 4] == [("punct", "("), ("string", "../lib/walk"), ("punct", ")")], spec.name
+
+
+def _spec_literals(tokens):
+    """Every string, template text and regex in a spec, leaving out step titles
+    and the walk's row and person (checked against rows.json below)."""
+    skip = set()
+    for i, (kind, value) in enumerate(tokens):
+        if (kind, value) == ("name", "step") and tokens[i + 1:i + 2] == [("punct", "(")]:
+            skip.add(i + 4)
+        if (kind, value) == ("name", "walk") and tokens[i + 1:i + 3] == [("punct", "("), ("punct", "{")]:
+            skip.update({i + 5, i + 9})
+    for i, (kind, value) in enumerate(tokens):
+        if i in skip:
+            continue
+        if kind == "string":
+            yield "string", value
+        elif kind == "template":
+            yield from (("string", part) for part in value[0] if part)
+        elif kind == "regex":
+            yield "regex", value
+
+
+def _aims_at(pattern, flags, word):
+    """Whether a regex finds this write word but not a made-up word of its
+    length: a regex aimed at the word, not one that finds any word."""
+    regex = re.compile(re.sub(r"\(\?<(?=[A-Za-z])", "(?P<", pattern), re.I if "i" in flags else 0)
+    made_up = ("qz" * len(word))[: len(word)]
+    forms = lambda w: (w, w.capitalize(), w.upper())  # noqa: E731
+    return any(regex.search(f) for f in forms(word)) and not any(regex.search(f) for f in forms(made_up))
 
 
 def test_specs_only_read():
-    # No control that saves, sends or agrees. The walks click links, rows, Try
-    # again and a row's expander, and type only into the search box. The guard
-    # also stops at run time any write a click would send; this test keeps the
-    # specs from trying.
-    write_words = {
-        "save", "submit", "send", "accept", "agree", "confirm", "delete", "remove",
-        "approve", "acknowledge", "ack", "pay", "sign", "publish", "invite", "complete",
-    }
-    forbidden = re.compile(
-        r"\.(check|uncheck|selectOption|setInputFiles|dispatchEvent|press|pressSequentially|type|tap|"
-        r"dblclick|dragTo|dragAndDrop)\s*\(|\.(mouse|keyboard|touchscreen)\b|"
-        r"getBy(Label|Placeholder)\s*\(|getByRole\(\s*'(button|menuitem|checkbox|switch|option|radio|textbox)'"
-    )
-    # The signed-out self-test looks at the sign-in button (is it enabled?) and
-    # clicks nothing at all.
+    # The walks click links, rows, search results, Try again and a row's
+    # expander, and type only into the search box. The guard stops at run time
+    # any write a click sends; this test keeps the specs from aiming at one.
     looked_at_only = {"SELFTEST-SIGN-IN-PAGE.SIGNED_OUT.spec.js": {"login-submit"}}
     for spec in _specs():
-        code = _code_of(spec)
-        for number, line in enumerate(code.splitlines(), 1):
-            assert not forbidden.search(line), f"{spec.name}:{number}: {line.strip()}"
+        tokens = _js_tokens(spec.read_text(encoding="utf-8"))
         allowed = looked_at_only.get(spec.name, set())
         if allowed:
-            assert ".click(" not in code, spec.name
-        # Any literal: a test id, a selector, a name or text to find, a regex.
-        for literal in _literals(code):
-            words = set(re.findall(r"[a-z]+", literal.lower()))
-            assert literal in allowed or not words & write_words, f"{spec.name} names {literal!r}"
-        # Typing: only into the search box, defined once.
-        assert len(re.findall(r"\.fill\s*\(", code)) == len(re.findall(r"\bbox\.fill\s*\(", code)), spec.name
-        if "box.fill(" in code:
-            assert re.findall(r"\bconst box = [^;]*;", code) == ["const box = page.getByTestId('global-search');"], spec.name
-            assert len(re.findall(r"\bbox\s*=", code)) == 1, spec.name
+            assert ("name", "click") not in tokens, spec.name
+        for kind, value in _spec_literals(tokens):
+            if kind == "string":
+                text = value.strip().lower()
+                words = set(re.findall(r"[a-z]+", text))
+                part_of_one = len(text) >= 3 and any(text in word for word in WRITE_WORDS)
+                assert value in allowed or not (words & WRITE_WORDS or part_of_one), f"{spec.name} names {value!r}"
+            else:
+                source, flags = value
+                words = set(re.findall(r"[a-z]+", source.lower()))
+                aimed = [word for word in WRITE_WORDS if _aims_at(source, flags, word)]
+                assert not words & WRITE_WORDS and not aimed, f"{spec.name} names /{source}/ ({aimed})"
+        for i, (kind, value) in enumerate(tokens):
+            if (kind, value) == ("name", "getByRole"):
+                role = tokens[i + 2]
+                assert role[0] == "string" and role[1] in SPEC_ROLES, f"{spec.name} finds a {role[1]!r} by role"
+            # Typing: only into the search box, defined once.
+            if (kind, value) == ("name", "fill"):
+                assert tokens[i - 2:i] == [("name", "box"), ("punct", ".")], f"{spec.name} types outside the search box"
+        box = [("name", "const"), ("name", "box"), ("punct", "="), ("name", "page"), ("punct", "."),
+               ("name", "getByTestId"), ("punct", "("), ("string", "global-search"), ("punct", ")")]
+        declared = [i for i in range(len(tokens)) if tokens[i:i + len(box)] == box]
+        assigned = [i for i, t in enumerate(tokens) if t == ("name", "box") and tokens[i + 1] == ("punct", "=")]
+        assert len(declared) == len(assigned) <= 1 and [i + 1 for i in declared] == assigned, spec.name
 
 
 def test_every_walk_has_one_spec_naming_the_same_row_and_person():
@@ -355,3 +614,17 @@ def test_every_walk_has_one_spec_naming_the_same_row_and_person():
         text = specs[run].read_text(encoding="utf-8")
         assert f"walk({{ row: '{row['row']}', person: '{row['person']}' }}" in text, run
         assert "WALK_PASSWORD" not in text and "WALK_EMAIL" not in text, run
+
+
+def test_the_app_sends_nothing_as_a_page_unloads():
+    # A keepalive fetch or a beacon that a page sends as it unloads reaches
+    # staging past the guard: neither the route handler nor the request event
+    # sees it. So the app's own code sends neither.
+    found = []
+    for path in sorted((ROOT / "frontend/src").rglob("*")):
+        if path.suffix not in {".js", ".jsx", ".ts", ".tsx"} or ".test." in path.name or "__tests__" in path.parts:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r"\bsendBeacon\b|\bkeepalive\b", line):
+                found.append(f"{path.relative_to(ROOT)}:{number}")
+    assert not found, found

@@ -21,20 +21,35 @@ them and nothing else:
   WebSockets too.
 - The browser context aborts any request to another host, and any request or
   WebSocket seen going to the production domain fails the row.
-- A read (`GET`, `HEAD`, `OPTIONS`) goes through. Signing in is the one write
-  let through. The app's own analytics event (`POST /api/events`) is stopped
-  without failing the row. Every other write is stopped and fails the row, so
-  a spec cannot save, send or agree even by mistake.
+- A read (`GET`, `HEAD`, `OPTIONS`) goes through. Two writes are let through:
+  signing in, and `POST /api/recovery-drafts/open`, the private draft the app
+  opens by itself for a form on the page (one per form and person, reused after;
+  nothing is typed into it). The app's own analytics event (`POST /api/events`)
+  is stopped without failing the row. Every other write is stopped and fails
+  the row, listed by route in `result.json`, so a spec cannot save, send or
+  agree even by mistake, and a write the app sends by itself that isn't listed
+  here shows on the first run.
+- A redirect hop never reaches the route handler, so the context's request
+  event is watched as well: a write hop to staging (a let-through write
+  redirected to another path) fails the row, after it was sent. A request a page
+  sends as it unloads (a keepalive fetch, a beacon) reaches neither; a guard
+  test checks that the app's code sends none.
 - The runner's own reads of staging's commits go from Node, not the browser.
   They follow no redirect, and a redirect stops the walk before it signs in.
 
-Specs send no requests of their own and load nothing but `lib/walk`; the guard
-tests in `backend/tests/test_staging_walks_workflow.py` refuse anything else.
+A spec uses only the names and members listed in
+`backend/tests/test_staging_walks_workflow.py`, loads nothing but `lib/walk`,
+and reaches no member by a computed name, so it can't reach Node, the process
+or the browser context's own controls. Those tests catch mistakes and
+plain-sight breaks. They are not a sandbox against someone who can commit to
+main, who could change the tests too; review of every change is that boundary.
 
-The app still writes what it writes for anyone who reads: signing in stores a
-session and an audit row; the manager dashboard can create its setup-progress
-record; a horse read can settle a stale record; a refused call (403) writes an
-audit row. A first run may make such a write and a later one not.
+The server still writes what it writes for anyone who reads, and the guard
+can't stop a write made while answering a read. Those a read of the code finds
+on the walked pages: signing in stores a session and an audit row; the manager
+dashboard can create its setup-progress record; the sidebar's instruction-review
+read can close reviews and settle them; a refused call (403) writes an audit
+row. A first run may make such a write and a later one not.
 
 ## Walks and run ids
 
@@ -115,8 +130,12 @@ WALK_EVIDENCE_KEY="$(<command that prints the stored key>)" node walks/open-evid
 4. A card that can fail to read shows a failed form ("Unavailable", a
    "Checked" time with an alert). Wait for the card's answer, then refuse the
    failed form: a read that failed must never pass.
-5. The guard tests refuse controls that save, send or agree, typing anywhere
-   but the search box, and any request a spec makes itself.
+5. The guard tests allow only the names and members they list, typing only
+   into the search box, and no literal or regex that names a control that
+   saves, sends or agrees. A new Playwright call means adding its name to
+   `SPEC_MEMBERS` there, in the same change, where review can see it.
+6. A spec is a file directly in `rows/`. The runner runs nothing else, and any
+   other file there fails the digest pin.
 
 ## Changing the runner
 
