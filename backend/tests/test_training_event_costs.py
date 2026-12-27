@@ -221,7 +221,7 @@ def test_when_who_pays_cannot_be_read_an_adult_riders_guardian_is_refused_the_es
     answers = [client.get(f"{ROOT}/{event['id']}/estimate", headers=h("guardian_tc")),
                client.put(f"{ROOT}/{event['id']}/budget", headers=h("guardian_tc"),
                           json={"request_id": "tc-18-out", "version": version, "rider_id": "r_teen", "max_cents": 1000})]
-    assert [(r.status_code, r.json()["detail"]) for r in answers] == [(503, rider_billing.UNREADABLE)] * 2
+    assert [(r.status_code, r.json().get("detail")) for r in answers] == [(503, rider_billing.UNREADABLE)] * 2
     assert list(db[tc.COSTS].find({})) == before
 
 
