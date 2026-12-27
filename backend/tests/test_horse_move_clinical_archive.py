@@ -138,10 +138,12 @@ def test_a_correction_written_after_its_row_was_archived_is_refused(world):
     row = world.vet_records.find_one({"id": "vet-1"}, {"_id": 0})
 
     async def correct(db):
-        return await cc._write(db, "vet_records", row, {"notes": "corrected"}, {"id": "entry-1"}, 0, "2026-12-27")
-    with pytest.raises(HTTPException) as refused:
-        _run(world, correct)
-    assert refused.value.status_code == 409
+        try:
+            await cc._write(db, "vet_records", row, {"notes": "corrected"}, {"id": "entry-1"}, 0, "2026-12-27")
+        except HTTPException as refused:
+            return refused.status_code
+        return "written"
+    assert _run(world, correct) == 409
     stored = world.vet_records.find_one({"id": "vet-1"})
     assert stored.get("notes") is None and not stored.get("corrections") and _archived(world, "vet_records", "vet-1")
 
