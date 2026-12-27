@@ -115,8 +115,8 @@ def test_the_amount_reaches_the_meal_every_horse_template_and_the_feedings_not_y
     now = iso(now_utc())
     upcoming = [t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now]
     assert upcoming and all(t["payload"]["hay_lbs"] == 5 for t in upcoming)
-    earlier = next(t for t in db.tasks.rows if t["id"] == "fed-earlier")
-    assert earlier["payload"]["hay_lbs"] is None
+    earlier = [t for t in db.tasks.rows if t["id"] == "fed-earlier"]
+    assert len(earlier) == 1 and earlier[0]["payload"]["hay_lbs"] is None
     assert [t for t in db.tasks.rows if t.get("template_id") == _template(db, "horse-2")["id"]
             and t["scheduled_at"] > now] == []   # a switched-off horse gets no feedings from this
     assert client.get("/api/horses/horse-1/feed").json()["meals"][0]["ration"] == "5 lb Timothy"
@@ -319,9 +319,9 @@ def test_a_save_that_stops_part_way_leaves_the_meal_not_set_and_marked_and_savin
     first = _add(client, hay_lbs=5)
 
     assert first.status_code == 409 and _message(first) == STALE
-    assert _meal(db)["hay_lbs"] is None and _meal(db)[MARK] == {"hay_lbs": 5}   # still "amount not set"
+    assert _meal(db)["hay_lbs"] is None and _meal(db).get(MARK) == {"hay_lbs": 5}   # still "amount not set"
     listed = client.get("/api/feed-templates").json()[0]
-    assert listed["hay_lbs"] is None and listed[MARK] == {"hay_lbs": 5}        # so the screen offers it again
+    assert listed["hay_lbs"] is None and listed.get(MARK) == {"hay_lbs": 5}        # so the screen offers it again
     assert [(r["outcome"], r["metadata"]["finished"], r["metadata"]["claimed"]) for r in rows] == [
         ("failed", False, True)]
 
@@ -331,7 +331,7 @@ def test_a_save_that_stops_part_way_leaves_the_meal_not_set_and_marked_and_savin
     assert again.status_code == 200, again.text
     assert _meal(db)["hay_lbs"] == 5 and MARK not in _meal(db)
     assert _template(db, "horse-1")["payload_defaults"]["hay_lbs"] == 5
-    assert rows[-1]["outcome"] == "success" and rows[-1]["metadata"]["finished"] is True
+    assert [(r["outcome"], r["metadata"]["finished"]) for r in rows[1:]] == [("success", True)]
 
     nothing = _add(client, hay_lbs=5)
 
@@ -343,7 +343,7 @@ def test_another_amount_while_a_save_is_carrying_one_is_refused(monkeypatch):
     db = _db(**{MARK: {"hay_lbs": 5}})
     response = _add(_client(MANAGER, db), hay_lbs=6)
     assert response.status_code == 409 and _message(response) == STALE
-    assert _meal(db)["hay_lbs"] is None and _meal(db)[MARK] == {"hay_lbs": 5}
+    assert _meal(db)["hay_lbs"] is None and _meal(db).get(MARK) == {"hay_lbs": 5}
 
 
 def test_a_feeding_a_person_changed_is_not_re_made_when_its_horse_keeps_its_own_amount(monkeypatch):
@@ -394,9 +394,9 @@ def test_a_feeding_moved_on_its_own_takes_the_amount_where_it_is(monkeypatch):
 
     assert response.status_code == 200, response.text
     assert response.json()["moved_feedings_filled"] == 1
-    kept = next(t for t in db.tasks.rows if t["id"] == moved["id"])
-    assert kept["payload"]["hay_lbs"] == 5
-    assert (kept["scheduled_at"], kept["occurrence_exception"]) == ("2099-01-01T15:30:00+00:00", True)
+    kept = [t for t in db.tasks.rows if t["id"] == moved["id"]]
+    assert len(kept) == 1 and kept[0]["payload"]["hay_lbs"] == 5
+    assert (kept[0]["scheduled_at"], kept[0]["occurrence_exception"]) == ("2099-01-01T15:30:00+00:00", True)
 
 
 def test_a_horse_template_whose_description_changed_while_this_save_was_reading_is_not_overwritten(monkeypatch):
@@ -474,3 +474,72 @@ def test_each_horse_template_it_fills_is_a_new_revision_when_revisions_are_kept(
 
     assert response.status_code == 200, response.text
     assert _template(db, "horse-1")["revision"] == 4
+
+
+def test_a_save_that_read_the_meal_before_another_save_marked_it_changes_nothing(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db(**{MARK: {"hay_lbs": 5}})   # marked by another save after this one read the meal
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    stored = db.feed_templates
+    read = stored.find_one
+
+    async def read_before_it_was_marked(query, projection=None, **options):
+        row = await read(query, projection, **options)
+        return {k: v for k, v in row.items() if k != MARK} if row else row
+    monkeypatch.setattr(stored, "find_one", read_before_it_was_marked)
+
+    response = _add(client, hay_lbs=6)
+
+    assert response.status_code == 409 and _message(response) == STALE
+    assert stored.rows[0].get(MARK) == {"hay_lbs": 5} and stored.rows[0]["hay_lbs"] is None
+    assert _template(db, "horse-1")["payload_defaults"]["hay_lbs"] is None
+
+
+def test_a_meal_whose_mark_changed_before_its_last_write_is_not_reported_as_saved(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    stored = db.feed_templates
+    write = stored.update_one
+    calls = []
+
+    async def changed_before_the_last(query, update, **options):
+        calls.append(update)
+        if len(calls) == 2:   # another save changed the mark between this save's first and last write
+            return type("R", (), {"matched_count": 0, "modified_count": 0})()
+        return await write(query, update, **options)
+    monkeypatch.setattr(stored, "update_one", changed_before_the_last)
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 409 and _message(response) == STALE
+    assert len(calls) == 2 and stored.rows[0]["hay_lbs"] is None
+
+
+def test_a_moved_feeding_changed_while_this_save_was_reading_it_keeps_its_change(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    now = iso(now_utc())
+    moved = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])[0]
+    moved.update({"occurrence_exception": True, "scheduled_at": "2099-01-01T15:30:00+00:00"})
+    stale = {**moved, "payload": dict(moved["payload"])}
+    moved["payload"] = {**moved["payload"], "hay_lbs": 9}   # set on that feeding after this save read it
+    tasks = db.tasks
+    find = tasks.find
+
+    def read_before_it_was_set(query=None, projection=None):
+        cursor = find(query, projection)
+        if (query or {}).get("occurrence_exception") is True:
+            cursor.rows = [stale]
+        return cursor
+    monkeypatch.setattr(tasks, "find", read_before_it_was_set)
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["moved_feedings_filled"] == 0
+    kept = [t for t in tasks.rows if t["id"] == moved["id"]]
+    assert len(kept) == 1 and kept[0]["payload"]["hay_lbs"] == 9
