@@ -44,7 +44,7 @@ beforeEach(() => {
 async function openForm() {
   render(<MemoryRouter><ServiceOpenings /></MemoryRouter>);
   fireEvent.click(await screen.findByRole("button", { name: "View inquiries for " + opening.label }));
-  fireEvent.click(await screen.findByRole("button", { name: "Record inquiry" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Record Inquiry" }));
 }
 
 const type = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
@@ -61,7 +61,7 @@ test("the form sends every field as the route took it", async () => {
   type("Wanted until (optional)", sent.full.desired_end);
   type("Needs (optional)", sent.full.needs);
   type("Priority", sent.full.priority);
-  fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Inquiry" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post).toHaveBeenCalledWith(detailUrl + "/interests", sent.full, scope);
   expect(await screen.findByText("Inquiry recorded.")).toBeInTheDocument();
@@ -73,7 +73,7 @@ test("a name alone sends the name and the normal priority, and no empty field", 
   await openForm();
   type("Contact name", "  " + sent.name_only.contact_name + "  ");
   type("Needs (optional)", "   ");
-  fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Inquiry" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][1]).toEqual(sent.name_only);
 });
@@ -97,7 +97,7 @@ test("without the horse and rider lists there is no picker and no name, and the 
   fireEvent.click(await screen.findByRole("button", { name: "View inquiries for " + opening.label }));
   expect(await screen.findByText(sent.full.contact_name)).toBeInTheDocument();
   expect(screen.getByText("inquiry@example.invalid · Wanted May 1, 2030 to Aug 1, 2030 · High priority")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Record inquiry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Record Inquiry" }));
   expect(screen.queryByLabelText("Horse (optional)")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Rider (optional)")).not.toBeInTheDocument();
   expect(screen.getByLabelText("Contact name")).toBeInTheDocument();
@@ -123,7 +123,7 @@ test("an end before the start is stopped on the screen, and nothing is sent", as
   type("Contact name", sent.name_only.contact_name);
   type("Wanted from (optional)", "2030-08-01");
   type("Wanted until (optional)", "2030-05-01");
-  fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Inquiry" }));
   expect(await screen.findByText("The end date can't be before the start date.")).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
   expect(screen.getByLabelText("Contact name")).toHaveValue(sent.name_only.contact_name);
@@ -135,10 +135,10 @@ test("a refusal (422) keeps the form as it was and asks to check the inquiry", a
   await openForm();
   type("Contact name", sent.name_only.contact_name);
   type("Needs (optional)", sent.full.needs);
-  fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Inquiry" }));
   expect(await screen.findByText("Check the inquiry and try again.")).toBeInTheDocument();
   expect(screen.getByLabelText("Needs (optional)")).toHaveValue(sent.full.needs);
-  expect(screen.getByRole("button", { name: "Save inquiry" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Save Inquiry" })).toBeEnabled();
 });
 
 test("a saved inquiry takes its place in the queue's order: a high priority goes above a normal one recorded before it",
@@ -151,7 +151,7 @@ test("a saved inquiry takes its place in the queue's order: a high priority goes
     await openForm();
     type("Contact name", sent.full.contact_name);
     type("Priority", sent.full.priority);
-    fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Inquiry" }));
     expect(await screen.findByText("Inquiry recorded.")).toBeInTheDocument();
     expect(queueNames()).toEqual([sent.full.contact_name, sent.name_only.contact_name]);
   });
@@ -165,7 +165,7 @@ test("a saved normal inquiry goes after the waiting high and normal ones, not at
   api.post.mockResolvedValue({ data: saved });
   await openForm();
   type("Contact name", saved.contact_name);
-  fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Inquiry" }));
   expect(await screen.findByText("Inquiry recorded.")).toBeInTheDocument();
   expect(queueNames()).toEqual([sent.full.contact_name, sent.name_only.contact_name, saved.contact_name]);
 });
@@ -194,10 +194,10 @@ test.each([
     type("Contact name", sent.name_only.contact_name);
     type(label, picked);
     type("Needs (optional)", sent.full.needs);
-    fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Inquiry" }));
     expect(await screen.findByText(words)).toBeInTheDocument();
     expect(screen.getByLabelText("Needs (optional)")).toHaveValue(sent.full.needs);
-    expect(screen.getByRole("button", { name: "Save inquiry" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Save Inquiry" })).toBeEnabled();
     if (pickerStays) {
       const picker = screen.getByLabelText(label);
       expect(picker).toHaveValue("");
@@ -208,7 +208,7 @@ test.each([
     }
     expect(screen.queryByText("This opening is unavailable.")).not.toBeInTheDocument();
     // Saving again sends the inquiry without it, and with everything else as typed.
-    fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Inquiry" }));
     expect(await screen.findByText("Inquiry recorded.")).toBeInTheDocument();
     expect(api.post).toHaveBeenCalledTimes(2);
     expect(api.post.mock.calls[1][1]).toEqual({ ...sent.name_only, needs: sent.full.needs });

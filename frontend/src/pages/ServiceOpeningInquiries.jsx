@@ -152,7 +152,7 @@ export default function ServiceOpeningInquiries({ opening, onWritingChange }) {
   if (locked) return <p role="alert">This opening is unavailable.</p>;
   return (
     <section className="mt-4 grid gap-3 border-t border-equine-hairline pt-4" aria-label={"Inquiries for " + opening.label}>
-      <h3 className="font-serif text-lg text-equine-ink">Waiting inquiries</h3>
+      <h3 className="font-serif text-lg text-equine-ink">Waiting Inquiries</h3>
       {phase === "loading" && <p role="status">Loading inquiries…</p>}
       {alert && <p role="alert">{alert}</p>}
       {notice && <p role="status">{notice}</p>}
@@ -220,7 +220,7 @@ export default function ServiceOpeningInquiries({ opening, onWritingChange }) {
             </select>
           </label>
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className="btn-primary" disabled={phase !== "ready" || !draft.contact_name.trim()}>Save inquiry</button>
+            <button type="submit" className="btn-primary" disabled={phase !== "ready" || !draft.contact_name.trim()}>Save Inquiry</button>
             <button type="button" className="btn-secondary" disabled={phase === "saving"}
               onClick={() => { setDraft(null); setAlert(""); }}>Cancel</button>
           </div>
@@ -229,9 +229,9 @@ export default function ServiceOpeningInquiries({ opening, onWritingChange }) {
         <div className="flex flex-wrap gap-2">
           {open && (phase === "ready" || phase === "uncertain") && (
             <button type="button" className="btn-primary" disabled={phase !== "ready"}
-              onClick={() => { setDraft(EMPTY); setNotice(""); }}>Record inquiry</button>
+              onClick={() => { setDraft(EMPTY); setNotice(""); }}>Record Inquiry</button>
           )}
-          <button type="button" className="btn-secondary" onClick={load} disabled={phase === "loading"}>Refresh inquiries</button>
+          <button type="button" className="btn-secondary" onClick={load} disabled={phase === "loading"}>Refresh Inquiries</button>
         </div>
       )}
     </section>
