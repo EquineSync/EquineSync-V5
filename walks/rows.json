@@ -5,6 +5,38 @@
       "person": "SIGNED_OUT",
       "title": "The runner reaches staging: the sign-in page shows its form, signed out",
       "evidence": false
+    },
+    {
+      "row": "FF-01-R003",
+      "person": "BARN_MANAGER",
+      "title": "Operating center source cards: Home shows Today first, readiness with sources and as-of times, no ready claim",
+      "evidence": true
+    },
+    {
+      "row": "FF-21-R007",
+      "person": "BARN_MANAGER",
+      "title": "Reminders, optional help and escalation: Care Notices shows each notice's kind, status, recipients and channels",
+      "evidence": true
+    },
+    {
+      "row": "FF-32-R001",
+      "person": "BARN_MANAGER",
+      "leg": "1 of 2",
+      "title": "Reuse the completed invoice core: the manager's invoice totals and breakdown print every amount with cents",
+      "evidence": true
+    },
+    {
+      "row": "FF-01-R004",
+      "person": "GROOM",
+      "leg": "1 of 3",
+      "title": "Search without leaks: a groom's search offers no owners or riders, says when nothing matches, shows at most eight results and keeps them after Back",
+      "evidence": true
+    },
+    {
+      "row": "FF-01-R010",
+      "person": "GROOM",
+      "title": "Error and stale-route behaviour: a failed horse read offers Try again; unknown horses, addresses and other roles' pages never show another role's screen",
+      "evidence": true
     }
   ]
 }
