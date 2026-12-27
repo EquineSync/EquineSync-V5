@@ -2731,19 +2731,31 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
             late = _fr.landed_late(body.get("queued_at"), existing.get("amended_at"))
         own_earlier = (existing.get("amended_by_user_id") == user.get("id")
                        and _fr.made_no_later(existing.get("last_amend_made_at"), body.get("queued_at")))
-        if late and not own_earlier:
+        async def _hold(check):
             conflict = await _fr.open_sync_conflict(
-                db, kind="daily_check_amend", barn_id=horse["barn_id"], horse_id=horse_id, existing=existing,
+                db, kind="daily_check_amend", barn_id=horse["barn_id"], horse_id=horse_id, existing=check,
                 incoming={k: body[k] for k in _CHECK_PATCH_WRITABLE if k in body},
                 client_write_id=client_write_id, queued_at=body.get("queued_at"), user=user,
                 compare_keys=[k for k in ("status", "notes", "payload") if k in body],
-                item_label=existing.get("check_type"),
+                item_label=check.get("check_type"),
             )
             return JSONResponse(status_code=202, content=_fr.conflict_response(conflict))
+
+        if late and not own_earlier:
+            return await _hold(existing)
+        queued = _fr.is_queued_write(body)
+        # A queued change is written only over the check it was judged against.
         written = await _write_check_amendment(horse, existing, body, user, author_id=user.get("id"),
-                                               made_at=body.get("queued_at") if _fr.is_queued_write(body) else None)
+                                               made_at=body.get("queued_at") if queued else None,
+                                               expect_amended_at=existing.get("amended_at") if queued else _ANY_VERSION)
         if written is None:
-            return {"ok": True, "duplicate": True}
+            fresh = await db.horse_daily_check_logs.find_one({"id": check_id, "barn_id": horse["barn_id"]}, {"_id": 0})
+            if not queued or (fresh and client_write_id in (fresh.get("applied_amend_client_write_ids") or [])):
+                return {"ok": True, "duplicate": True}
+            if not fresh:
+                raise HTTPException(404, "Daily check not found.")
+            # Edited while this change was being saved: it never saw that edit, so it is held for review.
+            return await _hold(fresh)
         if late:
             await _fr.record_late_write(
                 db, record="daily_check", barn_id=horse["barn_id"], resource_id=check_id, user=user,
@@ -2789,11 +2801,12 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
         updates["amended_by_user_id"] = user.get("id") if reviewed else author_id
         updates["last_amend_made_at"] = updates["amended_at"] if reviewed else made_at
         # The latest change each person has on the check, by when they made it (never moved back), so an older held
-        # change of theirs is not applied over it whoever edited since.
-        marks = dict(existing.get("amend_made_at_by") or {})
-        if isinstance(author_id, str) and author_id and not _fr.landed_late(made_at, marks.get(author_id)):
-            marks[author_id] = made_at
-        updates["amend_made_at_by"] = marks
+        # change of theirs is not applied over it whoever edited since. One field per person: a concurrent write by
+        # someone else keeps its own mark.
+        mark = {}
+        if isinstance(author_id, str) and author_id and "." not in author_id and not author_id.startswith("$") \
+                and not _fr.landed_late(made_at, (existing.get("amend_made_at_by") or {}).get(author_id)):
+            mark[f"amend_made_at_by.{author_id}"] = made_at
         where = {"id": check_id}
         if expect_amended_at is not _ANY_VERSION:
             where["amended_at"] = expect_amended_at   # null also matches a check never amended
@@ -2808,12 +2821,12 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
                 applied.insert(0, legacy)   # a row from before the list keeps its last id
             written = await db.horse_daily_check_logs.update_one(
                 {**where, "applied_amend_client_write_ids": {"$ne": client_write_id}},
-                {"$set": updates, "$push": {"applied_amend_client_write_ids": {"$each": applied, "$slice": -50}}},
+                {"$set": {**updates, **mark}, "$push": {"applied_amend_client_write_ids": {"$each": applied, "$slice": -50}}},
             )
             if not written.modified_count:
                 return None
         else:
-            written = await db.horse_daily_check_logs.update_one(where, {"$set": updates})
+            written = await db.horse_daily_check_logs.update_one(where, {"$set": {**updates, **mark}})
             if expect_amended_at is not _ANY_VERSION and not written.modified_count:
                 return None
         sensitivity = "operational" if existing.get("check_type") == "feed" else "staff_only"
@@ -2843,8 +2856,15 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
             raise HTTPException(404, "Daily check not found.")
         horse = await _load_horse_or_404(current["horse_id"], user)
         await _refuse_merged(horse, user)
-        # Edited after the hold: the reviewer chose without seeing that edit.
         held_version = conflict.get("existing_amended_at")
+        held_id = conflict.get("incoming_client_write_id")
+        if held_id and held_id in (current.get("applied_amend_client_write_ids") or []):
+            # Already on the check: an Apply that wrote it but did not finish, or a concurrent one. Finish it.
+            await _mint_alert_for_check(horse, current)   # dedupes on the check
+            if current.get("last_amend_client_write_id") == held_id:   # nothing written since
+                await _carry_siblings(conflict, held_version, current.get("amended_at"))
+            return current["id"]
+        # Edited after the hold: the reviewer chose without seeing that edit.
         if (current.get("amended_at") or None) != (held_version or None):
             raise HTTPException(409, _EDITED_SINCE_HOLD)
         # Older than a change of the same person's already on the check: applying it would put back their older values.
@@ -2861,7 +2881,18 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
             again = await db.horse_daily_check_logs.find_one({"id": current["id"]}, {"_id": 0})
             if incoming["client_write_id"] not in ((again or {}).get("applied_amend_client_write_ids") or []):
                 raise HTTPException(409, _EDITED_SINCE_HOLD)
+            return current["id"]
+        await _carry_siblings(conflict, held_version, written["amended_at"])
         return current["id"]
+
+    async def _carry_siblings(conflict, held_version, new_version):
+        """The reviewer has seen the change they applied: other changes held on the check at the same version move to
+        the new one, so applying one does not shut the rest out. The same person's older change is still refused."""
+        await db[_fr.SYNC_CONFLICTS].update_many(
+            {"kind": "daily_check_amend", "status": "open", "barn_id": conflict["barn_id"],
+             "existing_id": conflict.get("existing_id"), "existing_amended_at": held_version,
+             "id": {"$ne": conflict["id"]}},
+            {"$set": {"existing_amended_at": new_version}})
 
     _EDITED_SINCE_HOLD = "This check was edited after this change was held, so it cannot be applied. Choose Keep Existing."
 

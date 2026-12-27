@@ -267,6 +267,59 @@ def test_a_late_change_to_a_check_amended_before_this_change_is_held(client, wor
     assert db.horse_daily_check_logs.find_one({"id": check_id})["notes"] == "amended earlier"
 
 
+def test_two_held_changes_can_both_be_applied_oldest_first(client, world):
+    """The reviewer has seen the change they applied, so the next change held on the check is not shut out by it."""
+    db = world["db"]
+    check_id, url = _check(client, world)
+    _manager_edits(client, world, url)
+    older = _late_change(notes="made first", queued_at=_iso(_now() - timedelta(minutes=60)))
+    newer = _late_change(notes="made second", queued_at=_iso(_now() - timedelta(minutes=30)))
+    held = [client.patch(url, json=body, headers=world["groom"]) for body in (older, newer)]
+    assert [h.status_code for h in held] == [202, 202], [h.text for h in held]
+    for answer in held:
+        applied = client.post(f"/api/sync-conflicts/{answer.json()['sync_conflict_id']}/resolve",
+                              json={"decision": "write_incoming"}, headers=world["mgr"])
+        assert applied.status_code == 200, applied.text
+    assert db.horse_daily_check_logs.find_one({"id": check_id})["notes"] == "made second"
+
+
+def test_an_apply_that_wrote_the_check_but_did_not_finish_is_finished_on_retry(client, world):
+    """The check carries the change (its id applied) but the alert was never minted and the row is still open."""
+    db = world["db"]
+    check_id, url, body, answer = _held(client, world)
+    db.horse_daily_check_logs.update_one({"id": check_id}, {
+        "$set": {"status": "needs_attention", "notes": "bucket cracked", "payload.water.bucket_ok": False,
+                 "amended_at": _iso(_now()), "last_amend_client_write_id": body["client_write_id"],
+                 "amended_by_user_id": world["mgr_id"]},
+        "$push": {"applied_amend_client_write_ids": body["client_write_id"]}})
+    assert db.horse_ledger_alerts.count_documents({"source_check_id": check_id}) == 0
+    applied = client.post(f"/api/sync-conflicts/{answer['sync_conflict_id']}/resolve",
+                          json={"decision": "write_incoming"}, headers=world["mgr"])
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["written_id"] == check_id
+    alert = db.horse_ledger_alerts.find_one({"source_check_id": check_id}, {"_id": 0})
+    assert alert and "water.bucket_ok=false" in alert["triggers"]
+    assert db.sync_conflicts.find_one({"id": answer["sync_conflict_id"]})["status"] == "resolved"
+
+
+def test_a_change_saved_while_someone_else_edits_the_check_is_held(client, world, monkeypatch):
+    """The manager's edit lands after the groom's change was judged and before it is written."""
+    from core import field_reliability as fr
+    db = world["db"]
+    check_id, url = _check(client, world)
+    original = fr.held_repeat
+
+    async def edit_meanwhile(*args, **kwargs):
+        db.horse_daily_check_logs.update_one({"id": check_id}, {"$set": {"notes": "edited meanwhile",
+                                                                         "amended_at": _iso(_now())}})
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(fr, "held_repeat", edit_meanwhile)
+    held = client.patch(url, json=_late_change(queued_at=_iso(_now())), headers=world["groom"])
+    assert held.status_code == 202, held.text
+    assert held.json()["kind"] == "daily_check_amend"
+    assert db.horse_daily_check_logs.find_one({"id": check_id})["notes"] == "edited meanwhile"
+
+
 def test_both_were_real_is_not_a_decision_for_a_change(client, world):
     db = world["db"]
     check_id, url, body, answer = _held(client, world)
