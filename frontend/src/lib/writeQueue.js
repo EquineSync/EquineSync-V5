@@ -46,8 +46,8 @@
  */
 import { api } from "./api";
 import { registerRecoveryLifecycle } from "./recoveryLifecycle";
-import { TaskCompletionProtection, minimalBody, protectedKind, protectedTaskAction, storedDailyCheckIds, unsavedFor,
-  UNSAVED_TASK } from "./taskCompletionProtection";
+import { TaskCompletionProtection, barnQueueKind, minimalBody, protectedKind, protectedTaskAction, storedDailyCheckIds,
+  unsavedFor, UNSAVED_TASK } from "./taskCompletionProtection";
 import { TERMS_HOLD_REFUSAL, TERMS_HOLD_WAITING, isTermsHoldRefusal } from "./termsHold";
 
 const MAX_TASK_AGE = 14 * 24 * 60 * 60 * 1000;
@@ -115,6 +115,13 @@ export const prepareTaskCompletions = async tasks => {
 // before its ordinary bulk component can be committed in the active scope.
 // FF-39-R003: the daily-check form asks for its horse's key while it is open online, so a check recorded after the
 // connection drops can still be stored encrypted. One that gets no key is asked for again by the save itself.
+// FF-39-R003: a screen that queues a barn's incident reports or bulk completions asks for that key while it can.
+export const prepareQueueKey = async kind => {
+  const context = currentContext;
+  if (!context || !barnQueueKind(kind)) return;
+  try { await context.protection.keyFor(kind, context.barnId); } catch { /* the save reports not saved if still unavailable */ }
+};
+
 export const prepareDailyCheckKey = async horseId => {
   const context = currentContext;
   if (!context || !horseId) return;
@@ -513,8 +520,10 @@ export const retired = (id) => {
  * enqueue(kind, {method, path, body, meta}) → item id. `client_write_id` and
  * `queued_at` are stamped onto the body unless the caller already set the id.
  */
-export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) => {
+export const enqueue = (kind, { method = "post", path, body = {}, meta: given = {} }) => {
   if (!WRITE_KINDS.includes(kind)) throw new Error(`writeQueue: unknown kind ${kind}`);
+  // FF-39-R003: a barn's queue (an incident report, a bulk completion) is keyed by the barn this queue belongs to.
+  const meta = barnQueueKind(kind) ? { ...given, barn_id: currentContext?.barnId } : given;
   const client_write_id = body.client_write_id || body.client_completion_id || newClientWriteId();
   const stamped = kind.startsWith("task_")
     ? body

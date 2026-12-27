@@ -5,9 +5,14 @@ import {isTermsHoldRefusal} from "./termsHold";
 const ADAPTER = "care_editor_task_completion_queue";
 // FF-39-R003: the key a queued daily check or amendment is stored under, one per horse and person.
 const DAILY_CHECK_ADAPTER = "care_editor_daily_check_queue";
+// FF-39-R003: the keys a queued incident report and bulk completion are stored under, one per barn and person each.
+const INCIDENT_ADAPTER = "care_editor_incident_queue";
+const BULK_ADAPTER = "care_editor_bulk_completion_queue";
 const SOURCE = "everyday-editor:v1";
 export const UNSAVED_TASK = "This task outcome was not saved. Keep the form open and try again.";
 export const UNSAVED_DAILY_CHECK = "This daily check was not saved. Keep the form open and try again.";
+export const UNSAVED_INCIDENT = "This incident report was not saved and is not kept on this device. Keep the form open and try again.";
+export const UNSAVED_TASKS = "These task outcomes were not saved. Keep the form open and try again.";
 const protectedActions = new Map([
   ["task_complete", {path: "complete", purpose: "queued_task_completion"}],
   ["task_skip", {path: "skip", purpose: "queued_task_skip"}],
@@ -27,7 +32,14 @@ const protectedKinds = new Map([
   ["daily_check_amend", {adapter: DAILY_CHECK_ADAPTER, purpose: "queued_daily_check_amendment", subject: "horse_id",
     ids: ["horse_id", "check_id"], bound: ["check_id"], id: "client_write_id", method: "patch",
     path: item => `${checkPath(item)}/${item.meta.check_id}`, unsaved: UNSAVED_DAILY_CHECK, label: true}],
+  // A barn's queue: its subject is the barn the queue belongs to (writeQueue stamps it), never anything entered.
+  ["incident", {adapter: INCIDENT_ADAPTER, purpose: "queued_incident_report", subject: "barn_id", ids: ["barn_id"],
+    id: "client_write_id", method: "post", path: () => "/incidents", unsaved: UNSAVED_INCIDENT, label: true}],
+  ["task_bulk_complete", {adapter: BULK_ADAPTER, purpose: "queued_bulk_completion", subject: "barn_id",
+    ids: ["barn_id", "task_ids"], bound: ["task_ids"], id: "client_completion_id", method: "post",
+    path: () => "/tasks/bulk-complete", unsaved: UNSAVED_TASKS}],
 ]);
+export const barnQueueKind = kind => protectedKinds.get(kind)?.subject === "barn_id";
 export const protectedKind = kind => protectedKinds.get(kind);
 export const unsavedFor = kind => protectedKind(kind)?.unsaved || UNSAVED_TASK;
 // A daily check stored before the queue encrypted it names its horse and check in its path alone.
@@ -130,8 +142,40 @@ export function minimalDailyCheckBody(body, kind) {
   }
   return result;
 }
-export const minimalBody = item => (protectedTaskAction(item.kind)
-  ? minimalTaskBody(item.body, item.meta.task_id, item.kind) : minimalDailyCheckBody(item.body, item.kind));
+// FF-39-R003: the incident route's fields (routes/operations.py IncidentIn) and the two kinds' facts the Incidents
+// screen sends; and the bulk route's (task_engine.py BulkCompleteBody) as the Today board sends them.
+const INCIDENT_FIELDS = ["horse_id", "type", "title", "description", "severity", "occurred_at", "follow_up", "lesson_id",
+  "client_write_id", "queued_at"];
+const INCIDENT_FACTS = {medication_error: ["medication_name", "dose_given", "dose_expected", "route"],
+  loose_horse: ["last_seen_location", "containment"]};
+const BULK_ITEM_FIELDS = ["task_id", "client_completion_id", "completed_at", "outcome", "notes"];
+// A field left empty is never sent (JSON leaves it out), so it is left out here too.
+const defined = object => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
+export function minimalIncidentBody(body) {
+  const result = entered(defined(body || {}), INCIDENT_FIELDS, Object.keys(INCIDENT_FACTS));
+  for (const [section, fields] of Object.entries(INCIDENT_FACTS)) {
+    if (body[section] === undefined) continue;
+    if (body[section] === null) { result[section] = null; continue; }
+    if (typeof body[section] !== "object" || Array.isArray(body[section])) throw unavailable();
+    result[section] = entered(defined(body[section]), fields);
+  }
+  return result;
+}
+export function minimalBulkBody(body, taskIds) {
+  const result = entered(defined(body || {}), ["client_completion_id", "shared_note"], ["items"]);
+  if (!Array.isArray(body.items) || !Array.isArray(taskIds) || !body.items.length || body.items.length !== taskIds.length) {
+    throw unavailable();
+  }
+  result.items = body.items.map((row, index) => {
+    if (!row || typeof row !== "object" || Array.isArray(row) || row.task_id !== taskIds[index]) throw unavailable();
+    return entered(defined(row), BULK_ITEM_FIELDS);
+  });
+  return result;
+}
+export const minimalBody = item => (protectedTaskAction(item.kind) ? minimalTaskBody(item.body, item.meta.task_id, item.kind)
+  : item.kind === "incident" ? minimalIncidentBody(item.body)
+    : item.kind === "task_bulk_complete" ? minimalBulkBody(item.body, item.meta.task_ids)
+      : minimalDailyCheckBody(item.body, item.kind));
 
 export class TaskCompletionProtection {
   constructor(userId, barnId) {
