@@ -120,8 +120,8 @@ export default function Login() {
         <div className="w-full min-w-0 max-w-md [overflow-wrap:anywhere]">
           <div className="es-logo-frame lg:hidden mb-10 [&_.es-tagline]:whitespace-nowrap"><Logo /></div>
           <div className="label-eyebrow mb-4">Sign In</div>
-          <h1 className="es-page-title text-equine-ivory">Welcome Back</h1>
-          <p className="es-body mt-3 text-equine-silver">Access your stable operations dashboard.</p>
+          <h1 className="es-page-title text-equine-ink">Welcome Back</h1>
+          <p className="es-body mt-3 text-equine-inkMuted">Access your stable operations dashboard.</p>
 
           <form onSubmit={submit} className="mt-8 space-y-5" data-testid="login-form">
             <div>
@@ -145,7 +145,7 @@ export default function Login() {
                   onClick={() => { setForgotEmail(email); setShowForgot((v) => !v); setForgotSent(false); setForgotError(""); }}
                   disabled={forgotLoading}
                   data-testid="forgot-password-link"
-                  className="es-label text-equine-silver hover:text-equine-ivory transition-colors"
+                  className="es-label text-equine-inkMuted hover:text-equine-ink transition-colors"
                 >
                   Forgot Your Password?
                 </button>
@@ -164,7 +164,7 @@ export default function Login() {
           {showForgot && (
             <div className="mt-5 p-4 rounded-xl border border-equine-graphite/40 bg-equine-soft/40" data-testid="forgot-panel">
               {forgotSent ? (
-                <p className="es-body text-equine-silver" data-testid="forgot-sent">
+                <p className="es-body text-equine-inkMuted" data-testid="forgot-sent">
                   Request accepted. If an account exists for that email, check your inbox for password reset instructions.{forgotLinkNote}
                 </p>
               ) : (
@@ -174,7 +174,7 @@ export default function Login() {
                     type="email" value={forgotEmail} onChange={(e) => setForgotEmail(e.target.value)}
                     disabled={forgotLoading}
                     required placeholder="you@your-domain.com" id="forgot-email" data-testid="forgot-email"
-                    className="input-field min-w-0 placeholder:text-equine-silver"
+                    className="input-field min-w-0 placeholder:text-equine-inkMuted"
                   />
                   {forgotError && <p role="alert" className="es-label text-equine-clay">{forgotError}</p>}
                   <button
@@ -190,7 +190,7 @@ export default function Login() {
 
           <div className="mt-10 pt-6 border-t border-equine-hairline">
             <div className="label-eyebrow mb-3">New to <span className="normal-case">EquineSync</span>?</div>
-            <p className="es-body text-equine-silver leading-relaxed">
+            <p className="es-body text-equine-inkMuted leading-relaxed">
               Choose the path that fits you, then create your username and password with the critical setup details for your account.
             </p>
             <Link

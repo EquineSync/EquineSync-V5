@@ -3,11 +3,7 @@
   "name": 1
  },
  "components/AccountShell.jsx": {
-  "white": 1,
   "name": 6
- },
- "components/AcknowledgementPane.jsx": {
-  "white": 2
  },
  "components/AppShell.jsx": {
   "name": 5
@@ -17,9 +13,6 @@
  },
  "components/DelegationCard.jsx": {
   "name": 5
- },
- "components/DocuSignSendAction.jsx": {
-  "white": 1
  },
  "components/ExpenseArchiveSheet.jsx": {
   "name": 1
@@ -84,10 +77,7 @@
  },
  "components/RiderBirthdatePrompt.jsx": {
   "white": 1,
-  "name": 2
- },
- "components/SentAgreementText.jsx": {
-  "white": 2
+  "name": 1
  },
  "components/dashboard/AssignedToYouCard.jsx": {
   "name": 2
@@ -113,31 +103,16 @@
  "components/onboarding/BarnStep.jsx": {
   "name": 2
  },
- "components/onboarding/CrudStep.jsx": {
-  "name": 1
- },
  "components/onboarding/FormPrimitives.jsx": {
-  "name": 5
+  "name": 1
  },
  "components/onboarding/RecordsStep.jsx": {
   "name": 3
- },
- "components/onboarding/ReviewStep.jsx": {
-  "name": 3
- },
- "components/onboarding/SetupCompletePanel.jsx": {
-  "name": 1
- },
- "features/dashboards/PersonalDashboard.jsx": {
-  "white": 1
  },
  "lib/photoPrepare.js": {
   "hex": 1
  },
  "lib/siteButtons.js": {
-  "name": 4
- },
- "pages/AcceptInvite.jsx": {
   "name": 4
  },
  "pages/CareInstructionReviews.jsx": {
@@ -147,11 +122,7 @@
   "name": 12
  },
  "pages/Enrollment.jsx": {
-  "white": 3,
   "name": 7
- },
- "pages/FormsSignatures.jsx": {
-  "name": 1
  },
  "pages/HorseMoves.jsx": {
   "name": 6
@@ -172,9 +143,6 @@
  "pages/Lessons.jsx": {
   "white": 4,
   "name": 17
- },
- "pages/Login.jsx": {
-  "name": 7
  },
  "pages/MobileReadiness.jsx": {
   "white": 9
@@ -212,8 +180,7 @@
   "hex": 2
  },
  "pages/RoleIntake.jsx": {
-  "white": 9,
-  "name": 25
+  "white": 9
  },
  "pages/RolePage.jsx": {
   "white": 2,
@@ -232,9 +199,6 @@
  },
  "pages/Training.jsx": {
   "white": 1
- },
- "pages/Waitlist.jsx": {
-  "name": 1
  },
  "pages/WeightTrends.jsx": {
   "hex": 4

@@ -153,14 +153,14 @@ export default function AcknowledgementPane({ doc, onDecided }) {
         {open ? "Hide the Acknowledgement" : "Read the Acknowledgement"}
       </button>
       <div id={regionId} role="region" hidden={!open} aria-label={`Acknowledgement: ${doc.display_name || "Acknowledgement"}`}
-        className="rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-3">
+        className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-3 space-y-3">
         {loading && <div className="text-sm text-equine-ink">Loading the acknowledgement…</div>}
         {error && <div role="alert" className="text-sm text-equine-clay">{error}</div>}
         {text && (
           <>
             <h3 className="font-medium text-equine-ink text-[15px]">Version {text.version}</h3>
             <div tabIndex={0} aria-label="Acknowledgement text"
-              className="whitespace-pre-wrap break-words max-h-96 overflow-y-auto rounded-md border border-equine-hairline bg-white p-3 text-[15px] leading-relaxed text-equine-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
+              className="whitespace-pre-wrap break-words max-h-96 overflow-y-auto rounded-md border border-equine-hairline bg-equine-surface p-3 text-[15px] leading-relaxed text-equine-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
               {text.text}
             </div>
             <div className="text-sm text-equine-ink">
