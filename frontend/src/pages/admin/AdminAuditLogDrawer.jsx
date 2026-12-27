@@ -67,7 +67,7 @@ function AuditContext({ context, invalid }) {
         {before && <ContextLine label="Before:" testId="admin-audit-context-before">{referenceText(before)}</ContextLine>}
         {after && <ContextLine label="After:" testId="admin-audit-context-after">{referenceText(after)}</ContextLine>}
         {context?.correlation_id && (
-          <ContextLine label="Correlation id:" testId="admin-audit-context-correlation">
+          <ContextLine label="Correlation ID:" testId="admin-audit-context-correlation">
             <span className="font-mono">{context.correlation_id}</span>
           </ContextLine>
         )}
