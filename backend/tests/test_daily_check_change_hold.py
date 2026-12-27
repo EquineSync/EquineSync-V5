@@ -156,6 +156,11 @@ def test_keep_existing_leaves_the_check_and_the_replay_gets_a_final_answer(clien
     assert again.json()["detail"]["code"] == "sync_conflict_resolved"
     assert again.json()["detail"]["message"] == ("Staff reviewed this change and kept the check as it was; the change "
                                                  "was not applied.")
+    # Someone else presenting the held id after the review learns nothing of it.
+    other, _ = _staff(client, db, world["bid"], "barn_manager")
+    refused = client.patch(url, json=body, headers=other)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "client_write_id_in_use", refused.text
+    assert answer["sync_conflict_id"] not in refused.text
 
 
 def test_apply_this_change_writes_it_through_the_ledger_with_its_alert(client, world):
@@ -169,8 +174,8 @@ def test_apply_this_change_writes_it_through_the_ledger_with_its_alert(client, w
     row = db.horse_daily_check_logs.find_one({"id": check_id}, {"_id": 0})
     assert row["status"] == "needs_attention" and row["notes"] == "bucket cracked"
     assert row["payload"]["water"] == {"bucket_ok": False}
-    assert body["client_write_id"] in row["applied_amend_client_write_ids"]
-    assert row["last_reviewed_amended_at"] == row["amended_at"]   # the version this Apply wrote
+    assert body["client_write_id"] in (row.get("applied_amend_client_write_ids") or [])
+    assert row.get("last_reviewed_amended_at") == row["amended_at"]   # the version this Apply wrote
     # The ledger's own amendment path ran: its audit row and the alert the change calls for.
     assert db.horse_ledger_audit.count_documents({"horse_id": world["hid"], "section": "daily_checks"}) == audits + 1
     assert db.horse_ledger_audit.find_one({"id": f"hla_{answer['sync_conflict_id']}"})   # one row per applied change
