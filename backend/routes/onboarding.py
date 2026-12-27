@@ -1108,7 +1108,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     commands.register_command(router, db=db, get_current_user=get_current_user, action="barn", model=BarnSettings,
                               execute=save_barn, preflight=check_barn,
                               data_fields={"name", "facility_type", "disciplines", "address", "timezone", "contact_email", "contact_phone", "logo_url"})
-    for action, model, callback in (("locations", LocationIn, create_location), ("inventory", InventoryIn, create_inventory)):
+    for action, model, callback in (("locations", LocationIn, create_location),
+                                    ("inventory", InventoryIn, create_inventory)):
         commands.register_command(router, db=db, get_current_user=get_current_user, action=action, model=model,
                                   execute=commands.legacy_execute(callback))
 
@@ -1120,8 +1121,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         if refusal:   # refused before the command claims a receipt, so the editor keeps the form and can correct it
             raise HTTPException(422, refusal)
 
-    commands.register_command(router, db=db, get_current_user=get_current_user, action="feed_templates", model=FeedTemplateIn,
-                              execute=commands.legacy_execute(create_feed_template), preflight=check_feed_template)
+    commands.register_command(router, db=db, get_current_user=get_current_user, action="feed_templates",
+                              model=FeedTemplateIn, execute=commands.legacy_execute(create_feed_template),
+                              preflight=check_feed_template)
 
     def csv_preflight(expected_kind):
         async def check(body, user, source_version):

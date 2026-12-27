@@ -6,16 +6,20 @@ collections, so it needs no Mongo.
 """
 from __future__ import annotations
 
+import asyncio
 import os
+from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
 os.environ.setdefault("MONGO_URL", "mongodb" + "://127.0.0.1:27017/?serverSelectionTimeoutMS=3000")
 os.environ.setdefault("DB_NAME", "test_database")
 
+from core import care_instruction_versions as w1  # noqa: E402
 from core.feed_schedule import ration_text, set_amount  # noqa: E402
 from routes.onboarding import FeedTemplateIn  # noqa: E402
-from test_csv_import_expansion import FakeDb, _app, _commit, _preview  # noqa: E402
+from test_csv_import_expansion import FakeDb, _app, _commit, _matches, _preview  # noqa: E402
 
 A3 = "{} must be more than 0. Leave it blank if you don't know the amount yet."
 A4 = "{} type is given but its amount is blank. The meal will say “amount not set” until a barn manager adds it."
@@ -80,7 +84,7 @@ def test_the_setup_command_refuses_0_before_it_claims_a_receipt_so_an_older_app_
     response = _command(_app(db), {"meal": "morning", "hay_type": "Timothy", "hay_lbs": 0})
     assert response.status_code == 422
     assert response.json()["detail"] == {"code": "onboarding_command_rejected", "message": A3.format("Hay (lbs)")}
-    assert db.feed_templates.rows == [] and db.onboarding_commands.rows == []
+    assert db.feed_templates.rows == [] and db.onboarding_command_receipts.rows == []
 
 
 def test_the_setup_command_still_needs_the_empty_editor_and_saves_a_blank_amount_as_not_set():
@@ -110,12 +114,24 @@ def test_a_named_feed_with_a_blank_amount_imports_as_not_set_and_the_preview_say
     assert (second["hay_lbs"], second["grain_lbs"]) == (7.0, None)
 
 
-@pytest.mark.parametrize("cell", ["0", "-3", "abc", "inf"], ids=["zero", "minus3", "text", "inf"])
+@pytest.mark.parametrize("cell", ["0", "-3", "0.0"], ids=["zero", "minus3", "zero_float"])
 def test_an_amount_that_is_not_more_than_0_is_refused(cell):
     db = FakeDb()
     preview = _preview(_app(db), "feed", f"meal,hay_type,hay_lbs,grain_type,grain_lbs\nmorning,Timothy,5,Sweet feed,{cell}\n")
     review = preview["row_reviews"][0]
     assert (review["status"], review["messages"]) == ("error", [A5.format("Grain")])
+
+
+@pytest.mark.parametrize("cell", ["abc", "inf", "nan"], ids=["text", "inf", "nan"])
+def test_an_unreadable_amount_reads_as_none_given_and_is_stored_as_not_set(cell):
+    """As before, an unreadable number is read as if none was given; none given is now not set, never 0."""
+    db = FakeDb()
+    client = _app(db)
+    preview = _preview(client, "feed", f"meal,hay_lbs,grain_lbs\nmorning,{cell},2\n")
+    assert [r["status"] for r in preview["row_reviews"]] == ["ready"]
+    assert _commit(client, "feed_templates", preview["rows"])["created"] == 1
+    row = db.feed_templates.rows[-1]
+    assert (row["hay_lbs"], row["grain_lbs"]) == (None, 2.0)
 
 
 def test_a_refused_amount_is_the_only_message_on_its_row():
@@ -131,3 +147,70 @@ def test_a_blank_amount_on_a_duplicate_meal_keeps_both_notes():
     preview = _preview(_app(db), "feed", "meal,hay_type,hay_lbs\nmorning,Timothy,\n")
     review = preview["row_reviews"][0]
     assert review["status"] == "warning" and review["messages"][0] == A4.format("Hay") and len(review["messages"]) == 2
+
+
+# ---------------------------------------------------------------- a hay instruction on a meal saved now
+
+class _Found:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def limit(self, n):
+        return _Found(self.rows[:n])
+
+    async def to_list(self, length):
+        return deepcopy(self.rows[:length])
+
+
+class _Saved:
+    """The two reads the hay instruction's source check makes, over what the setup command saved."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def __getitem__(self, name):
+        rows = getattr(self.db, name).rows
+        return SimpleNamespace(find=lambda query, session=None: _Found([r for r in rows if _matches(r, query)]))
+
+
+def _hay_source(db, data):
+    """The source a hay instruction would be made from, or {"held": reason}."""
+    db.feed_templates.rows[-1].setdefault("_id", "physical-meal-1")   # as Mongo gives every row it inserts
+    try:
+        return asyncio.run(w1.resolve_confirmed_hay_source(
+            _Saved(db), barn_id="barn_a", meal_id=db.feed_templates.rows[-1]["id"],
+            reference={"actor_id": "u_admin", "request_id": "feed-req-1", "base_version": "new"},
+            original_input=data, session=None))
+    except w1.CareAssignmentHeld as held:
+        return {"held": str(held)}
+
+
+HAY_ONLY = {"meal": "morning", "hay_type": "Timothy", "hay_lbs": 5}
+
+
+def test_a_hay_only_meal_saved_with_its_grain_left_out_can_have_a_hay_instruction():
+    """Setup stores the grain amount it was not sent as not set; the hay instruction still knows that save."""
+    db = FakeDb()
+    assert _command(_app(db), HAY_ONLY).status_code == 200
+    assert db.feed_templates.rows[-1]["grain_lbs"] is None
+    source = _hay_source(db, HAY_ONLY)
+    assert source.get("held") is None
+    assert (source["content"]["hay_lbs"], source["content"]["grain_lbs"]) == (5, 0)   # its content is as before
+
+
+def test_a_meal_stored_before_this_change_with_its_grain_as_0_still_can():
+    db = FakeDb()
+    assert _command(_app(db), HAY_ONLY).status_code == 200
+    db.feed_templates.rows[-1]["grain_lbs"] = 0   # as setup stored an amount it was not sent, before 27 Dec 2026
+    source = _hay_source(db, HAY_ONLY)
+    assert source.get("held") is None and source["content"]["grain_lbs"] == 0
+
+
+def test_an_amount_the_save_was_sent_must_still_be_the_one_stored():
+    db = FakeDb()
+    sent = {**HAY_ONLY, "grain_lbs": None}
+    assert _command(_app(db), sent).status_code == 200
+    source = _hay_source(db, sent)
+    assert source.get("held") is None and source["content"]["grain_lbs"] is None
+    db.feed_templates.rows[-1]["grain_lbs"] = 0   # changed after the save it was sent with
+    assert _hay_source(db, sent) == {"held": "producer_save_or_content_unconfirmed"}

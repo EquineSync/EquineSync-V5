@@ -494,17 +494,15 @@ FEED_AMOUNTS = (("hay", "Hay"), ("grain", "Grain"))
 
 
 def _feed_amounts(row: Dict[str, str]) -> Tuple[Dict[str, Optional[float]], List[str], List[str]]:
-    """Each amount as stored (None when blank), the refusals and the notes for the preview. A cell that is not a
-    number above 0 is refused, an unreadable one too: "more than 0, or blank" is what it must be."""
-    from core.feed_schedule import set_amount
-
+    """Each amount as stored, the refusals and the notes for the preview. A number of 0 or less is refused. A blank
+    cell is stored as not set, never as 0, and so is an unreadable one, which reads as none given as before."""
     amounts: Dict[str, Optional[float]] = {}
     refusals: List[str] = []
     notes: List[str] = []
     for kind, label in FEED_AMOUNTS:
         cell = str(row.get(f"{kind}_lbs") or "").strip()
-        amount = set_amount(_maybe_float(cell)) if cell else None
-        if cell and amount is None:
+        amount = _maybe_float(cell)   # a finite number, or None when blank or unreadable
+        if amount is not None and amount <= 0:
             refusals.append(f"{label} amount must be more than 0, or blank if not known.")
         elif not cell and (row.get(f"{kind}_type") or "").strip():
             notes.append(f"{label} type is given but its amount is blank. "

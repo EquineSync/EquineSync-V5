@@ -63,6 +63,8 @@ def require_w1_readiness(db):
 class _ProducerMeal(BaseModel):
     # Exact eight-field FeedTemplateIn semantics; never import the onboarding
     # router/auth graph. The protected producer separately forbids extra fields.
+    # One difference: since FF-05-R002-A setup stores an amount it was not sent
+    # as not set (None), not 0; _as_saved reads either one as that save.
     meal: str
     hay_type: str | None = None
     hay_lbs: FiniteFloat | None = 0
@@ -187,6 +189,16 @@ async def _unique(db, collection, query, session):
     return rows[0]
 
 
+def _as_saved(meal, original_input):
+    """The meal's eight fields, with an amount the save was not sent read as the 0 it stood for (FF-05-R002-A: setup
+    stores it as not set since 27 Dec 2026, and stored it as 0 before)."""
+    saved = {k: meal[k] for k in CONTENT_FIELDS}
+    for k in ("hay_lbs", "grain_lbs"):
+        if k not in original_input and saved[k] is None:
+            saved[k] = 0
+    return saved
+
+
 async def resolve_confirmed_hay_source(db, *, barn_id, meal_id, reference, original_input, session):
     """Exact U3 save/content witness only; no authority, human-review or fence claim."""
     ref = ProducerReference.model_validate(reference)
@@ -214,7 +226,7 @@ async def resolve_confirmed_hay_source(db, *, barn_id, meal_id, reference, origi
             or receipt.get("fingerprint") != fingerprint
             or type(receipt.get("result")) is not dict or receipt["result"].get("id") != meal_id
             or any(k not in meal for k in CONTENT_FIELDS)
-            or _json({k: meal[k] for k in CONTENT_FIELDS}) != _json(content)):
+            or _json(_as_saved(meal, original_input)) != _json(content)):
         _hold("producer_save_or_content_unconfirmed")
     return {"barn_id": barn_id, "meal_id": meal_id, "producer_operation": {"_id": key, **scope},
             "producer_fingerprint": fingerprint, "content": content,
