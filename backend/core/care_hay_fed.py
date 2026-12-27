@@ -188,9 +188,12 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                 if not said["recorded"]:
                     later.add(one)
                     row["status"] = "cancelled" if row.get("cancel_reason") in change.OURS else "scheduled"
-            elif one in acting or said and row["id"] not in save["held"]:
-                later.add(one)   # no record kept it from that save
+            elif one in acting:
+                later.add(one)   # not listed, so no record kept it from that save
                 row = {**row, "status": "cancelled" if row.get("cancel_reason") in change.OURS else "scheduled"}
+            elif said and row["id"] not in save["held"]:
+                later.add(one)   # off the plan by then, with no record on it, whatever became of it since
+                row.update(status="cancelled", cancel_reason=change.CANCEL_REASON)
             elif one not in acting and row.get("status") == "scheduled":
                 row = {**row, "status": "due"}   # where a person or that change itself put it: there it stays
             asked.append(row)
