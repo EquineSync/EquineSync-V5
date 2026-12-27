@@ -220,6 +220,11 @@ def recorded_status(row: Mapping[str, Any], records: List[Mapping[str, Any]]) ->
     return row["status"] if row["status"] == "cancelled" else change.settled(row, "scheduled")
 
 
+def off_with(given: Optional[Mapping[str, Any]], row: Mapping[str, Any], own: set) -> bool:
+    """Whether this one is off, or is to be, for as long as the one ``given`` off the plan stands: as in ``decide``."""
+    return bool(given) and (row["_id"] in own or row.get("cancel_reason") == change.FED_REASON)
+
+
 def decide(rows: List[Dict[str, Any]], own: set, there: Mapping[str, Mapping[str, Any]]) -> tuple:
     """(what was given off the plan or None, [(how, feeding, as it is to be)]): what has to change on that day, in order.
     ``rows``: every feeding standing on the day; ``own``: the ids of its own, those any version planned for it or a
@@ -229,7 +234,7 @@ def decide(rows: List[Dict[str, Any]], own: set, there: Mapping[str, Mapping[str
     for row in rows:
         then = there[row["_id"]]
         was, reason = row.get("cancel_reason"), then.get("cancel_reason")
-        if given and (row["_id"] in own or was == change.FED_REASON):
+        if off_with(given, row, own):
             # Every one: a day can have two of its own, one already open when a change came and one that change took.
             if row.get("status") in WAITING:
                 steps.append(("down", row, None))
@@ -394,8 +399,7 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
     # Written also where that leaves a feeding as it is: a person may move it now, and no change has a second say in it.
     # What a record of its own still keeps from a change waits on, and while one off the plan stands as given, so do the
     # day and its own feedings.
-    done = [r["id"] for r in rows if waited.get(r["_id"]) and r["_id"] not in live
-            and not (given and (r["_id"] in dues or r.get("cancel_reason") == change.FED_REASON))]
+    done = [r["id"] for r in rows if waited.get(r["_id"]) and r["_id"] not in live and not off_with(given, r, set(dues))]
     done += [day.isoformat(), *(r["id"] for r in rows if r["_id"] in passed)] if first and not given else []
     if done:
         await db.task_templates.update_one({**scope, "id": template["id"]}, {"$set": {

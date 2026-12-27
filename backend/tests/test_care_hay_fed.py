@@ -2110,12 +2110,15 @@ def test_nothing_is_made_twice_of_a_feeding_a_person_moved_far_away(client, morn
 def test_a_day_is_put_right_once_for_each_change(client, morning):
     """8:00 is open when the hay goes to 10:00, and comes back as it was. A person then moves it to tomorrow. Another
     record of 7:00 doesn't have that change plan today over again."""
+    tomorrows = morning.at(eight(27))["id"]
     morning.record(client, morning.seven)
+    morning.record(client, tomorrows, key="a-day-early")
     morning.change_again(minutes=45, local_time="10:00", hay_type="Brome", hay_lbs=2.5)
     morning.withdraw(client, morning.seven)
+    morning.withdraw(client, tomorrows)
     assert set(morning.today(client)) == {morning.eight}
     assert morning.db.task_templates.find_one({})[fed.PUT_RIGHT] == dict.fromkeys(
-        ["2026-12-26", morning.seven, morning.eight], w1.stamp(BEFORE_SEVEN + timedelta(minutes=45)))
+        ["2026-12-26", morning.seven, morning.eight, "2026-12-27", tomorrows], w1.stamp(BEFORE_SEVEN + timedelta(minutes=45)))
     _moved(morning, morning.eight, "2026-12-27T17:00:00+00:00")
     morning.record(client, morning.seven, "refused", key="once-more")
     assert set(morning.today(client)) - {morning.seven} == set()
@@ -2184,6 +2187,52 @@ def test_one_that_is_on_the_plan_again_and_moved_since_keeps_its_hay(client, mor
     _moved(morning, morning.seven, "2026-12-26T19:00:00+00:00")
     morning.record(client, morning.eight, "refused", key="once-more")
     assert (morning.task(morning.seven)["status"], morning.task(morning.seven)["payload"]["hay_type"]) == ("scheduled", "Brome")
+
+
+@pytest.mark.parametrize("mistake,time,minutes,hay", [
+    ("eight", "08:00", 5, "Brome"), ("seven", "07:00", 5, "Brome"), ("eight", "08:00", 42, "Alfalfa")],
+    ids=["on_the_plan", "off_it", "open_already"])
+def test_a_change_that_left_one_put_right_before_it_is_not_asked_about_it_later(client, morning, mistake, time, minutes, hay):
+    """One is recorded by mistake, the hay changes at its time, and the record is withdrawn. The next change finds it
+    open and leaves it, and a person moves it to noon. No record kept that change from it."""
+    its, other = getattr(morning, mistake), {"eight": morning.seven, "seven": morning.eight}[mistake]
+    morning.record(client, its)
+    morning.change_again(minutes=minutes, local_time=time, hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, its)
+    morning.change_again(minutes=45, local_time="10:00", hay_type="Clover", hay_lbs=2)
+    _moved(morning, its, "2026-12-26T18:00:00+00:00")
+    morning.record(client, other, "refused", key="once-more")
+    assert (morning.task(its)["status"], morning.task(its)["payload"]["hay_type"]) == ("scheduled", hay)
+
+
+def test_nor_about_another_days_while_today_was_given(client, morning):
+    """The 27th's 8:00 is at 10:00 today, open and recorded by mistake when the hay changes. 7:00 was given today."""
+    moved = morning.at(eight(27))["id"]
+    _moved(morning, moved, TEN)
+    morning.record(client, morning.seven)
+    morning.record(client, moved, key="at-ten")
+    morning.change_again(minutes=175, local_time="09:00", hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, moved)
+    morning.change_again(minutes=180, local_time="11:00", hay_type="Clover", hay_lbs=2)
+    _moved(morning, moved, "2026-12-26T19:00:00+00:00")
+    morning.record(client, morning.eight, "refused", key="once-more")
+    assert (morning.task(moved)["status"], morning.task(moved)["payload"]["hay_type"]) == ("scheduled", "Alfalfa")
+
+
+def test_a_change_its_own_record_kept_from_one_is_asked_once_no_record_of_it_stands(client, morning, monkeypatch):
+    """7:00 is recorded by mistake, and a part of 8:00 while the hay changes to Brome, which is withdrawn. The next change
+    finds 8:00 open, and it is refused. Without the 7:00 it is still refused. Without that too, it has the Brome."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.record(client, morning.seven)
+    morning.record(client, morning.eight, "partial", key="a-part")
+    morning.change_again(local_time="08:00", hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, morning.eight)
+    morning.change_again(minutes=45, local_time="10:00", hay_type="Clover", hay_lbs=2)
+    morning.record(client, morning.eight, "refused", key="refused-it")
+    morning.withdraw(client, morning.seven)
+    assert morning.task(morning.eight)["status"] == "skipped"
+    morning.withdraw(client, morning.eight)
+    assert (morning.task(morning.eight)["status"], morning.task(morning.eight)["payload"]["hay_type"]) == ("scheduled", "Brome")
 
 
 @ASKS
