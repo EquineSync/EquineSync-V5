@@ -50,33 +50,6 @@ def test_a_training_session_a_manager_logs_with_no_trainer_names_no_trainer(clie
     assert row.get("created_by_user_id") == "manager_br"
 
 
-def test_no_answer_gives_a_sessions_created_by_user_id(client, db):  # noqa: F811
-    """It is stored for the barn's record only: every answer that gives staff a session leaves the field out."""
-    db.horses.insert_one({"id": "h_swap", "barn_id": BARN, "name": "Swap", "status": "active"})
-    logged = session(client, "manager_br", trainer_id="trainer_br")
-
-    def step(name, **body):
-        return ok(client.post(f"/api/training/{logged['id']}/{name}", headers=h("manager_br"), json=body))
-
-    def read(path, rows, user):
-        return next(r for r in rows(ok(client.get(path, headers=h(user)))) if r["id"] == logged["id"])
-
-    answers = {
-        "logged": logged,
-        "shared": step("share", owner_visible=True),
-        "shared again": step("share", owner_visible=True),
-        "substituted": step("substitute", substitute_horse_id="h_swap", reason="Rest day"),
-        "manager's list": read("/api/training", lambda body: body, "manager_br"),
-        "trainer's list": read("/api/training", lambda body: body, "trainer_br"),
-        "operating center": read("/api/trainer/operating-center", lambda body: body["recent_training"], "trainer_br"),
-        "performance": read("/api/owner-portal/training-performance", lambda body: body["ride_logs"], "manager_br"),
-        "cancelled": step("cancel", reason="Weather"),
-    }
-    assert {name: row["id"] for name, row in answers.items()} == dict.fromkeys(answers, logged["id"])
-    assert [name for name, row in answers.items() if "created_by_user_id" in row] == []
-    assert db.training.find_one({"id": logged["id"]}).get("created_by_user_id") == "manager_br"
-
-
 def test_the_rider_reads_no_trainer_on_a_lesson_that_has_none(client, db):  # noqa: F811
     made = lesson(client, "manager_br")
     for path, rows in (("/api/lessons", lambda body: body), ("/api/my-lessons", lambda body: body["lessons"])):

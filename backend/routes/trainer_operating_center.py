@@ -14,7 +14,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from core.barn_clock import barn_zone
 from core.horse_scope import NOT_MERGED
 from core.tenancy import barn_filter, resolve_barn_id
-from core.training_projection import session_answer
 
 
 TRAINER_PLAN_STATUSES = {"planned", "active"}
@@ -113,7 +112,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "assigned_horses": assigned_horses,
             "riders": riders,
             "upcoming_lessons": upcoming_lessons[:12],
-            "recent_training": [session_answer(row) for row in training[:12]],
+            "recent_training": training[:12],
             "active_plans": active_plans[:12],
             "deferred": {
                 "lesson_packages": "RF12 billing/package truth",

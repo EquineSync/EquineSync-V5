@@ -30,15 +30,6 @@ def owner_training_summary(row, horse=None):
     return summary
 
 
-def session_answer(row):
-    """A session as an answer to barn staff gives it: the stored row, without ``created_by_user_id`` (who logged it).
-
-    That is kept for the barn's record only. Leave it out of an answer, never of a row that is compared with a stored
-    one (``finance_editor_commands.assert_source_record``).
-    """
-    return row and {key: value for key, value in row.items() if key != "created_by_user_id"}
-
-
 def owner_plan_summary(row, horse=None):
     """The owner-facing part of a training plan: the horse ledger's plan fields, plus shared notes.
 

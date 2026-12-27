@@ -23,7 +23,7 @@ from core.finance_editor_commands import proven_update
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from core import field_reliability as _fr
 from pydantic import BaseModel, Field, field_validator
-from core.training_projection import owner_training_summary, session_answer
+from core.training_projection import owner_training_summary
 
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
@@ -2496,7 +2496,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         rows = await list_collection("training", barn_filter(user, extra), sort_field="date")
         if not barn_scope.is_barn_staff(user):
             return [owner_training_summary(row) for row in rows]
-        return [session_answer(row) for row in rows]
+        return rows
 
     @router.post("/training", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_training(body: TrainingSessionIn, request: Request, user=Depends(get_current_user)):
@@ -2509,7 +2509,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await _record_lesson_training_event(
                 "training", doc["id"], "training.shared_with_owner", user, {"owner_visible": True},
             )
-        return session_answer(clean(doc))
+        return clean(doc)
 
     async def _write_training(body: TrainingSessionIn, request: Request, user,
                               extra: Optional[Dict[str, Any]] = None, *, calendar_guard=None) -> Dict[str, Any]:
@@ -2643,7 +2643,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             {"reason": body.reason[:500], "cancelled_at": cancelled_at},
         )
         await _release_grant_session(training_secondary_grants, existing)  # after the event: a 503 here loses neither
-        return session_answer(clean(await db.training.find_one(scope, {"_id": 0})))
+        return clean(await db.training.find_one(scope, {"_id": 0}))
 
     @router.post("/training/{training_id}/share", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def share_training_with_owner(training_id: str, body: TrainingShareIn, user=Depends(get_current_user)):
@@ -2686,7 +2686,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if not newly_settled or material_session(original) != material_session(existing):
                     raise HTTPException(409, "This session changed. Review the current record before another action.")
             if settled:
-                return session_answer(clean(existing))
+                return clean(existing)
             stored_choice = existing.get("owner_visible")
             publication_changed = (stored_choice is True) != body.owner_visible
             now = _iso(_now_utc())
@@ -2708,7 +2708,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     "training.shared_with_owner" if body.owner_visible else "training.unshared_from_owner",
                     user, {"owner_visible": body.owner_visible}, session=session,
                 )
-            return session_answer(clean(await db.training.find_one(scope, {"_id": 0}, session=session)))
+            return clean(await db.training.find_one(scope, {"_id": 0}, session=session))
 
         try:
             async with await db.client.start_session() as session:
@@ -2777,7 +2777,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "substitute_horse_id": body.substitute_horse_id,
             },
         )
-        return session_answer(clean(await db.training.find_one(scope, {"_id": 0})))
+        return clean(await db.training.find_one(scope, {"_id": 0}))
 
     # ---------------- Messages ----------------
 
