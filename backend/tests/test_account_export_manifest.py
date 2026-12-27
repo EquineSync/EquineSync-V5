@@ -12,7 +12,10 @@ from __future__ import annotations
 import pytest
 
 from core import account_lifecycle, export_manifest
-from test_account_export_scope import _export, barn  # noqa: F401  (the scope test's synthetic barn and people)
+import test_account_export_scope as scope
+
+barn = scope.barn    # the scope test's synthetic barn and people, as a fixture of this file
+_export = scope._export
 
 # The owner's file today (test_account_export_scope.py pins the same keys).
 TODAY = {"generated_at", "account", "cut_off", "owners", "riders", "invoices", "student_profiles", "guardian_links",
@@ -90,8 +93,8 @@ def test_a_section_made_of_parts_counts_each_part(client, barn, isolated_app_dat
     db = isolated_app_database
     db.subscriptions.insert_one({"id": "sub_1", "owner_user_id": barn["owner"]["id"], "barn_id": barn["barn_id"],
                                  "billing_provider": "apple", "status": "active"})
-    db.store_billing_events.insert_many([{"id": f"ev_{n}", "event_id": f"ev_{n}", "account_id": barn["barn_id"]}
-                                     for n in (1, 2)])
+    db.store_billing_events.insert_many(
+        [{"id": f"ev_{n}", "event_id": f"ev_{n}", "account_id": barn["barn_id"]} for n in (1, 2)])
     entry = _index(_export(client, barn["owner"]))["subscription_history"]
     assert (entry["records"], entry["parts"]) == (3, {"subscriptions": 1, "store_billing_events": 2})
 
