@@ -580,8 +580,16 @@ test.each([
   expect(screen.queryByText(/If Casey is a child/)).toBeNull();
 });
 
+test.each([["limit versions", { adult_riders: [] }], ["adult riders", { limit_versions: { r1: 0 } }]])("FF-17-R006 an answer without %s still shows the limit", async (_, given) => {
+  answers[base + "/estimate"] = { ...estimates, items: undefined, ...given, my_budgets: { r1: { max_cents: 41200, share_with_trainer: false } } };
+  open("costs", false);
+  await act(async () => {});
+  expect(screen.queryByText("Spending limit · $412.00")).not.toBeNull();
+});
+
 test.each([["a negative limit version", { limit_versions: { r1: -1 } }], ["limit versions that are not whole numbers", { limit_versions: { r1: "2" } }],
-  ["adult riders that are not a list of ids", { adult_riders: { r1: true } }]])("FF-17-R006 an answer with %s shows no limit", async (_, change) => {
+  ["limit versions that are not kept by rider", { limit_versions: [1] }], ["adult riders that are not a list of ids", { adult_riders: { r1: true } }],
+  ["adult riders that are one word", { adult_riders: "r1" }]])("FF-17-R006 an answer with %s shows no limit", async (_, change) => {
   answers[base + "/estimate"] = { ...estimates, items: undefined, ...change };
   open("costs", false);
   await act(async () => {});

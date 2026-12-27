@@ -31,9 +31,9 @@ limit never makes the trainer's open estimate stale (issue 1764). Each rider's
 limit has its own count in ``budget_versions.<rider_id>``, kept apart from the
 limit so that removing one doesn't start its count again, and a limit write
 sets that rider's limit alone. A record from before has no counts: each starts
-at 0. A limit saved before any lines makes a record with no ``version``, which
-reads as 0. An older screen reads and sends one version only, so a family's
-read adds its own riders' counts to it (``family_version``).
+at 0. A limit saved before any lines makes a record at ``version`` 0. An older
+screen reads and sends one version only, so a family's read adds its own
+riders' counts to it (``family_version``).
 """
 from __future__ import annotations
 
@@ -134,15 +134,12 @@ def party_estimates(items: List[Dict[str, Any]], entries: List[Dict[str, Any]]) 
 
 def estimate_version(record, entries):
     te = _te()
-    return te._digest([record.get("version", 0), record["items"], sorted(
+    return te._digest([record["version"], record["items"], sorted(
         (e["rider_id"], e.get("horse_id") or "", e["state"]) for e in entries if e["state"] == te.ENTERED)])
 
 
 async def _record(db, event, **options) -> Dict[str, Any]:
     found = await db[COSTS].find_one({"event_id": event["id"], "barn_id": event["barn_id"]}, {"_id": 0}, **options)
-    if found:
-        found.setdefault("version", 0)
-        found.setdefault("items", [])
     return found or {"event_id": event["id"], "barn_id": event["barn_id"], "version": 0, "items": [], "budgets": {}}
 
 
@@ -186,7 +183,8 @@ async def adult_payer_riders(db, user, event_id: str) -> List[str]:
 def family_version(record, rider_ids) -> int:
     """The one version a family's read carries: the lines' version plus the counts of its own riders' limits. An older
     screen sends it back with a limit, so its save is refused once the lines or one of those limits changed, and
-    another family's limit never moves it. Each part only goes up, so an equal sum means nothing changed."""
+    another family's limit never moves it. Each part only goes up, so for the same riders an equal sum means nothing
+    changed."""
     counts = record.get("budget_versions") or {}
     return record["version"] + sum(counts.get(rider_id, 0) for rider_id in rider_ids)
 
@@ -366,7 +364,7 @@ async def _step(db, user, event_id, body, op, change, rider_id=None):
             # Only a rider this account pays for, so the id below is one of its own riders' stored ids. Asked before the
             # version is compared: a refused version would say whether another family has set a limit.
             mine = await adult_payer_riders(db, user, event["id"])
-            if rider_id not in mine or "." in rider_id or rider_id.startswith("$"):
+            if rider_id not in mine or set(rider_id) & {".", "$"}:  # the id is part of a path below
                 raise HTTPException(404, "Rider not found")
             count = (record.get("budget_versions") or {}).get(rider_id, 0)
             expected = count if own_count else family_version(record, mine)
@@ -382,7 +380,7 @@ async def _step(db, user, event_id, body, op, change, rider_id=None):
         if rider_id is None:
             first = record["version"] == 0
             update = {"$set": {**changes, **stamp}, "$inc": {"version": 1}, "$push": log}
-            guard = {"version": {"$exists": False}} if first else {"version": record["version"]}
+            guard = {"version": record["version"]}
             if first:
                 update["$setOnInsert"] = {"budgets": {}}
             if not options:
@@ -399,9 +397,9 @@ async def _step(db, user, event_id, body, op, change, rider_id=None):
                 update["$unset"] = {path: ""}
             guard = {f"budget_versions.{rider_id}": {"$exists": False} if first else count}
             if not own_count:
-                guard["version"] = record["version"] or {"$exists": False}
+                guard["version"] = record["version"]
             if first:
-                update["$setOnInsert"] = {"items": []}
+                update["$setOnInsert"] = {"version": 0, "items": []}
         try:
             result = await db[COSTS].update_one(
                 {"event_id": event["id"], "barn_id": event["barn_id"], **guard}, update, upsert=first, **options)

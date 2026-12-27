@@ -417,7 +417,9 @@ def test_a_limit_write_keeps_another_familys_limit_saved_at_the_same_moment(clie
     payers = tc.adult_payer_riders
 
     async def meanwhile(db_, user, event_id):
-        # Another family saves its limit after this write has read the record, before it stores.
+        # Another family saves its limit after this write has read the record, before it stores. Once: the answer asks
+        # who pays again, and saving there too would put back a limit this write had lost.
+        monkeypatch.setattr(tc, "adult_payer_riders", payers)
         db[tc.COSTS].update_one({"event_id": event["id"]}, {
             "$set": {"budgets.r_adult": {"max_cents": 40000, "share_with_trainer": False, "set_by_user_id": "adult_tc", "at": "2026-12-24T00:00:00+00:00"}},
             "$inc": {"budget_versions.r_adult": 1}})
@@ -427,9 +429,31 @@ def test_a_limit_write_keeps_another_familys_limit_saved_at_the_same_moment(clie
     monkeypatch.setattr(tc, "adult_payer_riders", meanwhile)
     ok(client.put(f"{ROOT}/{event['id']}/budget", headers=h("guardian_tc"), json={
         "request_id": "tc-race", "version": version, "limit_version": 0, "rider_id": "r_teen", "max_cents": 25000}))
-    monkeypatch.setattr(tc, "adult_payer_riders", payers)
     stored = db[tc.COSTS].find_one({"event_id": event["id"]})
-    assert stored["budgets"]["r_adult"]["max_cents"] == 40000 and stored["budgets"]["r_teen"]["max_cents"] == 25000
+    assert {rid: b["max_cents"] for rid, b in stored["budgets"].items()} == {"r_adult": 40000, "r_teen": 25000}
+
+
+@pytest.mark.parametrize("moment,older", [("first", False), ("later", False), ("later", True), ("lines", True)])
+def test_a_limit_is_refused_when_what_it_read_changes_before_it_is_stored(client, db, event, monkeypatch, moment, older):
+    ok(set_items(client, event))
+    if moment != "first":
+        ok(limit(client, event, "guardian_tc", "tc-at-1", "r_teen", limit_version=0, max_cents=30000))
+    view, payers = estimate(client, event, "guardian_tc"), tc.adult_payer_riders
+    change = {"$inc": {"version": 1}} if moment == "lines" else {
+        "$set": {"budgets.r_teen": {"max_cents": 20000, "share_with_trainer": False, "set_by_user_id": "guardian2_tc", "at": "2026-12-24T00:00:00+00:00"}},
+        "$inc": {"budget_versions.r_teen": 1}}
+
+    async def meanwhile(db_, user, event_id):
+        monkeypatch.setattr(tc, "adult_payer_riders", payers)
+        db[tc.COSTS].update_one({"event_id": event["id"]}, change)
+        return await payers(db_, user, event_id)
+
+    monkeypatch.setattr(tc, "adult_payer_riders", meanwhile)
+    refused = client.put(f"{ROOT}/{event['id']}/budget", headers=h("guardian_tc"), json={
+        "request_id": "tc-at-2", "version": view["version"], "rider_id": "r_teen", "max_cents": 10000,
+        **({} if older else {"limit_version": view["limit_versions"]["r_teen"]})})
+    assert refused.status_code == 409 and code(refused) == ("estimate_changed" if older else "limit_changed")
+    assert db[tc.COSTS].find_one({"event_id": event["id"]})["budgets"]["r_teen"]["max_cents"] == (30000 if moment == "lines" else 20000)
 
 
 def test_a_removed_limit_keeps_its_count_so_an_older_screen_cannot_put_it_back(client, event):
@@ -453,14 +477,34 @@ def test_the_same_limit_request_twice_is_one_change(client, event):
     assert reused.status_code == 409 and code(reused) == "request_id_reused"
 
 
-def test_a_limit_saved_before_any_lines_leaves_the_first_lines_write_at_version_0(client, db, event):
+@pytest.mark.parametrize("review", ["", "estimate_review"], ids=["plain", "transaction"])  # with it on, lines are written in one
+def test_a_limit_saved_before_any_lines_leaves_the_first_lines_write_at_version_0(client, db, event, monkeypatch, review):
+    monkeypatch.setenv("FINANCE_FEATURES", review)
     assert db[tc.COSTS].count_documents({}) == 0
     ok(limit(client, event, "adult_tc", "tc-first", "r_adult", limit_version=0, max_cents=40000))
     stored = db[tc.COSTS].find_one({"event_id": event["id"]})
-    assert "version" not in stored and stored["items"] == [] and stored["budget_versions"] == {"r_adult": 1}
+    assert stored["version"] == 0 and stored["items"] == [] and stored["budget_versions"] == {"r_adult": 1}
     assert estimate(client, event)["version"] == 0
     assert ok(set_items(client, event, version=0))["version"] == 1
-    assert estimate(client, event, "adult_tc")["my_budgets"]["r_adult"]["max_cents"] == 40000
+    kept = estimate(client, event, "adult_tc")["my_budgets"]
+    assert {rid: b["max_cents"] for rid, b in kept.items()} == {"r_adult": 40000}
+
+
+def test_once_an_estimate_is_shared_only_the_fenced_write_changes_its_lines_and_a_limit_still_saves(client, db, event, monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "")  # so the lines take the write outside the fence
+    ok(set_items(client, event))
+    db[tc.COSTS].update_one({"event_id": event["id"]}, {"$set": {"estimate_review_tracked": True}})
+    refused = set_items(client, event, rid="tc-tracked", items=ITEMS[:1])
+    assert refused.status_code == 409 and code(refused) == "estimate_changed"
+    ok(limit(client, event, "adult_tc", "tc-tracked-limit", "r_adult", limit_version=0, max_cents=40000))
+
+
+@pytest.mark.parametrize("rider", ["r.dotted", "r$dollar"])
+def test_a_rider_id_that_would_be_a_path_in_the_record_takes_no_limit(client, db, event, rider):
+    db.riders.insert_one({"id": rider, "barn_id": BARN, "full_name": "Dot", "minor_status": "adult", "account_user_id": "adult_tc"})
+    assert rider in estimate(client, event, "adult_tc")["limit_versions"]
+    refused = limit(client, event, "adult_tc", "tc-dot", rider, limit_version=0, max_cents=40000)
+    assert refused.status_code == 404 and db[tc.COSTS].count_documents({}) == 0
 
 
 def test_a_record_from_before_limits_had_their_own_count(client, db, event):
