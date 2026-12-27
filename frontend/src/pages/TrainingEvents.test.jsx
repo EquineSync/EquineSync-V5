@@ -289,10 +289,10 @@ test("a participant asks to enter; the request holds no place and names no horse
 test("a guardian approves a request, moving it to another division, or declines it", async () => {
   mockUser = { id: "parent-1", role: "parent", barn_id: "barn-b" };
   const divisions = [division(), division({ id: "div_b", name: "Long stirrup" })];
-  const waiting = entry({ id: "tee_w", rider_name: "Tia Teen", state: "requested", version: 4 });
+  const waiting = entry({ id: "tee_w", rider_name: "Tia Teen", state: "requested", version: 4, can_review: true });
   serve({ detail: { ...event({ can_manage: false, divisions }), entries: undefined, roster: null, my_entries: [waiting] } });
   api.post.mockResolvedValue({ data: { ...event({ can_manage: false, divisions }), entries: undefined, roster: null,
-    my_entries: [{ ...waiting, state: "awaiting_trainer", division_id: "div_b", version: 5 }] } });
+    my_entries: [{ ...waiting, state: "awaiting_trainer", division_id: "div_b", version: 5, can_review: false }] } });
   renderAt("/training-events/tev_1");
   fireEvent.change(await screen.findByLabelText("Division for Tia Teen on Horse 1"), { target: { value: "div_b" } });
   fireEvent.click(screen.getByRole("button", { name: "Approve request for Tia Teen on Horse 1" }));
@@ -304,7 +304,7 @@ test("a guardian approves a request, moving it to another division, or declines 
 
 test("a guardian's decline sends no division", async () => {
   mockUser = { id: "parent-1", role: "parent", barn_id: "barn-b" };
-  const waiting = entry({ id: "tee_d", rider_name: "Tia Teen", state: "requested", version: 2 });
+  const waiting = entry({ id: "tee_d", rider_name: "Tia Teen", state: "requested", version: 2, can_review: true });
   serve({ detail: { ...event({ can_manage: false }), entries: undefined, roster: null, my_entries: [waiting] } });
   api.post.mockResolvedValue({ data: { ...event({ can_manage: false }), entries: undefined, roster: null, my_entries: [] } });
   renderAt("/training-events/tev_1");
@@ -312,6 +312,56 @@ test("a guardian's decline sends no division", async () => {
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0][1]).toMatchObject({ decision: "decline", version: 2 });
   expect(api.post.mock.calls[0][1].division_id).toBeUndefined();
+});
+
+// FF-17-R009: the server says who may review a waiting request (can_review), so the login's role decides nothing here.
+const teensRequest = (extra) => entry({ id: "tee_g", rider_name: "Tia Teen", state: "requested", version: 3, ...extra });
+const familyPage = (my_entries) => serve({ detail: { ...event({ can_manage: false }), entries: undefined, roster: null, my_entries } });
+const reviewButtons = () => screen.queryAllByRole("button", { name: /^(Approve|Decline) request for / }).map((b) => b.getAttribute("aria-label"));
+
+test.each(["horse_owner", "rider", "parent"])("FF-17-R009 a guardian whose login is %s reviews the request the server says they may", async (role) => {
+  mockUser = { id: "guardian-1", role, barn_id: "barn-b" };
+  familyPage([teensRequest({ can_review: true }), teensRequest({ id: "tee_h", rider_name: "Kit Kid", can_review: false })]);
+  renderAt("/training-events/tev_1");
+  await screen.findByText(/Tia Teen on Horse 1 — Waiting for guardian/);
+  expect(reviewButtons()).toEqual(["Approve request for Tia Teen on Horse 1", "Decline request for Tia Teen on Horse 1"]);
+});
+
+test.each([["says no", { can_review: false }], ["doesn't say", {}]])("FF-17-R009 a parent login gets no buttons on a waiting request when the server %s", async (_, flag) => {
+  mockUser = { id: "parent-1", role: "parent", barn_id: "barn-b" };
+  familyPage([teensRequest(flag)]);
+  renderAt("/training-events/tev_1");
+  await screen.findByText(/Tia Teen on Horse 1 — Waiting for guardian/);
+  expect(reviewButtons()).toEqual([]);
+});
+
+test("FF-17-R009 staff who are the rider's guardian review from the trainer's page, and only that request", async () => {
+  const divisions = [division(), division({ id: "div_b", name: "Long stirrup" })];
+  const theirs = teensRequest({ can_review: true });
+  serve({ detail: event({ divisions, entries: [theirs, teensRequest({ id: "tee_h", rider_name: "Kit Kid", can_review: false })] }) });
+  api.post.mockResolvedValue({ data: event({ divisions, entries: [{ ...theirs, state: "awaiting_trainer", version: 4, can_review: false }] }) });
+  renderAt("/training-events/tev_1");
+  await screen.findByTestId("entry-tee_g");
+  expect(reviewButtons()).toEqual(["Approve request for Tia Teen on Horse 1", "Decline request for Tia Teen on Horse 1"]);
+  fireEvent.change(screen.getByLabelText("Division for Tia Teen on Horse 1"), { target: { value: "div_b" } });
+  fireEvent.click(screen.getByRole("button", { name: "Approve request for Tia Teen on Horse 1" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Admit Tia Teen on Horse 1" })).not.toBeNull());
+  expect(api.post.mock.calls).toEqual([["/training-events/tev_1/entries/tee_g/guardian-review",
+    expect.objectContaining({ decision: "approve", division_id: "div_b", version: 3 })]]);
+  expect(reviewButtons()).toEqual([]);
+});
+
+test("FF-17-R009 on the trainer's page a refused review re-reads the request's current division", async () => {
+  const divisions = [division(), division({ id: "div_b", name: "Long stirrup" })];
+  serve({ detail: event({ divisions, entries: [teensRequest({ can_review: true })] }) });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "entry_changed", message: "This entry changed." } } } });
+  renderAt("/training-events/tev_1");
+  const approve = await screen.findByRole("button", { name: "Approve request for Tia Teen on Horse 1" });
+  expect(screen.getByLabelText("Division for Tia Teen on Horse 1")).toHaveValue("div_a");
+  serve({ detail: event({ divisions, entries: [teensRequest({ can_review: true, division_id: "div_b", version: 4 })] }) });
+  fireEvent.click(approve);
+  expect(await screen.findByRole("alert")).toHaveTextContent("This entry changed.");
+  await waitFor(() => expect(screen.getByLabelText("Division for Tia Teen on Horse 1")).toHaveValue("div_b"));
 });
 
 test("rider logins find Training events in the Rider section", () => {
@@ -348,7 +398,7 @@ test("a guardian sees no controls on a request that is no longer waiting for the
 test("a refused review reloads and the row re-reads the current division and version", async () => {
   mockUser = { id: "parent-1", role: "parent", barn_id: "barn-b" };
   const divisions = [division(), division({ id: "div_b", name: "Long stirrup" })];
-  const first = entry({ id: "tee_r", rider_name: "Tia Teen", state: "requested", version: 1 });
+  const first = entry({ id: "tee_r", rider_name: "Tia Teen", state: "requested", version: 1, can_review: true });
   const moved = { ...first, division_id: "div_b", version: 2 };
   let detailCalls = 0;
   api.get.mockImplementation((url) => {

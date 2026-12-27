@@ -181,14 +181,14 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
                 ref={fileRef}
                 data-testid={`${kind}-csv-file`}
                 onChange={(e) => handleFile(e.target.files?.[0])}
-                className="block w-full text-sm text-equine-inkMuted file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-equine-graphite file:bg-equine-card file:text-equine-ivory hover:file:bg-equine-tertiary file:cursor-pointer cursor-pointer"
+                className="block w-full text-sm text-equine-inkMuted file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-equine-graphite file:bg-equine-card file:text-equine-ink hover:file:bg-equine-tertiary file:cursor-pointer cursor-pointer"
               />
               <textarea
                 value={csvText} disabled={editor.disabled} onChange={(e) => changeText(e.target.value)}
                 placeholder="…or paste CSV text here"
                 rows={6}
                 data-testid={`${kind}-csv-text`}
-                className="mt-3 w-full bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-sm font-mono text-equine-silver placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none"
+                className="mt-3 w-full bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-sm font-mono text-equine-inkMuted placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none"
               />
             </div>
             <div>
@@ -368,7 +368,7 @@ const RecordsWithCsvStep = ({ kind, endpoint, displayKey, fields, intro, noCsv, 
           <div className="text-equine-inkMuted text-sm py-4 md:col-span-2">No records yet.</div>
         )}
         {items.map((it) => (
-          <div key={it.id} className="px-4 py-2.5 rounded-lg bg-equine-soft border border-equine-graphite/40 text-equine-silver text-[15px]">
+          <div key={it.id} className="px-4 py-2.5 rounded-lg bg-equine-soft border border-equine-graphite/40 text-equine-inkMuted text-[15px]">
             {it[displayKey]}
           </div>
         ))}

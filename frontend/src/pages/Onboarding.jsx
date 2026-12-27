@@ -222,7 +222,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
           <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
             <div>
               <div className="label-eyebrow">Backend Readiness</div>
-              <h2 className="font-display text-2xl text-equine-ivory mt-1">
+              <h2 className="font-display text-2xl text-equine-ink mt-1">
                 {readiness.can_complete
                   ? "Ready to Launch"
                   : canFinalizeSetup
@@ -324,7 +324,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
                     data-testid={`step-nav-${s.id}`}
                     className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all ${
                       isCurrent
-                        ? "bg-equine-steel/30 border border-equine-steel/40 text-equine-ivory"
+                        ? "bg-equine-steel/30 border border-equine-steel/40 text-equine-ink"
                         : "hover:bg-equine-soft text-equine-inkMuted"
                     }`}
                   >
@@ -365,7 +365,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
               </div>
               <div className="flex-1">
                 <div className="label-eyebrow">Step {stepIndex + 1} of {steps.length}</div>
-                <h2 className="font-display text-3xl text-equine-ivory mt-1">{current?.label}</h2>
+                <h2 className="font-display text-3xl text-equine-ink mt-1">{current?.label}</h2>
               </div>
               <StatusPill tone={
                 currentStatus === "complete" ? "success"

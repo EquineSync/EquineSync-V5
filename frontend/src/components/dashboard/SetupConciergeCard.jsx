@@ -23,7 +23,7 @@ const SetupConciergeCard = ({ progress, steps }) => {
           {/* FF-05-R011: self-service setup; no staffed service or first-week deliverables are promised. */}
           <div className="label-eyebrow">Guided Setup</div>
           <div className="flex items-end justify-between gap-4 flex-wrap">
-            <h3 className="font-display text-3xl text-equine-ivory mt-1">
+            <h3 className="font-display text-3xl text-equine-ink mt-1">
               Finish Setting Up Your Barn
             </h3>
             <Link
@@ -67,7 +67,7 @@ const SetupConciergeCard = ({ progress, steps }) => {
               to="/setup/facility"
               key={s.id}
               data-testid={`checklist-${s.id}`}
-              className={`px-3 py-2.5 rounded-xl border transition-all duration-200 hover:border-equine-lilac hover:bg-equine-elevated flex items-center gap-2.5 tap-44 ${tone}`}
+              className={`px-3 py-2.5 rounded-xl border transition-all duration-200 hover:border-equine-lilac hover:bg-equine-surface flex items-center gap-2.5 tap-44 ${tone}`}
             >
               {isDone
                 ? <Check strokeWidth={2} className="w-4 h-4 text-equine-sage flex-shrink-0" />
@@ -76,7 +76,7 @@ const SetupConciergeCard = ({ progress, steps }) => {
                   : <Ic strokeWidth={1.5} className={`w-4 h-4 flex-shrink-0 ${isInProgress ? "text-equine-lavender" : "text-equine-inkMuted"}`} />
               }
               <div className="min-w-0 flex-1">
-                <div className="text-sm leading-snug text-equine-ivory break-words">
+                <div className="text-sm leading-snug text-equine-ink break-words">
                   {STEP_META[s.id]?.label || s.label}
                 </div>
                 <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">
@@ -93,8 +93,8 @@ const SetupConciergeCard = ({ progress, steps }) => {
         data-testid="setup-guidance"
         className="mt-5 pt-4 border-t border-equine-hairline/60 text-sm text-equine-inkMuted leading-relaxed"
       >
-        Many barns begin with <span className="text-equine-ivory">Horses</span> and{" "}
-        <span className="text-equine-ivory">Feed Templates</span>, then expand from there.
+        Many barns begin with <span className="text-equine-ink">Horses</span> and{" "}
+        <span className="text-equine-ink">Feed Templates</span>, then expand from there.
         You can complete the remaining steps any time from Settings — nothing is locked or required to start operations.
       </div>
     </Card>

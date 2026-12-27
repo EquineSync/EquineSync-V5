@@ -46,7 +46,7 @@ let list;
 const noForm = url => Promise.resolve({ data: { horse_id: url.split("/")[2], may_ask: false, why_not: "age_unknown",
   providers: [], documents: [], max_documents: 10 } });
 const page = () => <MemoryRouter><OwnerHorses /></MemoryRouter>;
-const region = () => screen.findByRole("region", { name: "Temporary request history" });
+const region = () => screen.findByRole("region", { name: "Temporary Request History" });
 const select = (panel, id) => fireEvent.change(within(panel).getByRole("combobox"), { target: { value: id } });
 
 beforeEach(() => {
@@ -77,7 +77,7 @@ test.each([
   expect(await screen.findByRole("link", { name: "Synthetic Fern" })).toBeInTheDocument();
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   expect(switchRead).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole("region", { name: "Temporary request history" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Temporary Request History" })).toBeNull();
   expect(screen.queryByText(/temporary requests?/i)).toBeNull();
   expect(read).not.toHaveBeenCalled();
 });
@@ -98,7 +98,7 @@ test.each([["care", { care: true }], ["training", { purpose: "training" }], ["he
     expect(await screen.findByRole("link", { name: "Synthetic Fern" })).toBeInTheDocument();
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(switchRead).not.toHaveBeenCalled();
-    expect(screen.queryByRole("region", { name: "Temporary request history" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Temporary Request History" })).toBeNull();
   });
 
 test("choosing one owned horse reads it once and shows what was asked for and what staff decided", async () => {
@@ -163,7 +163,7 @@ test.each([["offline", new Error("offline"), true], ["a 503", { response: { stat
       expect(screen.getByRole("link", { name: "Synthetic Fern" })).toBeInTheDocument();
       expect(read).toHaveBeenCalledTimes(1);
     } else {
-      expect(screen.queryByRole("region", { name: "Temporary request history" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Temporary Request History" })).toBeNull();
       expect(screen.queryByText(/Synthetic/)).toBeNull();
     }
     fireEvent.click(screen.getByRole("button", { name: "Try Again" }));

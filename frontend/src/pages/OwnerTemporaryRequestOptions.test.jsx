@@ -22,7 +22,7 @@ const offers = (over = {}) => ({ data: { horse_id: "fern", may_ask: true, why_no
 const page = () => <OwnerTemporaryRequestHistory horses={[{ id: "fern", name: "Fern", owned: true }, { id: "rowan", name: "Rowan", owned: true }]} />;
 const choose = id => fireEvent.change(screen.getByLabelText("Horse"), { target: { value: id } });
 const open = () => { const view = render(page()); choose("fern"); return view; };
-const form = () => screen.findByRole("form", { name: "Request a temporary service" });
+const form = () => screen.findByRole("form", { name: "Request a Temporary Service" });
 const change = (region, label, value) => fireEvent.change(within(region).getByLabelText(label), { target: { value } });
 function fill(region) {
   change(region, "Requested service", "Hoof check");
@@ -68,7 +68,7 @@ test("nothing is named or attached unless it is chosen, and a care change never 
   const region = await form();
   fireEvent.change(provider(region), { target: { value: "vet" } });
   change(region, "Request type", "care_change");
-  const care = screen.getByRole("form", { name: "Request a temporary care change" });
+  const care = screen.getByRole("form", { name: "Request a Temporary Care Change" });
   expect(within(care).queryByText(/provider/i)).toBeNull();
   change(care, "Requested care change", "Night turnout");
   change(care, "Start date", dates.start_date);
@@ -144,7 +144,7 @@ test.each([
   open();
   expect(await screen.findByText("The request form could not be loaded.")).toBeInTheDocument();
   expect(screen.queryByRole("form")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Load the form again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Load the Form Again" }));
   expect(await form()).toBeInTheDocument();
   expect(options).toHaveBeenCalledTimes(2);
 });
@@ -180,18 +180,18 @@ describe("when the reply is lost", () => {
     fireEvent.click(within(region).getByRole("checkbox", { name: "X-ray" }));
     fireEvent.submit(region);
     await screen.findByText("We could not confirm whether the request was recorded.");
-    expect(screen.queryByRole("button", { name: /in the list/ })).toBeNull();   // nothing to compare with yet
+    expect(screen.queryByRole("button", { name: /in the List/ })).toBeNull();   // nothing to compare with yet
   }
-  const refresh = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh request history" })); });
+  const refresh = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh Request History" })); });
 
   test("the owner compares the list and, if it isn't there, sends the same words again once", async () => {
     await lose();
     await refresh();
     expect(screen.getByText(/Look for it in the list above: Hoof check, 2026-12-20 to 2026-12-23\./)).toHaveTextContent("check when it was asked");
-    fireEvent.click(screen.getByRole("button", { name: "It isn't in the list" }));
+    fireEvent.click(screen.getByRole("button", { name: "It Isn't in the List" }));
     expect(api.post).toHaveBeenCalledTimes(1);   // choosing sends nothing
     const again = await form();
-    expect(within(again).getByRole("heading", { name: "Request a temporary service" })).toHaveFocus();
+    expect(within(again).getByRole("heading", { name: "Request a Temporary Service" })).toHaveFocus();
     expect(within(again).getByLabelText("Requested service")).toHaveValue("Hoof check");
     expect(provider(again)).toHaveValue("farrier");
     expect(within(again).getByRole("checkbox", { name: "X-ray" })).toBeChecked();
@@ -207,9 +207,9 @@ describe("when the reply is lost", () => {
     await lose();
     history.mockResolvedValue(reply([row]));
     await refresh();
-    fireEvent.click(screen.getByRole("button", { name: "It's in the list" }));
+    fireEvent.click(screen.getByRole("button", { name: "It's in the List" }));
     const next = await form();
-    expect(within(next).getByRole("heading", { name: "Request a temporary service" })).toHaveFocus();
+    expect(within(next).getByRole("heading", { name: "Request a Temporary Service" })).toHaveFocus();
     expect(within(next).getByLabelText("Requested service")).toHaveValue("");
     expect(provider(next)).toHaveValue("");
     expect(within(next).getAllByRole("checkbox").some(box => box.checked)).toBe(false);
@@ -220,9 +220,9 @@ describe("when the reply is lost", () => {
     await lose();
     history.mockRejectedValueOnce(new Error("offline"));
     await refresh();
-    expect(screen.queryByRole("button", { name: /in the list/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /in the List/ })).toBeNull();
     await refresh();
-    expect(screen.getByRole("button", { name: "It isn't in the list" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "It Isn't in the List" })).toBeInTheDocument();
   });
 
   test("a request the server did record is never offered for sending again", async () => {
@@ -232,7 +232,7 @@ describe("when the reply is lost", () => {
     await act(async () => { fireEvent.submit(region); });   // 201, but the list that follows doesn't show it
     expect(screen.getByText("The submitted request could not be confirmed in history.")).toBeInTheDocument();
     await refresh();
-    expect(screen.queryByRole("button", { name: /in the list/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /in the List/ })).toBeNull();
   });
 });
 
@@ -249,7 +249,7 @@ describe("when the server won't take the request as sent", () => {
     options.mockResolvedValue(offers({ providers: [{ id: "vet", name: "Dr Synthetic" }] }));
     await act(async () => { fireEvent.submit(region); });
     expect(within(region).getByRole("alert")).toHaveTextContent(words);
-    expect(within(region).getByRole("button", { name: "Submit request" })).toHaveFocus();
+    expect(within(region).getByRole("button", { name: "Submit Request" })).toHaveFocus();
     expect(provider(region)).toHaveValue("");
     expect(within(region).getByRole("status")).toHaveTextContent(gone);
     expect(within(region).getByLabelText("Requested service")).toHaveValue("Hoof check");

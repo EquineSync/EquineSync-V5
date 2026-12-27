@@ -18,7 +18,7 @@ export default function SetupCompletePanel({ progress, loadError = false, blocke
         <Stead surface="onboarding_completion" route="/onboarding" state={state} />
         <div>
           <div className="label-eyebrow">Setup</div>
-          <div className="font-display text-2xl text-equine-ink">Setup complete</div>
+          <div className="font-display text-2xl text-equine-ink">Setup Complete</div>
           <div className="text-sm text-equine-inkMuted mt-1">Your barn is live. You can still revisit any step below.</div>
           <div className="text-sm text-equine-inkMuted mt-1" data-testid="onboarding-complete-scope">
             Setup covers your barn&apos;s records. Provider connections, care routines and AI features are set up separately.
