@@ -24,7 +24,7 @@ const care = { id: "care1", horse_id: "fern", kind: "care_change", status: "care
 const response = items => ({ data: { items } });
 const path = id => "/horses/" + id + "/temporary-requests";
 const page = () => <MemoryRouter><OwnerHorses /></MemoryRouter>;
-const history = () => screen.findByRole("region", { name: "Temporary request history" });
+const history = () => screen.findByRole("region", { name: "Temporary Request History" });
 const select = (region, id) => fireEvent.change(within(region).getByLabelText("Horse"), { target: { value: id } });
 let read;
 beforeEach(() => {
