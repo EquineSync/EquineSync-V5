@@ -462,6 +462,9 @@ def test_a_draft_left_completed_by_a_signed_copy_that_failed_its_check_is_ended_
     async def scenario(db, as_):
         from core import docusign_signed_copies as signed_copies
         monkeypatch.setattr(signed_copies, "enabled", lambda env=None: True)
+        # The agreement being changed has its own verified copy: without one it isn't amended (FF-30-R006).
+        await db[REQUESTS].update_one({"id": fanout.child_id("req-1", "mom")},
+                                      {"$set": {signed_copies.FIELD: {"state": signed_copies.VERIFIED}}})
         assert (await propose(as_, db)).status_code == 200
         new_id = (await decide(as_, "mom")).json()["new_request_id"]
         assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
@@ -1009,7 +1012,8 @@ def test_a_failed_read_of_withheld_guardians_refuses_send_and_propose_and_keeps_
                                                                                             monkeypatch):
     async def scenario(db, as_):
         from pymongo.errors import PyMongoError
-        from core import safeguarding
+        from core import agreement_amendments as amendments
+        from core import safeguarding, student_reach
         send = await second_request(db)
         await link(db, "aunt")   # a guardian the request doesn't name: only the waiting list shows her the change
         real = safeguarding.guardian_notice_exceptions
@@ -1018,6 +1022,13 @@ def test_a_failed_read_of_withheld_guardians_refuses_send_and_propose_and_keeps_
             raise PyMongoError("the reports couldn't be read")
         monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable)
         assert (await answered(propose(as_, db))).status_code == 503
+
+        async def within_reach(*args, **kwargs):   # past the staff route's own check, the change's own read refuses too
+            return False
+        with monkeypatch.context() as past:
+            past.setattr(student_reach, "out_of_reach", within_reach)
+            refused = await answered(propose(as_, db))
+        assert (refused.status_code, refused.json()["detail"]) == (503, amendments.SIGNER_NOT_CHECKED), refused.text
         assert await db[AMENDMENTS].count_documents({}) == 0
         created = len(ds.created)
         r = await answered((await as_("mgr")).post(send, json={}))
@@ -1434,6 +1445,9 @@ def test_a_draft_staff_ended_stays_ended_whatever_its_copies_report_afterwards(m
         from core import docusign_signed_copies as signed_copies
         if how in ("check_failed", "link_restored_gated"):
             monkeypatch.setattr(signed_copies, "enabled", lambda env=None: True)
+            # The agreement being changed has its own verified copy: without one it isn't amended (FF-30-R006).
+            await db[REQUESTS].update_one({"id": fanout.child_id("req-1", "mom")},
+                                          {"$set": {signed_copies.FIELD: {"state": signed_copies.VERIFIED}}})
         assert (await propose(as_, db)).status_code == 200
         new_id = (await decide(as_, "mom")).json()["new_request_id"]
         assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
@@ -2710,14 +2724,19 @@ async def waiver_sent_to_both(db):
                                        "status": "sent", "local_status": "sent"})
 
 
-async def reviewed(db, reader):
-    """GET /paperwork-review/teen, read by ``reader``: the waiver's item."""
+async def review_answer(db, reader):
+    """GET /paperwork-review/teen, read by ``reader``."""
     from routes.paperwork_review import build_router
     person = await db.users.find_one({"id": reader}, {"_id": 0})
     app = FastAPI()
     app.include_router(build_router(db=db, get_current_user=lambda: person), prefix="/api")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
-        r = await api.get("/api/paperwork-review/teen")
+        return await api.get("/api/paperwork-review/teen")
+
+
+async def reviewed(db, reader):
+    """The waiver's item in that review."""
+    r = await review_answer(db, reader)
     assert r.status_code == 200, r.text
     return next(i for i in r.json()["items"] if i["document_type"] == WAIVER)
 
@@ -2769,14 +2788,18 @@ def test_a_staff_reader_who_is_a_guardian_on_the_request_never_reads_its_staff_f
         await waiver_sent_to_both(db)
         await withhold(db, "mom", since=_ago(60))
         await sign_copy(db, "req-w", "mom", _ago(30))
-        await db.users.update_one({"id": "mom"}, {"$set": {"role": "barn_manager"}})   # she is staff here too
-        for reader, sees in (("mgr", True), ("mom", False)):
+        # Both are staff here too. Mom, withheld, reads no paperwork review of the teen at all (core/student_reach.py);
+        # dad, who isn't, reads it without the flag.
+        await db.users.update_many({"id": {"$in": ["mom", "dad"]}}, {"$set": {"role": "barn_manager"}})
+        for reader, sees in (("mgr", True), ("mom", False), ("dad", False)):
             listed = (await (await as_(reader)).get("/api/document-signatures/requests")).json()["requests"]
             row = next(r for r in listed if r["id"] == "req-w")
             one = (await (await as_(reader)).get("/api/document-signatures/requests/req-w")).json()
             for shown in (row, one):
                 assert (shown.get(STAFF_ONLY) == ["signature_not_counted"]) is sees, (reader, shown)
-            assert bool(staff_codes(await reviewed(db, reader))) is sees, reader
+            if reader != "mom":
+                assert bool(staff_codes(await reviewed(db, reader))) is sees, reader
+        assert (await review_answer(db, "mom")).status_code == 404
     minor(scenario, counted=False)
 
 
