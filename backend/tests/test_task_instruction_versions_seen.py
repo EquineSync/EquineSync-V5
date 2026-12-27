@@ -50,7 +50,9 @@ def _stored(db, completion_id):
 def test_a_record_keeps_each_linked_horses_instruction_version_as_it_is_written():
     db = _db()
     done = _record(db, "task-two", "groom-two-1")["completion"]
-    kept = _stored(db, done["id"])[FIELD]
+    stored = _stored(db, done["id"])
+    assert FIELD in stored, sorted(stored)   # the record keeps its versions at all
+    kept = stored[FIELD]
     # horse-1's newest change here is 3 (another barn's 9 is never read); horse-2 has none; horse-far is another
     # barn's horse, so its change there is never read.
     assert kept["horses"] == {"horse-1": 3, "horse-2": None, "horse-far": None}
@@ -94,7 +96,7 @@ def test_an_unreadable_hay_instruction_is_kept_as_unknown_never_guessed_or_refus
     db.care_instruction_versions.rows.clear()   # the version record is missing
     db.seed("tasks", [_task("task-hay", "feed", ["horse-1"], template_id="template-bind-1")])
     done = _record(db, "task-hay", "groom-hay-1")["completion"]
-    assert _stored(db, done["id"])[FIELD]["hay"] == {"binding_id": "bind-1", "version_id": None}
+    assert (_stored(db, done["id"]).get(FIELD) or {}).get("hay") == {"binding_id": "bind-1", "version_id": None}
 
 
 def _client(db, user=GROOM):
@@ -123,7 +125,7 @@ def test_each_row_recorded_in_bulk_keeps_its_versions_too():
         {"task_id": "task-two", "client_completion_id": "bulk-two-1"},
         {"task_id": "task-custom-plain", "client_completion_id": "bulk-plain-1"}]})
     assert r.status_code == 200, r.text[:300]
-    kept = {c["task_id"]: c[FIELD]["horses"] for c in db.task_completions.rows}
+    kept = {c["task_id"]: (c.get(FIELD) or {}).get("horses") for c in db.task_completions.rows}
     assert kept == {"task-two": {"horse-1": 3, "horse-2": None, "horse-far": None},
                     "task-custom-plain": {"horse-1": 3}}
 
@@ -155,7 +157,9 @@ def test_a_turnout_record_keeps_its_horses_versions_too(_require_mongo):
             r = await client.post("/api/tasks/turnout/complete",
                                   json=command(task, [juniper, MOVED], "done", explained=False))
             assert r.status_code == 200, r.text
-        kept = (await db.task_completions.find_one({"task_id": "turnout"}))[FIELD]
+        stored = await db.task_completions.find_one({"task_id": "turnout"})
+        assert stored and FIELD in stored, stored   # the turnout record keeps its versions at all
+        kept = stored[FIELD]
         assert kept["horses"] == {"juniper": 2, "willow": None} and "hay" not in kept
     run(check)
 
