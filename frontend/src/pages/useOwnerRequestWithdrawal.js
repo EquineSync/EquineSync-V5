@@ -12,7 +12,7 @@ const messages = {
   refused: "Withdrawal is unavailable.",
   uncertain: "The withdrawal response was lost. Check its status in history.",
   unavailable: "Withdrawal status is unavailable.",
-  renewed: "Your sign-in was renewed and the request was not withdrawn. Select Withdraw request again.",
+  renewed: "Your sign-in was renewed and the request was not withdrawn. Select Withdraw Request again.",
 };
 
 export default function useOwnerRequestWithdrawal(path, load) {

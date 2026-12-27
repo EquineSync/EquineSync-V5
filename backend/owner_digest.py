@@ -464,7 +464,7 @@ def render_digest_html(payload: dict, app_base_url: str = "") -> str:
         # FF-29-R009: titles only, as in the one-by-one email; the text is read in the app.
         # One email reaches an owner of any role and their guardian, so the link opens every role's own landing page.
         updates_url = (app_base_url.rstrip("/") + "/dashboard") if app_base_url else "/dashboard"
-        parts.append(_digest_section("Owner updates", [
+        parts.append(_digest_section("Owner Updates", [
             *(_html.escape(_owner_update_line(item)) for item in payload["owner_updates"]),
             f'<a style="{email_look.LINK}" href="{updates_url}">Open EquineSync</a>']))
     parts.append(_close_digest(app_base_url, "You receive this digest because your horse is in care at the barn."))
@@ -801,7 +801,7 @@ def render_weekly_recap_html(payload: dict, app_base_url: str = "") -> str:
         parts.append(_digest_section(sec["horse_name"], sec["lines"]))
     if payload.get("upcoming_count"):
         n = payload["upcoming_count"]
-        parts.append(_digest_section("Looking ahead", [
+        parts.append(_digest_section("Looking Ahead", [
             f'{n} upcoming care appointment{"s" if n != 1 else ""} scheduled in the next 7 days.']))
     parts.append(_close_digest(app_base_url, "A short Sunday update from the barn."))
     return email_look.page("".join(parts))

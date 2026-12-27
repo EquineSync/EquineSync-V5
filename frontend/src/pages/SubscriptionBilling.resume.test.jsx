@@ -138,7 +138,7 @@ test("an expired checkout's card says the checkout expired and offers a new one,
   serve(SOLD, "incomplete_expired");
   render(view());
   const card = await screen.findByTestId("subscription-resume-card");
-  expect(card).toHaveTextContent("Your checkout expired");
+  expect(card).toHaveTextContent("Your Checkout Expired");
   expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
     "Your checkout for the Individual Horse Owner plan expired before it was paid, so no plan started. "
     + "Pick a cycle to start a new checkout for the same plan, or choose another plan below.");
@@ -170,7 +170,7 @@ test.each(["canceled", "unpaid"])("a %s plan's card keeps its words: it had a pl
   serve(SOLD, status);
   render(view());
   const card = await screen.findByTestId("subscription-resume-card");
-  expect(card).toHaveTextContent("Resume your membership");
+  expect(card).toHaveTextContent("Resume Your Membership");
   expect(card).toHaveTextContent("Pick a cycle below to restart with the same tier");
   const monthly = screen.getByTestId("subscription-resume-individual_owner-monthly");
   expect(monthly).toHaveTextContent("Resume Monthly");

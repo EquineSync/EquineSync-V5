@@ -1,6 +1,6 @@
 """FF-29-R009 part (b), founder answer QR-029: "daily" (the default) reaches a
 reader of a routine published care update through the owner daily digest's
-"Owner updates" section. Each update lands in at most one email: never in
+"Owner Updates" section. Each update lands in at most one email: never in
 the digest when it was emailed one by one, never lost when the choice
 changed between publishing and sending, and never replayed from a time the
 reader had chosen "off". Titles only: the update's text is read in the app.
@@ -364,7 +364,7 @@ def test_the_email_names_the_horse_and_never_carries_the_updates_text(monkeypatc
         await _publish(as_)
         payload = await D.build_digest_for_owner(db, "lease1")
         html, text = D.render_digest_html(payload, "https://app.example"), D.render_digest_text(payload)
-        assert "Owner updates" in html and "New update about Halo" in html and "https://app.example/dashboard" in html
+        assert "Owner Updates" in html and "New update about Halo" in html and "https://app.example/dashboard" in html
         assert "OWNER UPDATES" in text and "New update about Halo" in text
         assert "good session" not in html and "good session" not in text
     _scenario(check)

@@ -8,7 +8,7 @@
  * Architectural notes:
  *   • Pure overlay component — no router changes, no global state.
  *   • Visible only when explicitly opened (FounderWalkthroughButton).
- *   • Closes on Escape / backdrop click / final-step "I've got it" button.
+ *   • Closes on Escape / backdrop click / final-step "I've Got It" button.
  *   • Persists the "I've seen it" flag in localStorage so a returning
  *     founder isn't auto-prompted, but the button stays available.
  *   • All API reads are GETs the user already has access to — no seeded
@@ -53,9 +53,9 @@ const STEPS = [
     id: "feed",
     icon: UtensilsCrossed,
     eyebrow: "Step 2 of 6 · Morning",
-    title: "Complete one feed task",
+    title: "Complete One Feed Task",
     body: "Each task taps once to mark done — on mobile you can swipe right instead. Every completion writes through the unified Task Engine, so feed adherence, owner timelines and the morning digest all stay in sync automatically.",
-    cta: { to: "/feed", label: "See feed tasks" },
+    cta: { to: "/feed", label: "See Feed Tasks" },
     fetch: async () => {
       const r = await api.get("/tasks/today");
       const feed = (Object.values(r.data?.groups || {}).flat()).filter((t) => t.category === "feed");
@@ -74,10 +74,10 @@ const STEPS = [
   {
     id: "meds",
     icon: Pill,
-    eyebrow: "Step 3 of 6 · Late morning",
-    title: "Log one medication",
+    eyebrow: "Step 3 of 6 · Late Morning",
+    title: "Log One Medication",
     body: "Medication completions carry an outcome — given, refused, skipped — and a one-line note if needed. Refusals automatically appear in the vet timeline and shape the owner's morning digest tone.",
-    cta: { to: "/medications", label: "See medications" },
+    cta: { to: "/medications", label: "See Medications" },
     fetch: async () => {
       const r = await api.get("/dashboard/summary");
       return { due: r.data?.meds_due || 0, missed: r.data?.meds_missed || 0 };
@@ -93,9 +93,9 @@ const STEPS = [
     id: "timeline",
     icon: Heart,
     eyebrow: "Step 4 of 6 · Afternoon",
-    title: "Review the horse timeline",
+    title: "Review the Horse Timeline",
     body: "Each horse has a curated care timeline — vet visits, farrier days, rehab progress, medication adherence. Owners see a calmer, owner-visible slice of the same data, never the operational backstage.",
-    cta: { to: "/horses", label: "See horses" },
+    cta: { to: "/horses", label: "See Horses" },
     fetch: async () => {
       const r = await api.get("/horses");
       const horses = r.data || [];
@@ -113,7 +113,7 @@ const STEPS = [
     id: "digest",
     icon: Mail,
     eyebrow: "Step 5 of 6 · Evening",
-    title: "Preview the owner digest",
+    title: "Preview the Owner Digest",
     body: "Owners receive a calm morning email plus a quiet Sunday recap. No analytics noise — just the meaningful care moments. Composed automatically from the day's task events; nothing for the barn to write.",
     cta: { to: "/owner-portal", label: "See Owner Portal" },
     fetch: async () => null,
@@ -127,10 +127,10 @@ const STEPS = [
   {
     id: "ready",
     icon: Sparkles,
-    eyebrow: "Step 6 of 6 · You're ready",
+    eyebrow: "Step 6 of 6 · You're Ready",
     title: "That's the rhythm of one barn day.",
     body: "Everything you saw runs through one engine, one set of events, one timeline. Add a horse, invite a groom, send the first feed completion — operations begin the moment you do. Nothing here is locked or required to start.",
-    cta: { to: "/today", label: "Begin today" },
+    cta: { to: "/today", label: "Begin Today" },
     fetch: async () => null,
     renderStat: () => (
       <div className="text-sm text-equine-inkMuted leading-relaxed col-span-full italic">
@@ -275,7 +275,7 @@ export default function FounderWalkthrough({ open, onClose }) {
               data-testid="walkthrough-finish"
               className="btn-primary inline-flex items-center gap-2 !py-2 !px-4"
             >
-              I&apos;ve got it
+              I&apos;ve Got It
             </button>
           ) : (
             <button

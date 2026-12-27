@@ -173,7 +173,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
               <option value="">Board level…</option>
               {boardLevels.map((c) => <option key={c.id} value={c.id}>{c.description} · {money(c.unit_amount)}</option>)}
             </select>
-            {boardLevels.length === 0 && <div className="text-sm text-equine-inkMuted mt-1">Mark a Monthly item as a board level under Services &amp; prices first.</div>}</div>
+            {boardLevels.length === 0 && <div className="text-sm text-equine-inkMuted mt-1">Mark a Monthly item as a board level under Services &amp; Prices first.</div>}</div>
           <div><span className={label}>Moved on</span>
             <input type="date" max={todayIso()} value={move.effective_date} onChange={(e) => { setMove({ ...move, effective_date: e.target.value }); setMovePreview(null); }} className={input} aria-label="Move date" data-testid="board-move-date" /></div>
           <div className="flex items-end gap-2">
@@ -201,7 +201,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
               {ownerHorses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select></div>
           <div className="md:col-span-4"><span className={label}>Monthly items</span>
-            {monthly.length === 0 && <div className="text-sm text-equine-inkMuted">Add a Monthly item under Services &amp; prices first.</div>}
+            {monthly.length === 0 && <div className="text-sm text-equine-inkMuted">Add a Monthly item under Services &amp; Prices first.</div>}
             <div className="flex flex-wrap gap-x-5 gap-y-2">
               {monthly.map((c) => (
                 <label key={c.id} className="flex items-center gap-2 text-[15px] text-equine-ink cursor-pointer">
