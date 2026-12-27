@@ -1,0 +1,116 @@
+{
+ "head": "4d47eb58edc875dc08c02509170519af00b66fa4",
+ "controls": [
+  {
+   "id": "S1-a-comment-changes-nothing",
+   "file": "backend/core/ai_lanes.py",
+   "old": "\"settlement_decision\", \"adverse_action\",\n",
+   "new": "\"settlement_decision\", \"adverse_action\",\n    # kit self-test: this line changes nothing\n",
+   "test": "ai-decides-no-settlement-and-no-adverse-action-settlement-decision",
+   "expect": "passed",
+   "what": "a comment changes nothing"
+  },
+  {
+   "id": "S2-a-broken-import-at-the-top-of-the-module",
+   "file": "backend/core/ai_lanes.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport kit_selftest_no_such_module  # noqa: F401\n",
+   "test": "ai-decides-no-settlement-and-no-adverse-action-settlement-decision",
+   "expect": "not run",
+   "what": "a broken import at the top of the module"
+  },
+  {
+   "id": "S3-an-import-that-exists",
+   "file": "backend/core/ai_lanes.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport json  # noqa: F401\n",
+   "test": "ai-decides-no-settlement-and-no-adverse-action-settlement-decision",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "S4-a-real-fault-R1s-edit",
+   "file": "backend/core/ai_lanes.py",
+   "old": "\"settlement_decision\", \"adverse_action\",\n",
+   "new": "\"adverse_action\",\n",
+   "test": "ai-decides-no-settlement-and-no-adverse-action-settlement-decision",
+   "expect": "caught",
+   "what": "a real fault R1s edit"
+  },
+  {
+   "id": "S5-a-syntax-break-at-module-level",
+   "file": "backend/core/ai_lanes.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\ndef broken(:\n",
+   "test": "ai-decides-no-settlement-and-no-adverse-action-settlement-decision",
+   "expect": "not run",
+   "what": "a syntax break at module level"
+  }
+ ],
+ "faults": [
+  {
+   "id": "R1-settlement-is-not-reserved",
+   "file": "backend/core/ai_lanes.py",
+   "old": "\"settlement_decision\", \"adverse_action\",\n",
+   "new": "\"adverse_action\",\n",
+   "test": "ai-decides-no-settlement-and-no-adverse-action-settlement-decision",
+   "what": "settlement is not reserved"
+  },
+  {
+   "id": "R2-adverse-action-is-not-reserved",
+   "file": "backend/core/ai_lanes.py",
+   "old": "\"settlement_decision\", \"adverse_action\",\n",
+   "new": "\"settlement_decision\",\n",
+   "test": "ai-decides-no-settlement-and-no-adverse-action-adverse-action",
+   "what": "adverse action is not reserved"
+  },
+  {
+   "id": "R3-a-lane-may-decide-a-settlement",
+   "file": "backend/core/ai_lanes.py",
+   "old": "\"effect\": \"unsent_invoice_drafts_only\"",
+   "new": "\"effect\": \"settlement_decision\"",
+   "test": "ai-decides-no-settlement-and-no-adverse-action-settlement-decision",
+   "what": "a lane may decide a settlement"
+  },
+  {
+   "id": "R4-an-exception-allows-an-adverse-action",
+   "file": "backend/core/ai_lanes.py",
+   "old": "RESERVED_EXCEPTIONS = {\n    \"lesson_schedule_proposal\": {\n",
+   "new": "RESERVED_EXCEPTIONS = {\n    \"lesson_schedule_proposal\": {\n        \"adverse_action\": \"Only through a person's confirmation.\",\n",
+   "test": "ai-decides-no-settlement-and-no-adverse-action-adverse-action",
+   "what": "an exception allows an adverse action"
+  },
+  {
+   "id": "R5-a-lane-reaches-an-adverse-action",
+   "file": "backend/core/ai_lanes.py",
+   "old": "\"reaches_reserved\": [\"schedule_change\"]",
+   "new": "\"reaches_reserved\": [\"schedule_change\", \"adverse_action\"]",
+   "test": "ai-decides-no-settlement-and-no-adverse-action-adverse-action",
+   "what": "a lane reaches an adverse action"
+  },
+  {
+   "id": "R6-one-lane-is-offered-without-the-list",
+   "file": "backend/core/ai_lanes.py",
+   "old": "reserved_decisions=list(RESERVED_DECISIONS))",
+   "new": "reserved_decisions=[] if lane[\"id\"] == \"lesson_schedule_proposal\" else list(RESERVED_DECISIONS))",
+   "test": "ai-decides-no-settlement-and-no-adverse-action-settlement-decision",
+   "what": "one lane is offered without the list"
+  }
+ ],
+ "tests": {
+  "ai-decides-no-settlement-and-no-adverse-action-settlement-decision": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_lane_registry.py",
+   "name": "test_ai_decides_no_settlement_and_no_adverse_action[settlement_decision]"
+  },
+  "ai-decides-no-settlement-and-no-adverse-action-adverse-action": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_lane_registry.py",
+   "name": "test_ai_decides_no_settlement_and_no_adverse_action[adverse_action]"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_ai_lane_registry.py"
+ ]
+}
