@@ -1,26 +1,28 @@
-"""G-096 (decided 25 Dec 2026), behind ``COMMS_FEATURES=provider_replies``: an owner, or a guardian for a minor owner,
-replies in the inbox to a message a service provider sent them about their horse. The reply stays in that conversation,
-under the rules the provider's own send has, and only where the provider will read it.
+"""G-096 (decided 25 Dec 2026), behind ``COMMS_FEATURES=provider_replies``: an owner replies in the inbox to a message
+a service provider sent them about their horse. The reply stays in that conversation, under the rules the provider's own
+send has, and only where the provider will read it. A guardian for a minor owner replies too once a later change opens
+it, before the switch is on; until then a guardian's reply is held.
 
 core/participant_replies.authority holds every message about a horse or from a provider. With the switch on, this opens
 one kind: a provider's own message (core/participant_inbox.provider_sent) about a horse, sent to this reader alone. The
 reply goes back to that provider and no one else.
 
 The reader keeps every check a reply has today: a current adult in a current membership of this barn, past the minor
-rules and the contact blocks. A message naming a minor, or anyone of unknown age, the provider included, stays held. So
-does one that copied a guardian (a provider writing to a minor with C47 off): replies aren't opened to minors.
+rules. A message naming a minor, or anyone of unknown age, the provider included, stays held. So does one that copied
+a guardian (a provider writing to a minor with C47 off): replies aren't opened to minors. A contact block between the
+reader and the provider, either way round, holds the reply (decided 27 Dec 2026), where the block applies.
 
 The provider has no membership here. Instead, for the reply to be stored, the provider must:
 
 * still hold Premium messaging, which their messages list needs, so the reply is never stored where they can't read it;
 * still be able to write to this reader about this horse now (core/provider_messaging.recipients_for_horse): a current
-  grant for the horse in this barn, and the reader still an owner of it, or a guardian in a minor owner's place. The
-  provider may write to the horse's trainer and the barn's staff too, but a reply here is only an owner's or such a
-  guardian's.
+  grant for the horse in this barn, and the reader still an owner of it. The provider may write to the horse's trainer
+  and the barn's staff too, and to a guardian in a minor owner's place, but a reply here is only an owner's for now: a
+  guardian's standing also rests on the minor's age records and protected reports, which the later change fences.
 
 The rows this relies on are fenced in the reply's transaction with the others it relies on: the grant rows, the horse's
-row (its owners), a guardian's links to the minor owner, and the provider's Premium plan rows. A change to any of them
-while the reply is stored makes it try again, and be held if it no longer may. Each of these rows is then put back as it
+row (its owners) and the provider's Premium plan rows. A change to any of them while the reply is stored makes it try
+again, and be held if it no longer may. Each of these rows is then put back as it
 was in the same transaction (core/participant_replies.send): the fence's write is what conflicts, and nothing is left on
 the row. A share of the horse's ledger shows the grant rows, so it reads the same before and after a reply, its reviewed
 version included. In the send's own check the provider's standing is read from the database itself and the rows to
@@ -42,12 +44,10 @@ ASSIGNMENTS = "horse_provider_assignments"
 # Where a provider's grant for a horse is kept (core/provider_access.provider_grants): a barn's provider assignment, or
 # an owner's ledger grant (FD-27, core/horse_ledger_grants.COLLECTION). The reply puts these rows back after fencing.
 GRANTS = frozenset({ASSIGNMENTS, "horse_access_grants"})
-# A guardian's link to a minor (core/minor_safety.GUARDIAN_LINK_COLLECTION), and the plan rows a provider's Premium is
-# read from as well as their account (core/provider_entitlements).
-GUARDIAN_LINKS = "guardian_links"
+# The plan rows a provider's Premium is read from as well as their account (core/provider_entitlements).
 PLANS = "subscriptions"
 # Every row the reply fences for the provider's side, each put back after its fence: none of them changes for a reply.
-PUT_BACK = GRANTS | {"horses", GUARDIAN_LINKS, PLANS}
+PUT_BACK = GRANTS | {"horses", PLANS}
 
 
 def enabled() -> bool:
@@ -100,7 +100,14 @@ async def standing(live, db, user: Dict[str, Any], context: Dict[str, Any], root
     fenced: List[Tuple[str, Dict[str, Any]]] = [("horses", horses[0])]
     owners = owner_user_ids(horses[0])
     if user["id"] not in owners:
-        fenced.extend(await in_a_minors_place(live, db, user, context, provider, owners))
+        held()
+    # A block between the reader and the provider holds the reply, either way round, where the block applies. A block
+    # made while the reply is stored writes the reader's contact gate, which the send writes too (core/contact_blocks),
+    # so the send tries again, and is held here.
+    from core import contact_blocks
+    if await contact_blocks.blocked_among(live, barn_id=context["barn_id"], sender_id=provider["id"],
+                                          recipient_ids=[user["id"]]):
+        held()
     # A grant with no barn of its own reaches the horse wherever it is (core/provider_access.grant_horse_filter); the
     # horse's barn was checked just above.
     grants = [grant for grant in await provider_grants(live, provider)
@@ -122,28 +129,3 @@ async def standing(live, db, user: Dict[str, Any], context: Dict[str, Any], root
         held()
     return fenced + rows + [(PLANS, plan) for plan in plans], token
 
-
-async def in_a_minors_place(live, db, user: Dict[str, Any], context: Dict[str, Any], provider: Dict[str, Any],
-                            owners: List[str]) -> List[Tuple[str, Dict[str, Any]]]:
-    """A guardian's standing to reply about a minor owner's horse, and their links to that minor, to fence.
-    core/provider_messaging.recipients_for_horse offers a guardian in a minor owner's place only to a provider who may
-    not message minors (C47), so a reader the provider may write to as the horse's trainer or staff is no guardian here
-    while the provider may message the minor."""
-    from core import minor_sender_policy
-    from core.minor_communication import resolve_minor_recipients
-    from core.participant_replies import held
-    if not owners or await minor_sender_policy.may_message_minors(live, context["barn_id"], provider):
-        held()
-    profiles = sorted({str(item.get("student_profile_id") or "")
-                       for item in await resolve_minor_recipients(live, barn_id=context["barn_id"], user_ids=owners)
-                       if user["id"] in (item.get("guardian_user_ids") or [])} - {""})
-    if not profiles:
-        held()
-    rows: List[Tuple[str, Dict[str, Any]]] = []
-    for profile in profiles:
-        links = await db[GUARDIAN_LINKS].find({"student_profile_id": profile,
-                                               "guardian_user_id": user["id"]}).to_list(101)
-        if not links or len(links) > 100 or any(not link.get("_id") for link in links):
-            held()
-        rows.extend((GUARDIAN_LINKS, link) for link in links)
-    return rows

@@ -74,8 +74,14 @@ async def authority(db, user, context, root, *, live=None):
     rows.append(('barns', facility))
     provider_row = None
     for uid in sorted(people):
-        person = await unique(db, 'users', {'id': uid})
-        require_active(person)
+        try:
+            person = await unique(db, 'users', {'id': uid})
+            require_active(person)
+        except HTTPException:
+            if uid != provider:
+                raise
+            # G-096: a provider whose account is gone or no longer active is held, as the rest of their standing is.
+            held()
         if str(person.get('role_status') or 'active').lower() != 'active' or minor_status_for_student(person) != 'adult':
             held()
         # The current authoritative account may point at a stricter profile.

@@ -1,7 +1,7 @@
-"""G-096 (decided 25 Dec 2026), COMMS_FEATURES=provider_replies: an owner, or a guardian for a minor owner, replies in
-the inbox to a service provider's message about their horse (core/provider_replies). The reply stays in that
-conversation and reaches only the provider, while the provider still holds Premium messaging and may still write to
-this reader about this horse. Off, a provider's message stays read only, as before. Real MongoDB through the real app:
+"""G-096 (decided 25 Dec 2026), COMMS_FEATURES=provider_replies: an owner replies in the inbox to a service provider's
+message about their horse (core/provider_replies); a guardian for a minor owner is held until a later change opens it.
+The reply stays in that conversation and reaches only the provider, while the provider still holds Premium messaging and
+may still write to this reader about this horse. Off, a provider's message stays read only, as before. Real MongoDB through the real app:
 the provider's message is sent by the provider's own route."""
 import pytest
 
@@ -169,7 +169,7 @@ def test_the_provider_is_told_of_the_reply_in_the_app(client, isolated_app_datab
 
 
 @pytest.mark.parametrize("change", [
-    "grant_ended", "premium_lapsed", "no_longer_owner", "provider_age_unknown", "provider_inactive"])
+    "grant_ended", "premium_lapsed", "no_longer_owner", "provider_age_unknown", "provider_inactive", "provider_suspended"])
 def test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader(client, isolated_app_database, monkeypatch, change):
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     db = world(isolated_app_database)
@@ -182,10 +182,13 @@ def test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader(cl
         db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "peer", "secondary_owner_ids": []}})
     elif change == "provider_age_unknown":
         db.users.update_one({"id": "vet"}, {"$unset": {"minor_status": ""}})
-    else:
+    elif change == "provider_inactive":
         # Only the reply's own check of each person's role reads this: the provider's grant, plan and recipient
         # checks don't.
         db.users.update_one({"id": "vet"}, {"$set": {"role_status": "inactive"}})
+    else:
+        # The reply's own check of each person's account; for the provider it answers the held sentence too.
+        db.users.update_one({"id": "vet"}, {"$set": {"account_status": "suspended"}})
     # The owner still reads what was sent to them; only the reply is held.
     assert opened(client, root)["capabilities"]["reply"] is False
     _, response = reply(client, root)
@@ -215,49 +218,18 @@ def test_a_provider_change_while_the_reply_is_stored_holds_it(client, isolated_a
     assert db.horses.count_documents({replies.SERIAL: {"$exists": True}}) == 0
 
 
-def test_a_guardian_the_provider_wrote_to_in_a_minors_place_replies_while_that_rule_holds(client, isolated_app_database, monkeypatch):
-    # A minor owner's guardian is offered in the minor's place only while the minor sender rule is on; off, the
-    # provider would be offered the minor, so the guardian's reply is held.
+@pytest.mark.parametrize("rule", ["on", "off"])
+def test_a_guardian_the_provider_wrote_to_in_a_minors_place_is_held_for_now(client, isolated_app_database, monkeypatch, rule):
+    # A minor owner's guardian is offered in the minor's place while the minor sender rule is on. Their reply opens in a
+    # later change, which also fences the minor's age records and protected reports; until then it is held either way.
     monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
     db = world(isolated_app_database, owner="teen")
     guardian_record(db)
     root = from_provider(client, to="guardian")
-    assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is True
+    if rule == "off":
+        monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is False
     _, response = reply(client, root, GUARDIAN, "provider-reply-guardian")
-    assert response.status_code == 201, response.text
-    # The guardian's link to the minor was fenced, and put back as it was.
-    assert replies.SERIAL not in db.guardian_links.find_one({"id": "link-guardian"})
-    child = db.messages.find_one({"id": response.json()["result"]["id"]}, {"_id": 0})
-    assert child["participant_user_ids"] == ["guardian", "vet"] and not child.get("student_profile_id")
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
-    assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is False
-    _, again = reply(client, root, GUARDIAN, "provider-reply-guardian-2")
-    assert again.status_code == 409 and again.json()["detail"] == HELD, again.text
-    assert stored(db) == 1
-
-
-def test_a_guardians_link_ended_while_the_reply_is_stored_holds_it(client, isolated_app_database, monkeypatch):
-    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
-    db = world(isolated_app_database, owner="teen")
-    guardian_record(db)
-    root = from_provider(client, to="guardian")
-    response = raced(client, monkeypatch, root, GUARDIAN, "provider-reply-guardian-race",
-                     lambda: db.guardian_links.update_one({"id": "link-guardian"}, {"$set": {"status": "ended"}}))
-    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
-    assert stored(db) == 0
-    assert db.guardian_links.count_documents({replies.SERIAL: {"$exists": True}}) == 0
-
-
-def test_a_guardian_who_trains_the_horse_is_held_while_the_provider_may_write_to_the_minor(client, isolated_app_database, monkeypatch):
-    # With the minor sender rule off, the provider writes to a minor owner directly and offers no guardian in their place;
-    # a guardian the provider may write to as the horse's trainer is no guardian here.
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
-    db = world(isolated_app_database, owner="teen")
-    guardian_record(db)
-    db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "guardian"}})
-    root = from_provider(client, to="guardian")
-    assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is False
-    _, response = reply(client, root, GUARDIAN, "provider-reply-trainer-guardian")
     assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
     assert stored(db) == 0
 
@@ -357,18 +329,19 @@ def test_a_reply_between_a_shares_review_and_its_issue_leaves_the_review_good(cl
     assert issued.status_code == 200, issued.text
 
 
-def test_an_owner_who_blocked_the_provider_may_still_reply_and_the_block_still_stops_the_provider(
+def test_an_owner_who_blocked_the_provider_is_held_and_the_block_still_stops_the_provider(
         client, isolated_app_database, monkeypatch):
-    # FF-28-R008 (COMMS_FEATURES=contact_blocks): a block is one way. The owner's block stops the provider's messages
-    # to them, not the owner's own reply, which passes the same block check as every reply.
+    # FF-28-R008 (COMMS_FEATURES=contact_blocks): a block between the reader and the provider holds the reply, either
+    # way round (decided 27 Dec 2026). The owner's block also stops the provider's messages to them.
     monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},contact_blocks")
     db = world(isolated_app_database)
     root = from_provider(client)
     made = client.post("/api/contact-blocks", headers=headers(*OWNER), json={"conversation_id": root, "message_id": root})
     assert made.status_code == 200, made.text
+    assert opened(client, root)["capabilities"]["reply"] is False
     _, response = reply(client, root)
-    assert response.status_code == 201, response.text
-    assert stored(db) == 1
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
     again = client.post("/api/service-provider/messages", headers=provider_headers(),
                         json={"horse_id": "h1", "to_user_id": "owner", "subject": "Follow-up", "body": "Recheck in two weeks."})
     assert again.status_code == 422 and again.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT", again.text
@@ -381,9 +354,7 @@ def test_the_grant_rows_put_back_are_where_every_provider_grant_is_kept():
 
 
 def test_every_row_of_the_providers_side_the_reply_fences_is_put_back():
-    from core import minor_safety
-    assert provider_replies.GUARDIAN_LINKS == minor_safety.GUARDIAN_LINK_COLLECTION
-    assert provider_replies.PUT_BACK == provider_replies.GRANTS | {"horses", provider_replies.GUARDIAN_LINKS, provider_replies.PLANS}
+    assert provider_replies.PUT_BACK == provider_replies.GRANTS | {"horses", provider_replies.PLANS}
 
 
 # The rule for which message may be answered, on stored shapes, with no database.
