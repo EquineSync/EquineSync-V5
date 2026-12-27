@@ -112,6 +112,7 @@ def test_a_refusal_from_the_review_check_is_that_items_answer_alone(monkeypatch)
     r = client.post(ROUTE, json=_items(("star", 2), ("gone", 1), ("comet", 1)))
     assert r.status_code == 200, r.text
     answers = {a["horse_id"]: a for a in r.json()["items"]}
+    assert sorted(answers) == ["comet", "gone", "star"]   # each item has its own answer, a refusal stops none
     assert (answers["star"]["status"], answers["star"]["status_code"]) == ("refused", 409)
     assert answers["star"]["detail"]["current_version"] == 3
     assert (answers["gone"]["status"], answers["gone"]["detail"]) == ("refused", "Horse not found")
@@ -234,7 +235,8 @@ def test_a_routine_change_still_carrying_an_unread_urgent_one_is_refused_too(cli
     urgent(client)
     assert client.patch(PROFILE, headers=h("mgr_cir"), json={"turnout": {"buddies": "Juno"}}).status_code == 200
     r, mine = _group(db, "groom_a", [{"horse_id": "h_comet", "version": 2}])
-    assert r.json()["items"][0]["detail"]["code"] == cir.URGENT_ALONE
+    item = r.json()["items"][0]
+    assert (item["status"], (item.get("detail") or {}).get("code")) == ("refused", cir.URGENT_ALONE)
     assert [(m["version"], m["urgent"]) for m in mine] == [(2, True)]
     assert db.care_instruction_reviews.find_one({"worker_id": "groom_a", "version": 2})["status"] == "open"
 
