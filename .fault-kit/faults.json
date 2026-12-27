@@ -1,0 +1,356 @@
+{
+ "head": "c4c5e0c4be8dbed0704bf3745834bcd833b6f621",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/core/training_events.py",
+   "old": "view[\"can_review\"] = view[\"state\"] == REQUESTED and view[\"rider_id\"] in theirs",
+   "new": "view[\"can_review\"] = view[\"state\"] == REQUESTED",
+   "test": "who",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a docstring reworded",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "whatever their login's\n    role (``may_review``",
+   "new": "whatever the login's\n    role (``may_review``",
+   "test": "who",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "file": "backend/core/training_events.py",
+   "old": "\nEVENTS = \"training_events\"\n",
+   "new": "\nfrom core import no_such_module_planted  # noqa\nEVENTS = \"training_events\"\n",
+   "test": "who",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/training_events.py",
+   "old": "\nEVENTS = \"training_events\"\n",
+   "new": "\nimport re as _kit_unused  # noqa\nEVENTS = \"training_events\"\n",
+   "test": "who",
+   "expect": "passed"
+  },
+  {
+   "id": "C5-a-syntax-break",
+   "what": "control: a syntax break at module level, in the same place as C3",
+   "file": "backend/core/training_events.py",
+   "old": "\nEVENTS = \"training_events\"\n",
+   "new": "\n)  # planted\nEVENTS = \"training_events\"\n",
+   "test": "who",
+   "expect": "not run"
+  },
+  {
+   "id": "C6-screen-real",
+   "what": "control: a real screen fault (F16's)",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "      {entry.can_review && <RequestReview event={event}",
+   "new": "      {useAuth().user?.role === \"parent\" && entry.state === \"requested\" && <RequestReview event={event}",
+   "test": "s_owner",
+   "expect": "caught"
+  },
+  {
+   "id": "C7-screen-comment",
+   "what": "control: a screen comment reworded",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "// A guardian's review of a waiting request.",
+   "new": "// The guardian's review of a waiting request.",
+   "test": "s_owner",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-always-true",
+   "what": "every waiting request is offered to everyone who sees it",
+   "file": "backend/core/training_events.py",
+   "old": "view[\"can_review\"] = view[\"state\"] == REQUESTED and view[\"rider_id\"] in theirs",
+   "new": "view[\"can_review\"] = view[\"state\"] == REQUESTED",
+   "test": "who"
+  },
+  {
+   "id": "F2-always-false",
+   "what": "nobody is offered a review",
+   "file": "backend/core/training_events.py",
+   "old": "view[\"can_review\"] = view[\"state\"] == REQUESTED and view[\"rider_id\"] in theirs",
+   "new": "view[\"can_review\"] = False",
+   "test": "who"
+  },
+  {
+   "id": "F3-any-of-theirs",
+   "what": "a guardian of one rider is offered every waiting request",
+   "file": "backend/core/training_events.py",
+   "old": "view[\"can_review\"] = view[\"state\"] == REQUESTED and view[\"rider_id\"] in theirs",
+   "new": "view[\"can_review\"] = view[\"state\"] == REQUESTED and bool(theirs)",
+   "test": "own_rider"
+  },
+  {
+   "id": "F4-already-reviewed",
+   "what": "a request already reviewed is offered again while another waits",
+   "file": "backend/core/training_events.py",
+   "old": "view[\"can_review\"] = view[\"state\"] == REQUESTED and view[\"rider_id\"] in theirs",
+   "new": "view[\"can_review\"] = view[\"rider_id\"] in theirs",
+   "test": "still_waiting"
+  },
+  {
+   "id": "F5-not-on-the-trainers-page",
+   "what": "the trainer's page isn't told",
+   "file": "backend/core/training_events.py",
+   "old": "        await _say_who_reviews(db, user, event[\"id\"], base[\"entries\"])\n",
+   "new": "",
+   "test": "trainer_login"
+  },
+  {
+   "id": "F6-not-on-the-family-page",
+   "what": "the family's page isn't told",
+   "file": "backend/core/training_events.py",
+   "old": "    await _say_who_reviews(db, user, event[\"id\"], base[\"my_entries\"])\n",
+   "new": "",
+   "test": "owner_login"
+  },
+  {
+   "id": "F7-parent-logins-only",
+   "what": "the server offers it to parent logins alone",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "            if await may_review(db, user, rider, await student_for_rider(db, user, rider), event_id):\n                out.add(rider[\"id\"])\n",
+   "new": "            if user.get(\"role\") == \"parent\" and await may_review(db, user, rider, await student_for_rider(db, user, rider), event_id):\n                out.add(rider[\"id\"])\n",
+   "test": "owner_login"
+  },
+  {
+   "id": "F8-no-staff-logins",
+   "what": "the server never offers it to a staff login",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "            if await may_review(db, user, rider, await student_for_rider(db, user, rider), event_id):\n                out.add(rider[\"id\"])\n",
+   "new": "            if user.get(\"role\") != \"trainer\" and await may_review(db, user, rider, await student_for_rider(db, user, rider), event_id):\n                out.add(rider[\"id\"])\n",
+   "test": "trainer_login"
+  },
+  {
+   "id": "F9-the-rider-too",
+   "what": "the rider is offered the review of their own request",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "            if await may_review(db, user, rider, await student_for_rider(db, user, rider), event_id):\n                out.add(rider[\"id\"])\n",
+   "new": "            if await relation(db, user, rider, await student_for_rider(db, user, rider), event_id):\n                out.add(rider[\"id\"])\n",
+   "test": "who"
+  },
+  {
+   "id": "F10-the-account-too",
+   "what": "the account the barn bills is offered it, though it isn't the rider's guardian",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "            if await may_review(db, user, rider, await student_for_rider(db, user, rider), event_id):\n                out.add(rider[\"id\"])\n",
+   "new": "            if await relation(db, user, rider, await student_for_rider(db, user, rider), event_id) in {GUARDIAN, ACCOUNT}:\n                out.add(rider[\"id\"])\n",
+   "test": "at_18"
+  },
+  {
+   "id": "F11-stopped-guardian-too",
+   "what": "a guardian who stopped at 18 is still offered it",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "            if await may_review(db, user, rider, await student_for_rider(db, user, rider), event_id):\n                out.add(rider[\"id\"])\n",
+   "new": "            if await still_guarded(db, user, event_id, await student_for_rider(db, user, rider), guardian_user_id=user[\"id\"]):\n                out.add(rider[\"id\"])\n",
+   "test": "at_18"
+  },
+  {
+   "id": "F12-any-linked-guardian",
+   "what": "a guardian without event-signup authority is offered it",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "            if await may_review(db, user, rider, await student_for_rider(db, user, rider), event_id):\n                out.add(rider[\"id\"])\n",
+   "new": "            if await db.guardian_links.find_one({\"guardian_user_id\": user[\"id\"], \"student_profile_id\": rider.get(\"student_profile_id\")}):\n                out.add(rider[\"id\"])\n",
+   "test": "limited"
+  },
+  {
+   "id": "F13-unreadable-hides-it",
+   "what": "when who pays can't be read, the guardian's buttons disappear with no reason",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "        except WhoPaysUnreadable:\n            out.add(rider[\"id\"])\n",
+   "new": "        except WhoPaysUnreadable:\n            continue\n",
+   "test": "unreadable"
+  },
+  {
+   "id": "F14-unreadable-stops-the-page",
+   "what": "when who pays can't be read, the whole page is refused",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "        except WhoPaysUnreadable:\n            out.add(rider[\"id\"])\n",
+   "new": "        except WhoPaysUnreadable:\n            raise\n",
+   "test": "unreadable"
+  },
+  {
+   "id": "F15-the-flag-is-trusted",
+   "what": "the review no longer asks who is asking",
+   "file": "backend/core/training_events.py",
+   "old": "        if not await guardians.may_review(db, user, rider, student, entry[\"event_id\"]):\n",
+   "new": "        if not student:\n",
+   "test": "limited"
+  },
+  {
+   "id": "F16-screen-back-to-parents",
+   "what": "the page ignores the flag and goes back to the parent-login check",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "      {entry.can_review && <RequestReview event={event}",
+   "new": "      {useAuth().user?.role === \"parent\" && entry.state === \"requested\" && <RequestReview event={event}",
+   "test": "s_owner"
+  },
+  {
+   "id": "F17-screen-parents-as-well",
+   "what": "the page offers it to every parent login as well as by the flag",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "      {entry.can_review && <RequestReview event={event}",
+   "new": "      {(useAuth().user?.role === \"parent\" || entry.can_review) && entry.state === \"requested\" && <RequestReview event={event}",
+   "test": "s_no"
+  },
+  {
+   "id": "F18-screen-every-request",
+   "what": "the page offers it on every waiting request",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "      {entry.can_review && <RequestReview event={event}",
+   "new": "      {entry.state === \"requested\" && <RequestReview event={event}",
+   "test": "s_parent"
+  },
+  {
+   "id": "F19-screen-unsaid-is-yes",
+   "what": "an answer that doesn't say is taken as a yes",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "      {entry.can_review && <RequestReview event={event}",
+   "new": "      {entry.can_review !== false && entry.state === \"requested\" && <RequestReview event={event}",
+   "test": "s_unsaid"
+  },
+  {
+   "id": "F20-screen-not-on-the-trainers-page",
+   "what": "the trainer's page never shows the buttons",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "      {entry.can_review && <RequestReview key={entry.version} event={event}",
+   "new": "      {false && <RequestReview key={entry.version} event={event}",
+   "test": "s_staff"
+  },
+  {
+   "id": "F21-screen-trainers-page-every-request",
+   "what": "the trainer's page shows the buttons on every waiting request",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "      {entry.can_review && <RequestReview key={entry.version} event={event}",
+   "new": "      {entry.state === \"requested\" && <RequestReview key={entry.version} event={event}",
+   "test": "s_staff"
+  },
+  {
+   "id": "F22-screen-keeps-the-old-division",
+   "what": "after a refusal the trainer's page keeps the division it first read",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "<RequestReview key={entry.version} event",
+   "new": "<RequestReview event",
+   "test": "s_refused"
+  },
+  {
+   "id": "F23-screen-drops-the-division",
+   "what": "approving leaves out the division the guardian chose",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "decision === \"approve\" && division !== entry.division_id ? { division_id: division } : {}",
+   "new": "{}",
+   "test": "s_moves"
+  },
+  {
+   "id": "F24-screen-decline-approves",
+   "what": "Decline sends an approval",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "onClick={() => decide(\"decline\")}",
+   "new": "onClick={() => decide(\"approve\")}",
+   "test": "s_declines"
+  }
+ ],
+ "tests": {
+  "who": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_a_waiting_request_says_who_may_review_it"
+  },
+  "owner_login": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_a_guardian_whose_login_is_not_a_parents_is_told_they_may_review_and_may[owner_gr]"
+  },
+  "trainer_login": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_a_guardian_whose_login_is_not_a_parents_is_told_they_may_review_and_may[trainer_gr]"
+  },
+  "own_rider": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_only_their_own_riders_request_is_theirs_to_review"
+  },
+  "still_waiting": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_of_a_riders_two_requests_only_the_one_still_waiting_is_offered"
+  },
+  "limited": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_a_guardian_without_event_signup_authority_is_offered_no_review[change0]"
+  },
+  "at_18": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_at_18_the_page_offers_the_review_to_the_guardians_who_may_still_give_it"
+  },
+  "unreadable": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_when_who_pays_cannot_be_read_the_guardian_keeps_the_review_and_is_told_why_it_is_refused"
+  },
+  "s_owner": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEvents.test.jsx",
+   "name": "FF-17-R009 a guardian whose login is horse_owner reviews the request the server says they may"
+  },
+  "s_parent": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEvents.test.jsx",
+   "name": "FF-17-R009 a guardian whose login is parent reviews the request the server says they may"
+  },
+  "s_no": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEvents.test.jsx",
+   "name": "FF-17-R009 a parent login gets no buttons on a waiting request when the server says no"
+  },
+  "s_unsaid": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEvents.test.jsx",
+   "name": "FF-17-R009 a parent login gets no buttons on a waiting request when the server doesn't say"
+  },
+  "s_staff": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEvents.test.jsx",
+   "name": "FF-17-R009 staff who are the rider's guardian review from the trainer's page, and only that request"
+  },
+  "s_refused": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEvents.test.jsx",
+   "name": "FF-17-R009 on the trainer's page a refused review re-reads the request's current division"
+  },
+  "s_moves": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEvents.test.jsx",
+   "name": "a guardian approves a request, moving it to another division, or declines it"
+  },
+  "s_declines": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEvents.test.jsx",
+   "name": "a guardian's decline sends no division"
+  }
+ },
+ "jest_files": [
+  "src/pages/TrainingEvents.test.jsx",
+  "src/pages/TrainingEventPanels.test.jsx",
+  "src/pages/TrainingSharedAllocation.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_training_event_guardian_routing.py",
+  "backend/tests/test_training_events_core.py",
+  "backend/tests/test_training_event_withdrawals.py",
+  "backend/tests/test_training_event_ride_times.py",
+  "backend/tests/test_training_event_itinerary.py"
+ ]
+}
