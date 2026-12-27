@@ -103,6 +103,7 @@ from routes.subscriptions import build_router as build_subscriptions_router
 from routes.subscription_emails import build_router as build_subscription_emails_router
 from routes.store_subscriptions_webhook import build_router as build_store_subscriptions_webhook_router
 from routes.invoice_email_webhook import build_router as build_invoice_email_webhook_router
+from routes.notification_email_webhook import build_router as build_notification_email_webhook_router
 from routes.admin_billing import build_router as build_admin_billing_router
 from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
 from routes.retention import build_router as build_retention_router
@@ -1369,6 +1370,9 @@ api_router.include_router(build_barn_invoice_payments_router(
 # Provider-authenticated raw-body endpoint; never uses a caller-supplied tenant.
 # Its dedicated signing secret is required even in local/test environments.
 api_router.include_router(build_invoice_email_webhook_router(db=db))
+# FF-29-R011: the email service's signed delivery events for notification emails, with their own secret; 404 unless
+# COMMS_FEATURES names email_delivery_evidence and dispatch_ledger.
+api_router.include_router(build_notification_email_webhook_router(db=db))
 
 # Phase 15.D — manual trigger for the subscription-email dispatcher.
 api_router.include_router(build_subscription_emails_router(
