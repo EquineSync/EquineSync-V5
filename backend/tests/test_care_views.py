@@ -84,6 +84,18 @@ def test_every_view_names_the_same_occurrences_with_the_same_outcomes(on):
         assert grouped == set(b["occurrence_ids"])  # every occurrence appears; none is invented
 
 
+def test_a_feeding_a_changed_hay_instruction_took_off_the_plan_is_in_no_view(on):
+    """Cancelled for any other reason it is listed as before, and recorded all the same it is work that was done."""
+    from core.care_hay_change import CANCEL_REASON
+    db = _db()
+    db.seed("tasks", [{**_task(tid, "feed", ["horse-1"], status=status), "scheduled_at": AT, **why} for tid, status, why in (
+        ("t-off", "cancelled", {"cancel_reason": CANCEL_REASON}), ("t-double", "cancelled", {"cancel_reason": "merged_duplicate"}),
+        ("t-fed-anyway", "completed", {"cancel_reason": CANCEL_REASON}))])
+    for view in cv.VIEWS:
+        listed = {oid for group in _get(db, view)["groups"] for oid in group["occurrence_ids"]}
+        assert "t-off" not in listed and {"t-double", "t-fed-anyway", "t-feed"} <= listed, view
+
+
 def test_by_horse_lists_a_shared_task_under_each_of_its_horses(on):
     g = _groups(_get(_db(), "horse"))
     assert g["Comet"] == ["t-feed", "t-done"] and g["Bella"] == ["t-feed"] and g["Duke"] == ["t-turn"]
