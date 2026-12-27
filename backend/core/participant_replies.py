@@ -109,7 +109,8 @@ async def authority(db, user, context, root, *, live=None):
     if await inbox.minors.resolve_minor_recipients(db, barn_id=context['barn_id'], user_ids=sorted(people)):
         held()
     if provider:
-        grant_rows, token = await provider_replies.standing(live or db, db, user, context, root, provider_row)
+        grant_rows, token = await provider_replies.standing(live if live is not None else db, db, user, context, root,
+                                                           provider_row)
         rows.extend(grant_rows)
         tokens.append(token)
     return people, rows, fingerprint(tokens)
