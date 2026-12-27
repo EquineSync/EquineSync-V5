@@ -1,0 +1,202 @@
+{
+ "head": "21da6e3563e233b1a4ca87564e3238716cbfa969",
+ "jest_files": [
+  "src/pages/Settings.test.jsx"
+ ],
+ "pytest_files": [],
+ "tests": {
+  "trainer": {
+   "runner": "jest",
+   "file": "src/pages/Settings.test.jsx",
+   "name": "the Re-Open Setup card for trainer: false"
+  },
+  "groom": {
+   "runner": "jest",
+   "file": "src/pages/Settings.test.jsx",
+   "name": "the Re-Open Setup card for groom: false"
+  },
+  "veterinarian": {
+   "runner": "jest",
+   "file": "src/pages/Settings.test.jsx",
+   "name": "the Re-Open Setup card for veterinarian: false"
+  },
+  "manager": {
+   "runner": "jest",
+   "file": "src/pages/Settings.test.jsx",
+   "name": "the Re-Open Setup card for barn_manager: true"
+  },
+  "owner": {
+   "runner": "jest",
+   "file": "src/pages/Settings.test.jsx",
+   "name": "the Re-Open Setup card for barn_owner: true"
+  },
+  "platform-in-barn": {
+   "runner": "jest",
+   "file": "src/pages/Settings.test.jsx",
+   "name": "a platform account working in a barn where it holds a setup role gets the Re-Open Setup card"
+  },
+  "platform-no-barn": {
+   "runner": "jest",
+   "file": "src/pages/Settings.test.jsx",
+   "name": "a platform account with no barn chosen gets no Re-Open Setup card"
+  },
+  "agree-member": {
+   "runner": "jest",
+   "file": "src/pages/Settings.test.jsx",
+   "name": "the Re-Open Setup card shows where the menu shows Setup, for a barn member"
+  },
+  "click": {
+   "runner": "jest",
+   "file": "src/pages/Settings.test.jsx",
+   "name": "a barn manager's Re-Open Setup resets setup and opens the setup route"
+  }
+ },
+ "controls": [
+  {
+   "id": "T1-a-comment",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "import { SETUP_READINESS_ROLES, platformDashboardFirst } from \"../lib/roleLanding\";  // apart from the line above, which a backend test reads\n",
+   "new": "import { SETUP_READINESS_ROLES, platformDashboardFirst } from \"../lib/roleLanding\";  // apart from the line above, which a backend test reads\n// kit self-test: this line changes nothing\n",
+   "test": "manager",
+   "expect": "passed"
+  },
+  {
+   "id": "T2-a-broken-import-at-the-top",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "import React, { useEffect, useState } from \"react\";\n",
+   "new": "import React, { useEffect, useState } from \"react\";\nimport kitSelftestNoSuchModule from \"./kit-selftest-no-such-module\";\n",
+   "test": "trainer",
+   "expect": "not run"
+  },
+  {
+   "id": "T3-an-import-that-exists",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "import { canSetBarnClock } from \"../lib/barnZones\";\n",
+   "new": "import { canSetBarnClock } from \"../lib/barnZones\";\nimport { isFacilitySetupVisible } from \"../lib/roleLanding\";\n",
+   "test": "manager",
+   "expect": "passed"
+  },
+  {
+   "id": "T4-a-real-fault-G1s-edit",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "      {showsSetupCard && (\n",
+   "new": "      {(\n",
+   "test": "trainer",
+   "expect": "caught"
+  },
+  {
+   "id": "T5-a-syntax-break-at-module-level",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "const VISIBILITY_POLICY_ROLES = new Set([",
+   "new": "const VISIBILITY_POLICY_ROLES = new Set([[",
+   "test": "trainer",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "G1-the-gate-is-gone",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "      {showsSetupCard && (\n",
+   "new": "      {(\n",
+   "test": "trainer",
+   "what": "the gate is gone: every role that may open Settings gets the card again"
+  },
+  {
+   "id": "G2-the-gate-is-inverted",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "      {showsSetupCard && (\n",
+   "new": "      {!showsSetupCard && (\n",
+   "test": "manager",
+   "what": "the gate is inverted: the setup roles lose the card and the others get it"
+  },
+  {
+   "id": "G3-the-card-is-hidden-from-everyone",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "      {showsSetupCard && (\n",
+   "new": "      {false && (\n",
+   "test": "owner",
+   "what": "the card is hidden from every role, the setup roles included"
+  },
+  {
+   "id": "G4-any-barn-member-gets-the-card",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "  const showsSetupCard = SETUP_READINESS_ROLES.includes(String(user?.role || \"\").toLowerCase()) && !platformDashboardFirst(user);\n",
+   "new": "  const showsSetupCard = Boolean(user?.barn_id);\n",
+   "test": "veterinarian",
+   "what": "the role check is gone: anyone in a barn gets the card"
+  },
+  {
+   "id": "W1-a-trainer-is-a-setup-role",
+   "file": "frontend/src/lib/roleLanding.js",
+   "old": "export const SETUP_READINESS_ROLES = [\"admin\", \"barn_owner\", \"barn_manager\"];\n",
+   "new": "export const SETUP_READINESS_ROLES = [\"admin\", \"barn_owner\", \"barn_manager\", \"trainer\"];\n",
+   "test": "trainer",
+   "what": "the role set is widened: a trainer gets the card"
+  },
+  {
+   "id": "W2-staff-are-setup-roles",
+   "file": "frontend/src/lib/roleLanding.js",
+   "old": "export const SETUP_READINESS_ROLES = [\"admin\", \"barn_owner\", \"barn_manager\"];\n",
+   "new": "export const SETUP_READINESS_ROLES = [\"admin\", \"barn_owner\", \"barn_manager\", \"groom\", \"working_student\"];\n",
+   "test": "groom",
+   "what": "the role set is widened: grooms and working students get the card"
+  },
+  {
+   "id": "P1-the-platform-menu-check-is-gone",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "  const showsSetupCard = SETUP_READINESS_ROLES.includes(String(user?.role || \"\").toLowerCase()) && !platformDashboardFirst(user);\n",
+   "new": "  const showsSetupCard = SETUP_READINESS_ROLES.includes(String(user?.role || \"\").toLowerCase());\n",
+   "test": "platform-no-barn",
+   "what": "the platform-menu check is gone: a platform account with no barn chosen gets the card"
+  },
+  {
+   "id": "P2-every-platform-account-is-hidden",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "  const showsSetupCard = SETUP_READINESS_ROLES.includes(String(user?.role || \"\").toLowerCase()) && !platformDashboardFirst(user);\n",
+   "new": "  const showsSetupCard = SETUP_READINESS_ROLES.includes(String(user?.role || \"\").toLowerCase()) && !user?.platform_role;\n",
+   "test": "platform-in-barn",
+   "what": "every platform account is hidden, so one working in a barn where it holds a setup role loses the card"
+  },
+  {
+   "id": "P3-a-chosen-barn-is-ignored",
+   "file": "frontend/src/lib/roleLanding.js",
+   "old": "export const platformDashboardFirst = (user) => isPlatformAdmin(user) && !activeBarn.get();\n",
+   "new": "export const platformDashboardFirst = (user) => isPlatformAdmin(user);\n",
+   "test": "platform-in-barn",
+   "what": "the chosen barn is ignored: a platform account working in a barn is treated as having none"
+  },
+  {
+   "id": "A1-the-menu-drops-the-manager-s-Setup",
+   "file": "frontend/src/lib/roleNavigation.js",
+   "old": "      item(DASHBOARD_PATHS.manager, \"Home\", \"dashboard\", { end: true }),\n      item(SETUP_ROUTE, \"Setup\", \"sparkles\"),\n",
+   "new": "      item(DASHBOARD_PATHS.manager, \"Home\", \"dashboard\", { end: true }),\n",
+   "test": "agree-member",
+   "what": "the menu and the card drift apart: the manager menu loses Setup and the card stays"
+  },
+  {
+   "id": "A2-the-menu-gives-staff-Setup",
+   "file": "frontend/src/lib/roleNavigation.js",
+   "old": "      item(DASHBOARD_PATHS.staff, \"Today\", \"tasks\", { end: true }),\n",
+   "new": "      item(DASHBOARD_PATHS.staff, \"Today\", \"tasks\", { end: true }),\n      item(SETUP_ROUTE, \"Setup\", \"sparkles\"),\n",
+   "test": "agree-member",
+   "what": "the menu and the card drift apart: the staff menu gains Setup and the card stays hidden"
+  },
+  {
+   "id": "R1-the-button-posts-elsewhere",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "await api.post(\"/onboarding/reset\");",
+   "new": "await api.post(\"/onboarding/progress\");",
+   "test": "click",
+   "what": "the button no longer calls the reset route"
+  },
+  {
+   "id": "R2-the-button-stays-on-settings",
+   "file": "frontend/src/pages/Settings.jsx",
+   "old": "navigate(SETUP_ROUTE);",
+   "new": "navigate(\"/settings\");",
+   "test": "click",
+   "what": "after the reset the button does not open the setup route"
+  }
+ ]
+}
