@@ -595,7 +595,7 @@ export default function Today() {
       ) : !data && readFailed ? (
         <ReadProblem kind={readFailed} what="Today's tasks" testid="today-tasks" onRetry={reload} retrying={loading} />
       ) : grouped ? (
-        // FF-01-R006 (R006-1b): a task this list cannot draw shows the list's failed-read state, never a blank page.
+        // FF-01-R006 (R006-1b), G-172: a task this list cannot draw says it could not be shown, never a blank page.
         // Try again reads the day again; the list comes back with a new answer, never the one that threw.
         <WidgetBoundary name="Today's task list" what="Today's tasks" testid="today-tasks-boundary"
           onRetry={reload} retrying={loading} resetKey={data} onCaught={listCaught}>
