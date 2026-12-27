@@ -131,10 +131,13 @@ describe("a change to an agreed plan", () => {
     api.post.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
     show("owner", plan);
     const decline = await screen.findByTestId("service-plan-decline");
-    fireEvent.click(decline);
-    fireEvent.click(decline);
+    // Both presses land before the page is drawn again, so the button is not yet disabled for the second: only the
+    // page's one-write-at-a-time gate keeps it from sending a second decision while the first is unanswered.
+    act(() => { fireEvent.click(decline); fireEvent.click(decline); });
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(decline).toHaveTextContent("Declining…");
+    fireEvent.click(decline);   // a press once the page is drawn finds the button disabled
+    expect(api.post).toHaveBeenCalledTimes(1);
     await act(async () => answer({ data: R.renewal_declined }));
     expect(api.post).toHaveBeenCalledTimes(1);
   });

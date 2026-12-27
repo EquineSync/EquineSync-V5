@@ -20,6 +20,19 @@ def enabled(monkeypatch):
     monkeypatch.setenv("PROVIDER_FEATURES", "service_plans")
 
 
+@pytest.fixture
+def no_plan_indexes(isolated_app_database):
+    """The plans collection with no indexes, before and after the test.
+
+    isolated_app_database empties each collection but keeps its indexes, so the indexes an earlier test (or an
+    earlier copy of ensure_indexes) made stay in place. Dropping the collection lets the test see the indexes this
+    code makes, and leaves none of them behind for the next test.
+    """
+    isolated_app_database.provider_service_plans.drop()
+    yield isolated_app_database
+    isolated_app_database.provider_service_plans.drop()
+
+
 def h(uid):
     return {"Authorization": "Bearer " + create_token(uid, ROLES[uid], BARN), "X-Active-Barn": BARN}
 
@@ -582,13 +595,18 @@ def test_an_offer_sent_again_under_its_operation_id_makes_one_plan_and_one_notic
     assert db.provider_service_plans.count_documents({}) == 1
 
 
-def test_a_refused_offer_makes_nothing_and_a_new_operation_id_offers_afresh(client, isolated_app_database, enabled):
-    db = seed(isolated_app_database)
+def test_a_refused_offer_makes_nothing_and_a_new_operation_id_offers_afresh(client, no_plan_indexes, enabled):
+    db = seed(no_plan_indexes)
     refused = offer(client, operation_id="sp-offer-bad-1", terms={**TERMS, "price_cents": -5})
     assert refused.status_code == 422 and db.provider_service_plans.count_documents({}) == 0
     made = offer(client, operation_id="sp-offer-good-1")
     assert made.status_code == 201 and db.provider_service_plans.count_documents({}) == 1
     assert db.provider_service_plans.find_one({})["operation_id"] == "sp-offer-good-1"
+    # The operation_id index holds only plans offered with one. A sparse index would hold every plan, since
+    # offeror_id is always there, and two offers with no operation_id from the same provider would collide.
+    operation = db.provider_service_plans.index_information()["provider_service_plans_operation"]
+    assert operation.get("unique") is True and "sparse" not in operation
+    assert operation.get("partialFilterExpression") == {"operation_id": {"$type": "string"}}
     # Offers with no operation_id (an older copy of the app) still make a plan each, as before.
     assert offer(client).status_code == offer(client).status_code == 201
     assert db.provider_service_plans.count_documents({}) == 3

@@ -3,7 +3,7 @@
 // (backend/tests/test_service_plan_screen_contract.py writes the fixture). Every route is 404 while PROVIDER_FEATURES
 // omits service_plans: then the pages say plans aren't available and the ways in stay away.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import routes from "../../pages/__fixtures__/service_plan_routes.json";
 import visitRoutes from "../../pages/__fixtures__/provider_visit_routes.json";
@@ -154,20 +154,40 @@ describe("Offer a Plan", () => {
 
   test("a refusal says the server's words and frees the form; the next offer goes with a new operation_id", async () => {
     ready();
-    api.post.mockImplementationOnce(() => fail(422, "This horse's access doesn't carry that category."));
+    const words = "This horse's access doesn't carry that category.";
+    const refused = () => fail(422, words);
+    const send = () => fireEvent.click(screen.getByTestId("service-plan-offer-send"));
+    const freed = () => {
+      expect(screen.getByTestId("service-plan-offer-fields")).not.toBeDisabled();
+      expect(screen.getByTestId("service-plan-offer-send")).toHaveTextContent("Offer Plan");
+    };
+    api.post.mockImplementationOnce(refused);
     show(`${PROVIDER_LIST}/new`, <ServicePlanOffer />);
     await screen.findByTestId("offer-horse");
     fill();
-    fireEvent.click(screen.getByTestId("service-plan-offer-send"));
-    expect(await screen.findByTestId("service-plan-offer-problem")).toHaveTextContent("This horse's access doesn't carry that category.");
-    expect(screen.getByTestId("service-plan-offer-fields")).not.toBeDisabled();
-    expect(screen.getByTestId("service-plan-offer-send")).toHaveTextContent("Offer Plan");
+    send();
+    const problem = await screen.findByTestId("service-plan-offer-problem");
+    expect(problem).toHaveTextContent(words);
+    freed();
+    // A refusal of an offer that was being held after an unclear answer frees it too: the held body and its
+    // operation_id go, and what is sent next is the form as it now stands, under a new operation_id.
+    api.post.mockImplementationOnce(lost);
+    send();
+    await waitFor(() => expect(screen.getByTestId("service-plan-offer-send")).toHaveTextContent("Check Again"));
+    api.post.mockImplementationOnce(refused);
+    send();
+    await waitFor(() => expect(problem).toHaveTextContent(words));
+    freed();
+    fireEvent.change(screen.getByTestId("offer-price"), { target: { value: "95" } });
     api.post.mockResolvedValueOnce({ data: R.offered_provider });
-    fireEvent.click(screen.getByTestId("service-plan-offer-send"));
+    send();
     expect(await screen.findByTestId("opened-plan")).toHaveTextContent(R.offered_provider.id);
-    const [first, second] = sentBodies();
-    expect(second.operation_id).toMatch(OPERATION);
-    expect(second.operation_id).not.toBe(first.operation_id);
+    const [first, held, again, next] = sentBodies();
+    expect(held.operation_id).not.toBe(first.operation_id);
+    expect(again).toEqual(held);
+    expect(next.operation_id).toMatch(OPERATION);
+    expect(next.operation_id).not.toBe(again.operation_id);
+    expect(next).toEqual({ ...again, terms: { ...again.terms, price_cents: 9500 }, operation_id: next.operation_id });
   });
 
   test.each([
@@ -226,19 +246,25 @@ describe("the ways in", () => {
   });
 
   test("the owner's horse page shows that horse's plans only, and nothing while plans are off", async () => {
-    reads = { [OWNER_LIST]: () => Promise.resolve({ data: R.offered_owner_list }) };
+    // The owner's list also holds a plan for their other horse, waiting on them too: this horse's page counts neither.
+    const [plan] = R.offered_owner_list.items;
+    const otherHorse = { ...plan, id: `${plan.id}-other-horse`, subject_id: "sp-h2", horse_name: "Kid's pony" };
+    reads = { [OWNER_LIST]: () => Promise.resolve({ data: { ...R.offered_owner_list, items: [plan, otherHorse] } }) };
     const first = render(<MemoryRouter><OwnerHorseServicePlans horseId={R.offered_provider.subject_id} /></MemoryRouter>);
     const section = await screen.findByTestId("owner-horse-service-plans");
+    expect(section).toHaveTextContent("A provider has a service plan for this horse.");
     expect(section).toHaveTextContent("One is waiting for your decision.");
     expect(within(section).getByTestId("owner-horse-service-plans-link")).toHaveAttribute("href", OWNER_LIST);
     first.unmount();
     const other = render(<MemoryRouter><OwnerHorseServicePlans horseId="another-horse" /></MemoryRouter>);
     await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    await act(async () => {});   // the list's answer lands before the page is checked
     expect(screen.queryByTestId("owner-horse-service-plans")).toBeNull();
     other.unmount();
     reads = {};
     render(<MemoryRouter><OwnerHorseServicePlans horseId={R.offered_provider.subject_id} /></MemoryRouter>);
     await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+    await act(async () => {});
     expect(screen.queryByTestId("owner-horse-service-plans")).toBeNull();
   });
 });
