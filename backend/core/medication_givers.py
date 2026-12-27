@@ -230,9 +230,9 @@ async def queued_before_access_ended(db, user: Dict[str, Any], sent: Dict[str, A
     counts, only when its queued time is before the time the server recorded for that access ending
     (``_access_ended_at``), and only when that queued time falls in the dose's own window, judged as C65 judges a
     queued write (care_instruction_reviews.COMPLETED_AT_GRACE before the dose's time, or later): a queued time is the
-    device's word, so it holds only the dose it could belong to, an early one included. Otherwise, with no such time
-    on record, or with the switch off, the fence's 404 stands. Returns the order (id, horse_id, barn_id) to record it
-    against, or None."""
+    device's word, so a dose given early, inside its window, is held, and, as in C65, a late one has no limit.
+    Otherwise, with no such time on record, or with the switch off, the fence's 404 stands. Returns the order (id,
+    horse_id, barn_id) to record it against, or None."""
     from core import field_reliability as fr
     from core.care_instruction_reviews import COMPLETED_AT_GRACE
     from core.horse_scope import fenced_horse_ids
@@ -247,7 +247,7 @@ async def queued_before_access_ended(db, user: Dict[str, Any], sent: Dict[str, A
     queued, due = _instant(sent.get("queued_at"), zoned=True), _instant(sent.get("scheduled_time"), zoned=True)
     if not ended or not queued or queued >= ended:
         return None   # queued after the access ended, or no time (with its zone) to judge by
-    if not due or queued < due - COMPLETED_AT_GRACE:
+    if not due or due - queued > COMPLETED_AT_GRACE:   # two instants: no date is too early to subtract from
         return None   # queued before the dose's window opened, or a dose time whose zone can't be known
     return med
 

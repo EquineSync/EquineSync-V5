@@ -392,6 +392,15 @@ def test_an_early_dose_queued_inside_its_window_is_held(client, barn, due):
     assert barn.medication_logs.find_one({"id": answer.json()["id"]})["giver_check"] == givers.HELD
 
 
+def test_a_dose_time_long_past_is_judged_as_a_late_dose(client, barn):
+    order = _order(client).json()
+    _removal(barn)
+    answer = _from_removed(client, order["id"], client_write_id="cw-year-one", queued_at=BEFORE,
+                           scheduled_time="0001-01-01T00:00:00+00:00")   # no date is too early to judge by
+    assert answer.status_code == 200, answer.text
+    assert barn.medication_logs.find_one({"id": answer.json()["id"]})["giver_check"] == givers.HELD
+
+
 def _fenced(response):
     assert (response.status_code, response.json()["detail"]) == (404, "Medication not found")
 
