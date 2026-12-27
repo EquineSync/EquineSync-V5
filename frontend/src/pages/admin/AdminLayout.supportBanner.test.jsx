@@ -157,6 +157,27 @@ test("the days compared are the operator's local days, not UTC days", () => {
     .toBe(`Session ends Friday at ${shownTime("2026-12-25T06:30:00Z", zone)}`);
 });
 
+test("the weekday named is the operator's, in a zone ahead of UTC too", () => {
+  // Tokyo (UTC+9): 8:00 PM Thursday to 1:15 AM Friday. 16:15Z is still Thursday in UTC; the bar names Friday.
+  expect(sessionEndsText("2026-12-24T16:15:00Z", new Date("2026-12-24T11:00:00Z"), "Asia/Tokyo"))
+    .toBe(`Session ends Friday at ${shownTime("2026-12-24T16:15:00Z", "Asia/Tokyo")}`);
+});
+
+test("the weekday is English whatever language the browser is set to", () => {
+  // A browser set to German: every date formatted in "the browser's language" ([]) comes out in German.
+  const original = Date.prototype.toLocaleDateString;
+  const spy = jest.spyOn(Date.prototype, "toLocaleDateString").mockImplementation(function (locales, options) {
+    return original.call(this, Array.isArray(locales) && locales.length === 0 ? "de-DE" : locales, options);
+  });
+  try {
+    expect(new Date(2026, 11, 25).toLocaleDateString([], { weekday: "long" })).toBe("Freitag");   // the stand-in works
+    const now = new Date(2026, 11, 24, 20, 0);
+    expect(sessionEndsText(new Date(2026, 11, 25, 1, 15).toISOString(), now)).toMatch(/^Session ends Friday at /);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 test("until the server has said, the banner says it does not know the end time", async () => {
   health = () => Promise.resolve({ data: HEALTHY });
   showAt("users");

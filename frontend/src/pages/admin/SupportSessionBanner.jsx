@@ -41,11 +41,12 @@ export const localTimeWithZone = (iso, timeZone) =>
   new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short", timeZone });
 
 // Both days are the operator's local days, in the zone the time is shown in. On screen `timeZone` is unset (the
-// browser's zone); a test passes one so the comparison is checked in a zone other than the test runner's.
+// browser's zone); a test passes one so the comparison is checked in a zone other than the test runner's. The
+// sentence is English, so the weekday is English too, whatever language the browser is set to.
 const localDay = (date, timeZone) => date.toLocaleDateString([], { year: "numeric", month: "numeric", day: "numeric", timeZone });
 export const sessionEndsText = (iso, now = new Date(), timeZone = undefined) => {
   const end = new Date(iso);
-  const day = localDay(end, timeZone) === localDay(now, timeZone) ? "" : `${end.toLocaleDateString([], { weekday: "long", timeZone })} `;
+  const day = localDay(end, timeZone) === localDay(now, timeZone) ? "" : `${end.toLocaleDateString("en-US", { weekday: "long", timeZone })} `;
   return `Session ends ${day}at ${localTimeWithZone(iso, timeZone)}`;
 };
 
