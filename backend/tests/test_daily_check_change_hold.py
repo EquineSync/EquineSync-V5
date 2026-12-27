@@ -172,6 +172,7 @@ def test_apply_this_change_writes_it_through_the_ledger_with_its_alert(client, w
     assert body["client_write_id"] in row["applied_amend_client_write_ids"]
     # The ledger's own amendment path ran: its audit row and the alert the change calls for.
     assert db.horse_ledger_audit.count_documents({"horse_id": world["hid"], "section": "daily_checks"}) == audits + 1
+    assert db.horse_ledger_audit.find_one({"id": f"hla_{answer['sync_conflict_id']}"})   # one row per applied change
     alert = db.horse_ledger_alerts.find_one({"source_check_id": check_id}, {"_id": 0})
     assert alert and alert["severity"] == "urgent" and "water.bucket_ok=false" in alert["triggers"]
     # The device's replay is the change already applied.
@@ -181,7 +182,7 @@ def test_apply_this_change_writes_it_through_the_ledger_with_its_alert(client, w
     listed = client.get(f"/api/horse-ledger/{world['hid']}/daily-checks", headers=world["groom"])
     assert listed.status_code == 200
     for item in listed.json()["items"]:
-        assert not {"amended_by_user_id", "last_amend_made_at", "amend_made_at_by"} & set(item)
+        assert not {"amended_by_user_id", "last_amend_made_at", "amend_made_at_by", "last_reviewed_amended_at"} & set(item)
 
 
 def test_after_a_reviewer_applies_a_change_its_authors_next_late_change_is_held(client, world):
@@ -283,14 +284,31 @@ def test_two_held_changes_can_both_be_applied_oldest_first(client, world):
     assert db.horse_daily_check_logs.find_one({"id": check_id})["notes"] == "made second"
 
 
+def test_a_carried_held_change_names_its_differences_against_the_check_as_it_now_is(client, world):
+    db = world["db"]
+    check_id, url = _check(client, world)
+    _manager_edits(client, world, url)
+    first = _late_change(notes="made first", queued_at=_iso(_now() - timedelta(minutes=60)))
+    second = _late_change(status="ok", notes="made first", payload={"water": {"bucket_ok": True}},
+                          queued_at=_iso(_now() - timedelta(minutes=30)))
+    held = [client.patch(url, json=b, headers=world["groom"]).json() for b in (first, second)]
+    assert "notes" in db.sync_conflicts.find_one({"id": held[1]["sync_conflict_id"]})["differences"]
+    applied = client.post(f"/api/sync-conflicts/{held[0]['sync_conflict_id']}/resolve",
+                          json={"decision": "write_incoming"}, headers=world["mgr"])
+    assert applied.status_code == 200, applied.text
+    carried = db.sync_conflicts.find_one({"id": held[1]["sync_conflict_id"]})
+    assert carried["existing_amended_at"] == db.horse_daily_check_logs.find_one({"id": check_id})["amended_at"]
+    assert "notes" not in carried["differences"] and "status" in carried["differences"]
+
+
 def test_an_apply_that_wrote_the_check_but_did_not_finish_is_finished_on_retry(client, world):
     """The check carries the change (its id applied) but the alert was never minted and the row is still open."""
     db = world["db"]
     check_id, url, body, answer = _held(client, world)
     db.horse_daily_check_logs.update_one({"id": check_id}, {
         "$set": {"status": "needs_attention", "notes": "bucket cracked", "payload.water.bucket_ok": False,
-                 "amended_at": _iso(_now()), "last_amend_client_write_id": body["client_write_id"],
-                 "amended_by_user_id": world["mgr_id"]},
+                 "amended_at": "2026-12-27T10:00:00+00:00", "last_reviewed_amended_at": "2026-12-27T10:00:00+00:00",
+                 "last_amend_client_write_id": body["client_write_id"], "amended_by_user_id": world["mgr_id"]},
         "$push": {"applied_amend_client_write_ids": body["client_write_id"]}})
     assert db.horse_ledger_alerts.count_documents({"source_check_id": check_id}) == 0
     applied = client.post(f"/api/sync-conflicts/{answer['sync_conflict_id']}/resolve",
@@ -300,6 +318,32 @@ def test_an_apply_that_wrote_the_check_but_did_not_finish_is_finished_on_retry(c
     alert = db.horse_ledger_alerts.find_one({"source_check_id": check_id}, {"_id": 0})
     assert alert and "water.bucket_ok=false" in alert["triggers"]
     assert db.sync_conflicts.find_one({"id": answer["sync_conflict_id"]})["status"] == "resolved"
+    # The ledger audit row the first attempt never wrote, written once.
+    assert db.horse_ledger_audit.count_documents({"id": f"hla_{answer['sync_conflict_id']}"}) == 1
+
+
+def test_a_retried_apply_does_not_open_the_other_held_change_to_an_edit_made_since(client, world):
+    """The first Apply wrote the check and failed; then someone edited it without a client id. The retry finishes,
+    but the other held change never saw that edit, so it is still refused."""
+    db = world["db"]
+    check_id, url = _check(client, world)
+    _manager_edits(client, world, url)
+    first = _late_change(notes="made first", queued_at=_iso(_now() - timedelta(minutes=60)))
+    second = _late_change(notes="made second", queued_at=_iso(_now() - timedelta(minutes=30)))
+    held = [client.patch(url, json=b, headers=world["groom"]).json() for b in (first, second)]
+    db.horse_daily_check_logs.update_one({"id": check_id}, {
+        "$set": {"notes": "made first", "amended_at": "2026-12-27T10:00:00+00:00",
+                 "last_reviewed_amended_at": "2026-12-27T10:00:00+00:00",
+                 "last_amend_client_write_id": first["client_write_id"]},
+        "$push": {"applied_amend_client_write_ids": first["client_write_id"]}})
+    _manager_edits(client, world, url)   # no client id: the last client id on the check stays the first change's
+    retried = client.post(f"/api/sync-conflicts/{held[0]['sync_conflict_id']}/resolve",
+                          json={"decision": "write_incoming"}, headers=world["mgr"])
+    assert retried.status_code == 200, retried.text
+    refused = client.post(f"/api/sync-conflicts/{held[1]['sync_conflict_id']}/resolve",
+                          json={"decision": "write_incoming"}, headers=world["mgr"])
+    assert refused.status_code == 409, refused.text
+    assert db.horse_daily_check_logs.find_one({"id": check_id})["notes"] == "topped up"
 
 
 def test_a_change_saved_while_someone_else_edits_the_check_is_held(client, world, monkeypatch):

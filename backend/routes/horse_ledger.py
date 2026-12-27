@@ -231,7 +231,7 @@ def _project_owner_safe(section: str,
 # Daily-check reads leave out the replay bookkeeping (up to 50 client ids) and the record of whose change was last
 # applied and when it was made, which orders a late change (FF-39-R006 D5).
 _CHECK_READ_PROJECTION = {"_id": 0, "applied_amend_client_write_ids": 0, "amended_by_user_id": 0,
-                          "last_amend_made_at": 0, "amend_made_at_by": 0}
+                          "last_amend_made_at": 0, "amend_made_at_by": 0, "last_reviewed_amended_at": 0}
 # The owner reads the recorded check, not the AI review behind it (lead, 1 Nov 2026): that record is staff working
 # material and its actual_snapshot can quote a transcript with other people's words or minors' names.
 _OWNER_CHECK_READ_PROJECTION = {**_CHECK_READ_PROJECTION, "ai_care_review": 0, "notes_review": 0}
@@ -796,13 +796,13 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
         return kept, [f"{s}.{k}" for s, b in kept.items() for k in b]
 
     async def _emit_audit(horse_id, barn_id, user, *, section, action,
-                          field_paths, sensitivity, store=None):
+                          field_paths, sensitivity, store=None, audit_id=None):
         """Append a privacy-first audit row. NO before/after, NO notes,
         NO hay-net instructions, NO behavior warnings — field-path
         only + section + sensitivity enum."""
         import uuid as _uuid
         await (store if store is not None else db).horse_ledger_audit.insert_one({
-            "id": f"hla_{_uuid.uuid4().hex[:24]}",
+            "id": audit_id or f"hla_{_uuid.uuid4().hex[:24]}",
             "horse_id": horse_id, "barn_id": barn_id,
             "ts": datetime.now(timezone.utc).isoformat(),
             "actor_user_id": user.get("id"),
@@ -2766,7 +2766,7 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
 
     # Set with every applied change; never a field a person changed.
     _AMEND_BOOKKEEPING = ("amended_at", "last_amend_client_write_id", "amended_by_user_id", "last_amend_made_at",
-                          "amend_made_at_by")
+                          "amend_made_at_by", "last_reviewed_amended_at")
     _ANY_VERSION = object()
 
     def _amendment_updates(existing, body):
@@ -2786,7 +2786,7 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
         return updates
 
     async def _write_check_amendment(horse, existing, body, user, *, author_id, made_at, reviewed=False,
-                                     expect_amended_at=_ANY_VERSION):
+                                     expect_amended_at=_ANY_VERSION, audit_id=None):
         """Apply one change to a daily check: its fields, the ledger audit row and the alert it calls for. ``author_id``
         made the change at ``made_at`` (its queued time; the server time for a change sent at once), which orders the
         next late change (FF-39-R006 D5). A held change a reviewer applies (``reviewed``) is recorded as the reviewer's,
@@ -2800,6 +2800,8 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
         made_at = made_at or updates["amended_at"]
         updates["amended_by_user_id"] = user.get("id") if reviewed else author_id
         updates["last_amend_made_at"] = updates["amended_at"] if reviewed else made_at
+        if reviewed:   # the version a reviewer's Apply wrote: any later write moves amended_at past it
+            updates["last_reviewed_amended_at"] = updates["amended_at"]
         # The latest change each person has on the check, by when they made it (never moved back), so an older held
         # change of theirs is not applied over it whoever edited since. One field per person: a concurrent write by
         # someone else keeps its own mark.
@@ -2834,7 +2836,7 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
             horse["id"], horse["barn_id"], user,
             section="daily_checks", action="updated",
             field_paths=_check_field_paths(body),
-            sensitivity=sensitivity,
+            sensitivity=sensitivity, audit_id=audit_id,
         )
         # Mint/update alert from the merged view of the doc.
         merged_doc = {**existing, **updates, "id": check_id}
@@ -2858,11 +2860,20 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
         await _refuse_merged(horse, user)
         held_version = conflict.get("existing_amended_at")
         held_id = conflict.get("incoming_client_write_id")
+        incoming = {k: v for k, v in (conflict.get("incoming") or {}).items() if k in _CHECK_PATCH_WRITABLE}
+        incoming["client_write_id"] = held_id
+        audit_id = f"hla_{conflict['id']}"   # one ledger audit row per applied held change
         if held_id and held_id in (current.get("applied_amend_client_write_ids") or []):
             # Already on the check: an Apply that wrote it but did not finish, or a concurrent one. Finish it.
+            if not await db.horse_ledger_audit.find_one({"id": audit_id}, {"_id": 0, "id": 1}):
+                await _emit_audit(horse["id"], horse["barn_id"], user, section="daily_checks", action="updated",
+                                  field_paths=_check_field_paths(incoming),
+                                  sensitivity="operational" if current.get("check_type") == "feed" else "staff_only",
+                                  audit_id=audit_id)
             await _mint_alert_for_check(horse, current)   # dedupes on the check
-            if current.get("last_amend_client_write_id") == held_id:   # nothing written since
-                await _carry_siblings(conflict, held_version, current.get("amended_at"))
+            if current.get("last_amend_client_write_id") == held_id \
+                    and current.get("last_reviewed_amended_at") == current.get("amended_at"):   # nothing written since
+                await _carry_siblings(conflict, held_version, current)
             return current["id"]
         # Edited after the hold: the reviewer chose without seeing that edit.
         if (current.get("amended_at") or None) != (held_version or None):
@@ -2872,27 +2883,34 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
                            (current.get("amend_made_at_by") or {}).get(conflict.get("queued_by_user_id"))):
             raise HTTPException(409, "A later change by the same person is already on this check, so this older "
                                      "change cannot be applied. Choose Keep Existing.")
-        incoming = {k: v for k, v in (conflict.get("incoming") or {}).items() if k in _CHECK_PATCH_WRITABLE}
-        incoming["client_write_id"] = conflict.get("incoming_client_write_id")
         written = await _write_check_amendment(horse, current, incoming, user, author_id=conflict.get("queued_by_user_id"),
                                                made_at=conflict.get("queued_at"), reviewed=True,
-                                               expect_amended_at=held_version)
+                                               expect_amended_at=held_version, audit_id=audit_id)
         if written is None:   # the same compare as above, made by the write: only an apply already made passes
             again = await db.horse_daily_check_logs.find_one({"id": current["id"]}, {"_id": 0})
             if incoming["client_write_id"] not in ((again or {}).get("applied_amend_client_write_ids") or []):
                 raise HTTPException(409, _EDITED_SINCE_HOLD)
             return current["id"]
-        await _carry_siblings(conflict, held_version, written["amended_at"])
+        await _carry_siblings(conflict, held_version, {**current, **written})
         return current["id"]
 
-    async def _carry_siblings(conflict, held_version, new_version):
-        """The reviewer has seen the change they applied: other changes held on the check at the same version move to
-        the new one, so applying one does not shut the rest out. The same person's older change is still refused."""
-        await db[_fr.SYNC_CONFLICTS].update_many(
+    async def _carry_siblings(conflict, held_version, check):
+        """Other changes held on the check at the version this Apply wrote over move to the version it wrote, with
+        their differences named against the check as it is now, so applying one does not shut the rest out. The
+        same person's older change is still refused. Between two reviewers the later Apply stands, as with any two
+        edits; a screen opened before the first Apply is not told of it (the review screen of FF-39-R006 D4 sends the
+        version it shows)."""
+        siblings = await db[_fr.SYNC_CONFLICTS].find(
             {"kind": "daily_check_amend", "status": "open", "barn_id": conflict["barn_id"],
              "existing_id": conflict.get("existing_id"), "existing_amended_at": held_version,
-             "id": {"$ne": conflict["id"]}},
-            {"$set": {"existing_amended_at": new_version}})
+             "id": {"$ne": conflict["id"]}}, {"_id": 0, "id": 1, "incoming": 1}).to_list(200)
+        for row in siblings:
+            seen = row.get("incoming") or {}
+            await db[_fr.SYNC_CONFLICTS].update_one(
+                {"id": row["id"], "status": "open", "existing_amended_at": held_version},
+                {"$set": {"existing_amended_at": check.get("amended_at"),
+                          "differences": _fr.field_differences(
+                              check, seen, [k for k in ("status", "notes", "payload") if k in seen])}})
 
     _EDITED_SINCE_HOLD = "This check was edited after this change was held, so it cannot be applied. Choose Keep Existing."
 

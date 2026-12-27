@@ -921,6 +921,7 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
         # It never reads the bookkeeping that orders late changes either (FF-39-R006 D5).
         here, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0, "amended_by_user_id": 0,
                "last_amend_made_at": 0, "amend_made_at_by": 0,
+               "last_reviewed_amended_at": 0,
                "notes_review": 0}).sort("checked_at", -1), 20)  # the barn's note review is staff-side
     checks = without_account_ids(checks)
     alerts = without_account_ids(await capped("alerts", db.horse_ledger_alerts.find(

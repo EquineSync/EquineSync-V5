@@ -77,12 +77,13 @@ def test_a_ledger_grant_packet_leaves_out_the_late_change_bookkeeping():
     from core.horse_ledger_grants import compose_granted_view
     db, check = _seeded()
     check.update(amended_by_user_id="user-groom-1", last_amend_made_at="2026-12-27T08:00:00+00:00",
-                 amend_made_at_by={"user-groom-1": "2026-12-27T08:00:00+00:00"})
+                 amend_made_at_by={"user-groom-1": "2026-12-27T08:00:00+00:00"},
+                 last_reviewed_amended_at="2026-12-27T09:00:00+00:00")
     horse = db.horses.rows[0]
     packet = str(asyncio.run(compose_granted_view(db, horse, {"id": "grant-1", "horse_id": horse["id"],
                                                                "redactions": []})))
     assert f"'{check['id']}'" in packet
-    for field in ("amended_by_user_id", "last_amend_made_at", "amend_made_at_by"):
+    for field in ("amended_by_user_id", "last_amend_made_at", "amend_made_at_by", "last_reviewed_amended_at"):
         assert field not in packet, field
 
 
