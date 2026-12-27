@@ -1,0 +1,281 @@
+{
+ "head": "cf69d13a67c7bbad61a65fda45243102d9849466",
+ "tests": {
+  "cat_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_versions_served_before_submit.py",
+   "name": "test_with_the_switch_on_the_sign_up_catalog_names_the_current_pair"
+  },
+  "cat_off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_versions_served_before_submit.py",
+   "name": "test_with_the_switch_off_the_sign_up_catalog_is_as_before"
+  },
+  "inv_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_versions_served_before_submit.py",
+   "name": "test_with_the_switch_on_the_invitation_names_the_current_pair"
+  },
+  "inv_off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_versions_served_before_submit.py",
+   "name": "test_with_the_switch_off_the_invitation_names_no_pair"
+  },
+  "js_current": {
+   "runner": "jest",
+   "file": "src/pages/Signup.versionsBeforeSubmit.test.jsx",
+   "name": "a page that shows the current pair says nothing"
+  },
+  "js_web": {
+   "runner": "jest",
+   "file": "src/pages/Signup.versionsBeforeSubmit.test.jsx",
+   "name": "on the web a page that shows an older version says so on arrival and links to a reload"
+  },
+  "js_app": {
+   "runner": "jest",
+   "file": "src/pages/Signup.versionsBeforeSubmit.test.jsx",
+   "name": "in the app it says to update the app"
+  },
+  "js_ahead": {
+   "runner": "jest",
+   "file": "src/pages/Signup.versionsBeforeSubmit.test.jsx",
+   "name": "a page newer than the server says nothing before it sends"
+  },
+  "js_tab": {
+   "runner": "jest",
+   "file": "src/pages/Signup.versionsBeforeSubmit.test.jsx",
+   "name": "a tab that comes back after the versions changed reads them again and says so"
+  },
+  "ja_current": {
+   "runner": "jest",
+   "file": "src/pages/AcceptInvite.versionsBeforeSubmit.test.jsx",
+   "name": "a page that shows the current pair says nothing"
+  },
+  "ja_web": {
+   "runner": "jest",
+   "file": "src/pages/AcceptInvite.versionsBeforeSubmit.test.jsx",
+   "name": "on the web a page that shows an older version says so as it opens, and the boxes stay"
+  },
+  "ja_app": {
+   "runner": "jest",
+   "file": "src/pages/AcceptInvite.versionsBeforeSubmit.test.jsx",
+   "name": "in the app it says to update the app"
+  },
+  "ja_tab": {
+   "runner": "jest",
+   "file": "src/pages/AcceptInvite.versionsBeforeSubmit.test.jsx",
+   "name": "a tab that comes back after the versions changed reads the link again and says so"
+  }
+ },
+ "controls": [
+  {
+   "id": "S1-server-comment",
+   "what": "control: a comment",
+   "file": "backend/routes/invites.py",
+   "old": "def hash_token(",
+   "new": "def hash_token(  # a comment and nothing else\n    ",
+   "test": "inv_on",
+   "expect": "passed"
+  },
+  {
+   "id": "S2-server-syntax",
+   "what": "control: a syntax break at module level, in a module the test file imports at collection",
+   "file": "backend/routes/invites.py",
+   "old": "def hash_token(",
+   "new": ")\ndef hash_token(",
+   "test": "inv_on",
+   "expect": "not run"
+  },
+  {
+   "id": "S3-server-real",
+   "what": "control: a real fault (the invitation names no pair)",
+   "file": "backend/routes/invites.py",
+   "old": "            if inv[\"terms_required\"]:\n                # FF-02-R009",
+   "new": "            if False:\n                # FF-02-R009",
+   "test": "inv_on",
+   "expect": "caught"
+  },
+  {
+   "id": "S5-server-broken-import",
+   "what": "control: an import that does not exist, in a module the test file imports at collection",
+   "file": "backend/routes/invites.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_no_such_module\n",
+   "test": "inv_on",
+   "expect": "not run"
+  },
+  {
+   "id": "S6-server-real-import",
+   "what": "control: an import that exists",
+   "file": "backend/routes/invites.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string  # unused\n",
+   "test": "inv_on",
+   "expect": "passed"
+  },
+  {
+   "id": "S7-screen-real",
+   "what": "control: a real screen fault (sign-up never says so)",
+   "file": "frontend/src/pages/Signup.jsx",
+   "old": "        if (pageBehind(server)) setUnconfirmed((shown) => shown || { server });\n",
+   "new": "        if (false) setUnconfirmed((shown) => shown || { server });\n",
+   "test": "js_web",
+   "expect": "caught"
+  },
+  {
+   "id": "S8-screen-comment",
+   "what": "control: a screen comment",
+   "file": "frontend/src/pages/Signup.jsx",
+   "old": "    // FF-02-R009 (IDENTITY_FEATURES=account_terms): the catalog names the pair sign-up checks.",
+   "new": "    // FF-02-R009 (unchanged; IDENTITY_FEATURES=account_terms): the catalog names the pair sign-up checks.",
+   "test": "js_web",
+   "expect": "passed"
+  },
+  {
+   "id": "S4-screen-attribute",
+   "what": "control: an attribute no test reads",
+   "file": "frontend/src/pages/AcceptInvite.jsx",
+   "old": "role=\"alert\" data-testid=\"accept-terms-error\">",
+   "new": "role=\"alert\" data-testid=\"accept-terms-error\" data-kit=\"s4\">",
+   "test": "ja_web",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "V1-catalog-never",
+   "what": "the catalog never names the pair",
+   "file": "backend/routes/auth.py",
+   "old": "        if signup_rules.account_terms_enabled():\n            catalog.update(",
+   "new": "        if False:\n            catalog.update(",
+   "test": "cat_on"
+  },
+  {
+   "id": "V2-catalog-always",
+   "what": "the catalog names the pair with the switch off",
+   "file": "backend/routes/auth.py",
+   "old": "        if signup_rules.account_terms_enabled():\n            catalog.update(",
+   "new": "        if True:\n            catalog.update(",
+   "test": "cat_off"
+  },
+  {
+   "id": "V3-catalog-swapped",
+   "what": "the catalog names the documents the wrong way round",
+   "file": "backend/routes/auth.py",
+   "old": "catalog.update(terms_version=signup_rules.TERMS_VERSION, privacy_version=signup_rules.PRIVACY_VERSION)",
+   "new": "catalog.update(terms_version=signup_rules.PRIVACY_VERSION, privacy_version=signup_rules.TERMS_VERSION)",
+   "test": "cat_on"
+  },
+  {
+   "id": "V4-invite-never",
+   "what": "the invitation never names the pair",
+   "file": "backend/routes/invites.py",
+   "old": "            if inv[\"terms_required\"]:\n                # FF-02-R009",
+   "new": "            if False:\n                # FF-02-R009",
+   "test": "inv_on"
+  },
+  {
+   "id": "V5-invite-always",
+   "what": "the invitation names the pair with the switch off",
+   "file": "backend/routes/invites.py",
+   "old": "            if inv[\"terms_required\"]:\n                # FF-02-R009",
+   "new": "            if True:\n                # FF-02-R009",
+   "test": "inv_off"
+  },
+  {
+   "id": "V6-invite-swapped",
+   "what": "the invitation names the documents the wrong way round",
+   "file": "backend/routes/invites.py",
+   "old": "inv.update(terms_version=signup_rules.TERMS_VERSION, privacy_version=signup_rules.PRIVACY_VERSION)",
+   "new": "inv.update(terms_version=signup_rules.PRIVACY_VERSION, privacy_version=signup_rules.TERMS_VERSION)",
+   "test": "inv_on"
+  },
+  {
+   "id": "F1-signup-silent",
+   "what": "sign-up never says so",
+   "file": "frontend/src/pages/Signup.jsx",
+   "old": "        if (pageBehind(server)) setUnconfirmed((shown) => shown || { server });\n",
+   "new": "        if (false) setUnconfirmed((shown) => shown || { server });\n",
+   "test": "js_app"
+  },
+  {
+   "id": "F2-signup-no-tab-read",
+   "what": "sign-up doesn't read again when the tab comes back",
+   "file": "frontend/src/pages/Signup.jsx",
+   "old": "    const back = () => { if (document.visibilityState === \"visible\") read(); };\n",
+   "new": "    const back = () => {};\n",
+   "test": "js_tab"
+  },
+  {
+   "id": "F3-signup-behind-when-ahead",
+   "what": "a page newer than the server is told to reload",
+   "file": "frontend/src/pages/Signup.jsx",
+   "old": "export const pageBehind = (server) => !!server && !pageShows(server) && !pageAhead(server);\n",
+   "new": "export const pageBehind = (server) => !!server && !pageShows(server);\n",
+   "test": "js_ahead"
+  },
+  {
+   "id": "F4-signup-behind-when-current",
+   "what": "a page showing the current pair is told to reload",
+   "file": "frontend/src/pages/Signup.jsx",
+   "old": "export const pageBehind = (server) => !!server && !pageShows(server) && !pageAhead(server);\n",
+   "new": "export const pageBehind = (server) => !!server && !pageAhead(server);\n",
+   "test": "js_current"
+  },
+  {
+   "id": "F5-invite-silent",
+   "what": "the invitation never says so",
+   "file": "frontend/src/pages/AcceptInvite.jsx",
+   "old": "      if (!current || !pageBehind(serverVersionsOf(data))) return;\n",
+   "new": "      if (true) return;\n",
+   "test": "ja_web"
+  },
+  {
+   "id": "F6-invite-web-words-in-app",
+   "what": "the app is told to reload, not to update",
+   "file": "frontend/src/pages/AcceptInvite.jsx",
+   "old": "      setTermsError((shown) => shown || (isNativeShell() ? { words: LEGAL_VERSIONS_CHANGED_IN_APP }\n",
+   "new": "      setTermsError((shown) => shown || (false ? { words: LEGAL_VERSIONS_CHANGED_IN_APP }\n",
+   "test": "ja_app"
+  },
+  {
+   "id": "F7-invite-no-reload",
+   "what": "the web page offers no reload",
+   "file": "frontend/src/pages/AcceptInvite.jsx",
+   "old": "        : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: `/accept-invite?token=${encodeURIComponent(token)}` }));\n",
+   "new": "        : { words: LEGAL_VERSIONS_CHANGED_ON_WEB }));\n",
+   "test": "ja_web"
+  },
+  {
+   "id": "F8-invite-no-tab-read",
+   "what": "the invitation doesn't read again when the tab comes back",
+   "file": "frontend/src/pages/AcceptInvite.jsx",
+   "old": "      api.get(`/invites/verify?token=${encodeURIComponent(token)}`).then((r) => behind(r?.data)).catch(() => {});\n",
+   "new": "      Promise.resolve();\n",
+   "test": "ja_tab"
+  },
+  {
+   "id": "F9-invite-shuts-boxes",
+   "what": "the invitation shuts its boxes before anything is sent",
+   "file": "frontend/src/pages/AcceptInvite.jsx",
+   "old": "      setTermsError((shown) => shown || (isNativeShell() ? { words: LEGAL_VERSIONS_CHANGED_IN_APP }\n",
+   "new": "      setTermsShut(true);\n      setTermsError((shown) => shown || (isNativeShell() ? { words: LEGAL_VERSIONS_CHANGED_IN_APP }\n",
+   "test": "ja_web"
+  },
+  {
+   "id": "F10-invite-current-told",
+   "what": "a page showing the current pair is told to reload",
+   "file": "frontend/src/pages/AcceptInvite.jsx",
+   "old": "      if (!current || !pageBehind(serverVersionsOf(data))) return;\n",
+   "new": "      if (!current) return;\n",
+   "test": "ja_current"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_versions_served_before_submit.py"
+ ],
+ "jest_files": [
+  "src/pages/Signup.versionsBeforeSubmit.test.jsx",
+  "src/pages/AcceptInvite.versionsBeforeSubmit.test.jsx"
+ ]
+}
