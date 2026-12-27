@@ -221,8 +221,7 @@ def test_it_starts_on_a_draft_push_or_by_hand_and_only_drafts_get_scans():
     triggers = _triggers(workflow)
     assert set(triggers) == {"pull_request", "workflow_dispatch"}
     assert set(triggers["pull_request"]["types"]) == {"opened", "synchronize", "reopened"}
-    assert set(triggers["workflow_dispatch"]["inputs"]) == {"ref", "backend", "backend_files", "frontend",
-                                                            "frontend_files"}
+    assert set(triggers["workflow_dispatch"]["inputs"]) == {"backend", "backend_files", "frontend", "frontend_files"}
     assert tuple(triggers["workflow_dispatch"]["inputs"]["backend"]["options"]) == od.BACKEND_KINDS
     assert tuple(triggers["workflow_dispatch"]["inputs"]["frontend"]["options"]) == od.FRONTEND_KINDS
     jobs = workflow["jobs"]
@@ -241,26 +240,28 @@ def test_it_reads_the_repository_only_and_no_input_reaches_a_command():
         # Inputs and plan outputs reach a script through `env`, never by being written into it.
         assert "${{" not in step.get("run", ""), (job, step.get("name"))
         if step.get("uses", "").startswith("actions/checkout"):
-            assert step["with"]["persist-credentials"] is False and step["with"]["ref"] == "${{ inputs.ref }}"
+            assert step["with"]["persist-credentials"] is False
     uses = {step["uses"] for _job, step in _steps(workflow) if "uses" in step}
     assert uses == {"actions/checkout@v7", "actions/setup-python@v7", "actions/setup-node@v7",
                     "actions/upload-artifact@v7"}
 
 
-def test_a_hand_started_run_keeps_no_dependency_cache():
-    caches = [step["with"]["cache"] for _job, step in _steps(_workflow())
-              if step.get("uses", "").startswith(("actions/setup-python", "actions/setup-node"))]
-    assert len(caches) == 3
-    assert all(re.fullmatch(r"\$\{\{ github\.event_name == 'pull_request' && '(pip|npm)' \|\| '' \}\}", cache)
-               for cache in caches)
+def test_a_run_tests_only_the_ref_it_is_started_on():
+    # A run started on main that checked out a named ref would execute that ref's code in main's scope, where
+    # it could write a cache entry a later run on main restores. So no checkout names a ref, and no input can.
+    workflow, text = _workflow(), WORKFLOW.read_text(encoding="utf-8")
+    checkouts = [step for _job, step in _steps(workflow) if step.get("uses", "").startswith("actions/checkout")]
+    assert len(checkouts) == 3 and all("ref" not in step["with"] for step in checkouts)
+    assert "inputs.ref" not in text and "github.head_ref" not in text and "pull_request.head" not in text
 
 
 def test_its_job_names_are_not_the_required_checks():
     ci_names = {job["name"] for job in yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"].values()}
     names = {job["name"] for job in _workflow()["jobs"].values()}
-    assert names == {"What runs", "Backend ${{ matrix.name }}", "Frontend component tests"}
+    assert names == {"What runs", "Backend ${{ matrix.name }}", "Component tests on request"}
     required = {"Backend known-failure non-regression gate", "Backend suite is collectable", "Frontend build"}
     assert required <= ci_names and not names & required
+    assert not names & ci_names                              # nor any other row CI shows on a pull request
 
 
 def test_the_backend_job_is_a_ci_shard_for_other_files():

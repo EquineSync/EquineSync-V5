@@ -89,18 +89,18 @@ python backend/scripts/ci_on_demand.py scans                # every scan file
 python backend/scripts/ci_on_demand.py scans --no-frontend  # for a change outside frontend/
 ```
 
-**On request**, name what to run and on which commit:
+**On request**, start a run on the branch to test and name what to run:
 
 ```bash
-# Named backend files on a pull request merged with main (the tree CI tests):
-gh workflow run on-demand-checks.yml -f ref=refs/pull/<number>/merge \
+# Named backend files:
+gh workflow run on-demand-checks.yml --ref <branch> \
   -f backend=files -f backend_files="backend/tests/test_a.py backend/tests/test_b.py"
 
-# The whole non-live suite, in CI's shards, on a branch:
-gh workflow run on-demand-checks.yml -f ref=<branch> -f backend=full
+# The whole non-live suite, in CI's shards:
+gh workflow run on-demand-checks.yml --ref <branch> -f backend=full
 
 # Named component tests, or all of them:
-gh workflow run on-demand-checks.yml -f ref=<branch> -f frontend=files \
+gh workflow run on-demand-checks.yml --ref <branch> -f frontend=files \
   -f frontend_files="frontend/src/pages/Today.test.jsx"
 
 # Find the run (its name carries the ref), then read it:
@@ -109,9 +109,11 @@ gh run view <run-id>
 ```
 
 `backend` is `none`, `files`, `scans` or `full`; `frontend` is `none`, `files`
-or `all`. The first job's summary names the commit tested and its parents.
-File names are checked against that commit before anything runs, and a name
-that is not a test file there stops the run. A named list and the scans are
+or `all`. A run tests the branch it is started on, at its head, and no input
+names another ref: a run started on `main` never executes another branch's
+code. The first job's summary names the commit tested. File names are checked
+against that commit before anything runs, and a name that is not a test file
+there stops the run. A named list and the scans are
 split across up to four runners by measured time; `full` is exactly CI's
 split. Each backend job has its own MongoDB replica set, as a CI shard has.
 
@@ -120,10 +122,10 @@ What a run means:
 - A red backend job is a failed test, since the baseline lists no known failure.
 - `full` does not run the gate's inventory checks (collection counts, skipped
   tests, the live allowlist). Only the ready run does.
-- A commit older than `backend/scripts/ci_on_demand.py` cannot be planned.
-  Name `refs/pull/<number>/merge`, which holds main's copy, or bring main into
-  the branch.
-- A run started by hand keeps no dependency cache, so its installs take longer.
+- The branch must hold `.github/workflows/on-demand-checks.yml`. A branch cut
+  before it landed needs main brought in first.
+- A run on request tests the branch as it is, not merged with main. To test
+  the tree CI will test, bring main into the branch first.
 
 ## Known-Failure Ratchet
 
