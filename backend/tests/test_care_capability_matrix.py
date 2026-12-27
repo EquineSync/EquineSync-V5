@@ -202,6 +202,8 @@ def test_the_w1_row_is_current_only_when_switched_on_and_bound(monkeypatch):
     monkeypatch.setattr(w1, "_W1_BINDINGS", ())
     assert matrix.state(row, on) == matrix.HELD  # switched on, nothing bound
     monkeypatch.setattr(w1, "_W1_BINDINGS", (object(),))
+    assert matrix.state(row, on) == matrix.HELD  # bound, but new instructions are closed
+    monkeypatch.setattr("core.care_w1_activation.CREATE_OPEN", True)
     assert matrix.state(row, on) == matrix.CURRENT and matrix.state(row, {}) == matrix.HELD
 
 

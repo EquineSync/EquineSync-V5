@@ -163,6 +163,8 @@ def package_hold(purchase):
         if (not isinstance(event,dict) or not isinstance(event.get('id'),str) or not event.get('id')
                 or not isinstance(event.get('lesson_id'),str) or not event.get('lesson_id')
                 or not isinstance(event.get('completed_at'),str) or not event.get('completed_at') or type(event.get('restored')) is not bool): return True
+        # A late cancel's credit (core/package_late_cancel) carries kind "late_cancel" and its cancelled_at, and its
+        # completed_at is that cancel time, so it passes here as any other credit used.
         ids.append(event['id'])
     return len(ids)!=len(set(ids))
 
@@ -249,7 +251,8 @@ async def completion_state(db,user,lesson):
     """Current read-only attribution; no private package terms are projected."""
     if lesson.get('reopen_command'):
         return {'delivery':'recorded' if lesson.get('completed') else 'not_recorded','allocation':'unconfirmed'}
-    if not lesson.get('completed'): return {'delivery':'not_recorded','allocation':'not_used'}
+    if not lesson.get('completed'):
+        return await _late_cancel_state(db,user,lesson) if lesson.get('cancel_late') is True else {'delivery':'not_recorded','allocation':'not_used'}
     if lesson.get('package_allocation_state')=='held': return {'delivery':'recorded','allocation':'review_required'}
     purchase_id=lesson.get('package_credit_purchase_id')
     if not purchase_id:
@@ -262,6 +265,22 @@ async def completion_state(db,user,lesson):
     matches=[event for event in history if event.get('id')==lesson.get('package_credit_event_id')
         and event.get('lesson_id')==lesson['id'] and event.get('completed_at')==lesson.get('completed_at') and event.get('restored') is False]
     return {'delivery':'recorded','allocation':'used' if len(matches)==1 else 'review_required'}
+
+async def _late_cancel_state(db,user,lesson):
+    """FF-14-R007-b: a late cancel that used a package credit (core/package_late_cancel) says so, checked against the
+    purchase as a completion's credit is. A credit the trainer returned, or none used, is not_used. So is a late cancel
+    while the package needed review (no allocation state, reason late_cancel_review): it used no credit, and nothing
+    takes one later."""
+    state=lesson.get('package_allocation_state')
+    if state!='late_cancel':
+        return {'delivery':'not_recorded','allocation':'not_used'}
+    purchase=await db.trainer_package_purchases.find_one(barn_filter(user,{'id':lesson.get('package_credit_purchase_id'),
+        'rider_id':lesson.get('rider_id'),'trainer_user_id':lesson.get('trainer_id') or lesson.get('trainer_user_id')}),{'_id':0},session=None)
+    if not purchase or package_hold(purchase) or not isinstance(purchase.get('lesson_credit_events'),list):
+        return {'delivery':'not_recorded','allocation':'review_required'}
+    matches=[event for event in purchase['lesson_credit_events'] if event.get('id')==lesson.get('package_credit_event_id')
+        and event.get('lesson_id')==lesson['id'] and event.get('kind')=='late_cancel' and event.get('restored') is False]
+    return {'delivery':'not_recorded','allocation':'used_by_late_cancel' if len(matches)==1 else 'review_required'}
 
 class _SessionCollection:
     def __init__(self,collection,session): self.collection,self.session=collection,session

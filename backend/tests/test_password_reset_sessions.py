@@ -220,7 +220,9 @@ def test_reset_one_atomic_effect_preserves_other_user_factor_and_email_token(leg
     assert db.users.rows[1] == before['users'][1]
     assert db.auth_tokens.rows[0]['used'] is True and db.auth_tokens.rows[1]['used'] is True
     assert db.auth_tokens.rows[2:] == before['auth_tokens'][2:]
-    assert db.refresh_tokens.rows == [{'id': 'own-refresh', 'user_id': 'user', 'revoked': True}, before['refresh_tokens'][1]]
+    # Ended as sign out everywhere ends them, so each device can still be reported lost (core/lost_device.py).
+    assert db.refresh_tokens.rows == [{'id': 'own-refresh', 'user_id': 'user', 'revoked': True,
+                                       'revoked_reason': 'all_sessions_ended'}, before['refresh_tokens'][1]]
     assert all(isinstance(session, Session) for _, _, session in db.operations)
     assert db.calls == 1
     after = db.snapshot()

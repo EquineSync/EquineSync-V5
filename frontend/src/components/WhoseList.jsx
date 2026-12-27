@@ -1,6 +1,6 @@
 import React from "react";
 
-// Founder B7-5: a verified guardian manages a minor's own lists (tack, Recurring orders)
+// Founder B7-5: a verified guardian manages a minor's own lists (tack, Recurring Orders)
 // by naming them as for_user_id; the minor reads their own list.
 export const forUser = (whose) => (whose ? [{ params: { for_user_id: whose } }] : []);
 

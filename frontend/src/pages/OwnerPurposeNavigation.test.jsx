@@ -33,7 +33,7 @@ test.each([[OWNER_NAVIGATION],[INDIVIDUAL_OWNER_NAVIGATION]])("the three owner l
 test("training chooser deliberately links the exact horse into training", async () => {
   api.get.mockResolvedValue({data:{items:[{id:'owned horse/?%雪',name:'Synthetic Juniper'}]}});
   render(<MemoryRouter initialEntries={['/my-horses/training']}><OwnerHorses purpose="training" /></MemoryRouter>);
-  expect(await screen.findByRole('link',{name:'View training notes for Synthetic Juniper'})).toHaveAttribute('href','/my-horses/training/owned%20horse%2F%3F%25%E9%9B%AA');
+  expect(await screen.findByRole('link',{name:'View Training Notes for Synthetic Juniper'})).toHaveAttribute('href','/my-horses/training/owned%20horse%2F%3F%25%E9%9B%AA');
   expect(screen.getByRole('heading',{level:1})).toHaveTextContent('Training Notes');
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -68,7 +68,7 @@ test("purpose detail title and Back return to that purpose's chooser",async()=>{
 test.each(['health','requests'])('%s chooser keeps the purpose after deliberate horse selection',async purpose=>{
   api.get.mockResolvedValue({data:{items:[{id:'horse',name:'Synthetic Juniper'}]}});
   render(<MemoryRouter initialEntries={[`/my-horses/${purpose}`]}><OwnerHorses purpose={purpose} /></MemoryRouter>);
-  const name=purpose==='health'?'View health for Synthetic Juniper':'View requests for Synthetic Juniper';
+  const name=purpose==='health'?'View Health for Synthetic Juniper':'View Requests for Synthetic Juniper';
   expect(await screen.findByRole('link',{name})).toHaveAttribute('href',`/my-horses/${purpose}/horse`);
   expect(api.get).toHaveBeenCalledWith('/owner/horses',expect.objectContaining({_expectedUser:'owner',_expectedBarn:'barn'}));
 });
@@ -172,12 +172,12 @@ test.each([['parent','parent'],['horse_owner','horse_owner']])('the heading does
   mockActor={id:'someone',role,barn_id:'barn'};
   render(<MemoryRouter initialEntries={['/owner/horses/horse']}><Routes><Route path='/owner/horses/:horseId' element={<OwnerCareLedger/>}/></Routes></MemoryRouter>);
   await screen.findByTestId('owner-care-status');
-  expect(screen.getByRole('heading',{level:1})).toHaveTextContent("This horse's care");
+  expect(screen.getByRole('heading',{level:1})).toHaveTextContent("This Horse's Care");
 });
 test('query strings cannot turn the existing care route into a different content purpose',async()=>{
   render(<MemoryRouter initialEntries={['/owner/horses/horse?purpose=health&from=training']}><Routes><Route path='/owner/horses/:horseId' element={<OwnerCareLedger/>}/></Routes></MemoryRouter>);
   await screen.findByTestId('owner-care-status');
-  expect(screen.getByRole('heading',{level:1})).toHaveTextContent("This horse's care");
+  expect(screen.getByRole('heading',{level:1})).toHaveTextContent("This Horse's Care");
   expect(screen.getByTestId('owner-care-details')).toBeInTheDocument();
   expect(screen.getByRole('link',{name:'Back to Training Notes'})).toHaveAttribute('href','/my-horses/training');
 });

@@ -24,7 +24,11 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
   const editor = useCareEditor({ name: "access_contact", subjectId: studentId, enabled: Boolean(studentId),
     form: { scope: form.scope, adult_user_id: form.adult_user_id, reason: form.reason },
     setForm: saved => setForm({ student_profile_id: studentId, scope: "adult", adult_user_id: "", reason: "", ...saved }),
-    label: "Guardian contact restriction", onSuccess: () => load(), onLock: () => { setData(null); setHidden(true); } });
+    label: "Guardian contact restriction", holdsInput: saved => saved.scope !== "adult" || Boolean(saved.adult_user_id || saved.reason),
+    onSuccess: (_result, action) => {
+      if (action === "create") setForm({ student_profile_id: studentId, scope: "adult", adult_user_id: "", reason: "" });
+      return load();
+    }, onLock: () => { setData(null); setHidden(true); } });
   const read = editor.read;
 
   const load = useCallback(() => read("/minor-contact-restrictions")
@@ -51,8 +55,6 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
         adult_user_id: form.scope === "adult" ? form.adult_user_id : null, reason: form.reason || null,
       })) return;
       toast.success("Recorded. The platform will refuse their electronic contact until you withdraw this.");
-      setForm({ student_profile_id: studentId, scope: "adult", adult_user_id: "", reason: "" });
-      load();
     } catch (err) {
       const d = err?.response?.data?.detail;
       toast.error(typeof d === "string" ? d : d?.message || "Could not record the request");
@@ -62,7 +64,7 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
   const withdraw = async (id) => {
     if (editor.disabled) return;
     if (!window.confirm("Withdraw this request? Electronic contact will be allowed again.")) return;
-    try { if (!await editor.execute("withdraw", { restriction_id: id })) return; toast.success("Withdrawn"); load(); }
+    try { if (!await editor.execute("withdraw", { restriction_id: id })) return; toast.success("Withdrawn"); }
     catch { toast.error("Could not withdraw"); }
   };
 
@@ -70,7 +72,7 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
 
   return (
     <Card hover={false} className={`mb-10 ${className}`} data-testid="guardian-contact-restrictions">
-      <CareEditorStatus editor={editor} /><div className="label-eyebrow mb-1">Stop electronic contact</div>
+      <CareEditorStatus editor={editor} /><div className="label-eyebrow mb-1">Stop Electronic Contact</div>
       <div className="text-sm text-equine-inkMuted mb-4">
         As a guardian you can ask that a named adult, or the whole barn, not contact your minor electronically. EquineSync refuses their messages until you withdraw the request. System notices and your own messages are unaffected. In an emergency, an adult reaches you or the Barn Admin off-platform.
       </div>
@@ -103,7 +105,7 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
                   onChange={(e) => setForm({ ...form, reason: e.target.value })} />
         <div className="md:col-span-2">
           <button disabled={busy || editor.disabled} className="btn-primary text-sm disabled:opacity-50" data-testid="restriction-submit">
-            {busy ? "Recording…" : "Record request"}
+            {busy ? "Recording…" : "Record Request"}
           </button>
         </div>
       </form>
@@ -112,7 +114,7 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
       {active.map((r) => (
         <div key={r.id} className="flex items-center justify-between py-2 border-t border-equine-graphite/30 text-sm" data-testid={`restriction-${r.id}`}>
           <div>
-            <span className="text-equine-ivory">{nameOf(r.student_profile_id)}</span>
+            <span className="text-equine-ink">{nameOf(r.student_profile_id)}</span>
             {" · "}{r.scope === "adult" ? `no contact from ${adultName(r.adult_user_id)}` : "no contact from the barn"}
             {r.reason && <div className="text-sm text-equine-inkMuted">{r.reason}</div>}
           </div>

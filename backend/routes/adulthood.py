@@ -4,12 +4,14 @@ All routes 404 unless ``IDENTITY_FEATURES`` names ``adulthood_transition``.
 
 Barn routes (``build_router``, mounted with the facility dependencies):
   GET  /student-profiles/{id}/adulthood-transition                a guardian, the rider or barn management
-  POST /student-profiles/{id}/adulthood-transition/continuation   a guardian opts in or out (billing, horse care)
+  POST /student-profiles/{id}/adulthood-transition/continuation   answers that no choice is needed, and writes
+                                                                  nothing (guardian access doesn't end at 18)
 
-Rider routes (``build_me_router``, mounted without them, so an adult rider can
-always end a guardian's access whatever the barn's billing state):
-  GET  /me/guardian-continuations                  the adult rider's continuing guardians
-  POST /me/guardian-continuations/{link_id}/end    the adult rider ends one
+Rider routes (``build_me_router``, mounted without them, whatever the barn's billing state):
+  GET  /me/guardian-continuations                  the adult rider's continuing guardians (links an earlier
+                                                   version made continuing). The rider can't end one: a parent's
+                                                   access ends when the rider takes over the billing, or a barn
+                                                   manager ends the link (24 December 2026, #1672)
   POST /me/birthdate                               FF-04-R008, not behind the switch: a rider
                                                    account with no age records its date of birth once
 """
@@ -46,6 +48,7 @@ def rider_age_missing(user: Dict[str, Any]) -> bool:
 
 # With IDENTITY_FEATURES=birthdate_required any account records its own date here, and no route rewrites a recorded
 # one, so the words promise no correction a barn cannot make.
+NO_CHOICE_NEEDED = "No choice is needed: guardian access doesn't end at 18."
 ALREADY_ON_RECORD = ("Your date of birth is already on record and can't be changed here. If it is wrong, contact "
                      "EquineSync support (support@equine-sync.com).")
 
@@ -87,24 +90,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         raise HTTPException(404, "Student profile not found")
 
     @router.post("/student-profiles/{profile_id}/adulthood-transition/continuation")
-    async def set_continuation(profile_id: str, body: ContinuationIn, request: Request, user=Depends(get_current_user)):
+    async def set_continuation(profile_id: str, body: ContinuationIn, user=Depends(get_current_user)):
+        """No choice is needed now (21 December 2026, #1672): guardian access doesn't end at 18, so there is nothing to
+        continue. Answered for a current guardian, and nothing is written: no case, no choice, no audit row."""
         _require_enabled()
         profile = await _profile(profile_id)
-        link = await _guardian_link(profile, user)
-        if not link:
+        if not await _guardian_link(profile, user):
             raise HTTPException(403, "Only a current guardian of this rider can choose to continue.")
-        case = await adulthood.open_case(db, profile)
-        if case is None or adulthood.far_off(case):
-            raise HTTPException(409, "This rider's adulthood is not yet within 30 days, or no birthdate is recorded.")
-        try:
-            case = await adulthood.set_continuation(db, case, link, billing=body.billing, horse_care=body.horse_care,
-                                                    actor_id=user["id"])
-        except adulthood.ContinuationRefused as refused:
-            raise HTTPException(409, str(refused)) from None
-        await audit.record(action="adulthood.continuation_set", user=user, request=request,
-                           resource_type="adulthood_transition", resource_id=case["id"],
-                           metadata={"billing": body.billing, "horse_care": body.horse_care})
-        return {"case": adulthood.view_for(case, audience="guardian", link_id=link["id"])}
+        return {"choice_needed": False, "message": NO_CHOICE_NEEDED}
 
     return router
 
@@ -136,20 +129,6 @@ def build_me_router(*, db, get_current_user) -> APIRouter:
             {"id": {"$in": [link["guardian_user_id"] for link in links]}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(20)}
         return {"items": [{"id": link["id"], "guardian_name": names.get(link["guardian_user_id"]),
                            "continuation": link.get("continuation")} for link in links]}
-
-    @router.post("/me/guardian-continuations/{link_id}/end")
-    async def end_continuation(link_id: str, request: Request, user=Depends(get_current_user)):
-        _require_enabled()
-        ids = await _my_profile_ids(user)
-        link = await db[GUARDIAN_LINK_COLLECTION].find_one(
-            {"id": link_id, "student_profile_id": {"$in": ids}, "status": adulthood.LINK_CONTINUING},
-            {"_id": 0}) if ids else None
-        if not link:
-            raise HTTPException(404, "Continued access not found")
-        await adulthood.end_continuation(db, link)
-        await audit.record(action="adulthood.continuation_ended", user=user, request=request,
-                           resource_type="guardian_link", resource_id=link_id)
-        return {"ok": True, "status": "revoked"}
 
     @router.post("/me/birthdate")
     async def record_my_birthdate(body: BirthdateIn, request: Request, user=Depends(get_current_user)):

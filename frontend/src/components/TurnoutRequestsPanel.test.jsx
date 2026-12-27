@@ -69,7 +69,7 @@ test("an owner asks for a turnout time only, and the choices leave out the curre
   api.post.mockResolvedValue({ data: {} });
   show();
   const start = await screen.findByTestId("turnout-request-new");
-  expect(start).toHaveTextContent("Request a turnout time change");
+  expect(start).toHaveTextContent("Request a Turnout Time Change");
   fireEvent.click(start);
   expect(screen.queryByTestId("turnout-request-field")).toBeNull();                 // no location choice for owners
   const value = screen.getByTestId("turnout-request-value");

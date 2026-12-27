@@ -756,24 +756,63 @@ async def _notify_left_barn(db, user_id: str, row: Dict[str, Any], source: str, 
     })
 
 
-async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:
+# The phase the removal's hold trace names, as core/retention's job names its passes (the lead on #1672, 8023155691).
+HOLDS_PHASE = "horse_move_retained"
+
+
+async def delete_retained(db, user, move_id: str, *, report: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The old barn's management removes what it kept about a horse that has
-    left. The new barn's copies are separate rows and are not touched."""
+    left. The new barn's copies are separate rows and are not touched.
+
+    A legal hold wins over it (the lead on #1672, 8023155691, 24 Dec 2026):
+    - the active holds are read once, at the start;
+    - each collection loses only the rows no hold covers (core/retention.hold_clauses), the medication logs
+      included, and an order kept back keeps its logs;
+    - only the correction records of the logs that go are forgotten, and none a hold names
+      (retention.correction_record_holds).
+
+    The barn sees the removed counts and one total kept back (``retained_kept_back``), never that a hold exists.
+    Which hold kept how many goes to ``report``, for the audit row alone, as the retention job reports it (its hold
+    trace, behind COMMS_FEATURES=retention_hold_trace). While anything is kept back the removal stays open: a later
+    run removes what's no longer held, and the counts add up, each row once."""
     row = await _load(db, user, move_id)
     if not view(user, row)["can_delete_retained"]:
         raise HTTPException(403, "Only the management of the barn the horse left can delete what it kept")
+    from core import medication_orders, retention
+    holds = await retention.all_active_legal_holds(db)
     # FF-10-R010: an order a person's request made keeps its record, so a retry of that save is never made twice. Only
     # the orders whose records were kept are deleted below: one saved meanwhile stays (CodeRabbit on #2056).
-    from core import medication_orders
     kept = await medication_orders.keep_request_records(db, row["horse_id"], row["source_barn_id"])
     await te.claim_move(db, row)
     source, horse_id = row["source_barn_id"], row["horse_id"]
     deleted: Dict[str, int] = {}
-    meds = await db.medications.find(medication_orders.deletable_orders(horse_id, source, kept),
-                                     {"_id": 0, "id": 1}).to_list(5000)   # an order kept back keeps its logs too
+    held: Dict[str, int] = {}
+    trace: Optional[Dict[Any, Any]] = {} if holds and retention.hold_trace_enabled() else None
+
+    async def unheld(name: str, query: Dict[str, Any]) -> Dict[str, Any]:
+        """``query`` less the rows a hold covers, which are counted (and traced) as kept back. With no hold, ``query``."""
+        open_query, held_query = retention._split_by_holds(query, retention.hold_clauses(name, holds))
+        if held_query is not None:
+            n = await db[name].count_documents(held_query)
+            if n:
+                held[name] = held.get(name, 0) + n
+                if trace is not None:
+                    await retention._count_by_hold(db, name, query, holds, trace, HOLDS_PHASE, n)
+        return open_query
+
+    orders = medication_orders.deletable_orders(horse_id, source, kept)
+    open_orders = await unheld("medications", orders)
+    meds = await db.medications.find(open_orders, {"_id": 0, "id": 1}).to_list(5000)   # an order kept back keeps its logs too
     med_ids = [m["id"] for m in meds if m.get("id")]
+    if held.get("medications"):
+        # The logs of a held order stay with it, so they are kept back too.
+        held_orders = [m["id"] for m in await db.medications.find(
+            {"$and": [orders, {"id": {"$nin": med_ids}}]}, {"_id": 0, "id": 1}).to_list(5000) if m.get("id")]
+        n = await db.medication_logs.count_documents({"barn_id": source, "medication_id": {"$in": held_orders}})
+        if n:
+            held["medication_logs"] = held.get("medication_logs", 0) + n
     if med_ids:
-        logs = {"barn_id": source, "medication_id": {"$in": med_ids}}
+        logs = await unheld("medication_logs", {"barn_id": source, "medication_id": {"$in": med_ids}})
         # FF-43-R004 (the owner, 20 Dec, #1672): a correction record goes when the record it corrects goes. The logs'
         # records go first, so if that fails the logs stay for the next try, and exactly those logs go after them: one
         # added meanwhile stays, with its records. A log without an id can have none.
@@ -783,20 +822,32 @@ async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:
         exact = {"$and": [logs, {"$or": [{"id": {"$in": ids}}, {"id": None}]}]}
         if te.CURRENT.get() and await db.medication_logs.count_documents(exact) > te.REMOVAL_LIMIT:
             # The editor's removal would refuse these (te.delete_many counts the same query, logs without an id
-            # included): refused before any record goes.
+            # included): refused before any record goes. Held logs aren't counted: they don't go.
             raise HTTPException(409, "This removal requires a bounded review.")
-        forgotten = await corrections.forget(db, "medication_logs", ids)
+        forgotten = await corrections.forget(db, "medication_logs", ids, keep=retention.correction_record_holds(holds))
         result = await te.delete_many(db, "medication_logs", exact)
         deleted["medication_logs"] = getattr(result, "deleted_count", 0)
         if forgotten:
             deleted["correction_records"] = forgotten
     for name in RETAINED_COLLECTIONS:
-        query = medication_orders.deletable_orders(horse_id, source, kept) if name == "medications" \
-            else {"horse_id": horse_id, "barn_id": source}
+        query = open_orders if name == "medications" else await unheld(name, {"horse_id": horse_id, "barn_id": source})
         result = await te.delete_many(db, name, query)
         deleted[name] = getattr(result, "deleted_count", 0)
-    saved = await _save(db, row, user, "retained_deleted", {"retained_deleted_at": _now(), "retained_deleted_by_user_id": user.get("id"),
-                                                             "retained_deleted_counts": deleted})
+    kept_back = sum(held.values())
+    counts = dict(row.get("retained_deleted_counts") or {})
+    for name, n in deleted.items():
+        counts[name] = counts.get(name, 0) + n
+    fields: Dict[str, Any] = {"retained_deleted_by_user_id": user.get("id"), "retained_deleted_counts": counts,
+                              "retained_kept_back": kept_back}
+    if kept_back:
+        fields["retained_partly_deleted_at"] = _now()     # still open, so it can be finished once the hold lifts
+    else:
+        fields["retained_deleted_at"] = _now()
+    saved = await _save(db, row, user, "retained_partly_deleted" if kept_back else "retained_deleted", fields)
+    if report is not None:
+        report.update({"retained_kept_back": kept_back, "kept_back_counts": dict(held)})
+        if trace is not None:
+            report["hold_trace"] = retention._hold_trace(holds, trace)
     return view(user, saved)
 
 

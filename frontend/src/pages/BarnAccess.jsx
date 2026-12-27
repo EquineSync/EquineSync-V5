@@ -3,7 +3,7 @@ import useBarnCreation from "../hooks/useBarnCreation";
 import CareEditorStatus from "../components/CareEditorStatus";
 // FD-2026-10-02-44: a public signup creates its own barn or joins one. Founder, 15 Nov 2026 (21n): "No profile type may
 // ask to join a barn. Invites work one way and that is the originate from the barn". The server no longer offers
-// asking (can_request_to_join is false for every role), so the Ask to join card below never shows; an old request can
+// asking (can_request_to_join is false for every role), so the Ask to Join card below never shows; an old request can
 // still be withdrawn here.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -14,7 +14,7 @@ import { activeBarn } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 const TONE = { pending: "warning", approved: "success", declined: "neutral", withdrawn: "neutral" };
 const STATUS = { pending: "Waiting for the barn", approved: "Approved", declined: "Declined", withdrawn: "Withdrawn" };
 const label = (v) => String(v || "").replace(/_/g, " ");
@@ -44,7 +44,7 @@ function BarnAccessPage() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [creationReceipts, setCreationReceipts] = useState([]);
-  const editor = useCareEditor({name:"barn_join",subjectId:user?.id,enabled:access?.can_request_to_join===true||(access?.requests||[]).some(r=>r.status==="pending"),form:{query,message},setForm:saved=>{setQuery(saved.query||"");setMessage(saved.message||"");},label:"Join a facility",onSuccess:()=>reread(),onLock:()=>{setAccess(null);setResults(null);setCreationReceipts([]);}});
+  const editor = useCareEditor({name:"barn_join",subjectId:user?.id,enabled:access?.can_request_to_join===true||(access?.requests||[]).some(r=>r.status==="pending"),form:{query,message},setForm:saved=>{setQuery(saved.query||"");setMessage(saved.message||"");},label:"Join a facility",holdsInput:saved=>Boolean(saved.query?.trim()||saved.message?.trim()),onSuccess:(_result,action)=>{if(action==="request"){setResults(null);setQuery("");setMessage("");}return reread();},onLock:()=>{setAccess(null);setResults(null);setCreationReceipts([]);}});
   const read=editor.read;
   const creation = useBarnCreation({form:{name,kind},setForm:saved=>{setName(saved.name||"");setKind(saved.kind||"boarding");},enabled:access?.can_create_barn===true,onRefused:()=>refused(),onAccepted:async()=>{toast.success("Barn creation confirmed; original private input retained");if(typeof refreshMe==="function")await refreshMe();navigate(SETUP_ROUTE);}});
 
@@ -79,25 +79,25 @@ function BarnAccessPage() {
     catch (err) { if (generation === searchGeneration.current) fail(err, "Could not search"); }
   };
   const ask = async (barn) => {
-    try { if (!await editor.execute("request", { barn_id: barn.id, message: message.trim() || null })) return; toast.success(`Request sent to ${barn.name}`); setResults(null); setQuery(""); setMessage(""); reread(); }
+    try { if (!await editor.execute("request", { barn_id: barn.id, message: message.trim() || null })) return; toast.success(`Request sent to ${barn.name}`); }
     catch (err) { fail(err, "Could not send the request"); }
   };
   const withdraw = async (req) => {
-    try { if (!await editor.execute("withdraw", { request_id: req.id })) return; reread(); }
+    try { await editor.execute("withdraw", { request_id: req.id }); }
     catch (err) { fail(err, "Could not withdraw"); }
   };
 
   return (
     <div data-testid="barn-access-page">
-      <PageHeader eyebrow="Your barn" title={access.barn ? access.barn.name : "Create a barn or join one"}
+      <PageHeader eyebrow="Your Barn" title={access.barn ? access.barn.name : "Create a Barn or Join One"}
         subtitle={access.barn ? "This account belongs to this barn." : "Your account is on its own until you create a barn or join one. Nothing you enter is visible to anyone else in the meantime."} />
 
       <CareEditorStatus editor={editor} />
       {/* A creation the server released (it says nothing was made) is not activity to wait on or to warn about. */}
-      {creationReceipts.filter(notReleased).length>0 && <Card><h3>Facility creation activity</h3>{creationReceipts.filter(notReleased).map(receipt=><p key={receipt.request_id}>{receipt.state==="completed" ? "Creation confirmed. The original private input remains retained." : "Creation outcome is awaiting confirmation; do not create another facility."}</p>)}{access.barn&&creationReceipts.some(receipt=>receipt.state==="completed")&&<button type="button" className="btn-primary" onClick={()=>navigate(SETUP_ROUTE)}>Continue facility setup</button>}</Card>}
+      {creationReceipts.filter(notReleased).length>0 && <Card><h3>Facility Creation Activity</h3>{creationReceipts.filter(notReleased).map(receipt=><p key={receipt.request_id}>{receipt.state==="completed" ? "Creation confirmed. The original private input remains retained." : "Creation outcome is awaiting confirmation; do not create another facility."}</p>)}{access.barn&&creationReceipts.some(receipt=>receipt.state==="completed")&&<button type="button" className="btn-primary" onClick={()=>navigate(SETUP_ROUTE)}>Continue Facility Setup</button>}</Card>}
       {access.can_create_barn && (
         <Card data-testid="barn-access-create"><CareEditorStatus editor={creation} />
-          <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Building2 className="w-5 h-5 text-equine-lilac" /> Create my barn</h3>
+          <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><Building2 className="w-5 h-5 text-equine-lilac" /> Create My Barn</h3>
           <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">You become the barn's manager and set it up from there. You can invite staff, owners and riders once it exists.</p>
           <form onSubmit={create}><fieldset disabled={busy || creation.busy || creation.pending || creation.locked} className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
             <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Barn name</div>
@@ -106,14 +106,14 @@ function BarnAccessPage() {
               <select value={kind} onChange={(e) => setKind(e.target.value)} className={input} data-testid="barn-access-type">
                 {access.facility_types.map((t) => <option key={t} value={t}>{label(t)}</option>)}
               </select></label>
-            <div className="md:col-span-3 flex justify-end"><button type="submit" disabled={name.trim().length < 2 || busy || creation.disabled} className="btn-primary disabled:opacity-40" data-testid="barn-access-create-submit">Create barn</button></div>
+            <div className="md:col-span-3 flex justify-end"><button type="submit" disabled={name.trim().length < 2 || busy || creation.disabled} className="btn-primary disabled:opacity-40" data-testid="barn-access-create-submit">Create Barn</button></div>
           </fieldset></form>
         </Card>
       )}
 
       {access.can_request_to_join && (
         <Card className="mt-6" data-testid="barn-access-join">
-          <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Search className="w-5 h-5 text-equine-lilac" /> Ask to join a barn</h3>
+          <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><Search className="w-5 h-5 text-equine-lilac" /> Ask to Join a Barn</h3>
           <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">Search by the barn's name. The barn's management approves or declines; you join as {label(user?.role) || "a member"} only once they approve.</p>
           <fieldset disabled={editor.busy || editor.pending || editor.locked}><form onSubmit={search} className="mt-4 flex gap-2 flex-wrap items-end">
             <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Barn name (3 letters or more)</div>
@@ -127,8 +127,8 @@ function BarnAccessPage() {
                 <input value={message} onChange={(e) => setMessage(e.target.value)} maxLength={500} className={input} data-testid="barn-access-message" /></label>
               {results.map((b) => (
                 <div key={b.id} className="py-2.5 hairline flex items-center justify-between gap-3" data-testid={`barn-access-result-${b.id}`}>
-                  <div className="text-[15px] text-equine-ivory">{b.name}{b.facility_type ? <span className="text-equine-inkMuted text-sm"> · {label(b.facility_type)}</span> : null}</div>
-                  <button type="button" disabled={editor.disabled} onClick={() => ask(b)} className="btn-primary !py-1.5 !px-3 text-sm" data-testid={`barn-access-ask-${b.id}`}>Ask to join</button>
+                  <div className="text-[15px] text-equine-ink">{b.name}{b.facility_type ? <span className="text-equine-inkMuted text-sm"> · {label(b.facility_type)}</span> : null}</div>
+                  <button type="button" disabled={editor.disabled} onClick={() => ask(b)} className="btn-primary !py-1.5 !px-3 text-sm" data-testid={`barn-access-ask-${b.id}`}>Ask to Join</button>
                 </div>
               ))}
             </div>
@@ -147,7 +147,7 @@ function BarnAccessPage() {
 
       {access.requests.length > 0 && (
         <Card className="mt-6" data-testid="barn-access-requests">
-          <h3 className="font-display text-2xl text-equine-ivory">My requests</h3>
+          <h3 className="font-display text-2xl text-equine-ink">My Requests</h3>
           {access.requests.map((r) => (
             <div key={r.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`barn-access-request-${r.id}`}>
               <div className="text-[15px] text-equine-ink">{r.barn_name}{r.decline_reason ? <span className="text-equine-inkMuted"> · {r.decline_reason}</span> : null}

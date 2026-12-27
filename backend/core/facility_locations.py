@@ -338,6 +338,9 @@ async def notify_status(db, location: Dict[str, Any], actor: Dict[str, Any]) -> 
         return 0
     sent = 0
     ts = _now()
+    from core import phone_notifications   # call time: harnesses stub core modules
+    # Phone notifications PR 1: a location closed or quarantined is a same-day push; the title's words aren't the status.
+    flagged = phone_notifications.flags(location_status=location["status"])
     for person_id in staff:
         if person_id == actor.get("id"):
             continue
@@ -350,7 +353,7 @@ async def notify_status(db, location: Dict[str, Any], actor: Dict[str, Any]) -> 
                 "title": f"{location['name']} is now {location['status'].replace('_', ' ')}",
                 "summary": (location.get("status_reason") or "")[:200],
                 "link": "/stall-map", "link_label": "Open stall map",  # barn owners reach it too (FF-18-R009)
-                "occurred_at": ts, "read_at": None, "created_at": ts,
+                "occurred_at": ts, "read_at": None, "created_at": ts, **flagged,
             })
             sent += 1
         except DuplicateKeyError:

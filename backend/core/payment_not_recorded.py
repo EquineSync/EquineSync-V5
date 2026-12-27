@@ -18,17 +18,17 @@ from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 
-CODE = "payment_not_recorded"
 NOT_STARTED = ("Your payment didn't start, because we couldn't save a record of it. You haven't been charged. "
                "Wait a minute, refresh your bills and try again. If it happens again, contact whoever sent the bill.")
 HELD = "You haven't been charged. This bill is on hold while its record is checked. Contact whoever sent the bill."
 
 
 class PaymentNotRecorded(HTTPException):
-    """503 ``payment_not_recorded``. ``held`` says whether the bill is still on hold."""
+    """503 whose detail is the sentence the payer reads, as text: a bill card that prints the detail as it comes can't
+    draw an object. ``held`` says whether the bill is still on hold."""
 
     def __init__(self, *, held: bool):
-        super().__init__(503, {"code": CODE, "message": HELD if held else NOT_STARTED, "held": held})
+        super().__init__(503, HELD if held else NOT_STARTED)
         self.held = held
 
 

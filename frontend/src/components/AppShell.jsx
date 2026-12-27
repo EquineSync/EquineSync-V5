@@ -20,11 +20,14 @@ import { groupName } from "../lib/groupLessonNames";
 import { OPERATIONAL_MESSAGING_ROLES, PARTICIPANT_MESSAGING_ROLES } from "../lib/participantInbox";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
+import PageBoundary from "./PageBoundary";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
 import MissingAgesPrompt from "./MissingAgesPrompt";
 import GuardianTermsPrompt from "./GuardianTermsPrompt";
+import GuardianJoinAsks from "./GuardianJoinAsks";
 import LookFirstChoice, { holdsLookChoice } from "./LookFirstChoice";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
+import { AssistantDock, AssistantProvider } from "./assistant";
 
 const MIN_SEARCH_LENGTH = 2;
 // FF-01-R004 (lead, 22 Nov 2026, RQ4): 3 per category and 8 records in all, so one category never hides the rest.
@@ -526,6 +529,7 @@ export default function AppShell() {
 
   return (
     <LookContext.Provider value={look}>
+    <AssistantProvider>
     <Sheet open={open && !desktop} onOpenChange={setOpen}>
     <div className="flex h-screen bg-equine-black text-equine-ivory">
       {desktop ? <Sidebar /> : (
@@ -660,6 +664,9 @@ export default function AppShell() {
         {!user?.payment_required && <MissingAgesPrompt />}
         {/* #1587 PR 4: a guardian agrees to the Terms for each child with a login (IDENTITY_FEATURES=guardian_terms). */}
         {!user?.payment_required && <GuardianTermsPrompt />}
+        {/* Founder, 24 Dec 2026: a guardian answers a child's request to join another barn (guardian_first_joins).
+            Whatever the guardian's own plan: it is about the child. */}
+        <GuardianJoinAsks />
         {/* After the required steps: terms and date of birth come before the shell, payment is here. */}
         {user?.choose_look && !user.payment_required && !holdsLookChoice(location.pathname) && <LookFirstChoice key={user.id} onTry={setTrying} />}
         <ConnectionBanner />
@@ -667,7 +674,7 @@ export default function AppShell() {
         {/* relative: an absolutely placed element inside a page (a screen-reader label, a hidden radio) stays in this
             scrolled area; the fade leaves no transform behind to hold it (see the fade-in rules in src/index.css). */}
         <main className="relative flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
-          <Outlet />
+          <PageBoundary><Outlet /></PageBoundary>
         </main>
         {!desktop && (
           <nav aria-label="Mobile navigation"
@@ -691,8 +698,10 @@ export default function AppShell() {
         )}
 
       </div>
+      <AssistantDock desktop={desktop} />
     </div>
     </Sheet>
+    </AssistantProvider>
     </LookContext.Provider>
   );
 }

@@ -16,6 +16,11 @@ import { SETUP_ROUTE } from "../lib/roleLanding";
 import { toast } from "sonner";
 import { ShieldCheck, AlertTriangle } from "lucide-react";
 
+// Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): a rider under 18 with a login joins another barn only once
+// a parent or guardian agrees. The server's own sentence when the accept waits (core/guardian_first_joins.py).
+export const guardianWaitWords = (barnName) => `We've asked your parent or guardian to agree before you join `
+  + `${barnName || "the barn"}. You'll join as soon as one of them agrees.`;
+
 export default function AcceptInvite() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
@@ -111,13 +116,23 @@ export default function AcceptInvite() {
           : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: `/accept-invite?token=${encodeURIComponent(token || "")}` });
         return;
       }
+      // A minor's accept waiting for a parent or guardian answers 409 with a sentence, which an older page shows as
+      // it is. This page reads the link again, and a link that is waiting shows the wait instead of the form.
+      if (e?.response?.status === 409 && typeof detail === "string") {
+        try {
+          const again = await api.get(`/invites/verify?token=${encodeURIComponent(token)}`);
+          if (opening.current !== submittedIn) return;
+          if (again.data?.awaiting_guardian === true) { setInvite(again.data); return; }
+        } catch { /* the sentence below says what happened */ }
+        if (opening.current !== submittedIn) return;
+      }
       toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");
     } finally { if (opening.current === submittedIn) setSubmitting(false); }
   };
 
   return (
     <div className="es-light min-h-screen w-full grid lg:grid-cols-2 bg-equine-black" data-testid="accept-invite-page">
-      <AccountPanel eyebrow="You've been invited" title="A seat at the barn awaits.">
+      <AccountPanel eyebrow="You've Been Invited" title="A seat at the barn awaits.">
         Set your password to join the team. A short guided setup follows so you can get started.
       </AccountPanel>
 
@@ -127,23 +142,32 @@ export default function AcceptInvite() {
           {error && (
             <div className="equine-card p-8 text-center" data-testid="invite-error">
               <AlertTriangle className="mx-auto text-equine-clay mb-3" />
-              <h2 className="font-display text-2xl text-equine-ivory mb-2">Invitation unavailable</h2>
+              <h2 className="font-display text-2xl text-equine-ivory mb-2">Invitation Unavailable</h2>
               <p className="text-equine-inkMuted text-[15px]">{error}</p>
               {askAgain && (
                 <p className="mt-3 text-equine-inkMuted text-[15px]" data-testid="invite-ask-again">
                   If you've already joined, sign in. If not, ask the person who invited you to send a new invitation.
                 </p>
               )}
-              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Go to sign in</button>
+              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Go to Sign In</button>
             </div>
           )}
 
           {!error && !invite && <div className="text-equine-inkMuted">Verifying your invitation…</div>}
 
-          {!error && invite && (
+          {!error && invite?.awaiting_guardian === true && (
+            <div className="equine-card p-8 text-center" data-testid="invite-awaiting-guardian">
+              <ShieldCheck className="mx-auto text-equine-ink mb-3" />
+              <h2 className="font-display text-2xl text-equine-ink mb-2">Awaiting Guardian</h2>
+              <p className="text-equine-inkMuted text-[15px]">{guardianWaitWords(invite.barn?.name)}</p>
+              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Sign In</button>
+            </div>
+          )}
+
+          {!error && invite && invite.awaiting_guardian !== true && (
             <>
               <div className="label-eyebrow mb-4">Welcome to {invite.barn?.name || <span className="normal-case">EquineSync</span>}</div>
-              <h1 className="font-display text-4xl text-equine-ivory leading-none">Set your password</h1>
+              <h1 className="font-display text-4xl text-equine-ivory leading-none">Set Your Password</h1>
               <p className="mt-3 text-equine-inkMuted">
                 You've been invited as <span className="text-equine-ink capitalize">{invite.role.replace('_', ' ')}</span> by <span className="text-equine-ivory">{invite.invited_by_name}</span>.
               </p>
@@ -211,12 +235,12 @@ export default function AcceptInvite() {
                     <div className="text-equine-clay font-medium">{termsError.words}</div>
                     {termsError.next && (
                       // A plain link, so the browser fetches the page again.
-                      <a href={termsError.next} className="mt-2 inline-block text-equine-ink underline" data-testid="accept-terms-reload">Reload this page</a>
+                      <a href={termsError.next} className="mt-2 inline-block text-equine-ink underline" data-testid="accept-terms-reload">Reload This Page</a>
                     )}
                   </div>
                 )}
                 <button disabled={submitting || termsShut || (asksTerms && !(acceptTerms && acceptPrivacy))} data-testid="accept-submit" className={`${BUTTON_PRIMARY} w-full min-h-[48px] text-[15px] disabled:opacity-60`}>
-                  <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting up…" : "Accept & enter the barn"}
+                  <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting Up…" : "Accept & Enter the Barn"}
                 </button>
                 <div className="text-[15px] text-equine-inkMuted text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>
               </form>

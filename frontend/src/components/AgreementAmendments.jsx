@@ -8,15 +8,15 @@ import { amendmentRefusal } from "../lib/amendmentRefusal";
 // Nothing here works out which version governs: the screens never use agreement_lifecycle's governing reads.
 export const EFFECTS_MAX = 2000;
 
+// A draft is declined at DocuSign by whoever declined it there, and nobody records who: its signer, a guardian, or the
+// barn's own countersigner, so it never says (the lead on #2117).
 const LAPSED = {
   voided: "Lapsed: its draft was voided before it was signed",
-  declined: "Lapsed: the signer declined its draft",
+  declined: "Lapsed: its draft was declined",
   expired: "Lapsed: its draft expired unsigned",
 };
 // A minor's agreement is decided and signed by any one of its verified guardians, never the minor (PR C2b): the staff
 // read's by_guardians, and on an amendment's own draft, its guardian signer role.
-const GUARDIAN_LAPSED = { ...LAPSED, declined: "Lapsed: a guardian declined its draft" };
-const lapsedWords = guardians => (guardians ? GUARDIAN_LAPSED : LAPSED);
 const decider = guardians => (guardians ? "a guardian" : "the signer");
 
 const approvedUnsigned = v => v.number > 1 && v.status === "accepted" && !v.effective_from_actual;
@@ -33,7 +33,7 @@ function standing(v, today, guardians = false) {
   if (signedChange(v)) return "Signed";
   if (v.status === "declined") return `Declined by ${decider(guardians)}`;
   if (v.status === "withdrawn") return "Withdrawn";
-  if (v.status === "lapsed") return lapsedWords(guardians)[v.lapsed_because] || "Lapsed before it was signed";
+  if (v.status === "lapsed") return LAPSED[v.lapsed_because] || "Lapsed before it was signed";
   return "Where it stands isn't known";
 }
 
@@ -61,11 +61,12 @@ function when(v, today, onlyWithdraw = false) {
 function draftWords(request) {
   const { number, effective_from: startsOn } = request.amendment;
   const shown = shownNumber(number);
-  const guardians = (request.signer_roles || []).includes("guardian");
-  const lapsed = lapsedWords(guardians);
+  // Who decided, as the draft records it; an older draft without that reads its signer roles.
+  const decidedBy = request.amendment.decided_by;
+  const guardians = decidedBy ? decidedBy === "guardians" : (request.signer_roles || []).includes("guardian");
   if (request.local_status === "completed") return `Change ${shown} to an earlier signed agreement.`;
-  if (lapsed[request.local_status]) {
-    return `Change ${shown} to a signed agreement. ${lapsed[request.local_status]}. The signed agreement stands.`;
+  if (LAPSED[request.local_status]) {
+    return `Change ${shown} to a signed agreement. ${LAPSED[request.local_status]}. The signed agreement stands.`;
   }
   return `Change ${shown} to a signed agreement, approved by ${guardians ? "a guardian" : "its signer"}. Once signed, it takes effect `
     + `${fmtDate(startsOn)}, or the day it's signed if that's later.`;
@@ -242,8 +243,8 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
       proposeArea = <p className="text-sm text-equine-ink">{record.cannot_propose_because || "A change can't be proposed to this agreement here."}</p>;
     } else if (!proposing) {
       proposeArea = (
-        <button type="button" onClick={startProposing} aria-label={`Propose a change to ${request.display_name}`}
-          className="btn-secondary text-sm py-2 px-4 min-h-11">Propose a change</button>
+        <button type="button" onClick={startProposing} aria-label={`Propose a Change to ${request.display_name}`}
+          className="btn-secondary text-sm py-2 px-4 min-h-11">Propose a Change</button>
       );
     } else if (!proposing.newest || proposing.newest.version <= signedVersion || proposing.newest.hash_verified === false) {
       // Both read the stored texts again on request: the date and explanation typed so far are kept.
@@ -255,7 +256,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
               : "The newest stored text doesn't match its recorded hash, so it can't be proposed."}
           </p>
           <button type="button" onClick={startProposing} className="btn-secondary text-sm py-2 px-4 min-h-11">
-            Check the stored texts again
+            Check the Stored Texts Again
           </button>
         </div>
       );
@@ -278,7 +279,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="submit" aria-disabled={busy || undefined} className="btn-primary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">
-              {busy ? "Proposing…" : "Propose change"}
+              {busy ? "Proposing…" : "Propose Change"}
             </button>
             <button type="button" onClick={() => setProposing(null)} className="btn-secondary text-sm py-2 px-4 min-h-11">Cancel</button>
           </div>
@@ -291,9 +292,9 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
     <div ref={panelRef} className="mt-2 space-y-2">
       {draftNote}
       <button type="button" onClick={toggle} aria-expanded={open} aria-controls={listId}
-        aria-label={`${open ? "Hide amendments" : "Amendments"}: ${request.display_name}`}
+        aria-label={`${open ? "Hide Amendments" : "Amendments"}: ${request.display_name}`}
         className="btn-secondary text-sm py-2 px-4 min-h-11">
-        {open ? "Hide amendments" : "Amendments"}
+        {open ? "Hide Amendments" : "Amendments"}
       </button>
       {open && (
         <div id={listId} className="space-y-2" aria-busy={loading || busy || undefined}>
@@ -328,8 +329,8 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
                   )}
                   {approvedUnsigned(v) && (
                     <button type="button" onClick={() => act(`${v.number}/void-draft`, `The unsent draft of change ${shownNumber(v.number)} was voided.`, "Its draft couldn't be voided. Try again.")}
-                      aria-disabled={busy || undefined} aria-label={`Void the unsent draft of change ${shownNumber(v.number)}`}
-                      className="btn-secondary text-sm py-2 px-4 min-h-11 mt-1 aria-disabled:opacity-50">Void the unsent draft</button>
+                      aria-disabled={busy || undefined} aria-label={`Void the Unsent Draft of change ${shownNumber(v.number)}`}
+                      className="btn-secondary text-sm py-2 px-4 min-h-11 mt-1 aria-disabled:opacity-50">Void the Unsent Draft</button>
                   )}
                 </li>
               ))}

@@ -56,7 +56,8 @@ from core.horse_scope import fence_clause, fenced_horse_ids, horse_read_filter
 from core.leasee_grants import asks_from_an_owner_record, is_owner_of, lease_stood
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
-from core import audit, barn_grants, barn_scope, lesson_reach, service_request_fence
+from core import audit, barn_grants, barn_scope, incident_owner_notices, incident_reading, lesson_reach
+from core import service_request_fence
 from core import minor_block_notice as block_notice
 from core import provider_messaging as pm
 from core.provider_messaging import compose_message
@@ -369,6 +370,8 @@ class MessageIn(BaseModel):
     attachment_ids: Optional[list[str]] = None
     # FF-28-R009 PR 2 (COMMS_FEATURES=message_ack_required): ask the people named to acknowledge it.
     acknowledgment_required: Optional[bool] = None
+    # FF-27 D5 (PROVIDER_FEATURES=directory_shares): the directory listing this message shares.
+    shared_listing_id: Optional[str] = Field(None, max_length=64)
 
 
 class AttachmentIntentIn(BaseModel):
@@ -2149,7 +2152,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Current package evidence needs review.")
                 event_id_to_restore=existing.get("package_credit_event_id")
                 events=list(purchase.get("lesson_credit_events") or [])
-                matching=[item for item in events if item.get("id")==event_id_to_restore and item.get("lesson_id")==lesson_id and not item.get("restored")]
+                # FF-14-R007-b: a credit a late cancel used is given back only by the trainer's return, never by an undo.
+                matching=[item for item in events if item.get("id")==event_id_to_restore and item.get("lesson_id")==lesson_id
+                          and not item.get("restored") and item.get("kind")!="late_cancel"]
                 if len(matching)!=1:
                     coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Exact allocation evidence needs review.")
                 # FF-14-R006: after expiry was applied the returned credit is an
@@ -2210,14 +2215,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """FF-14-R002, EX5 ("trainer may select for credits to be returned (this applies for any late cancel credit)",
         21 Nov 2026 20:39:35Z): return the allowance unit a family's late cancel used, in the trainer's coverage
         transaction. A completed lesson's unit is returned by undoing the completion. Behind allowance_counting, except
-        that a unit used while it was on can still be returned after (as reopen returns one). No screen reaches this
-        yet (round 3)."""
+        that a unit used while it was on can still be returned after (as reopen returns one). The trainer's lesson list
+        offers it (components/LateCancelReturn.jsx)."""
         from core import lesson_allowance as allowance
         from core import lesson_coverage_safety as coverage
         from core.finance_editor_commands import assert_source_record
+        from core import package_late_cancel as late_credit
         initial = await db.lessons.find_one(await _session_scope(user, lesson_id), {"_id": 0})
-        # Off, only a lesson with a unit used, or a return to answer again, reaches the route (as if it weren't there).
-        if not allowance.on() and not any((initial or {}).get(field) for field in ("allowance_use_id", "allowance_returned_use_id")):
+        # Off, only a lesson with a unit or a package credit used, or a return to answer again, reaches the route (as if
+        # it weren't there).
+        if not allowance.on() and not any((initial or {}).get(field) for field in ("allowance_use_id", "allowance_returned_use_id")) \
+                and not late_credit.ever_used(initial):
             raise HTTPException(404, "Not found")
         if not initial:
             raise HTTPException(404, "Lesson not found")
@@ -2226,10 +2234,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         now = _iso(_now_utc())
         note = (body.reason or "")[:500] or None
         not_returnable = {"code": "lesson_allowance_not_returnable", "effect": "not_recorded",
-                          "message": "Nothing to return. Only a lesson cancelled late, with an allowance unit used, can have its unit returned here."}
+                          "message": "Nothing to return. Only a lesson cancelled late, with an allowance unit or a package credit used, "
+                                     "can have it returned here."}
 
         async def recorded(existing, session=None) -> bool:
             """Whether this request is the return already recorded on the lesson (same id, actor and note)."""
+            if late_credit.recorded(existing, body.request_id, user["id"], note):
+                return True
             if not existing.get("allowance_returned_use_id"):
                 return False
             prior = await db[allowance.COLLECTION].find_one(barn_filter(user, {
@@ -2247,6 +2258,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if await recorded(initial):
             return clean(initial)
 
+        async def credit_back(existing, scope, session):
+            """FF-14-R007-b: the package credit a family's late cancel used goes back (core/package_late_cancel)."""
+            fields = await late_credit.return_credit(db, user, existing, trainer_id=trainer_id, request_id=body.request_id,
+                                                     note=note, at=now, session=session)
+            changed = await db.lessons.update_one({**scope, "package_allocation_state": late_credit.USED, "cancel_late": True,
+                "package_credit_event_id": existing["package_credit_event_id"],
+                "updated_at": existing["updated_at"] if "updated_at" in existing else {"$exists": False}},
+                proven_update({"$set": {**fields, "updated_at": now}}), session=session)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            metadata = {"trainer_package_purchase_id": existing["package_credit_purchase_id"],
+                        "package_credit_event_id": existing["package_credit_event_id"], "trainer_id": trainer_id}
+            await db.lesson_training_events.insert_one({"id": new_id(), "barn_id": user.get("barn_id") or "primary",
+                "collection": "lessons", "record_id": lesson_id, "event_type": "lesson.package_credit_returned",
+                "metadata": {**metadata, "rider_id": existing.get("rider_id")}, "created_at": now,
+                "created_by_user_id": user["id"]}, session=session)
+            return await db.lessons.find_one(scope, {"_id": 0}, session=session), ("lesson.package_credit_returned", metadata)
+
         async def apply(session):
             scope = await _session_scope(user, lesson_id)
             existing = await db.lessons.find_one(scope, {"_id": 0}, session=session)
@@ -2258,11 +2287,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if await recorded(existing, session):
                 return existing, None  # a retry of the return that was recorded: nothing written
             cancelled = bool(existing.get("cancelled") or existing.get("status") == "cancelled")
-            if not (cancelled and existing.get("cancel_late") is True and existing.get("allowance_state") == "used"
-                    and existing.get("allowance_use_id")):
+            unit = (cancelled and existing.get("cancel_late") is True and existing.get("allowance_state") == "used"
+                    and bool(existing.get("allowance_use_id")))
+            if not unit and not late_credit.returnable(existing):
                 raise HTTPException(409, not_returnable)
             assert_source_record("lessons", existing)
             await coverage.bind_authority(db, user, existing, session, check_safety=False)
+            if not unit:
+                return await credit_back(existing, scope, session)
             use_id = existing["allowance_use_id"]
             if not await allowance.return_use(db, user, existing, kind="late_cancel", reason="trainer_returned", at=now,
                                               session=session, request_id=body.request_id, note=note):
@@ -2277,13 +2309,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "collection": "lessons", "record_id": lesson_id, "event_type": "lesson.allowance_returned",
                 "metadata": {"allowance_use_id": use_id, "rider_id": existing.get("rider_id"), "trainer_id": trainer_id},
                 "created_at": now, "created_by_user_id": user["id"]}, session=session)
-            return await db.lessons.find_one(scope, {"_id": 0}, session=session), use_id
+            return await db.lessons.find_one(scope, {"_id": 0}, session=session), (
+                "lesson.allowance_returned", {"allowance_use_id": use_id, "trainer_id": trainer_id})
 
-        result, use_id = await coverage.transaction(db, user, trainer_id, apply)
-        if use_id is not None:
-            await audit.record(action="lesson.allowance_returned", user=user, request=request, resource_type="lesson",
-                               resource_id=lesson_id, outcome="success", status_code=200,
-                               metadata={"allowance_use_id": use_id, "trainer_id": trainer_id})
+        result, done = await coverage.transaction(db, user, trainer_id, apply)
+        if done is not None:
+            action, metadata = done
+            await audit.record(action=action, user=user, request=request, resource_type="lesson",
+                               resource_id=lesson_id, outcome="success", status_code=200, metadata=metadata)
         return clean(result)
 
     @router.get("/calendar-import/trainer-options")
@@ -2769,6 +2802,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # route that records an open is mounted in server.py, its switch ahead of the facility gate.
     from core import message_opens
     from core import message_ack_required
+    from core import directory_shares
 
     @router.get("/messages")
     async def list_messages(response: Response, view: Optional[str] = None, user=Depends(get_current_user)):
@@ -2787,10 +2821,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             rows = await message_unread.staff_unread_rows(db, named, resolve_barn_id(user), user.get("id"))
         else:
             rows = await list_collection("messages", barn_filter(user, visible), sort_field="created_at")
+        # Outside barn staff, a message that names a minor must pass what the participant inbox asks of it.
+        from core import participant_message_reads
+        rows = await participant_message_reads.readable_rows(db, user, rows)
         from core import attachment_scan
         rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
         items = message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
         items = message_ack_required.annotate(rows, items)   # FF-28-R009 PR 2 (switched)
+        items = await directory_shares.annotate(db, rows, items)   # FF-27 D5 (switched): each shared listing as shown now
         # FF-28-R009 PR 1 (dormant): opens are recorded just by reading, so who opened what is for barn staff, as the staff
         # conversation view is. A participant calling this route directly gets none (CodeRabbit on #1913).
         return await message_opens.annotate(db, rows, items) if barn_scope.is_barn_staff(user) else items
@@ -2819,6 +2857,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core.communication_commands import send_message_once
         payload = body.model_dump()
         message_ack_required.take(payload, user)   # FF-28-R009 PR 2 (switched): an unticked box adds nothing
+        directory_shares.take(payload)   # FF-27 D5 (switched): no listing shared adds nothing
+        directory_shares.require_request_id(payload)   # FF-27 D5: so a retried share is stored once
         if not payload.get("horse_id"):
             if payload.get("selected_recipient_ids") or payload.get("recipient_context_version"):
                 raise HTTPException(422, "Choose the current horse-care context before sending to selected contacts.")
@@ -2946,8 +2986,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """A short-lived signed read for anyone who can read the message."""
         from storage import get_provider
         message = await db.messages.find_one(barn_filter(user, {"id": message_id}), {"_id": 0})
+        from core import participant_message_reads
         from core.minor_communication import with_minor_reader
-        if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])):
+        if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])) \
+                or not await participant_message_reads.readable(db, user, message):
             raise HTTPException(404, "Attachment not found")
         from core import attachment_scan
         row = await attachment_scan.readable_file(db, {"id": attachment_id, "message_id": message_id, "status": "uploaded"})
@@ -3218,8 +3260,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # ---------------- Incidents ----------------
 
     @router.get("/incidents")
-    async def list_incidents(user=Depends(get_current_user)):
-        return await list_collection("incidents", barn_filter(user, await _incident_reader_clause(user)), sort_field="occurred_at")
+    async def list_incidents(horse_id: Optional[str] = None, user=Depends(get_current_user)):
+        """Staff read the whole rows. Anyone else reads each through the allowed fields of ``core.incident_reading``
+        (FF-41-R003 PR 1). ``horse_id`` narrows the list to one horse, for the Incidents part of the owner's page."""
+        clause = await _incident_reader_clause(user)
+        if horse_id:
+            clause = {"$and": [clause, {"horse_id": horse_id}]}  # the clause carries its own horse_id fence
+        rows = await list_collection("incidents", barn_filter(user, clause), sort_field="occurred_at")
+        if barn_scope.is_barn_staff(user):
+            return rows
+        own = await barn_scope.own_horse_ids(db, user, resolve_barn_id(user))
+        return [incident_reading.view_for(row, own) for row in rows]
 
     # ---- G1 WS-E incidents and welfare (ES-FEAT-INCIDENT-004, -005, -011, -012, -013) ----
 
@@ -3279,18 +3330,34 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.get("/incidents/{incident_id}")
     async def read_incident(incident_id: str, user=Depends(get_current_user)):
         row = await _incident_or_404(incident_id, user)
+        if not barn_scope.is_barn_staff(user):  # FF-41-R003 PR 1: the allowed fields, and the care it stopped
+            return await _read_for_non_staff(row, user)
         # Evidence statements and the barn's emergency contacts (other
         # families' names and phones) are the staff's working file.
-        staff = barn_scope.is_barn_staff(user)
-        evidence = await db.incident_evidence.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort("recorded_at", 1).to_list(500) if staff else []
+        evidence = await db.incident_evidence.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort(
+            "recorded_at", 1).to_list(500)
         return {
             **clean(row),
             "care_exceptions": await _care_exceptions_for_reader(row, user),
             "evidence": evidence,
-            "emergency_contacts": await _emergency_contacts_for(user, row.get("horse_name")) if staff else [],
+            "emergency_contacts": await _emergency_contacts_for(user, row.get("horse_name")),
             "escalation_levels": list(INCIDENT_ESCALATION_LEVELS),
             "safety_stops": await _lesson_stops(user, row),
+            "owners_told": await incident_owner_notices.told(db, row),  # FF-41-R003 PR 2: who was told, and when
         }
+
+    async def _read_for_non_staff(row: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+        """What someone who isn't barn staff reads of an incident: GET /incidents/{id}, and every write's answer to
+        them, which never shows more than that read (#2229, lead 8023802158)."""
+        own = await barn_scope.own_horse_ids(db, user, resolve_barn_id(user))
+        return {**incident_reading.view_for(row, own), "care_exceptions": await _care_exceptions_for_reader(row, user)}
+
+    async def _written(incident_id: str, user: Dict[str, Any], **staff_extra: Any) -> Dict[str, Any]:
+        """A write's answer: staff read the whole row (and anything the route adds); anyone else, their own read."""
+        row = await _incident_or_404(incident_id, user)
+        if not barn_scope.is_barn_staff(user):  # a delegate who isn't staff
+            return await _read_for_non_staff(row, user)
+        return {**clean(row), **staff_extra}
 
     async def _care_exceptions(incident_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         """What the incident stopped. They live in their own collection, not on the incident row, because everyone who
@@ -3418,9 +3485,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             summary=(step["note"] or row.get("description") or "")[:240], barn_id=resolve_barn_id(user), resource_id=incident_id,
             horse_ids=[row["horse_id"]] if row.get("horse_id") else None,
         )
+        if body.level == "owner":  # FF-41-R003 PR 2: the owner side is told too, as for an urgent report
+            await incident_owner_notices.quietly(incident_owner_notices.tell_escalated, db, row, user["id"])
         await audit.record(action="incident.escalated", user=user, request=request, resource_type="incident", resource_id=incident_id,
                            outcome="success", status_code=200, metadata={"level": body.level, "managers_notified": told}, _db=db)
-        return {**clean(await _incident_or_404(incident_id, user)), "managers_notified": told}
+        return await _written(incident_id, user, managers_notified=told)
 
     @router.post(
         "/incidents/{incident_id}/resolve",
@@ -3438,7 +3507,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "resolved_by_user_id": user["id"], "resolved_by_name": user.get("full_name"), "updated_at": now}})
         await audit.record(action="incident.resolved", user=user, request=request, resource_type="incident", resource_id=incident_id,
                            outcome="success", status_code=200, metadata={"had_escalations": bool(row.get("escalations"))}, _db=db)
-        return clean(await _incident_or_404(incident_id, user))
+        return await _written(incident_id, user)
 
     @router.post(
         "/incidents/{incident_id}/evidence",
@@ -3467,6 +3536,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await care_editor_commands.update_one(db, "incidents", barn_filter(user, {"id": incident_id}), {"$inc": {"evidence_count": 1}, "$set": {"updated_at": now}})
         await audit.record(action="incident.evidence_added", user=user, request=request, resource_type="incident", resource_id=incident_id,
                            outcome="success", status_code=200, metadata={"kind": body.kind, "sha256": entry["sha256"]}, _db=db)
+        if not barn_scope.is_barn_staff(user):  # their read shows no evidence, so the answer names only the entry
+            return {**await _written(incident_id, user), "evidence_id": entry["id"]}
         return clean(entry)
 
     @router.post(
@@ -3489,7 +3560,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await care_editor_commands.update_one(db, "incidents", barn_filter(user, {"id": incident_id}), {"$set": {**seal, "updated_at": now}})
         await audit.record(action="incident.evidence_preserved", user=user, request=request, resource_type="incident", resource_id=incident_id,
                            outcome="success", status_code=200, metadata={"count": len(entries), "chain_sha256": chain}, _db=db)
-        return clean(await _incident_or_404(incident_id, user))
+        return await _written(incident_id, user)
 
     @router.post("/incidents")
     async def create_incident(body: IncidentIn, user=Depends(get_current_user)):
@@ -3499,11 +3570,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         repeat = await _fr.find_repeat(db, "incidents", barn_id, body.client_write_id)
         if repeat:
             _fr.require_replay_author(repeat, "reported_by_user_id", user)
-            if repeat.get("horse_id") and repeat["horse_id"] in await fenced_horse_ids(db, user):
+            # FF-41-R003 PR 2: a repeat finishes the job, so a notice lost between the report and it is still sent.
+            await incident_owner_notices.quietly(incident_owner_notices.tell_reported, db, repeat)
+            fenced = bool(repeat.get("horse_id")) and repeat["horse_id"] in await fenced_horse_ids(db, user)
+            if fenced or not barn_scope.is_barn_staff(user):
                 # FD-27: the horse's owner removed the reporter since, so the replay is their own receipt (what they
-                # sent), never what others have added to the incident.
+                # sent), never what others have added to the incident. FF-41-R003 PR 1: so is anyone's who isn't staff,
+                # since escalation notes and other people's names are the staff's.
                 sent = {key: repeat.get(key) for key in IncidentIn.model_fields if key in repeat}
-                return {**sent, "id": repeat["id"], "horse_name": None, "reported_by": repeat.get("reported_by"),
+                return {**sent, "id": repeat["id"], "horse_name": None if fenced else repeat.get("horse_name"),
+                        "reported_by": repeat.get("reported_by"),
                         "reported_by_user_id": repeat.get("reported_by_user_id"),
                         "created_at": repeat.get("created_at"), "duplicate": True}
             return {**clean(repeat), "duplicate": True}
@@ -3545,6 +3621,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                        "client_write_id": {"$ne": body.client_write_id}}), {"_id": 0})
         await db.incidents.insert_one(doc)
         out = clean(doc)
+        # FF-41-R003 PR 2: an Urgent or Emergency report tells the horse's owner side; a failure never loses it.
+        await incident_owner_notices.quietly(incident_owner_notices.tell_reported, db, doc)
         if possible:
             held = await _fr.open_sync_conflict(
                 db, kind="incident", barn_id=barn_id, horse_id=body.horse_id, existing=possible,

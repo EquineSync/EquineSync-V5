@@ -39,7 +39,7 @@ test("each card says where its signed copy stands, and a card the list says noth
 test("a download asks My Documents' route for that card's copy", async () => {
   wire([doc("r1", { signed_copy_status: "kept", signed_copy_can_open: true, signed_copy_test: false })]);
   await show();
-  await act(async () => { fireEvent.click(within(card("r1")).getByRole("button", { name: "Download the signing certificate (PDF)" })); });
+  await act(async () => { fireEvent.click(within(card("r1")).getByRole("button", { name: "Download the Signing Certificate (PDF)" })); });
   expect(openProtectedFile).toHaveBeenCalledWith("/owner-portal/documents/r1/signed-copy", "signing-certificate-r1.pdf",
     { requestConfig: { params: { part: "certificate" } } });
 });

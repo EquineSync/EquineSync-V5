@@ -69,7 +69,7 @@ test("FF-06-R009: a read that fails for another reason says so and can be tried 
   api.get.mockRejectedValueOnce(new Error("Network Error")).mockResolvedValueOnce({ data: { horse_id: "h1", generated_at: "2026-11-02", items: [] } });
   render(<HorseRelationshipsPanel horseId="h1" showUnavailable />);
   expect(await screen.findByTestId("horse-relationships-failed")).toHaveTextContent("couldn't be loaded");
-  fireEvent.click(screen.getByText("Try again"));
+  fireEvent.click(screen.getByText("Try Again"));
   expect(await screen.findByText("No relationships recorded.")).toBeInTheDocument();
 });
 

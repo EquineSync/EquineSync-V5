@@ -48,7 +48,7 @@ test("disconnect requires confirmation and distinguishes the provider revocation
   fireEvent.click(await screen.findByRole("button", { name: "Disconnect Google Calendar" }));
   expect(api.delete).not.toHaveBeenCalled();
   expect(screen.getByText(/Your Google calendar and its events will stay/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Confirm disconnect" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Disconnect" }));
   expect(await screen.findByRole("status")).toHaveTextContent("Google’s revocation could not be confirmed.");
   expect(api.delete).toHaveBeenCalledWith(connectionPath, {
     ...requestConfig, headers: { "If-Match": "connection" },
@@ -63,10 +63,10 @@ test("a lost start response recovers the server's pending attempt before offerin
   api.post.mockRejectedValueOnce(new Error("Start acknowledgement lost"));
   render(<GoogleCalendarSync scope={scope} />);
   fireEvent.click(await screen.findByRole("button", { name: "Connect Google Calendar" }));
-  const check = await screen.findByRole("button", { name: "Check connection" });
+  const check = await screen.findByRole("button", { name: "Check Connection" });
   expect(screen.queryByRole("button", { name: "Connect Google Calendar" })).not.toBeInTheDocument();
   fireEvent.click(check);
-  await screen.findByRole("button", { name: "Cancel Google Calendar setup" });
+  await screen.findByRole("button", { name: "Cancel Google Calendar Setup" });
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
@@ -76,7 +76,7 @@ test("Account can remove a retained connection after trainer eligibility is lost
   api.delete.mockResolvedValueOnce({ data: { disconnected: true, revocation_confirmed: true } });
   render(<GoogleCalendarSync scope={scope} cleanupOnly />);
   fireEvent.click(await screen.findByRole("button", { name: "Disconnect Google Calendar" }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm disconnect" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Disconnect" }));
   expect(api.delete).toHaveBeenCalledWith(connectionPath, {
     ...requestConfig, headers: { "If-Match": "former-trainer" },
   });
@@ -88,7 +88,7 @@ test("an in-progress disconnect must be checked before the same connection can b
   api.get.mockResolvedValueOnce({ data: { available: true, connection } })
     .mockResolvedValueOnce({ data: { available: true, connection: { ...connection, can_retry_disconnect: true } } });
   render(<GoogleCalendarSync scope={scope} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Check connection" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Check Connection" }));
   await screen.findByRole("button", { name: "Disconnect Google Calendar" });
   expect(api.delete).not.toHaveBeenCalled();
 });
@@ -111,8 +111,8 @@ test("canceling pending consent reports the unexchanged setup without a Google r
     .mockResolvedValueOnce({ data: { available: true, connection: null } });
   api.delete.mockResolvedValueOnce({ data: { disconnected: true, revocation_confirmed: false, cancelled_before_exchange: true } });
   render(<GoogleCalendarSync scope={scope} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Cancel Google Calendar setup" }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel Google Calendar Setup" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Cancellation" }));
   expect(await screen.findByText("Google Calendar setup canceled before connection.")).toBeInTheDocument();
   expect(screen.queryByText(/could not be confirmed|check the app in your google account/i)).not.toBeInTheDocument();
 });
@@ -130,7 +130,7 @@ test.each([
     const {container} = render(<GoogleCalendarSync scope={scope} />);
     await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
     if (staging) {
-      fireEvent.click(await screen.findByRole("button", {name: "Check connection"}));
+      fireEvent.click(await screen.findByRole("button", {name: "Check Connection"}));
       await screen.findByRole("button", {name: "Connect Google Calendar"});
     } else {
       expect(container).toBeEmptyDOMElement();
@@ -147,7 +147,7 @@ test("only the displayed settled creation acknowledgment accompanies the explici
   render(<GoogleCalendarSync scope={scope} />);
   await screen.findByText(/Google may have created a calendar/);
   expect(api.delete).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", {name: "Acknowledge calendar result"}));
+  fireEvent.click(screen.getByRole("button", {name: "Acknowledge Calendar Result"}));
   await waitFor(() => expect(api.delete).toHaveBeenCalledWith(connectionPath, {
     ...requestConfig, headers: {"If-Match": "generation", "X-Calendar-Acknowledgement": "settled-receipt"},
   }));
@@ -161,5 +161,5 @@ test.each([false, true])("an unsettled revoke also shows the possible calendar (
   expect(await screen.findByText(/Google may have created a calendar/)).toBeVisible();
   expect(screen.getByText(/revocation could not be confirmed|retry disconnect to ask google to revoke/i)).toBeVisible();
   expect(screen.queryByRole("button", {name: /^(acknowledge calendar result|connect google calendar)$/i})).toBeNull();
-  expect(screen.getByRole("button", {name: retry ? "Disconnect Google Calendar" : "Check connection"})).toBeVisible();
+  expect(screen.getByRole("button", {name: retry ? "Disconnect Google Calendar" : "Check Connection"})).toBeVisible();
 });

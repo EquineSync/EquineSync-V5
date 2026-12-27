@@ -105,7 +105,11 @@ CARE_PLAN_UNIT: Tuple[str, ...] = ONE_PER_HORSE_UNITS[0]
 # last edited in); members not named here are this barn's (an instruction history starts again in a new barn).
 HELD_IN_ANY_BARN: Tuple[str, ...] = ("horse_care_profiles",)
 # A versioned care instruction moves whole, with its head.
-FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews")
+# A versioned hay instruction is decided whole with the head and the care plan (the 12 Nov unit): its versions move when
+# the history moves and stay when it stays, and the owner notice a version owes moves with it, so the kept horse's reads
+# try it again (core/care_hay_notices.settle_for_horse). Both carry horse_id and barn_id, which the move reads.
+FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews", "care_instruction_versions",
+                                 "care_hay_owner_notices")
 # collection: the message, the filter that means it's open, and where it isn't the usual barn_id and horse_id.
 HOLDS: Dict[str, Dict] = {
     "horse_access_grants": {"message": "This profile has a lease or access grant", "open": {"status": {"$in": ["active", "pending", "held_for_new_owner_review"]}}},
@@ -178,7 +182,12 @@ STAYS: Tuple[str, ...] = (
     # FU-HLC-01 slice 1: a stored profile photo is keyed by its horse's id (subject_id) and stays with the merged-away
     # profile, which still shows it, for no one to change; the kept horse keeps its own photo. Moving it, or offering
     # it on the kept horse, is later work.
-    "media_attachments", *HOLDS)
+    "media_attachments",
+    # FF-08-R001/R003: a hay instruction's binding and selection stay with the horse they were saved for. The binding is
+    # unique per horse and meal, so it can't follow onto a kept horse with its own; and no reader finds either by
+    # horse: each is read through the binding on the feed task template, which the merge moves unless the kept horse
+    # has its own for that meal (horse_merge_same_work.CARE_BOUND_STAYS).
+    "care_instruction_bindings", "care_instruction_selections", *HOLDS)
 # Shown on the preview as staying: collection, and the field that names the horse.
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
                                  # Evidence that stays (lead, 11 Nov 2026), named so the person merging knows it won't follow:

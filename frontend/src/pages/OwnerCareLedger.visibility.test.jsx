@@ -139,7 +139,7 @@ test("a mismatched response is unavailable rather than showing another horse's c
 test("the owner roster opens the exact authorized horse without a guessed ID", async () => {
   api.get.mockResolvedValue({data:{items:[{id:'owned horse',name:'Juniper',breed:'Warmblood'}]}});
   render(<MemoryRouter><OwnerHorses /></MemoryRouter>);
-  expect(await screen.findByRole('link',{name:'View care for Juniper'})).toHaveAttribute('href','/owner/horses/owned%20horse');
+  expect(await screen.findByRole('link',{name:'View Care for Juniper'})).toHaveAttribute('href','/owner/horses/owned%20horse');
   expect(api.get).toHaveBeenCalledWith('/owner/horses',expect.objectContaining({_expectedUser:'alex',_expectedBarn:'barn-a'}));
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -169,11 +169,11 @@ test("an older roster cannot appear in a different account's workspace", async (
 test("a resumed roster removes prior links after authorization is withdrawn", async () => {
   api.get.mockResolvedValue({data:{items:[{id:'Juniper',name:'Juniper'}]}});
   render(<MemoryRouter><OwnerHorses /></MemoryRouter>);
-  await screen.findByRole('link',{name:'View care for Juniper'});
+  await screen.findByRole('link',{name:'View Care for Juniper'});
   api.get.mockRejectedValue({response:{status:403}});
   await act(async()=>window.dispatchEvent(new Event('focus')));
   expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded');
-  expect(screen.queryByRole('link',{name:'View care for Juniper'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('link',{name:'View Care for Juniper'})).not.toBeInTheDocument();
 });
 
 test("known zero and false care values remain visible while arbitrary notes stay absent", async () => {

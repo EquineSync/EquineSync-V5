@@ -485,6 +485,48 @@ async def forget(db, collection: str, ids: List[str], *, keep: Optional[List[Dic
     return int(getattr(result, "deleted_count", 0) or 0)
 
 
+async def left_behind(db, collection: str, *, limit: int, keep: Optional[List[Dict[str, Any]]] = None,
+                      held: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """Records of rows of ``collection`` that are gone, the first ``limit`` by id: what a purge kept because a legal
+    hold named them (FF-43-R004 PR 3g), or any a removal left. Each as ``{"id", "target_id"}``. A record whose row is
+    still there is never one, and neither is one whose target id isn't text. ``keep``: clauses for records to leave
+    out, such as those a current hold names; ``held``: only records matching one of these clauses."""
+    if collection not in FOLLOWS or limit <= 0:
+        return []
+    if await db[COLLECTION].find_one({"target.resource_type": FOLLOWS[collection]}, {"_id": 1}) is None:
+        return []   # no record of this type at all (the usual run until a kind writes them): nothing to look up
+    clauses: List[Dict[str, Any]] = [{"target.resource_type": FOLLOWS[collection], "target.id": {"$type": "string"}}]
+    if keep:
+        clauses.append({"$nor": list(keep)})
+    if held is not None:
+        if not held:
+            return []
+        clauses.append({"$or": list(held)})
+    pipeline = [
+        {"$match": {"$and": clauses}},
+        {"$sort": {"id": 1}},
+        {"$lookup": {"from": collection, "let": {"row": "$target.id"}, "as": "row", "pipeline": [
+            {"$match": {"$expr": {"$eq": ["$id", "$$row"]}}}, {"$limit": 1}, {"$project": {"_id": 1}}]}},
+        {"$match": {"row": {"$size": 0}}},
+        {"$limit": limit},
+        {"$project": {"_id": 0, "id": 1, "target_id": "$target.id"}},
+    ]
+    return await db[COLLECTION].aggregate(pipeline).to_list(limit)
+
+
+async def forget_left_behind(db, collection: str, record_ids: List[str], *,
+                             keep: Optional[List[Dict[str, Any]]] = None) -> int:
+    """Remove these records that ``left_behind`` found for ``collection``, and return how many went. ``keep`` as
+    there: a record a current hold names stays, whatever it is asked."""
+    if collection not in FOLLOWS or not record_ids:
+        return 0
+    query: Dict[str, Any] = {"id": {"$in": list(record_ids)}, "target.resource_type": FOLLOWS[collection]}
+    if keep:
+        query = {"$and": [query, {"$nor": list(keep)}]}
+    result = await db[COLLECTION].delete_many(query)
+    return int(getattr(result, "deleted_count", 0) or 0)
+
+
 def audit_reference(row: Dict[str, Any]) -> Dict[str, Any]:
     """How an audit row's context names a correction's record (core.audit ``before``/``after``)."""
     return {"resource_type": "correction_record", "id": row["id"], "fields": list(row["fields"])}

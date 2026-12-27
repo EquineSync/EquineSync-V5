@@ -108,7 +108,13 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   const clearCard = () => { answers.current.failed = false; setUnconfirmed(false); setData(null); };
   const editor = useCareEditor({ name: "access_delegation", subjectId: null, form: { ...form, revokeId, revokeReason },
     setForm: saved => { const { revokeId: id, revokeReason: reason, ...raw } = saved; setForm({ to_user_id: "", capabilities: [], ends_at: "", reason: "", ...raw }); setRevokeId(id || ""); setRevokeReason(reason || ""); },
-    label: "Delegation", enabled: Boolean(data?.can_delegate), onSuccess: () => load(), onLock: () => { listRead.current += 1; clearCard(); setStaff([]); } });
+    label: "Delegation", enabled: Boolean(data?.can_delegate),
+    holdsInput: saved => Boolean(saved.to_user_id || saved.capabilities?.length || saved.ends_at || saved.reason || saved.revokeId || saved.revokeReason),
+    onSuccess: (_result, action) => {
+      if (action === "grant") setForm({ to_user_id: "", capabilities: [], ends_at: "", reason: "" });
+      if (action === "revoke") { setRevokeId(""); setRevokeReason(""); }
+      return load();
+    }, onLock: () => { listRead.current += 1; clearCard(); setStaff([]); } });
   // Read when the review after an answer arrives, not when the answer was clicked: a draft can start in between.
   const latest = useRef(null);
   latest.current = { form, revokeId, revokeReason, editor };
@@ -171,14 +177,14 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     commands.current += 1; setBusy(true);
     try {
       if (!await editor.execute("grant", { to_user_id: form.to_user_id, capabilities: form.capabilities, ends_at: new Date(form.ends_at).toISOString(), reason: form.reason.trim() })) return;
-      toast.success(offers ? "Offered; it applies once they accept it" : "Delegated; it applies on their next request"); setForm({ to_user_id: "", capabilities: [], ends_at: "", reason: "" }); load();
+      toast.success(offers ? "Offered; it applies once they accept it" : "Delegated; it applies on their next request"); load();
     } catch (err) { toast.error(err?.response?.data?.detail || "Could not delegate"); }
     finally { commands.current -= 1; setBusy(commands.current > 0); }
   };
   const revoke = async (d) => {
     if (!revokeReason.trim() || editor.disabled || answers.current.failed || holding()) return;
     commands.current += 1; setBusy(true);
-    try { if (!await editor.execute("revoke", { delegation_id: d.id, reason: revokeReason.trim() })) return; toast.success(d.status === "pending" ? "Withdrawn" : "Revoked"); setRevokeId(""); setRevokeReason(""); }
+    try { if (!await editor.execute("revoke", { delegation_id: d.id, reason: revokeReason.trim() })) return; toast.success(d.status === "pending" ? "Withdrawn" : "Revoked"); }
     catch (err) { toast.error(err?.response?.data?.detail || (d.status === "pending" ? "Could not withdraw" : "Could not revoke")); }
     finally { commands.current -= 1; setBusy(commands.current > 0); }
   };

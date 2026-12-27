@@ -10,12 +10,12 @@ test("review shows both source references, can cancel, and sends the displayed c
     sources: [{ id: "gmail-1", origin: "gmail" }, { id: "manual-1", origin: "manual" }] } });
   api.post.mockResolvedValue({ data: choice }); const confirmed = jest.fn();
   render(<ReceiptIntakeReview sourceId="gmail-1" sourceType="invoice" onConfirmed={confirmed} />);
-  fireEvent.click(screen.getByText("Review receipt destination"));
+  fireEvent.click(screen.getByText("Review Receipt Destination"));
   expect(await screen.findByText(/identical content/)).toBeVisible();
   for (const label of [/Synthetic Hay Barn/, /Gmail attachment · gmail-1/, /Manual upload · manual-1/, /Private AI drafts/, /Supplier invoice or receipt/])
     expect(screen.getByText(label)).toBeVisible();
-  fireEvent.click(screen.getByText("Cancel receipt review")); expect(api.post).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText("Review receipt destination")); fireEvent.click(await screen.findByText("Confirm receipt destination"));
+  fireEvent.click(screen.getByText("Cancel Receipt Review")); expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Review Receipt Destination")); fireEvent.click(await screen.findByText("Confirm Receipt Destination"));
   await waitFor(() => expect(confirmed).toHaveBeenCalledWith(choice));
   expect(api.post.mock.calls).toEqual([["/ai/receipt-intake/gmail-1/confirm",choice]]);
 });
@@ -38,12 +38,12 @@ test("a chosen lookalike is compared again after cancellation without another up
         onManualSelected={setSelected} onConfirmed={jest.fn()} />;
     }
     render(<ReviewWithParentSelection />);
-    fireEvent.click(screen.getByText("Review receipt destination"));
+    fireEvent.click(screen.getByText("Review Receipt Destination"));
     const file = new File(["synthetic PDF fixture"], "similar.pdf", { type: "application/pdf" });
     fireEvent.change(await screen.findByLabelText("Compare a manual PDF"), { target: { files: [file] } });
     expect(await screen.findByText(/different content/)).toBeVisible();
-    fireEvent.click(screen.getByText("Cancel receipt review"));
-    fireEvent.click(screen.getByText("Review receipt destination"));
+    fireEvent.click(screen.getByText("Cancel Receipt Review"));
+    fireEvent.click(screen.getByText("Review Receipt Destination"));
     expect(await screen.findByText(/different content/)).toBeVisible();
     expect(api.get.mock.calls.map(([, {params}]) => params.manual_source_id)).toEqual([undefined, manualId, manualId]);
     expect(api.post).toHaveBeenCalledTimes(2);
@@ -60,11 +60,11 @@ test.each([["mail", "manual-b"], ["another-mail", "manual-a"]])(
     api.get.mockReset().mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve; }))
       .mockResolvedValueOnce(proposal("Current barn", sourceId, manualSourceId));
     const page = render(<ReceiptIntakeReview sourceId="mail" sourceType="invoice" manualSourceId="manual-a" />);
-    fireEvent.click(screen.getByText("Review receipt destination"));
+    fireEvent.click(screen.getByText("Review Receipt Destination"));
     page.rerender(<ReceiptIntakeReview sourceId={sourceId} sourceType="invoice" manualSourceId={manualSourceId} />);
     expect(api.get).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Review receipt destination")).toBeEnabled();
-    fireEvent.click(screen.getByText("Review receipt destination"));
+    expect(screen.getByText("Review Receipt Destination")).toBeEnabled();
+    fireEvent.click(screen.getByText("Review Receipt Destination"));
     expect(await screen.findByText(/Current barn/)).toBeVisible();
     await act(async () => { finishOldRead(proposal("Old barn", "mail", "manual-a")); });
     expect(screen.queryByText(/Old barn/)).toBeNull();

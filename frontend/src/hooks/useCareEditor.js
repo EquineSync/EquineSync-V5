@@ -6,13 +6,18 @@ import useRegisteredEditor, { REVIEW_REQUIRED } from "./useRegisteredEditor";
 // private snapshot never invokes the command or restores transient approval.
 // holdsInput: see useRegisteredEditor. versionFirst: after a recorded action the version is read before onSuccess reads
 // the rows, not after, so the next action is never checked against a version newer than the rows on screen.
-// retainOnSuccess(result, action): whether the private copy is kept after that recorded action (FF-07-R009). Care
-// editors keep it unless they say otherwise; one that says no completes the copy and opens empty on emptyForm, so
-// what it sent never comes back as a draft.
-export default function useCareEditor({ name, subjectId, recordId = null, form, setForm, emptyForm = {}, enabled = true, label, onRestore, onLock, onDiscard, onSuccess, holdsInput, versionFirst = false, resendOnRecovery = false, retainOnSuccess = () => true }) {
+// What is left once an action is recorded (FF-39-R001/R002): nothing it sent comes back as an unsent draft, and leaving
+// asks about nothing that was sent. So the private copy is completed, and then the form opens empty on emptyForm if the
+// editor gives one, or stays as onSuccess leaves it, which is what the next change is measured against.
+// An editor whose one copy holds several forms gives holdsInput and clears, in onSuccess, only what the action sent: its
+// copy is kept, follows the form, and still holds whatever was typed in the others.
+// retainOnSuccess(result, action) decides it instead, where an editor needs to (FF-07-R009).
+export default function useCareEditor({ name, subjectId, recordId = null, form, setForm, emptyForm, enabled = true, label, onRestore, onLock, onDiscard, onSuccess, holdsInput, versionFirst = false, resendOnRecovery = false, retainOnSuccess = () => Boolean(holdsInput) }) {
   const routePrefix = name === "access_guardian" ? "/student-profiles" : name.startsWith("community_") ? "/community-help" : name === "transfer" ? "/horse-transfers" : "";
   const completed = useRef(null);
   const submitted = useRef(null);
+  // The last action recorded from a form that stayed on screen, so the same press again is refused while it is open.
+  const recorded = useRef(null);
   const metadata = useRef({ acknowledged: null, submittedAction: null });
   const preparing = useRef(false);
   const [preparingInput,setPreparingInput] = useState(false);
@@ -44,7 +49,7 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
   const [repairBusy, setRepairBusy] = useState(false);
   const repairGate = useRef(false);
   const editor = useRegisteredEditor({ adapter: `care_editor_${name}`, subjectId, recordId,
-    form, setForm, emptyForm, enabled, label, baseVersion, setBaseVersion, routePrefix, resendOnRecovery, holdsInput,
+    form, setForm, emptyForm: emptyForm || {}, keepFormOnSuccess: !emptyForm, enabled, label, baseVersion, setBaseVersion, routePrefix, resendOnRecovery, holdsInput,
     recoveryMetadata: metadata.current,
     retainedSnapshot: (snapshot, receipt, attempt) => {
       const acknowledged = metadata.current.submittedAction?.action === attempt.action ? metadata.current.submittedAction : null;
@@ -52,7 +57,7 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
       metadataChanged(n => n + 1);
       return { ...snapshot, ...metadata.current };
     },
-    onRestore: saved => { metadata.current.acknowledged = saved.acknowledged || null; metadata.current.submittedAction = saved.submittedAction || null; closeReviews(); showReview(null); onRestore?.(saved); }, onLock: () => { metadata.current.acknowledged = null; metadata.current.submittedAction = null; closeReviews(); showReview(null); onLock?.(); }, onDiscard: () => { metadata.current.acknowledged = null; metadata.current.submittedAction = null; completed.current = null; onDiscard?.(); }, onSuccess: async (result, action) => {
+    onRestore: saved => { metadata.current.acknowledged = saved.acknowledged || null; metadata.current.submittedAction = saved.submittedAction || null; closeReviews(); showReview(null); onRestore?.(saved); }, onLock: () => { metadata.current.acknowledged = null; metadata.current.submittedAction = null; recorded.current = null; closeReviews(); showReview(null); onLock?.(); }, onDiscard: () => { metadata.current.acknowledged = null; metadata.current.submittedAction = null; completed.current = null; recorded.current = null; onDiscard?.(); }, onSuccess: async (result, action) => {
       completed.current = submitted.current && submitted.current.action === action ? submitted.current : null;
       if (versionFirst) await refreshSource();
       await onSuccess?.(result, action);
@@ -60,6 +65,8 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
     }, retainOnSuccess: (result, action) => {
       const keep = retainOnSuccess(result, action);
       // A copy that is not kept takes its fingerprints with it, so the next copy carries nothing of what was sent.
+      const sent = metadata.current.submittedAction;
+      recorded.current = !keep && !emptyForm && sent?.action === action ? sent : null;
       if (!keep) { metadata.current.acknowledged = null; metadata.current.submittedAction = null; }
       return keep;
     } });
@@ -172,7 +179,7 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
         const hash = async value => Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value)))), byte => byte.toString(16).padStart(2,"0")).join("");
         const fingerprint = { action: args[0], input_hash: await hash(form), data_hash: await hash(args[1]) };
         if (!current()) return null;
-        if (JSON.stringify(metadata.current.acknowledged) === JSON.stringify(fingerprint)) {
+        if ([metadata.current.acknowledged, recorded.current].some(last => last && JSON.stringify(last) === JSON.stringify(fingerprint))) {
           editor.setError("This exact action has already been recorded. Review the record before making another change."); return null;
         }
         // The metadata object is stable and shared with the snapshot factory;

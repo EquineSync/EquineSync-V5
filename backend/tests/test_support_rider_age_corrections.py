@@ -241,8 +241,8 @@ def test_each_guardian_who_may_be_told_is_told_with_no_link_and_never_the_old_da
         [n] = await db.notifications.find({}, {"_id": 0}).to_list(10)
         assert n["user_id"] == "par-1" and n["event_type"] == rider_ages.SUPPORT_AUDIT_ACTION
         assert n["summary"] == ("EquineSync support corrected the age on Sam Rider's rider record at Synthetic Barn. "
-                                "Sam Rider is now recorded as 18 or over, so your guardian access ends as it does at "
-                                "18. If this is wrong, contact support@equine-sync.com.")
+                                "Sam Rider is now recorded as 18 or over, so messages to them no longer copy you. Your "
+                                "guardian access doesn't end at 18. If this is wrong, contact support@equine-sync.com.")
         assert _born(15) not in n["summary"] and not any(k in n for k in ("url", "link", "href"))
         counts = next(meta for action, meta in audit_rows if action == rider_ages.SUPPORT_AUDIT_ACTION + ".notice")
         assert counts == {"guardians": 1, "told": 1}
@@ -346,8 +346,8 @@ def test_when_another_record_still_disagrees_the_notice_says_so(audit_rows):
             {"kind": "account", "id": "kid-1", "minor_status": "minor_13_to_17"}]
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
         assert n["summary"] == ("EquineSync support corrected the date of birth on Sam Rider's rider record at Synthetic "
-                                "Barn. Another record still holds a different age, so guardian access hasn't changed "
-                                "yet. If this is wrong, contact support@equine-sync.com.")
+                                "Barn. Another record still holds a different age, so messages to them still copy you "
+                                "for now. If this is wrong, contact support@equine-sync.com.")
     run_db(check)
 
 
@@ -412,9 +412,9 @@ def test_an_unknown_age_with_a_standing_guardian_is_a_minor_here(audit_rows):
         # still runs for it: the guardian's link ends, and the words say so because it did.
         [step] = ok.json()["adulthood"]
         assert step["student_profile_id"] == "stu-1" and "error" not in step and "skipped" not in step, ok.text
-        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
-        assert "so your guardian access ends as it does at 18" in n["summary"], n["summary"]
+        assert "so messages to them no longer copy you" in n["summary"], n["summary"]
     run_db(check)
 
 
@@ -573,18 +573,19 @@ def test_a_correction_to_adult_does_what_an_18th_birthday_does_for_the_profile(a
         assert step["student_profile_id"] == "stu-1" and "error" not in step
         prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
         assert (prof["minor_status"], prof["minor_status_source"]) == ("adult", "birthdate_correction")
-        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         outcome = [meta for action, meta in audit_rows
                    if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
         assert outcome and outcome[0].get("adulthood") == [{k: v for k, v in step.items() if k != "outcome"}]
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
-        assert "so your guardian access ends as it does at 18." in n["summary"]
+        assert "so messages to them no longer copy you." in n["summary"]
     run_db(check)
 
 
 def test_a_stricter_linked_record_keeps_the_guardian_links_and_the_coming_of_age_step_waits(audit_rows):
     """CodeRabbit on #1512: the rider's own account still says 15, so the age readers keep 13 to 17. Ending the
-    profile's guardian links now would contradict "guardian access hasn't changed yet", so the step waits: the links
+    profile's guardian links now would contradict "messages to them still copy you for now", so the step waits: the
+    links
     stay active, nothing is noted as done, and the cautious words are used."""
     async def check(db):
         await _seed(db)
@@ -603,7 +604,7 @@ def test_a_stricter_linked_record_keeps_the_guardian_links_and_the_coming_of_age
                    if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
         assert [w["id"] for w in outcome[0]["adulthood_waits_for"]] == ["kid-1"]
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
-        assert "guardian access hasn't changed yet" in n["summary"] and "ends as it does at 18" not in n["summary"]
+        assert "messages to them still copy you for now" in n["summary"] and "no longer copy you" not in n["summary"]
     run_db(check)
 
 
@@ -630,7 +631,7 @@ def test_an_unreadable_check_before_the_coming_of_age_step_waits_and_keeps_the_w
                    if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
         assert outcome[0]["adulthood_waits_for"] == "unread"
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
-        assert "The change isn't finished yet." in n["summary"] and "ends as it does at 18" not in n["summary"]
+        assert "The change isn't finished yet." in n["summary"] and "no longer copy you" not in n["summary"]
     run_db(check)
 
 
@@ -716,7 +717,8 @@ def test_a_failed_step_for_an_ageless_profile_keeps_the_words_cautious(monkeypat
             {"kind": "student_profile", "id": "stu-1", "minor_status": "minor_13_to_17"}], resp.text
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
-        assert "ends as it does at 18" not in n["summary"] and "The change isn't finished yet." in n["summary"], n["summary"]
+        assert "no longer copy you" not in n["summary"], n["summary"]
+        assert "The change isn't finished yet." in n["summary"], n["summary"]
     run_db(check)
 
 
@@ -784,7 +786,7 @@ def test_if_the_linked_records_cannot_be_read_after_the_write_the_words_stay_cau
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})
         assert resp.status_code == 200 and resp.json()["linked_records_disagree"] is None, resp.text
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
-        assert "guardian access hasn't changed yet" in n["summary"] and "now recorded as" not in n["summary"]
+        assert "messages to them still copy you for now" in n["summary"] and "now recorded as" not in n["summary"]
     run_db(check)
 
 
@@ -851,7 +853,7 @@ def test_a_sibling_profile_of_unknown_age_with_a_standing_guardian_makes_the_ste
             assert (await db.guardian_links.find_one({"id": link}))["status"] == "active", link
         for guardian in ("par-1", "par-2"):
             [n] = await db.notifications.find({"user_id": guardian}, {"_id": 0}).to_list(5)
-            assert "ends as it does at 18" not in n["summary"], (guardian, n["summary"])
+            assert "no longer copy you" not in n["summary"], (guardian, n["summary"])
     run_db(check)
 
 
@@ -869,8 +871,8 @@ def test_only_a_guardian_the_step_released_is_told_their_access_ends(monkeypatch
         assert (await db.guardian_links.find_one({"id": "gl-2"}))["status"] == "active"
         [one] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
         [two] = await db.notifications.find({"user_id": "par-2"}, {"_id": 0}).to_list(5)
-        assert "so your guardian access ends as it does at 18" in one["summary"], one["summary"]
-        assert "ends as it does at 18" not in two["summary"] and "hasn't changed yet" in two["summary"], two["summary"]
+        assert "so messages to them no longer copy you" in one["summary"], one["summary"]
+        assert "no longer copy you" not in two["summary"] and "still copy you for now" in two["summary"], two["summary"]
     run_db(check)
 
 
@@ -1004,9 +1006,9 @@ def test_a_guardian_the_step_released_is_told_access_ended_even_when_the_last_re
         await _seed(db)
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 200 and resp.json()["linked_records_disagree"] is None, resp.text
-        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
-        assert "so your guardian access ends as it does at 18" in n["summary"], n["summary"]
+        assert "so messages to them no longer copy you" in n["summary"], n["summary"]
     run_db(check)
 
 
@@ -1029,7 +1031,7 @@ def test_with_adulthood_off_the_step_itself_lifts_the_profiles_own_account(audit
         await _profiles_rider_account(db, linked=True)
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 200 and resp.json()["adulthood_step"] == "done", resp.text
-        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "adult"
         assert resp.json()["linked_records_disagree"] == [], resp.text
         [row] = resp.json()["adulthood"]
@@ -1049,7 +1051,7 @@ def test_with_adulthood_on_the_profiles_own_account_agrees_and_the_case_lifts_it
         await _profiles_rider_account(db, linked=True)
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 200 and len(resp.json()["adulthood"]) == 1, resp.text
-        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "adult"
     run_db(check)
 
@@ -1115,7 +1117,8 @@ def test_with_adulthood_on_a_due_scheduled_case_waits_with_the_profile(monkeypat
 
 
 def test_with_adulthood_on_a_guardian_is_told_when_the_wait_ends(monkeypatch, audit_rows):
-    """Notes: par-1 was told "guardian access hasn't changed yet". When the records come to agree, the sweep runs the
+    """Notes: par-1 was told "messages to them still copy you for now". When the records come to agree, the sweep runs
+    the
     case and ends their link; they are told so."""
     from core import adulthood
 
@@ -1125,9 +1128,11 @@ def test_with_adulthood_on_a_guardian_is_told_when_the_wait_ends(monkeypatch, au
         await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
         monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
         await adulthood.sweep(db)
-        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
-        notes = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(10)
-        assert any("guardian access has ended" in n.get("summary", "") for n in notes), notes
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+        notes = await db.notifications.find({"user_id": "par-1", "event_type": "adulthood_wait_ended"},
+                                            {"_id": 0}).to_list(10)
+        assert [n["summary"] for n in notes] == ["Sam Rider is now recorded as 18 or over, so messages to them no longer "
+                                                 "copy you. Your guardian access doesn't end at 18."], notes
     run_db(check)
 
 
@@ -1189,7 +1194,7 @@ def test_with_adulthood_on_a_continuing_guardian_is_not_told_their_access_ended(
         await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
         monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
         await adulthood.sweep(db)
-        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == adulthood.LINK_CONTINUING
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"   # no choice is needed (#1672)
         notes = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(10)
         assert not any("guardian access has ended" in n.get("summary", "") for n in notes), notes
     run_db(check)

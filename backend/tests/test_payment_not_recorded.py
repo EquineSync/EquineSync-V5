@@ -5,7 +5,7 @@ Each checkout holds its bill before it asks Stripe for a session: barn and train
 invoices through ``core/financial_effect_claims.claim`` (the hold on ``provider_invoices.financial_effect``). When one
 of those writes fails, Stripe has not been called and nothing was charged:
 - this attempt's own hold, matched by its id, is released, and the payer is told "Your payment didn't start", with 503
-  ``payment_not_recorded``. A receipt that landed is marked ``not_started`` before the hold is released;
+  and that sentence as plain text. A receipt that landed is marked ``not_started`` before the hold is released;
 - when the release can't be confirmed the hold stays, and the payer is told the bill is on hold while its record is
   checked;
 - once Stripe has been called nothing changes: the outcome is unknown, the hold stays, and no words say "not charged".
@@ -37,8 +37,7 @@ HELD = "You haven't been charged. This bill is on hold while its record is check
 
 def refused(response, *, held):
     assert response.status_code == 503, response.text
-    assert response.json()["detail"] == {"code": "payment_not_recorded", "message": HELD if held else NOT_STARTED,
-                                         "held": held}
+    assert response.json()["detail"] == (HELD if held else NOT_STARTED)
 
 
 # --- write faults ---------------------------------------------------------------------------------------------------
@@ -600,8 +599,12 @@ def test_a_trainer_payment_whose_stripe_reply_is_lost_keeps_its_hold_and_says_no
 
 # --- the words ------------------------------------------------------------------------------------------------------
 
-def test_the_words_and_the_code_are_the_leads():
-    assert pnr.CODE == "payment_not_recorded"
+def test_the_words_are_the_leads_and_the_detail_is_the_sentence_itself():
+    """A bill card that prints the detail as it comes can't draw an object: its page goes blank."""
     assert pnr.NOT_STARTED == NOT_STARTED and pnr.HELD == HELD
+    for held, words in ((False, NOT_STARTED), (True, HELD)):
+        refusal = pnr.refusal(held=held)
+        assert type(refusal.detail) is str and refusal.detail == words
+        assert refusal.held is held
     assert pnr.refusal(held=False).status_code == pnr.refusal(held=True).status_code == 503
     assert "charged" not in pnr.HELD.replace("You haven't been charged", "")

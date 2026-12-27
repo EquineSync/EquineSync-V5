@@ -15,7 +15,7 @@ from core import birthdate_corrections
 from test_birthdate_corrections import PA, REASON
 from test_care_editor_recovery import run_db
 from test_support_rider_age_corrections import _born, _call, _seed, audit_rows  # noqa: F401 - an autouse fixture
-from test_support_rider_age_waiting import ADULT, MARK, _came_of_age, _link_again, _link_status, _profile
+from test_support_rider_age_waiting import ADULT, MARK, _came_of_age, _link_status, _profile
 
 TEEN = "minor_13_to_17"
 BACK_TO_15 = {"birthdate": _born(15), "minor_status": TEEN, "age": None}
@@ -89,7 +89,7 @@ def test_a_case_brought_forward_for_a_wait_never_completes_once_the_wait_has_end
         await db.riders.update_one({"id": "rider-1"}, {"$set": {**BACK_TO_15, "student_profile_id": "stu-1"},
                                                        "$unset": {"status": ""}})
         again = await _call(db, PA, "rider-1", {"birthdate": _born(30), **ADULT})
-        assert again.json()["adulthood_step"] == "done" and await _link_status(db) == "revoked", again.text
+        assert again.json()["adulthood_step"] == "done" and await _link_status(db) == "active", again.text
     run_db(check)
 
 
@@ -106,7 +106,7 @@ def test_a_due_case_waits_while_a_rider_row_says_minor_and_the_profile_has_no_da
         # Another barn's row says nothing about this profile.
         await db.riders.update_one({"id": "rider-1"}, {"$set": {"barn_id": "barn-2"}})
         await adulthood.sweep(db)
-        assert (await _profile(db))["minor_status"] == "adult" and await _link_status(db) == "revoked"
+        assert (await _profile(db))["minor_status"] == "adult" and await _link_status(db) == "active"
     run_db(check)
 
 
@@ -125,7 +125,7 @@ def test_another_profile_of_the_same_login_holds_the_step_while_it_is_current(on
             await db.guardian_links.insert_one({**link, "id": "gl-2", "student_profile_id": "stu-2"})
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), **ADULT})
         assert resp.json()["adulthood_step"] == ("done" if ended else "waiting"), resp.text
-        assert await _link_status(db) == ("revoked" if ended else "active")
+        assert await _link_status(db) == "active"
         noted = [m["adulthood_waits_for"] for _action, m in audit_rows if m.get("adulthood_waits_for")]
         assert [[r["id"] for r in records] for records in noted] == ([] if ended else [["stu-2"]]), noted
     run_db(check)
@@ -146,28 +146,18 @@ def test_the_step_leaves_another_barns_row_that_points_at_the_profile_alone(on, 
     run_db(check)
 
 
-@pytest.mark.parametrize("ended_link_read", ["first", "last"])
-def test_a_guardian_linked_again_who_continues_horse_care_keeps_the_horse(on, ended_link_read, audit_rows):
-    """They came of age, were corrected to 15, the guardian was linked again, and then the rider really is 30. The
-    guardian's first link, long ended, must not take the horse care their new link continues."""
+def test_a_guardian_keeps_the_horse_through_a_correction_down_and_up_again(on, audit_rows):
+    """They came of age, were corrected to 15, and then the rider really is 30. Turning 18 ends no link (#1672), so the
+    guardian's link and their place on the rider's horse stay throughout."""
     async def check(db):
         await _came_of_age(db)
-        assert (await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})).status_code == 200
-        new = (await _link_again(db)).json()
-        assert new["id"] != "gl-1" and new["status"] == "active", new
-        if ended_link_read == "last":
-            old = await db.guardian_links.find_one_and_delete({"id": "gl-1"}, {"_id": 0})
-            await db.guardian_links.insert_one(old)
-        links = [row["id"] async for row in db.guardian_links.find({"student_profile_id": "stu-1"})]
-        assert links.index("gl-1") == (0 if ended_link_read == "first" else 1)
         await db.horses.insert_one({"id": "h-1", "barn_id": "barn-1", "owner_id": "kid-1", "guardian_user_ids": ["par-1"]})
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})).status_code == 200
         await db.riders.delete_one({"id": "rider-2"})
         await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
-        await db[adulthood.COLLECTION].update_one({"student_profile_id": "stu-1"}, {"$set": {
-            f"continuations.{new['id']}": {"billing": False, "horse_care": True}}})
         done = await _call(db, PA, "rider-1", {"birthdate": _born(30), **ADULT})
         assert done.json()["adulthood_step"] == "done", done.text
-        assert (await db.guardian_links.find_one({"id": new["id"]}))["status"] == adulthood.LINK_CONTINUING
+        assert await _link_status(db) == "active"
         assert (await db.horses.find_one({"id": "h-1"}))["guardian_user_ids"] == ["par-1"]
     run_db(check)
 
@@ -239,14 +229,14 @@ def test_a_retry_leaves_a_row_or_login_corrected_to_a_minor_since_and_lists_it(o
         outcome = (await adulthood.case_for(db, "stu-1"))["outcome"]
         assert (outcome["rider_ids_left_minor"], outcome["account_ids_left_minor"]) == (["rider-1"], ["kid-1"])
         assert not await _notes(db, "kid-1", "adulthood_completed") and await _notes(db, "kid-2", "adulthood_completed")
-        assert await _link_status(db) == "revoked"
+        assert await _link_status(db) == "active"
     run_db(check)
 
 
 # --- a waiting change never delays the birthday the profile's own date gives -----------------------------------------
 
-RIDER_WORDS = ("{on} {day} your account becomes an adult account. Guardian access ends {then}, except billing or horse care "
-               "a guardian chooses to continue. You can end that at any time.")
+RIDER_WORDS = ("{on} {day} your account becomes an adult account, and messages to you no longer copy a guardian. "
+               "Guardian access doesn't end at 18.")
 
 
 def _turns_18(days):
@@ -279,9 +269,9 @@ def test_a_waiting_profile_still_gets_its_birthday_notices_in_words_that_fit_the
         day = (adulthood.today_utc() + timedelta(days=20)).isoformat()
         assert case["adult_on"] == day and case["status"] == adulthood.SCHEDULED
         [told] = await _notes(db, "par-1", "adulthood_notice_30")
-        assert told["title"] == "Guardian access ends in 20 days"
-        assert told["summary"] == (f"Guardian access for this rider ends by {day}, except billing or horse care a guardian "
-                                   "chooses to continue. The rider can end that at any time.")
+        assert told["title"] == "Adulthood in 20 days"
+        assert told["summary"] == (f"By {day} this rider reaches adulthood, and messages to them no longer copy a "
+                                   "guardian. Guardian access doesn't end at 18.")
         [rider] = await _notes(db, "kid-1", "adulthood_notice_30")
         assert rider["summary"] == RIDER_WORDS.format(on="By", day=day, then="by then")
         assert MARK in await _profile(db) and await _link_status(db) == "active"
@@ -307,10 +297,10 @@ def test_the_birthday_on_the_old_date_finishes_a_waiting_change_as_an_ordinary_o
         kid = await db.users.find_one({"id": "kid-1"})
         assert (kid["minor_status"], kid["adult_since"]) == ("adult", day)
         assert (await db.riders.find_one({"id": "rider-2"}))["minor_status"] == "adult"
-        assert await _link_status(db) == "revoked"
+        assert await _link_status(db) == "active"
         [told] = await _notes(db, "par-1", "adulthood_wait_ended")
-        assert told["summary"] == ("Sam Rider is now recorded as 18 or over, so your guardian access has ended, as it does "
-                                   "at 18.")
+        assert told["summary"] == ("Sam Rider is now recorded as 18 or over, so messages to them no longer copy you. "
+                                   "Your guardian access doesn't end at 18.")
     run_db(check)
 
 
@@ -382,7 +372,7 @@ def test_a_waiting_change_names_every_kind_once():
 
 
 @pytest.mark.parametrize("switches,promise", [
-    ("adulthood_transition", " We'll tell you if your guardian access ends."), ("", "")])
+    ("adulthood_transition", " We'll tell you when it is."), ("", "")])
 def test_a_failed_step_tells_the_guardian_so_and_the_sweep_tells_them_once_when_it_ends(monkeypatch, switches, promise,
                                                                                         audit_rows):
     real = birthdate_corrections.come_of_age_one
@@ -404,7 +394,7 @@ def test_a_failed_step_tells_the_guardian_so_and_the_sweep_tells_them_once_when_
         for _hour in range(2):
             await adulthood.sweep(db)
         told = await _notes(db, "par-1", "adulthood_wait_ended")
-        assert len(told) == (1 if switches else 0) and await _link_status(db) == ("revoked" if switches else "active")
+        assert len(told) == (1 if switches else 0) and await _link_status(db) == "active"
     run_db(check)
 
 
@@ -527,7 +517,7 @@ def test_a_guardian_withheld_through_another_profile_is_not_told_the_wait_ended(
         await _reported(db, "stu-2")
         await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
         await adulthood.sweep(db)
-        assert await _link_status(db) == "revoked"
+        assert await _link_status(db) == "active"
         assert not await _notes(db, "par-1", "adulthood_wait_ended")
         assert len(await _notes(db, "par-2", "adulthood_wait_ended")) == 1
     run_db(check)
@@ -623,7 +613,7 @@ def test_a_birthday_that_stopped_after_its_first_write_is_finished_as_a_birthday
         await adulthood.sweep(db)
         assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "adult"
         assert (await db.riders.find_one({"id": "rider-2"}))["minor_status"] == "adult"
-        assert MARK not in await _profile(db) and await _link_status(db) == "revoked"
+        assert MARK not in await _profile(db) and await _link_status(db) == "active"
     run_db(check)
 
 
@@ -653,7 +643,7 @@ def test_a_second_run_that_read_the_profile_first_never_reopens_a_completed_case
         assert case[adulthood.MADE_ADULT_FIELD]["account_ids"] == ["kid-2"]
         assert len(await _notes(db, "kid-2", "adulthood_completed")) == 1
         [told] = await _notes(db, "par-1", rider_ages.SUPPORT_AUDIT_ACTION)   # the other run ended this link
-        assert "hasn't changed yet" not in told["summary"] and "as it does at 18" in told["summary"], told["summary"]
+        assert "still copy you" not in told["summary"] and "no longer copy you" in told["summary"], told["summary"]
     run_db(check)
 
 
@@ -681,7 +671,7 @@ def test_a_case_put_back_with_no_date_follows_the_date_recorded_later(on, days, 
             assert len(await _notes(db, "par-1", "adulthood_notice_30")) == 1
         else:
             assert case["status"] == adulthood.COMPLETED, case
-            assert await _link_status(db) == "revoked"
+            assert await _link_status(db) == "active"
     run_db(check)
 
 

@@ -3,11 +3,14 @@
 Founder decisions, 27 Oct 2026:
 - Under the age of majority a person is a minor unless verified authority says
   otherwise. Reaching it opens a transition case with notices 30, 15 and 3
-  days before; the identity stays the same, and guardian access ends unless a
-  continuing basis exists (IDENTITY-FD-010, adopted with additions).
-- A guardian may opt in before the birthday to stay on for the rider's
-  billing and/or horse care. It takes effect at adulthood and the adult rider
-  can end it at any time.
+  days before; the identity stays the same (IDENTITY-FD-010, adopted with
+  additions).
+- Product decision, 21 December 2026 (#1672): turning 18 does not end a
+  guardian's access. A guardian link, its consents and a guardian's place on
+  the rider's horses stay as they are; what ends it is the rider taking over
+  the billing, or a barn manager ending the link by hand. No opt-in is needed,
+  and the rider can't end a parent's access before taking over the billing
+  (24 December). Links an earlier version made ``continuing`` stay as they are.
 - At adulthood the SafeSport communication restrictions lift: a guardian is no
   longer required for electronic communication between trainer and rider.
   That follows from the stored status becoming adult (the minor messaging
@@ -22,9 +25,7 @@ status becomes adult, with history.
 
 Completion is resumable: it claims the case ("completing"), every step is
 idempotent, and a claim older than COMPLETION_STALE_MINUTES is retried by the
-next sweep. Until a case exists for a profile, the older lazy release in
-core/minor_safety.py keeps working, so links are never left without a path
-to end.
+next sweep.
 
 Thresholds are versioned per jurisdiction and never one global truth; until
 legal input names any jurisdiction, every case uses the default and records
@@ -39,16 +40,14 @@ import logging
 import os
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from core.minor_safety import (
-    CONSENT_GRANTED,
     GUARDIAN_LINK_ACTIVE,
     GUARDIAN_LINK_COLLECTION,
-    GUARDIAN_LINK_REVOKED,
-    GUARDIAN_WORKFLOW_CONSENT_COLLECTION,
     AGE_BASIS_BIRTHDATE,
     AGE_BASIS_FIELD,
     MINOR_STATUS_ADULT,
@@ -70,12 +69,9 @@ NOTICE_DAYS: Tuple[int, ...] = (30, 15, 3)
 WINDOW_DAYS = max(NOTICE_DAYS)
 COMPLETION_STALE_MINUTES = 10
 
-# A guardian link that continues past adulthood leaves "active": every existing
-# guardian check (visibility, messaging, consents) reads "active" only, so a
-# continuing link grants none of those. What continues is named on the link and
-# carried by its own records: horse care by horses.guardian_user_ids, billing by
-# the guardian's existing billing_responsibilities rows (Finance-owned; listed
-# for barn management to review, never ended here).
+# A link an earlier version made "continuing" at adulthood (an opt-in for billing and/or horse care, with its scopes
+# cleared). No link is made continuing now (21 December 2026); those that are stay as they are, and a barn manager can
+# still end one by hand (routes/student_guardians.py revoke).
 LINK_CONTINUING = "continuing"
 
 SCHEDULED = "scheduled"
@@ -85,14 +81,8 @@ ENDED_AT_ADULTHOOD = "ended_at_adulthood"
 LIMITS_ENDED_REASON = "rider_reached_adulthood"
 # On a case: the accounts and rider rows its completion turned adult, for a correction back to a minor. In no view.
 MADE_ADULT_FIELD = "made_adult"
-CONTINUATION_ENDED = "continuation_ended_by_rider"
-OWNER_FIELDS = ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_id", "owner_user_ids")
 _indexed = False
 logger = logging.getLogger(__name__)
-
-
-class ContinuationRefused(Exception):
-    """Why a guardian cannot opt in; the message is safe to show them."""
 
 
 # On a case brought to today for a support correction that waits (barn_age_corrections.WAITS_FIELD): {"since": that mark's,
@@ -224,22 +214,32 @@ async def _active_links(db, profile_id: str) -> List[Dict[str, Any]]:
         {"student_profile_id": profile_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0}).to_list(50)
 
 
+def notice_id(case_id: str, event_type: str, user_id: str) -> str:
+    """The one id a notice of this case and event to this person has, so two sweeps at once still write one."""
+    return f"adt:{case_id}:{event_type}:{user_id}"
+
+
 async def _notify(db, user_id: Optional[str], *, case_id: str, event_type: str, title: str, summary: str,
                   barn_id: Optional[str] = None) -> None:
-    """One in-app notice per user, case and event: safe to repeat."""
+    """One in-app notice per user, case and event: safe to repeat, and to run twice at once (the lead, #1672
+    7904498756). It is written under a fixed id (notice_id), as an upsert that only ever inserts; one already
+    written under another id, before the fixed ids, counts too."""
     if not user_id:
         return
     if await db.notifications.find_one({"user_id": user_id, "event_id": case_id, "event_type": event_type},
                                        {"_id": 1}):
         return
     now = _iso_now()
+    nid = notice_id(case_id, event_type, user_id)
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
-    await in_app_notices.insert_one(db, {
-        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": case_id, "event_type": event_type,
-        "category": "adulthood_transition", "title": title, "summary": summary, "task_id": None,
-        "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
-        **({"barn_id": barn_id} if barn_id else {}),
-    })
+    row = {"id": nid, "user_id": user_id, "event_id": case_id, "event_type": event_type,
+           "category": "adulthood_transition", "title": title, "summary": summary, "task_id": None,
+           "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
+           **({"barn_id": barn_id} if barn_id else {})}
+    try:
+        await in_app_notices.update_one(db, {"id": nid}, {"$setOnInsert": row}, upsert=True)
+    except DuplicateKeyError:   # the other writer inserted it first
+        return
 
 
 async def case_for(db, profile_id: str) -> Optional[Dict[str, Any]]:
@@ -290,22 +290,16 @@ async def _send_due_notice(db, case: Dict[str, Any], *, today: date, waiting: bo
     key = f"d{stage}"
     if key in (case.get("notices") or {}):
         return None
-    # Before the stage is claimed: a failed read raises, so the next sweep sends it, to everyone who may be told.
+    # Every notice first, then the stage is marked (the lead, #1672 7904498756): a sweep that stops part-way leaves the
+    # stage unmarked, and the next one finishes it. Each notice has a fixed id (notice_id), so nobody is told twice,
+    # even by two sweeps at once. A failed read raises before anyone is told.
     profile = await _profile(db, case["student_profile_id"]) or {"id": case["student_profile_id"]}
     withheld = await _withheld_for(db, profile)
-    claimed = await db[COLLECTION].update_one(
-        {"id": case["id"], "status": SCHEDULED, f"notices.{key}": {"$exists": False}},
-        {"$set": {f"notices.{key}": _iso_now()}})
-    if claimed.modified_count != 1:
-        return None
     days = f"{left} day" if left == 1 else f"{left} days"
-    summary = (f"This rider reaches adulthood on {case['adult_on']}. Guardian access then ends, except billing "
-               "or horse care a guardian chooses to continue; the rider can end that at any time.")
-    title, on_or_by, then = f"Adulthood in {days}", "On", "then"
-    if waiting:
-        title, on_or_by, then = f"Guardian access ends in {days}", "By", "by then"
-        summary = (f"Guardian access for this rider ends by {case['adult_on']}, except billing or horse care a guardian "
-                   "chooses to continue. The rider can end that at any time.")
+    on_or_by = "By" if waiting else "On"
+    title = f"Adulthood in {days}"
+    summary = (f"{on_or_by} {case['adult_on']} this rider reaches adulthood, and messages to them no longer copy a "
+               "guardian. Guardian access doesn't end at 18.")
     event = f"adulthood_notice_{stage}"
     for link in await _active_links(db, case["student_profile_id"]):
         if link.get("guardian_user_id") in withheld:
@@ -319,72 +313,14 @@ async def _send_due_notice(db, case: Dict[str, Any], *, today: date, waiting: bo
         for uid in await rider_user_ids(db, profile):
             await _notify(db, uid, case_id=case["id"], event_type=event,
                           title=f"Your account becomes an adult account in {days}",
-                          summary=(f"{on_or_by} {case['adult_on']} your account becomes an adult account. Guardian "
-                                   f"access ends {then}, except billing or horse care a guardian chooses to continue. "
-                                   "You can end that at any time."))
+                          summary=(f"{on_or_by} {case['adult_on']} your account becomes an adult account, and "
+                                   "messages to you no longer copy a guardian. Guardian access doesn't end at 18."))
+    marked = await db[COLLECTION].update_one(
+        {"id": case["id"], "status": SCHEDULED, f"notices.{key}": {"$exists": False}},
+        {"$set": {f"notices.{key}": _iso_now()}})
+    if marked.modified_count != 1:
+        return None   # another sweep marked it first; its notices and these are the same ones
     return stage
-
-
-async def continuation_refusal(db, link: Dict[str, Any]) -> Optional[str]:
-    """Why this guardian may not continue past adulthood, or None."""
-    if link.get("disputed") or link.get("restricted_scopes") or link.get("restricted_workflows"):
-        return "This guardian relationship is disputed or restricted, so it cannot continue past adulthood."
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-    guardian = await db.users.find_one({"id": link.get("guardian_user_id")}, PRINCIPAL_STATUS_PROJECTION)
-    if not principal_is_current(guardian):
-        return "This guardian's account is not active, so it cannot continue past adulthood."
-    from core.safeguarding import guardian_notice_exceptions
-    if link.get("guardian_user_id") in await guardian_notice_exceptions(db, link.get("student_profile_id")):
-        return "This guardian relationship cannot continue past adulthood."
-    return None
-
-
-async def set_continuation(db, case: Dict[str, Any], link: Dict[str, Any], *, billing: bool, horse_care: bool,
-                           actor_id: str, today: Optional[date] = None) -> Dict[str, Any]:
-    today = today or today_utc()
-    if case.get("status") != SCHEDULED or date.fromisoformat(case["adult_on"]) <= today:
-        raise ContinuationRefused("This rider has reached adulthood; only the rider can change continued access now.")
-    reason = await continuation_refusal(db, link)
-    if reason:
-        raise ContinuationRefused(reason)
-    choice = {"billing": bool(billing), "horse_care": bool(horse_care), "guardian_user_id": link["guardian_user_id"],
-              "chosen_by": actor_id, "chosen_at": _iso_now()}
-    result = await db[COLLECTION].update_one(
-        {"id": case["id"], "status": SCHEDULED},
-        {"$set": {f"continuations.{link['id']}": choice},
-         "$push": {"history": {"action": "continuation_set", "at": choice["chosen_at"], "link_id": link["id"],
-                               "billing": choice["billing"], "horse_care": choice["horse_care"]}}})
-    if result.matched_count != 1:
-        raise ContinuationRefused("This rider has reached adulthood; only the rider can change continued access now.")
-    return await case_for(db, case["student_profile_id"])
-
-
-def _owned_by(user_ids: Iterable[str]) -> Dict[str, Any]:
-    ids = [u for u in user_ids if u]
-    return {"$or": [{field: {"$in": ids}} for field in OWNER_FIELDS]} if ids else {"id": "__none__"}
-
-
-async def _pull_horse_guardian(db, rider_ids: List[str], guardian_user_id: Optional[str]) -> None:
-    if not rider_ids or not guardian_user_id:
-        return
-    owned = _owned_by(rider_ids)
-    await db.horses.update_many({**owned, "guardian_user_ids": guardian_user_id},
-                                {"$pull": {"guardian_user_ids": guardian_user_id}})
-    await db.horses.update_many({**owned, "guardian_user_id": guardian_user_id}, {"$set": {"guardian_user_id": None}})
-
-
-async def _revoke_consents(db, profile_id: str, guardian_user_id: Optional[str], now: str) -> None:
-    await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].update_many(
-        {"student_profile_id": profile_id, "guardian_user_id": guardian_user_id, "status": CONSENT_GRANTED},
-        {"$set": {"status": "revoked", "revoked_at": now, "updated_at": now}, "$inc": {"version": 1}})
-
-
-async def _end_link(db, link: Dict[str, Any], *, reason: str, now: str) -> None:
-    await db[GUARDIAN_LINK_COLLECTION].update_one(
-        {"id": link["id"], "status": {"$in": [GUARDIAN_LINK_ACTIVE, LINK_CONTINUING]}},
-        {"$set": {"status": GUARDIAN_LINK_REVOKED, "revoked_at": now, "revoked_reason": reason, "updated_at": now},
-         "$inc": {"version": 1}})
-    await _revoke_consents(db, link["student_profile_id"], link.get("guardian_user_id"), now)
 
 
 async def _claim(db, case_id: str, *, today: date) -> Optional[Dict[str, Any]]:
@@ -591,45 +527,10 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
     settled_riders = await _settle_rider_rows(db, case, profile, today=today, now=now, only=own_rows,
                                               leave_minors=correction)
 
-    continuations = case.get("continuations") or {}
-    for link in await _active_links(db, pid):
-        choice = continuations.get(link["id"]) or {}
-        wants = bool(choice.get("billing") or choice.get("horse_care"))
-        if wants and await continuation_refusal(db, link) is None:
-            await db[GUARDIAN_LINK_COLLECTION].update_one(
-                {"id": link["id"], "status": GUARDIAN_LINK_ACTIVE},
-                {"$set": {"status": LINK_CONTINUING, "authority_scopes": [],
-                          "continuation": {"billing": bool(choice.get("billing")),
-                                           "horse_care": bool(choice.get("horse_care")),
-                                           "since": case["adult_on"], "case_id": case["id"]},
-                          "updated_at": now},
-                 "$inc": {"version": 1}})
-            await _revoke_consents(db, pid, link.get("guardian_user_id"), now)
-            if not choice.get("horse_care"):
-                await _pull_horse_guardian(db, riders, link.get("guardian_user_id"))
-        else:
-            await _end_link(db, link, reason="minor_reached_18", now=now)
-            await _pull_horse_guardian(db, riders, link.get("guardian_user_id"))
-            if wants:
-                await _notify(db, link.get("guardian_user_id"), case_id=case["id"],
-                              event_type="adulthood_continuation_refused",
-                              title="Your continued access could not start",
-                              summary="Your guardian access ended at the rider's adulthood and could not continue.")
+    # 21 December 2026 (#1672): turning 18 ends no guardian link. Links, their consents and a guardian's place on the
+    # rider's horses stay as they are; a link an earlier version made "continuing" stays continuing.
     links = await db[GUARDIAN_LINK_COLLECTION].find({"student_profile_id": pid}, {"_id": 0}).to_list(50)
-    # A guardian linked again has an older, ended link too: it must not take what their continuing one keeps.
-    horse_care = {link.get("guardian_user_id") for link in links
-                  if link.get("status") == LINK_CONTINUING and (link.get("continuation") or {}).get("horse_care")}
-    # A retry after a crash between a link's status change and its follow-up
-    # writes no longer sees that link as active, so finish them here for every
-    # link: both writes are idempotent.
-    for link in links:
-        if link.get("status") == GUARDIAN_LINK_ACTIVE:
-            continue
-        await _revoke_consents(db, pid, link.get("guardian_user_id"), now)
-        if link.get("guardian_user_id") not in horse_care:
-            await _pull_horse_guardian(db, riders, link.get("guardian_user_id"))
-    kept = [link["id"] for link in links if link.get("status") == LINK_CONTINUING]
-    ended = [link["id"] for link in links if link.get("revoked_reason") == "minor_reached_18"]
+    kept = [link["id"] for link in links if link.get("status") in (GUARDIAN_LINK_ACTIVE, LINK_CONTINUING)]
 
     restrictions = await db[RESTRICTIONS].find(
         {"student_profile_id": pid, "status": {"$in": ["active", ENDED_AT_ADULTHOOD]}},
@@ -650,29 +551,16 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
                                    + ". You can set your own limit on any of them in your messaging settings."))
         await _notify(db, uid, case_id=case["id"], event_type="adulthood_completed",
                       title="Your account is now an adult account",
-                      summary=("Messages no longer copy a guardian. A guardian who chose to continue for billing or "
-                               "horse care stays on for that only, and you can end it at any time."))
+                      summary="Messages to you no longer copy a guardian. Guardian access doesn't end at 18.")
+    withheld = await _withheld_for(db, profile)
     for link in links:
-        if link["id"] in kept:
+        if link["id"] in kept and link.get("guardian_user_id") not in withheld:
             await _notify(db, link.get("guardian_user_id"), case_id=case["id"], event_type="adulthood_completed",
-                          title="Your continued access has started",
-                          summary="You stay on for the rider's billing and/or horse care until the rider ends it.")
+                          title="A rider you're a guardian for is now an adult",
+                          summary="Messages to them no longer copy you. Your guardian access doesn't end at 18.")
 
-    guardian_ids = [link.get("guardian_user_id") for link in links if link.get("guardian_user_id")]
-    rider_rows = [r["id"] for r in await db.riders.find({"student_profile_id": pid}, {"_id": 0, "id": 1}).to_list(20)]
-    payer_rows = await db.billing_responsibilities.find(
-        {"payer_user_id": {"$in": guardian_ids}, "$or": [{"student_profile_id": pid}, {"rider_id": {"$in": rider_rows}}]},
-        {"_id": 0, "id": 1}).to_list(100) if guardian_ids else []
-    if payer_rows:
-        from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts (call time)
-        for manager_id in await member_ids(db, case.get("barn_id") or "primary", ["barn_manager", "admin"]):
-            await _notify(db, manager_id, case_id=case["id"], event_type="adulthood_billing_review", barn_id=case.get("barn_id"),
-                          title="Review a rider's billing arrangements",
-                          summary=(f"A rider reached adulthood. {len(payer_rows)} billing arrangement(s) still name a "
-                                   "former guardian as payer; review whether each should continue."))
-    outcome = {"kept_link_ids": kept, "ended_link_ids": ended,
+    outcome = {"kept_link_ids": kept, "ended_link_ids": [],
                "ended_restriction_ids": [r["id"] for r in restrictions], **settled_riders,
-               "billing_responsibility_ids_for_review": [r["id"] for r in payer_rows],
                **({"account_ids_left_minor": left_minor} if left_minor else {})}
     try:  # before the flip, as a retry can't reach anything after it; a transfer waiting on their guardian is theirs now
         from core import hlc_notices
@@ -760,18 +648,6 @@ def _typed_adult(value: Any) -> bool:
         return False
 
 
-async def end_continuation(db, link: Dict[str, Any]) -> None:
-    """The adult rider ends a guardian's continued access."""
-    now = _iso_now()
-    profile = await _profile(db, link["student_profile_id"]) or {"id": link["student_profile_id"]}
-    await _pull_horse_guardian(db, await rider_user_ids(db, profile), link.get("guardian_user_id"))
-    await _end_link(db, link, reason=CONTINUATION_ENDED, now=now)
-    case = await case_for(db, link["student_profile_id"])
-    await _notify(db, link.get("guardian_user_id"), case_id=(case or {}).get("id") or link["id"],
-                  event_type="adulthood_continuation_ended", title="Your continued access has ended",
-                  summary="The rider has ended your access for billing and horse care.")
-
-
 async def case_in_progress(db, profile_id: Optional[str]) -> bool:
     """True when a case owns this profile's links (scheduled or completing)."""
     if not profile_id:
@@ -802,11 +678,12 @@ async def drop_waiting_mark(db, profile: Dict[str, Any]) -> bool:
 
 
 async def _tell_wait_ended(db, profile: Dict[str, Any], since: str) -> None:
-    """The guardians told "guardian access hasn't changed yet" are told when it does: each whose link ended at
-    adulthood since the correction (the lead's reviewer on #1512, notes). Read from the links, so a completion that
-    stopped part-way and ran again still tells them; each is told once per case. One who continues is told by
-    complete() itself. A guardian a protected report withholds is left out, as the correction's own notice left them
-    (the sixth round, F3); if that can't be read, nobody is told."""
+    """The guardians told the change was waiting are told when it is done (the lead's reviewer on #1512, notes): each
+    with a link that still stands, that messages no longer copy them, and their access doesn't end. One whose link an
+    earlier version ended at adulthood since the correction is told it ended. Read from the links, so a completion
+    that stopped part-way and ran again still tells them; each is told once per case. A guardian a protected report
+    withholds is left out, as the correction's own notice left them (the sixth round, F3); if that can't be read,
+    nobody is told."""
     pid = profile["id"]
     withheld = await _withheld_for(db, profile)
     links = await db[GUARDIAN_LINK_COLLECTION].find({"student_profile_id": pid}, {"_id": 0}).to_list(50)
@@ -815,11 +692,15 @@ async def _tell_wait_ended(db, profile: Dict[str, Any], since: str) -> None:
              if link.get("revoked_reason") == "minor_reached_18" and str(link.get("revoked_at") or "") >= since}
     case = await case_for(db, pid) or {}
     name = (profile.get("display_name") or profile.get("full_name") or "Your rider").strip()
+    for guardian_id in sorted(g for g in still - withheld if g):
+        await _notify(db, guardian_id, case_id=case.get("id") or pid, event_type="adulthood_wait_ended",
+                      barn_id=profile.get("barn_id"), title=f"{name} is now recorded as an adult",
+                      summary=(f"{name} is now recorded as 18 or over, so messages to them no longer copy you. Your "
+                               "guardian access doesn't end at 18."))
     for guardian_id in sorted(g for g in ended - still - withheld if g):
         await _notify(db, guardian_id, case_id=case.get("id") or pid, event_type="adulthood_wait_ended",
                       barn_id=profile.get("barn_id"), title=f"{name}'s guardian access has ended",
-                      summary=(f"{name} is now recorded as 18 or over, so your guardian access has ended, as it does "
-                               "at 18."))
+                      summary=f"{name} is now recorded as 18 or over, and your guardian access has ended.")
 
 
 async def _sweep_waiting(db, counts: Dict[str, int], *, today: date) -> None:

@@ -32,7 +32,7 @@ test("where an item is stored and what is not built are shown", async () => {
   render(<MemoryRouter><Inventory /></MemoryRouter>);
   expect(await screen.findByText(/Stored: Loft/)).toBeInTheDocument();
   expect(screen.getByTestId("inventory-unavailable")).toHaveTextContent("Lots and expiry");
-  expect(screen.getByLabelText("Archive item")).toBeInTheDocument();
+  expect(screen.getByLabelText("Archive Item")).toBeInTheDocument();
 });
 
 test("recording a count sends the version read, the reason and an unknown when chosen", async () => {
@@ -43,7 +43,7 @@ test("recording a count sends the version read, the reason and an unknown when c
   fireEvent.click(screen.getByLabelText(/record as unknown/));
   fireEvent.change(screen.getByLabelText("Counted at"), { target: { value: "2026-10-25T07:00" } });
   fireEvent.change(screen.getByLabelText("Why the number changed"), { target: { value: "Bales mixed" } });
-  fireEvent.click(screen.getByText("Save count"));
+  fireEvent.click(screen.getByText("Save Count"));
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   const [url, body] = api.post.mock.calls[0];
   expect(url).toBe("/inventory/item-1/count");
@@ -72,11 +72,11 @@ test("after someone else counts first, the form keeps its values and the next se
   fireEvent.change(screen.getByLabelText(/Counted quantity/), { target: { value: "31" } });
   fireEvent.change(screen.getByLabelText("Counted at"), { target: { value: "2026-10-25T07:00" } });
   fireEvent.change(screen.getByLabelText("Why the number changed"), { target: { value: "Weekly" } });
-  fireEvent.click(screen.getByText("Save count"));
+  fireEvent.click(screen.getByText("Save Count"));
   expect(await screen.findByRole("alert")).toHaveTextContent("Someone recorded a newer count");
   await waitFor(() => expect(api.get.mock.calls.filter(([u]) => u === "/inventory").length).toBe(2));
   expect(screen.getByLabelText(/Counted quantity/)).toHaveValue(31);
-  fireEvent.click(screen.getByText("Save count"));
+  fireEvent.click(screen.getByText("Save Count"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   const [first, second] = api.post.mock.calls.map((c) => c[1]);
   expect(first.count_version).toBe(2);

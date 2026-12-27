@@ -114,9 +114,11 @@ def test_categories_and_open_only_change_nothing_for_existing_callers(client, is
     now = datetime.now(timezone.utc)
     headers = _manager(isolated_app_database)
     _seed(isolated_app_database, now)
-    # A single category still works as before, closed visits included.
+    # A single category still works as before, done visits included. A cancelled one is no work (G-091): it is left
+    # out, and found when asked for by its status.
     seen = _read(client, headers, category="vet", limit=50)
-    assert set(seen) == {"vet_overdue_today", "vet_done", "vet_cancelled"}
+    assert set(seen) == {"vet_overdue_today", "vet_done"}
+    assert set(_read(client, headers, category="vet", status="cancelled", limit=50)) == {"vet_cancelled"}
     # open_only alone keeps every open task, any category.
     seen = _read(client, headers, open_only="true", limit=50)
     assert set(seen) == {"farrier_overdue_old", "vet_overdue_today", "rehab_upcoming", "farrier_far_future",

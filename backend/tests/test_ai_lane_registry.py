@@ -170,6 +170,7 @@ def test_billing_lane_reports_activation_and_recovery_separately():
     with patch.dict("os.environ", {"AI_FEATURES": "lane_registry,billing_recovery", "AI_BILLING_DRAFTS_ENABLED": ""}):
         response = lanes_for("barn_owner", env={"AI_FEATURES": "lane_registry,billing_recovery", "AI_BILLING_DRAFTS_ENABLED": ""})
     billing = next(l for l in response.json()["lanes"] if l["id"] == "billing_invoice_preparation")
+    assert billing["label"] == "AI Invoice Drafts"  # the name its panel on Billing shows (routes/ai_invoice_drafts.py)
     assert billing["state"] == "not_activated" and billing["recovery_available"] is True
     assert billing["manual_path"] == "/billing" and "Manual Billing" in billing["reason"]
     on = lanes_for("barn_owner", env={"AI_FEATURES": "lane_registry", "AI_BILLING_DRAFTS_ENABLED": "true"})

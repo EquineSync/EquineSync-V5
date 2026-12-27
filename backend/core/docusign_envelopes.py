@@ -938,7 +938,8 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                send_mode: str, extra_update: Dict[str, Any], prepare_boarding_issue=None, boarding_recovery_only=False,
                env: Optional[Mapping[str, str]] = None,
                new_envelope_refused: Optional["SendRefused"] = None,
-               refused: Optional["SendRefused"] = None, horse_name: Optional[str] = None) -> Dict[str, Any]:
+               refused: Optional["SendRefused"] = None, fence=None,
+               horse_name: Optional[str] = None) -> Dict[str, Any]:
     """Claim the request, find or create its one envelope, and record it.
     Returns the fields written. Raises SendRefused.
 
@@ -958,6 +959,11 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     found (the lead's review of #2012, point 1): with an attempt in ``uncertain``, it is looked up first and recorded
     if found. When none is found, those attempts are settled as absent, as a refused or failed send settles them, so
     the request is never held by an attempt that can't be sent, recovered or voided.
+
+    ``fence``, an async check of the caller's that raises SendRefused, runs once this attempt is written ahead and just
+    before anything is posted (a guardian copy: its request must not have been voided meanwhile,
+    guardian_envelopes.fan_out). When it refuses, this attempt, which posted nothing, is taken back.
+
 
     ``horse_name``: the horse an emergency veterinary care authorization is for, printed on its envelope; the caller
     reads it from the request (a guardian's copy names no horse of its own; core/emergency_vet_form.send_binding)."""
@@ -1103,6 +1109,29 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                 mine, {"$push": {f"{SEND_FIELD}.uncertain": {**attempt, "contents": sent_contents}}})
             if not recorded.matched_count:
                 raise SendRefused(409, "send_superseded", "Another attempt is checking this boarding agreement.")
+        if fence is not None:
+            try:
+                await fence()
+            except SendRefused as stop:
+                put_back = {"$inc": {f"{SEND_FIELD}.attempts": -1},
+                            "$pull": {f"{SEND_FIELD}.uncertain": {"attempt_id": attempt_id}}}
+                claim_keys = ("state", "claimed_at", "attempt_id")
+                kept = {f"{SEND_FIELD}.{k}": earlier_send[k] for k in claim_keys if k in earlier_send}
+                gone = {f"{SEND_FIELD}.{k}": "" for k in claim_keys if k not in earlier_send}
+                if kept:
+                    put_back["$set"] = kept
+                if gone:
+                    put_back["$unset"] = gone
+                # A failure to take it back is logged, never the answer: the refusal stands, and the attempt stays on
+                # record, claimed, so a send once the claim is stale looks it up (CodeRabbit 4986753188 on #2117).
+                from pymongo.errors import PyMongoError
+                try:
+                    await db[collection].update_one(mine, put_back)
+                except PyMongoError as error:
+                    logging.getLogger(__name__).warning(
+                        "request %s: attempt %s, refused before it was posted, wasn't taken back (%s); a later send "
+                        "looks it up", doc["id"], attempt_id, type(error).__name__)
+                raise stop
         try:
             created = await asyncio.to_thread(create_envelope, e, body)
         except DocuSignSignInFailed as failure:
@@ -1141,6 +1170,15 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     }
     if local_status == "provider_attention":
         update["provider_attention"] = True
+    if not dated_boarding and doc.get("guardian_envelope_of") and found.get("attempt_id") != attempt_id:
+        # A guardian's copy found at DocuSign keeps DocuSign's time for its status, as a webhook would record it: the
+        # copies are settled by when each completed, and a found one has no other (CodeRabbit 4986753196 on #2117).
+        # With no valid time from DocuSign, settlement falls back to when it was recorded, as before.
+        from core import signature_webhook_gate as gate
+        changed = found.get("status_changed_at")
+        if isinstance(changed, str) and gate._instant(changed):
+            update.update(provider_status_changed_at=changed.strip(),
+                          provider_status_changed_basis=gate.CHANGED_AT_BASIS)
     recover_completion = dated_boarding and local_status in {"draft", "sent", "viewed", "completed"}
     observed = None
     if recover_completion:

@@ -21,13 +21,35 @@ afterEach(() => { delete Element.prototype.scrollIntoView; window.history.replac
 for (const anchor of ["care-plan", "care-history"]) {
   test(`#${anchor} scrolls to that section once the ledger has loaded`, async () => {
     window.history.replaceState(null, "", `/horses/h1?tab=care#${anchor}`);
-    render(<MemoryRouter><CareLedgerTab horseId="h1" /></MemoryRouter>);
+    // The landing reads the router's address, which in the app is the browser's (BrowserRouter).
+    render(<MemoryRouter initialEntries={[`/horses/h1?tab=care#${anchor}`]}><CareLedgerTab horseId="h1" /></MemoryRouter>);
     // The section first, then the scroll: the effect that scrolls runs after the ledger is drawn, so on a runner that
     // stalls during the draw a single wait can run out between the two (main run 49528368916).
     await waitFor(() => expect(document.getElementById(anchor)).not.toBeNull(), { timeout: 4000 });
     await waitFor(() => expect(scrolled).toContain(anchor));
   });
 }
+
+// The walk on staging (24 Dec): the sections above #care-history finish loading after the ledger first shows and push
+// it down (1031 px in a 775 px view after 1.2 s). The link keeps the reader on it while that happens.
+test("#care-history stays in view while the sections above it finish loading", async () => {
+  const realRect = Element.prototype.getBoundingClientRect;
+  let top = 900;
+  // jsdom lays nothing out: the history's top is whatever this test says, and a scroll brings it to the top.
+  Element.prototype.getBoundingClientRect = function rect() {
+    const at = this.id === "care-history" ? top : 0;
+    return { top: at, bottom: at + 10, left: 0, right: 0, width: 0, height: 10 };
+  };
+  Element.prototype.scrollIntoView = function scroll() { scrolled.push(this.id); if (this.id === "care-history") top = 0; };
+  try {
+    window.history.replaceState(null, "", "/horses/h1?tab=care#care-history");
+    render(<MemoryRouter initialEntries={["/horses/h1?tab=care#care-history"]}><CareLedgerTab horseId="h1" /></MemoryRouter>);
+    await waitFor(() => expect(scrolled).toEqual(["care-history"]), { timeout: 4000 });
+    top = 1031;   // a section above finished loading and the history moved down
+    await waitFor(() => expect(scrolled).toEqual(["care-history", "care-history"]), { timeout: 2000 });
+    expect(top).toBe(0);
+  } finally { Element.prototype.getBoundingClientRect = realRect; }
+});
 
 test("no anchor, no scroll", async () => {
   render(<MemoryRouter><CareLedgerTab horseId="h1" /></MemoryRouter>);

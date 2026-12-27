@@ -8,7 +8,7 @@ let mockUser, mockBarn;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), patch: jest.fn(), delete: jest.fn() }, activeBarn: { get: () => mockBarn }, fmtDate: value => value || "—" }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("../components/QuickAddSheet", () => ({ __esModule: true, default: ({ open }) => open ? <div role="dialog">Add waitlist prospect</div> : null }));
+jest.mock("../components/QuickAddSheet", () => ({ __esModule: true, default: ({ open }) => open ? <div role="dialog">Add Waitlist Prospect</div> : null }));
 const prospect = { id: "w1", data: { client_name: "Synthetic Client", horse_name: "Juniper", status: "new", service_type: "training" } };
 const view = () => <MemoryRouter><Waitlist /></MemoryRouter>;
 beforeEach(() => {
@@ -44,6 +44,7 @@ test.each(["admin", "barn_manager", "trainer", "groom"])("%s retains existing pr
   mockUser = { ...mockUser, role };
   render(view());
   await screen.findByText("Synthetic Client");
+  expect(screen.getByTestId("waitlist-advance-w1")).toHaveTextContent("Move to Contacted");
   await act(async () => fireEvent.click(screen.getByTestId("waitlist-advance-w1")));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/feature-modules/waitlist/records/w1", { data: { status: "contacted" } }, { _expectedUser: "viewer", _expectedBarn: "barn-1" }));
   expect(screen.getByTestId("waitlist-add")).toBeInTheDocument();

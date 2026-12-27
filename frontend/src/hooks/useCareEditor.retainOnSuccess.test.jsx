@@ -1,6 +1,5 @@
-// FF-07-R009 (h): after a recorded action a care editor keeps its private copy, unless the editor says otherwise. One
-// that opts out of an action completes the copy and opens empty once that action is recorded, so nothing it sent
-// comes back as a draft. Every other action, and every editor that names no choice, keeps its copy as before.
+// FF-07-R009 (h), FF-39-R002: once an action is recorded a care editor completes its private copy, so nothing it sent
+// comes back as a draft: one with a blank form opens on it. An editor that says a copy is kept for an action keeps it.
 import React, { useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import useCareEditor from "./useCareEditor";
@@ -39,12 +38,12 @@ beforeEach(() => {
     action: path.split("/").pop(), request_id: body.request_id, result: { ok: true } } }));
 });
 
-test("an editor that names no choice keeps its copy after a recorded action, as before", async () => {
+test("an editor that names no choice completes its copy after a recorded action", async () => {
   render(<Harness />);
-  await send("Create", "kept words");
-  await waitFor(() => expect(lastPreserved()).toEqual(expect.objectContaining({ form: { note: "kept words" }, pendingCreate: null })));
-  expect(complete).not.toHaveBeenCalled();
-  expect(screen.getByLabelText("note")).toHaveValue("kept words");
+  await send("Create", "sent words");
+  await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+  expect(screen.getByLabelText("note")).toHaveValue("");
+  expect(options.dirty).toBe(false);
 });
 
 test("an editor that opts out of an action completes its copy and opens empty once that action is recorded", async () => {

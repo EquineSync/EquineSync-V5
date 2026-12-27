@@ -90,65 +90,65 @@ function AdminFacilitiesBody() {
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-facilities-page">
       <div className="mb-6">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal · Facilities
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Facility roster</h1>
-        <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Cross-facility visibility for every platform role. Open a row to edit profile
           fields or soft-disable the facility, where your platform role allows it.
           Subscription data is summary-only — drill-down lives in Admin-5.
         </p>
       </div>
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
            data-testid="admin-facilities-filters">
         <div className="flex-1 min-w-[220px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Search</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Search</label>
           <input
             type="text"
             value={q}
             onChange={(e) => { setCursor(0); setQ(e.target.value); }}
             placeholder="Facility name"
             data-testid="admin-facilities-search"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[13px] focus:outline-none focus:border-equinesync-slate"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[14px] focus:outline-none focus:border-equinesync-slate"
           />
         </div>
         <div className="min-w-[160px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Tier</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Tier</label>
           <select
             value={tier}
             onChange={(e) => { setCursor(0); setTier(e.target.value); }}
             data-testid="admin-facilities-tier-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
           >
             {TIER_OPTIONS.map((o) => (<option key={o} value={o}>{o ? planLabel(o) : "Any tier"}</option>))}
           </select>
         </div>
-        <div className="text-[11.5px] text-equinesync-graphite/55 ml-auto">{total.toLocaleString()} total</div>
+        <div className="text-[14px] text-equinesync-graphite/70 ml-auto">{total.toLocaleString()} total</div>
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-facilities-error">{err}</div>
       )}
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
         {loading && !items && (
           <div className="p-6 space-y-3" data-testid="admin-facilities-loading">
             {[0,1,2,3,4].map((i) => <div key={i} className="h-9 bg-equinesync-graphite/5 rounded animate-pulse" />)}
           </div>
         )}
         {!loading && items && items.length === 0 && (
-          <div className="p-10 text-center text-[13px] text-equinesync-graphite/50" data-testid="admin-facilities-empty">
+          <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-facilities-empty">
             No facilities match the current filters.
           </div>
         )}
         {items && items.length > 0 && (
           <AdminTableScroll label="Facilities table">
-          <table className="w-full text-[13px]" data-testid="admin-facilities-table">
+          <table className="w-full text-[14px]" data-testid="admin-facilities-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
-              <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+              <tr className="text-left text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Tier</th>
                 <th className="px-4 py-3 font-medium hidden md:table-cell">Status</th>
@@ -168,12 +168,12 @@ function AdminFacilitiesBody() {
                   <td className="px-4 py-3">
                     <AdminRowOpen record={b.id} onOpen={() => setOpenBarnId(b.id)}>
                       <span className="block text-equinesync-graphite font-medium">{b.name || "—"}</span>{" "}
-                      <span className="block text-equinesync-graphite/55 text-[11.5px]">{b.id}</span>
+                      <span className="block text-equinesync-graphite/70 text-[14px]">{b.id}</span>
                     </AdminRowOpen>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{b.subscription_tier_code || "—"}</td>
                   <td className="px-4 py-3 hidden md:table-cell">
-                    {b.subscription_status ? <UserStatusBadge value={b.subscription_status} /> : <span className="text-equinesync-graphite/35">—</span>}
+                    {b.subscription_status ? <UserStatusBadge value={b.subscription_status} /> : <span className="text-equinesync-graphite/70">—</span>}
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">
                     {usageLabel(b.usage?.horses_used, b.usage?.horses_limit)}
@@ -181,7 +181,7 @@ function AdminFacilitiesBody() {
                   <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">
                     {usageLabel(b.usage?.users_used, b.usage?.users_limit)}
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden lg:table-cell">{formatTs(b.created_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/70 hidden lg:table-cell">{formatTs(b.created_at)}</td>
                 </tr>
               ))}
             </tbody>
@@ -189,7 +189,7 @@ function AdminFacilitiesBody() {
           </AdminTableScroll>
         )}
         {items && items.length > 0 && (
-          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
+          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[14px] text-equinesync-graphite/70"
                data-testid="admin-facilities-pagination">
             <div>Showing {cursor + 1}–{cursor + items.length} of {total.toLocaleString()}</div>
             <div className="flex gap-2">

@@ -19,6 +19,8 @@ import { purchaseLabel } from "./TrainerPackagesShop";
 import { describeTerms, expiryToSend, purchaseExpiry } from "../lib/packageExpiry";
 import { RefundDueSheet, refundDue } from "./TrainerRefundDue";
 import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
+import PackageCreditHistory from "./PackageCreditHistory";
+import RemoveCreditsSheet from "./RemoveCreditsSheet";
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
@@ -46,6 +48,8 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
   const [refunding, setRefunding] = useState(null);
   // FF-14-R006: expired credits held as a refund due, confirmed one purchase at a time.
   const [confirming, setConfirming] = useState(null);
+  // FF-14-R007 (b): one removal of unused credits at a time, offered only where the server lists removals.
+  const [removing, setRemoving] = useState(null);
   const [walletVersion, setWalletVersion] = useState(0);
   const proceedsCents = dollarsToCents(form.proceeds);
   const preview = packagePricing(proceedsCents);
@@ -117,7 +121,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
     }
   };
 
-  const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
+  const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 
   if (editor.locked) return <p>Protected package inputs are locked. Reopen after signing in.</p>;
   return (
@@ -149,11 +153,11 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
           {(termsOptions || form.expires) && <ExpiryFields form={form} setForm={setForm} input={input} available={Boolean(termsOptions)} loading={termsOptions === undefined} />}
           <dl className="md:col-span-4 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm rounded-lg border border-equine-graphite/50 px-3 py-2.5" data-testid="trainer-package-pricing-preview">
             <dt className="text-equine-inkMuted">You receive</dt>
-            <dd className="text-equine-ivory text-right" data-testid="trainer-package-preview-proceeds">{centsToMoney(preview.trainer_proceeds_cents)}</dd>
+            <dd className="text-equine-ink text-right" data-testid="trainer-package-preview-proceeds">{centsToMoney(preview.trainer_proceeds_cents)}</dd>
             <dt className="text-equine-inkMuted">Platform service fee (7%, minimum $2.00)</dt>
-            <dd className="text-equine-ivory text-right" data-testid="trainer-package-preview-fee">{centsToMoney(preview.platform_service_fee_cents)}</dd>
+            <dd className="text-equine-ink text-right" data-testid="trainer-package-preview-fee">{centsToMoney(preview.platform_service_fee_cents)}</dd>
             <dt className="text-equine-inkMuted">Buyers see</dt>
-            <dd className="text-equine-ivory text-right font-display text-[15px]" data-testid="trainer-package-preview-price">{centsToMoney(preview.package_price_cents)}</dd>
+            <dd className="text-equine-ink text-right font-display text-[15px]" data-testid="trainer-package-preview-price">{centsToMoney(preview.package_price_cents)}</dd>
             <dd className="col-span-2 text-sm text-equine-inkMuted">The price buyers see includes the platform service fee. You receive the full amount you enter; minimum {centsToMoney(MIN_TRAINER_PROCEEDS_CENTS)} on new packages. Packages published before 28 September 2026 keep their price until you republish them.</dd>
           </dl>
           <div className="md:col-span-4">
@@ -174,13 +178,13 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
           {packages.map((p) => (
             <div key={p.id} className="py-3 hairline flex items-start justify-between gap-3" data-testid={`trainer-package-${p.id}`}>
               <div>
-                <div className="text-equine-ivory text-[15px]">{p.name}</div>
+                <div className="text-equine-ink text-[15px]">{p.name}</div>
                 {p.description && <div className="text-sm text-equine-inkMuted mt-0.5">{p.description}</div>}
                 <div className="text-sm text-equine-inkMuted mt-1">{p.lesson_credits} lesson credit{p.lesson_credits === 1 ? "" : "s"}</div>
                 {describeTerms(p.credit_expiry) && <div className="text-sm text-equine-inkMuted mt-1" data-testid={`trainer-package-terms-${p.id}`}>{describeTerms(p.credit_expiry)}</div>}
               </div>
               <div className="text-right shrink-0">
-                <div className="font-display text-xl text-equine-ivory" data-testid={`trainer-package-price-${p.id}`}>{money(p.price)}</div>
+                <div className="font-display text-xl text-equine-ink" data-testid={`trainer-package-price-${p.id}`}>{money(p.price)}</div>
                 {p.trainer_proceeds_cents != null && (
                   <div className="text-sm text-equine-inkMuted" data-testid={`trainer-package-proceeds-${p.id}`}>you receive {centsToMoney(p.trainer_proceeds_cents)}</div>
                 )}
@@ -205,9 +209,14 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
                     <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
                     </> : <span className="text-equine-inkMuted">Current balance unavailable</span>}
                     {purchasesCurrent && s.status === "active" && !s.financial_projection?.hold && (s.lesson_credits_remaining ?? 0) > 0 && s.stripe_payment_intent_id && (
-                      <button type="button" disabled={Boolean(refunding || confirming)} onClick={() => setRefunding((cur) => cur || s)} className="btn-secondary text-sm !py-1.5 !px-2.5 inline-flex items-center gap-1 disabled:opacity-40" data-testid={`trainer-package-refund-${s.id}`}>
+                      <button type="button" disabled={Boolean(refunding || confirming || removing)} onClick={() => setRefunding((cur) => cur || s)} className="btn-secondary text-sm !py-1.5 !px-2.5 inline-flex items-center gap-1 disabled:opacity-40" data-testid={`trainer-package-refund-${s.id}`}>
                         <Undo2 className="w-3.5 h-3.5" /> Refund
                       </button>
+                    )}
+                    {purchasesCurrent && s.status === "active" && !s.financial_projection?.hold && (s.lesson_credits_remaining ?? 0) > 0 && Array.isArray(s.credit_removals) && (
+                      <button type="button" disabled={Boolean(refunding || confirming || removing)} onClick={() => setRemoving((cur) => cur || s)}
+                        aria-label={`Remove Credits from ${s.package_name || "this purchase"}`}
+                        className="btn-secondary text-sm !py-1.5 !px-2.5 disabled:opacity-40" data-testid={`trainer-package-remove-${s.id}`}>Remove Credits</button>
                     )}
                   </div>
                 </div>
@@ -223,7 +232,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
                     <span>Expired credits to return: {[refundDue(s).cashCredits > 0 && `${refundDue(s).cashCredits} as cash`, refundDue(s).creditCredits > 0 && `${refundDue(s).creditCredits} as account credit`].filter(Boolean).join(", ")}. Waiting for your confirmation.</span>
                     {s.financial_projection?.hold
                       ? <span data-testid={`trainer-package-due-hold-${s.id}`}>This purchase needs review before its refund can be confirmed.</span>
-                      : <button type="button" disabled={Boolean(refunding || confirming)} onClick={() => setConfirming((cur) => cur || s)} className="btn-secondary text-sm !py-1 !px-2.5 disabled:opacity-40" data-testid={`trainer-package-due-review-${s.id}`}>Review and confirm</button>}
+                      : <button type="button" disabled={Boolean(refunding || confirming || removing)} onClick={() => setConfirming((cur) => cur || s)} className="btn-secondary text-sm !py-1 !px-2.5 disabled:opacity-40" data-testid={`trainer-package-due-review-${s.id}`}>Review and confirm</button>}
                   </div>
                 )}
                 {purchasesCurrent && refundDue(s).creditedCredits > 0 && (
@@ -236,12 +245,17 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
                     Refunded {centsToMoney(s.refunded_amount_cents)}{s.platform_fee_retained_cents > 0 ? `; platform service fee ${centsToMoney(s.platform_fee_retained_cents)} retained` : ""}
                   </div>
                 )}
+                {purchasesCurrent && <PackageCreditHistory purchase={s} testId={`trainer-package-sale-history-${s.id}`} />}
               </div>
             ))}
           </div>
         </div>
       )}
-      {(refunding || confirming) && <p role="status" className="text-sm text-equine-inkMuted mt-3">Finish or cancel the current refund before opening another.</p>}
+      {removing && <RemoveCreditsSheet key={removing.id} purchase={purchases.find((p) => p.id === removing.id) || removing}
+        scope={{ capture, requestConfig }} onDone={() => { setRemoving(null); load(); }} refresh={() => load()} onCancel={() => setRemoving(null)} />}
+      {/* One purchase action at a time: each button above waits while another is open, and this says why. */}
+      {(refunding || confirming || removing) && <p role="status" className="text-sm text-equine-inkMuted mt-3">
+        {removing ? "Finish or cancel removing credits before starting anything else." : "Finish or cancel the current refund before opening another."}</p>}
       {confirming && <RefundDueSheet key={confirming.id} purchase={confirmPurchase || confirming} accountCredit={wallets.status}
         balanceCurrent={Boolean(purchasesCurrent && confirmPurchase && refundDue(confirmPurchase).held && !confirmPurchase.financial_projection?.hold)}
         onDone={() => { setConfirming(null); setWalletVersion((v) => v + 1); load(); }} onCancel={() => setConfirming(null)}
@@ -267,7 +281,7 @@ function ExpiryFields({ form, setForm, input, available, loading }) {
     <fieldset className="md:col-span-4 rounded-lg border border-equine-graphite/50 px-3 py-2.5 space-y-2" data-testid="trainer-package-expiry">
       <legend className="sr-only">Credit expiry</legend>
       {!available && !loading && <p role="status" className="text-sm text-equine-clay" data-testid="trainer-package-expiry-unavailable">Expiring credits are not available right now. Untick the box to publish credits that never expire.</p>}
-      <label className="inline-flex items-center gap-2 text-sm text-equine-ivory">
+      <label className="inline-flex items-center gap-2 text-sm text-equine-ink">
         <input type="checkbox" checked={form.expires} onChange={(e) => set({ expires: e.target.checked })} data-testid="trainer-package-expires" />
         Lesson credits expire
       </label>
@@ -331,7 +345,7 @@ function RefundSheet({ purchase, balanceCurrent = true, onDone, onCancel }) {
     }
   };
 
-  const input = "bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-sm min-h-[40px]";
+  const input = "bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-sm min-h-[40px]";
   if (editor.locked) return <p>Protected refund inputs are locked.</p>;
   return (
     <div className="mt-2 rounded-lg border border-equine-graphite/50 px-3 py-3 space-y-2" data-testid={`trainer-package-refund-sheet-${purchase.id}`}>
@@ -350,7 +364,7 @@ function RefundSheet({ purchase, balanceCurrent = true, onDone, onCancel }) {
       </div>
       {plan && balanceCurrent && (
         <div className="text-sm text-equine-inkMuted rounded-lg bg-equine-soft/60 px-3 py-2" data-testid={`trainer-package-refund-preview-${purchase.id}`}>
-          <div>Buyer receives <span className="text-equine-ivory">{centsToMoney(plan.refund_cents)}</span>. Comes out of your proceeds: {centsToMoney(plan.proceeds_refunded_cents)}.</div>
+          <div>Buyer receives <span className="text-equine-ink">{centsToMoney(plan.refund_cents)}</span>. Comes out of your proceeds: {centsToMoney(plan.proceeds_refunded_cents)}.</div>
           <div className="mt-1">{plan.disclosure}</div>
         </div>
       )}

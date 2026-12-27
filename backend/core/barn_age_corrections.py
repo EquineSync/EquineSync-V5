@@ -23,7 +23,7 @@ date only if it keeps the next boundary (the 13th or 18th birthday) more than a 
 moved to "17 years and 364 days" and left to come of age tomorrow. The band "today" is read from a readable date as of
 today, or, without one, the stricter of the stored band and the typed age. A row with no age, or none that can be
 read, takes the strictest of what its linked records say: the student profile, the profiles linked to the accounts it
-names, and those accounts' own age (lead's review), so "Save age" cannot set a known minor's row to adult.
+names, and those accounts' own age (lead's review), so "Save Age" cannot set a known minor's row to adult.
 Toward more protection is always the barn's. Within a band, a date is refused only when its next boundary is within a
 year AND earlier than the old date's (a minor corrected younger stays the barn's); with no old date, any boundary
 within a year is refused. On a first recording an age alone within the linked records' band is the barn's (the true
@@ -895,20 +895,20 @@ async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, 
     summary = f"{who} corrected the age on {name}'s rider record" + (f" at {barn_name}." if by_support else ".")
     # Lead's review: true when another record the age readers consult still holds a different age.
     cautious = (f"EquineSync support corrected the date of birth on {name}'s rider record at {barn_name}. Another "
-                f"record still holds a different age, so guardian access hasn't changed yet.")
+                f"record still holds a different age, so messages to them still copy you for now.")
     if unfinished:
         # No other record is known to hold it: the step itself stopped. The sweep that finishes it tells them then, and
         # only runs with adulthood on.
         from core import adulthood
         cautious = (f"EquineSync support corrected the date of birth on {name}'s rider record at {barn_name}. The change "
-                    "isn't finished yet." + (" We'll tell you if your guardian access ends." if adulthood.enabled() else ""))
+                    "isn't finished yet." + (" We'll tell you when it is." if adulthood.enabled() else ""))
     ends = None
     if band and to_adult:
-        from core import adulthood
-        # As support's account route says it (lead's review of #1512), and only to a guardian whose link this
-        # correction's own step ended (the reviewer on #1512, B1), whatever the read after the step said (SF-1).
-        ends = summary + (f" {name} is now recorded as 18 or over, so your guardian access ends as it does at 18"
-                          + (", unless you chose to continue for billing or horse care." if adulthood.enabled() else "."))
+        # As support's account route says it (lead's review of #1512), and only to a guardian this correction's own
+        # step made the rider an adult for (the reviewer on #1512, B1), whatever the read after the step said (SF-1).
+        # Since 21 December 2026 (#1672) nothing ends at 18 but the guardian's copy of messages.
+        ends = summary + (f" {name} is now recorded as 18 or over, so messages to them no longer copy you. Your "
+                          "guardian access doesn't end at 18.")
     if by_support and disagree:
         summary = cautious
     elif band and to_adult:

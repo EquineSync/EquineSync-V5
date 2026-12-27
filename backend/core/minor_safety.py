@@ -364,29 +364,10 @@ def account_creation_decision(minor_status: Any) -> Dict[str, str]:
 
 
 async def release_adult_guardian_links(db, student: Dict[str, Any]) -> int:
-    """Founder decision, 6 Sep 2026: a minor's account is released from guardian
-    oversight once they turn 18 -- revoke any still-active guardian_links for a
-    student profile whose current age resolves to adult.
-
-    Lazy/idempotent by design (mirrors the existing `resolve_barn_id`
-    "missing => primary" and `email_verified` "missing => verified" patterns
-    in this codebase): safe to call on every read of a student profile rather
-    than needing a scheduled job. Returns the number of links revoked.
-    """
-    from core import adulthood  # local: adulthood imports this module
-    if adulthood.enabled() and await adulthood.case_in_progress(db, student.get("id")):
-        return 0  # FF-04-R013: an open adulthood case ends or continues these links
-    if minor_status_for_student(student) != MINOR_STATUS_ADULT:
-        return 0
-    student_id = student.get("id")
-    if not student_id:
-        return 0
-    now = datetime.now(timezone.utc).isoformat()
-    result = await db[GUARDIAN_LINK_COLLECTION].update_many(
-        {"student_profile_id": student_id, "status": GUARDIAN_LINK_ACTIVE},
-        {"$set": {"status": GUARDIAN_LINK_REVOKED, "revoked_at": now, "revoked_reason": "minor_reached_18"}},
-    )
-    return getattr(result, "modified_count", 0) or 0
+    """Ends no guardian link, and returns 0. Product decision, 21 December 2026 (#1672): turning 18 doesn't end a
+    guardian's access, so the lazy release the founder's 6 Sep 2026 decision put on every read of a student profile
+    no longer revokes anything. Kept so its callers (a profile read, a date-of-birth correction) need no change."""
+    return 0
 
 
 def active_guardian_links(guardian_links: Iterable[Dict[str, Any]]) -> list[Dict[str, Any]]:

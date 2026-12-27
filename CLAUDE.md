@@ -47,7 +47,7 @@ Run the API with `cd backend && uvicorn server:app` (the same start command
 
 Most backend tests need a real, reachable MongoDB, and it must be a replica
 set: many writes run in a transaction (dozens of backend modules use one),
-and a standalone server refuses one. Two examples:
+and a standalone server refuses one. Three examples:
 
 - A send with files stores its files' claim and the message in one
   transaction (FF-31-R002, `_store_with_attachments` in
@@ -55,6 +55,12 @@ and a standalone server refuses one. Two examples:
   and stores nothing. Its transaction tests are skipped locally, but other
   tests that send a file fail outright (for example
   `backend/tests/test_tasks_comms_e4.py:129-130` expects 200).
+- Every send with a command key (a `request_id`), with files or without,
+  stores its message and completes its send command in that same transaction
+  (FF-31-R012 PR 2, `compose_message` in
+  `backend/core/provider_messaging.py`). On a standalone such a send answers
+  503 (`message_not_sent`), stores nothing and is declined. A send without a
+  request id and without files still stores with a plain insert.
 - A session refresh spends the old refresh token and stores its successor in
   one transaction (`rotate_refresh_token` in `backend/auth_security.py`). On a
   standalone `POST /api/auth/refresh` answers 503 ("Could not confirm the
@@ -117,40 +123,59 @@ locally when MongoDB is unreachable, but fail the whole run in CI
 
 ### Known-failure gate
 
-CI does not fail the backend job on pytest's exit code. It runs the full
-non-live suite, then `backend/tests/ci_known_failure_gate.py` compares the
-JUnit output against the reviewed baseline in
-`backend/tests/ci_known_failure_baseline.json`. Known failures may remain;
-new failures, new errors, reduced collection, or inventory drift fail the job.
+CI does not fail the backend job on pytest's exit code. It runs the non-live
+suite in eight shards (`backend/scripts/ci_shards.py split`), merges their
+reports (`ci_shards.py merge`, which refuses a missing shard), then
+`backend/tests/ci_known_failure_gate.py` compares the result against the
+reviewed baseline in `backend/tests/ci_known_failure_baseline.json`. The job
+fails on a failure or error in a node the baseline doesn't list, on lower
+collection counts, on a larger live allowlist, on more skipped tests than the
+baseline records, or when the JUnit and pytest totals disagree (`evaluate` in
+the gate script). The gate is skipped on draft pull requests (job
+`backend-tests` in `.github/workflows/ci.yml`). A shard cancelled by a newer
+push leaves its report missing, so that run's gate fails without any test
+having failed.
 
-The gate has five required arguments (`--baseline`, `--junit`,
-`--collect-log`, `--live-collect-log`, `--not-live-collect-log`);
-`--pytest-exit-code-file` and `--summary-output` are optional. To reproduce
-CI's evaluation locally, produce the same inputs CI does, then run the gate:
+The gate has six required arguments (`--baseline`, `--junit`,
+`--collect-log`, `--live-collect-log`, `--not-live-collect-log`,
+`--pytest-output`); `--pytest-exit-code-file` and `--summary-output` are
+optional. `--pytest-output` is pytest's terminal output, and its last line
+must be pytest's final summary line. To reproduce CI's evaluation locally,
+produce the same inputs CI does, then run the gate:
 
 ```bash
 python -m pytest backend/tests --collect-only -q 2>&1 | tee collect.log
 python -m pytest backend/tests -m live --collect-only -q 2>&1 | tee live-collect.txt
 python -m pytest backend/tests -m "not live" --collect-only -q 2>&1 | tee not-live-collect.txt
-python -m pytest backend/tests -m "not live" --junitxml=junit-backend.xml -rf -q
+python -m pytest backend/tests -m "not live" --junitxml=junit-backend.xml -rf -q 2>&1 | tee pytest-output.txt
 
 python backend/tests/ci_known_failure_gate.py \
   --baseline backend/tests/ci_known_failure_baseline.json \
   --junit junit-backend.xml \
   --collect-log collect.log \
   --live-collect-log live-collect.txt \
-  --not-live-collect-log not-live-collect.txt
+  --not-live-collect-log not-live-collect.txt \
+  --pytest-output pytest-output.txt
 ```
 
-**The baseline is stale.** `ci_known_failure_baseline.json` records
-`baseline_commit` `eebcc2d7784938f2dca1d2254f4ee067743a540c`, generated
-2026-09-01T22:10:17Z (1358 non-live selected, 298 failed, 0 errors). Since
-then `main` has moved on (44 commits as of 2026-09-07, changing 56 files
-under `backend/tests`), and the baseline file has only been adjusted by hand
-(see its `baseline_count_adjustments`). Expect a local gate run to report nodes as
-resolved since baseline or count drift that is not caused by your change.
-The baseline must never be expanded automatically; see the expansion policy
-in the JSON file and in `backend/tests/README.md`.
+**The baseline lists no known failures.** `ci_known_failure_baseline.json`
+was generated 2026-09-01T22:10:17Z at `baseline_commit`
+`eebcc2d7784938f2dca1d2254f4ee067743a540c` with 298 failures, and has since
+been changed only by hand (see its `baseline_count_adjustments`). A cleanup
+on 2026-09-14 took it to zero:
+- 102 nodes that already passed on `main` were removed;
+- 15 were fixed, then removed;
+- the last 141, Build-Next / RF18 / RF19 evidence assertions that need
+  closure packages produced in EquineSync-V4 and never imported into V5,
+  moved to the live allowlist under founder decision FD-2026-09-14-02. They
+  are deselected from CI, not fixed.
+
+Its counts now read 3222 collected, 1892 non-live selected, 1330 live
+deselected, 1892 passed, and 0 failed, errors and skipped. Because the
+baseline records no skipped tests, a local run in which any test skips (for
+example, with MongoDB unreachable or not a replica set) fails the gate even
+when nothing failed. The baseline must never be expanded automatically; see
+the expansion policy in the JSON file and in `backend/tests/README.md`.
 
 ### Sandbox without MongoDB: fixed ~280s startup cost
 

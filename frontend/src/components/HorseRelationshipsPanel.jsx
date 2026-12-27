@@ -46,7 +46,7 @@ export default function HorseRelationshipsPanel({ horseId, showUnavailable = fal
     return (
       <p className="text-sm text-equine-inkMuted" data-testid="horse-relationships-failed">
         This horse&apos;s relationships couldn&apos;t be loaded.{" "}
-        <button type="button" className="underline min-h-[44px]" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+        <button type="button" className="underline min-h-[44px]" onClick={() => setAttempt((n) => n + 1)}>Try Again</button>
       </p>
     );
   }
@@ -65,7 +65,7 @@ export default function HorseRelationshipsPanel({ horseId, showUnavailable = fal
           <ul className="space-y-1.5">
             {rows.map((r, i) => (
               <li key={`${entryId(r)}#${i}`} className="text-sm" data-testid={`horse-relationship-${entryId(r)}`}>
-                <span className="text-equine-ivory">{who(r.person)}</span>
+                <span className="text-equine-ink">{who(r.person)}</span>
                 {" "}<StatusPill tone={STATUS_TONE[r.status] || "neutral"}>{STATUS_LABEL[r.status] || r.status}</StatusPill>
                 <div className="text-sm text-equine-inkMuted">
                   {r.scope?.length ? `${r.scope.join(", ")}. ` : ""}

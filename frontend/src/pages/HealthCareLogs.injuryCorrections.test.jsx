@@ -34,7 +34,7 @@ test.each([undefined, "case-v1"])("Resolve keeps reason and seen time with recor
   expect(api.patch).not.toHaveBeenCalled();
   const card = cardOf("a");
   fireEvent.change(card.querySelector("input"), { target: { value: "Sound at the jog" } });
-  fireEvent.click(screen.getByRole("button", { name: "Resolve case" }));
+  fireEvent.click(screen.getByRole("button", { name: "Resolve Case" }));
   const args = ["/feature-modules/injury-tracking/records/a",
     { data: { status: "resolved" }, reason: "Sound at the jog", seen_updated_at: "2026-11-20T10:00:01Z" }];
   if (version) args.push({ headers: { "If-Match": version, "X-Editor-Request-ID": expect.stringMatching(/^[A-Za-z0-9_-]{6,128}$/) } });

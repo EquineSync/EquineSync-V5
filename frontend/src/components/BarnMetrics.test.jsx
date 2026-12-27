@@ -115,7 +115,7 @@ test("one measure failing leaves the others, and it can be retried", async () =>
   const box = screen.getByTestId(`metric-${TURNOUT}`);
   expect(within(box).getByRole("alert")).toHaveTextContent("This measure could not be loaded.");
   expect(screen.getByTestId("metric-coaching")).toBeInTheDocument();
-  await act(async () => { fireEvent.click(within(box).getByRole("button", { name: "Try again" })); });
+  await act(async () => { fireEvent.click(within(box).getByRole("button", { name: "Try Again" })); });
   expect(screen.getByTestId("metric-turnout")).toBeInTheDocument();
   expect(within(box).queryByRole("alert")).toBeNull();
 });
@@ -172,7 +172,7 @@ test("a measure switched off since the list was read goes away, with no retry th
   wire({ [`/analytics/metrics/${TURNOUT}`]: refused(404) });
   await show();
   expect(screen.queryByTestId(`metric-${TURNOUT}`)).toBeNull();
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
 });
 
 test("a long list starts short and can be opened", async () => {
@@ -184,16 +184,16 @@ test("a long list starts short and can be opened", async () => {
   await show();
   const box = screen.getByTestId("metric-turnout");
   expect(box.querySelectorAll("li")).toHaveLength(8);
-  fireEvent.click(screen.getByRole("button", { name: "Show all 12" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show All 12" }));
   expect(box.querySelectorAll("li")).toHaveLength(12);
-  expect(screen.getByRole("button", { name: "Show fewer" })).toBeInTheDocument();   // the button stays, so focus isn't lost
+  expect(screen.getByRole("button", { name: "Show Fewer" })).toBeInTheDocument();   // the button stays, so focus isn't lost
 });
 
 test("the section has a real heading, and the page's Refresh reads it again", async () => {
   wire();
   const view = render(<BarnMetrics refresh={0} />);
   await act(async () => {});
-  expect(screen.getByRole("region", { name: "Barn measures" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Barn Measures" })).toBeInTheDocument();
   const lists = () => api.get.mock.calls.filter(([url]) => url === "/analytics/metrics").length;
   const before = lists();
   await act(async () => { view.rerender(<BarnMetrics refresh={1} />); });
@@ -204,7 +204,7 @@ test("a failed list can be tried again", async () => {
   let reads = 0;
   wire({ "/analytics/metrics": () => { reads += 1; return reads === 1 ? refused(500) : routes.listed; } });
   await show();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Try again" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Try Again" })); });
   expect(screen.getByTestId("barn-metrics")).toBeInTheDocument();
 });
 

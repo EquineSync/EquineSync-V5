@@ -12,7 +12,10 @@ from core.tenancy import resolve_barn_id
 
 SOURCE_VERSION = 'engine-turnout:v1'
 FIELDS = {'engine_turnout': {'form', 'submission'}}
-FORM_FIELDS = {'engine_turnout': {'mode', 'results', 'determination', 'action', 'reason', 'note'}}
+FORM_FIELDS = {'engine_turnout': {'mode', 'results', 'determination', 'action', 'reason', 'note', 'contact'}}
+# FF-09-R004: a horse held inside, and the manager contacted directly, as the screen keeps them before they are sent.
+RESULT_FIELDS = {'moved', 'gear', 'held', 'heldReason'}
+CONTACT_FIELDS = {'recorded', 'method', 'name', 'at', 'outcome'}
 CATEGORIES = {'turnout_out', 'turnout_in'}
 SOURCE_FIELDS = ('id', 'tenant_id', 'barn_id', 'category', 'title', 'scheduled_at',
                  'linked_horse_ids', 'linked_location_id', 'assignee_user_id',
@@ -62,9 +65,16 @@ def validate_payload(adapter, payload, context=None):
     results = form.get('results', {})
     if not isinstance(results, dict) or len(results) > 500: invalid()
     for horse_id, value in results.items():
-        if not isinstance(horse_id, str) or not isinstance(value, dict) or set(value) - {'moved', 'gear'}: invalid()
-        if 'moved' in value and not isinstance(value['moved'], bool): invalid()
-        if 'gear' in value and (not isinstance(value['gear'], str) or len(value['gear']) > 1500): invalid()
+        if not isinstance(horse_id, str) or not isinstance(value, dict) or set(value) - RESULT_FIELDS: invalid()
+        for flag in ('moved', 'held'):
+            if flag in value and not isinstance(value[flag], bool): invalid()
+        for text in ('gear', 'heldReason'):
+            if text in value and (not isinstance(value[text], str) or len(value[text]) > 1500): invalid()
+    contact = form.get('contact', {})
+    if not isinstance(contact, dict) or set(contact) - CONTACT_FIELDS: invalid()
+    if 'recorded' in contact and not isinstance(contact['recorded'], bool): invalid()
+    for key in CONTACT_FIELDS - {'recorded'}:
+        if key in contact and (not isinstance(contact[key], str) or len(contact[key]) > 1500): invalid()
     command = payload.get('submission')
     if command is not None:
         if not isinstance(command, dict) or set(command) != {'kind', 'state', 'body'} or command['state'] != 'unknown' or command['kind'] not in {'complete', 'skip'}: invalid()
@@ -158,7 +168,10 @@ async def decorate(db, user, tasks):
         'barn_id': barn_id, 'voided': {'$ne': True}},
         {'_id': 0, 'id': 1, 'task_id': 1, 'outcome': 1, 'payload_actual': 1, 'notes': 1,
          'completed_at': 1, 'server_received_at': 1, 'client_completion_id': 1, 'completed_by_user_id': 1,
-         'turnout_record_version': 1, 'turnout_source_version': 1, 'turnout_event_id': 1}).to_list(length=None) if permitted else []
+         'turnout_record_version': 1, 'turnout_source_version': 1, 'turnout_event_id': 1,
+         'turnout_contact': 1}).to_list(length=None) if permitted else []
+    from core import turnout_exceptions  # FF-09-R004: the screen offers "held inside" only while the server checks it
+    offered = turnout_exceptions.enabled()
     grouped = {}
     for completion in completions:
         grouped.setdefault(completion['task_id'], []).append(completion)
@@ -175,6 +188,8 @@ async def decorate(db, user, tasks):
             if task['id'] not in permitted_ids:
                 continue
             task['turnout_source_version'] = source_version(task)
+            if offered:
+                task['turnout_held_offered'] = True
             matches = grouped.get(task['id'], [])
             exact = applied(task, matches) and event_applied(task, matches[0], event_groups.get(matches[0]['id'], []))
             task['execution'] = matches[0] if exact else None

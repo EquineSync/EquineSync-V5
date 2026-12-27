@@ -12,7 +12,15 @@ Decisions come from database facts read and fenced in the caller's
 transaction, never from request or caller assertions. A1 also binds the
 plan to the stored pending operation and admits only W1's own records for
 that barn, horse and meal. Any doubt holds.
+
+Two actions: ``assign``, a new instruction, which only adds records; and
+``change``, a change to one or its end (core/care_hay_change.py), which also
+updates the instruction's selection, its template and its later feedings. An
+update is found again as it was planned, touches only its own closed set of
+fields, and is listed in the proof with a digest of what it replaced. A
+change also needs the direct path of core/care_hay_change_paths.
 """
+import hashlib
 import os
 from copy import deepcopy
 from types import MappingProxyType
@@ -26,10 +34,12 @@ from core.tenancy import resolve_barn_id
 
 ENV = "CARE_W1_AUTHORITY"
 VERSION = "care-w1-authority-v1"
-ADAPTER, ACTION = "care_hay_assignment", "assign"
+ADAPTER, ACTION, CHANGE = "care_hay_assignment", "assign", "change"
 PROOFS = "care_assignment_proofs"
 MARKER = "care_instruction_binding_id"
 AUDIT_ACTION = "care.hay_assignment.created"
+CHANGED, ENDED = "care.hay_assignment.changed", "care.hay_assignment.ended"
+_AUDIT_ACTIONS = {ACTION: frozenset({AUDIT_ACTION}), CHANGE: frozenset({CHANGED, ENDED})}
 _KEY_FIELDS = ("actor_id", "barn_id", "adapter", "action", "request_id")
 _AUTHORITY_FIELDS = ("role", "barn_id", "disabled", "status", "account_status", "role_status", "signup_source")
 _PROVIDER_ROLES = frozenset({"service_provider", "veterinarian", "farrier"})
@@ -38,7 +48,22 @@ _RECORD_KINDS = {
     "care_instruction_bindings": "assignment", "care_instruction_versions": "assignment",
     "care_instruction_selections": "assignment", "task_templates": "assignment", PROOFS: "assignment",
     "tasks": "task", "task_events": "event", "audit_log": "audit",
+    # The owner-side notice the saved version owes (core/care_hay_notices), staged with it so it is never lost.
+    "care_hay_owner_notices": "notice",
 }
+# A change adds no second binding, selection or template: those three it updates or leaves.
+_INSERTS = {ACTION: frozenset(_RECORD_KINDS), CHANGE: frozenset(_RECORD_KINDS) - {
+    "care_instruction_bindings", "care_instruction_selections", "task_templates"}}
+# Every field an update may change, and the proof's word for each kind of it.
+_UPDATE_FIELDS = {
+    "care_instruction_selections": frozenset({"intervals"}),
+    "task_templates": frozenset({"materialized_until", "instruction_version_id", "updated_at"}),
+    "tasks": frozenset({"status", "cancel_reason", "superseded_by_version_id", "updated_at", "instruction_version_id",
+                        "payload", "window_start", "window_end",
+                        "linked_horse_ids"}),   # to the horse its template is on, and no other: a merge can leave it behind
+}
+_TASK_UPDATES = {("scheduled", "scheduled"): "update", ("scheduled", "cancelled"): "cancel",
+                 ("cancelled", "scheduled"): "reopen"}
 _DECISION_FIELDS = frozenset({"contract", "policy", "action", "operation", "fingerprint", "t_auth"})
 
 
@@ -106,6 +131,25 @@ async def _authorize(db, *, actor_id, plan, t_auth, session):
     row = await _one(db, "users", actor_id, _AUTHORITY_FIELDS, session)
     if not _is_current_lead(row, plan["operation"][1]):
         _deny("authority_lost_before_commit")
+    operation = plan["expected_postimage"].get("operation_scope")   # a receipt read (R1) has none: it changes nothing
+    if operation is not None and plan["operation"][3] == CHANGE:
+        await _require_direct(db, row, plan["operation"][1], operation["context"]["subject_id"], session)
+
+
+async def _require_direct(db, row, barn_id, horse_id, session):
+    from core import care_hay_change_paths as paths
+    if await paths.path_for(db, row, barn_id, {"id": horse_id}, session=session) != paths.DIRECT:
+        _deny("owner_approval_needed")
+
+
+async def _fence_direct(db, actor_id, barn_id, horse_id, session):
+    # The owner side's standing authority stays write-locked to the commit, so a choice made meanwhile orders after
+    # this save or refuses it. Not for a trainer, whose path does not read it.
+    from core import barn_scope, turnout_approvals
+    row = await _one(db, "users", actor_id, _AUTHORITY_FIELDS, session)
+    if barn_scope.role_of(row) in barn_scope.BARN_MANAGEMENT_ROLES:
+        await turnout_approvals.lock_authority(db, barn_id, horse_id, session)
+    await _require_direct(db, row, barn_id, horse_id, session)
 
 
 async def _stored_operation(db, locator, session, fingerprint=None):
@@ -118,9 +162,10 @@ async def _stored_operation(db, locator, session, fingerprint=None):
     return found
 
 
-def _record_in_scope(collection, row, *, actor_id, barn_id, horse_id, meal_id):
+def _record_in_scope(collection, row, *, action, actor_id, barn_id, horse_id, meal_id):
     kind = _RECORD_KINDS.get(collection)
-    if kind is None or type(row) is not dict or type(row.get("_id")) is not str or row.get("barn_id") != barn_id:
+    if (kind is None or collection not in _INSERTS[action] or type(row) is not dict or type(row.get("_id")) is not str
+            or row.get("barn_id") != barn_id):
         return False
     if kind == "assignment":
         return row.get("horse_id") == horse_id and row.get("feed_template_id") == meal_id
@@ -128,33 +173,132 @@ def _record_in_scope(collection, row, *, actor_id, barn_id, horse_id, meal_id):
         return row.get("linked_horse_ids") == [horse_id]
     if kind == "event":
         return row.get("subject_horse_ids") == [horse_id]
-    return (row.get("action") == AUDIT_ACTION and row.get("resource_type") == "horse"
+    if kind == "notice":
+        return (row.get("horse_id") == horse_id and row.get("actor_id") == actor_id and row.get("state") == "owed"
+                and not row.get("told") and row.get("id") == row["_id"])
+    return (row.get("action") in _AUDIT_ACTIONS[action] and row.get("resource_type") == "horse"
             and row.get("resource_id") == horse_id and row.get("actor_user_id") == actor_id)
 
 
+def _update_in_scope(collection, pre, post, *, barn_id, horse_id, meal_id):
+    """One update of this instruction's own rows. By its binding and not by horse for the selection: a merge moves the
+    template and its feedings to the kept horse, and the records keep the horse they were saved for."""
+    fields = _UPDATE_FIELDS.get(collection)
+    if (fields is None or type(pre) is not dict or type(post) is not dict or type(pre.get("_id")) is not str
+            or post.get("_id") != pre["_id"] or pre.get("barn_id") != barn_id or type(pre.get(MARKER)) is not str):
+        return False
+    how = _TASK_UPDATES.get((pre.get("status"), post.get("status"))) if collection == "tasks" else None
+    if how == "reopen" and post.get("assignee_user_id") is None:
+        fields = fields | {"assignee_user_id"}   # taken off a feeding that comes back; never given to anyone
+    changed = _changed(pre, post)
+    if not changed or changed - fields:
+        return False
+    if collection == "task_templates":
+        return pre.get("feed_horse_id") == horse_id and pre.get("feed_template_id") == meal_id
+    if collection == "tasks":
+        from core.care_hay_change import OURS
+        return (how is not None and post.get("linked_horse_ids") == [horse_id]
+                and (how != "reopen" or pre.get("cancel_reason") in OURS))
+    return type(pre.get("intervals")) is list and type(post.get("intervals")) is list
+
+
+def _changed(pre, post):
+    return {k for k in pre.keys() | post.keys() if (k in pre) != (k in post) or _strict(pre[k]) != _strict(post[k])}
+
+
+def _interval_versions(row):
+    return {i.get("version_id") if type(i) is dict else None for i in row["intervals"]}
+
+
+def _named_versions(collection, pre, post):
+    """The version ids this record newly names: each must be one the same save stages."""
+    if collection == "care_instruction_selections" and pre is not None:
+        return _interval_versions(post) - _interval_versions(pre)
+    fields = {"tasks": ("instruction_version_id", "superseded_by_version_id"),
+              "task_templates": ("instruction_version_id",), "care_hay_owner_notices": ("version_id",)}
+    named = {post.get(field) for field in fields.get(collection, ()) if pre is None or pre.get(field) != post.get(field)}
+    payload = post.get("payload") if collection == "tasks" else None
+    if type(payload) is dict and (pre is None or _strict(pre.get("payload")) != _strict(payload)):
+        named.add(payload.get("instruction_version_id"))
+    return named - {None}
+
+
 def _scoped_records(post, *, operation, actor_id, barn_id, horse_id, meal_id):
+    """The proof of one save whose every record is this assignment's own: ("insert", collection, row) or
+    ("update", collection, row as it was, row as it will be)."""
     records = post.get("records") if type(post) is dict else None
     if type(records) is not list or not records:
         _deny("unbound_staged_invariant")
-    markers, proofs = set(), []
+    action = operation["receipt_key"]["action"]
+    markers, proofs, notices, audits, staged, named, updates = set(), [], [], [], {}, set(), []
     for entry in records:
-        if type(entry) not in {tuple, list} or len(entry) != 2:
+        if type(entry) not in {tuple, list} or (entry[0] if entry else None, len(entry)) not in {("insert", 3), ("update", 4)}:
             _deny("unbound_staged_invariant")
-        collection, row = entry
-        if not _record_in_scope(collection, row, actor_id=actor_id, barn_id=barn_id,
-                                horse_id=horse_id, meal_id=meal_id):
+        op, collection, *rows = entry
+        pre, row = (None, rows[0]) if op == "insert" else rows
+        in_scope = (_record_in_scope(collection, row, action=action, actor_id=actor_id, barn_id=barn_id,
+                                     horse_id=horse_id, meal_id=meal_id) if op == "insert" else
+                    action == CHANGE and _update_in_scope(collection, pre, row, barn_id=barn_id, horse_id=horse_id,
+                                                          meal_id=meal_id))
+        if not in_scope:
             _deny("staged_record_out_of_scope")
         if MARKER in row:
             markers.add(row[MARKER])
-        if collection == PROOFS:
+        named |= _named_versions(collection, pre, row)
+        if op == "update":
+            updates.append((collection, pre, row))
+        elif collection == PROOFS:
             proofs.append(row)
+        elif collection == "care_instruction_versions":
+            staged[row["_id"]] = row
+        elif _RECORD_KINDS[collection] == "notice":
+            notices.append(row)
+        elif _RECORD_KINDS[collection] == "audit":
+            audits.append(row)
+    # At most one owed notice, this save's own, and no version named that this same save does not stage.
+    if len(notices) > 1 or any(n["_id"] != post.get("receipt_id") for n in notices) or named - staged.keys():
+        _deny("staged_record_out_of_scope")
     proof = proofs[0] if len(proofs) == 1 else None
     if (len(markers) != 1 or type(next(iter(markers))) is not str or proof is None
             or proof.get(MARKER) not in markers or "authorization" not in proof or proof["authorization"] is not None
             or _strict(proof.get("operation")) != _strict(operation)
             or type(post.get("projection")) is not dict or _strict(proof.get("result")) != _strict(post["projection"])):
         _deny("unbound_assignment_proof")
+    if action == CHANGE:
+        _whole_change(updates, proof=proof, staged=staged, notices=notices, audits=audits)
     return proof
+
+
+def _only_cut(pre, post, staged, notice):
+    """Whether each version keeps the days it had before this one starts, and no others, then the new version its own."""
+    new = [{"from": v.get("effective_from"), "until": v.get("effective_until"), "version_id": v["_id"]}
+           for v in staged.values()]
+    start = notice.get("effective_from")
+    try:
+        left = [{**i, "until": min(i["until"], start)} for i in pre if i["from"] < start]
+    except (KeyError, TypeError):
+        return False
+    return (not new or new[0]["from"] == start) and _strict(post) == _strict(left + new)
+
+
+def _whole_change(updates, *, proof, staged, notices, audits):
+    """One change, whole: its selection and template, each once, only that template's feedings, one version or none for
+    an end, and a proof that lists every row it updated with a digest of the row it replaced."""
+    by = {c: [(pre, row) for collection, pre, row in updates if collection == c] for c in _UPDATE_FIELDS}
+    if (len(by["care_instruction_selections"]) != 1 or len(by["task_templates"]) != 1 or len(staged) > 1
+            or [a["action"] for a in audits] != [CHANGED if staged else ENDED] or len(notices) != 1
+            or any(pre.get("template_id") != by["task_templates"][0][0].get("id") for pre, _ in by["tasks"])
+            or not _only_cut(*(row["intervals"] for row in by["care_instruction_selections"][0]), staged, notices[0])):
+        _deny("staged_record_out_of_scope")
+    before = _interval_versions(by["care_instruction_selections"][0][0])
+    if notices[0].get("version_id") not in (staged or {None}) or notices[0].get("before_version_id") not in before - {None}:
+        _deny("staged_record_out_of_scope")
+    how = {"care_instruction_selections": lambda pre, row: "cut", "task_templates": lambda pre, row: "template",
+           "tasks": lambda pre, row: _TASK_UPDATES[(pre["status"], row["status"])]}
+    listed = [{"collection": c, "id": pre["_id"], "was": hashlib.sha256(bson.encode(pre)).hexdigest(),
+               "how": how[c](pre, row)} for c, pre, row in updates]
+    if _strict(proof.get("updated")) != _strict(listed):
+        _deny("unbound_assignment_proof")
 
 
 def _plan_scope(plan):
@@ -168,8 +312,8 @@ async def _a1_prepare(db, *, attempt, actor_id, binding, expected, session):
         _deny("unbound_binding")
     operation, source = binding["operation"], binding["source"]
     key = operation.get("receipt_key") if type(operation) is dict else None
-    if type(key) is not dict or key.get("adapter") != ADAPTER or key.get("action") != ACTION:
-        # A1 is global; anything other than the W1 assignment holds.
+    if type(key) is not dict or key.get("adapter") != ADAPTER or key.get("action") not in _INSERTS:
+        # A1 is global; anything other than the W1 assignment and its change holds.
         _deny("operation_unsupported")
     identity = _operation_tuple(key)
     barn_id, horse_id = key["barn_id"], (operation.get("context") or {}).get("subject_id")
@@ -189,7 +333,13 @@ async def _a1_prepare(db, *, attempt, actor_id, binding, expected, session):
         _deny("unbound_staged_invariant")
     _scoped_records(post, operation=operation, actor_id=actor_id, barn_id=barn_id,
                     horse_id=horse_id, meal_id=source["meal_id"])
+    for op, collection, *rows in post["records"]:
+        if op == "update" and not _same_stored(
+                await db[collection].find_one({"_id": rows[0]["_id"]}, session=session), rows[0]):
+            _deny("updated_record_changed")
     await _guard_lead(db, attempt, actor_id, barn_id, session)
+    if key["action"] == CHANGE:
+        await _fence_direct(db, actor_id, barn_id, horse_id, session)
     for collection, logical_id in (("horses", horse_id), ("feed_templates", source["meal_id"])):
         row = await _one(db, collection, logical_id, ("barn_id",), session)
         if row.get("barn_id") != barn_id:
@@ -213,9 +363,9 @@ async def _a1_verify_staged(db, *, plan, staged, session):
         _deny("staged_invariant_mismatch")
     _scoped_records(post, operation=operation, actor_id=key["actor_id"], barn_id=key["barn_id"],
                     horse_id=operation["context"]["subject_id"], meal_id=post["meal_id"])
-    for collection, row in post["records"]:
-        found = await db[collection].find_one({"_id": row["_id"]}, session=session)
-        if not _same_stored(found, row):
+    for _, collection, *rows in post["records"]:
+        found = await db[collection].find_one({"_id": rows[-1]["_id"]}, session=session)
+        if not _same_stored(found, rows[-1]):
             _deny("staged_record_mismatch")
     return deepcopy(post["projection"])
 
@@ -238,14 +388,14 @@ async def _r1_prepare(db, *, attempt, actor_id, binding, expected, session):
     if type(binding) is not dict or set(binding) != {"locator", "principal"} or expected is not None:
         _deny("unbound_binding")
     locator = binding["locator"]
-    if type(locator) is not dict or locator.get("adapter") != ADAPTER or locator.get("action") != ACTION:
+    if type(locator) is not dict or locator.get("adapter") != ADAPTER or locator.get("action") not in _INSERTS:
         _deny("operation_unsupported")
     barn_id = locator.get("barn_id")
     _home_principal(binding["principal"], actor_id, barn_id)
     scope = (await _stored_operation(db, locator, session))["scope"]
     key = scope.get("receipt_key") if type(scope) is dict else None
     identity = _operation_tuple(key)
-    if identity[1] != barn_id or key.get("_id") != locator.get("_id") or identity[2:4] != (ADAPTER, ACTION):
+    if identity[1] != barn_id or key.get("_id") != locator.get("_id") or identity[2:4] != (ADAPTER, locator["action"]):
         _deny("operation_unsupported")
     await _guard_lead(db, attempt, actor_id, barn_id, session)
     # The original actor stays in the operation; the reader is guarded above.
