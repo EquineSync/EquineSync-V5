@@ -247,17 +247,15 @@ async def can_act(db, barn_id: str, horse: Optional[Mapping[str, Any]], tasks: I
     """The people these feedings were given to who can still be given one: a current account, held by someone who is
     staff at this barn now, whom the horse's owner has not removed. The first two are a reassignment's own rule."""
     from core.facility_maintenance import barn_principals
-    from core.horse_ledger_grants import REMOVED_FIELD
-    from core.leasee_grants import is_owner_of
+    from core.horse_ledger_grants import is_removed_custodian
     from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
 
     people = {t["assignee_user_id"] for t in tasks if isinstance(t.get("assignee_user_id"), str)}
     if not people or not horse:
         return set()
     here = await barn_principals(db, barn_id, sorted(people), session=session)
-    removed = horse.get(REMOVED_FIELD) or []
     return {person for person, member in here.items() if member["role"] in STAFF_ASSIGNMENT_TARGET_ROLES
-            and (person not in removed or is_owner_of({"id": person}, horse))}
+            and not is_removed_custodian({"id": person}, dict(horse))}
 
 
 async def read_state(db, *, barn_id: str, horse_id: str, meal_id: str, since: str, wanted: Iterable[str],
