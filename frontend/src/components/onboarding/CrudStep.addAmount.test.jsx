@@ -254,3 +254,31 @@ test("the amount fields are named by their meal's row, so a screen reader says w
   expect(within(group).getByTestId("feed_templates-amount-hay_lbs")).toBeInTheDocument();
   expect(within(group).getByTestId("feed_templates-amount-grain_lbs")).toBeInTheDocument();
 });
+
+test("a check on this screen leaves focus in the field being typed in", async () => {
+  rows = [MISSING_BOTH];
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  const grain = screen.getByTestId("feed_templates-amount-grain_lbs");
+  change("feed_templates-amount-grain_lbs", "lots");
+  grain.focus();
+  fireEvent.submit(screen.getByTestId("feed_templates-amount-form-f1"));
+  expect(await form().findByRole("alert")).toHaveTextContent("Grain (lbs) must be a number");
+  expect(grain).toHaveFocus();
+  expect(api.put).not.toHaveBeenCalled();
+});
+
+test("after a refusal, the form takes the amount another save is now carrying to the meal", async () => {
+  rows = [{ ...MISSING_BOTH, grain_lbs: 3 }];
+  api.put.mockImplementation(() => {
+    rows = [{ ...MISSING_BOTH, grain_lbs: 3, amount_fill_pending: { hay_lbs: 6 } }];   // another save is carrying 6
+    return Promise.reject({ response: { status: 409, data: { detail: STALE } } });
+  });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  change("feed_templates-amount-hay_lbs", "5");
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  expect(await form().findByRole("alert")).toHaveTextContent(STALE);
+  await waitFor(() => expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveValue("6"));
+  expect(toast.error).not.toHaveBeenCalled();
+});

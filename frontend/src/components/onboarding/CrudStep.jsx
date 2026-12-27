@@ -112,6 +112,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
   const [amountBusy, setAmountBusy] = useState(false);
   const amountGate = useRef(false);
   const amountFormRef = useRef(null);
+  const amountRefocus = useRef(false);   // set by a refusal from the server, while the form was disabled
   const amountReturn = useRef(null);
   const editor = useOperationalRecovery({ adapter: "onboarding_crud", subjectId: kind, action: kind,
     form, setForm, emptyForm: {}, label: cfg.desc, enabled: kind !== "schedules",
@@ -134,8 +135,12 @@ const CrudStep = ({ kind, onAnyChange }) => {
     const to = back?.map(id => document.querySelector(`[data-testid="${id}"]`)).find(Boolean);
     to?.focus();
   }, [amountFor]);
+  // After the server refuses a save, the form, disabled while it saved, gives focus back to its first field. A check on
+  // this screen leaves focus where the person is typing.
   useEffect(() => {
-    if (amountFor && amountError && !amountBusy) amountFormRef.current?.querySelector("input")?.focus();
+    if (!amountFor || !amountError || amountBusy || !amountRefocus.current) return;
+    amountRefocus.current = false;
+    amountFormRef.current?.querySelector("input")?.focus();
   }, [amountFor, amountError, amountBusy]);
   const updateForm = (k, v) => { setForm(current => ({ ...current, [k]: v })); onAnyChange?.(); };
   const submit = async (e) => {
@@ -164,10 +169,14 @@ const CrudStep = ({ kind, onAnyChange }) => {
     catch { if (current()) editor.setError("Deletion could not be confirmed. Refresh the list before trying again."); }
     finally { if (current()) deleteGate.current = false; }
   };
-  const openAmount = (it) => {
+  // The amounts a save that stopped part way is carrying to this meal: the only ones it may take until that save finishes.
+  const carriedAmounts = (it) => {
     const carried = it[AMOUNT_FILL] || {};
+    return Object.fromEntries(cfg.amounts(it).filter(([key]) => carried[key] != null).map(([key]) => [key, String(carried[key])]));
+  };
+  const openAmount = (it) => {
     setAmountFor(it.id); setAmountError("");
-    setAmountForm(Object.fromEntries(cfg.amounts(it).filter(([key]) => carried[key] != null).map(([key]) => [key, String(carried[key])])));
+    setAmountForm(carriedAmounts(it));
   };
   const closeAmount = (it) => { amountReturn.current = [`${kind}-add-amount-${it.id}`, `${kind}-remove-${it.id}`]; setAmountFor(null); };
   const amountReady = (it) => cfg.amounts(it).some(([key]) => String(amountForm[key] ?? "").trim());
@@ -194,11 +203,12 @@ const CrudStep = ({ kind, onAnyChange }) => {
     } catch (failure) {   // saving the same amount again is safe: it finishes a save that stopped part way
       if (!current()) return;
       const message = amountFailure(failure);
-      setAmountError(message);
+      amountRefocus.current = true; setAmountError(message);
       if (failure?.response?.status === 409) {   // the meal changed: the list shows it as it is now
         const list = await load();               // a list that could not be read keeps the form and what was typed
         const now = list?.find?.(row => row.id === it.id);
         if (current() && list && !(now && cfg.amounts(now).length)) { closeAmount(it); toast.error(message); }
+        else if (current() && now?.[AMOUNT_FILL]) setAmountForm(typed => ({ ...typed, ...carriedAmounts(now) }));   // another save's amount
       }
     } finally { if (current()) { amountGate.current = false; setAmountBusy(false); } }
   };

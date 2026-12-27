@@ -361,7 +361,6 @@ async def _take_amount_added_meanwhile(db, *, barn_id: str, feed_template: Dict[
     written: an amount a save is carrying, or one the meal took since the switch read it, reaches this horse's
     template and feedings as the save gives it to the others. The save marks the meal before it reads the meal's
     horses, so whichever of the two writes second sees what the other wrote."""
-    from core.onboarding_commands import FieldConflict
     meal = await db.feed_templates.find_one({"barn_id": barn_id, "id": feed_template["id"]}, {"_id": 0})
     if not meal:
         return
@@ -371,19 +370,29 @@ async def _take_amount_added_meanwhile(db, *, barn_id: str, feed_template: Dict[
                and (f in pending or (set_amount(feed_template.get(f)) is None and set_amount(meal.get(f)) is not None))}
     if not amounts:
         return
-    key = {"id": task_template_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id}
+    row = await db.task_templates.find_one(
+        {"id": task_template_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id}, {"_id": 0})
+    if row:
+        await _fill_horse_as_it_is(db, row, meal=meal, amounts=amounts, barn_id=barn_id,
+                                   progress={"task_templates_updated": 0, "feedings_filled": 0})
+
+
+async def _fill_horse_as_it_is(db, row: Dict[str, Any], *, barn_id: str, **fill: Any) -> None:
+    """`_fill_horse`, reading the horse's template again when another write reached it after it was read, so the next
+    try fills it as it is now: a person's change is kept, and one a care instruction took is left as it is. A third
+    miss is refused as changed, and saving again finishes the rest."""
+    from core.onboarding_commands import FieldConflict
+    key = {"id": row["id"], "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id}
     for attempt in range(3):
-        row = await db.task_templates.find_one(key, {"_id": 0})
-        if not row:
-            return
         try:
-            await _fill_horse(db, row, meal=meal, amounts=amounts, barn_id=barn_id,
-                              progress={"task_templates_updated": 0, "feedings_filled": 0})
+            await _fill_horse(db, row, barn_id=barn_id, **fill)
             return
         except FieldConflict:
             if attempt == 2:
                 raise
-            # another write reached this template since it was read here: read it again
+            row = await db.task_templates.find_one(key, {"_id": 0})
+            if not row:
+                return
 
 
 async def add_meal_amounts(db, *, barn_id: str, feed_template_id: str, amounts: Dict[str, float],
@@ -443,7 +452,7 @@ async def add_meal_amounts(db, *, barn_id: str, feed_template_id: str, amounts: 
             break
         for row in rows:
             seen.add(row["id"])
-            await _fill_horse(db, row, meal=meal, amounts=amounts, barn_id=barn_id, progress=progress)
+            await _fill_horse_as_it_is(db, row, meal=meal, amounts=amounts, barn_id=barn_id, progress=progress)
     if claim:
         # Last, the meal takes its amounts and the mark is cleared of them (another save's amounts stay marked).
         rest = {f: v for f, v in carrying.items() if f not in claim}
@@ -474,27 +483,25 @@ async def _fill_horse(db, row: Dict[str, Any], *, meal: Dict[str, Any], amounts:
     filled = {f: v for f, v in amounts.items()
               if payload.get(_type_of(f)) == meal.get(_type_of(f)) and set_amount(payload.get(f)) is None}
     current = row
-    bumped = None                           # (revision before, revision after) when this write made a new revision
+    revisions = care_recurrence.enabled()
     if filled:
         after = {**payload, **filled}
         changes: Dict[str, Any] = {"payload_defaults": after, "updated_at": iso(now_utc())}
         if row.get("description") in {ration_text(payload) or None, _text_before_27_dec(payload) or None}:
             changes["description"] = ration_text(after) or None   # a description a person wrote is kept
         op: Dict[str, Any] = {"$set": changes}
-        if care_recurrence.enabled():
+        if revisions:
             op["$inc"] = {"revision": 1}    # FF-21-R002: each edit is a new revision, as update_template
         written = await db.task_templates.update_one(
             {**key, "payload_defaults": row.get("payload_defaults"), "description": row.get("description"),
              "care_instruction_binding_id": {"$exists": False}}, op)
         if written.matched_count != 1:
-            raise FieldConflict()           # changed since it was read: saving again finishes the rest
+            raise FieldConflict()           # changed since it was read: `_fill_horse_as_it_is` reads it again
         progress["task_templates_updated"] += 1
         current = await db.task_templates.find_one(key, {"_id": 0})
-        if care_recurrence.enabled():
-            bumped = (int(row.get("revision") or 0), int(current.get("revision") or 0))
-    if not current.get("active"):
+    if not current or not current.get("active"):
         return                              # switched off: no feedings; switching it on makes them with the amount
-    tpl = current.get("payload_defaults") or {}
+    tpl, revision = current.get("payload_defaults") or {}, int(current.get("revision") or 0)
     now = iso(now_utc())
     for field in amounts:
         kind = _type_of(field)
@@ -507,11 +514,11 @@ async def _fill_horse(db, row: Dict[str, Any], *, meal: Dict[str, Any], amounts:
                    "scheduled_at": {"$gt": now}, f"payload.{kind}": tpl[kind],
                    "$or": [{f"payload.{field}": None}, {f"payload.{field}": {"$lte": 0}}]}
         fill = {f"payload.{field}": tpl[field], "updated_at": now}
-        if bumped:
-            # Made from the revision before this write, it now matches this one, as a feeding made again would. One
-            # kept from an earlier revision (moved on its own) keeps saying so.
-            done = await db.tasks.update_many({**lacking, care_recurrence.REVISION_FIELD: bumped[0]},
-                                              {"$set": {**fill, care_recurrence.REVISION_FIELD: bumped[1]}})
+        if revisions:
+            # Filled, it matches the template as it is now, as a feeding made again would say. One moved on its own
+            # keeps the revision it was moved under.
+            done = await db.tasks.update_many({**lacking, **care_recurrence.replaceable_filter()},
+                                              {"$set": {**fill, care_recurrence.REVISION_FIELD: revision}})
             progress["feedings_filled"] += done.modified_count
         done = await db.tasks.update_many(lacking, {"$set": fill})
         progress["feedings_filled"] += done.modified_count
