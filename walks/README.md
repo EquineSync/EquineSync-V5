@@ -34,14 +34,24 @@ them and nothing else:
   redirected to another path) fails the row, after it was sent. A request a page
   sends as it unloads (a keepalive fetch, a beacon) reaches neither; a guard
   test checks that the app's code sends none.
+- The page opens the site by path only (`/billing`): the runner refuses any
+  other address, so no `javascript:` address runs code in the page out of the
+  guard's sight.
 - The runner's own reads of staging's commits go from Node, not the browser.
   They follow no redirect, and a redirect stops the walk before it signs in.
+
+Each job checks out `walks/` alone, so no file at the repository root reaches
+a run. The config also names its own empty `tsconfig.json`, which Playwright
+would otherwise look for from each file's folder up to the root.
 
 A spec uses only the names and members listed in
 `backend/tests/test_staging_walks_workflow.py`, loads nothing but `lib/walk`,
 and reaches no member by a computed name, so it can't reach Node, the process
-or the browser context's own controls. Those tests catch mistakes and
-plain-sight breaks. They are not a sandbox against someone who can commit to
+or the browser context's own controls. The same tests keep a spec readable
+the way Node reads it: `\n` line ends only, no HTML-like comments, no division
+(so every `/` starts a regex only where Node reads one too) and regexes that
+JavaScript and the test's own regex reader agree on. Those tests catch
+mistakes and plain-sight breaks. They are not a sandbox against someone who can commit to
 main, who could change the tests too; review of every change is that boundary.
 
 The server still writes what it writes for anyone who reads, and the guard
@@ -64,7 +74,8 @@ give row ids (every person's walk of that row), run ids, or `all`.
 One artifact per walk, `walk-row-<row>.<PERSON>`, with:
 
 - `result.json`: the row, its person, each step (id, title, route, pass or
-  fail, screenshot name and sha256), the failure kind if any, the commit the
+  fail, screenshot name and sha256), the failure kind and a short summary if
+  any, the commit the
   workflow ran from, and the commits staging's API and site were on before
   and after the walk (`staging.changed_during_walk` says when staging
   redeployed mid-walk).
@@ -124,15 +135,20 @@ WALK_EVIDENCE_KEY="$(<command that prints the stored key>)" node walks/open-evid
 
    A signed-in row signs in first, as its own step. Each `step` takes a
    screenshot; the first failing step stops the row. Read only: a row that
-   would write on staging is not scripted here.
+   would write on staging is not scripted here. `page.goto` takes a site path
+   written in the spec.
 3. Keep page text out of the spec: check test ids, headings and button
-   labels, not people's names. The spec is public.
+   labels, not people's names. The spec is public, and so is what it puts in
+   `result.json`. A step's id and title, a `WalkFailure`'s message and kind
+   (`data` or `setup`), and an `expect` message are plain text written in the
+   spec (a template may put in only a name looped over plain text), never a
+   value read from the page.
 4. A card that can fail to read shows a failed form ("Unavailable", a
    "Checked" time with an alert). Wait for the card's answer, then refuse the
    failed form: a read that failed must never pass.
 5. The guard tests allow only the names and members they list, typing only
-   into the search box, and no literal or regex that names a control that
-   saves, sends or agrees. A new Playwright call means adding its name to
+   into the search box, and no literal, step title or regex that names a
+   control that saves, sends or agrees. A new Playwright call means adding its name to
    `SPEC_MEMBERS` there, in the same change, where review can see it.
 6. A spec is a file directly in `rows/`. The runner runs nothing else, and any
    other file there fails the digest pin.

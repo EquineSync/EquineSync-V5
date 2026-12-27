@@ -14,6 +14,11 @@ const ONLY_IN_ROWS = new RegExp(`^${ROWS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}
 module.exports = defineConfig({
   testDir: ROWS,
   testMatch: ONLY_IN_ROWS,
+  // One fixed, empty tsconfig for every file. Playwright otherwise looks for a
+  // tsconfig.json or jsconfig.json from each file's folder upward, and one at
+  // the repository root could map Playwright's test package to other code. The file
+  // here also ends that search for the config itself.
+  tsconfig: path.join(__dirname, 'tsconfig.json'),
   workers: 1,
   fullyParallel: false,
   // No retries: a row that passes only on a second try is not a checked row.

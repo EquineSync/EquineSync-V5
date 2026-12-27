@@ -11,12 +11,16 @@ safe:
 - the browser resolves only the staging pair and stops every write but
   signing in and the draft the app opens by itself; the app sends nothing as a
   page unloads, which the guard could not see;
-- only result.json, the sealed evidence and the summary are uploaded;
+- only result.json, the sealed evidence and the summary are uploaded, and the
+  text a spec puts in result.json (step titles, failure messages) is plain
+  text written in the spec, never what a page says;
 - every walk in walks/rows.json has one spec file directly in walks/rows naming
   the same row and person. A spec uses only the names and members listed here,
-  so it cannot reach Node or the browser context past the guard, and names no
-  control that saves, sends or agrees in plain sight.
+  so it cannot reach Node or the browser context past the guard, opens only a
+  site path, and names no control that saves, sends or agrees in plain sight.
 
+Each job checks out walks/ alone, so no file at the repository root (a
+tsconfig.json or jsconfig.json, which Playwright would read) reaches a run.
 The workflow and the runner (everything under walks/ but the specs, rows.json
 and the README) are also pinned by digest: any change to them fails here until
 RUNNER_DIGESTS is updated in the same change, so every such change shows in
@@ -107,24 +111,25 @@ SPEC = re.compile(r"rows/[^/]+\.spec\.js")
 # The commands of the two steps that hold a secret.
 WALK_RUN = 'npx playwright test --config playwright.config.js "rows/${WALK_RUN}.spec.js"'
 SEAL_RUN = 'node seal-evidence.js "results/${WALK_RUN}"'
-CHECKOUT_WITH = {"sparse-checkout": "walks", "persist-credentials": False}
+CHECKOUT_WITH = {"sparse-checkout": "/walks/", "sparse-checkout-cone-mode": False, "persist-credentials": False}
 
 # sha256 of each pinned file. Update an entry in the same change as its file.
 RUNNER_DIGESTS = {
-    ".github/workflows/staging-walks.yml": "2042cddc259c9327c95f948706765355f6291bd6ef37f44dbce2a543b5fa1396",
+    ".github/workflows/staging-walks.yml": "425ef3a3e3952405e5e92eacc6f39912547080117df11b2c3427dfe980af5b81",
     "walks/.gitignore": "ac4b5073208c6e0a8aa9b72cbb9b32c9983ff451747037990f44182978f9ea81",
     "walks/lib/redact.js": "250778d6d1df14d3beb44be664f83e67cb95a8729cb3cad846c6512c078730b4",
     "walks/lib/registry.js": "dd97e31afe917b7bfec864a27671f4bb111ea2fc2e800eebd9b04a61eb729d1a",
     "walks/lib/reporter.js": "8932ea4e90e87e4801ff67aa627fa2a57e7093040228e190fc08bfb86991ff6d",
     "walks/lib/sealed.js": "41e63caaee6153f8b85b3275e7ec5ac1d560e00daea0ccf88fb33b6c4dd04e9b",
     "walks/lib/staging.js": "0d77b71ce1e482e9b1c850afc5aca22af22679e3f8380d98bee7b7463ca9d974",
-    "walks/lib/walk.js": "b48819b37a1b32bd50a5d186936bd7144706a150c9b9b232bf764bd174d8a9e1",
+    "walks/lib/walk.js": "34991638f50870c47fd74a20a8b909e38efa27355a0e638816b122b44dd59a25",
     "walks/list-rows.js": "be424565b9f7f3db2e60cd054eaa2e71519dfdf07a623d1ac06354861b4252e3",
     "walks/open-evidence.js": "30033ee6b828a849be88ae826759b0ef912c791b0e459017f871deada509908d",
     "walks/package-lock.json": "aea7f99aae3ce7f26f99edae6508182bc9531149a2ec6e7129cded4382a034ee",
     "walks/package.json": "3dbfd6bbcd6a8f74befaa1651188baa3c6a075e9b486b11d2f7c0eb3e679f8a3",
-    "walks/playwright.config.js": "6c4556df0a6a05a79e8fd3a06d1ced44822ad02ae686a6e25c4bb47602325ae9",
+    "walks/playwright.config.js": "539568276163bad88134059a32ba64779a04a93b972826659ef3f515a76d17b1",
     "walks/seal-evidence.js": "1ee942eced2ef61ca172b7d7eaab44130f0a749a7b5bb231234457abdcad1b42",
+    "walks/tsconfig.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
     "walks/summarise.js": "200aab38b80497baba079b035b6ac990ea82bad929d5bef8c29524cbb018e9e9",
 }
 
@@ -350,7 +355,23 @@ WRITE_WORDS = {
 _JS_NAME = re.compile(r"[A-Za-z_$][\w$]*")
 _JS_NUMBER = re.compile(r"\d[\d_]*(?:\.\d+)?")
 _JS_PUNCT = re.compile(
+    r">>>=|\*\*=|<<=|>>=|&&=|\|\|=|\?\?=|>>>|\*\*|<<|>>|"
     r"=>|\.\.\.|\?\.|===|!==|[+\-*/%&|^<>!=]=|&&|\|\||\?\?|\+\+|--|[{}()\[\];,.:?+\-*/%<>=!&|^~]"
+)
+# Specs divide nothing, so every / that is not a comment starts a regex. Node
+# reads one too only after these; anywhere else it could read division.
+_REGEX_SAFE_BEFORE = {"", "(", ",", "=", ":", "[", "!", "&&", "||", "??", "?", "{", ";", "=>"}
+# Letters a regex may escape, read alike by JavaScript and by re in _aims_at.
+_REGEX_LETTER_ESCAPES = set("dDwWsSbBnrtfv")
+_REGEX_FLAGS = set("gim")
+_COMPARE = {"==", "===", "!=", "!==", "<=", ">="}
+STEP_ID = re.compile(r"[A-Z]\d+(?:\.\d+)?")
+SITE_PATH = re.compile(r"/(?![/\\])[\w\-./]*")
+FAILURE_KINDS = {"data", "setup"}
+_REQUIRES = (
+    [("name", "const"), ("punct", "{"), ("name", "walk"), ("punct", "}"), ("punct", "=")],
+    [("name", "const"), ("punct", "{"), ("name", "walk"), ("punct", ","), ("name", "WalkFailure"),
+     ("punct", "}"), ("punct", "=")],
 )
 _REGEX_AFTER = {"return", "throw", "of", "in", "typeof", "case", "do", "else", "new", "await"}
 
@@ -498,10 +519,56 @@ def _uses(tokens):
                 yield value, "bare"
 
 
+def _arguments(tokens, open_at):
+    """The arguments of the call whose ( is at open_at, each as its tokens."""
+    close, args, depth, start = _closing(tokens, open_at), [], 0, open_at + 1
+    for k in range(open_at + 1, close):
+        kind, value = tokens[k]
+        if kind == "punct" and value in {"(", "[", "{"}:
+            depth += 1
+        elif kind == "punct" and value in {")", "]", "}"}:
+            depth -= 1
+        elif (kind, value) == ("punct", ",") and depth == 0:
+            args.append(tokens[start:k])
+            start = k + 1
+    args.append(tokens[start:close])
+    return [arg for arg in args if arg]
+
+
+def _loop_names(tokens):
+    """Names bound by for (const name of ['plain', 'text']): a template that
+    puts in only these says nothing a page said."""
+    names = set()
+    for k in range(len(tokens) - 6):
+        if tokens[k:k + 3] == [("name", "for"), ("punct", "("), ("name", "const")] and tokens[k + 4:k + 6] == [
+            ("name", "of"), ("punct", "[")
+        ]:
+            items = tokens[k + 6:_closing(tokens, k + 5)]
+            if all(t[0] == "string" or t == ("punct", ",") for t in items):
+                names.add(tokens[k + 3][1])
+    return names
+
+
+def _plain_text(arg, loop_names):
+    """Whether an argument is text written in the spec: one string, or a
+    template putting in only names from a loop over plain text."""
+    return len(arg) == 1 and (
+        arg[0][0] == "string" or arg[0][0] == "template" and {n.strip() for n in arg[0][1][1]} <= loop_names
+    )
+
+
 def test_specs_use_only_the_listed_names_and_members():
     for spec in _specs():
-        tokens = _js_tokens(spec.read_text(encoding="utf-8"))
+        text = spec.read_bytes().decode("utf-8")  # as written: read_text() would turn \r into \n
+        # Read as Node reads it: \n is the only line end (Node also ends a //
+        # comment at \r, U+2028 and U+2029), with no HTML-like comment or #! line.
+        assert not re.search(r"[\r\u2028\u2029]", text), f"{spec.name} ends a line other than with \\n"
+        assert "<!--" not in text and "-->" not in text and not text.startswith("#!"), (
+            f"{spec.name} has an HTML-like comment or a #! line"
+        )
+        tokens = _js_tokens(text)
         bare_ok = SPEC_KEYWORDS | SPEC_API | _declared(tokens)
+        loop_names = _loop_names(tokens)
         for name, how in _uses(tokens):
             allowed = {"member": SPEC_MEMBERS, "key": SPEC_KEYS | SPEC_API, "bare": bare_ok}[how]
             assert _JS_NAME.fullmatch(name) and name in allowed, f"{spec.name} uses {how} {name!r}"
@@ -516,6 +583,15 @@ def test_specs_use_only_the_listed_names_and_members():
                 )
             if (kind, value) == ("punct", "?."):
                 assert after[0] == "name", f"{spec.name} calls or indexes through ?."
+            # No member set: page.goto = ...
+            if kind == "name" and before[1] in {".", "?."}:
+                assert not (after[0] == "punct" and after[1].endswith("=") and after[1] not in _COMPARE), (
+                    f"{spec.name} sets {value!r}"
+                )
+            # A regex only where Node reads one too, and no division.
+            assert not (kind == "punct" and value in {"/", "/="}), f"{spec.name} divides, or starts a regex after {before[1]!r}"
+            if kind == "regex":
+                assert before[0] == "punct" and before[1] in _REGEX_SAFE_BEFORE, f"{spec.name} starts a regex after {before[1]!r}"
             # No strings added together: + only adds a number.
             if kind == "punct" and value in {"+", "+="}:
                 assert after[0] == "number" and before[0] not in literal, f"{spec.name} adds to a string"
@@ -525,7 +601,42 @@ def test_specs_use_only_the_listed_names_and_members():
                 assert set(re.findall(r"\\(.)", text)) <= {"'", '"', "\\", "`"}, f"{spec.name} escapes {text!r}"
                 assert "://" not in text and not text.startswith("//"), f"{spec.name} names an address: {text!r}"
             if kind == "regex":
-                assert not re.search(r"\\[uxcpPk0-9]", value[0]), f"{spec.name} escapes a letter in /{value[0]}/"
+                source, flags = value
+                escaped = set(re.findall(r"\\([A-Za-z0-9])", source))
+                assert escaped <= _REGEX_LETTER_ESCAPES, f"{spec.name} escapes {sorted(escaped)} in /{source}/"
+                assert set(flags) <= _REGEX_FLAGS, f"{spec.name} uses flags {flags!r}"
+                # Nothing that JavaScript and Python's re read differently.
+                assert "[]" not in source and "[^]" not in source, f"{spec.name} has an empty class in /{source}/"
+                assert not re.search(r"\(\?(?![:=!]|<[=!])", source), f"{spec.name} uses (? in /{source}/"
+                assert all(c.isascii() or not c.isalpha() for c in source), f"{spec.name} has a non-ASCII letter"
+            # A page opens by a site path only, never another address or javascript:.
+            if (kind, value) == ("name", "goto"):
+                call = tokens[i + 1:i + 4]
+                assert len(call) == 3 and call[0] == ("punct", "(") and call[1][0] == "string" and SITE_PATH.fullmatch(
+                    call[1][1]
+                ) and call[2] == ("punct", ")"), f"{spec.name} opens something other than a site path"
+            # What result.json shows: a step's id and title, and a failure's
+            # message and kind, are plain text written here.
+            if (kind, value) == ("name", "step") and after == ("punct", "("):
+                id_, title = tokens[i + 2], tokens[i + 4]
+                assert id_[0] == "string" and STEP_ID.fullmatch(id_[1]) and tokens[i + 3] == ("punct", ","), (
+                    f"{spec.name} gives a step an id other than a clause's"
+                )
+                assert title[0] == "string" and tokens[i + 5] == ("punct", ","), f"{spec.name} titles a step with a value"
+            if (kind, value) == ("name", "throw"):
+                assert tokens[i + 1:i + 4] == [("name", "new"), ("name", "WalkFailure"), ("punct", "(")], (
+                    f"{spec.name} throws something other than a WalkFailure"
+                )
+            if (kind, value) == ("name", "WalkFailure") and before == ("name", "new"):
+                args = _arguments(tokens, i + 1)
+                assert [len(a) for a in args] == [1, 1] and args[0][0][0] == "string" and args[1][0] in [
+                    ("string", k) for k in FAILURE_KINDS
+                ], f"{spec.name} fails with other than plain text"
+            if (kind, value) == ("name", "expect") and after == ("punct", "("):
+                args = _arguments(tokens, i + 1)
+                assert len(args) == 1 or len(args) == 2 and _plain_text(args[1], loop_names), (
+                    f"{spec.name} gives expect a message that is not plain text"
+                )
             # A template puts in only a name, never against a letter or another name.
             if kind == "template":
                 parts, names = value
@@ -537,15 +648,18 @@ def test_specs_use_only_the_listed_names_and_members():
         loads = [i for i, (kind, value) in enumerate(tokens) if (kind, value) == ("name", "require")]
         assert len(loads) == 1, spec.name
         assert tokens[loads[0] + 1:loads[0] + 4] == [("punct", "("), ("string", "../lib/walk"), ("punct", ")")], spec.name
+        imports = [form for form in _REQUIRES if tokens[loads[0] - len(form):loads[0]] == form]
+        assert imports, f"{spec.name} takes other than walk and WalkFailure from lib/walk"
+        uses = [i for i, t in enumerate(tokens) if t == ("name", "WalkFailure")]
+        made = [i for i in uses if tokens[i - 1] == ("name", "new")]
+        assert len(uses) == len(made) + (imports[0] is _REQUIRES[1]), f"{spec.name} passes WalkFailure on"
 
 
 def _spec_literals(tokens):
-    """Every string, template text and regex in a spec, leaving out step titles
-    and the walk's row and person (checked against rows.json below)."""
+    """Every string, template text and regex in a spec, step titles included,
+    leaving out the walk's row and person (checked against rows.json below)."""
     skip = set()
     for i, (kind, value) in enumerate(tokens):
-        if (kind, value) == ("name", "step") and tokens[i + 1:i + 2] == [("punct", "(")]:
-            skip.add(i + 4)
         if (kind, value) == ("name", "walk") and tokens[i + 1:i + 3] == [("punct", "("), ("punct", "{")]:
             skip.update({i + 5, i + 9})
     for i, (kind, value) in enumerate(tokens):
@@ -569,10 +683,13 @@ def _aims_at(pattern, flags, word):
 
 
 def test_specs_only_read():
-    # The walks click links, rows, search results, Try again and a row's
-    # expander, and type only into the search box. The guard stops at run time
-    # any write a click sends; this test keeps the specs from aiming at one.
-    looked_at_only = {"SELFTEST-SIGN-IN-PAGE.SIGNED_OUT.spec.js": {"login-submit"}}
+    # The walks click links, rows, search results, Try again, an invoice
+    # group's toggle and a row's expander, and type only into the search box.
+    # The guard stops at run time any write a click sends; this test keeps the
+    # specs from aiming at one.
+    looked_at_only = {
+        "SELFTEST-SIGN-IN-PAGE.SIGNED_OUT.spec.js": {"login-submit", "The sign-in page opens and shows its form"},
+    }
     for spec in _specs():
         tokens = _js_tokens(spec.read_text(encoding="utf-8"))
         allowed = looked_at_only.get(spec.name, set())
@@ -601,6 +718,12 @@ def test_specs_only_read():
         declared = [i for i in range(len(tokens)) if tokens[i:i + len(box)] == box]
         assigned = [i for i, t in enumerate(tokens) if t == ("name", "box") and tokens[i + 1] == ("punct", "=")]
         assert len(declared) == len(assigned) <= 1 and [i + 1 for i in declared] == assigned, spec.name
+        # Past its one declaration, box is only read or checked, never bound
+        # again (as a parameter, say) to another field.
+        for k, t in enumerate(tokens):
+            if t == ("name", "box") and k - 1 not in declared:
+                checked = tokens[k - 2:k] == [("name", "expect"), ("punct", "(")] and tokens[k + 1] == ("punct", ")")
+                assert tokens[k + 1] == ("punct", ".") or checked, f"{spec.name} binds or passes box"
 
 
 def test_every_walk_has_one_spec_naming_the_same_row_and_person():

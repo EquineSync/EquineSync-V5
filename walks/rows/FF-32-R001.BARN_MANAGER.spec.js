@@ -16,6 +16,15 @@ walk({ row: 'FF-32-R001', person: 'BARN_MANAGER' }, async ({ page, step, expect 
 
   await step('C1.1', 'Billing lists the barn\'s invoices, each total with cents', async () => {
     await page.goto('/billing');
+    // Invoices are grouped (by owner by default), and a group shows its rows
+    // only once it is opened. Opening one changes only the page.
+    const groups = page.locator('[data-testid^="invoice-group-toggle-"]');
+    await expect(groups.first()).toBeVisible();
+    const groupCount = await groups.count();
+    for (let i = 0; i < groupCount; i += 1) {
+      await groups.nth(i).click();
+      await expect(groups.nth(i)).toHaveAttribute('aria-expanded', 'true');
+    }
     await expect(rows.first()).toBeVisible();
     const totals = page.locator('[data-testid^="invoice-original-amount-"]');
     const count = await totals.count();

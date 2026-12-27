@@ -289,6 +289,20 @@ function walk(meta, body) {
   test(entry.run, async ({ page, context, request }) => {
     recorder = new Recorder(entry);
     recorder.page = page;
+    // The page opens the site by path only: a javascript: or data: address
+    // would run code in the signed-in page, out of the guard's sight, and a
+    // path starting // or with a tab or backslash could name another host.
+    const goto = page.goto.bind(page);
+    Object.defineProperty(page, 'goto', {
+      value: (target, options) => {
+        if (typeof target !== 'string' || !/^\/(?![/\\])[\w\-./?=&%~]*$/.test(target)) {
+          throw new WalkFailure('a walk opens the site by path only', 'setup');
+        }
+        return goto(target, options);
+      },
+      writable: false,
+      configurable: false,
+    });
     await guardContext(context, {
       production: (host) => recorder.onBlocked(host),
       offsite: () => { recorder.result.requests_stopped.other_hosts += 1; },
