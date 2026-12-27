@@ -185,6 +185,24 @@ def test_an_archived_log_can_t_be_changed_or_voided(client, world):
     assert world.medication_logs.find_one({"id": "log-1"}).get("notes") is None
 
 
+def test_a_dose_reusing_an_archived_log_s_submission_id_is_refused_and_writes_nothing(client, world):
+    """A submission id is the barn's, and an archived log still holds its own. The upsert finds that log and inserts
+    nothing, and the archived log isn't read back. So the dose is refused as one whose id is in use, the existing 409,
+    and nothing is written (the lead on #2298, 8116391425)."""
+    _remove(world)
+    world.medications.insert_one({"id": "med-stays", "barn_id": SOURCE, "horse_id": STAYS, "name": "Bute",
+                                  "dose": "1g", "status": "active"})
+    world.medication_logs.update_one({"id": "log-1"}, {"$set": {"client_log_id": "cl-archived"}})
+    body = {"medication_id": "med-stays", "scheduled_time": "2026-12-27T08:00:00+00:00", "status": "given",
+            "client_log_id": "cl-archived"}
+    refused = client.post("/api/medication-logs", json=body, headers=_headers())
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "client_write_id_in_use"
+    assert world.medication_logs.count_documents({"client_log_id": "cl-archived"}) == 1
+    assert world.medication_logs.count_documents({"medication_id": "med-stays"}) == 0
+    assert _archived(world, "medication_logs", "log-1")
+
+
 def test_a_visit_shared_with_a_horse_still_here_stays_and_that_horse_still_reads_it(client, world):
     _remove(world)
     stored = world.vet_records.find_one({"id": SHARED["vet_records"]})
