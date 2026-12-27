@@ -303,6 +303,37 @@ def test_a_guardian_is_held_once_they_no_longer_stand_in_for_the_minor_owner(cli
     assert stored(db) == 0
 
 
+DUPLICATE_LINKS = {
+    # A second row for the guardian and the teen beside the clean link, judged with it per guardian and student
+    # (core/care_item_instructions._link_blocks). The link route adds a row only while no other but a revoked one stands
+    # (routes/student_guardians.py), and no route writes a link's suspension, so these two live rows are seeded directly.
+    "suspended": ({"status": "active", "suspended_at": "2026-12-01T00:00:00+00:00"}, True),
+    "disputed": ({"status": "active", "disputed": True}, True),
+    # Disputed and restricted (the restriction route), then revoked, before the guardian was linked again: the old row
+    # keeps its markers and blocks nothing.
+    "revoked": ({"status": "revoked", "disputed": True, "restricted_workflows": ["messaging"]}, False),
+}
+
+
+@pytest.mark.parametrize("duplicate", sorted(DUPLICATE_LINKS))
+def test_a_guardians_link_row_that_blocks_outweighs_a_clean_one(client, isolated_app_database, monkeypatch, duplicate):
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
+    db = guardian_world(isolated_app_database)
+    root = from_provider(client, to="guardian")
+    marks, blocks = DUPLICATE_LINKS[duplicate]
+    db.guardian_links.insert_one({"id": "link-guardian-" + duplicate, "barn_id": BARN, "student_profile_id": "student-teen",
+                                  "guardian_user_id": "guardian", "authority_scopes": ["COMMUNICATION"], "version": 1,
+                                  **marks})
+    assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is not blocks
+    _, response = reply(client, root, GUARDIAN, "provider-reply-guardian-" + duplicate)
+    if blocks:
+        assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+        assert stored(db) == 0
+    else:
+        assert response.status_code == 201, response.text
+        assert stored(db) == 1
+
+
 def age_on_a_rider_row(db):
     """The barn records the teen's age on their rider row (PUT /riders/{id}/age), stricter than the profile, which says
     adult; the teen's account holds no age of its own. Only the rider row makes the teen a minor."""

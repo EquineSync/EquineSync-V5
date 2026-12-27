@@ -169,10 +169,14 @@ async def in_a_minors_place(live, db, user: Dict[str, Any], context: Dict[str, A
     not message minors (C47), so a guardian is no one's stand-in here while the provider may message the minor. For each
     minor owner the reader stands in for (core/minor_communication.resolve_minor_recipients, which also leaves out a
     guardian a protected report withholds): the age records the resolver found (fence_recipient_age_sources), the minor's
-    student profile and the reader's links to it, each a PutBack, and the student's ReportFence. One of the reader's links
-    must stand for messaging, as the inbox's own reads of a minor's conversation ask (core/participant_inbox): active,
-    unexpired, undisputed, restricting nothing and granting communication (core/minor_safety.guardian_link_stands)."""
+    student profile and the reader's links to it, each a PutBack, and the student's ReportFence. The reader's links are
+    judged together, as core/care_item_instructions.guardian_stands_for_minor judges them: none may block
+    (care_item_instructions._link_blocks: suspended, disputed, restricted or in a status not known there; a revoked,
+    expired or pending row never blocks), and one must stand for messaging, as the inbox's own reads of a minor's
+    conversation ask (core/participant_inbox): active, unexpired, undisputed, restricting nothing and granting
+    communication (core/minor_safety.guardian_link_stands)."""
     from core import minor_sender_policy
+    from core.care_item_instructions import _link_blocks
     from core.minor_communication import fence_recipient_age_sources, resolve_minor_recipients
     from core.minor_safety import (AUTHORITY_SCOPE_COMMUNICATION, GUARDIAN_LINK_COLLECTION, STUDENT_PROFILE_COLLECTION,
                                    guardian_link_stands)
@@ -202,6 +206,8 @@ async def in_a_minors_place(live, db, user: Dict[str, Any], context: Dict[str, A
             links = await db[GUARDIAN_LINK_COLLECTION].find({"student_profile_id": profile,
                                                              "guardian_user_id": user["id"]}).to_list(101)
             if not links or len(links) > 100 or any(not link.get("_id") for link in links):
+                held()
+            if any(_link_blocks(link) for link in links):
                 held()
             if not any(guardian_link_stands(link, student=students[0], required_scope=AUTHORITY_SCOPE_COMMUNICATION)
                        for link in links):
