@@ -2,13 +2,16 @@
 
 Behind ``FACILITY_FEATURES=restock_requests``, the restock list's own switch. When a purchaser declines a request or
 cancels an approved or ordered one, the person who raised it gets one notice in the app and by email, with the
-reason as it was written. Nobody is told about a decision they made themselves.
+reason as it was written. So does everyone whose request was combined into it (``combined_requesters``): their
+request is part of it, so they get the same words, each in an event of their own that the dispatcher treats as it
+treats the requester's. Nobody is told about a decision they made themselves.
 
 The notice is one notification event, sent by the dispatcher (``notifications._dispatch_event``): the bell row goes
 through ``core.in_app_notices`` and the email through ``minor_communication.resolve_delivery_recipients`` and the
 configured mailer, as every dispatcher event does. So the person's email setting, quiet hours and the minor rules
-apply: the email under the full rules (``EMAIL_TEMPLATE``), the bell row as every bell row is written. The
-event's id is fixed by the request, the outcome and the requester, so a repeat adds nothing.
+apply: the email under the full rules (``EMAIL_TEMPLATE``), the bell row as every bell row is written. An
+event's id is fixed by the request, the outcome and the person told, so a repeat adds nothing and each person is told
+once, however many of their requests were combined into it.
 
 Three more rules:
 - A guardian's contact restriction on the person who decided holds the bell as it holds the email
@@ -47,6 +50,8 @@ TENANT = "restock_notices"
 STATUS = {"decline": "declined", "cancel": "cancelled"}
 TITLES = {"decline": "Restock Request Declined", "cancel": "Restock Request Cancelled"}
 NO_REASON = "No reason was recorded."
+# The most combined requests read for one decision.
+COMBINED_LIMIT = 500
 # The roles App.js lets open /inventory (BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow), where the restock list is.
 INVENTORY_PAGE_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
 
@@ -69,6 +74,21 @@ def summary(action: str, item_label: Any, reason: Any) -> str:
     why = _one_line(reason)
     said = "declined" if action == "decline" else "cancelled"
     return f"Your request for {item} was {said}. " + (f"Reason: {why}" if why else NO_REASON)
+
+
+async def combined_requesters(db, saved: Dict[str, Any]) -> List[str]:
+    """Who raised the requests combined into this one, directly or through a request that was itself combined into
+    it. A combined request stays combined (no action reopens it), so ``combined_into`` alone says where it went."""
+    from core.restock_requests import COLLECTION
+    seen, into, people = {saved["id"]}, [saved["id"]], []
+    while into and len(seen) <= COMBINED_LIMIT:
+        rows = await db[COLLECTION].find({"barn_id": saved.get("barn_id"), "combined_into": {"$in": into}},
+                                         {"_id": 0, "id": 1, "requested_by.user_id": 1}).to_list(COMBINED_LIMIT)
+        fresh = [r for r in rows if r.get("id") not in seen]
+        seen.update(r["id"] for r in fresh)
+        into = [r["id"] for r in fresh]
+        people += [(r.get("requested_by") or {}).get("user_id") for r in fresh]
+    return [p for p in people if isinstance(p, str) and p]
 
 
 async def current_recipients(db, event: Dict[str, Any]) -> List[str]:
@@ -124,33 +144,45 @@ async def for_guardian(db, summary: str, stands_for: Any, recipient_id: str) -> 
     return f"For {await in_app_notices._first_name(db, str(stands_for[0]))}: {summary}"   # the bell copy's own words
 
 
-async def emit_closed(db, saved: Dict[str, Any], action: str, actor: Dict[str, Any]) -> Optional[str]:
-    """One notice event for a declined or cancelled request. Returns its id (the dispatcher then decides who is
-    still told), or None when no event is written: the switch is off, the request is not in that state, it names no
-    requester, the requester made the decision, or the write failed (logged). It never raises."""
+async def emit_closed(db, saved: Dict[str, Any], action: str, actor: Dict[str, Any]) -> List[str]:
+    """One notice event for each person told that a request was declined or cancelled: its requester, then everyone
+    whose request was combined into it. Returns the ids written (the dispatcher then decides who is still told). None
+    is written when the switch is off or the request is not in that state, none for the person who made the decision,
+    and none for a write that failed (logged). It never raises."""
     try:
         from core import restock_requests
         if not restock_requests.enabled() or action not in EVENT_TYPES or saved.get("status") != STATUS[action]:
-            return None
-        requester = (saved.get("requested_by") or {}).get("user_id")
-        if not isinstance(requester, str) or not requester or requester == actor.get("id"):
-            return None
+            return []
+        people = [(saved.get("requested_by") or {}).get("user_id")]
+        try:
+            people += await combined_requesters(db, saved)
+        except Exception:
+            logger.exception("restock notice: combined requests not read for %s", saved.get("id"))
         reason = saved.get(f"{action}_reason")
-        eid = event_id(saved["id"], action, requester)
+        snapshot = {"title": TITLES[action], "summary": summary(action, saved.get("item_label"), reason),
+                    "restock_request_id": saved["id"], "item_label": saved.get("item_label"), "reason": reason,
+                    "priority": "routine"}
+    except Exception:
+        logger.exception("restock notice not written for %s", saved.get("id"))
+        return []
+    written = []
+    for person in dict.fromkeys(people):   # each person once, the requester first
+        if not isinstance(person, str) or not person or person == actor.get("id"):
+            continue
+        eid = event_id(saved["id"], action, person)
         event = {
             "_id": eid, "id": eid, "tenant_id": TENANT, "barn_id": saved.get("barn_id"),
             "event_type": EVENT_TYPES[action], "category": CATEGORY,
             "occurred_at": saved.get("updated_at") or datetime.now(timezone.utc).isoformat(),
-            "actor_user_id": actor.get("id"), "subject_horse_ids": [], "recipient_user_ids": [requester],
-            "payload_snapshot": {"title": TITLES[action], "summary": summary(action, saved.get("item_label"), reason),
-                                 "restock_request_id": saved["id"], "item_label": saved.get("item_label"),
-                                 "reason": reason, "priority": "routine"},
+            "actor_user_id": actor.get("id"), "subject_horse_ids": [], "recipient_user_ids": [person],
+            "payload_snapshot": dict(snapshot),
         }
         try:
             await db.task_events.update_one({"_id": eid}, {"$setOnInsert": event}, upsert=True)
         except DuplicateKeyError:
             pass   # the same decision's notice, written at the same moment by another call
-        return eid
-    except Exception:
-        logger.exception("restock notice not written for %s", saved.get("id"))
-        return None
+        except Exception:
+            logger.exception("restock notice not written for %s", saved.get("id"))
+            continue
+        written.append(eid)
+    return written
