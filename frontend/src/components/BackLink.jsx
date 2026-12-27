@@ -27,7 +27,7 @@ function RoutedBackLink({ fallback, originOnly }) {
     <Link to={target.to} state={{ appBack: true }} onClick={onClick} data-testid="app-back"
       data-origin={target.origin ? "page" : "home"}
       title={target.origin ? "Back to the page you came from" : "Back to this feature's home"}
-      className="inline-flex items-center gap-2 min-h-[44px] mb-3 text-sm text-equine-inkMuted hover:text-equine-ivory focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">
+      className="inline-flex items-center gap-2 min-h-[44px] mb-3 text-sm text-equine-inkMuted hover:text-equine-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">
       <ArrowLeft className="w-4 h-4" aria-hidden="true" /> Back
     </Link>
   );

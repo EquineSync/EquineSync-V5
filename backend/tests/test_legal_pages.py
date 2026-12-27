@@ -3,7 +3,7 @@
 The sign-up consent checkboxes (FD-06) link to public /terms and /privacy
 pages; the version each page shows is the version core/signup_requirements.py
 records on the account at sign-up, so the two are pinned to each other. The
-text is a draft pending legal review and the pages say so.
+pages show no draft notice (since version 2026-12-27).
 """
 from __future__ import annotations
 
@@ -38,7 +38,8 @@ def _js_const(name: str) -> str:
 def test_page_versions_are_the_versions_the_backend_records_on_consent():
     assert _js_const("TERMS_VERSION") == rules.TERMS_VERSION
     assert _js_const("PRIVACY_VERSION") == rules.PRIVACY_VERSION
-    assert _js_const("LEGAL_REVIEW_STATUS") == "draft_pending_legal_review"
+    # "approved" only when a legal approval is recorded (docs/LEGAL_PAGES.md, Legal review gate).
+    assert _js_const("LEGAL_REVIEW_STATUS") == "not_recorded"
 
 
 def test_public_routes_and_signup_links_point_at_the_pages():
@@ -55,11 +56,13 @@ def test_public_routes_and_signup_links_point_at_the_pages():
     assert signup.count('target="_blank" rel="noopener noreferrer"') >= 2
 
 
-def test_pages_show_the_version_and_the_draft_status_and_cover_the_register_windows():
+def test_pages_show_the_version_and_no_draft_notice_and_cover_the_register_windows():
     page = PAGE.read_text(encoding="utf-8")
-    for needle in ("Draft pending legal review", "Version {meta.version}", 'data-testid={`legal-${doc}-version`}',
-                   "TERMS_SECTIONS", "PRIVACY_SECTIONS", "LEGAL_REVIEW_STATUS"):
+    for needle in ("Version {meta.version}", 'data-testid={`legal-${doc}-version`}', "TERMS_SECTIONS", "PRIVACY_SECTIONS"):
         assert needle in page, needle
+    # People agree to this text, so nothing on either page may call it a draft or unfinished.
+    for gone in ("legal review", "draft pending", "draft-notice", "legal_review_status"):
+        assert gone not in page.lower(), gone
     # The privacy text states the decided retention windows (register §2) and
     # the minor communication posture, and never claims things that are not built.
     for needle in ("Download them before you delete your account; afterwards, email support@equine-sync.com",
@@ -175,10 +178,10 @@ def test_the_privacy_policy_says_what_is_kept_on_a_persons_device():
 
 
 def test_the_privacy_policy_describes_the_ai_assistant_as_built():
-    """Version 2026-12-27 (FD-2026-12-18-01): the in-app AI assistant, "where it is turned on". Each claim is tied to the
+    """Version 2026-12-28 (FD-2026-12-18-01): the in-app AI assistant, "where it is turned on". Each claim is tied to the
     code that makes it true, so a change there fails here until the page changes with it."""
     from core import retention
-    from core.assistant import access, counters, permission, reports, runner, tools
+    from core.assistant import access, counters, permission, reports, tools
 
     page = PAGE.read_text(encoding="utf-8")
     privacy = page[page.index("const PRIVACY_SECTIONS"):page.index("export const sectionId")]
@@ -194,9 +197,8 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
             (2, "We keep a daily count of the questions each person and each barn ask, with what they cost and the kind of "
                 "refusal when one is declined, and no text."),
             (3, "answers your questions from records your account can already open, read with the same access checks as "
-                "the app's own screens: today, a horse's feed plan with the barn's meals, and lessons, up to "
-                f"{runner.MAX_ROWS} at a time (for barn staff, those on a given day; for a horse owner, those of the riders "
-                "they may act for)."),
+                "the app's own screens: today, a horse's feed plan with the barn's meals, and the lessons on a given "
+                "day."),
             (2, "We keep a record of your latest answer to the permission it asks for: which notice you allowed, when, and "
                 "when you withdrew it; our audit log records each time you allow or withdraw it."),
             (3, "Our AI drafting features produce drafts only from sources you stage for that purpose; a person reviews every "
@@ -246,7 +248,11 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
     # Section 2 says no less than the notice does of what is sent, and the lessons tool does carry those two names.
     assert "the earlier messages in the open chat, your barn's date and time zone, and the records it reads" in permission.NOTICE[0]
     assert "A lesson can name its trainer and an adult rider." in permission.NOTICE[0]
-    assert {"trainer_name", "rider_name"} <= set(tools.LESSONS_ON_DAY.fields)
+    # Every field a tool gives is listed here: a new one may be something sections 2 and 3 have to name.
+    assert tools.HORSE_FEED.fields == ("horse_id", "feed_plan", "meals")
+    assert set(tools.LESSONS_ON_DAY.fields) == {
+        "id", "start_time", "start_at", "duration_min", "rider_name", "substitute_rider_name", "trainer_name",
+        "horse_name", "location_name", "completed", "cancelled", "status", "outcome"}
     # A count row holds numbers, the cost and the kinds of refusal, and the day: a new field is a new thing to name.
     assert set(counters.EXPORT_FIELDS) == {
         "day", "created_at", "questions", "refusals", "provider_responses", "input_tokens", "output_tokens",
@@ -259,16 +265,21 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
     # Section 3 names what the tools read, and that they change no record: a new tool, or one that writes, changes it.
     assert [tool.name for tool in tools.TOOLS] == ["horse_feed", "lessons_on_day"], "name what a new tool reads"
     assert all(tool.method == "GET" for tool in tools.TOOLS)
-    # The lessons route reads its day for barn staff only: of the roles offered the assistant, a horse owner gets every
-    # lesson of their riders whatever day is asked for, and a provider, with no riders of their own, gets none.
+    # "The lessons on a given day": the tool asks for a day every time, and the route keeps only that day's lessons, for
+    # barn staff and for a family. Of the roles offered the assistant, only a horse owner has riders' lessons of their own.
     from core import barn_scope, own_lessons
+    assert set(tools.LESSONS_ON_DAY.query_params) == {"day"}
     assert {role for role in access.ROLES if not barn_scope.is_barn_staff({"role": role})} == {
         "horse_owner", "service_provider", "veterinarian", "farrier"}
     assert own_lessons.ROLES & access.ROLES == {"horse_owner"}
     lessons = (BACKEND / "routes" / "operations.py").read_text(encoding="utf-8")
     lessons = lessons[lessons.index('@router.get("/lessons")'):]
-    assert (lessons.index("if not barn_scope.is_barn_staff(user):")
-            < lessons.index("return await family_lesson_rows(db, user, riders)") < lessons.index("if day is not None:"))
+    family, staff = lessons[:lessons.index("@router.", 1)].split("        q = _trainer_owned_filter(user)", 1)
+    assert "if not barn_scope.is_barn_staff(user):" in family and "rows = await family_lesson_rows(db, user, riders)" in family
+    assert ('return rows if local_day is None else [\n                row for row in rows if '
+            '_on_local_day(row["start_time"], local_day, zone)]') in family
+    assert "local_day, window = _asked_day(day)" in staff
+    assert 'if _on_local_day(row.get("start_time"), local_day, zone):\n                        rows.append(row)' in staff
     # The export and the deletion of an account carry a person's reports and own counts, by user_id. Read as text:
     # importing core.account_lifecycle reaches for the database, and this file stays a static check.
     lifecycle = (BACKEND / "core" / "account_lifecycle.py").read_text(encoding="utf-8")
@@ -392,7 +403,7 @@ def test_the_react_pages_are_the_only_copies():
 def test_doc_records_the_versioning_rule_and_the_legal_review_gate():
     doc = DOC.read_text(encoding="utf-8")
     for needle in ("TERMS_VERSION", "PRIVACY_VERSION", "legalVersions.js", "core/signup_requirements.py",
-                   "draft_pending_legal_review", "legal review", "/terms", "/privacy"):
+                   "not_recorded", "Legal review gate", "/terms", "/privacy"):
         assert needle in doc, needle
 
 

@@ -96,7 +96,7 @@ test("refresh separates the current version from the historical private note and
   expect(screen.getByTestId("ai-draft-inventory-edit-storage_location-versioned-0")).toHaveValue("");
   expect(screen.getByTestId("ai-draft-review-note-stable")).toHaveValue(stablePrivate.reviewNote);
   const historical = screen.getByTestId("ai-history-private-v1");
-  await userEvent.click(within(historical).getByRole("button", { name: "View historical unconfirmed draft" }));
+  await userEvent.click(within(historical).getByRole("button", { name: "View Historical Unconfirmed Draft" }));
   expect(await within(historical).findByText(oldNote)).toBeInTheDocument();
   expect(within(historical).getByText("Private V1 shelf")).toBeInTheDocument();
   expect(within(historical).queryByRole("textbox")).not.toBeInTheDocument();

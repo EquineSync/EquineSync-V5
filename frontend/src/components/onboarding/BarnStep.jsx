@@ -61,7 +61,7 @@ const BarnStep = ({ onAnyChange }) => {
 
   return (
     <div className="space-y-5" data-testid="step-barn">
-      <p className="text-equine-silver/70 text-[15px]">
+      <p className="text-equine-inkMuted/70 text-[15px]">
         Tell us about your facility. This drives branding, timezone-aware schedules and contact details for owners.
       </p>
       <OperationalRecoveryStatus editor={editor} />
@@ -70,7 +70,7 @@ const BarnStep = ({ onAnyChange }) => {
         <Select label="Facility type" value={barn.facility_type} onChange={(v) => update({ facility_type: v })} options={FACILITY_TYPES} testid="barn-type" />
         <Field label="Address" value={barn.address} onChange={(v) => update({ address: v })} placeholder="Barn address" testid="barn-address" />
         <Select label="Timezone" value={barn.timezone} onChange={(v) => update({ timezone: v })} options={zoneOptions(barn.timezone).map((z) => ({ v: z, l: z }))} testid="barn-tz" />
-        {suggestedZone && barn.timezone === suggestedZone && <p className="text-sm text-equine-silver/70 md:col-start-2" data-testid="barn-tz-suggested">Suggested from this device. Save to use it.</p>}
+        {suggestedZone && barn.timezone === suggestedZone && <p className="text-sm text-equine-inkMuted/70 md:col-start-2" data-testid="barn-tz-suggested">Suggested from this device. Save to use it.</p>}
         <Field label="Contact email" type="email" value={barn.contact_email} onChange={(v) => update({ contact_email: v })} placeholder="contact@your-domain.com" testid="barn-email" />
         <Field label="Contact phone" value={barn.contact_phone} onChange={(v) => update({ contact_phone: v })} placeholder="Phone number" testid="barn-phone" />
         <Field label="Logo URL" value={barn.logo_url} onChange={(v) => update({ logo_url: v })} placeholder="https://…" testid="barn-logo" />
@@ -83,9 +83,9 @@ const BarnStep = ({ onAnyChange }) => {
         />
       </fieldset>
       <button onClick={save} disabled={editor.disabled} className="btn-primary" data-testid="barn-save">
-        {editor.busy ? "Saving…" : "Save profile"}
+        {editor.busy ? "Saving…" : "Save Profile"}
       </button>
-      <button type="button" className="btn-secondary ml-3" disabled={editor.disabled} onClick={reviewSource}>Review current saved values</button>
+      <button type="button" className="btn-secondary ml-3" disabled={editor.disabled} onClick={reviewSource}>Review Current Saved Values</button>
       {currentSource && <div className="border rounded p-3 space-y-2">
         <p>Review the current facility values before applying your unfinished edits to this version.</p>
         <dl>{Object.entries(rawProfile(currentSource.data)).map(([key, value]) => <div key={key}><dt>{key.replace(/_/g, " ")}</dt><dd className="whitespace-pre-wrap break-words">{value || "—"}</dd></div>)}</dl>
@@ -94,7 +94,7 @@ const BarnStep = ({ onAnyChange }) => {
           try { await editor.recovery.preserve({ form: barn, baseVersion: currentSource.source_version, pendingCreate: null });
             if (current()) { setBaseVersion(currentSource.source_version); setCurrentSource(null); }
           } catch (error) { if (current()) editor.setError(error.message); }
-        }}>Keep my edits against this version</button>
+        }}>Keep My Edits Against This Version</button>
       </div>}
     </div>
   );

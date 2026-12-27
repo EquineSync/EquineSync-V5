@@ -164,7 +164,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
         )}
         {items.map((it) => (
           <div key={it.id} className="flex items-center justify-between py-3 px-4 rounded-lg bg-equine-soft border border-equine-graphite/40">
-            <div className="text-[15px] text-equine-silver capitalize">{cfg.display(it)}</div>
+            <div className="text-[15px] text-equine-inkMuted capitalize">{cfg.display(it)}</div>
             <button
               disabled={editor.disabled}
               onClick={() => remove(it.id)}

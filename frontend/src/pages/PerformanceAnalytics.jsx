@@ -139,7 +139,7 @@ export default function PerformanceAnalytics() {
             <Card hover={false} className="xl:col-span-3">
               <div className="flex items-center gap-2 mb-5">
                 <Trophy className="w-4 h-4 text-equine-lilac" />
-                <h2 className="font-display text-3xl text-equine-ink">Trainer performance</h2>
+                <h2 className="font-display text-3xl text-equine-ink">Trainer Performance</h2>
               </div>
               {analytics.trainers.length === 0 ? (
                 <SoftEmpty text="No trainer data yet." />
@@ -166,7 +166,7 @@ export default function PerformanceAnalytics() {
             <Card hover={false} className="xl:col-span-2">
               <div className="flex items-center gap-2 mb-5">
                 <Target className="w-4 h-4 text-equine-lilac" />
-                <h2 className="font-display text-3xl text-equine-ink">Horse progress</h2>
+                <h2 className="font-display text-3xl text-equine-ink">Horse Progress</h2>
               </div>
               {analytics.horses.length === 0 ? (
                 <SoftEmpty text="No horse progress data yet." />

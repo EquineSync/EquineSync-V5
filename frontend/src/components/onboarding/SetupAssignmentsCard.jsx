@@ -33,7 +33,7 @@ export default function SetupAssignmentsCard({ steps = [], onChanged }) {
   const mine = rows.filter((row) => holder(row.id)?.assignee_user_id === user?.id);
   return (
     <details className="rounded-xl border border-equine-hairline bg-equine-card p-5 mb-5" data-testid="setup-assignments">
-      <summary className="font-display text-2xl cursor-pointer min-h-11">Who has each step</summary>
+      <summary className="font-display text-2xl cursor-pointer min-h-11">Who Has Each Step</summary>
       <div className="mt-3 space-y-3">
       <p className="text-sm text-equine-inkMuted">Choose someone whose role already covers setup. This shows who has a step; it doesn't change what they can do.</p>
       {mine.length > 0 && <p className="text-sm" data-testid="setup-my-steps">Yours: {mine.map((row) => row.label).join(", ")}</p>}

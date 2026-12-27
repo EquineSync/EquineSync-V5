@@ -203,11 +203,21 @@ def _who_pays_unreadable(monkeypatch):
     return lambda: monkeypatch.setattr(rider_billing, "accepted_payers", real)
 
 
+@pytest.fixture(params=["policy-off", "policy-on"])
+def minors_policy(request, monkeypatch):
+    """COMMS_FEATURES=minor_sender_policy routes a minor's inbox row through their guardians. An adult rider's guardians
+    are told of an assessment the same way with it off or on."""
+    if request.param == "policy-on":
+        monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    return request.param
+
+
 def _told(family, assessment):
     return sorted(n["user_id"] for n in family.notifications.find({"event_id": assessment["id"]}))
 
 
-def test_an_adult_riders_guardians_are_told_of_an_assessment_until_the_rider_takes_over_the_billing(client, family):
+def test_an_adult_riders_guardians_are_told_of_an_assessment_until_the_rider_takes_over_the_billing(
+        client, family, minors_policy):
     """Turning 18 changes only the messages between a rider and their trainer (core/rider_billing). Only the guardians
     are told of an assessment, as for a minor: a rider's own login gets no notice of one, before 18 or after."""
     _past_18(family, "guardian_ra", "stranger_ra")
@@ -234,7 +244,8 @@ def test_a_manager_who_is_an_adult_riders_guardian_reads_as_family_until_the_rid
     assert (refused.status_code, refused.json().get("detail")) == (404, "Rider not found")
 
 
-def test_when_who_pays_cannot_be_read_an_adults_guardian_is_not_told_and_the_assessment_stands(client, family, monkeypatch):
+def test_when_who_pays_cannot_be_read_an_adults_guardian_is_not_told_and_the_assessment_stands(
+        client, family, monkeypatch, minors_policy):
     _past_18(family, "guardian_ra")
     restore = _who_pays_unreadable(monkeypatch)
     signed = ok(record(client, "fam-18-3", rider="r_adult"))

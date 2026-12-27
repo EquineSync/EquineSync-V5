@@ -198,7 +198,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
   }
   return (
     <Card hover={false} className="mb-10 max-w-2xl" data-testid="subscription-provider-plan">
-      <div className="label-eyebrow mb-2">Choose a plan</div>
+      <div className="label-eyebrow mb-2">Choose a Plan</div>
       <div className="font-display text-2xl text-equine-ink" data-testid="subscription-provider-plan-name">{name}</div>
       {body}
     </Card>

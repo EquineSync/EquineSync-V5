@@ -1,7 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { Logo } from "../components/Logo";
-import { LEGAL_DOCS, LEGAL_REVIEW_STATUS } from "../lib/legalVersions";
+import { LEGAL_DOCS } from "../lib/legalVersions";
 
 // Public Terms of Service and Privacy Policy pages, the only copies: the
 // web serves these routes at www.equine-sync.com/terms and /privacy, the
@@ -10,10 +10,8 @@ import { LEGAL_DOCS, LEGAL_REVIEW_STATUS } from "../lib/legalVersions";
 // against the account at sign-up (core/signup_requirements.py). The privacy
 // text is structured to answer the Apple App Privacy label and Google Play
 // Data safety questions and keeps the SMS opt-in language carriers require.
-// The text is a draft pending legal review and says so until the founder
-// records legal approval.
-
-const DRAFT_NOTICE = "Draft pending legal review. This text describes how EquineSync is built to operate today; it becomes the binding version once legal review is recorded and the version below changes.";
+// The version shown is the text people agree to; docs/LEGAL_PAGES.md has the
+// rule for changing it.
 
 const TERMS_SECTIONS = [
   ["1. Who we are and what this covers", [
@@ -55,7 +53,7 @@ const TERMS_SECTIONS = [
 const PRIVACY_SECTIONS = [
   ["1. Who we are and what this policy covers", [
     "EquineSync is a barn, horse, and care operations platform for horse owners, trainers, barn teams, service providers, riders, and guardians. This policy covers the EquineSync web app at www.equine-sync.com, the EquineSync apps for iOS and Android, and the EquineSync API, together \"the service\".",
-    "EquineSync is the data controller for the personal data described here. Contact: support@equine-sync.com. The legal entity name and mailing address are recorded when legal review of this policy is completed.",
+    "EquineSync is the data controller for the personal data described here. Contact: support@equine-sync.com.",
     "This policy is written to answer the questions the Apple App Store privacy labels and the Google Play Data safety form ask: what we collect, why, whether it is linked to you, whether it is shared, whether it is used to track you, how it is protected, how long it is kept, and how you delete it.",
   ]],
   ["2. Information we collect", [
@@ -76,7 +74,7 @@ const PRIVACY_SECTIONS = [
     "To keep the service secure and reliable: authenticating sign-ins, rate-limiting abuse, keeping an audit trail of security-relevant actions, diagnosing crashes, and preventing fraud.",
     "To meet legal obligations: tax reporting for payouts, responding to lawful requests, and keeping the legal records listed in section 9.",
     "To improve the service using aggregate, de-identified usage measures. Our AI drafting features produce drafts only from sources you stage for that purpose; a person reviews every draft before it becomes a record, and your records are not used to train AI models.",
-    "Where it is turned on, the in-app AI assistant answers your questions from records your account can already open, read with the same access checks as the app's own screens: today, a horse's feed plan with the barn's meals, and lessons, up to 50 at a time (for barn staff, those on a given day; for a horse owner, those of the riders they may act for). It cannot change or delete your records, or send messages for you; all it keeps is the record of your permission, the daily count of questions and what you choose to report (section 9). Before your first question the chat names its AI provider, Anthropic, and asks for your permission, once for your account and again if its notice changes; no question is sent until you allow it. You can take it back in the chat with \"Withdraw Permission\": after that, none of your questions go to the provider until you allow it again. It is offered to barn owners, managers, facility admins, trainers and service providers, and to horse owners whose recorded date of birth shows they are adults. It is not offered to riders, working students, grooms, parent or guardian accounts, or any account the platform records as under 18. An adult whose account has one of the roles it is offered to can use it even if they are also a child's guardian. Lessons with a young rider are left out, and names we recognize as a young rider's are replaced, before anything reaches the AI provider, and your records are not used to train AI models.",
+    "Where it is turned on, the in-app AI assistant answers your questions from records your account can already open, read with the same access checks as the app's own screens: today, a horse's feed plan with the barn's meals, and the lessons on a given day. It cannot change or delete your records, or send messages for you; all it keeps is the record of your permission, the daily count of questions and what you choose to report (section 9). Before your first question the chat names its AI provider, Anthropic, and asks for your permission, once for your account and again if its notice changes; no question is sent until you allow it. You can take it back in the chat with \"Withdraw Permission\": after that, none of your questions go to the provider until you allow it again. It is offered to barn owners, managers, facility admins, trainers and service providers, and to horse owners whose recorded date of birth shows they are adults. It is not offered to riders, working students, grooms, parent or guardian accounts, or any account the platform records as under 18. An adult whose account has one of the roles it is offered to can use it even if they are also a child's guardian. Lessons with a young rider are left out, and names we recognize as a young rider's are replaced, before anything reaches the AI provider, and your records are not used to train AI models.",
     "We do not use your data for advertising, we do not build advertising profiles, and we do not track you across other companies' apps or websites. Under Apple's definition, EquineSync does not \"track\" and does not ask for App Tracking Transparency permission.",
   ]],
   ["4. Who we share it with", [
@@ -128,7 +126,7 @@ const PRIVACY_SECTIONS = [
     "When this policy changes, the version stamp on this page changes and you are asked to accept the new version at your next sign-in. Sign-up consent records the version accepted. The current version is always at www.equine-sync.com/privacy.",
   ]],
   ["15. Contact", [
-    "Privacy questions and requests: support@equine-sync.com. Website: www.equine-sync.com. The legal entity name and mailing address are added here when legal review is recorded.",
+    "Privacy questions and requests: support@equine-sync.com. Website: www.equine-sync.com.",
   ]],
 ];
 
@@ -141,7 +139,6 @@ export default function LegalPage({ doc }) {
   const meta = LEGAL_DOCS[doc] || LEGAL_DOCS.terms;
   const sections = doc === "privacy" ? PRIVACY_SECTIONS : TERMS_SECTIONS;
   const other = doc === "privacy" ? LEGAL_DOCS.terms : LEGAL_DOCS.privacy;
-  const isDraft = LEGAL_REVIEW_STATUS !== "approved";
 
   return (
     <div className="min-h-screen w-full bg-equine-black text-equine-ink" data-testid={`legal-${doc}`}>
@@ -159,14 +156,7 @@ export default function LegalPage({ doc }) {
         <h1 className="font-display text-4xl mb-3">{meta.title}</h1>
         <div className="text-sm text-equine-inkMuted mb-8" data-testid={`legal-${doc}-version`}>
           Version {meta.version}
-          {isDraft ? " · Draft pending legal review" : ""}
         </div>
-
-        {isDraft && (
-          <div className="rounded-lg border border-dashed border-equine-lilac bg-equine-soft px-5 py-4 text-sm text-equine-ink mb-10" data-testid={`legal-${doc}-draft-notice`}>
-            {DRAFT_NOTICE}
-          </div>
-        )}
 
         <div className="space-y-8">
           {sections.map(([heading, paragraphs]) => (

@@ -43,7 +43,7 @@ function QualificationRecords({ records = [], eligible = [], onAct, operator }) 
               if (note) onAct("decline_qualification", r.label, { note });
             }}>Decline</button></>}
           {operator && r.confirmed && <button type="button" className="btn-secondary text-sm" onClick={() => onAct("remove_qualification", r.label)}>Remove</button>}
-          {!operator && r.pending && <button type="button" className="btn-secondary text-sm" onClick={() => onAct("withdraw_claim", r.label)}>Withdraw claim</button>}
+          {!operator && r.pending && <button type="button" className="btn-secondary text-sm" onClick={() => onAct("withdraw_claim", r.label)}>Withdraw Claim</button>}
         </div>
       ))}
     </div>
@@ -93,7 +93,7 @@ function OperatorProgram({ program, members, starterLabels, onChange }) {
       <label className="text-sm text-equine-inkMuted block mb-2">Tasks that need a qualification, one per line (task type: qualification)
         <textarea className="input block w-full" rows={2} value={reqs} onChange={(e) => setReqs(e.target.value)} placeholder="water_refill: Safe around hoses" />
       </label>
-      <button type="button" className="btn-secondary mb-3" onClick={save}>Save program rules</button>
+      <button type="button" className="btn-secondary mb-3" onClick={save}>Save Program Rules</button>
       <div className="space-y-1">
         {(program.admissions || []).map((a) => (
           <div key={a.id} className="flex items-center gap-2 flex-wrap text-sm" data-testid={`admission-${a.user_id}`}>
@@ -131,7 +131,7 @@ function OperatorProgram({ program, members, starterLabels, onChange }) {
               const target = (program.admissions || []).find((a) => a.user_id === invitee);
               admit(invitee, "confirm_qualification", { label: record.label, qualifications_version: target?.qualifications_version || 0,
                 ...(record.expires_on ? { expires_on: record.expires_on } : {}) });
-            }}>Record as confirmed</button>
+            }}>Record as Confirmed</button>
         </div>
       )}
     </div>
@@ -156,9 +156,9 @@ function MemberProgram({ program, userId, onChange }) {
       <span className="text-equine-ink">{programName(program)}: {MODE_LABEL[program.join_mode]}</span>
       {state && <StatusPill tone={state === "approved" ? "success" : "neutral"}>{state}</StatusPill>}
       {program.join_mode === "request" && !["approved", "requested"].includes(state) && (
-        <button type="button" className="btn-primary text-sm" onClick={() => act("request")}>Ask to join</button>
+        <button type="button" className="btn-primary text-sm" onClick={() => act("request")}>Ask to Join</button>
       )}
-      {state === "invited" && <button type="button" className="btn-primary text-sm" onClick={() => act("accept")}>Accept invitation</button>}
+      {state === "invited" && <button type="button" className="btn-primary text-sm" onClick={() => act("accept")}>Accept Invitation</button>}
       {["approved", "requested", "invited"].includes(state) && (
         <button type="button" className="btn-secondary text-sm" onClick={() => act("withdraw")}>Withdraw</button>
       )}
@@ -183,7 +183,7 @@ function MemberProgram({ program, userId, onChange }) {
         <button type="button" className="btn-secondary text-sm" disabled={!claim.label} onClick={() => {
           act("claim_qualification", { label: claim.label, expires_on: claim.expires_on || null, evidence: claim.evidence || null, ...version });
           setClaim({ label: "", expires_on: "", evidence: "" });
-        }}>Ask to confirm</button>
+        }}>Ask to Confirm</button>
       </div>
     )}
     </div>
@@ -202,7 +202,7 @@ export default function CommunityHelpProgramsCard({ userId }) {
   if (!operated.length && !joined.some((p) => p.join_mode !== "open" || p.my_admission?.state || (p.labels || []).length)) return null;
   return (
     <Card hover={false} className="mb-6" data-testid="community-help-programs">
-      <div className="label-eyebrow-muted mb-3">Who can help</div>
+      <div className="label-eyebrow-muted mb-3">Who Can Help</div>
       {/* Re-keyed on the version, so a reloaded program never keeps another operator's stale edits on screen. */}
       {operated.map((p) => <OperatorProgram key={`${p.scope}:${p.trainer_user_id || ""}:${p.version}`} program={p} members={data.members || []}
         starterLabels={data.starter_labels} onChange={load} />)}

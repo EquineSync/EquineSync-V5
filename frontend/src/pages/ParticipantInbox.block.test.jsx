@@ -71,6 +71,21 @@ test("confirming blocks the author once, reads the thread again, and says so whe
   expect(screen.queryByRole("button", { name: OPEN })).not.toBeInTheDocument();
 });
 
+test("blocking a service provider also says their visit and invoice updates still come", async () => {
+  // POST /contact-blocks answers provider: true for a provider's own message (the real answer: routes.blocked_provider).
+  mount();
+  await userEvent.click(await screen.findByRole("button", { name: OPEN }));
+  api.post.mockResolvedValue({ data: clone(routes.blocked_provider) });
+  thread = clone(routes.conversation_blocked);
+  await userEvent.click(screen.getByRole("button", { name: CONFIRM }));
+  const notice = await screen.findByText(`You blocked ${name}. You'll still get updates about your horse's visits and invoices.`);
+  expect(notice).toHaveFocus();
+  expect(notice).toHaveAttribute("role", "status");
+  expect(within(notice).getByRole("link", { name: "See who you've blocked" })).toHaveAttribute("href", "/settings/blocked-people");
+  // Anyone else's block says only whom you blocked (the test above, whose answer has no provider).
+  expect(routes.blocked.provider).toBeUndefined();
+});
+
 test("a thread from someone you've already blocked says so, with no Block", async () => {
   thread = clone(routes.conversation_blocked);
   mount();

@@ -294,9 +294,9 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
                 mobile_readiness,
                 [
                     "Limited field-recovery queue shape",
-                    "Limited field recovery",
-                    "Stall-card identification",
-                    "Stall card",
+                    "Limited Field Recovery",
+                    "Stall-Card Identification",
+                    "Stall Card",
                 ],
             )
             and _contains_all(backlog, ["Native background sync", "deterministic text records", "printable image generation can be wired later"])
