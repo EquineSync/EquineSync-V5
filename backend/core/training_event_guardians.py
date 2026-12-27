@@ -180,6 +180,21 @@ async def may_review(db, user, rider: Dict[str, Any], student: Dict[str, Any], e
     return how == GUARDIAN or (how == ACCOUNT and await _still_acts(db, user, event_id, student, user["id"]))
 
 
+async def riders_to_review(db, user, event_id: str, rider_ids: Iterable[str]) -> Set[str]:
+    """For a page: of these riders, those whose waiting request the signed-in person may review, whatever their login's
+    role (``may_review``, which the review itself asks again). A rider whose payer can't be read is kept: only someone
+    with event-signup authority for them gets that far, and their review is refused with a reason, not hidden."""
+    from core.rider_billing import WhoPaysUnreadable
+    out = set()
+    async for rider in db.riders.find(barn_filter(user, {"id": {"$in": sorted(rider_ids)}}), {"_id": 0}):
+        try:
+            if await may_review(db, user, rider, await student_for_rider(db, user, rider), event_id):
+                out.add(rider["id"])
+        except WhoPaysUnreadable:
+            out.add(rider["id"])
+    return out
+
+
 async def past_review(db, user, event_id: str, student: Dict[str, Any]) -> bool:
     """Whether a request waiting for this rider's guardian has nobody left to review it: the rider is an adult, and no
     linked guardian who is a current member of this barn still acts for them (``may_review``'s own check, asked of
