@@ -568,12 +568,80 @@ def test_while_who_pays_cannot_be_read_an_adult_rider_never_loses_the_place(clie
     assert recipients(db, replacement) == ["rider_a", "stranger_g", "trainer_g"] and replacement["notice_outbox"] == []
 
 
-def test_withheld_guardian_and_teen_alone_do_not_qualify_for_automatic_booking(client, db, full):
-    first = ward_waits(client, db, full)
-    second = gt.ok(wt.enroll(client, full))
+def withhold(db, guardian="guardian_g"):
     db.safeguarding_reports.insert_one({"id": "sg_wait", "barn_id": gt.BARN, "student_profile_id": "s_m",
                                         "status": "open", "guardian_notice_exception": True,
-                                        "about_user_id": "guardian_g"})
+                                        "about_user_id": guardian})
+
+
+@pytest.mark.parametrize("why", ["link-without-lessons", "withheld"])
+def test_with_the_minors_policy_on_a_skipped_second_guardian_gets_no_copy_and_the_minor_hears_of_their_place(
+        client, db, full, monkeypatch, why):
+    """The lesson rule decides which guardians hear of the place, and the inbox's policy follows it."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    entry = ward_waits(client, db, full)
+    db.guardian_links.insert_one({
+        "id": "gl_second", "barn_id": gt.BARN, "guardian_user_id": "stranger_g", "student_profile_id": "s_m",
+        "status": "active", "consent_status": "granted",
+        "authority_scopes": ["LESSON_PARTICIPATION" if why == "withheld" else "COMMUNICATION"]})
+    if why == "withheld":
+        withhold(db, "stranger_g")
+    gt.ok(staff_cancel(client, active(db, "r_b")))
+    replacement = active(db, "r_m")
+    assert replacement["group_waitlist_entry_id"] == entry["id"]
+    assert recipients(db, replacement) == ["guardian_g", "minor_g", "trainer_g"]
+    assert db.notifications.count_documents({"guardian_copy_for": {"$exists": True}}) == 0
+
+
+def test_with_the_minors_policy_on_a_minor_trainer_hears_of_the_place_and_their_guardian_gets_a_copy(
+        client, db, full, monkeypatch):
+    """Their guardian isn't the rider's, and was told nothing of the place. The inbox's own rule applies to the trainer's
+    notice, as for any other lesson."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    db.users.update_one({"id": "trainer_g"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    db.student_profiles.insert_one({"id": "s_t", "barn_id": gt.BARN, "minor_status": "minor_13_to_17", "linked_user_id": "trainer_g"})
+    db.guardian_links.insert_one({
+        "id": "gl_t", "barn_id": gt.BARN, "guardian_user_id": "stranger_g", "student_profile_id": "s_t", "status": "active",
+        "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    ward_waits(client, db, full)
+    gt.ok(staff_cancel(client, active(db, "r_b")))
+    assert recipients(db, active(db, "r_m")) == ["guardian_g", "minor_g", "stranger_g", "trainer_g"]
+    copies = list(db.notifications.find({"guardian_copy_for": {"$exists": True}}))
+    assert [(copy["user_id"], copy["guardian_copy_for"]) for copy in copies] == [("stranger_g", "trainer_g")]
+
+
+@pytest.mark.parametrize("policy", ["", "minor_sender_policy"], ids=["policy-off", "policy-on"])
+def test_a_minor_is_not_told_of_their_place_when_their_guardian_can_no_longer_open_the_app(
+        client, db, full, monkeypatch, policy):
+    """The guardian was told as the place was booked. Before the rest are told, they change their email and haven't
+    confirmed the new one, so this delivery tells no guardian, and the minor isn't told."""
+    from core import lesson_notices
+    import server
+
+    async def later(*args, **kwargs):
+        return {}
+    monkeypatch.setenv("COMMS_FEATURES", policy)
+    monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "true")
+    db.users.update_many({}, {"$set": {"email_verified": True}})
+    entry = ward_waits(client, db, full)
+    with monkeypatch.context() as down:
+        down.setattr(lesson_notices, "deliver_safely", later)
+        gt.ok(staff_cancel(client, active(db, "r_b")))
+    replacement = active(db, "r_m")
+    assert replacement["group_waitlist_entry_id"] == entry["id"] and recipients(db, replacement) == ["guardian_g"]
+    db.users.update_one({"id": "guardian_g"}, {"$set": {"email_verified": False}})
+    client.portal.call(lesson_notices.sweep, server.db)
+    assert recipients(db, replacement) == ["guardian_g", "trainer_g"]
+    assert db.lesson_notice_deliveries.find_one({"_id": f"{replacement['id']}:booked:{replacement['id']}"})["sent"] == {
+        "trainer_g": "trainer"}
+
+
+@pytest.mark.parametrize("policy", ["", "minor_sender_policy"], ids=["policy-off", "policy-on"])
+def test_withheld_guardian_and_teen_alone_do_not_qualify_for_automatic_booking(client, db, full, monkeypatch, policy):
+    monkeypatch.setenv("COMMS_FEATURES", policy)
+    first = ward_waits(client, db, full)
+    second = gt.ok(wt.enroll(client, full))
+    withhold(db)
     gt.ok(staff_cancel(client, active(db, "r_b")))
     assert db.lesson_group_waitlist.find_one({"id": first["id"]})["status"] == "waiting"
     assert db.lessons.count_documents({"group_waitlist_entry_id": first["id"]}) == 0
