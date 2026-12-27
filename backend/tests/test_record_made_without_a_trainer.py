@@ -50,8 +50,8 @@ def test_a_training_session_a_manager_logs_with_no_trainer_names_no_trainer(clie
     assert row.get("created_by_user_id") == "manager_br"
 
 
-def test_no_answer_says_who_logged_a_session(client, db):  # noqa: F811
-    """Who logged it is stored for the barn's record only: every answer that gives staff a session leaves it out."""
+def test_no_answer_gives_a_sessions_created_by_user_id(client, db):  # noqa: F811
+    """It is stored for the barn's record only: every answer that gives staff a session leaves the field out."""
     db.horses.insert_one({"id": "h_swap", "barn_id": BARN, "name": "Swap", "status": "active"})
     logged = session(client, "manager_br", trainer_id="trainer_br")
 

@@ -68,6 +68,7 @@ def test_share_refuses_a_second_horse_substitution_on_the_same_training_session(
     assert second["updated_at"] != first["updated_at"]
     assert stale_share.status_code == 409
     saved = db.training.find_one({"id": session_id}, {"_id": 0})
+    assert saved.pop("created_by_user_id") == "trainer_tp"   # who logged it is stored, and no answer gives it
     assert saved == second
     history = events(db, session_id)
     if manager_shares:

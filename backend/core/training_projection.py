@@ -31,7 +31,7 @@ def owner_training_summary(row, horse=None):
 
 
 def session_answer(row):
-    """A session as an answer to barn staff gives it: the stored row, without who logged it (``created_by_user_id``).
+    """A session as an answer to barn staff gives it: the stored row, without ``created_by_user_id`` (who logged it).
 
     That is kept for the barn's record only. Leave it out of an answer, never of a row that is compared with a stored
     one (``finance_editor_commands.assert_source_record``).
