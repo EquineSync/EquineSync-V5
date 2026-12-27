@@ -756,12 +756,13 @@ def test_with_an_age_on_the_account_a_rows_age_from_another_barn_lands_on_the_pr
 
 def _two_profiles(live: dict, far: dict):
     """No age on the account, and it links no profile. Two profiles name the login: sp-live (barn-1), which is live, and
-    sp-far (barn-3), each with a guardian."""
+    sp-3rd (barn-3), each with a guardian. (Not "sp-far": the shared harness already holds a profile with that id,
+    in barn-2, and a profile id is unique in the app.)"""
     db = _db()
     db.student_profiles.rows += [{"id": "sp-live", "barn_id": "barn-1", "user_id": "rider-row", **live},
-                                 {"id": "sp-far", "barn_id": "barn-3", "user_id": "rider-row", **far}]
+                                 {"id": "sp-3rd", "barn_id": "barn-3", "user_id": "rider-row", **far}]
     _with_guardian(db, "sp-live", "barn-1", "guardian-live")
-    _with_guardian(db, "sp-far", "barn-3", "guardian-far")
+    _with_guardian(db, "sp-3rd", "barn-3", "guardian-far")
     db.users.rows.append({"id": "rider-row", "role": "horse_owner", "barn_id": "barn-1", "account_status": "active"})
     return db
 
@@ -780,7 +781,7 @@ def test_a_live_adult_profile_beside_a_live_profile_with_no_age_reads_adult(barn
 @pytest.mark.parametrize("barn", ["barn-1", "barn-3"])
 @pytest.mark.parametrize("ended_age", [{"birthdate": _ADULT_BIRTHDATE}, _TEEN_ROW], ids=["adult", "13_to_17"])
 def test_an_archived_profile_never_loosens_a_live_profile_with_no_age(ended_age, barn):
-    """The same with sp-far archived: an ended record may tighten the answer and never loosen it. The live record holds
+    """The same with sp-3rd archived: an ended record may tighten the answer and never loosen it. The live record holds
     no age, so the login is of unknown age, guardian-only, on the live profile."""
     db = _two_profiles({}, {**ended_age, **_ENDED})
     assert _read_from(db, barn) == (("sp-live", "unknown"), ("guardian_only", "sp-live", ["guardian-live"]))
@@ -788,7 +789,7 @@ def test_an_archived_profile_never_loosens_a_live_profile_with_no_age(ended_age,
 
 def test_an_archived_13_to_17_profile_still_tightens_a_live_adult_one():
     db = _two_profiles({"minor_status": "adult"}, {**_TEEN_ROW, **_ENDED})
-    assert _read_from(db, "barn-1") == (("sp-far", "minor_13_to_17"), ("guardian_copy", "sp-far", ["guardian-far"]))
+    assert _read_from(db, "barn-1") == (("sp-3rd", "minor_13_to_17"), ("guardian_copy", "sp-3rd", ["guardian-far"]))
 
 
 def test_with_every_profile_archived_the_recorded_age_speaks():
@@ -801,9 +802,9 @@ def _two_rows(second_row: dict, no_age_first: bool):
     an archived adult profile."""
     db = _db()
     rows = [{"id": "row-1", "barn_id": "barn-1", "user_id": "rider-row"},
-            {"id": "row-3", "barn_id": "barn-3", "user_id": "rider-row", "student_profile_id": "sp-far", **second_row}]
+            {"id": "row-3", "barn_id": "barn-3", "user_id": "rider-row", "student_profile_id": "sp-3rd", **second_row}]
     db.riders.rows += rows if no_age_first else rows[::-1]
-    db.student_profiles.rows.append({"id": "sp-far", "barn_id": "barn-3", "birthdate": _ADULT_BIRTHDATE, **_ENDED})
+    db.student_profiles.rows.append({"id": "sp-3rd", "barn_id": "barn-3", "birthdate": _ADULT_BIRTHDATE, **_ENDED})
     return db
 
 
