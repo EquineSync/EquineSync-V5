@@ -259,7 +259,8 @@ DEVICE_CAPABILITIES = (
             state="boundary_enforced"),
     _device("headset_interaction", "FF-48-R001", "headset control binding; depends on foreground capture"),
     # Founder decision 26 Oct 2026: Apple Watch and iOS HealthKit are the
-    # initial-launch focus; other smartwatches and health sensors are deferred.
+    # initial-launch focus; other smartwatches and health sensors were deferred then.
+    # Q25, 27 Dec 2026: in scope, built after iPhone and Apple Watch.
     # Founder decision A27 (27 Oct 2026): build the watch target, bridge, glance and
     # acknowledgement record now, dormant; the founder registers the watch app id.
     _device("watch_glance_acknowledgment", "FF-48-R004",
@@ -270,8 +271,8 @@ DEVICE_CAPABILITIES = (
             state="built_unverified"),
     _device("watch_drafts", "FF-48-R004", "Apple Watch app target and private draft capture"),
     _device("other_smartwatch", "FF-48-R004",
-            "deferred by founder decision (26 Oct 2026): Wear OS and other smartwatches are out of initial launch",
-            state="deferred"),
+            "Wear OS and other smartwatch apps; deferred 26 Oct 2026, then "
+            "Q25, 27 Dec 2026: in scope, built after iPhone and Apple Watch"),
     _device("ride_session_capture", "FF-48-R005",
             "sensor/session producer with start/stop, pauses, missing segments, corrections and units; "
             "observations are never clinical judgment or proof a ride happened"),
@@ -287,16 +288,16 @@ DEVICE_CAPABILITIES = (
             "workout session, behind its own consent, guardian consent for minors; initial-launch focus per "
             "founder decision 26 Oct 2026"),
     _device("android_health_connection", "FF-48-R005",
-            "deferred by founder decision (26 Oct 2026): Android Health Connect is out of initial launch",
-            state="deferred"),
-    # Founder decision 26 Oct 2026: no horse health data from sensors at this time.
+            "Android Health Connect permissions and capture; deferred 26 Oct 2026, then "
+            "Q25, 27 Dec 2026: in scope, built after iPhone and Apple Watch"),
+    # Decided 26 Oct 2026: no horse health data from sensors at that time.
+    # Q25, 27 Dec 2026: in scope, built after iPhone and Apple Watch.
     _device("horse_sensor_connection", "FF-48-R005",
-            "deferred by founder decision (26 Oct 2026): equine BLE heart-rate or motion sensors are out of scope",
-            state="deferred"),
+            "equine BLE heart-rate or motion sensor capture; deferred 26 Oct 2026, then "
+            "Q25, 27 Dec 2026: in scope, built after iPhone and Apple Watch"),
     _device("external_health_sensor", "FF-48-R005",
-            "deferred by founder decision (26 Oct 2026): rider chest straps and other external health sensors "
-            "are out of initial launch; Apple Watch is the only health sensor in scope",
-            state="deferred"),
+            "rider chest strap and other external health sensor capture; deferred 26 Oct 2026, then "
+            "Q25, 27 Dec 2026: in scope, built after iPhone and Apple Watch"),
 )
 
 

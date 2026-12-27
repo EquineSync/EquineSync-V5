@@ -2,7 +2,7 @@
 
 Code: `backend/core/rider_health.py`, `backend/routes/rider_health.py`. Switch: `AI_FEATURES` must name `rider_health` (comma list, unset by default); off, every `/api/rider-health` route answers 404.
 
-Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an Apple Watch workout session is the initial-launch focus. Horse and other external health sensors, Android Health Connect, and other smartwatches are deferred. **This is the server half only.** The native HealthKit and watch capture is not built.
+Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an Apple Watch workout session is the initial-launch focus. Horse and other external health sensors, Android Health Connect, and other smartwatches were deferred then. Q25, 27 Dec 2026: in scope, built after iPhone and Apple Watch. None of them is built yet. **This is the server half only.** The native HealthKit and watch capture is not built.
 
 ## Rules
 

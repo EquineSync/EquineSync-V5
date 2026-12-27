@@ -200,10 +200,12 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     ids = [row["id"] for row in rows]
     assert len(ids) == len(set(ids))
     assert {row["requirement"] for row in rows} >= {f"FF-48-R00{i}" for i in range(1, 7)}
-    built = [row["id"] for row in rows if row["state"] not in {"not_built", "deferred", "built_unverified", "boundary_enforced"}]
+    built = [row["id"] for row in rows if row["state"] not in {"not_built", "built_unverified", "boundary_enforced"}]
     assert [row["id"] for row in rows if row["state"] == "built_unverified"] == ["foreground_voice_capture", "watch_glance_acknowledgment", "siri_app_intents"]
-    assert {row["id"] for row in rows if row["state"] == "deferred"} == {
-        "horse_sensor_connection", "external_health_sensor", "other_smartwatch", "android_health_connection"}
+    # Q25, 27 Dec 2026: in scope, built after iPhone and Apple Watch. Nothing captures from them yet.
+    states = {row["id"]: row["state"] for row in rows}
+    for device in ("android_health_connection", "other_smartwatch", "external_health_sensor", "horse_sensor_connection"):
+        assert states[device] == "not_built", device
     assert built == ["pasted_transcript_review"]
     assert [row["id"] for row in rows if row["state"] == "boundary_enforced"] == [
         "background_capture_continuation", "lock_screen_projection"]  # FF-48-R003

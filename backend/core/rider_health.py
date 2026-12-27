@@ -2,8 +2,9 @@
 
 Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an
 Apple Watch workout session is the initial-launch focus; horse and other
-sensors, Android Health Connect and other watches are deferred. This module is
-the server half only. The native HealthKit/watch capture is not built.
+sensors, Android Health Connect and other watches were deferred then.
+Q25, 27 Dec 2026: in scope, built after iPhone and Apple Watch. None of them is
+built yet. This module is the server half only. The native HealthKit/watch capture is not built.
 
 Switch: ``AI_FEATURES`` must name ``rider_health``; off, every route is 404.
 
