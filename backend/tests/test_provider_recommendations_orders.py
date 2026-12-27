@@ -385,7 +385,8 @@ def test_the_two_other_readers_never_take_the_source():
     from pathlib import Path
     routes = Path(__file__).resolve().parents[1] / "routes"
     held = (routes / "sync_conflicts.py").read_text()
-    assert 'conflict["barn_id"]},\n                                            {"_id": 0, "horse_id": 1})' in held
+    pinned = '"barn_id": conflict["barn_id"]}),\n                                            {"_id": 0, "horse_id": 1})'
+    assert pinned in held
     ledger = (routes / "horse_ledger.py").read_text()
     lessee = ledger.split("_LESSEE_MEDICATION_FIELDS = (", 1)[1].split(")", 1)[0]
     assert '"name"' in lessee and "source" not in lessee

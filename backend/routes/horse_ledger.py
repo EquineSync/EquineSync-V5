@@ -61,6 +61,7 @@ from core.horse_ledger_grants import is_removed_custodian, owns_in_own_right
 from core.horse_scope import NOT_MERGED, fence_clause
 from core.provider_lessee_reads import is_active_lessee
 from routes.admin_portal._helpers import _redact_stripe_in_string
+from core.retained_archive import not_archived
 
 
 # ---------------------------------------------------------------------
@@ -659,7 +660,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
         meds = without_author([
             m async for m in db.medications.find(
-                here, {"_id": 0},
+                not_archived(here), {"_id": 0},
             )
         ], keep_barn=horse.get("barn_id"))
         med_logs = await _medication_logs(user, horse)
@@ -671,7 +672,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         fence = await fence_clause(db, user, "horse_ids") if barn_scope.is_barn_staff(user) else {}
         vet_records = without_author([
             v async for v in db.vet_records.find(
-                {"$and": [listed, fence]} if fence else listed, {"_id": 0},
+                not_archived({"$and": [listed, fence]} if fence else listed), {"_id": 0},
             ).sort("date", -1).limit(20)
         ], keep_barn=horse.get("barn_id"))
         if owner_view:   # this horse is the reader's to read here, wherever it is now; a visit's others are checked
@@ -680,7 +681,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                            prefer=horse["id"])
         injuries = without_author([
             i async for i in db.injuries.find(
-                {**here, "status": {"$ne": "resolved"}},
+                not_archived({**here, "status": {"$ne": "resolved"}}),
                 {"_id": 0},
             )
         ], keep_barn=horse.get("barn_id"))
@@ -690,7 +691,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         injuries = await clinical_corrections.for_a_reader(db, user, injuries)
         wellness = [
             w async for w in db.wellness.find(
-                here, {"_id": 0},
+                not_archived(here), {"_id": 0},
             ).sort("created_at", -1).limit(10)
         ]
 
@@ -1006,7 +1007,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                           {"_id": 0, "id": 1}).to_list(100)
             frontier = [row["id"] for row in merged if row["id"] not in horse_ids]
             horse_ids += frontier
-        logs = await db.medication_logs.find({"barn_id": barn_id, "horse_id": {"$in": horse_ids}},
+        logs = await db.medication_logs.find(not_archived({"barn_id": barn_id, "horse_id": {"$in": horse_ids}}),
                                              {"_id": 0}).sort("completed_at", -1).to_list(50)
         if barn_scope.is_barn_staff(user):
             return logs
@@ -2861,7 +2862,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await _load_horse_or_404(horse_id, user)
         if not await is_active_lessee(db, user, horse):
             raise HTTPException(404, "Horse not found")
-        rows = await db.medications.find(barns_rows(horse), {"_id": 0}).sort("created_at", -1).to_list(200)
+        rows = await db.medications.find(not_archived(barns_rows(horse)),
+                                         {"_id": 0}).sort("created_at", -1).to_list(200)
         items = [{k: row[k] for k in _LESSEE_MEDICATION_FIELDS if k in row} for row in rows]
         return _scrub_strings({"horse_id": horse["id"], "horse_name": horse.get("name"), "items": items})
 
@@ -3295,7 +3297,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
         here = barns_rows(horse)   # what the horse's current barn holds, as on the staff ledger
         keep = horse.get("barn_id")
-        meds = await db.medications.find(here, {"_id": 0}).to_list(200)
+        meds = await db.medications.find(not_archived(here), {"_id": 0}).to_list(200)
         med_logs = await _medication_logs(user, horse)
         # G-071 (core/shared_visit_records): as on the owner side of the ledger. A manager's preview of this page reads
         # a visit for several horses as the horse's owner side does, held fields included: with co-owners, a horse on it
@@ -3305,7 +3307,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core import shared_visit_records
         listed = shared_visit_records.listing_every_horse(here)
         fence = await fence_clause(db, user, "horse_ids") if barn_scope.is_barn_staff(user) else {}
-        vet_records = await db.vet_records.find({"$and": [listed, fence]} if fence else listed,
+        vet_records = await db.vet_records.find(not_archived({"$and": [listed, fence]} if fence else listed),
                                                 {"_id": 0}).sort("date", -1).to_list(20)
         if barn_scope.is_barn_staff(user):
             from core.horse_documents import owner_user_ids
@@ -3318,7 +3320,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             mine = await shared_visit_records.own_horses_on(db, user, vet_records, horse.get("barn_id"))
         vet_records = shared_visit_records.for_readers(vet_records, mine | {horse["id"]}, shared_visit_records.VET,
                                                        prefer=horse["id"])
-        injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
+        injuries = await db.injuries.find(not_archived({**here, "status": {"$ne": "resolved"}}), {"_id": 0}).to_list(50)
         # 14d: the owner reads who recorded each entry, including at a barn the horse has left. Only the owner side: a
         # manager's preview of this page is the current barn's staff, and a lessee isn't the owner.
         from core import authorship
@@ -3333,7 +3335,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         owner_side = {horse_id} if await _reads_as_owner(user, horse) else set()
         vet_records, injuries = (clinical_corrections.for_the_owner_side(
             rows, owner_side=owner_side, names=authorship.historical_attribution_on()) for rows in (vet_records, injuries))
-        wellness = await db.wellness.find(here, {"_id": 0}).sort("created_at", -1).to_list(10)
+        wellness = await db.wellness.find(not_archived(here), {"_id": 0}).sort("created_at", -1).to_list(10)
         visible_sections = {
             "identity": _build_identity(horse, False),
             **care_sections,

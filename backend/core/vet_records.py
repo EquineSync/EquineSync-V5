@@ -27,6 +27,7 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
 from core.medication_orders import operations_enabled, valid_request_id   # the same switch and the same id pattern
+from core.retained_archive import not_archived
 
 log = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ def _as_first_written(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def _existing(db, actor_id: str, request_id: str, doc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    row = await db.vet_records.find_one(request_filter(actor_id, request_id), {"_id": 0})
+    row = await db.vet_records.find_one(not_archived(request_filter(actor_id, request_id)), {"_id": 0})
     if row is None:
         return None
     written = _as_first_written(row)

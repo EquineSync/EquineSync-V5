@@ -59,6 +59,7 @@ from core import audit
 from core import leasee_grants as fd08
 from core.account_memberships import ACCOUNT_TYPE_INDIVIDUAL_OWNER, MEMBERSHIP_COLLECTION
 from core.provider_access import PROVIDER_ROLES
+from core.retained_archive import not_archived
 
 DECISION = "FD-2026-09-09-27"
 OWNER_DECISION = "FD-2026-09-09-28"
@@ -859,7 +860,8 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     # each record twice and carry what didn't travel.
     from core.tenancy import current_barn_rows
     here = {"horse_id": horse_id} if every_barn else current_barn_rows(horse)
-    meds = without_account_ids(await capped("medications", db.medications.find(here, {"_id": 0, **_NOT_SHARED}), 200))
+    meds = without_account_ids(await capped(
+        "medications", db.medications.find(not_archived(here), {"_id": 0, **_NOT_SHARED}), 200))
     # G-071 (core/shared_visit_records): a vet or farrier visit for several horses is in the share of each of them, held
     # where another horse is on it: a share is of this horse alone. EquineSync support's horse view reads it as before.
     from core import shared_visit_records as svr
@@ -872,13 +874,14 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     from core import clinical_corrections
     elsewhere = clinical_corrections.NOT_ON_THE_WRONG_HORSE
     vet_records = without_account_ids(clinical_corrections.for_a_share(held(await capped(
-        "vet_records", db.vet_records.find({**listed, **elsewhere}, {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100),
+        "vet_records", db.vet_records.find(not_archived({**listed, **elsewhere}),
+                                           {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100),
         svr.VET)))
     injuries = without_account_ids(clinical_corrections.for_a_share(await capped("injuries", db.injuries.find(
-        {**here, **elsewhere}, {"_id": 0, **_NOT_SHARED}), 200)))
-    wellness = without_account_ids(await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20))
+        not_archived({**here, **elsewhere}), {"_id": 0, **_NOT_SHARED}), 200)))
+    wellness = without_account_ids(await capped("wellness", db.wellness.find(not_archived(here), {"_id": 0}).sort("created_at", -1), 20))
     farrier = without_account_ids(held(await capped("farrier_history", db.farrier_history.find(
-        listed, {"_id": 0}).sort("date", -1), 100), svr.FARRIER))
+        not_archived(listed), {"_id": 0}).sort("date", -1), 100), svr.FARRIER))
     # Notes follow the horse (by horse_id), as before. Their author snapshot (14a) never reaches a grantee whole. A share
     # never hands its recipient a provider's email or account id (lead, 9 Nov 2026): the stored provider name (full name
     # or email) passes through safe_name, and the account id is left out, except for EquineSync support's horse view

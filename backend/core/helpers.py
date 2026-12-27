@@ -39,6 +39,9 @@ LIST_LIMIT = 500
 
 async def list_collection(coll, query=None, sort_field=None, limit=LIST_LIMIT):
     q = query or {}
+    from core import retained_archive   # the clinical archive: what the old barn removed is out of every read
+    if coll in retained_archive.COLLECTIONS:
+        q = retained_archive.not_archived(q)
     cursor = db[coll].find(q, {"_id": 0})
     if sort_field:
         cursor = cursor.sort(sort_field, -1)

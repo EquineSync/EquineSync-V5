@@ -43,6 +43,7 @@ from pymongo.errors import DuplicateKeyError
 
 from core import barn_scope, clinical_corrections as cc
 from core.helpers import new_id
+from core.retained_archive import not_archived
 
 log = logging.getLogger(__name__)
 
@@ -470,7 +471,9 @@ async def _barn_part(db, horse: Dict[str, Any], collection: str, record_id: str,
     from core import shared_visit_records as svr
     here = {"id": record_id, "horse_id": horse["id"]}
     # G-071: a vet visit for several horses is stored once, under its first horse; the owner of any horse on it asks
-    entry = await db[collection].find_one(svr.listing_every_horse(here) if collection == svr.VET else here, {"_id": 0})
+    listed = svr.listing_every_horse(here) if collection == svr.VET else here
+    entry = await db[collection].find_one(not_archived(listed),
+                                          {"_id": 0})
     if not entry or entry.get("correction_state") == cc.WRONG_HORSE or entry.get(cc.REMOVED_COPY):
         raise HTTPException(404, "Record not found")   # read as removed, or not this horse's
     if entry.get("correction_state") in cc.MARKED:
@@ -1109,7 +1112,7 @@ async def _replacement(db, collection: str, entry: Dict[str, Any]) -> Optional[D
     """The entry a marking named as its replacement, as it stands: its claim moved its version on too."""
     if not entry.get("replaced_by"):
         return None
-    return await db[collection].find_one({"id": entry["replaced_by"]}, {"_id": 0})
+    return await db[collection].find_one(not_archived({"id": entry["replaced_by"]}), {"_id": 0})
 
 
 async def follow_up(db, collection: str, entry: Dict[str, Any], *, answered: Optional[Dict[str, Any]], now: str) -> None:

@@ -73,9 +73,12 @@ def _quiet(monkeypatch):
         return {}
 
     async def update_many(self, query, update, upsert=False):
+        n = 0
         for row in self.rows:
             if _matches(row, query or {}):
                 row.update((update or {}).get("$set", {}))
+                n += 1
+        return type("R", (), {"modified_count": n, "matched_count": n})()   # the clinical archive reads it (#2298)
 
     async def delete_many(self, query):
         keep = [r for r in self.rows if not _matches(r, query or {})]
@@ -196,31 +199,41 @@ def test_a_receiving_trainer_takes_the_horse_into_their_program_and_decline_chan
     assert _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).status_code == 201  # may ask again
 
 
-def test_the_old_barn_deletes_what_it_kept_only_when_its_management_chooses_to():
+def _archived(row):
+    from core import retained_archive as ra
+    return isinstance(row.get(ra.ARCHIVED_AT), str)
+
+
+def test_the_old_barn_removes_what_it_kept_only_when_its_management_chooses_to():
+    """The clinical side is archived, not deleted (the clinical archive, #2298; the lead on #1672, 8028475205): out of
+    the old barn's sight at once, kept at least seven years. The daily checks are deleted."""
     db = _db()
     mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
     _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
     for other in (MGR_B, OLIVE, TR_A1, GROOM_A):
         assert _client(db, other).post(f"/api/horse-moves/{mid}/delete-retained").status_code in (403, 404), other["id"]
-    assert len([m for m in db.medications.rows if m["barn_id"] == "barn-a"]) == 1
+    assert len([m for m in db.medications.rows if m["barn_id"] == "barn-a" and not _archived(m)]) == 1
     gone = _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").json()
-    assert gone["retained_deleted_counts"]["medications"] == 1 and gone["retained_deleted_counts"]["medication_logs"] == 1
+    archived = gone["retained_archived_counts"]
+    assert archived["medications"] == 1 and archived["medication_logs"] == 1
     assert gone["can_delete_retained"] is False
-    for name in ("medications", "vet_records", "medication_logs", "horse_daily_check_logs"):
-        assert not [r for r in db[name].rows if r.get("barn_id") == "barn-a"], name
+    for name in ("medications", "vet_records", "medication_logs"):
+        rows = [r for r in db[name].rows if r.get("barn_id") == "barn-a"]
+        assert rows and all(_archived(r) for r in rows), name
+    assert not [r for r in db.horse_daily_check_logs.rows if r.get("barn_id") == "barn-a"]
     assert [r["id"] for r in db.training.rows] == ["t-1"]  # a trainer's session records are not the barn's to delete
-    assert len([m for m in db.medications.rows if m["barn_id"] == "barn-b"]) == 1  # the new barn's copy is untouched
+    copies = [m for m in db.medications.rows if m["barn_id"] == "barn-b"]
+    assert len(copies) == 1 and not _archived(copies[0])   # the new barn's copy is untouched
     assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").status_code == 403
 
 
-def test_deleting_what_the_old_barn_kept_takes_the_correction_records_of_its_medication_logs():
-    """FF-43-R004 PR 3a (the owner, 20 Dec, on #1672): a correction record goes when the record it corrects goes. The
-    old barn's medication logs go here, and so do their records; another barn's, and another type of record with the
-    same id, stay."""
+def test_removing_what_the_old_barn_kept_keeps_the_correction_records_of_its_medication_logs():
+    """FF-43-R004 PR 3a: a correction record goes when the record it corrects goes. The old barn's medication logs are
+    archived now, not deleted, so their records stay with them, and the retention job takes both at seven years
+    (core/retention CLINICAL_RECORD_COLLECTIONS). A log saved without an id is archived too."""
     from core import corrections
     db = _db()
     db.medication_logs.rows.append({"id": "log-b", "barn_id": "barn-b", "medication_id": "med-9", "status": "given"})
-    # A log saved without an id has no records, and goes too.
     db.medication_logs.rows.append({"barn_id": "barn-a", "medication_id": "med-1", "status": "given"})
     db[corrections.COLLECTION].rows.extend([
         {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}},
@@ -230,58 +243,47 @@ def test_deleting_what_the_old_barn_kept_takes_the_correction_records_of_its_med
     mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
     _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
     gone = _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").json()
-    assert not [r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]
-    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-2", "cr-3"]
-    assert gone["retained_deleted_counts"]["correction_records"] == 1   # counted beside the logs
+    old = [r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]
+    assert len(old) == 2 and all(_archived(r) for r in old)
+    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-1", "cr-2", "cr-3"]
+    assert gone["retained_archived_counts"]["medication_logs"] == 2
+    assert not gone["retained_deleted_counts"].get("correction_records")
 
 
-def test_a_log_saved_after_the_records_went_stays_with_its_records(monkeypatch):
-    """The logs removed are exactly those whose records went: a log that arrives between the two (here, hidden from
-    the first read) stays, and so do its records."""
-    from core import corrections
+def test_a_log_of_an_order_the_removal_keeps_stays_in_sight():
+    """The logs archived are those of the orders archived: a log of another order stays in sight."""
     db = _db()
-    db.medication_logs.rows.append({"id": "log-late", "barn_id": "barn-a", "medication_id": "med-1", "status": "given"})
-    db[corrections.COLLECTION].rows.append(
-        {"id": "cr-late", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-late",
-                                                     "barn_id": "barn-a"}})
-    logs = db.medication_logs
-    real_find = type(logs).find
-
-    def find_before_it_arrived(self, query=None, *args, **kwargs):
-        cursor = real_find(self, query, *args, **kwargs)
-        if self is logs:
-            cursor.rows = [r for r in cursor.rows if r.get("id") != "log-late"]
-        return cursor
-    monkeypatch.setattr(type(logs), "find", find_before_it_arrived)
+    db.medication_logs.rows.append({"id": "log-other", "barn_id": "barn-a", "medication_id": "med-other",
+                                    "status": "given"})
     mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
     _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
     assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").status_code == 200
-    assert [r["id"] for r in logs.rows if r.get("barn_id") == "barn-a"] == ["log-late"]
-    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-late"]
+    in_sight = [r["id"] for r in db.medication_logs.rows if r.get("barn_id") == "barn-a" and not _archived(r)]
+    assert in_sight == ["log-other"]
 
 
-def test_the_logs_wait_for_their_correction_records(monkeypatch):
-    """The records go first: if removing them fails, the old barn's logs are still there for the next try."""
-    from core import corrections
+def test_a_failed_archive_write_leaves_the_logs_in_sight_for_the_next_try(monkeypatch):
+    """Nothing is forgotten now: if the archive write fails, the old barn's logs are still there, and in sight, for the
+    next try."""
     db = _db()
-    db[corrections.COLLECTION].rows.append(
-        {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}})
+    logs = db.medication_logs
+    real = type(logs).update_many
 
-    async def failing(db_, collection, ids, **kwargs):
-        raise RuntimeError("synthetic store failure")
-    monkeypatch.setattr(corrections, "forget", failing)
+    async def failing(self, query, update):
+        if self is logs:
+            raise RuntimeError("synthetic store failure")
+        return await real(self, query, update)
+    monkeypatch.setattr(type(logs), "update_many", failing)
     mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
     _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
     with pytest.raises(RuntimeError):
         _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained")
-    assert [r["id"] for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"] == ["log-1"]
-    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-1"]
+    assert [r["id"] for r in logs.rows if r.get("barn_id") == "barn-a" and not _archived(r)] == ["log-1"]
 
 
-def test_through_the_editor_more_logs_than_it_may_remove_are_refused_before_any_record_goes():
-    """The review: the editor's removal refuses more than 5000 rows (core/transition_editor_commands.delete_many). The
-    logs' records must not go first and leave every log behind: the same refusal comes before them. The logs removed
-    are exactly the ones whose records went."""
+def test_through_the_editor_more_logs_than_it_may_remove_are_refused_before_any_record_changes():
+    """The review: the editor's removal refuses more than 5000 rows (core/transition_editor_commands). The archive
+    step is counted the same way, before anything is archived or deleted."""
     import asyncio
     from core import corrections
     from core import transition_editor_commands as te
@@ -301,12 +303,14 @@ def test_through_the_editor_more_logs_than_it_may_remove_are_refused_before_any_
         te.CURRENT.reset(token)
     assert caught.value.status_code == 409
     assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-1"]
-    assert len([r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]) == 5001
+    logs = [r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]
+    assert len(logs) == 5001 and not any(_archived(r) for r in logs)
+    assert [r["id"] for r in db.horse_daily_check_logs.rows] == ["dc-1"]
 
 
 def test_the_editors_limit_counts_logs_without_an_id_as_the_editor_does():
     """The lead's review of 6ea82aa4: the pre-check must count what the editor's removal counts. 5,000 logs with an id
-    and one without are 5,001 rows to the editor, which refuses them: refused before any record goes."""
+    and one without are 5,001 rows to the editor, which refuses them: refused before any record changes."""
     import asyncio
     from core import corrections
     from core import transition_editor_commands as te
@@ -327,7 +331,8 @@ def test_the_editors_limit_counts_logs_without_an_id_as_the_editor_does():
         te.CURRENT.reset(token)
     assert caught.value.status_code == 409
     assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-1"]
-    assert len([r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]) == te.REMOVAL_LIMIT + 1
+    logs = [r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]
+    assert len(logs) == te.REMOVAL_LIMIT + 1 and not any(_archived(r) for r in logs)
 
 
 def test_a_new_trainer_in_the_same_barn_four_ways_to_start_it():

@@ -39,6 +39,7 @@ from core.horse_scope import horse_read_filter
 from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE  # shared with the CSV import
 from core.provider_access import is_provider_user
 from core.tenancy import resolve_barn_id
+from core.retained_archive import not_archived
 
 _log = logging.getLogger(__name__)
 
@@ -328,7 +329,8 @@ async def keep_request_records(db, horse_id: str, barn_id: str) -> List[str]:
     the ids of the orders whose records are kept: the delete removes no other order a request made (deletable_orders),
     so one saved while this runs stays where it was made (CodeRabbit on #2056). Every row is read, however many."""
     # $exists, not $type: the move tests' in-memory store reads only the plainer operators; each row's id is checked below.
-    rows = await db.medications.find({"horse_id": horse_id, "barn_id": barn_id, "request_id": {"$exists": True}},
+    rows = await db.medications.find(not_archived({"horse_id": horse_id, "barn_id": barn_id,
+                                                   "request_id": {"$exists": True}}),
                                      {"_id": 0}).to_list(None)
     kept = []
     for row in rows:
@@ -349,7 +351,8 @@ async def _moved(db, horse_id: str, barn_id: str, origin: Optional[str]) -> HTTP
     """The answer to a retry whose order was made before the horse moved barns: whether the barn it is in now holds the
     copy a move carried (core/horse_moves.carry_health_history), so the form can offer it. Nothing of the copy is
     returned: the person's horse page lists it."""
-    copy = await db.medications.find_one({"horse_id": horse_id, "barn_id": barn_id, "carried_origin_id": origin},
+    copy = await db.medications.find_one(not_archived({"horse_id": horse_id, "barn_id": barn_id,
+                                                       "carried_origin_id": origin}),
                                          {"_id": 0, "id": 1}) if origin else None
     return HTTPException(409, {"code": REQUEST_OTHER_BARN_CODE, "message": REQUEST_OTHER_BARN,
                                "moved_copy": copy is not None})
@@ -386,7 +389,8 @@ async def _existing_for_request(db, actor_id: str, request_id: str, order: Dict[
                                 barn_id: str) -> Optional[Dict[str, Any]]:
     """The order this person's request already made, if any. Read only after the person's authority for this horse was
     decided again; another order under the same id, or one in a barn the horse has since left, is refused."""
-    row = await db.medications.find_one({"created_by_user_id": actor_id, "request_id": request_id}, {"_id": 0})
+    row = await db.medications.find_one(not_archived({"created_by_user_id": actor_id, "request_id": request_id}),
+                                        {"_id": 0})
     if row is None:
         # Its order may be gone: only the old barn's delete of what it kept removes one, after the horse moved.
         record = await db[REQUEST_RECORDS].find_one({"_id": _record_id(actor_id, request_id)}, {"_id": 0})
@@ -405,7 +409,8 @@ async def _existing_for_request(db, actor_id: str, request_id: str, order: Dict[
 
 
 async def _existing_for(db, source: Dict[str, str], horse_id: str, barn_id: str) -> Optional[Dict[str, Any]]:
-    row = await db.medications.find_one({"source.kind": source["kind"], "source.id": source["id"]}, {"_id": 0})
+    row = await db.medications.find_one(not_archived({"source.kind": source["kind"], "source.id": source["id"]}),
+                                        {"_id": 0})
     if row is None:
         return None
     if row.get("horse_id") != horse_id:

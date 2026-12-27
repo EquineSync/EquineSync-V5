@@ -35,7 +35,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     "source_barn_id": row.get("source_barn_id"), "destination_barn_id": row.get("destination_barn_id"),
                     "owner_account_outcome": row.get("owner_account_outcome"),
                     "carried_counts": row.get("carried_counts"),
-                    "retained_deleted_counts": row.get("retained_deleted_counts"), **(extra or {})}
+                    "retained_deleted_counts": row.get("retained_deleted_counts"),
+                    # The clinical archive (the lead on #1672, 8028475205): per collection, which happened.
+                    "retained_archived_counts": row.get("retained_archived_counts"),
+                    "retained_kept_for_other_horse": row.get("retained_kept_for_other_horse"), **(extra or {})}
         await audit.record(action=action, user=user, request=request, resource_type="horse_move", resource_id=row["id"],
                            outcome="success", status_code=status_code, metadata=metadata, _db=db)
 
