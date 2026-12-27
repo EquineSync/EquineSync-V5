@@ -173,9 +173,9 @@ function TemplateForm({ scope, onSaved, onLost }) {
       {error ? <p role="alert" className="text-sm text-equine-ink" data-testid="provider-visit-prep-template-error">{error}</p> : null}
       <div className="flex gap-2 flex-wrap">
         <button type="button" className="btn-secondary text-sm" disabled={items.length >= MAX_ITEMS}
-          onClick={() => setItems((now) => [...now, { label: "", kind: "task" }])}>Add an item</button>
+          onClick={() => setItems((now) => [...now, { label: "", kind: "task" }])}>Add an Item</button>
         <button type="submit" className="btn-primary text-sm" disabled={!ready || busy} data-testid="provider-visit-prep-template-save">
-          {busy ? "Saving…" : "Save template"}
+          {busy ? "Saving…" : "Save Template"}
         </button>
       </div>
     </form>
@@ -259,7 +259,7 @@ function ApplyForm({ scope, templates, horses, messagingGranted, recipients, onA
         ) : people === "failed" ? (
           <p className="text-sm text-equine-inkMuted" data-testid="provider-visit-prep-people-failed">
             The people this horse's tasks can be assigned to could not be read.{" "}
-            <button type="button" className="underline" onClick={() => recipients.read(horseId, true)}>Try again</button>
+            <button type="button" className="underline" onClick={() => recipients.read(horseId, true)}>Try Again</button>
           </p>
         ) : !choices ? (
           <p className="text-sm text-equine-inkMuted">Reading who can be assigned…</p>
@@ -281,7 +281,7 @@ function ApplyForm({ scope, templates, horses, messagingGranted, recipients, onA
       {error ? <p role="alert" className="text-sm text-equine-ink" data-testid="provider-visit-prep-apply-error">{error}</p> : null}
       <div>
         <button type="submit" className="btn-primary text-sm" disabled={!ready || busy} data-testid="provider-visit-prep-apply">
-          {busy ? "Adding…" : "Add visit prep"}
+          {busy ? "Adding…" : "Add Visit Prep"}
         </button>
       </div>
     </form>

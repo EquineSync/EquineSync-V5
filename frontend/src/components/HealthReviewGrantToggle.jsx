@@ -68,7 +68,7 @@ export default function HealthReviewGrantToggle({ horseId }) {
   if (withdrawn) return <p role="status" className="text-sm text-equine-inkMuted" data-testid="health-review-grant-withdrawn">The barn owner can no longer review documents for this horse.</p>;
   if (!grant?.can_set && !(grant?.can_withdraw && grant?.granted)) return failed || null;
   return (
-    <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4" data-testid="health-review-grant">
+    <section className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4" data-testid="health-review-grant">
       <label className="flex min-h-11 items-center gap-3 text-sm text-equine-ink">
         <input
           type="checkbox"

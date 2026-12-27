@@ -35,13 +35,13 @@ beforeEach(() => {
   api.post.mockImplementation(async (path, body) => path.endsWith("/prepare") ? { data: { job: view.job, request_id: body.request_id } } : { data: { receipt: { state: "completed", job_id: "job", request_id: body.request_id, output_version: body.expected_output_version, effect: "private_review_only", message: "Private checklist reviewed. No care plan or care action was changed." } } });
 });
 async function openSources() {
-  await userEvent.click(screen.getByRole("button", { name: "Open private checklist preparation" }));
-  await userEvent.click(screen.getByRole("button", { name: "Load current care sources" }));
+  await userEvent.click(screen.getByRole("button", { name: "Open Private Checklist Preparation" }));
+  await userEvent.click(screen.getByRole("button", { name: "Load Current Care Sources" }));
   await screen.findByText("Cedar: separate recorded instructions");
 }
 async function openReview() {
-  await openSources(); await userEvent.click(screen.getByRole("button", { name: /Open checklist 1/ }));
-  await userEvent.click(screen.getByRole("button", { name: "Reload this private proposal" }));
+  await openSources(); await userEvent.click(screen.getByRole("button", { name: /Open Checklist 1/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Reload This Private Proposal" }));
   await screen.findByText("Photo observations — uncertain, not horse identification");
 }
 
@@ -52,35 +52,35 @@ test("explicit reads keep distinct sources and do not generate", async () => {
   render(<CareChecklistPanel horseId="horse" />); expect(api.get).not.toHaveBeenCalled(); await openSources();
   expect(screen.getByText(/2 scoops in morning/)).toBeInTheDocument(); expect(screen.getByText(/amount_value/)).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled(); expect(screen.getByRole("link", { name: "AI Assistant" })).toHaveAttribute("href", "/ai-automation");
-  expect(screen.getByRole("button", { name: "Generate private checklist proposal" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Generate Private Checklist Proposal" })).toBeDisabled();
 });
 test("single generation preserves original request before POST and reopens receipt", async () => {
   render(<CareChecklistPanel horseId="horse" />); await openSources();
   await userEvent.click(screen.getByRole("checkbox", { name: /Select Recorded feeding/ }));
   await userEvent.click(screen.getByRole("checkbox", { name: /Select Legacy feeding/ }));
   await userEvent.selectOptions(screen.getByLabelText("Photo extraction"), "photo");
-  await userEvent.click(screen.getByRole("button", { name: "Generate private checklist proposal" }));
+  await userEvent.click(screen.getByRole("button", { name: "Generate Private Checklist Proposal" }));
   await screen.findByText("Private proposal ready. Review its sources and required clarifications.");
   expect(api.post).toHaveBeenCalledTimes(1);
   const body = api.post.mock.calls[0][1]; expect(body.source_ids).toEqual([source.id, legacy.id]); expect(body.photo_output_version).toBe("c".repeat(64));
   expect(mockPreserve.mock.calls[0][0].pendingCreate.body).toEqual(body);
   expect(mockPreserve.mock.invocationCallOrder[0]).toBeLessThan(api.post.mock.invocationCallOrder[0]);
   expect(mockRecovery.ai_care_intake.value.pendingCreate).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Start another checklist" }));
+  await userEvent.click(screen.getByRole("button", { name: "Start Another Checklist" }));
   expect(mockComplete).toHaveBeenCalledTimes(1); expect(mockRecovery.ai_care_intake.value.sourceIds).toEqual([]);
 });
 test("unknown generation retains exact body and performs GET-only reconciliation", async () => {
   api.post.mockRejectedValueOnce(new Error("unknown")); render(<CareChecklistPanel horseId="horse" />); await openSources();
   await userEvent.click(screen.getByRole("checkbox", { name: /Select Recorded feeding/ }));
-  await userEvent.click(screen.getByRole("button", { name: "Generate private checklist proposal" }));
-  const check = await screen.findByRole("button", { name: "Check original generation receipt" });
+  await userEvent.click(screen.getByRole("button", { name: "Generate Private Checklist Proposal" }));
+  const check = await screen.findByRole("button", { name: "Check Original Generation Receipt" });
   const body = api.post.mock.calls[0][1]; await userEvent.click(check);
   await screen.findByText("Private proposal ready. Review its sources and required clarifications.");
   expect(api.post).toHaveBeenCalledTimes(1); expect(api.get.mock.calls.some(([path]) => path.endsWith(body.request_id))).toBe(true);
 });
 test("conflict and ambiguous photo block until fresh explicit private confirmation", async () => {
   render(<CareChecklistPanel horseId="horse" />); await openReview();
-  const confirm = screen.getByRole("button", { name: "Confirm private review — no care changes" }); expect(confirm).toBeDisabled();
+  const confirm = screen.getByRole("button", { name: "Confirm Private Review — No Care Changes" }); expect(confirm).toBeDisabled();
   await userEvent.type(screen.getByLabelText("instruction_conflict"), "Verified the instruction owner clarification.");
   expect(confirm).toBeDisabled(); await userEvent.type(screen.getByLabelText("horse_identity"), "Verified the actual horse with its custodian.");
   expect(confirm).toBeDisabled(); await userEvent.click(screen.getByRole("checkbox", { name: /I verified the source questions/ }));
@@ -93,11 +93,11 @@ test("restored raw clarification does not restore checkbox approval or loaded so
   render(<CareChecklistPanel horseId="horse" />); await openReview();
   expect(screen.getByLabelText("instruction_conflict")).toHaveValue("Previously clarified with owner.");
   expect(screen.getByRole("checkbox", { name: /I verified/ })).not.toBeChecked();
-  expect(screen.getByRole("button", { name: "Confirm private review — no care changes" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Confirm Private Review — No Care Changes" })).toBeDisabled();
 });
 test.each([401,403,404])("authority %s clears private visible sources", async status => {
   render(<CareChecklistPanel horseId="horse" />); await openSources();
-  api.get.mockRejectedValueOnce({ response: { status } }); await userEvent.click(screen.getByRole("button", { name: "Load current care sources" }));
+  api.get.mockRejectedValueOnce({ response: { status } }); await userEvent.click(screen.getByRole("button", { name: "Load Current Care Sources" }));
   await screen.findByText(/Reopen Care to check your current access/); expect(screen.queryByText(/2 scoops in morning/)).not.toBeInTheDocument();
 });
 test("changed source never enables confirmation", async () => {
@@ -107,7 +107,7 @@ test("changed source never enables confirmation", async () => {
 });
 test("context change ignores a late source response", async () => {
   let resolve; api.get.mockImplementation(() => new Promise(r => { resolve=r; })); const { rerender } = render(<CareChecklistPanel horseId="horse" />);
-  await userEvent.click(screen.getByRole("button", { name: "Open private checklist preparation" })); await userEvent.click(screen.getByRole("button", { name: "Load current care sources" }));
+  await userEvent.click(screen.getByRole("button", { name: "Open Private Checklist Preparation" })); await userEvent.click(screen.getByRole("button", { name: "Load Current Care Sources" }));
   rerender(<CareChecklistPanel horseId="other" />); await act(async () => resolve({ data: context })); expect(screen.queryByText("Cedar: separate recorded instructions")).not.toBeInTheDocument();
 });
 
@@ -118,11 +118,11 @@ test("unknown private review keeps its exact body for GET-only reconciliation", 
   await userEvent.type(screen.getByLabelText("horse_identity"), "Verified actual horse with custodian.");
   await userEvent.click(screen.getByRole("checkbox", { name: /I verified/ }));
   api.post.mockRejectedValueOnce(new Error("unknown transport"));
-  await userEvent.click(screen.getByRole("button", { name: "Confirm private review — no care changes" }));
-  const check = await screen.findByRole("button", { name: "Check original private review receipt" });
+  await userEvent.click(screen.getByRole("button", { name: "Confirm Private Review — No Care Changes" }));
+  const check = await screen.findByRole("button", { name: "Check Original Private Review Receipt" });
   const body = api.post.mock.calls[0][1];
   expect(mockRecovery.ai_care_review.value.pendingConfirmation.body).toEqual(body);
-  expect(screen.getByRole("button", { name: "Confirm private review — no care changes" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Confirm Private Review — No Care Changes" })).toBeDisabled();
   api.get.mockResolvedValueOnce({ data: { receipt: { state: "completed", job_id: "job", request_id: body.request_id, output_version: body.expected_output_version, effect: "private_review_only", message: "Private review retained." } } });
   await userEvent.click(check); await screen.findByText("Private review retained.");
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -136,7 +136,7 @@ test("retained reviewed clarifications reopen as history without fresh authority
   render(<CareChecklistPanel horseId="horse" />); await openReview();
   expect(screen.getByText("Owner confirmed the original instruction.")).toBeInTheDocument();
   expect(screen.getByText("Historical review only; current instructions still govern care.")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Confirm private review — no care changes" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Confirm Private Review — No Care Changes" })).toBeDisabled();
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -155,8 +155,8 @@ async function openWith(extra) {
     throw new Error("Unplanned path " + path);
   });
   render(<CareChecklistPanel horseId="horse" />);
-  await openSources(); await userEvent.click(screen.getByRole("button", { name: /Open checklist 1/ }));
-  await userEvent.click(screen.getByRole("button", { name: "Reload this private proposal" }));
+  await openSources(); await userEvent.click(screen.getByRole("button", { name: /Open Checklist 1/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Reload This Private Proposal" }));
   await screen.findByText("AI-curated preparation proposal — not applied care");
 }
 const scoops = { source_id: "legacy:feeding", field: "text", start: 0, end: 8 };   // "2 scoops"

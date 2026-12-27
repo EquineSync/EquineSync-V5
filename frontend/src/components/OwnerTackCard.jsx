@@ -107,7 +107,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
       <div className="text-sm text-equine-inkMuted mb-3">
         {readOnly ? "Your guardian keeps this list for you." : "Your own tack goes with you. The barn where you keep an item sees its name and condition, never your notes."}
       </div>
-      <WhoseList caps={caps} whose={whose} setWhose={switchTo} mine="My tack" label="Whose tack" />
+      <WhoseList caps={caps} whose={whose} setWhose={switchTo} mine="My Tack" label="Whose tack" />
       {items === undefined && <div className="text-sm text-equine-inkMuted mb-2" role="status">Loading your tack…</div>}
       {items === null && <div className="text-sm text-equine-clay mb-2" role="alert">Your tack list could not be loaded.</div>}
       {items && items.length === 0 && <div className="text-sm text-equine-inkMuted mb-2">No tack recorded yet.</div>}
@@ -125,10 +125,10 @@ export function OwnerTackCard({ className = "mt-4" }) {
                 {(caps.conditions || []).map((c) => <option key={c} value={c}>{label(c)}</option>)}
               </select>
               {barnId && it.kept_at_barn_id !== barnId && (
-                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => change(it, { kept_at_barn_id: barnId })}>Keep at this barn</button>
+                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => change(it, { kept_at_barn_id: barnId })}>Keep at This Barn</button>
               )}
               {it.kept_at_barn_id && (
-                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => change(it, { kept_at_barn_id: null })}>Keep with me</button>
+                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => change(it, { kept_at_barn_id: null })}>Keep With Me</button>
               )}
               <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => archive(it)}>Remove</button>
               </>}
@@ -148,7 +148,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
           <input type="checkbox" checked={form.keptHere && Boolean(barnId)} disabled={!barnId}
             onChange={(e) => setForm((f) => ({ ...f, keptHere: e.target.checked }))} /> Kept at this barn
         </label>
-        <button type="button" className="btn-primary" disabled={busy || !form.name.trim()} onClick={add} data-testid="owner-tack-add">{whoseName ? `Add to ${whoseName}'s tack` : "Add to my tack"}</button>
+        <button type="button" className="btn-primary" disabled={busy || !form.name.trim()} onClick={add} data-testid="owner-tack-add">{whoseName ? `Add to ${whoseName}'s Tack` : "Add to My Tack"}</button>
       </div>}
     </Card>
   );

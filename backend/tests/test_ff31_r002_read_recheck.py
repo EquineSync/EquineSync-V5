@@ -4,7 +4,8 @@ The lead's start (#1701, 7 Dec 2026) and the founder's CM-19:
 - an infected scan result withholds a file automatically;
 - the uploader, or barn management, may withhold a sent file ("barn management may withhold any sent attachment in
   their barn"), and who withheld it, and when, is recorded;
-- the message stays visible, with a neutral placeholder and no filename;
+- the message stays visible, with a neutral placeholder and no filename (the placeholder's own ``filename`` is the
+  fixed words "File withheld", never the file's: the lead, 8021765240);
 - new files wait for a clean result, and files already uploaded stay open while they're scanned (founder 3e1-2).
 With the switch off nothing changes. Real Mongo, the app's own routes, synthetic people and files; nothing is scanned.
 """
@@ -21,6 +22,7 @@ from core import attachment_scan
 from ff31_scan_store import VersionedStore, record_bound_clean
 from test_ff31_r002_scan_gate import ADMIN, GROOM, _download, _listed, _record, _set_state, _uploaded
 from test_message_attachment_confirm_bind import BARN, _headers, _seed, _send
+from test_ff31_r002_withheld_placeholder import PLACEHOLDER
 
 RECHECK = "attachment_read_recheck"
 
@@ -180,7 +182,7 @@ def test_the_uploader_withholds_a_sent_file_and_readers_see_only_a_placeholder(c
     assert row["withheld"]["by"] == "uploader" and row["withheld"]["by_user_id"] == "ma_admin"
     assert isinstance(row["withheld"]["at"], str)
     for reader in (GROOM, ADMIN):
-        assert _listed(client, reader, message_id) == [{"id": att, "withheld": True}]   # no filename, no type
+        assert _listed(client, reader, message_id) == [{"id": att, **PLACEHOLDER}]   # never its own name or type
         assert _download(client, reader, message_id, att).status_code == 404
     message = next(m for m in client.get("/api/messages", headers=_headers(*GROOM)).json() if m["id"] == message_id)
     assert message["body"] == "Bring Comet in"                                          # the message stays
@@ -199,7 +201,7 @@ def test_barn_management_withholds_someone_elses_file(client, isolated_app_datab
     assert made.status_code == 200, made.text
     assert db.message_attachments.find_one({"id": att})["withheld"]["by"] == "management"
     assert _audits(db)[0]["metadata"]["by"] == "management"
-    assert _listed(client, GROOM, message_id) == [{"id": att, "withheld": True}]
+    assert _listed(client, GROOM, message_id) == [{"id": att, **PLACEHOLDER}]
 
 
 def test_someone_who_is_neither_uploader_nor_management_cannot_withhold(client, isolated_app_database, recheck_on):
@@ -252,7 +254,8 @@ def test_without_its_audit_nothing_is_withheld(client, isolated_app_database, re
     refused = _withhold(client, ADMIN, att)
     assert refused.status_code == 503, refused.text
     assert "withheld" not in db.message_attachments.find_one({"id": att})
-    assert _listed(client, GROOM, message_id)[0]["filename"]
+    [listed] = _listed(client, GROOM, message_id)
+    assert "withheld" not in listed and listed["filename"] not in ("", PLACEHOLDER["filename"])   # the file itself
 
 
 # ---------------- Automatic withholding, and the scan gate together ----------------
@@ -262,7 +265,7 @@ def test_an_infected_file_is_withheld_automatically(client, isolated_app_databas
     _seed(db)
     att, message_id = _sent_file(client)
     assert _record(db, att, "infected")
-    assert _listed(client, GROOM, message_id) == [{"id": att, "withheld": True}]
+    assert _listed(client, GROOM, message_id) == [{"id": att, **PLACEHOLDER}]
     assert _download(client, GROOM, message_id, att).status_code == 404
     row = db.message_attachments.find_one({"id": att})
     assert row["scan_result"]["scanner"] == "test-stub" and row["scan_result"]["state"] == "infected"   # who, when
@@ -285,7 +288,7 @@ def test_with_the_gate_on_files_sent_before_it_stay_open_while_scanned(client, i
     assert [a["id"] for a in _listed(client, GROOM, m1)] == [clean]
     assert [a["id"] for a in _listed(client, GROOM, m2)] == [unknown]          # still being scanned: still open
     assert _download(client, GROOM, m2, unknown).status_code == 200
-    assert _listed(client, GROOM, m3) == [{"id": bad, "withheld": True}]
+    assert _listed(client, GROOM, m3) == [{"id": bad, **PLACEHOLDER}]
     assert _download(client, GROOM, m3, bad).status_code == 404
 
 
@@ -340,7 +343,7 @@ def test_the_participant_conversation_shows_the_placeholder(client, isolated_app
     _switches(monkeypatch)
     assert shown() == []           # switch off: left out (B4), with no placeholder (that needs the recheck's read)
     _switches(monkeypatch, RECHECK)
-    assert shown() == [{"id": "att-p", "withheld": True}]
+    assert shown() == [{"id": "att-p", **PLACEHOLDER}]
     assert "lameness" not in str(shown())
 
 
@@ -400,7 +403,7 @@ def test_an_infected_result_withholds_every_copy_of_a_file(client, isolated_app_
     _copy(db, att)
     assert _record(db, att, "infected")
     assert {r.get("scan_state") for r in db.message_attachments.find({"id": att})} == {"infected"}
-    assert _listed(client, GROOM, message_id) == [{"id": att, "withheld": True}]
+    assert _listed(client, GROOM, message_id) == [{"id": att, **PLACEHOLDER}]
     refused = _download(client, GROOM, message_id, att)
     assert refused.status_code == 404 and "pdf" not in refused.text.lower()
 
@@ -410,7 +413,7 @@ def test_a_withheld_copy_withholds_the_file_however_it_is_read(client, isolated_
     _seed(db)
     att, message_id = _sent_file(client)
     _copy(db, att, withheld={"at": "2026-12-07T00:00:00+00:00", "by": "management", "by_user_id": "ma_admin"})
-    assert _listed(client, GROOM, message_id) == [{"id": att, "withheld": True}]
+    assert _listed(client, GROOM, message_id) == [{"id": att, **PLACEHOLDER}]
     assert _download(client, GROOM, message_id, att).status_code == 404
 
 
@@ -437,7 +440,7 @@ def test_the_participant_conversation_shows_one_placeholder_for_a_file_with_copi
     db.message_attachments.insert_many([dict(base), {**base, "scan_state": "infected"}])
     view = client.get("/api/messages/conversations/incoming-owner", headers=headers("owner", "horse_owner"))
     assert view.status_code == 200, view.text
-    assert view.json()["messages"][0]["attachments"] == [{"id": "att-p", "withheld": True}]
+    assert view.json()["messages"][0]["attachments"] == [{"id": "att-p", **PLACEHOLDER}]
     assert "lameness" not in view.text
 
 
@@ -495,7 +498,7 @@ def test_the_owner_message_staff_read_shows_the_placeholder(client, isolated_app
     result = staff_read(client, root)
     assert result.status_code == 200, result.text
     assert result.json()["messages"][0]["attachments"] == [
-        {"id": "held-file", "withheld": True},
+        {"id": "held-file", **PLACEHOLDER},
         {"id": "open-file", "filename": "Synthetic.txt", "mime_type": "text/plain", "byte_size": 9}]
     assert "PRIVATE NAME" not in result.text
 
@@ -518,10 +521,10 @@ def test_withheld_correction_evidence_is_a_placeholder_and_never_opened(client, 
     assert client.get(evidence, headers=_as("owner_o")).status_code == 200
     _copy(db, att, withheld={"at": "2026-12-07T00:00:00+00:00", "by": "uploader", "by_user_id": "owner_o"})
     assert client.get(evidence, headers=_as("owner_o")).status_code == 404
-    assert _mine(client)[request_id]["attachments"] == [{"id": att, "withheld": True}]
+    assert _mine(client)[request_id]["attachments"] == [{"id": att, **PLACEHOLDER}]
     decider = _for_horse(client, "manager")
     shown = {r["id"]: r for r in decider.json()["requests"]}[request_id]["attachments"]
-    assert shown == [{"id": att, "withheld": True}]
+    assert shown == [{"id": att, **PLACEHOLDER}]
 
 
 # ---------------- Review 2 ----------------
@@ -560,7 +563,7 @@ def test_a_lost_commit_acknowledgement_still_answers_withheld(client, isolated_a
     assert made.status_code == 200 and made.json() == {"withheld": True}, made.text
     assert "withheld" in db.message_attachments.find_one({"id": att})
     assert len(_audits(db)) == 1
-    assert _listed(client, GROOM, message_id) == [{"id": att, "withheld": True}]
+    assert _listed(client, GROOM, message_id) == [{"id": att, **PLACEHOLDER}]
 
 
 def test_a_withholding_that_did_not_commit_answers_that_it_is_unconfirmed(client, isolated_app_database, recheck_on,
@@ -596,7 +599,7 @@ def test_the_owner_message_staff_read_judges_a_file_by_id(client, isolated_app_d
     _switches(monkeypatch, RECHECK)
     result = staff_read(client, root)
     assert result.status_code == 200, result.text
-    assert result.json()["messages"][0]["attachments"] == [{"id": "two-copies", "withheld": True}]
+    assert result.json()["messages"][0]["attachments"] == [{"id": "two-copies", **PLACEHOLDER}]
     assert "PRIVATE NAME" not in result.text
 
 
@@ -626,7 +629,7 @@ def test_the_participant_conversation_reads_every_copy_of_a_file_before_it_judge
                                         {**c, "withheld": {"at": "2026-12-18T00:00:00+00:00", "by": "management"}}])
     view = client.get("/api/messages/conversations/incoming-owner", headers=headers("owner", "horse_owner"))
     assert view.status_code == 200, view.text
-    assert view.json()["messages"][0]["attachments"] == [files[0], files[1], {"id": "c", "withheld": True}]
+    assert view.json()["messages"][0]["attachments"] == [files[0], files[1], {"id": "c", **PLACEHOLDER}]
 
 
 # ---------------- Review 3: reading back after a failed transaction ----------------

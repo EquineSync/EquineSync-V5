@@ -25,7 +25,7 @@ the native shells or from mobile web support.
 | Enter queued field work while offline in an already-open page | Supported | Supported | Supported | `writeQueue.js`; sends on reconnect while the page stays open |
 | Background sync after the page closes | Not supported | Not supported | Not supported | No service worker; queued work is sent the next time the app is open for the same person and barn |
 | Web push | Not supported | Not supported | Not supported | Push is native only (FCM in the Capacitor shells) |
-| Connection state shown | Supported in the app shell | Supported in the app shell | Supported in the app shell | `ConnectionBanner` reads `navigator.onLine` and the queue count. The "reloading needs a connection" sentence is web only; native shells load the bundled app from the device |
+| Connection state shown | Supported in the app shell | Supported in the app shell | Supported in the app shell | `ConnectionBanner` reads `navigator.onLine` and the queue count, and names the work that waits (task completions, daily checks, incident reports). Anything else pressed offline is said to be not sent, or not confirmed when the connection dropped while it was out (`lib/saveOutcome.js`, FF-39-R004). The "reloading needs a connection" sentence is web only; native shells load the bundled app from the device |
 
 Platform versions are not bound. No device run is recorded for any row.
 "Supported" rests on the source, and "Not verified" means no device

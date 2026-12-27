@@ -143,7 +143,7 @@ export default function GoogleAccountAction({ accountId, onCredential }) {
     {error && <p role="alert">{error}</p>}
     {stepUp && <StepUpDialog requestConfig={stepUp} onClose={() => setStepUp(null)} />}
   </>;
-  if (!accountId) return <div className="mt-5 space-y-3 text-sm text-equine-silver">
+  if (!accountId) return <div className="mt-5 space-y-3 text-sm text-equine-inkMuted">
     {controls}
     <p>To link Google for the first time, sign in with your EquineSync password and open Account.</p>
   </div>;

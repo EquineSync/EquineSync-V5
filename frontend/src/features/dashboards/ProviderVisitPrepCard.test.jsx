@@ -107,7 +107,7 @@ test("a template is saved with its items and can then be applied", async () => {
   expect(save).toBeDisabled();
   fireEvent.change(within(form).getByLabelText("Template name"), { target: { value: " Dentist " } });
   fireEvent.change(within(form).getByLabelText("Item 1"), { target: { value: " Halter on " } });
-  fireEvent.click(within(form).getByRole("button", { name: "Add an item" }));
+  fireEvent.click(within(form).getByRole("button", { name: "Add an Item" }));
   expect(within(form).getAllByRole("button", { name: /^Remove item \d+$/ }).map((button) => button.getAttribute("aria-label")))
     .toEqual(["Remove item 1", "Remove item 2"]);   // each says which item it removes
   expect(save).toBeDisabled();   // every item needs words
@@ -213,7 +213,7 @@ test("when the people cannot be read the form says so and can ask again", async 
   fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
   const failed = await within(form).findByTestId("provider-visit-prep-people-failed");
   fail = false;
-  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  fireEvent.click(within(failed).getByRole("button", { name: "Try Again" }));
   expect(await within(form).findByTestId("provider-visit-prep-assign-i1")).toBeInTheDocument();
   expect(peopleReads()).toHaveLength(2);
 });

@@ -165,7 +165,7 @@ test('saving sends the draft version read, says where it went, and reloads the r
     return Promise.resolve({data:{confirmed_ride:state.session.confirmed_ride,label:'Saved to your rider health. Only you can see it.'}});
   });
   const ride=await openRide();
-  const save=await within(ride).findByRole('button',{name:'Save this ride'});
+  const save=await within(ride).findByRole('button',{name:'Save This Ride'});
   expect(within(ride).getByTestId('rider-health-save')).toHaveTextContent(
     'Only you can see a saved ride. It is not added to any barn, horse or training record.');
   const before=calls('/rider-health/sessions/rhs_1/readings');
@@ -177,14 +177,14 @@ test('saving sends the draft version read, says where it went, and reloads the r
   expect(await within(ride).findByRole('status')).toHaveTextContent('Saved to your rider health. Only you can see it.');
   await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/readings')).toBeGreaterThan(before));
   expect(await within(ride).findByText(/You saved this ride on 2026-10-27, 09:00\./)).toBeInTheDocument();
-  expect(within(ride).getByRole('button',{name:'Save again'})).toBeInTheDocument();
+  expect(within(ride).getByRole('button',{name:'Save Again'})).toBeInTheDocument();
 });
 
 test('a draft that changed since it was read is not saved: the page says so and reads it again',async()=>{
   routes();
   api.post.mockRejectedValueOnce(refused(409,'rider_health_draft_changed'));
   const ride=await openRide();
-  const save=await within(ride).findByRole('button',{name:'Save this ride'});
+  const save=await within(ride).findByRole('button',{name:'Save This Ride'});
   state.draft=draftFor({version:NEWER});
   const draftsBefore=calls('/rider-health/sessions/rhs_1/ride-draft');
   await act(async()=>{fireEvent.click(save);});
@@ -192,7 +192,7 @@ test('a draft that changed since it was read is not saved: the page says so and 
   await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/ride-draft')).toBeGreaterThan(draftsBefore));
   expect(within(ride).queryByRole('status')).not.toBeInTheDocument();   // never a saved line beside the refusal
   api.post.mockResolvedValueOnce({data:{confirmed_ride:{},label:'Saved to your rider health. Only you can see it.'}});
-  await act(async()=>{fireEvent.click(within(ride).getByRole('button',{name:'Save this ride'}));});
+  await act(async()=>{fireEvent.click(within(ride).getByRole('button',{name:'Save This Ride'}));});
   expect(api.post.mock.calls[1][1].version).toBe(NEWER);    // the version now on screen, not the stale one
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
 });
@@ -202,10 +202,10 @@ test('a save with no answer says it may not have gone through, and its retry reu
   api.post.mockRejectedValueOnce({request:{}})
     .mockResolvedValueOnce({data:{confirmed_ride:{},label:'Saved to your rider health. Only you can see it.'}});
   const ride=await openRide();
-  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save this ride'}));});
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save This Ride'}));});
   expect(await within(ride).findByRole('alert')).toHaveTextContent(
     'No clear answer came back, so this may not have gone through. Try again: the same change is never made twice.');
-  await act(async()=>{fireEvent.click(within(ride).getByRole('button',{name:'Save this ride'}));});
+  await act(async()=>{fireEvent.click(within(ride).getByRole('button',{name:'Save This Ride'}));});
   const [first,second]=api.post.mock.calls.map(([,b])=>b);
   expect(second.version).toBe(first.version);
   expect(second.request_id).toBe(first.request_id);   // the same save retried: never saved twice
@@ -219,14 +219,14 @@ test('a saved ride says when, what was left out, and that a later correction is 
   expect(saved).toHaveTextContent('You saved this ride on 2026-10-27, 09:00. Only you can see it.');
   // left_out: types off at the save, or turned off or deleted while it was being saved (core/rider_health._finish_check).
   expect(saved).toHaveTextContent('Heart rate was left out: it was off or deleted when you saved.');
-  expect(saved).toHaveTextContent('You corrected the times after saving. Save again to keep the corrected times.');
+  expect(saved).toHaveTextContent('You corrected the times after saving. Save Again to keep the corrected times.');
 });
 
 test('saving is refused for an account under 18 or of unknown age in plain words, with no guardian wording',async()=>{
   routes();
   api.post.mockRejectedValue(refused(403,'rider_health_guardian_consent_unavailable'));
   const ride=await openRide();
-  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save this ride'}));});
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save This Ride'}));});
   const alert=await within(ride).findByRole('alert');
   expect(alert).toHaveTextContent('Correcting and saving rides is for adults only for now.');
   expect(alert).not.toHaveTextContent(/guardian|server words/i);
@@ -236,7 +236,7 @@ test('a ride deleted while saving says nothing of it is kept',async()=>{
   routes();
   api.post.mockRejectedValue(refused(410,'rider_health_session_deleted'));
   const ride=await openRide();
-  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save this ride'}));});
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save This Ride'}));});
   expect(await within(ride).findByRole('alert')).toHaveTextContent('This ride was deleted. Nothing of it is kept.');
 });
 
@@ -256,14 +256,14 @@ test('correcting the whole ride sends the times and the reason, keeps the record
     return Promise.resolve({data:{session:state.session}});
   });
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   expect(within(form).getByLabelText('What to correct')).toHaveValue('session');
   const start=within(form).getByLabelText('Start');
   const end=within(form).getByLabelText('End');
   expect(new Date(start.value).getTime()).toBe(new Date(T0).getTime());   // prefilled with the times in use
   expect(new Date(end.value).getTime()).toBe(new Date(T1).getTime());
-  const saveButton=within(form).getByRole('button',{name:'Save the correction'});
+  const saveButton=within(form).getByRole('button',{name:'Save the Correction'});
   expect(saveButton).toBeDisabled();                                       // a reason is required
   fireEvent.change(start,{target:{value:local('2026-10-26T14:02:00Z')}});
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started the watch late'}});
@@ -285,17 +285,17 @@ test('correcting one part sends that part, and an end before the start is caught
   routes();
   api.post.mockResolvedValue({data:{session:BASE}});
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('What to correct'),{target:{value:'segment_0002'}});
   expect(new Date(within(form).getByLabelText('Start').value).getTime()).toBe(new Date(SEGS[1].started_at).getTime());
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Paused late'}});
   fireEvent.change(within(form).getByLabelText('End'),{target:{value:local('2026-10-26T13:00:00Z')}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   expect(api.post).not.toHaveBeenCalled();
   expect(within(form).getByRole('alert')).toHaveTextContent('The end has to be after the start.');
   fireEvent.change(within(form).getByLabelText('End'),{target:{value:local('2026-10-26T14:20:00Z')}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   expect(api.post.mock.calls[0][1]).toMatchObject({target:'segment',segment_id:'segment_0002',reason:'Paused late'});
 });
 
@@ -305,19 +305,19 @@ test('a refused correction says why in plain words; a retry of the same correcti
     .mockRejectedValueOnce({request:{}})   // no answer at all (network)
     .mockResolvedValueOnce({data:{session:BASE}});
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Typo'}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   expect(within(form).getByRole('alert')).toHaveTextContent(
     'A part of the ride has to stay inside the ride and not overlap another part, and the ride has to keep every part.');
   expect(within(ride).queryByRole('status')).not.toBeInTheDocument();
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Typo fixed'}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   // No answer: the write may have landed, so the page never claims nothing changed; a retry reuses the request id.
   expect(within(form).getByRole('alert')).toHaveTextContent(
     'No clear answer came back, so this may not have gone through. Try again: the same change is never made twice.');
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   const ids=api.post.mock.calls.map(([,b])=>b.request_id);
   expect(ids[1]).not.toBe(ids[0]);   // a different correction: a new request id
   expect(ids[2]).toBe(ids[1]);       // the same correction retried: the same id, so it is never applied twice
@@ -337,7 +337,7 @@ test('a correction with no answer reloads the ride, and its retry after Cancel a
   api.post.mockRejectedValueOnce({request:{}}).mockResolvedValueOnce({data:{session:BASE}});
   const ride=await openRide();
   const open=async()=>{   // the opener waits for any read-back first (it may have landed)
-    const opener=await within(ride).findByRole('button',{name:'Correct the times'});
+    const opener=await within(ride).findByRole('button',{name:'Correct the Times'});
     await waitFor(()=>expect(opener).not.toBeDisabled());
     fireEvent.click(opener);
     return within(ride).getByTestId('rider-health-correct');
@@ -345,12 +345,12 @@ test('a correction with no answer reloads the ride, and its retry after Cancel a
   let form=await open();
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Typo'}});
   const readingsBefore=calls('/rider-health/sessions/rhs_1/readings');
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/readings')).toBeGreaterThan(readingsBefore));   // so the rider can see if it landed
   fireEvent.click(within(form).getByRole('button',{name:'Cancel'}));
   form=await open();
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Typo'}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   const [first,second]=api.post.mock.calls.map(([,b])=>b);
   expect(second).toEqual(first);   // the same correction, the same request id: never appended twice
 });
@@ -361,18 +361,18 @@ test('times the rider did not change are sent exactly as stored, fractions of a 
     segments:[SEGS[0],{...SEGS[1],ended_at:END}]}}});
   api.post.mockResolvedValue({data:{session:BASE}});
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T14:01:00Z')}});
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   expect(api.post.mock.calls[0][1]).toMatchObject({started_at:'2026-10-26T14:01:00.000Z',ended_at:END});
 });
 
-test('opening Correct the times moves focus into the form, and the reason says it is needed',async()=>{
+test('opening Correct the Times moves focus into the form, and the reason says it is needed',async()=>{
   routes();
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   await waitFor(()=>expect(within(form).getByLabelText('What to correct')).toHaveFocus());
   expect(within(form).getByLabelText('Why')).toHaveAccessibleDescription('A reason is needed to save a correction.');
@@ -386,11 +386,11 @@ test('a save or a correction reloads the rides list too, and the list shows corr
     return Promise.resolve({data:{session:state.session}});
   });
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
   const listBefore=calls('/rider-health/sessions');
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   await waitFor(()=>expect(calls('/rider-health/sessions')).toBeGreaterThan(listBefore));
   const row=within(screen.getByTestId('rider-health-rides')).getAllByRole('button')[0];
   await waitFor(()=>expect(row).toHaveTextContent('14:02'));
@@ -405,8 +405,8 @@ test('a save that changes the ride reads the draft again, so the next save sends
     return Promise.resolve({data:{confirmed_ride:state.session.confirmed_ride,label:'Saved to your rider health. Only you can see it.'}});
   });
   const ride=await openRide();
-  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save this ride'}));});
-  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save again'}));});
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save This Ride'}));});
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save Again'}));});
   expect(api.post.mock.calls[1][1].version).toBe(NEWER);
 });
 
@@ -415,7 +415,7 @@ test('parts keep their recorded numbers in the form, even after a correction mov
                {...SEGS[0],started_at:'2026-10-26T14:06:00+00:00',ended_at:'2026-10-26T14:10:00+00:00'}];   // corrected order
   routes({session:{...BASE,effective:{...BASE.effective,segments:moved,corrected:true}}});
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const options=within(within(ride).getByLabelText('What to correct')).getAllByRole('option');
   expect(options[1]).toHaveValue('segment_0001');
   expect(options[1]).toHaveTextContent('Part 1 (14:06 to 14:10)');
@@ -426,23 +426,23 @@ test('a correction refused because the ride changed closes the form, says so, an
   routes();
   api.post.mockRejectedValue(refused(409,'rider_health_session_changed'));
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
   const before=calls('/rider-health/sessions/rhs_1/readings');
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   expect(within(ride).queryByTestId('rider-health-correct')).not.toBeInTheDocument();   // no form holding the old times
   expect(within(ride).getByRole('alert')).toHaveTextContent('The ride changed while you were correcting it. Check its times, then correct it again.');
   await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/readings')).toBeGreaterThan(before));
   await waitFor(()=>expect(within(ride).getByRole('alert')).toHaveFocus());   // on the refusal itself, so it is read out
 });
 
-test('Cancel puts focus back on Correct the times',async()=>{
+test('Cancel puts focus back on Correct the Times',async()=>{
   routes();
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   fireEvent.click(within(within(ride).getByTestId('rider-health-correct')).getByRole('button',{name:'Cancel'}));
-  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).toHaveFocus());
+  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the Times'})).toHaveFocus());
 });
 
 test('a correction that landed without an answer, retried after Cancel, reuses its request id (times compared as instants)',async()=>{
@@ -457,17 +457,17 @@ test('a correction that landed without an answer, retried after Cancel, reuses i
     return Promise.reject({request:{}});
   }).mockResolvedValueOnce({data:{session:BASE}});
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   let form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T14:02:00Z')}});
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   expect(await within(ride).findByTestId('rider-health-corrections')).toHaveTextContent('Late start');   // the reload shows it landed
   fireEvent.click(within(form).getByRole('button',{name:'Cancel'}));
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   const second=api.post.mock.calls[1][1];
   expect(second.started_at).toBe('2026-10-26T14:02:00+00:00');   // pre-filled from the landed correction, sent as stored
   expect(second.request_id).toBe(landed.request_id);           // the same change: an exact replay, never appended twice
@@ -477,13 +477,13 @@ test('one change reloads the ride once',async()=>{
   routes();
   api.post.mockResolvedValue({data:{session:BASE}});
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
   const base=api.get.getMockImplementation();   // the page's list answers a little later, as over a network
   api.get.mockImplementation((url)=>url==='/rider-health/sessions'?new Promise(r=>setTimeout(()=>r(base(url)),15)):base(url));
   const before=calls('/rider-health/sessions/rhs_1/readings');
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   await act(async()=>{await new Promise(r=>setTimeout(r,60));});
   expect(calls('/rider-health/sessions/rhs_1/readings')).toBe(before+1);
 });
@@ -492,13 +492,13 @@ test('the ride still reloads when the page reload after a change fails',async()=
   routes();
   api.post.mockResolvedValue({data:{session:BASE}});
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
   const base=api.get.getMockImplementation();
   api.get.mockImplementation((url)=>url==='/rider-health/sessions'?Promise.reject({response:{status:500}}):base(url));
   const before=calls('/rider-health/sessions/rhs_1/readings');
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/readings')).toBe(before+1));
 });
 
@@ -510,7 +510,7 @@ test('a saved line stays when the draft reload after it fails',async()=>{
     return Promise.resolve({data:{confirmed_ride:{},label:'Saved to your rider health. Only you can see it.'}});
   });
   const ride=await openRide();
-  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save this ride'}));});
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save This Ride'}));});
   expect(await within(ride).findByText('The ride draft could not be loaded. Try again.')).toBeInTheDocument();
   expect(within(ride).getByRole('status')).toHaveTextContent('Saved to your rider health. Only you can see it.');
 });
@@ -522,17 +522,17 @@ test('with no Save button, a correction after saving is described without asking
   const saved=await within(ride).findByTestId('rider-health-saved');
   await within(ride).findByTestId('rider-health-draft');
   expect(saved).toHaveTextContent('You corrected the times after saving. The saved ride still has the times from before.');
-  expect(saved).not.toHaveTextContent('Save again');
+  expect(saved).not.toHaveTextContent('Save Again');
 });
 
 test('correcting is refused for an account under 18 or of unknown age in plain words, with no guardian wording',async()=>{
   routes();
   api.post.mockRejectedValue(refused(403,'rider_health_guardian_consent_unavailable'));
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   const alert=within(form).getByRole('alert');
   expect(alert).toHaveTextContent('Correcting and saving rides is for adults only for now.');
   expect(alert).not.toHaveTextContent(/guardian|server words/i);
@@ -564,16 +564,16 @@ test('after a correction is saved, the form opens again only once the ride is re
     return Promise.resolve({data:{session:state.session}});
   });
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   let form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T13:59:00Z')}});
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started early'}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
-  const again=within(ride).getByRole('button',{name:'Correct the times'});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
+  const again=within(ride).getByRole('button',{name:'Correct the Times'});
   expect(again).toBeDisabled();                                  // the ride hasn't been read back yet
   await act(async()=>{releaseReadings(); await Promise.resolve();});
-  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
-  fireEvent.click(within(ride).getByRole('button',{name:'Correct the times'}));
+  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the Times'})).not.toBeDisabled());
+  fireEvent.click(within(ride).getByRole('button',{name:'Correct the Times'}));
   form=within(ride).getByTestId('rider-health-correct');
   expect(new Date(within(form).getByLabelText('Start').value).getTime()).toBe(new Date('2026-10-26T13:59:00Z').getTime());
 });
@@ -585,10 +585,10 @@ test('each unanswered correction keeps its own request id, whatever is tried in 
     .mockRejectedValueOnce(refused(422,'rider_health_correction_out_of_bounds'))   // B: refused
     .mockResolvedValueOnce({data:{session:BASE}});                                 // A again
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   const why=within(form).getByLabelText('Why');
-  const save=()=>act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  const save=()=>act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   fireEvent.change(why,{target:{value:'Correction A'}}); await save();
   fireEvent.change(why,{target:{value:'Correction B'}}); await save();
   fireEvent.change(why,{target:{value:'Correction A'}}); await save();
@@ -602,7 +602,7 @@ test('a correction\'s reload overtaken by a newer one that fails still reads the
   routes();
   api.post.mockResolvedValue({data:{session:BASE}});
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
   const base=api.get.getMockImplementation();
@@ -614,8 +614,8 @@ test('a correction\'s reload overtaken by a newer one that fails still reads the
     if(calls===1) return new Promise(r=>{releaseFirst=()=>r(base(u));});   // the correction's reload: held
     return Promise.reject({response:{status:500}});                          // the newer reload fails
   });
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
-  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn off'})[0]);
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
+  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn Off'})[0]);
   expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
   const before=calls_('/rider-health/sessions/rhs_1/readings');
   await act(async()=>{releaseFirst();});
@@ -643,18 +643,18 @@ test('a read already on its way when a retried correction is saved does not open
       return Promise.resolve({data:{session:state.session}});
     });
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T13:59:00Z')}});
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started early'}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   await waitFor(()=>expect(readings).toBe(2));                  // the unanswered try reads the ride again: held
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});   // saved
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});   // saved
   await act(async()=>{releaseOld(); await Promise.resolve();}); // the older read lands after the save
-  expect(within(ride).getByRole('button',{name:'Correct the times'})).toBeDisabled();
+  expect(within(ride).getByRole('button',{name:'Correct the Times'})).toBeDisabled();
   await act(async()=>{releaseList(); await Promise.resolve();});
-  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
-  fireEvent.click(within(ride).getByRole('button',{name:'Correct the times'}));
+  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the Times'})).not.toBeDisabled());
+  fireEvent.click(within(ride).getByRole('button',{name:'Correct the Times'}));
   const start=within(within(ride).getByTestId('rider-health-correct')).getByLabelText('Start');
   expect(new Date(start.value).getTime()).toBe(new Date('2026-10-26T13:59:00Z').getTime());
 });
@@ -664,17 +664,17 @@ test('after a refusal because the ride changed, the form opens again only once t
   routes();
   api.post.mockRejectedValue(refused(409,'rider_health_session_changed'));
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
   const base=api.get.getMockImplementation();
   let release;
   api.get.mockImplementation((u)=>u==='/rider-health/sessions'
     ?new Promise(r=>{release=()=>{api.get.mockImplementation(base);r(base(u));};}):base(u));
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
-  expect(within(ride).getByRole('button',{name:'Correct the times'})).toBeDisabled();   // not read back yet
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
+  expect(within(ride).getByRole('button',{name:'Correct the Times'})).toBeDisabled();   // not read back yet
   await act(async()=>{release(); await Promise.resolve();});
-  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
+  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the Times'})).not.toBeDisabled());
 });
 
 test('a read-back that fails after a saved correction still holds the form until a later read lands',async()=>{
@@ -698,20 +698,20 @@ test('a read-back that fails after a saved correction still holds the form until
     return Promise.resolve({data:{session:state.session}});
   });
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T13:59:00Z')}});
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started early'}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   expect(await screen.findByText('This ride could not be loaded. Try again.')).toBeInTheDocument();
-  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn off'})[0]);
+  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn Off'})[0]);
   await waitFor(()=>expect(readings).toBe(3));
-  const again=await within(await screen.findByTestId('rider-health-ride')).findByRole('button',{name:'Correct the times'});
+  const again=await within(await screen.findByTestId('rider-health-ride')).findByRole('button',{name:'Correct the Times'});
   expect(again).toBeDisabled();                                   // the times shown are from before the correction
   await act(async()=>{release(); await Promise.resolve();});
   const shown=await screen.findByTestId('rider-health-ride');
-  await waitFor(()=>expect(within(shown).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
-  fireEvent.click(within(shown).getByRole('button',{name:'Correct the times'}));
+  await waitFor(()=>expect(within(shown).getByRole('button',{name:'Correct the Times'})).not.toBeDisabled());
+  fireEvent.click(within(shown).getByRole('button',{name:'Correct the Times'}));
   const start=within(within(shown).getByTestId('rider-health-correct')).getByLabelText('Start');
   expect(new Date(start.value).getTime()).toBe(new Date('2026-10-26T13:59:00Z').getTime());
 });
@@ -727,17 +727,17 @@ test('a correction with no clear answer holds the form, after Cancel, until the 
   });
   api.post.mockRejectedValueOnce({request:{}});
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
-  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));});
   await waitFor(()=>expect(readings).toBe(2));
   fireEvent.click(within(form).getByRole('button',{name:'Cancel'}));
-  expect(within(ride).getByRole('button',{name:'Correct the times'})).toBeDisabled();
+  expect(within(ride).getByRole('button',{name:'Correct the Times'})).toBeDisabled();
   // A disabled button can't take focus, so the draft's heading does: focus is never lost (review at 76e20d29).
   await waitFor(()=>expect(document.activeElement?.id).toBe('rider-health-draft-rhs_1'));
   await act(async()=>{release(); await Promise.resolve();});
-  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
+  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the Times'})).not.toBeDisabled());
 });
 
 test('a ride opened again is read again when the reload after its correction fails',async()=>{
@@ -756,22 +756,22 @@ test('a ride opened again is read again when the reload after its correction fai
     r({data:{session:state.session}});
   };}));
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T13:59:00Z')}});
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started early'}});
-  fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));   // on its way
+  fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));   // on its way
   const toggle=within(screen.getByTestId('rider-health-rides')).getAllByRole('button')[0];
   fireEvent.click(toggle);
   fireEvent.click(toggle);
-  await within(await screen.findByTestId('rider-health-ride')).findByRole('button',{name:'Correct the times'});
+  await within(await screen.findByTestId('rider-health-ride')).findByRole('button',{name:'Correct the Times'});
   await waitFor(()=>expect(readings).toBe(2));
   await act(async()=>{saved(); await Promise.resolve();});       // lands; the page reload after it fails
   expect(await screen.findByText('Rider health could not be loaded. Try again.')).toBeInTheDocument();
   await waitFor(()=>expect(readings).toBe(3));                   // so the ride on screen is read again itself
   const shown=await screen.findByTestId('rider-health-ride');
-  await waitFor(()=>expect(within(shown).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
-  fireEvent.click(within(shown).getByRole('button',{name:'Correct the times'}));
+  await waitFor(()=>expect(within(shown).getByRole('button',{name:'Correct the Times'})).not.toBeDisabled());
+  fireEvent.click(within(shown).getByRole('button',{name:'Correct the Times'}));
   const start=within(within(shown).getByTestId('rider-health-correct')).getByLabelText('Start');
   expect(new Date(start.value).getTime()).toBe(new Date('2026-10-26T13:59:00Z').getTime());
 });
@@ -791,23 +791,23 @@ test('a correction saved after its ride was closed and opened again still holds 
     r({data:{session:state.session}});
   };}));
   const ride=await openRide();
-  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the Times'}));
   const form=within(ride).getByTestId('rider-health-correct');
   fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T13:59:00Z')}});
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started early'}});
-  fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));   // on its way
+  fireEvent.click(within(form).getByRole('button',{name:'Save the Correction'}));   // on its way
   const toggle=within(screen.getByTestId('rider-health-rides')).getAllByRole('button')[0];
   fireEvent.click(toggle);                                       // closed
   fireEvent.click(toggle);                                       // and opened again: a new read, from before the save
-  const again=await within(await screen.findByTestId('rider-health-ride')).findByRole('button',{name:'Correct the times'});
+  const again=await within(await screen.findByTestId('rider-health-ride')).findByRole('button',{name:'Correct the Times'});
   await waitFor(()=>expect(readings).toBe(2));
   await act(async()=>{saved(); await Promise.resolve();});       // the correction lands; its reload is read 3, held
   await waitFor(()=>expect(readings).toBe(3));
   expect(again).toBeDisabled();
   await act(async()=>{releaseRead(); await Promise.resolve();});
   const shown=await screen.findByTestId('rider-health-ride');
-  await waitFor(()=>expect(within(shown).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
-  fireEvent.click(within(shown).getByRole('button',{name:'Correct the times'}));
+  await waitFor(()=>expect(within(shown).getByRole('button',{name:'Correct the Times'})).not.toBeDisabled());
+  fireEvent.click(within(shown).getByRole('button',{name:'Correct the Times'}));
   const start=within(within(shown).getByTestId('rider-health-correct')).getByLabelText('Start');
   expect(new Date(start.value).getTime()).toBe(new Date('2026-10-26T13:59:00Z').getTime());
 });

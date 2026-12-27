@@ -26,7 +26,7 @@ test("a trainer shares their own plan's notes; another trainer's plan shows its 
   const theirs = screen.getByTestId("training-plan-notes-visibility-b");
   expect(theirs).toHaveTextContent("Notes shared with owners");
   expect(theirs.querySelector("button")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Share with owners" }));
+  fireEvent.click(screen.getByRole("button", { name: "Share With Owners" }));
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
   const [url, body] = api.put.mock.calls[0];
   expect(url).toBe("/training-plans/a/note-visibility");
@@ -38,5 +38,5 @@ test("barn management may change any plan's choice", async () => {
   mockUser = { id: "m1", role: "barn_manager" };
   mockLoad([plan("b", "trainer_2", { notes_owner_visible: true })]);
   render(<TrainingPlans />);
-  expect(await screen.findByRole("button", { name: "Keep private" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Keep Private" })).toBeInTheDocument();
 });

@@ -1,0 +1,245 @@
+{
+ "App.js": {
+  "name": 1
+ },
+ "components/AccountShell.jsx": {
+  "white": 1,
+  "name": 6
+ },
+ "components/AcknowledgementPane.jsx": {
+  "white": 2
+ },
+ "components/AppShell.jsx": {
+  "name": 5
+ },
+ "components/BarnSwitcher.jsx": {
+  "white": 1
+ },
+ "components/DelegationCard.jsx": {
+  "name": 5
+ },
+ "components/DocuSignSendAction.jsx": {
+  "white": 1
+ },
+ "components/ExpenseArchiveSheet.jsx": {
+  "name": 1
+ },
+ "components/ExpenseCorrectionSheet.jsx": {
+  "name": 1
+ },
+ "components/FounderWalkthrough.jsx": {
+  "name": 6
+ },
+ "components/GuardianAuthorityPanel.jsx": {
+  "name": 3
+ },
+ "components/HorseLedgerAccessPanel.jsx": {
+  "white": 3,
+  "hex": 1,
+  "name": 3
+ },
+ "components/LateCancelReturn.jsx": {
+  "name": 1
+ },
+ "components/LeadForm.jsx": {
+  "white": 1,
+  "name": 3
+ },
+ "components/Logo.jsx": {
+  "hex": 9
+ },
+ "components/LookFirstChoice.jsx": {
+  "white": 1,
+  "name": 1
+ },
+ "components/MfaCard.jsx": {
+  "white": 1
+ },
+ "components/MissingAgesPrompt.jsx": {
+  "name": 2
+ },
+ "components/NotificationPrefsCard.jsx": {
+  "white": 1
+ },
+ "components/OwnerDigestCard.jsx": {
+  "white": 1
+ },
+ "components/OwnerProviderServices.jsx": {
+  "name": 12
+ },
+ "components/OwnerProviderVisitsPanel.jsx": {
+  "name": 7
+ },
+ "components/PaperworkRenewalCard.jsx": {
+  "name": 3
+ },
+ "components/Primitives.jsx": {
+  "name": 1
+ },
+ "components/QuickAddSheet.jsx": {
+  "white": 1
+ },
+ "components/RemoveCreditsSheet.jsx": {
+  "name": 1
+ },
+ "components/RiderBirthdatePrompt.jsx": {
+  "white": 1,
+  "name": 2
+ },
+ "components/SentAgreementText.jsx": {
+  "white": 2
+ },
+ "components/dashboard/AssignedToYouCard.jsx": {
+  "name": 2
+ },
+ "components/dashboard/SetupConciergeCard.jsx": {
+  "name": 5
+ },
+ "components/landing/DeviceFrame.jsx": {
+  "white": 5,
+  "name": 4
+ },
+ "components/landing/HeroLogo.jsx": {
+  "hex": 3
+ },
+ "components/landing/LandingSections.jsx": {
+  "white": 3,
+  "name": 11
+ },
+ "components/landing/RoleShowcase.jsx": {
+  "white": 2,
+  "name": 18
+ },
+ "components/onboarding/BarnStep.jsx": {
+  "name": 2
+ },
+ "components/onboarding/CrudStep.jsx": {
+  "name": 1
+ },
+ "components/onboarding/FormPrimitives.jsx": {
+  "name": 5
+ },
+ "components/onboarding/RecordsStep.jsx": {
+  "name": 3
+ },
+ "components/onboarding/ReviewStep.jsx": {
+  "name": 3
+ },
+ "components/onboarding/SetupCompletePanel.jsx": {
+  "name": 1
+ },
+ "features/dashboards/PersonalDashboard.jsx": {
+  "white": 1
+ },
+ "lib/photoPrepare.js": {
+  "hex": 1
+ },
+ "lib/siteButtons.js": {
+  "name": 4
+ },
+ "pages/AcceptInvite.jsx": {
+  "name": 4
+ },
+ "pages/CareInstructionReviews.jsx": {
+  "name": 7
+ },
+ "pages/CareNeedHelp.jsx": {
+  "name": 12
+ },
+ "pages/Enrollment.jsx": {
+  "white": 3,
+  "name": 7
+ },
+ "pages/FormsSignatures.jsx": {
+  "name": 1
+ },
+ "pages/HorseMoves.jsx": {
+  "name": 6
+ },
+ "pages/HorseProfile.jsx": {
+  "name": 13
+ },
+ "pages/Horses.jsx": {
+  "name": 1
+ },
+ "pages/Inventory.jsx": {
+  "white": 1
+ },
+ "pages/Landing.jsx": {
+  "white": 9,
+  "name": 38
+ },
+ "pages/Lessons.jsx": {
+  "white": 4,
+  "name": 17
+ },
+ "pages/Login.jsx": {
+  "name": 7
+ },
+ "pages/MobileReadiness.jsx": {
+  "white": 9
+ },
+ "pages/MyLessons.jsx": {
+  "white": 1
+ },
+ "pages/Onboarding.jsx": {
+  "name": 3
+ },
+ "pages/OurStory.jsx": {
+  "name": 6
+ },
+ "pages/OwnerCareLedger.jsx": {
+  "white": 1,
+  "name": 78
+ },
+ "pages/OwnerPortal.jsx": {
+  "name": 1
+ },
+ "pages/Owners.jsx": {
+  "name": 1
+ },
+ "pages/PressPage.jsx": {
+  "white": 3,
+  "name": 13
+ },
+ "pages/ProviderInvoices.jsx": {
+  "white": 1
+ },
+ "pages/Reports.jsx": {
+  "hex": 4
+ },
+ "pages/RiderHealth.jsx": {
+  "hex": 2
+ },
+ "pages/RoleIntake.jsx": {
+  "white": 9,
+  "name": 25
+ },
+ "pages/RolePage.jsx": {
+  "white": 2,
+  "name": 18
+ },
+ "pages/Signup.jsx": {
+  "white": 2,
+  "name": 13
+ },
+ "pages/SitePages.jsx": {
+  "white": 1,
+  "name": 2
+ },
+ "pages/Today.jsx": {
+  "white": 1
+ },
+ "pages/Training.jsx": {
+  "white": 1
+ },
+ "pages/Waitlist.jsx": {
+  "name": 1
+ },
+ "pages/WeightTrends.jsx": {
+  "hex": 4
+ },
+ "pages/admin/AdminAssist.jsx": {
+  "white": 1
+ }
+}

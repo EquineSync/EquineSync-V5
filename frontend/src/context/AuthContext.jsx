@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { api, tokens, activeBarn, sessionIdentity, SESSION_INVALIDATED_EVENT } from "../lib/api";
+import { api, tokens, activeBarn, sessionIdentity, SESSION_INVALIDATED_EVENT, resumeLostDeviceClear } from "../lib/api";
+import { codeAsked, codeAskedAtSignIn, forgetLostDeviceQuestion, LOST_DEVICE_NOTICE } from "../lib/deviceClear";
+import { redirectToLoginAfterExpiry } from "../lib/loginReturn";
 import { resetMessageViews } from "../lib/messageViews";
 import { setWriteQueueContext } from "../lib/writeQueue";
 import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
@@ -58,6 +60,9 @@ export const AuthProvider = ({ children }) => {
   // Analytics carries the role type only (never the account id or email).
   useEffect(() => { setRoleContext(user?.role || null); }, [user?.role]);
   useEffect(() => { setWriteQueueContext(user); }, [user]);
+  // FF-39-R009: a lost-device question this device couldn't get answered is asked again at start (lib/deviceClear.js).
+  // (A test that replaces lib/api without it skips the question.)
+  useEffect(() => { if (typeof resumeLostDeviceClear === "function") resumeLostDeviceClear().catch(() => {}); }, []);
   useEffect(() => { if (user?.id) lastConfirmed.current = user; }, [user]);
   // Siri voice actions: mirror the session to the iOS Keychain (iOS shell only).
   useEffect(() => startVoiceSessionSync(), []);
@@ -137,6 +142,14 @@ export const AuthProvider = ({ children }) => {
     // recovery provider's capture listener can first stop dirty Back.
     const historyResume = () => { if (tokens.getAccess() || sessionIdentity.get()) resume(); };
     const storage = event => {
+      // FF-39-R009: only a lost-device clearing empties the whole store at once (lib/deviceClear.js clearThisDevice).
+      // Another tab of this browser cleared what the app kept here, this tab's session with it: this tab clears its own
+      // session storage and opens the sign-in page with the reason.
+      if (event.key === null && event.storageArea === window.localStorage) {
+        try { window.sessionStorage.clear(); } catch { /* storage unavailable */ }
+        redirectToLoginAfterExpiry(undefined, { notice: LOST_DEVICE_NOTICE });
+        return;
+      }
       if (event.key === null || ["equine_token", "equine_refresh_token", "equine_active_barn"].includes(event.key)) resume();
     };
     window.addEventListener("popstate", historyResume);
@@ -160,6 +173,8 @@ export const AuthProvider = ({ children }) => {
   const finishSession = useCallback((data) => {
     pendingMfa.current = null;
     generation.current += 1;
+    // FF-39-R009: a sign-in ends any lost-device question this device kept (guarded like resumeLostDeviceClear below).
+    if (typeof forgetLostDeviceQuestion === "function") forgetLostDeviceQuestion();
     sessionIdentity.set(data.user);
     tokens.set({ token: data.token, refresh_token: data.refresh_token });
     setUser(data.user);
@@ -179,15 +194,27 @@ export const AuthProvider = ({ children }) => {
 
   const firstFactor = useCallback(async (path, credentials, signal) => {
     pendingMfa.current = null;
-    const current = beginSignIn();
-    // A remembered device (see verifyMfa) skips the second factor for 30 days.
+    // FF-39-R009: a lost-device question this device kept is answered before anyone signs in on it, so a yes clears
+    // what the earlier session left, never the next person's work. On a sign-in page a yes only clears; the sign-in
+    // then goes on (lib/deviceClear.js, lib/loginReturn.js). The attempt is taken before that wait, so a session
+    // confirmed during it (here or in another tab) stops this one, whatever the answer.
+    const before = beginSignIn();
+    if (typeof resumeLostDeviceClear === "function") await resumeLostDeviceClear().catch(() => false);
+    if (!before()) {
+      throw new Error("The sign-in session changed. Continue with the current account.");
+    }
+    const current = before;
+    // A remembered device (see verifyMfa) skips the second factor for 30 days, unless "Sign In Again" asked for the
+    // code (FF-39-R009: reporting a device lost needs a sign-in that used it).
     track(EVENTS.LOGIN_STARTED);
+    const askCode = typeof codeAskedAtSignIn === "function" && codeAskedAtSignIn();
     let device_token = null;
-    try { device_token = localStorage.getItem(DEVICE_KEY); } catch { device_token = null; }
+    try { device_token = askCode ? null : localStorage.getItem(DEVICE_KEY); } catch { device_token = null; }
     let data;
     try {
       const body = device_token ? { ...credentials, device_token } : credentials;
       ({ data } = signal ? await api.post(path, body, { signal }) : await api.post(path, body));
+      if (askCode) codeAsked();
     } catch (err) {
       track(EVENTS.LOGIN_FAILED, { failure_status: err?.response?.status || 0 });
       throw err;
@@ -198,7 +225,9 @@ export const AuthProvider = ({ children }) => {
     // G1 WS-E (ES-FEAT-IDENTITY-004): the account has a second factor; no session yet.
     if (data?.mfa_required) {
       pendingMfa.current = { challenge: data.challenge, current };
-      return { mfa_required: true, challenge: data.challenge };
+      // can_remember_device passes through only when the server sends it; an older server sends none.
+      return { mfa_required: true, challenge: data.challenge,
+        ...(typeof data.can_remember_device === "boolean" ? { can_remember_device: data.can_remember_device } : {}) };
     }
     track(EVENTS.LOGIN_SUCCEEDED);
     return finishSession(data);
@@ -302,7 +331,10 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const setSession = useCallback((newUser) => {
-    generation.current += 1; sessionIdentity.set(newUser); setUser(newUser); setLoading(false); restoreVisibility();
+    generation.current += 1;
+    // FF-39-R009: sign-up and invite acceptance are sign-ins too: they end any lost-device question kept here.
+    if (typeof forgetLostDeviceQuestion === "function") forgetLostDeviceQuestion();
+    sessionIdentity.set(newUser); setUser(newUser); setLoading(false); restoreVisibility();
     // Signup and invite acceptance sign the person in here, as finishSession
     // does for sign-in: the user and the tokens come from one server response,
     // and the caller stores the tokens first. Register this device's push and

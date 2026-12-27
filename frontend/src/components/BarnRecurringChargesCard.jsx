@@ -145,9 +145,9 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
       <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
         <h2 className="font-display text-2xl">Monthly Charges</h2>
         <div className="flex items-center gap-2">
-          <button type="button" className="btn-secondary text-sm" onClick={() => open ? editor.guardLeave(() => setOpen(false)) : setOpen(true)} data-testid="recurring-toggle">{open ? "Close" : "New monthly charge"}</button>
-          <button type="button" className="btn-secondary text-sm" onClick={() => moveOpen ? editor.guardLeave(() => { setMoveOpen(false); setMovePreview(null); }) : setMoveOpen(true)} data-testid="board-move-toggle">{moveOpen ? "Close" : "Move board level"}</button>
-          <button type="button" disabled={busy} className="btn-primary text-sm disabled:opacity-50" onClick={generate} data-testid="recurring-generate">Generate this month&apos;s invoices</button>
+          <button type="button" className="btn-secondary text-sm" onClick={() => open ? editor.guardLeave(() => setOpen(false)) : setOpen(true)} data-testid="recurring-toggle">{open ? "Close" : "New Monthly Charge"}</button>
+          <button type="button" className="btn-secondary text-sm" onClick={() => moveOpen ? editor.guardLeave(() => { setMoveOpen(false); setMovePreview(null); }) : setMoveOpen(true)} data-testid="board-move-toggle">{moveOpen ? "Close" : "Move Board Level"}</button>
+          <button type="button" disabled={busy} className="btn-primary text-sm disabled:opacity-50" onClick={generate} data-testid="recurring-generate">Generate This Month&apos;s Invoices</button>
         </div>
       </div>
       <div className="text-sm text-equine-inkMuted mb-4">Each charge bills its catalogue items at their current price. Generating twice in a month creates nothing new.</div>
@@ -182,7 +182,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
           {movePreview && (
             <div className="md:col-span-4 rounded-lg bg-equine-soft/60 border border-equine-hairline px-4 py-3 flex items-center gap-3 flex-wrap" data-testid="board-move-preview-result">
               <div className="flex-1 min-w-[220px] text-[15px] text-equine-ink">{movePreview.message}</div>
-              <button type="button" disabled={busy} className="btn-primary text-sm disabled:opacity-50" onClick={recordMove} data-testid="board-move-confirm">Record the move</button>
+              <button type="button" disabled={busy} className="btn-primary text-sm disabled:opacity-50" onClick={recordMove} data-testid="board-move-confirm">Record the Move</button>
             </div>
           )}
         </div>
@@ -213,7 +213,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
           <div><span className={label}>Bill on day</span><input type="text" inputMode="decimal" min="1" max="28" value={form.day_of_month} onChange={(e) => setForm({ ...form, day_of_month: e.target.value })} className={input} aria-label="Day of month" data-testid="recurring-day" /></div>
           <div><span className={label}>Starts</span><input type="date" value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value })} className={input} aria-label="Start date" data-testid="recurring-start" /></div>
           <div><span className={label}>Due after (days)</span><input type="text" inputMode="decimal" min="0" value={form.due_days} onChange={(e) => setForm({ ...form, due_days: e.target.value })} className={input} aria-label="Due days" data-testid="recurring-due" /></div>
-          <div className="flex items-end"><button type="submit" disabled={busy} className="btn-primary text-sm disabled:opacity-50" data-testid="recurring-submit">Set up monthly charge</button></div>
+          <div className="flex items-end"><button type="submit" disabled={busy} className="btn-primary text-sm disabled:opacity-50" data-testid="recurring-submit">Set Up Monthly Charge</button></div>
         </form>
       )}
 

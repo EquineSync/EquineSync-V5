@@ -14,12 +14,12 @@ import { DECISION_STATES, decisionStateForServiceRequest } from "../lib/trustWor
 
 const DECIDER_ROLES = ["admin", "barn_manager", "trainer"];
 
-// FF-29-R001: Unread is the read marker; Action needed is the state of each
+// FF-29-R001: Unread is the read marker; Action Needed is the state of each
 // record in its own domain (read or not), so the two never settle each other.
 const VIEWS = [
   { id: "all", label: "All", empty: "A quiet inbox. We'll let you know." },
   { id: "unread", label: "Unread", empty: "Nothing unread." },
-  { id: "action", label: "Action needed", empty: "Nothing is waiting on you." },
+  { id: "action", label: "Action Needed", empty: "Nothing is waiting on you." },
 ];
 
 const REQUEST_TYPE_LABEL = {
@@ -280,7 +280,7 @@ function NotificationsWorkspace() {
                   disabled={markingShown}
                   className="text-sm text-equine-navy hover:underline inline-flex items-center gap-1"
                 >
-                  <CheckCheck className="w-3 h-3" /> Mark these read
+                  <CheckCheck className="w-3 h-3" /> Mark These Read
                 </button>
               )}
               <span className="sr-only" role="status" aria-live="polite" tabIndex={-1} ref={statusRef} data-testid="notifications-read-status">{readAnnouncement}</span>
@@ -307,7 +307,7 @@ function NotificationsWorkspace() {
                 <div className="px-4 pt-3 pb-2 flex items-center gap-2">
                   <MessageSquare className="w-3.5 h-3.5 text-equine-lavender" />
                   <span className="text-sm uppercase tracking-[0.06em] text-equine-ink font-semibold">
-                    Pending requests
+                    Pending Requests
                   </span>
                   <span className="text-sm text-equine-inkMuted">{pending.length}</span>
                 </div>
@@ -490,7 +490,7 @@ function NotificationsWorkspace() {
 
 function SwitchBarnAsk({ ask, targetName, currentName, onStay, onSwitch, returnFocusTo }) {
   const current = currentName || "your current barn";
-  const stayLabel = currentName ? `Stay in ${currentName}` : "Stay here";
+  const stayLabel = currentName ? `Stay in ${currentName}` : "Stay Here";
   return (
     <AlertDialog.Root open={Boolean(ask)} onOpenChange={(next) => { if (!next) onStay(); }}>
       <AlertDialog.Portal>
@@ -498,7 +498,7 @@ function SwitchBarnAsk({ ask, targetName, currentName, onStay, onSwitch, returnF
         {/* The notice list has closed, so focus goes back to the bell that opened it, not the top of the page. */}
         <AlertDialog.Content data-testid="notification-switch-ask"
           onCloseAutoFocus={(event) => { event.preventDefault(); returnFocusTo?.current?.focus(); }}
-          className="fixed left-1/2 top-1/2 z-[111] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl bg-white p-5 text-equine-ink shadow-xl">
+          className="fixed left-1/2 top-1/2 z-[111] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl bg-equine-surface p-5 text-equine-ink shadow-xl">
           <AlertDialog.Title className="text-lg font-semibold">
             {targetName ? `Switch to ${targetName}?` : "Switch barns to open this notice?"}
           </AlertDialog.Title>
@@ -511,7 +511,7 @@ function SwitchBarnAsk({ ask, targetName, currentName, onStay, onSwitch, returnF
             </AlertDialog.Cancel>
             <AlertDialog.Action asChild>
               <button type="button" className="btn-primary tap-44" onClick={onSwitch}>
-                {targetName ? `Switch to ${targetName}` : "Switch barns"}
+                {targetName ? `Switch to ${targetName}` : "Switch Barns"}
               </button>
             </AlertDialog.Action>
           </div>

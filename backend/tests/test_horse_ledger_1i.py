@@ -17,7 +17,7 @@ def _read(rel: str) -> str:
 
 def test_care_ledger_form_primitives_keep_mobile_tap_targets():
     src = _read("frontend/src/pages/CareLedgerTab.jsx")
-    assert "min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2" in src
+    assert "min-h-11 w-full bg-equine-black/60 border border-equine-inkMuted/15 rounded px-3 py-2" in src
     assert "flex min-h-11 items-center justify-between" in src
     assert "min-h-11 min-w-11 rounded-full" in src
     assert "min-h-10 text-sm tracking-[0.06em]" in src

@@ -243,9 +243,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     # FF-13-R002: a horse's week side by side, with no workload verdict.
     @router.get("/horses/{horse_id}/training-week")
-    async def horse_week(horse_id: str, week_of: str | None = None, user=Depends(get_current_user)):
+    async def horse_week(horse_id: str, week_of: str | None = None, user=Depends(get_current_user),
+                         rides: Optional[Literal["shown"]] = None):
         _on()
-        return await program_week.week(db, user, horse_id, week_of)
+        # FF-13-R002 C2: rides=shown is sent by an app that shows rider-added rides; an older app's week has none
+        return await program_week.week(db, user, horse_id, week_of, rides_shown=rides == "shown")
 
     # Training plan PR B: a temporary specialty or clinic trainer on a horse. 404 unless ``secondary_trainers`` is on too.
     def _secondary_on() -> None:

@@ -46,7 +46,7 @@ export default function BirthdateRequiredStep() {
   return (
     <section className="max-w-lg mx-auto mt-6" data-testid="birthdate-required-step" aria-labelledby="birthdate-required-title">
       <h1 id="birthdate-required-title" ref={heading} tabIndex={-1} className="font-display text-3xl text-equine-ink">
-        Add your date of birth
+        Add Your Date of Birth
       </h1>
       <p className="text-equine-inkMuted text-[15px] mt-3">
         EquineSync asks every account for a date of birth. It decides how your barn can reach you: anyone under 18 is
@@ -76,7 +76,7 @@ export default function BirthdateRequiredStep() {
             {/* The one way out (lead, 9 Nov 2026): nothing else here can be skipped. */}
             {logout && (
               <button type="button" onClick={() => logout()} className="btn-secondary" data-testid="birthdate-required-sign-out">
-                Sign out
+                Sign Out
               </button>
             )}
           </div>
@@ -88,10 +88,10 @@ export default function BirthdateRequiredStep() {
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <button type="button" onClick={save} disabled={saving} className="btn-primary disabled:opacity-60" data-testid="birthdate-required-confirm-save">
-              {saving ? "Saving…" : "Yes, save it"}
+              {saving ? "Saving…" : "Yes, Save It"}
             </button>
             <button type="button" onClick={() => setConfirming(false)} disabled={saving} className="btn-secondary" data-testid="birthdate-required-change">
-              Change it
+              Change It
             </button>
           </div>
         </div>

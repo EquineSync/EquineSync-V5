@@ -315,8 +315,10 @@ async def apply_credit(db, user: Dict[str, Any], invoice: Dict[str, Any], body: 
 
 
 def view(entry: Dict[str, Any]) -> Dict[str, Any]:
+    # payment_entry_id: on a surplus entry, the journal entry of the payment whose excess made it, so a screen offers
+    # "the payment came back" only on payments that made credit (FF-34-R004 PR 3).
     keys = ("id", "kind", "amount_cents", "invoice_id", "payment_method", "at", "reason", "surplus_entry_id",
-            "refund_date")
+            "refund_date", "payment_entry_id")
     return {k: entry.get(k) for k in keys}
 
 
@@ -332,9 +334,48 @@ async def wallets_for_payer(db, payer_user_id: str) -> List[Dict[str, Any]]:
     return [{k: r.get(k) for k in ("barn_id", "balance_cents", "updated_at")} for r in rows]
 
 
-async def entries(db, *, barn_id: str, payer_user_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+def refundable_cents(lot: Dict[str, Any]) -> int:
+    """What a refund of this lot by its payment's own method can still take: what is left of it (net of refunds,
+    transfers and applications), and nothing while a return of its payment holds it, since _consume spends a held
+    lot only for that clawback. The refund routes check the same (_keep_refund here, _consume when it is taken)."""
+    if lot.get("kind") not in LOT_KINDS or lot.get("claw_back"):
+        return 0
+    return max(int(lot.get("remaining_cents") or 0), 0)
+
+
+def is_held(lot: Dict[str, Any]) -> bool:
+    """A stopped return holds this lot's credit: its clawback is set and has not taken it. release_hold requires both:
+    the hold set for the payment before it writes, and not taken in its write's own filter, so a return that takes the
+    credit while a release is between the two still wins. It also waits until release_after."""
+    hold = lot.get("claw_back") or {}
+    return bool(hold) and not hold.get("taken_at")
+
+
+def release_after(hold: Optional[Dict[str, Any]]) -> Optional[str]:
+    """When a release of this hold stops waiting: CLAWBACK_LEASE_MINUTES after a return was last tried, so a clawback
+    still running is never undercut. release_hold waits for exactly this time."""
+    from datetime import timedelta
+    last = (hold or {}).get("attempt_at") or (hold or {}).get("at")
+    if not last:
+        return None
+    return (datetime.fromisoformat(last) + timedelta(minutes=CLAWBACK_LEASE_MINUTES)).isoformat()
+
+
+def issuer_view(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The barn's view of an entry (FF-34-R004 PR 3; the lead on #1670, 8026924272): a lot of credit also says what a
+    refund of it can still take and whether a return holds it, so the panel offers only what the route can do. The
+    payer's own view (view) carries neither."""
+    out = view(entry)
+    if entry.get("kind") in LOT_KINDS:
+        held = is_held(entry)
+        out.update(remaining_cents=refundable_cents(entry), held=held,
+                   release_after=release_after(entry.get("claw_back")) if held else None)
+    return out
+
+
+async def entries(db, *, barn_id: str, payer_user_id: str, limit: int = 100, issuer: bool = False) -> List[Dict[str, Any]]:
     rows = await db[ENTRIES].find({"wallet_id": wallet_id(barn_id, payer_user_id)}, {"_id": 0}).sort("at", -1).to_list(limit)
-    return [view(r) for r in rows]
+    return [issuer_view(r) if issuer else view(r) for r in rows]
 
 
 # ---------------- transfer to another person, with the payer's consent (slice B) ----------------
@@ -558,8 +599,8 @@ async def _keep_refund(db, user, invoice, surplus, amount, source_ref, body, det
     created = False
     if existing is None:
         # Checked now as well as on approval, so a request nobody could approve is not kept waiting.
-        lot = await db[ENTRIES].find_one({"id": surplus["id"]}, {"remaining_cents": 1, "claw_back": 1})
-        if (lot or {}).get("claw_back") or amount > int((lot or {}).get("remaining_cents") or 0):
+        lot = await db[ENTRIES].find_one({"id": surplus["id"]}, {"kind": 1, "remaining_cents": 1, "claw_back": 1})
+        if amount > refundable_cents(lot or {}):
             raise HTTPException(409, NOT_REFUNDABLE)
         if amount > await _balance(db, surplus["barn_id"], surplus["payer_user_id"]):
             raise HTTPException(409, "The payer's credit with this barn is less than that amount")
@@ -774,7 +815,7 @@ async def release_hold(db, user: Dict[str, Any], invoice: Dict[str, Any], body: 
     if not hold or hold.get("payment_entry_id") != payment["id"]:
         raise HTTPException(409, NOT_HELD)
     last = hold.get("attempt_at") or hold.get("at")
-    free_at = datetime.fromisoformat(last) + timedelta(minutes=CLAWBACK_LEASE_MINUTES)
+    free_at = datetime.fromisoformat(release_after(hold))
     if datetime.now(timezone.utc) < free_at:
         raise HTTPException(409, "A return of this payment was last tried at "
                                  f"{datetime.fromisoformat(last):%H:%M} UTC and may still be running; "

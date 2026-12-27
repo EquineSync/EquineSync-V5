@@ -30,7 +30,7 @@ export default function RiderEvidenceRead({ path, pick, config, onExpiry, label,
     <button type="button" className="btn-secondary" disabled={read.retrying} onClick={() => {
       setRead({ status: "failed", retrying: true });
       setAttempt(value => value + 1);
-    }}>Try again</button></div>;
+    }}>Try Again</button></div>;
   if (read.status !== "answered") return <p role="status">Loading {label.toLowerCase()}…</p>;
   return children(read.rows);
 }

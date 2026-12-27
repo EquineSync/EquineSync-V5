@@ -136,12 +136,12 @@ describe("calendar-overdue service balances", () => {
   });
 });
 
-test("Record payment expands the evidence review instead of silently marking an invoice paid", async () => {
+test("Record Payment expands the evidence review instead of silently marking an invoice paid", async () => {
   await show([invoice("legacy", { financial_ledger: null })]);
   await userEvent.click(screen.getByTestId("invoice-group-toggle-owner"));
   expect(screen.queryByTestId("invoice-detail-legacy")).not.toBeInTheDocument();
   await userEvent.click(screen.getByTestId("pay-legacy"));
   expect(screen.getByTestId("invoice-detail-legacy")).toBeInTheDocument();
-  expect(screen.getByTestId("pay-legacy")).toHaveTextContent("Record payment");
+  expect(screen.getByTestId("pay-legacy")).toHaveTextContent("Record Payment");
   expect(api.post).not.toHaveBeenCalled();
 });

@@ -25,7 +25,7 @@ export function useSummaryOffered(kind, enabled = true) {
 
 // `selected`: the records the reader picked, for a kind that lets them choose (FF-16-R003). Keep the array stable
 // between renders, and give the card a `key` that changes with the pick so a new pick starts clean.
-export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", describe, onUnavailable, onUse, useLabel = "Use this text", selected }) {
+export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", describe, onUnavailable, onUse, useLabel = "Use This Text", selected }) {
   const root = `/ai/summaries/${kind}`;
   const [context, setContext] = useState(null);
   const [view, setView] = useState(null);
