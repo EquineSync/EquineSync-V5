@@ -520,35 +520,45 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
   }
   const existing = load().find((entry) => entry.id === item.id);
   if (existing) {
-    if (commandSignature(existing) !== commandSignature(item) || existing.commandCopies) throw new Error("This submission id is already attached to different input. Review the pending item.");
+    if (commandSignature(existing) !== commandSignature(item) || existing.commandCopies) throw differentInput();
     return existing.id;
   }
-  if (records().some((r) => r.id === item.id && r.type === "dismiss")) {
-    throw Object.assign(new Error("This submission was already completed or dismissed. Review its recorded outcome "
-      + "before making a new command."), { code: SUBMISSION_RETIRED });
-  }
+  if (records().some((r) => r.id === item.id && r.type === "dismiss")) throw retiredSubmission();
   append({ type: "command", id: item.id, item });
   processQueue().catch(() => {});
   return item.id;
 };
 
+// The two refusals a form can act on. A daily check stored encrypted (FF-39-R003) keeps them, code and words,
+// so the drawer still offers its held-check exit for a command the queue already finished with.
+const differentInput = () => new Error("This submission id is already attached to different input. Review the pending item.");
+const retiredSubmission = () => Object.assign(new Error("This submission was already completed or dismissed. Review its "
+  + "recorded outcome before making a new command."), { code: SUBMISSION_RETIRED });
+
 async function enqueueProtectedTask(item, context) {
   const spec = protectedKind(item.kind);
   if (context !== currentContext || !item.meta[spec.subject] || item.path !== spec.path(item)
       || item.method !== spec.method || item.body[spec.id] !== item.id) throw new Error(UNSAVED_TASK);
+  // A daily check the queue already finished with is named so before any key is asked for: offline, too.
+  if (!protectedTaskAction(item.kind) && records().some(row => row.id === item.id && row.type === "dismiss")) {
+    throw retiredSubmission();
+  }
   item.body = minimalBody(item);
   const envelope = await context.protection.seal(item);
   if (currentContext !== context) throw new Error(UNSAVED_TASK);
   if (load().some(entry => entry.id === item.id)) await prepareStoredTask(item.id, context);
   if (currentContext !== context) throw new Error(UNSAVED_TASK);
   const existing = load().find(entry => entry.id === item.id);
+  const task = protectedTaskAction(item.kind);
   if (existing) {
     if (existing.commandCopies || commandSignature(existing) !== commandSignature(item)) {
-      throw new Error("Different input already uses this submission id. Keep the form open.");
+      throw task ? new Error("Different input already uses this submission id. Keep the form open.") : differentInput();
     }
     return existing.id;
   }
-  if (records().some(row => row.id === item.id && row.type === "dismiss")) throw new Error("This submission was already dismissed.");
+  if (records().some(row => row.id === item.id && row.type === "dismiss")) {
+    throw task ? new Error("This submission was already dismissed.") : retiredSubmission();
+  }
   try { append({type: "command", id: item.id, item: envelope}, context); }
   catch { throw new Error(UNSAVED_TASK); }
   processQueue().catch(() => {});

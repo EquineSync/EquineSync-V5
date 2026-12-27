@@ -182,6 +182,30 @@ test("a check an older app stored for another horse than its path names is never
   expect(wq.load()[0]).toMatchObject({ id: "old-3", state: "failed", keyRefused: true });
 });
 
+test("a check the queue already finished with is named so, with its code, even with no key to be had", async () => {
+  api.post.mockResolvedValue({ data: { id: "dc-1" } });
+  await check();
+  await flush(); await flush();
+  wq.dismiss("cw-1");
+  openKey.mockClear().mockRejectedValue(new Error("offline"));
+  let refused;
+  try { await check(); } catch (error) { refused = error; }
+  expect(refused?.code).toBe(wq.SUBMISSION_RETIRED);
+  expect(refused?.message).toMatch(/already completed or dismissed/);
+  expect(openKey).not.toHaveBeenCalled();
+});
+
+test("a medication note an older app stored is still sent", async () => {
+  const prefix = wq.__queueStorageKeyForTests();
+  store[`${prefix}old-ml`] = JSON.stringify({ type: "command", id: "old-ml", eventId: "old-ml", order: 1, item: { id: "old-ml",
+    kind: "medication_log", method: "post", path: "/medication-logs", body: { client_write_id: "old-ml", medication_id: "m1" },
+    meta: { horse_id: "horse-a" }, state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: new Date().toISOString(), error: null } });
+  api.post.mockResolvedValue({ data: { id: "ml-1" } });
+  await wq.processQueue();
+  expect(api.post).toHaveBeenCalledWith("/medication-logs", expect.objectContaining({ medication_id: "m1" }), expect.anything());
+  expect(wq.load()[0]).toMatchObject({ id: "old-ml", state: "synced" });
+});
+
 test("medication_log is not taken as a new entry", () => {
   expect(wq.WRITE_KINDS).not.toContain("medication_log");
   expect(() => wq.enqueue("medication_log", { path: "/medication-logs", body: { medication_id: "m1" } }))
