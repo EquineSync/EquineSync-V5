@@ -33,6 +33,9 @@ import { useSummaryOffered } from "../components/CitedSummary";
 
 const CONFLICT_WINDOW_MIN = 60;
 
+// The barn's trainers, to choose from when a lesson is scheduled or its trainer is substituted.
+const trainerChoices = (staff) => staffOptions((staff || []).filter((person) => person.role === "trainer"));
+
 function defaultStart() {
   // Next round half-hour
   const d = new Date();
@@ -128,16 +131,22 @@ function LessonsWorkspace() {
       key: "horse_id", label: "Horse", kind: "select", full: true,
       opts: [{ v: "__none__", l: "— TBD —" }, ...horses.map((h) => ({ v: h.id, l: h.name }))],
     },
+    // A trainer's own booking names them; anyone else chooses who teaches it, or leaves it open.
+    ...(isTrainer ? [] : [{
+      key: "trainer_id", label: "Trainer", kind: "select", full: true,
+      opts: [{ v: "__none__", l: "Not chosen yet" }, ...trainerChoices(staff)],
+    }]),
     { key: "start_time", label: "Start time", type: "datetime-local", required: true },
     { key: "duration_min", label: "Duration (min)", type: "number", placeholder: "Minutes" },
     { key: "focus", label: "Focus", full: true, placeholder: "Lesson focus" },
-  ], [riders, horses]);
+  ], [riders, horses, staff, isTrainer]);
 
   const transform = (form) => ({
     ...form,
     start_time: form.start_time ? new Date(form.start_time).toISOString() : new Date().toISOString(),
     duration_min: form.duration_min ? Number(form.duration_min) : 60,
     horse_id: form.horse_id && form.horse_id !== "__none__" ? form.horse_id : null,
+    trainer_id: !isTrainer && form.trainer_id && form.trainer_id !== "__none__" ? form.trainer_id : null,
   });
 
   // Soft scheduling-conflict awareness — never blocks, never alarms.
@@ -455,7 +464,7 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
       return onSubmit();
     } });
   const canSubmit = (isReschedule ? Boolean(newStart) : reason.trim().length > 0) && !saving && !editor.disabled;
-  const trainerOptions = staffOptions((staff || []).filter((person) => person.role === "trainer"));
+  const trainerOptions = trainerChoices(staff);
 
   const submit = async (e) => {
     e.preventDefault();

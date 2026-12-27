@@ -178,7 +178,7 @@ async def _stamp_trainer_identity(db, user: Dict[str, Any], doc: Dict[str, Any])
         doc["trainer_id"] = trainer["id"]
         doc["trainer_name"] = trainer.get("full_name") or trainer.get("email") or trainer["id"]
         return doc
-    doc["trainer_name"] = user.get("full_name")
+    # Nobody was chosen, so the record names no trainer: whoever makes it is not always the one who teaches it.
     return doc
 
 

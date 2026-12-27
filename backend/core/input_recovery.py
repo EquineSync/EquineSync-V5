@@ -208,7 +208,7 @@ FORM_FIELDS["quick_add_arena_schedule"].update({"start_fold", "end_fold"})
 FORM_FIELDS["quick_add_training_plans"].update({"horse_id", "trainer_user_id"})
 FORM_FIELDS.update({
     "quick_add_inventory": {"category", "name", "quantity", "unit", "reorder_at", "vendor", "cost_per_unit", "notes"},
-    "quick_add_lesson": {"rider_id", "horse_id", "start_time", "duration_min", "focus"},
+    "quick_add_lesson": {"rider_id", "horse_id", "trainer_id", "start_time", "duration_min", "focus"},
     "quick_add_training": {"horse_id", "date", "discipline", "exercises", "notes", "rating", "homework"},
     "quick_add_document_template": {"document_type", "provider_template_id", "version", "status"},
     "quick_add_document_request": {"template_id", "subject_user_id", "subject_student_profile_id", "minor_status",
@@ -684,7 +684,8 @@ async def _rider_here(db, user, row, rider_id, payload=None):
 
 
 async def _plan_trainer(db, user, row, trainer_id, payload=None):
-    """A training plan's trainer: a trainer names only themselves; anyone named is a trainer of this barn."""
+    """A training plan's trainer, or a lesson's: a trainer names only themselves; anyone named is a trainer of this
+    barn."""
     if user.get("role") == "trainer" and trainer_id != user["id"]:
         fail(403, "recovery_denied", "This recovery context is unavailable.")
     from core.barn_members import members
@@ -819,8 +820,8 @@ async def _provider_recipient(db, user, row, to_user_id, payload=None):
 NEW_NAME_REFERENCES = {adapter: {"horse_id": _horse_here} for adapter in (
     "quick_add_incident", "quick_add_lesson", "quick_add_training", "quick_add_training_plans",
     "invoice_composer", "message_composer")}
-# People (PR 3): staff, the training plan's trainer, the lesson's rider, and the document request's template and people,
-# asked in the order they were before (template first, then subject, countersigner and guardians).
+# People (PR 3): staff, the training plan's trainer, the lesson's rider and trainer, and the document request's template
+# and people, asked in the order they were before (template first, then subject, countersigner and guardians).
 NEW_NAME_REFERENCES.update({
     "quick_add_staff_scheduling": {"staff_user_id": _staff_here},
     "quick_add_time_clock": {"staff_user_id": _staff_here},
@@ -833,7 +834,7 @@ NEW_NAME_REFERENCES.update({
         "guardian_user_ids": _guardian_here,
         "authorization_horse_id": _horse_here},
 })
-NEW_NAME_REFERENCES["quick_add_lesson"]["rider_id"] = _rider_here
+NEW_NAME_REFERENCES["quick_add_lesson"].update({"rider_id": _rider_here, "trainer_id": _plan_trainer})
 NEW_NAME_REFERENCES["quick_add_training_plans"]["trainer_user_id"] = _plan_trainer
 # Billing, provider and the decision drafts (PR 4; the decision drafts on the lead's word on #2111, 7830347890), in the
 # order they were asked before. Invoice send attempts name their invoices by the keys of ``attempts``.
@@ -868,15 +869,15 @@ def _named(snapshot, field):
 
 
 def _names(value, field):
-    """The names a field holds: one id (none for an empty value, or a horse's "__none__"), or each of a guardian list,
-    kept as a list or typed as comma-separated ids."""
+    """The names a field holds: one id (none for an empty value, or a horse's or lesson trainer's "__none__"), or each of
+    a guardian list, kept as a list or typed as comma-separated ids."""
     if field in ("guardian_user_ids", "attempts"):
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
         if isinstance(value, (list, tuple, dict)):
             return list(value)
         return [value] if value else []
-    return [] if not value or (field == "horse_id" and value == "__none__") else [value]
+    return [] if not value or (field in ("horse_id", "trainer_id") and value == "__none__") else [value]
 
 
 def _money(value):

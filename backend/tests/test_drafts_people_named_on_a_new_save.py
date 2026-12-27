@@ -1,11 +1,11 @@
 """Add forms, PR 3 of 4: the people a barn-wide draft names (the lead on #1700, 18 Dec 2026, 7825164368, item 2), on
 the real app and MongoDB.
 
-Staff scheduling, time clock and handoff reports name staff; Add lesson names a rider; Add training plan names a
-trainer; a document request names a template, its subject, a countersigner and guardians. Once one of these left the
-barn (or a staff member stopped holding a staff role), opening the form answered 404 and the form was locked for
-everyone. Now each is asked only of a save that newly names it, as the horse is (PR 2): never on opening, reading,
-export or restore; each command still asks on submit.
+Staff scheduling, time clock and handoff reports name staff; Add lesson names a rider and, when the person booking
+isn't a trainer, who teaches it; Add training plan names a trainer; a document request names a template, its subject, a
+countersigner and guardians. Once one of these left the barn (or a staff member stopped holding a staff role), opening
+the form answered 404 and the form was locked for everyone. Now each is asked only of a save that newly names it, as the
+horse is (PR 2): never on opening, reading, export or restore; each command still asks on submit.
 
 What each draft holds: the person's typed words, the app's defaults (a date or time, a status, "normal", "unknown")
 and ids they picked or typed (a guardian list is typed as comma-separated ids). The staff screens add ``staff_name``,
@@ -79,6 +79,8 @@ CASES = {
                          form(lambda v: {"incoming_staff_user_id": v, "priority": "normal"})),
     "lesson-rider": ("quick_add_lesson", "rider_id", "r1", moves("riders", "r1"), "r9",
                      form(lambda v: {"rider_id": v, "duration_min": 60})),
+    "lesson-trainer": ("quick_add_lesson", "trainer_id", "t1", moves("users", "t1"), "t9",
+                       form(lambda v: {"trainer_id": v, "duration_min": 60})),
     "plan-trainer": ("quick_add_training_plans", "trainer_user_id", "t1", moves("users", "t1"), "t9",
                      form(lambda v: {"trainer_user_id": v, "status": "planned"})),
     "document-template": ("quick_add_document_request", "template_id", "tpl1", moves("document_templates", "tpl1"),
@@ -215,6 +217,15 @@ def test_a_trainer_names_only_themselves_on_a_training_plan(client, isolated_app
         "expected_revision": body["revision"], "write_id": "w-plan", "nonce_b64": recovery.b64(nonce),
         "ciphertext_b64": recovery.b64(cipher)})
     assert (refused.status_code, refused.json().get("detail")) == (403, UNAVAILABLE)
+
+
+def test_a_lesson_draft_with_no_trainer_chosen_names_nobody(client, isolated_app_database):
+    """Schedule Lesson holds its empty trainer choice as ``__none__``: a first save of it is kept."""
+    seed(isolated_app_database)
+    payload = {"form": {"trainer_id": "__none__", "duration_min": 60, "focus": "Canter work"}}
+    kept = save(client, reopened(client, "quick_add_lesson"), payload)
+    assert kept.status_code == 200, kept.text
+    assert snapshot(reopened(client, "quick_add_lesson")) == payload
 
 
 def test_a_template_less_request_newly_naming_someone_not_here_is_bad_input(client, isolated_app_database):
