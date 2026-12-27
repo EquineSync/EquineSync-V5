@@ -74,7 +74,7 @@ def counted(out):
 
 
 def held(out):
-    return {row["_id"]: (recorded, noted) for row, recorded, noted in out["held"]}
+    return {row["_id"]: (recorded, noted, *(["off"] if off else [])) for row, recorded, noted, off in out["held"]}
 
 
 def test_a_feeding_left_as_it_is_at_one_of_the_new_times_is_named_with_that_time():
@@ -104,14 +104,19 @@ def test_each_feeding_a_record_keeps_as_it_is_is_named():
     down = task(26, 13, status="cancelled", cancel_reason=change.FED_REASON)
     for new in ([at(26, 13)], [at(26, 14)], []):
         assert held(plan([given, down], new, given=["t-26-12"])) == {"t-26-12": (True, False), "t-26-13": (False, False)}
-    # One of its own keeps it, the status said yet or not. One withdrawn since, or taken off, or not given, doesn't.
+    # One of its own keeps it, the status said yet or not. One withdrawn since doesn't.
     assert held(plan([task(26, 13)], [at(26, 13)], live=["t-26-13"])) == {"t-26-13": (True, False)}
     for status in ("completed", "skipped", "in_progress"):
         assert held(plan([task(26, 13, status=status)], [])) == {"t-26-13": (True, False)}
     assert held(plan([task(26, 13)], [], recorded=["t-26-13"])) == {}
+    # One off the plan, refused or given in part, is named as off it: the day still needed its hay. One stood down
+    # and then refused is not.
     for reason in (change.CANCEL_REASON, change.END_REASON):
-        assert held(plan([task(26, 13, status="cancelled", cancel_reason=reason)], [at(26, 13)])) == {}
-        assert held(plan([task(26, 13, status="skipped", cancel_reason=reason)], [], live=["t-26-13"])) == {}
+        off = task(26, 13, status="cancelled", cancel_reason=reason)
+        assert held(plan([off], [at(26, 13)])) == {}
+        for refused in ({**off, "status": "skipped"}, off):
+            assert held(plan([refused], [], live=["t-26-13"])) == {"t-26-13": (True, False, "off")}
+    assert held(plan([{**down, "status": "skipped"}], [], live=["t-26-13"])) == {"t-26-13": (True, False)}
     assert held(plan([task(26, 13, status="cancelled", cancel_reason=None)], [])) == {}   # the barn cancelled it
 
 

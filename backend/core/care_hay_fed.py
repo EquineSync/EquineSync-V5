@@ -140,7 +140,7 @@ def kept_back(rows: List[Mapping[str, Any]], saves: List[Mapping[str, Any]], put
         kept = {s["saved"]: s["held"][row["id"]]["recorded"] for s in saves if row["id"] in s["held"]}
         if row.get("cancel_reason") in {change.CANCEL_REASON, change.END_REASON}:
             if kept := {s["saved"] for s in saves if s["saved"] in kept and s["saved"] > put_right.get(day, "")
-                        and on_day(s["held"][row["id"]]["scheduled_at"])}:
+                        and on_day(s["held"][row["id"]]["scheduled_at"]) and not s["held"][row["id"]]["off"]}:
                 passed[row["_id"]] = kept
         elif row.get("cancel_reason") == change.FED_REASON or row["status"] in WAITING:
             # A change whose hay it has took it as work, once a withdrawal had stopped half-way: that one, and each before
@@ -154,31 +154,35 @@ def kept_back(rows: List[Mapping[str, Any]], saves: List[Mapping[str, Any]], put
     return waited, passed
 
 
-def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Mapping[str, set], *,
+def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Mapping[str, set], *, first: Optional[str],
              live: Mapping[str, str], versions: set, on_day) -> Dict[str, Dict[str, Any]]:
-    """{id: feeding}, as each would stand had every one of ``saves`` found as work what a record had kept from it. It may
-    name one there is none of yet, which that change would have planned. ``rows``: every feeding near that day, those of
-    ``waited`` as they are without the reason that stood them down; ``waited`` and ``live``: as ``kept_back`` has them;
-    ``on_day``: whether a time is on that day."""
+    """{id: feeding}, as each would stand had every one of ``saves``, from the ``first`` such on, found as work what a
+    record had kept from it. It may name one there is none of yet, which that change would have planned. ``rows``: every
+    feeding near that day, those of ``waited`` as they are without the reason that stood them down; ``waited`` and
+    ``live``: as ``kept_back`` has them; ``on_day``: whether a time is on that day."""
     there, acting = {r["_id"]: r for r in rows}, set()   # ``acting``: those a save may do something to
-    latest: Dict[str, tuple] = {}   # of each a save here gave its hay: (that version, where that save found it)
-    for save in saves:
+    by_version = {save["version"]["id"]: save for save in saves if save["version"]}
+    for save in [s for s in saves if first and s["saved"] >= first]:
         acting |= {one for one, kept in waited.items() if save["saved"] in kept}
-        asked, later = [], set()   # ``later``: recorded, but only after this save
+        asked, later = [], set()   # ``later``: those no record stood on yet
         for one, row in there.items():
             said = save["held"].get(row.get("id"))   # as it was then: a person may have moved it since, or written on it
             if one in acting and one in waited and not said:
-                # It was on a day before that save's first, and that save left it there. Any such day will do. (Or
-                # it was work again, by a withdrawal that had not got to put its day right: G-142.)
+                # It was on a day before that save's first, and that save left it there. Any such day will do. (Wrong
+                # for one that was work again, by a withdrawal or a correction that had not put its day right: G-142.)
                 before = w1.utc(save["asks"]["effective_from"]) - timedelta(days=2)
                 row = {**row, "scheduled_at": w1.stamp(before)}
             if said:
                 row = {**row, "scheduled_at": said["scheduled_at"], "window_start": said["window_start"]}
             if one in acting and said:
                 row.update(notes=said["noted"], community_review_state=None)
-                by, at = latest.get(one) or (None, None)
-                if by and w1.utc(at) == w1.utc(said["scheduled_at"]):   # one moved in between has the window of that move
-                    row["window_start"] = change.terms(by, by["id"], by["plan_digest"], at)["window_start"]
+                its = by_version.get(row["instruction_version_id"])
+                if its and its["version"]["id"] != said["version_id"]:
+                    # It has the hay of a change before this one, given here or when a day was put right: it opened as that
+                    # hay says. One that a person moved in between has the window of that move.
+                    by, at = its["version"], its["held"].get(row["id"], said)["scheduled_at"]
+                    if w1.utc(at) == w1.utc(said["scheduled_at"]):
+                        row["window_start"] = change.terms(by, by["id"], by["plan_digest"], at)["window_start"]
                 if not said["recorded"]:
                     later.add(one)
                     row["status"] = "cancelled" if row.get("cancel_reason") in change.OURS else "scheduled"
@@ -216,7 +220,6 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             row = {k: v for k, v in there[one].items() if k != "cancel_reason"}
             there[one] = {**row, **change.terms(version, version["id"], version["plan_digest"], row["scheduled_at"]),
                           "status": live.get(one, "scheduled")}
-            latest[one] = (version, found.get(one, row["scheduled_at"]))
         acting.update(on)
     return there
 
@@ -425,12 +428,12 @@ async def _settle_day_of(db, scope: Dict[str, Any], row: Mapping[str, Any], at: 
     first = min(set().union(*waited.values(), *passed.values()), default=None)
     there = replayed([
         {**{k: v for k, v in r.items() if k != "cancel_reason"}, "status": live.get(r["_id"], "scheduled")}
-        if r["_id"] in waited else r for r in read], [s for s in saves if first and s["saved"] >= first], waited,
-        live=live, versions=set(versions), on_day=on_day)
+        if r["_id"] in waited else r for r in read], saves, waited, first=first, live=live, versions=set(versions),
+        on_day=on_day)
     given, steps = decide(rows, own, there)
     if first and not given:   # while one off the plan stands as given, the day waits on
         # Written also where that leaves a feeding as it is: a person may move it now, and no change has a second say in
-        # it. What a record of its own still keeps from a change waits on.
+        # it. One that a record of its own still keeps from a change waits on for that change.
         done = [day.isoformat(), *(r["id"] for r in rows if r["_id"] in {*passed, *waited} and r["_id"] not in live)]
         await db.task_templates.update_one({**scope, "id": template["id"]}, {"$set": {
             PUT_RIGHT: {**put_right, **dict.fromkeys(done, saves[-1]["saved"])}}}, session=session)

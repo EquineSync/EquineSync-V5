@@ -406,11 +406,12 @@ def test_the_proof_says_what_a_record_kept_from_it_and_where_that_stood(ends):
     state["live"] = state["recorded"] = {recorded["id"]}
     _, _, records = made(state, asked(state, ends=ends))
     [proof] = rows_of(records, policies.PROOFS)
+    [its] = state["versions"]
     assert proof["held"] == [
         {"task_id": recorded["id"], "recorded": True, "noted": True, "scheduled_at": "2026-12-26T15:00:00+00:00",
-         "window_start": "2026-12-26T14:30:00+00:00"},
+         "window_start": "2026-12-26T14:30:00+00:00", "version_id": its, "off": False},
         {"task_id": down["id"], "recorded": False, "noted": False, "scheduled_at": seven(27),
-         "window_start": down["window_start"]}]
+         "window_start": down["window_start"], "version_id": its, "off": False}]
 
 
 def test_a_change_never_cancels_todays_feeding_with_none_in_its_place():
