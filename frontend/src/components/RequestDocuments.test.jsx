@@ -17,9 +17,11 @@ const sentBack = (over = {}) => ({ id: "cor_new", horse_id: "horse", category: "
   service: null, visibility: null, price: null, attachments: [], status: "submitted", requested_by: { user_id: "owner", name: "Olive Owner" },
   created_at: "2026-11-05T10:00:00+00:00", closed: null, status_history: [], temporary_state: null, ...over });
 const listed = (...items) => ({ data: { items, can_upload: true } });   // an owner's list: they can add documents
-const NONE = "You have no documents to attach now. Ones you upload for this horse at this barn can be attached, unless the barn declines them.";
+const NONE = "You have no documents to attach now.";
+const MAY_ADD = "Ones you upload for this horse at this barn can be attached, unless the barn declines or revokes them.";
 const REFUSED = { code: "care_request_bad_attachment", message: "Attach only this horse's documents that you uploaded." };
-const TAKEN_OFF = "One or more documents you chose can't be attached any more, so they were taken off. Nothing was recorded. Check your request and send it again.";
+const NOT_ACCEPTED = "A document you chose was not accepted, so nothing was recorded. Check your documents, then send your request again.";
+const TAKEN_OFF = "One or more documents you chose can't be attached any more, so they were taken off.";
 let documents, services;
 const reads = () => api.get.mock.calls.filter(([path]) => path === DOCUMENTS);
 
@@ -36,11 +38,12 @@ beforeEach(() => {
   });
 });
 
-async function openForm() {
+const readDone = () => waitFor(() => expect(screen.queryByText("Loading your documents…")).not.toBeInTheDocument());
+async function openForm({ loaded = true } = {}) {
   render(<OwnerChangeRequests horseId="horse" />);
   fireEvent.click(await screen.findByTestId("owner-change-request-open"));
   fireEvent.change(await screen.findByRole("textbox", { name: "Details" }), { target: { value: "See the paper" } });
-  await act(async () => {});
+  if (loaded) await readDone();
 }
 const picker = () => screen.getByRole("group", { name: "Documents to attach (optional)" });
 const boxes = () => within(picker()).queryAllByRole("checkbox");
@@ -126,6 +129,14 @@ test("papers that would read the same are told apart by their file names, and on
     "Coggins / EIA result, issued Nov 1, 2026, back.pdf", "Coggins / EIA result, issued Nov 2, 2026"]);
 });
 
+test("papers whose file names match too, or have none, are numbered", async () => {
+  const same = { title: "Coggins / EIA result" };
+  documents = () => listed(doc("a", { ...same, filename: "image.jpg" }), doc("b", { ...same, filename: "image.jpg" }), doc("c", { ...same, issued_at: "2026-11-02" }), doc("d", { ...same, issued_at: "2026-11-02" }));
+  await openForm();
+  expect(boxes().map((input) => input.closest("label").textContent.trim())).toEqual(["Coggins / EIA result, issued Nov 1, 2026, image.jpg (1 of 2)",
+    "Coggins / EIA result, issued Nov 1, 2026, image.jpg (2 of 2)", "Coggins / EIA result, issued Nov 2, 2026 (1 of 2)", "Coggins / EIA result, issued Nov 2, 2026 (2 of 2)"]);
+});
+
 test("who sees a document is said beside the choices", async () => {
   await openForm();
   expect(picker()).toHaveAccessibleDescription("Choose up to 5 that you uploaded. Attaching a document gives no one new access to it.");
@@ -135,11 +146,12 @@ test.each([
   ["no document at all", []],
   ["only one they uploaded before the horse moved barns", [doc("x", { barn_id: "old-barn" })]],
   ["only one the barn declined", [doc("x", { status: "declined" })]],
+  ["only one the barn revoked", [doc("x", { status: "revoked" })]],
 ])("an owner with %s is told what can be attached, and can still send", async (_, items) => {
   documents = () => listed(...items);
   await openForm();
   expect(boxes()).toHaveLength(0);
-  expect(picker()).toHaveTextContent(NONE);
+  expect(picker()).toHaveTextContent(`${NONE} ${MAY_ADD}`);
   expect(picker()).not.toHaveTextContent("Choose up to 5");
   expect(picker()).not.toHaveAttribute("aria-describedby");
   expect(screen.getByRole("button", { name: "Send request" })).toBeEnabled();
@@ -179,7 +191,7 @@ test.each([["an error", () => Promise.reject(failure(500))], ["an answer that is
 
 test("while they load, the form says so and can be sent", async () => {
   documents = () => new Promise(() => {});
-  await openForm();
+  await openForm({ loaded: false });
   expect(within(picker()).getByRole("status")).toHaveTextContent("Loading your documents…");
   expect(picker()).not.toHaveTextContent("You have no documents to attach now.");
   expect(screen.getByRole("button", { name: "Send request" })).toBeEnabled();
@@ -211,6 +223,32 @@ test("when two reads overlap, the newer one's answer stays, whichever comes back
   expect(within(picker()).queryByRole("status")).not.toBeInTheDocument();
 });
 
+test("an older read that fails late says nothing over a newer one's answer", async () => {
+  await openForm();
+  const fails = []; documents = () => new Promise((_, reject) => fails.push(reject));
+  refresh();
+  documents = () => listed(doc("a"), doc("newer"));
+  refresh();
+  expect(await within(picker()).findByRole("checkbox", { name: /Paper newer/ })).toBeInTheDocument();
+  await act(async () => fails[0](failure(500)));
+  expect(within(picker()).queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("a refresh that takes off a chosen document says so, until another is chosen", async () => {
+  await openForm();
+  fireEvent.click(box(/Paper a/)); fireEvent.click(box(/Paper b/));
+  documents = () => listed(doc("b"), doc("a2", { title: "Paper a" }));   // "a" was corrected: the correction is another document
+  refresh();
+  expect(await within(picker()).findByRole("alert")).toHaveTextContent(TAKEN_OFF);
+  expect(box(/Paper a/)).not.toBeChecked();
+  expect(box(/Paper b/)).toBeChecked();
+  fireEvent.click(box(/Paper a/));
+  expect(within(picker()).queryByRole("alert")).not.toBeInTheDocument();
+  refresh();
+  await readDone();
+  expect(within(picker()).queryByRole("alert")).not.toBeInTheDocument();
+});
+
 test("a refresh that fails keeps the list and the choices, and says they are from the last read", async () => {
   await openForm();
   fireEvent.click(box(/Paper a/));
@@ -221,14 +259,21 @@ test("a refresh that fails keeps the list and the choices, and says they are fro
   expect(box(/Paper a/)).toBeChecked();
 });
 
-test("a refresh that is refused after documents showed says there are none, and sends none", async () => {
+test.each([
+  ["is refused", () => Promise.reject(failure(404, "Horse not found"))],
+  ["shows they can't add any now", () => ({ data: { items: [doc("a", { status: "declined" })], can_upload: false } })],
+])("a refresh that %s after documents showed says there are none, however often, and sends none", async (_, answer) => {
   await openForm();
   fireEvent.click(box(/Paper a/));
-  documents = () => Promise.reject(failure(404, "Horse not found"));
-  refresh();
-  await act(async () => {});
-  expect(boxes()).toHaveLength(0);
-  expect(picker()).toHaveTextContent(NONE);
+  documents = answer;
+  for (const read of [2, 3]) {
+    refresh();
+    await readDone();
+    expect(reads()).toHaveLength(read);
+    expect(picker()).toHaveTextContent(NONE);
+    expect(picker()).not.toHaveTextContent("can be attached");
+    expect(boxes()).toHaveLength(0);
+  }
   api.post.mockResolvedValueOnce({ data: { replayed: false, request: sentBack() } });
   send();
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
@@ -236,7 +281,17 @@ test("a refresh that is refused after documents showed says there are none, and 
   expect(sent()).not.toHaveProperty("attachment_document_ids");
 });
 
-test("chosen documents that can't be attached any more are taken off, and the form says so and that nothing was recorded", async () => {
+test("a first read that fails, then is refused, says there are none and keeps the button", async () => {
+  documents = () => Promise.reject(failure(500));
+  await openForm();
+  documents = () => Promise.reject(failure(404, "Horse not found"));
+  refresh();
+  await readDone();
+  expect(picker()).toHaveTextContent(NONE);
+  expect(within(picker()).getByRole("button", { name: "Refresh Documents" })).toBeEnabled();
+});
+
+test("after a refused send, the chosen documents that can't be attached any more are taken off, and the form says so", async () => {
   documents = () => listed(doc("a"), doc("b"), doc("c"));
   await openForm();
   for (const id of ["a", "b", "c"]) fireEvent.click(box(new RegExp(`Paper ${id}`)));
@@ -244,7 +299,8 @@ test("chosen documents that can't be attached any more are taken off, and the fo
   api.post.mockRejectedValueOnce(failure(422, REFUSED));
   send();
   await waitFor(() => expect(boxes()).toHaveLength(1));
-  expect(screen.getByTestId("owner-change-request-error")).toHaveTextContent(TAKEN_OFF);
+  expect(screen.getByTestId("owner-change-request-error")).toHaveTextContent(NOT_ACCEPTED);
+  expect(within(picker()).getByRole("alert")).toHaveTextContent(TAKEN_OFF);
   expect(box(/Paper b/)).toBeChecked();
   api.post.mockResolvedValueOnce({ data: { replayed: false, request: sentBack() } });
   send();
@@ -260,8 +316,8 @@ test("when the documents can no longer be listed after a refusal, the form says 
   api.post.mockRejectedValueOnce(failure(422, REFUSED));
   send();
   await waitFor(() => expect(reads()).toHaveLength(2));
-  await act(async () => {});
-  expect(screen.getByTestId("owner-change-request-error")).toHaveTextContent(TAKEN_OFF);
+  await readDone();
+  expect(within(picker()).getByRole("alert")).toHaveTextContent(TAKEN_OFF);
   expect(boxes()).toHaveLength(0);
 });
 
@@ -271,35 +327,35 @@ test("a refusal shows at once and the form can be closed; another send waits unt
   let answer; documents = () => new Promise((resolve) => { answer = resolve; });
   api.post.mockRejectedValueOnce(failure(422, REFUSED));
   send();
-  expect(await screen.findByTestId("owner-change-request-error")).toHaveTextContent(REFUSED.message);
+  expect(await screen.findByTestId("owner-change-request-error")).toHaveTextContent(NOT_ACCEPTED);
   expect(screen.getByRole("button", { name: "Send request" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
   await act(async () => answer(listed()));
   expect(screen.getByRole("button", { name: "Send request" })).toBeEnabled();
-  expect(screen.getByTestId("owner-change-request-error")).toHaveTextContent(TAKEN_OFF);
 });
 
-test("when the documents can't be read again after a refusal, the choices stay and the server's own words show", async () => {
+test("when the documents can't be read again after a refusal, the choices stay", async () => {
   await openForm();
   fireEvent.click(box(/Paper a/));
   documents = () => Promise.reject(failure(500));
   api.post.mockRejectedValueOnce(failure(422, REFUSED));
   send();
   expect(await within(picker()).findByRole("alert")).toHaveTextContent("Your documents could not be refreshed.");
-  expect(screen.getByTestId("owner-change-request-error")).toHaveTextContent(REFUSED.message);
+  expect(screen.getByTestId("owner-change-request-error")).toHaveTextContent(NOT_ACCEPTED);
   expect(box(/Paper a/)).toBeChecked();
   expect(screen.getByRole("button", { name: "Send request" })).toBeEnabled();
 });
 
-test("a refusal while every chosen document can still be attached shows the server's own words and keeps the choices", async () => {
+test("a refusal while every chosen document can still be attached keeps the choices, and says none was taken off", async () => {
   await openForm();
   fireEvent.click(box(/Paper a/));
   api.post.mockRejectedValueOnce(failure(422, REFUSED));
   send();
   await waitFor(() => expect(reads()).toHaveLength(2));
-  await act(async () => {});
-  expect(screen.getByTestId("owner-change-request-error")).toHaveTextContent(REFUSED.message);
+  await readDone();
+  expect(screen.getByTestId("owner-change-request-error")).toHaveTextContent(NOT_ACCEPTED);
   expect(box(/Paper a/)).toBeChecked();
+  expect(within(picker()).queryByRole("alert")).not.toBeInTheDocument();
 });
 
 test("any other refusal reads no documents again and keeps the choices", async () => {
@@ -328,6 +384,55 @@ test("an unclear send keeps its documents: they can't be changed, and a resend n
   await act(async () => {});
   expect(sent(1)).toEqual(sent(0));
   expect(sent(1).attachment_document_ids).toEqual(["b", "a"]);
+});
+
+test("while a send is unclear the form shows the documents as they were sent, whatever a late read says", async () => {
+  await openForm();
+  fireEvent.click(box(/Paper a/)); fireEvent.click(box(/Paper b/));
+  let answer; documents = () => new Promise((resolve) => { answer = resolve; });
+  refresh();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  send();
+  expect(await screen.findByRole("button", { name: "Check this request" })).toBeEnabled();
+  expect(within(picker()).queryByRole("status")).not.toBeInTheDocument();
+  await act(async () => answer(listed(doc("b"))));
+  expect(boxes()).toHaveLength(2);
+  for (const input of boxes()) expect(input).toBeChecked();
+  expect(within(picker()).queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("nothing says the request can go without documents while a send is unclear", async () => {
+  documents = () => Promise.reject(failure(500));
+  await openForm();
+  expect(picker()).toHaveTextContent("You can send this request without them.");
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  send();
+  expect(await screen.findByRole("button", { name: "Check this request" })).toBeEnabled();
+  expect(picker()).not.toHaveTextContent("You can send this request without them.");
+});
+
+test("a reader who sees no picker sees none while a send is unclear either", async () => {
+  documents = () => Promise.reject(failure(404, "Horse not found"));
+  await openForm();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  send();
+  expect(await screen.findByRole("button", { name: "Check this request" })).toBeEnabled();
+  expect(screen.queryByText("Documents to attach (optional)")).not.toBeInTheDocument();
+});
+
+test("an unclear request can't be closed while it is being checked again", async () => {
+  await openForm();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  send();
+  const check = await screen.findByRole("button", { name: "Check this request" });
+  const read = api.get.getMockImplementation(); let answer;
+  api.get.mockImplementation((path) => (path.includes("/receipts/") ? new Promise((resolve) => { answer = resolve; }) : read(path)));
+  fireEvent.click(check);
+  await act(async () => answer({ data: { state: "unknown" } }));
+  expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Check this request" }));
+  expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+  await act(async () => answer({ data: { state: "unknown" } }));
 });
 
 test("closing the form and opening it again starts with nothing chosen", async () => {

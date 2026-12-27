@@ -9,52 +9,56 @@ export const DOCUMENT_REFUSED = "care_request_bad_attachment";
 const mayAttach = (doc, { horseId, barnId, userId }) => doc?.horse_id === horseId && doc.barn_id === barnId
   && doc.uploaded_by_user_id === userId && doc.status === "uploaded" && !doc.archived_at;
 
-// `chosen` never holds a document that isn't in `items`, so nothing is sent that the person can't see. `load` answers
-// with what can be attached now, or null when the read failed and both stay as they were.
+// `items` and `chosen` change together, so nothing is chosen that the person can't see. `takenOff`: the newest read took
+// off something chosen. `shown`: a read has answered with something to say, so the picker stays from then on.
 export function useRequestDocuments(horseId, { user, barnId, capture, requestConfig }) {
-  const [read, setRead] = useState({ state: "loading", items: [] });
-  const [chosen, setChosen] = useState([]);
+  const [picker, setPicker] = useState({ state: "loading", items: [], chosen: [], mayAdd: false, takenOff: false, shown: false });
   const latest = useRef(0);
   const userId = user?.id;
   const load = useCallback(async () => {
     const captured = capture(), turn = ++latest.current;
-    const current = () => captured() && turn === latest.current;   // an older read never replaces a newer one's answer
+    const settle = (change) => { if (captured() && turn === latest.current) setPicker(change); };   // an older read never replaces a newer one's answer
     let items = [], mayAdd = false;
-    setRead((was) => ({ ...was, state: "loading" }));
+    setPicker((was) => ({ ...was, state: "loading" }));
     try {
       const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/documents`, requestConfig);
       items = data.items.filter((doc) => mayAttach(doc, { horseId, barnId, userId }));   // an answer that is no list fails here
-      mayAdd = data.can_upload;
+      mayAdd = Boolean(data.can_upload);
     } catch (error) {
-      if (![403, 404].includes(error?.response?.status)) {
-        if (current()) setRead((was) => ({ ...was, state: "failed" }));
-        return null;
-      }
+      if (![403, 404].includes(error?.response?.status)) { settle((was) => ({ ...was, state: "failed", shown: true })); return; }
     }
-    if (current()) {
-      // Someone with none to attach who can't list or add documents here is shown nothing about them, unless some were
-      // showing before.
-      setRead((was) => ({ state: items.length || mayAdd || was.items.length ? "ready" : "off", items }));
-      setChosen((now) => now.filter((id) => items.some((doc) => doc.id === id)));
-    }
-    return items;
+    settle((was) => {
+      const chosen = was.chosen.filter((id) => items.some((doc) => doc.id === id));
+      // Someone with none to attach who can't list or add documents here is shown nothing about them.
+      const shown = was.shown || mayAdd || items.length > 0;
+      return { state: shown ? "ready" : "off", items, chosen, mayAdd, takenOff: chosen.length < was.chosen.length, shown };
+    });
   }, [horseId, barnId, userId, capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
-  const toggle = (id) => setChosen((now) => (now.includes(id) ? now.filter((one) => one !== id) : [...now, id]));
-  return { ...read, chosen, toggle, load };
+  const toggle = (id) => setPicker((was) => ({ ...was, takenOff: false, chosen: was.chosen.includes(id) ? was.chosen.filter((one) => one !== id) : [...was.chosen, id] }));
+  return { ...picker, toggle, load };
 }
 
-// Two papers of one kind often share a title, so each also says its kind and a date, and its file name where another
-// still reads the same.
+// The picker as a request was sent with it: shown until the barn's answer is known, whatever a later read says.
+export const asSent = (documents) => (documents.state === "off" ? documents : { ...documents, state: "sent" });
+
+// Two papers of one kind often share a title, so each also says its kind and a date. Those that still read the same get
+// their file names, and those that match even then are numbered.
 const words = (doc) => {
   const name = doc.title || doc.kind_label;
   const date = doc.issued_at ? `issued ${fmtDate(doc.issued_at)}` : doc.uploaded_at && `added ${fmtDate(doc.uploaded_at)}`;
   return [name, doc.kind_label !== name && doc.kind_label, date].filter(Boolean).join(", ");
 };
-const labels = (items) => items.map(words).map((one, index, all) => (
-  items[index].filename && all.indexOf(one) !== all.lastIndexOf(one) ? `${one}, ${items[index].filename}` : one));
+const tellApart = (all, more) => all.map((one, index) => {
+  const same = all.flatMap((other, at) => (other === one ? [at] : []));
+  return same.length > 1 ? more(one, index, same) : one;
+});
+const labels = (items) => tellApart(
+  tellApart(items.map(words), (one, index) => [one, items[index].filename].filter(Boolean).join(", ")),
+  (one, index, same) => `${one} (${same.indexOf(index) + 1} of ${same.length})`,
+);
 
-export default function RequestDocuments({ documents: { state, items, chosen, toggle, load } }) {
+export default function RequestDocuments({ documents: { state, items, chosen, mayAdd, takenOff, toggle, load } }) {
   const hintId = useId();
   if (state === "off") return null;
   const full = chosen.length >= MAX_REQUEST_DOCUMENTS, names = labels(items);
@@ -66,11 +70,12 @@ export default function RequestDocuments({ documents: { state, items, chosen, to
       <span className="min-w-0 break-words">{names[index]}</span>
     </label>)}
     {full && <p role="status" className="text-sm">You have chosen {MAX_REQUEST_DOCUMENTS}, the most one request can take.</p>}
+    {takenOff && <p role="alert" className="text-sm">One or more documents you chose can't be attached any more, so they were taken off.</p>}
     {state === "loading" && <p role="status" className="text-sm">Loading your documents…</p>}
     {state === "failed" && <p role="alert" className="text-sm">{items.length
       ? "Your documents could not be refreshed. What shows here is from the last read."
       : "Your documents could not be loaded. You can send this request without them."}</p>}
-    {state === "ready" && !items.length && <p className="text-sm text-equine-inkMuted">You have no documents to attach now. Ones you upload for this horse at this barn can be attached, unless the barn declines them.</p>}
+    {state === "ready" && !items.length && <p className="text-sm text-equine-inkMuted">You have no documents to attach now.{mayAdd && " Ones you upload for this horse at this barn can be attached, unless the barn declines or revokes them."}</p>}
     <button type="button" className="btn-secondary min-h-11" onClick={load}>Refresh Documents</button>
   </fieldset>;
 }

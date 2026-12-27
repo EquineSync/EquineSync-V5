@@ -59,7 +59,7 @@ import { ownerRequestBody } from "../lib/ownerRequestBody";
 import { browserZone, zoneOptions } from "../lib/barnZones";
 import CareOwnerRequestDetails, { AFTERWARD_LABELS, CARE_MESSAGE_REMOVED, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor, newRequestId,
   refused, requestPath, serverText, useRequestMessages } from "../components/CareOwnerRequestDetails";
-import RequestDocuments, { DOCUMENT_REFUSED, useRequestDocuments } from "../components/RequestDocuments";
+import RequestDocuments, { asSent, DOCUMENT_REFUSED, useRequestDocuments } from "../components/RequestDocuments";
 import useHashLanding from "../hooks/useHashLanding";
 import { ownerRecordLink } from "../lib/historyRecordLinks";
 
@@ -1150,13 +1150,10 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
       if (!current()) return;
       if (refused(e)) {
         setAttempt(null);
-        setError(serverText(e, "This request was not accepted. Nothing was recorded."));
-        if (e.response.data?.detail?.code !== DOCUMENT_REFUSED) return;
+        if (e.response.data?.detail?.code !== DOCUMENT_REFUSED) { setError(serverText(e, "This request was not accepted. Nothing was recorded.")); return; }
         // A chosen document stopped being one to attach after the list was read: read it again before another send.
-        const now = await documents.load();
-        if (current() && now && next.body.attachment_document_ids.some((one) => !now.some((doc) => doc.id === one))) {
-          setError("One or more documents you chose can't be attached any more, so they were taken off. Nothing was recorded. Check your request and send it again.");
-        }
+        setError("A document you chose was not accepted, so nothing was recorded. Check your documents, then send your request again.");
+        await documents.load();
       } else setError("We couldn't confirm that the barn received this request. Check it before sending it again; it is never sent again on its own.");
     } finally { if (current()) { gate.current = false; setBusy(false); } }
   };
@@ -1164,7 +1161,7 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
     if (gate.current || scope.locked || attempt) return;
     const problem = changeProblem(effective);
     if (problem) { setError(problem); return; }
-    post({ request_id: newRequestId(), body: changeBody(effective, documents.chosen) });
+    post({ request_id: newRequestId(), body: changeBody(effective, documents.chosen), documents: asSent(documents) });
   };
   const check = async () => {
     if (gate.current || scope.locked || !attempt) return;
@@ -1181,7 +1178,7 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
       if (current()) setError(refused(e) ? serverText(e, "The check was refused.") : "The check could not be completed. Check again in a moment; nothing was sent again.");
     } finally { if (current()) { gate.current = false; setBusy(false); } }
   };
-  const resend = () => { if (!gate.current && !scope.locked && attempt?.checked) post({ request_id: attempt.request_id, body: attempt.body }); };
+  const resend = () => { if (!gate.current && !scope.locked && attempt?.checked) post(attempt); };
   const held = busy || Boolean(attempt) || scope.locked;
 
   if (services.state !== "ready") return <div className="space-y-2" data-testid="owner-change-request-form">
@@ -1262,7 +1259,7 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
           <input id={`${id}-whom`} value={form.with_whom} maxLength={300} className={`${FIELD} mt-1`} onChange={(e) => set({ with_whom: e.target.value })} />
         </div>
       </>}
-      <RequestDocuments documents={documents} />
+      <RequestDocuments documents={attempt ? attempt.documents : documents} />
     </fieldset>
     <p className="text-sm text-equine-inkMuted">Sending records your request for the barn to review. It changes no care plan, books nothing and charges nothing. Notices about it are in-app only, never email or text.</p>
     {error && <p role="alert" className="text-sm text-equine-clay" data-testid="owner-change-request-error">{error}</p>}
