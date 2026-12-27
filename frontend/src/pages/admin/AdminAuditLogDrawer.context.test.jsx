@@ -43,7 +43,7 @@ test("a typed context shows who acted, what allowed it, why, the records and the
   expect(section.getByTestId("admin-audit-context-before"))
     .toHaveTextContent("Before: user · kid-1 · Fields: birthdate, minor_status · Version 3");
   expect(section.getByTestId("admin-audit-context-after")).toHaveTextContent("After: medication_log · Fields: voided");
-  expect(section.getByTestId("admin-audit-context-correlation")).toHaveTextContent("Correlation id: corr-1");
+  expect(section.getByTestId("admin-audit-context-correlation")).toHaveTextContent("Correlation ID: corr-1");
   expect(section.queryByTestId("admin-audit-context-invalid")).not.toBeInTheDocument();
   expect(section.queryByTestId("admin-audit-context-on-behalf-of")).not.toBeInTheDocument();
 });
@@ -72,6 +72,6 @@ test("a context that could not be recorded says so, with the server's reason", a
   await open({ ...ROW, context: { correlation_id: "corr-1" }, context_invalid: "authority: unknown kind" });
   const section = within(screen.getByTestId("admin-audit-log-drawer-context"));
   expect(section.getByTestId("admin-audit-context-invalid")).toHaveTextContent("Context not recorded: authority: unknown kind");
-  expect(section.getByTestId("admin-audit-context-correlation")).toHaveTextContent("Correlation id: corr-1");
+  expect(section.getByTestId("admin-audit-context-correlation")).toHaveTextContent("Correlation ID: corr-1");
   expect(section.queryByTestId("admin-audit-context-authority")).not.toBeInTheDocument();
 });
