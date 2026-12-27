@@ -70,6 +70,61 @@ A test that only fails under sharding depends on another file's leftover
 state. Fix it with fixtures that seed what it needs, and never add it to the
 baseline.
 
+## Checks on a Draft, and on Request
+
+CI skips the shards, the gate and the component tests while a pull request is a
+draft. `.github/workflows/on-demand-checks.yml` ("Draft and on-demand checks")
+runs chosen tests on GitHub's runners in the meantime. None of its jobs is a
+required check, and it changes nothing that `ci.yml` runs.
+
+**Every push to a draft** runs the source scans: the backend test files that
+read files they do not own. `backend/scripts/ci_on_demand.py` chooses them: a
+file that walks the tree (`rglob`, `glob`, `os.walk`, `iterdir` and the like), a file named
+in its `ALSO` list, and, only when the change touches `frontend/`, a file that
+reads frontend source. These are the tests a run of the files near a change
+does not reach. To see the list and its measured time:
+
+```bash
+python backend/scripts/ci_on_demand.py scans                # every scan file
+python backend/scripts/ci_on_demand.py scans --no-frontend  # for a change outside frontend/
+```
+
+**On request**, name what to run and on which commit:
+
+```bash
+# Named backend files on a pull request merged with main (the tree CI tests):
+gh workflow run on-demand-checks.yml -f ref=refs/pull/<number>/merge \
+  -f backend=files -f backend_files="backend/tests/test_a.py backend/tests/test_b.py"
+
+# The whole non-live suite, in CI's shards, on a branch:
+gh workflow run on-demand-checks.yml -f ref=<branch> -f backend=full
+
+# Named component tests, or all of them:
+gh workflow run on-demand-checks.yml -f ref=<branch> -f frontend=files \
+  -f frontend_files="frontend/src/pages/Today.test.jsx"
+
+# Find the run (its name carries the ref), then read it:
+gh run list --workflow on-demand-checks.yml --event workflow_dispatch --limit 5
+gh run view <run-id>
+```
+
+`backend` is `none`, `files`, `scans` or `full`; `frontend` is `none`, `files`
+or `all`. The first job's summary names the commit tested and its parents.
+File names are checked against that commit before anything runs, and a name
+that is not a test file there stops the run. A named list and the scans are
+split across up to four runners by measured time; `full` is exactly CI's
+split. Each backend job has its own MongoDB replica set, as a CI shard has.
+
+What a run means:
+
+- A red backend job is a failed test, since the baseline lists no known failure.
+- `full` does not run the gate's inventory checks (collection counts, skipped
+  tests, the live allowlist). Only the ready run does.
+- A commit older than `backend/scripts/ci_on_demand.py` cannot be planned.
+  Name `refs/pull/<number>/merge`, which holds main's copy, or bring main into
+  the branch.
+- A run started by hand keeps no dependency cache, so its installs take longer.
+
 ## Known-Failure Ratchet
 
 `backend/tests/ci_known_failure_baseline.json` is the single source of truth
