@@ -48,8 +48,8 @@ export default function EventFamilyLimit({ riderId, name, budget, canShare, vers
     {budget && (shared || canShare) && <p>{!shared ? "Not shared with " + name + "’s trainer."
       : canShare ? "Shared with " + name + "’s trainer."
         : "Marked as shared, but " + name + " has no trainer at this barn now, so no trainer sees it."}</p>}
-    {adult === true ? <p>Everyone who can agree to {name}’s event costs at this barn shares this one limit and can see and change it.</p>
-      : adult === false ? <p>Every guardian who can sign {name} up for events shares this one limit and can see and change it. {sentence(name)} does not see it.</p>
+    {adult === true ? <p>Everyone who can agree to {name}’s event costs at this barn shares this one limit.</p>
+      : adult === false ? <p>Every guardian who can sign {name} up for events shares this one limit. {sentence(name)} does not see it.</p>
         : <p>If {name} is a child, every guardian who can sign {name} up for events shares this one limit and can see and change it. {sentence(name)} does not see it.</p>}
     {shared || canShare
       ? <p>A shared limit is seen only by {name}’s own trainers at this barn, not by barn managers, administrators or people given training-management access.

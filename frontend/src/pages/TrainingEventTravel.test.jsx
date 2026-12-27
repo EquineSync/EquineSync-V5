@@ -570,8 +570,8 @@ test("FF-17-R006 a limit that changed elsewhere is read again, and the form is c
 });
 
 test.each([
-  [["r1"], "Everyone who can agree to Casey’s event costs at this barn shares this one limit and can see and change it."],
-  [[], "Every guardian who can sign Casey up for events shares this one limit and can see and change it. Casey does not see it."],
+  [["r1"], "Everyone who can agree to Casey’s event costs at this barn shares this one limit."],
+  [[], "Every guardian who can sign Casey up for events shares this one limit. Casey does not see it."],
 ])("FF-17-R006 the family read says whether the rider is an adult, so the limit says who shares it without \"if\" (%j)", async (adults, words) => {
   answers[base + "/estimate"] = { ...estimates, items: undefined, adult_riders: adults };
   open("costs", false);
