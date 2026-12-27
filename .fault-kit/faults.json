@@ -1,0 +1,314 @@
+{
+ "head": "a968cca645e6df2f44809f3e9e4b7a072d9ccfba",
+ "pytest_files": [
+  "backend/tests/test_ai_care_checklists.py"
+ ],
+ "tests": {
+  "field": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_finding_whose_span_points_at_the_wrong_place_is_kept_without_its_highlight[a-span-on-a-number]"
+  },
+  "source": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_finding_whose_span_points_at_the_wrong_place_is_kept_without_its_highlight[a-span-on-a-source-the-finding-does-not-cite]"
+  },
+  "bounds": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_finding_whose_span_points_at_the_wrong_place_is_kept_without_its_highlight[a-span-past-the-end]"
+  },
+  "walk": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_conflict_whose_span_is_on_a_number_reaches_the_screen_with_its_sources"
+  },
+  "log": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_each_run_logs_what_was_dropped_and_by_which_rule_with_no_text_from_the_answer"
+  },
+  "shape": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_wrong_finding_is_dropped_whole_and_counted_under_its_rule[a-span-with-words-of-its-own]"
+  },
+  "prose-field": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_wrong_finding_is_dropped_whole_and_counted_under_its_rule[a-span-with-a-sentence-for-its-field]"
+  },
+  "prose-source": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_wrong_finding_is_dropped_whole_and_counted_under_its_rule[a-span-with-a-sentence-for-its-source]"
+  },
+  "prose-start": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_wrong_finding_is_dropped_whole_and_counted_under_its_rule[a-span-with-a-sentence-for-its-start]"
+  },
+  "number-text-start": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_wrong_finding_is_dropped_whole_and_counted_under_its_rule[a-span-on-a-number-with-its-start-as-text]"
+  },
+  "uncited-prose-field": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_wrong_finding_is_dropped_whole_and_counted_under_its_rule[a-span-on-a-source-not-cited-with-a-sentence-for-its-field]"
+  },
+  "number-text-end": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_wrong_finding_is_dropped_whole_and_counted_under_its_rule[a-span-on-a-number-with-its-end-as-text]"
+  },
+  "uncited-number": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_care_checklists.py",
+   "name": "test_a_finding_whose_span_points_at_the_wrong_place_is_kept_without_its_highlight[a-span-on-a-number-of-a-source-not-cited]"
+  }
+ },
+ "controls": [
+  {
+   "id": "C1-a-comment",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_bounds'})",
+   "new": "# planted\n_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_bounds'})",
+   "test": "field",
+   "what": "a comment",
+   "expect": "passed"
+  },
+  {
+   "id": "C2-a-broken-import-at-the-top",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "import unicodedata\n",
+   "new": "import unicodedata_gone\n",
+   "test": "field",
+   "what": "a broken import",
+   "expect": "not run"
+  },
+  {
+   "id": "C3-real",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "            if value is not None:\n",
+   "new": "            if not rule:\n",
+   "test": "field",
+   "what": "real",
+   "expect": "caught"
+  },
+  {
+   "id": "C4-an-import-that-exists",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "import unicodedata\n",
+   "new": "import unicodedata\nimport string\n",
+   "test": "field",
+   "what": "an import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C5-a-syntax-error-at-module-level",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "import unicodedata\n",
+   "new": "import unicodedata\ndef broken(:\n",
+   "test": "field",
+   "what": "a syntax error at module level",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "G1-any-wrong-span-drops-its-finding",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "    if rule and not (rule in _POINTED_WRONG and _names_only_what_was_sent(row['span'], sent)):\n",
+   "new": "    if rule:\n",
+   "test": "field",
+   "what": "a span that points at the wrong place drops its whole finding, as on main"
+  },
+  {
+   "id": "G2-the-walk-is-dropped-whole",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "    if rule and not (rule in _POINTED_WRONG and _names_only_what_was_sent(row['span'], sent)):\n",
+   "new": "    if rule:\n",
+   "test": "walk",
+   "what": "the walked conflict, its span on a number, is dropped whole"
+  },
+  {
+   "id": "G3-a-sentence-for-a-field-keeps-its-finding",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "    if rule and not (rule in _POINTED_WRONG and _names_only_what_was_sent(row['span'], sent)):\n",
+   "new": "    if rule and rule not in _POINTED_WRONG:\n",
+   "test": "prose-field",
+   "what": "a span with a sentence for its field keeps its finding"
+  },
+  {
+   "id": "G4-a-sentence-for-a-source-keeps-its-finding",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "    if rule and not (rule in _POINTED_WRONG and _names_only_what_was_sent(row['span'], sent)):\n",
+   "new": "    if rule and rule not in _POINTED_WRONG:\n",
+   "test": "prose-source",
+   "what": "a span with a sentence for its source keeps its finding"
+  },
+  {
+   "id": "G5-a-sentence-for-an-offset-keeps-its-finding",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "    if rule and not (rule in _POINTED_WRONG and _names_only_what_was_sent(row['span'], sent)):\n",
+   "new": "    if rule and rule not in _POINTED_WRONG | {'span_offsets'}:\n",
+   "test": "prose-start",
+   "what": "a span with a sentence for an offset keeps its finding"
+  },
+  {
+   "id": "G6-a-span-on-a-number-drops-its-finding",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_bounds'})",
+   "new": "_POINTED_WRONG = frozenset({'span_source', 'span_bounds'})",
+   "test": "field",
+   "what": "a span on a recorded field that is not text drops its finding"
+  },
+  {
+   "id": "G7-the-walk-is-dropped-for-its-span-on-a-number",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_bounds'})",
+   "new": "_POINTED_WRONG = frozenset({'span_source', 'span_bounds'})",
+   "test": "walk",
+   "what": "the walked conflict is dropped for its span on a number"
+  },
+  {
+   "id": "G8-a-span-on-another-source-drops-its-finding",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_bounds'})",
+   "new": "_POINTED_WRONG = frozenset({'span_field', 'span_bounds'})",
+   "test": "source",
+   "what": "a span on a selected source the finding does not cite drops its finding"
+  },
+  {
+   "id": "G9-a-span-on-a-number-of-another-source-drops",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_bounds'})",
+   "new": "_POINTED_WRONG = frozenset({'span_field', 'span_bounds'})",
+   "test": "uncited-number",
+   "what": "a span on a number of a selected source the finding does not cite drops its finding"
+  },
+  {
+   "id": "G10-a-span-outside-its-text-drops-its-finding",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_bounds'})",
+   "new": "_POINTED_WRONG = frozenset({'span_source', 'span_field'})",
+   "test": "bounds",
+   "what": "a span outside its text drops its finding"
+  },
+  {
+   "id": "G11-the-log-counts-an-outside-span-as-dropped",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_bounds'})",
+   "new": "_POINTED_WRONG = frozenset({'span_source', 'span_field'})",
+   "test": "log",
+   "what": "the log line counts a finding kept without its highlight as dropped"
+  },
+  {
+   "id": "G12-a-span-with-words-of-its-own-keeps-its-finding",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_bounds'})",
+   "new": "_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_bounds', 'span_shape'})",
+   "test": "shape",
+   "what": "a span carrying words of its own keeps its finding"
+  },
+  {
+   "id": "G13-any-span-names-only-what-was-sent",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "    return (isinstance(values, dict) and isinstance(field, str) and field in values\n",
+   "new": "    return True or (isinstance(values, dict) and isinstance(field, str) and field in values\n",
+   "test": "prose-field",
+   "what": "every wrong span is taken to name only what was sent"
+  },
+  {
+   "id": "G14-any-string-is-a-recorded-field",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "    return (isinstance(values, dict) and isinstance(field, str) and field in values\n",
+   "new": "    return (isinstance(values, dict) and isinstance(field, str)\n",
+   "test": "prose-field",
+   "what": "any string is taken for a recorded field"
+  },
+  {
+   "id": "G15-any-string-is-a-field-of-an-uncited-source",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "    return (isinstance(values, dict) and isinstance(field, str) and field in values\n",
+   "new": "    return (isinstance(values, dict) and isinstance(field, str)\n",
+   "test": "uncited-prose-field",
+   "what": "any string is taken for a field of a source the finding does not cite"
+  },
+  {
+   "id": "G16-offsets-as-text-are-whole-numbers",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "            and _whole(span['start']) and _whole(span['end']))\n",
+   "new": "            and True)\n",
+   "test": "number-text-start",
+   "what": "offsets written as text are taken for whole numbers"
+  },
+  {
+   "id": "G17-an-end-as-text-is-a-whole-number",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "            and _whole(span['start']) and _whole(span['end']))\n",
+   "new": "            and _whole(span['start']))\n",
+   "test": "number-text-end",
+   "what": "an end written as text is taken for a whole number"
+  },
+  {
+   "id": "G18-the-model-span-is-kept",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "'span': span}, rule",
+   "new": "'span': span if not rule else row['span']}, rule",
+   "test": "field",
+   "what": "a span that points wrong is kept as the model sent it"
+  },
+  {
+   "id": "G19-a-lost-highlight-is-not-counted",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "            if rule:\n                dropped[rule] = dropped.get(rule, 0) + 1\n",
+   "new": "            if rule and value is None:\n                dropped[rule] = dropped.get(rule, 0) + 1\n",
+   "test": "field",
+   "what": "a highlight dropped from a kept finding is not counted under its rule"
+  },
+  {
+   "id": "G20-the-log-leaves-out-a-lost-highlight",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "            if rule:\n                dropped[rule] = dropped.get(rule, 0) + 1\n",
+   "new": "            if rule and value is None:\n                dropped[rule] = dropped.get(rule, 0) + 1\n",
+   "test": "log",
+   "what": "the log line leaves out the rule of a highlight dropped from a kept finding"
+  },
+  {
+   "id": "G21-a-finding-without-its-highlight-is-left-off",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "            if value is not None:\n",
+   "new": "            if not rule:\n",
+   "test": "walk",
+   "what": "a finding kept without its highlight is left off the read"
+  },
+  {
+   "id": "G22-a-lost-highlight-says-findings-not-shown",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "bool(checked and checked['findings_dropped'])",
+   "new": "bool(checked and (checked['findings_dropped'] or checked['dropped']))",
+   "test": "walk",
+   "what": "a highlight lost makes the read say some findings are not shown"
+  },
+  {
+   "id": "G23-a-span-on-a-number-is-a-wrong-shape",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "return None, 'span_field'",
+   "new": "return None, 'span_shape'",
+   "test": "field",
+   "what": "a span on a field that is not text is counted as a wrong shape and dropped"
+  },
+  {
+   "id": "G24-the-walk-as-a-wrong-shape",
+   "file": "backend/core/ai_care_checklists.py",
+   "old": "return None, 'span_field'",
+   "new": "return None, 'span_shape'",
+   "test": "walk",
+   "what": "the walked conflict's span on a number is counted as a wrong shape and dropped"
+  }
+ ]
+}
