@@ -59,6 +59,9 @@ SIGNER_COPY_VERSION_NOTICE = "signer_copy_version_notice"
 PREFERENCE_VERSION_CHECK = "preference_version_check"
 # FF-28-R001 PR 3 (#1701 item 13): a participant reply tells the conversation's other readers in the app (bell only).
 PARTICIPANT_REPLY_NOTICES = "participant_reply_notices"
+# G-096 (decided 25 Dec 2026): an owner, or a guardian for a minor owner, replies in the inbox to a service provider's
+# message about their horse. See core/provider_replies.py.
+PROVIDER_REPLIES = "provider_replies"
 # FF-30-R001 PR A (#1701 item 17): an agreement is issued only from an approved template; nothing approves one yet.
 APPROVED_TEMPLATE_ISSUANCE = "approved_template_issuance"
 # FF-28-R008 PR 3 (#1701 item 14): a reply goes out only while everyone on it has a current tie to the sender. See

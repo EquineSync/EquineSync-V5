@@ -1,0 +1,211 @@
+"""G-096 (decided 25 Dec 2026), COMMS_FEATURES=provider_replies: an owner, or a guardian for a minor owner, replies in
+the inbox to a service provider's message about their horse (core/provider_replies). The reply stays in that
+conversation and reaches only the provider, while the provider still holds Premium messaging and may still write to
+this reader about this horse. Off, a provider's message stays read only, as before. Real MongoDB through the real app:
+the provider's message is sent by the provider's own route."""
+import pytest
+
+from core import participant_replies as replies
+from core import provider_replies
+from core.auth import create_token
+from test_participant_inbox_reads import BARN, guardian_record, headers, seed
+from test_participant_replies import payload, url
+
+SWITCH = "provider_replies"
+OWNER = ("owner", "horse_owner")
+GUARDIAN = ("guardian", "parent")
+HELD = "A reply is unavailable in this conversation. Keep the private draft and review current access."
+
+
+def provider_headers():
+    return {"Authorization": "Bearer " + create_token("vet", "veterinarian", "other-barn")}
+
+
+def world(db, owner="owner"):
+    seed(db)
+    db.users.insert_one({"id": "vet", "barn_id": "other-barn", "role": "veterinarian", "full_name": "Val Vet",
+                         "email": "vet@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult",
+                         "subscription_plan_code": "service_provider_premium", "subscription_status": "active"})
+    db.horses.insert_one({"id": "h1", "barn_id": BARN, "name": "Comet", "status": "active", "owner_id": owner,
+                          "secondary_owner_ids": ["peer"]})
+    db.horse_provider_assignments.insert_one({"id": "hpa-vet", "status": "active", "provider_user_id": "vet",
+                                              "horse_id": "h1", "barn_id": BARN, "category": "vet"})
+    return db
+
+
+def from_provider(client, to="owner"):
+    sent = client.post("/api/service-provider/messages", headers=provider_headers(),
+                       json={"horse_id": "h1", "to_user_id": to, "subject": "Trim notes", "body": "Front feet done today."})
+    assert sent.status_code == 201, sent.text
+    return sent.json()["id"]
+
+
+def reply(client, root, actor=OWNER, request_id="provider-reply-20261227"):
+    body = payload(client, actor, root, request_id)
+    return body, client.post(url(root) + "/replies", headers=headers(*actor), json=body)
+
+
+def opened(client, root, actor=OWNER):
+    response = client.get(url(root), headers=headers(*actor))
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def provider_list(client, **params):
+    response = client.get("/api/service-provider/messages", headers=provider_headers(), params=params)
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+def stored(db):
+    return db.messages.count_documents({replies.MARKER: True})
+
+
+def test_switch_off_a_providers_message_stays_read_only(client, isolated_app_database, monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    db = world(isolated_app_database)
+    root = from_provider(client)
+    assert opened(client, root)["capabilities"]["reply"] is False
+    _, response = reply(client, root)
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
+
+
+def test_the_named_owner_replies_in_the_conversation_and_the_provider_reads_it_about_the_horse(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database)
+    root = from_provider(client)
+    assert opened(client, root)["capabilities"]["reply"] is True
+    _, response = reply(client, root)
+    assert response.status_code == 201, response.text
+    receipt = response.json()
+    assert receipt["state"] == "completed" and receipt["outcome"] == "stored_in_app"
+    child = db.messages.find_one({"id": receipt["result"]["id"]}, {"_id": 0})
+    assert child["from_user_id"] == "owner" and child["to_user_id"] == "vet"
+    assert child["participant_user_ids"] == ["owner", "vet"]
+    assert child["inbox_root_id"] == child["inbox_parent_id"] == root
+    assert child["horse_id"] == "h1" and child["horse_name"] == "Comet"
+    assert child["visibility"] == "direct" and "provider_message" not in child and "provider_user_id" not in child
+    # It stays in the conversation, after the provider's message.
+    assert [m["id"] for m in opened(client, root)["messages"]] == [root, child["id"]]
+    # The provider reads it in their messages list, and under the horse.
+    items = {m["id"]: m for m in provider_list(client)}
+    assert root in items and items[child["id"]]["horse_name"] == "Comet"
+    assert {m["id"] for m in provider_list(client, horse_id="h1")} == {root, child["id"]}
+    # The rows the reply relied on were fenced in its transaction: the provider's account and their grant.
+    assert db.users.find_one({"id": "vet"})[replies.SERIAL] == 1
+    assert db.horse_provider_assignments.find_one({"id": "hpa-vet"})[replies.SERIAL] == 1
+    # A co-owner the provider didn't write to never reads it, so can't reply.
+    assert client.get(url(root), headers=headers("peer", "horse_owner")).status_code == 404
+
+
+def test_a_repeated_reply_is_stored_once(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database)
+    root = from_provider(client)
+    body, first = reply(client, root)
+    assert first.status_code == 201, first.text
+    again = client.post(url(root) + "/replies", headers=headers(*OWNER), json=body)
+    assert again.status_code == 201 and again.json()["replayed"] is True, again.text
+    assert again.json()["result"]["id"] == first.json()["result"]["id"]
+    assert stored(db) == 1
+
+
+def test_the_provider_is_told_of_the_reply_in_the_app(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},participant_reply_notices")
+    db = world(isolated_app_database)
+    root = from_provider(client)
+    _, response = reply(client, root)
+    assert response.status_code == 201, response.text
+    assert response.json()["notification"] == {"status": "emitted"}
+    told = list(db.notifications.find({"event_type": "message.received", "conversation_id": root}, {"_id": 0}))
+    assert [b["user_id"] for b in told] == ["vet"]
+
+
+@pytest.mark.parametrize("change", ["grant_ended", "premium_lapsed", "no_longer_owner", "provider_age_unknown"])
+def test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader(client, isolated_app_database, monkeypatch, change):
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database)
+    root = from_provider(client)
+    if change == "grant_ended":
+        db.horse_provider_assignments.update_one({"id": "hpa-vet"}, {"$set": {"status": "revoked"}})
+    elif change == "premium_lapsed":
+        db.users.update_one({"id": "vet"}, {"$set": {"subscription_status": "canceled"}})
+    elif change == "no_longer_owner":
+        db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "peer", "secondary_owner_ids": []}})
+    else:
+        db.users.update_one({"id": "vet"}, {"$unset": {"minor_status": ""}})
+    # The owner still reads what was sent to them; only the reply is held.
+    assert opened(client, root)["capabilities"]["reply"] is False
+    _, response = reply(client, root)
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
+
+
+@pytest.mark.parametrize("change", ["grant_ended", "premium_lapsed"])
+def test_a_provider_change_while_the_reply_is_stored_holds_it(client, isolated_app_database, monkeypatch, change):
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database)
+    root = from_provider(client)
+    body = payload(client, OWNER, root, "provider-reply-race")
+    original, changed = replies.attachment_rows, []
+
+    async def interleave(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if not changed:   # after the transaction's own checks, before its fences
+            changed.append(True)
+            if change == "grant_ended":
+                db.horse_provider_assignments.update_one({"id": "hpa-vet"}, {"$set": {"status": "revoked"}})
+            else:
+                db.users.update_one({"id": "vet"}, {"$set": {"subscription_status": "canceled"}})
+        return result
+    monkeypatch.setattr(replies, "attachment_rows", interleave)
+    response = client.post(url(root) + "/replies", headers=headers(*OWNER), json=body)
+    assert changed and response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
+    assert db.horse_provider_assignments.count_documents({replies.SERIAL: {"$exists": True}}) == 0
+
+
+def test_a_guardian_the_provider_wrote_to_in_a_minors_place_replies_while_that_rule_holds(client, isolated_app_database, monkeypatch):
+    # A minor owner's guardian is offered in the minor's place only while the minor sender rule is on; off, the
+    # provider would be offered the minor, so the guardian's reply is held.
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
+    db = world(isolated_app_database, owner="teen")
+    guardian_record(db)
+    root = from_provider(client, to="guardian")
+    assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is True
+    _, response = reply(client, root, GUARDIAN, "provider-reply-guardian")
+    assert response.status_code == 201, response.text
+    child = db.messages.find_one({"id": response.json()["result"]["id"]}, {"_id": 0})
+    assert child["participant_user_ids"] == ["guardian", "vet"] and not child.get("student_profile_id")
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is False
+    _, again = reply(client, root, GUARDIAN, "provider-reply-guardian-2")
+    assert again.status_code == 409 and again.json()["detail"] == HELD, again.text
+    assert stored(db) == 1
+
+
+# The rule for which message may be answered, on stored shapes, with no database.
+SENT = {"id": "m1", "visibility": "provider", "provider_message": True, "provider_user_id": "vet",
+        "from_user_id": "vet", "to_user_id": "owner", "horse_id": "h1", "participant_user_ids": ["owner", "vet"]}
+
+
+@pytest.mark.parametrize("shape,expected", [
+    ({}, "vet"),
+    ({"guardian_user_ids": ["mom"]}, None),                       # a guardian was copied: replies aren't opened to minors
+    ({"participant_user_ids": ["owner", "vet", "peer"]}, None),   # anyone else on it
+    ({"horse_id": None}, None),
+    ({"provider_message": None}, None),                           # not the provider's own send
+    ({"provider_message": None, "provider_visit_id": "v1", "from_user_id": "owner", "to_user_id": "vet"}, None),
+    ({"from_user_id": "owner"}, None),
+    ({"to_user_id": "peer", "participant_user_ids": ["peer", "vet"]}, None),   # sent to someone else
+], ids=["sent_to_reader", "guardian_copy", "third_person", "no_horse", "not_provider_sent", "visit_question",
+        "not_from_provider", "to_someone_else"])
+def test_only_a_providers_own_message_to_this_reader_alone_may_be_answered(monkeypatch, shape, expected):
+    from core import participant_inbox as inbox
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    row = {**SENT, **shape}
+    assert provider_replies.provider_of({"id": "owner"}, row, inbox.audience(row)) == expected
+    monkeypatch.delenv("COMMS_FEATURES")
+    assert provider_replies.provider_of({"id": "owner"}, row, inbox.audience(row)) is None

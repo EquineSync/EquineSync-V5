@@ -51,19 +51,28 @@ async def unique(db, collection, query):
     return rows[0]
 
 
-async def authority(db, user, context, root):
+async def authority(db, user, context, root, *, live=None):
     """Effect-free, deliberately bounded fresh-contact guard.
 
     Explicit adult account evidence and explicit active memberships avoid
     relying on negative/absent guardian or fallback-membership query sets.
     Each positive authority row is write-fenced inside the reply transaction.
+
+    G-096 (COMMS_FEATURES=provider_replies): a provider's own message about a
+    horse, to this reader alone, may be answered; the provider is checked by
+    core/provider_replies instead of a membership here. ``live`` is the
+    database itself when ``db`` is the reply's snapshot store.
     """
     people, guards = await inbox.authorize_row(db, user, context, root)
-    if guards or any(root.get(k) for k in ('student_profile_id', 'student_profile_ids', 'horse_id', 'program_id', 'provider_user_id')):
+    from core import provider_replies   # call time: harnesses stub other core modules
+    provider = provider_replies.provider_of(user, root, people)
+    contextual = ('student_profile_id', 'student_profile_ids', 'program_id') + (() if provider else ('horse_id', 'provider_user_id'))
+    if guards or any(root.get(k) for k in contextual):
         held()
     rows, tokens = [], []
     facility = await unique(db, 'barns', {'id': context['barn_id']})
     rows.append(('barns', facility))
+    provider_row = None
     for uid in sorted(people):
         person = await unique(db, 'users', {'id': uid})
         require_active(person)
@@ -73,6 +82,12 @@ async def authority(db, user, context, root):
         # Such a guarded/domain-purpose lane is outside this first slice.
         if person.get('student_profile_id'):
             held()
+        if uid == provider:
+            # A provider holds no membership here; their standing is their grant and Premium messaging, below.
+            provider_row = person
+            rows.append(('users', person))
+            tokens.append([uid, {k: person.get(k) for k in ('minor_status','birthdate','status','account_status','disabled','role_status','role')}, []])
+            continue
         member_rows = await db.account_memberships.find({'user_id': uid}).to_list(101)
         if not member_rows or len(member_rows) > 100:
             held()
@@ -93,6 +108,10 @@ async def authority(db, user, context, root):
     # current minor resolver agrees; no direct-minor path is added.
     if await inbox.minors.resolve_minor_recipients(db, barn_id=context['barn_id'], user_ids=sorted(people)):
         held()
+    if provider:
+        grant_rows, token = await provider_replies.standing(live or db, db, user, context, root, provider_row)
+        rows.extend(grant_rows)
+        tokens.append(token)
     return people, rows, fingerprint(tokens)
 
 
@@ -295,7 +314,7 @@ async def send(db,user,root_id,payload):
     async def apply(session):
         store=_SessionDB(db,session)
         context,current,dto=await state(store,user,root_id)
-        people,authority_rows,_=await authority(store,user,context,current)
+        people,authority_rows,_=await authority(store,user,context,current,live=db)
         existing=await db.message_send_commands.find_one({'_id':key},session=session)
         if existing:
             if existing.get('fingerprint')!=digest or existing.get('actor_id')!=user['id'] or existing.get('root_id')!=root_id:
@@ -331,6 +350,11 @@ async def send(db,user,root_id,payload):
         await contact_blocks.gate_send(db,barn_id=context['barn_id'],user_ids=people,session=session)
         await contact_blocks.refuse_if_blocked(db,barn_id=context['barn_id'],sender_id=user['id'],recipient_ids=people,session=session)
         sender=next(row for collection,row in authority_rows if collection=='users' and row['id']==user['id'])
+        # G-096 (provider_replies): a reply to a provider's message names its horse, as the provider's list shows it.
+        from core import provider_replies
+        horse={}
+        if provider_replies.provider_of(user,current,people):
+            horse={'horse_id':current['horse_id'],**({'horse_name':current['horse_name']} if isinstance(current.get('horse_name'),str) else {})}
         claim={'_id':key,'action':ACTION,'barn_id':context['barn_id'],'actor_id':user['id'],'root_id':root_id,
                'parent_id':payload['parent_message_id'],'source_version':payload['expected_context_version'],
                'fingerprint':digest,'request_id':payload['request_id'],'state':'completed','resource_id':message_id,'created_at':timestamp,
@@ -340,7 +364,7 @@ async def send(db,user,root_id,payload):
              'communication_class':'ordinary_addressed','created_at':timestamp,'read':False,'read_by':[],
              MARKER:True,'inbox_root_id':root_id,'inbox_parent_id':payload['parent_message_id'],'send_command_key':key,
              'attachments':[{k:r[k] for k in ('id','filename','mime_type','byte_size')} for r in attachments],
-             'in_app_state':'stored','external_channels':'not_requested',**visibility}
+             'in_app_state':'stored','external_channels':'not_requested',**horse,**visibility}
         await db.message_send_commands.insert_one(deepcopy(claim),session=session)
         await db.messages.insert_one(deepcopy(doc),session=session)
         for row in attachments:
