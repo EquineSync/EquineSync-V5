@@ -24,7 +24,7 @@ export default function AdminTopbar({ user }) {
   return (
     <header
       data-testid="admin-topbar"
-      className="border-b border-equinesync-graphite/10 bg-white sticky top-0 z-20"
+      className="border-b border-equinesync-graphite/10 bg-equine-surface sticky top-0 z-20"
     >
       <div className="px-4 md:px-8 h-14 flex items-center gap-4">
         {/* Search command placeholder */}

@@ -1,7 +1,7 @@
 // FF-07-R009 (h): a share that was sent does not stay behind as a private draft. Once the create is recorded the panel's
 // editor completes its saved copy and opens empty, so nothing refills the share form later (after a sign-out, say) and
 // no kept copy can send the same share again. Ending access does the same when nothing else is typed; with another form
-// typed the panel's one copy is kept for it, with the reason End access sent cleared from it (FF-39-R001).
+// typed the panel's one copy is kept for it, with the reason End Access sent cleared from it (FF-39-R001).
 // The real care editor runs here; only the saved-copy store and the API are stand-ins.
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -78,7 +78,7 @@ test("ending access with nothing else typed completes the saved copy, so its rea
   await waitFor(() => expect(commands()).toHaveLength(1));
   expect(commands()[0][0]).toBe("/editor-commands/care_editor_access_ledger/revoke");
   await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
-  // The only copy saved is the one held while End access was sent; once it is recorded that copy is completed rather
+  // The only copy saved is the one held while End Access was sent; once it is recorded that copy is completed rather
   // than written again without the reason, so a reload has no reason or row to bring back.
   expect(preserve).toHaveBeenCalledTimes(1);
   expect(preserve.mock.calls[0][0].pendingCreate).toEqual(expect.objectContaining({ action: "revoke" }));
@@ -90,7 +90,7 @@ test("ending access with nothing else typed completes the saved copy, so its rea
   expect(screen.queryByTestId("ledger-revoke-reason")).toBeNull();
 });
 
-test("ending access while a share is typed keeps the copy for the share, with nothing of End access in it", async () => {
+test("ending access while a share is typed keeps the copy for the share, with nothing of End Access in it", async () => {
   render(<HorseLedgerAccessPanel horseId="h1" />);
   await userEvent.click(await screen.findByTestId("ledger-grant-open"));
   await userEvent.type(screen.getByTestId("ledger-grant-target"), "vet-1");

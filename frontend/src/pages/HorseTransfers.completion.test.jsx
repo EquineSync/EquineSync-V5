@@ -179,13 +179,13 @@ test("lost acknowledgement holds the original action and subsequent clicks only 
   const editor = editorFixture({ execute: jest.fn().mockRejectedValue(new Error("Lost reply")),
     check: jest.fn().mockResolvedValue(null) });
   const view = render(<HorseOwnershipCompletionControls editor={editor} />);
-  fireEvent.click(screen.getByRole("button", { name: "Accept ownership" }));
+  fireEvent.click(screen.getByRole("button", { name: "Accept Ownership" }));
   fireEvent.click(screen.getByRole("button"));
   await screen.findByText(/Ownership acceptance is not confirmed/);
   expect(editor.execute).toHaveBeenCalledTimes(1);
   expect(editor.execute).toHaveBeenCalledWith("accept", {});
   view.rerender(<HorseOwnershipCompletionControls editor={{ ...editor, pending: true, pendingAttempt: original, disabled: true }} />);
-  fireEvent.click(screen.getByRole("button", { name: "Check original acceptance" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Original Acceptance" }));
   await waitFor(() => expect(editor.check).toHaveBeenCalledTimes(1));
   expect(editor.execute).toHaveBeenCalledTimes(1);
   expect(original).toEqual({ request_id: "original-attempt", action: "accept", state: "unknown" });
@@ -197,7 +197,7 @@ test("restored unknown stays check-only even when its original check is unavaila
     check: jest.fn().mockRejectedValue(new Error("Receipt unavailable")) });
   render(<HorseOwnershipCompletionControls editor={editor} />);
   expect(editor.check).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Check original acceptance" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Original Acceptance" }));
   await screen.findByText(/Ownership acceptance is not confirmed/);
   expect(editor.execute).not.toHaveBeenCalled();
   expect(editor.pendingAttempt.request_id).toBe("restored-original");
@@ -207,12 +207,12 @@ test("hook-consumed preclaim rejection returning null with no pending attempt pe
   const onCompleted = jest.fn();
   const editor = editorFixture({ error: "Review the request before trying again.", execute: jest.fn().mockResolvedValue(null) });
   render(<HorseOwnershipCompletionControls editor={editor} onCompleted={onCompleted} />);
-  fireEvent.click(screen.getByRole("button", { name: "Accept ownership" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Accept ownership" })).toBeEnabled());
-  expect(screen.queryByRole("button", { name: "Check original acceptance" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Accept Ownership" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Accept Ownership" })).toBeEnabled());
+  expect(screen.queryByRole("button", { name: "Check Original Acceptance" })).not.toBeInTheDocument();
   expect(screen.queryByText(/Acceptance was not recorded/)).not.toBeInTheDocument(); // null is not proof
   expect(onCompleted).not.toHaveBeenCalled(); expect(editor.check).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Accept ownership" }));
+  fireEvent.click(screen.getByRole("button", { name: "Accept Ownership" }));
   await waitFor(() => expect(editor.execute).toHaveBeenCalledTimes(2));
 });
 
@@ -223,17 +223,17 @@ test("unknown null follows the hook's retained pending identity and checks witho
     check: jest.fn().mockResolvedValue(null) });
   const onCompleted = jest.fn();
   const view = render(<HorseOwnershipCompletionControls editor={editor} onCompleted={onCompleted} />);
-  fireEvent.click(screen.getByRole("button", { name: "Accept ownership" }));
+  fireEvent.click(screen.getByRole("button", { name: "Accept Ownership" }));
   // Model the real hook: it preserves/retains the original attempt before its
   // execute promise resolves null for a lost acknowledgement.
   view.rerender(<HorseOwnershipCompletionControls editor={{ ...editor, pending: true, pendingAttempt: original, disabled: true }} onCompleted={onCompleted} />);
   await act(async () => resolve(null));
-  fireEvent.click(screen.getByRole("button", { name: "Check original acceptance" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Original Acceptance" }));
   await screen.findByText(/Ownership acceptance is not confirmed/);
   expect(editor.check).toHaveBeenCalledTimes(1); expect(editor.execute).toHaveBeenCalledTimes(1);
   // A check's null response cannot erase the independently held original.
   view.rerender(<HorseOwnershipCompletionControls editor={editor} onCompleted={onCompleted} />);
-  expect(screen.getByRole("button", { name: "Check original acceptance" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Check Original Acceptance" })).toBeEnabled();
   expect(onCompleted).not.toHaveBeenCalled();
   expect(original.request_id).toBe("original-unknown");
 });
@@ -241,10 +241,10 @@ test("unknown null follows the hook's retained pending identity and checks witho
 test("an explicit thrown preclaim rejection with no existing attempt permits review", async () => {
   const editor = editorFixture({ execute: jest.fn().mockRejectedValue(preclaimRejection()) });
   render(<HorseOwnershipCompletionControls editor={editor} />);
-  fireEvent.click(screen.getByRole("button", { name: "Accept ownership" }));
+  fireEvent.click(screen.getByRole("button", { name: "Accept Ownership" }));
   await screen.findByText(/Acceptance was not recorded/);
-  expect(screen.getByRole("button", { name: "Accept ownership" })).toBeEnabled();
-  fireEvent.click(screen.getByRole("button", { name: "Accept ownership" }));
+  expect(screen.getByRole("button", { name: "Accept Ownership" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Accept Ownership" }));
   await waitFor(() => expect(editor.execute).toHaveBeenCalledTimes(2));
   expect(editor.check).not.toHaveBeenCalled();
 });
@@ -253,10 +253,10 @@ test("a preclaim code on an original receipt check cannot release that attempt",
   const original = { request_id: "original-check", action: "accept", state: "unknown" };
   const editor = editorFixture({ pendingAttempt: original, check: jest.fn().mockRejectedValue(preclaimRejection()) });
   const view = render(<HorseOwnershipCompletionControls editor={editor} />);
-  fireEvent.click(screen.getByRole("button", { name: "Check original acceptance" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Original Acceptance" }));
   await screen.findByText(/Ownership acceptance is not confirmed/);
   view.rerender(<HorseOwnershipCompletionControls editor={{ ...editor, pending: false, pendingAttempt: null }} />);
-  expect(screen.getByRole("button", { name: "Check original acceptance" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Check Original Acceptance" })).toBeEnabled();
   expect(screen.queryByText(/Acceptance was not recorded/)).not.toBeInTheDocument();
   expect(editor.execute).not.toHaveBeenCalled(); expect(original.request_id).toBe("original-check");
 });
@@ -265,13 +265,13 @@ test("a preclaim code after the hook retains an attempt cannot claim no effect",
   let reject;
   const editor = editorFixture({ execute: jest.fn(() => new Promise((_resolve, r) => { reject = r; })) });
   const view = render(<HorseOwnershipCompletionControls editor={editor} />);
-  fireEvent.click(screen.getByRole("button", { name: "Accept ownership" }));
+  fireEvent.click(screen.getByRole("button", { name: "Accept Ownership" }));
   view.rerender(<HorseOwnershipCompletionControls editor={{ ...editor, pending: true,
     pendingAttempt: { request_id: "retained-claim", action: "accept", state: "unknown" } }} />);
   await act(async () => reject(preclaimRejection()));
   await screen.findByText(/Ownership acceptance is not confirmed/);
   view.rerender(<HorseOwnershipCompletionControls editor={editor} />);
-  expect(screen.getByRole("button", { name: "Check original acceptance" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Check Original Acceptance" })).toBeEnabled();
   expect(screen.queryByText(/Acceptance was not recorded/)).not.toBeInTheDocument();
   expect(editor.execute).toHaveBeenCalledTimes(1);
 });
@@ -296,12 +296,12 @@ test.each([
   const onCompleted = jest.fn();
   const editor = editorFixture({ execute: jest.fn().mockResolvedValue({ data: result }), check: jest.fn().mockResolvedValue(null) });
   render(<HorseOwnershipCompletionControls editor={editor} onCompleted={onCompleted} />);
-  fireEvent.click(screen.getByRole("button", { name: "Accept ownership" }));
+  fireEvent.click(screen.getByRole("button", { name: "Accept Ownership" }));
   await screen.findByText(/Ownership acceptance is not confirmed/);
   expect(onCompleted).not.toHaveBeenCalled();
   // Even if a generic hook has cleared pending, this control cannot issue a
   // second acceptance after an inadequate domain result.
-  fireEvent.click(screen.getByRole("button", { name: "Check original acceptance" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Original Acceptance" }));
   await waitFor(() => expect(editor.check).toHaveBeenCalledTimes(1));
   expect(editor.execute).toHaveBeenCalledTimes(1);
 });
@@ -311,7 +311,7 @@ test("bounded IDs retain their original bytes and only the four approved fields 
   const onCompleted = jest.fn();
   const editor = editorFixture({ check: jest.fn().mockResolvedValue({ data: result }), pending: true });
   render(<HorseOwnershipCompletionControls editor={editor} onCompleted={onCompleted} />);
-  fireEvent.click(screen.getByRole("button", { name: "Check original acceptance" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Original Acceptance" }));
   await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));
   expect(onCompleted).toHaveBeenCalledWith(result);
   expect(onCompleted.mock.calls[0][0]).not.toBe(result);
@@ -323,11 +323,11 @@ test("a committed ownership fixture can notify once and never repeats after refr
   const onCompleted = jest.fn().mockRejectedValue(new Error("Refresh failed"));
   const editor = editorFixture({ pending: true, disabled: true, check: jest.fn().mockResolvedValue({ data: result }) });
   render(<HorseOwnershipCompletionControls editor={editor} onCompleted={onCompleted} />);
-  fireEvent.click(screen.getByRole("button", { name: "Check original acceptance" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Original Acceptance" }));
   await screen.findByText(/Refresh the record; do not submit it again/);
   expect(onCompleted).toHaveBeenCalledTimes(1);
   expect(onCompleted).toHaveBeenCalledWith(result);
-  const button = screen.getByRole("button", { name: "Ownership completion recorded" });
+  const button = screen.getByRole("button", { name: "Ownership Completion Recorded" });
   expect(button).toBeDisabled(); fireEvent.click(button);
   expect(editor.check).toHaveBeenCalledTimes(1);
   expect(editor.execute).not.toHaveBeenCalled();
@@ -341,18 +341,18 @@ test("an invalidated context capture holds the original attempt and suppresses i
     capture: () => () => current, check: jest.fn(() => new Promise(r => { resolve = r; })) });
   const onCompleted = jest.fn();
   const view = render(<HorseOwnershipCompletionControls editor={editor} onCompleted={onCompleted} />);
-  fireEvent.click(screen.getByRole("button", { name: "Check original acceptance" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Original Acceptance" }));
   current = false;
   view.rerender(<HorseOwnershipCompletionControls editor={editor} onCompleted={onCompleted} />);
   await act(async () => resolve({ data: committed() }));
   expect(onCompleted).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Check original acceptance" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Check Original Acceptance" })).toBeDisabled();
   expect(screen.getByRole("status")).toHaveTextContent("held in its original context");
   expect(original).toEqual({ request_id: "original-attempt", action: "accept", state: "unknown" });
   expect(editor.execute).not.toHaveBeenCalled();
   current = true;
   view.rerender(<HorseOwnershipCompletionControls editor={editor} onCompleted={onCompleted} />);
-  expect(screen.getByRole("button", { name: "Check original acceptance" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Check Original Acceptance" })).toBeDisabled();
   expect(screen.getByRole("status")).toHaveTextContent("Reopen it there");
 });
 
@@ -362,12 +362,12 @@ test("an editor lock alone suppresses an outstanding result and hides prior-cont
     check: jest.fn(() => new Promise(r => { resolve = r; })) });
   const onCompleted = jest.fn();
   const view = render(<HorseOwnershipCompletionControls editor={editor} onCompleted={onCompleted} />);
-  fireEvent.click(screen.getByRole("button", { name: "Check original acceptance" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Original Acceptance" }));
   view.rerender(<HorseOwnershipCompletionControls editor={{ ...editor, locked: true }} onCompleted={onCompleted} />);
   await act(async () => resolve({ data: committed() }));
   expect(onCompleted).not.toHaveBeenCalled();
   expect(screen.queryByText("Prior-context detail")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Check original acceptance" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Check Original Acceptance" })).toBeDisabled();
   expect(editor.execute).not.toHaveBeenCalled();
 });
 
@@ -376,7 +376,7 @@ test("unmount suppresses the prior acceptance result", async () => {
   const editor = editorFixture({ execute: jest.fn(() => new Promise(r => { resolve = r; })) });
   const onCompleted = jest.fn();
   const view = render(<HorseOwnershipCompletionControls editor={editor} onCompleted={onCompleted} />);
-  fireEvent.click(screen.getByRole("button", { name: "Accept ownership" }));
+  fireEvent.click(screen.getByRole("button", { name: "Accept Ownership" }));
   view.unmount();
   await act(async () => resolve({ data: committed() }));
   expect(onCompleted).not.toHaveBeenCalled();
@@ -399,7 +399,7 @@ test("unbound wrapper cannot be activated by a caller flag or an invented source
   render(<HorseOwnershipCompletion horseId="horse-a" transferId="transfer-a" ready enabled
     sourceView={{ base_version: "invented", source_version: "invented", available: true }} />);
   expect(screen.getByText(/unavailable until its source and recovery contracts are connected/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Accept ownership" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Accept Ownership" })).toBeDisabled();
   const options = useRegisteredEditor.mock.calls[0][0];
   expect(options).toMatchObject({ adapter: "horse_ownership_completion", routePrefix: "/horse-transfers",
     subjectId: "horse-a", recordId: "transfer-a", enabled: false, sourceVersion: null, baseVersion: null,
@@ -424,7 +424,7 @@ test.each([
   expect(options.validateDomainResult(result)).toBe(accepted);
   expect(options.enabled).toBe(false);
   expect(options.sourceVersion).toBeNull(); expect(options.baseVersion).toBeNull();
-  expect(screen.getByRole("button", { name: "Accept ownership" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Accept Ownership" })).toBeDisabled();
   expect(api.get).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -433,6 +433,6 @@ test("shipped transfer page does not mount or activate the dormant editor", asyn
   render(<MemoryRouter initialEntries={["/horse-transfers"]}><HorseTransfers /></MemoryRouter>);
   await screen.findByTestId("horse-transfer-card-transfer-a");
   expect(useRegisteredEditor).not.toHaveBeenCalled();
-  expect(screen.queryByRole("button", { name: "Accept ownership" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Accept Ownership" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });

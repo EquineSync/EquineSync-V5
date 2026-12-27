@@ -19,7 +19,7 @@ const refusal = (err, fallback) => {
 const newId = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 const qty = (v) => (v === null || v === undefined ? "unknown" : Number(v).toLocaleString());
 const PO_NEXT = { awaiting_approval: ["approve", "cancel"], approved: ["order", "cancel"], ordered: ["cancel"], receiving: ["mark_received"] };
-const PO_LABEL = { approve: "Approve", order: "Mark ordered", cancel: "Cancel", mark_received: "Mark received" };
+const PO_LABEL = { approve: "Approve", order: "Mark Ordered", cancel: "Cancel", mark_received: "Mark Received" };
 const EXPIRY_LABEL = { expired: "expired", expiring: "expiring soon" };
 // FF-24-R003: a cancelled order keeps its reason in its history (core/inventory_operations.py, the cancel action).
 const cancelReason = (po) => [...(po.history || [])].reverse().find((h) => h.action === "cancel")?.reason;
@@ -85,7 +85,7 @@ function Purchasers() {
               {p.name} ({String(p.role || "").replace(/_/g, " ")})
             </label></li>))}</ul>
           {away > 0 && <p className="text-sm text-equine-inkMuted mb-2" data-testid="inventory-purchasers-away">{away === 1 ? "One person on this list isn't" : `${away} people on this list aren't`} current staff here. Saving a change takes them off.</p>}
-          <button type="button" className="btn-secondary text-sm" disabled={busy || unchanged} onClick={save} data-testid="inventory-purchasers-save">Save purchasers</button>
+          <button type="button" className="btn-secondary text-sm" disabled={busy || unchanged} onClick={save} data-testid="inventory-purchasers-save">Save Purchasers</button>
         </>}
     </div>
   );
@@ -132,7 +132,7 @@ function Items({ items, caps, reload }) {
   };
   return (
     <div className="mb-4" data-testid="inventory-items">
-      <div className="text-equine-ink font-medium mb-2">Stock, expiry and use</div>
+      <div className="text-equine-ink font-medium mb-2">Stock, Expiry and Use</div>
       {caps.usage && caps.can_record && (
         <form onSubmit={submit} className="flex flex-wrap gap-2 items-end mb-2">
           <label className="text-sm text-equine-inkMuted">Item
@@ -147,7 +147,7 @@ function Items({ items, caps, reload }) {
           <label className="text-sm text-equine-inkMuted">What it was used for
             <input className="input block" required maxLength={300} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} />
           </label>
-          <button type="submit" className="btn-secondary">Record use</button>
+          <button type="submit" className="btn-secondary">Record Use</button>
         </form>
       )}
       <div className="space-y-1 text-sm">
@@ -228,7 +228,7 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
     try {
       const { data } = await api.post(`/inventory-operations/purchase-orders/${receiving.id}/receive`,
         { request_id: delivery.id(payload), version: receiving.version, final, lines });
-      if (data.stock_problems?.length) toast.error("Some lines were not added to stock yet. Use Finish adding to stock on the order.");
+      if (data.stock_problems?.length) toast.error("Some lines were not added to stock yet. Use Finish Adding to Stock on the order.");
       delivery.done();
       setReceiving(null); setGot({}); setFinal(false);
     } catch (err) {
@@ -250,13 +250,13 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
   );
   return (
     <div className="mb-4" data-testid="inventory-purchase-orders">
-      <div className="text-equine-ink font-medium mb-2">Purchase orders</div>
+      <div className="text-equine-ink font-medium mb-2">Purchase Orders</div>
       {caps.can_purchase && !approvalsOnly && (
         <form onSubmit={addVendor} className="flex flex-wrap gap-2 items-end mb-2">
           <label className="text-sm text-equine-inkMuted">New vendor
             <input className="input block" required maxLength={120} value={vendorName} onChange={(e) => setVendorName(e.target.value)} />
           </label>
-          <button type="submit" className="btn-secondary">Add vendor</button>
+          <button type="submit" className="btn-secondary">Add Vendor</button>
         </form>
       )}
       {caps.can_record && vendors.length > 0 && (
@@ -284,7 +284,7 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
           <label className="text-sm text-equine-inkMuted">Unit price (optional)
             <input type="number" min="0" step="any" className="input block w-24" value={form.unit_price} onChange={(e) => setForm({ ...form, unit_price: e.target.value })} />
           </label>
-          <button type="submit" className="btn-secondary">Ask for approval</button>
+          <button type="submit" className="btn-secondary">Ask for Approval</button>
         </form>
       )}
       <div className="space-y-2">
@@ -300,10 +300,10 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
                   onClick={() => (a === "cancel" ? setCancelling({ id: po.id, reason: "" }) : act(po, a))}>{PO_LABEL[a]}</button>
               ))}
               {caps.can_record && ["ordered", "receiving"].includes(po.status) && (
-                <button type="button" className="btn-secondary text-sm" onClick={() => setReceiving(po)}>Record delivery</button>
+                <button type="button" className="btn-secondary text-sm" onClick={() => setReceiving(po)}>Record Delivery</button>
               )}
               {caps.can_record && (po.receipts || []).filter((r) => (r.lines || []).some((l) => !l.stock_posted)).map((r) => (
-                <button key={r.request_id} type="button" className="btn-secondary text-sm" onClick={() => finish(po, r)}>Finish adding to stock</button>
+                <button key={r.request_id} type="button" className="btn-secondary text-sm" onClick={() => finish(po, r)}>Finish Adding to Stock</button>
               ))}
             </div>
             {po.status === "cancelled" && cancelReason(po) && (
@@ -347,7 +347,7 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
             <input type="checkbox" checked={final} onChange={(e) => setFinal(e.target.checked)} /> Nothing more is coming for this order
           </label>
           <div className="flex gap-2">
-            <button type="submit" className="btn-primary">Record delivery</button>
+            <button type="submit" className="btn-primary">Record Delivery</button>
             <button type="button" className="btn-secondary" onClick={() => setReceiving(null)}>Cancel</button>
           </div>
         </form>

@@ -6,7 +6,7 @@ import { operationError, useOperationalContext } from "./useOperationalRecovery"
 import { RECEIPT_NOT_RETURNED, isAuditUnavailable } from "../lib/adminErrorText";
 
 export const REVIEW_REQUIRED = "review-required-after-rejected-payment";
-// Beside "Withdraw this action" the server's own words ("... Keep this input held.") would say the opposite of the button.
+// Beside "Withdraw This Action" the server's own words ("... Keep this input held.") would say the opposite of the button.
 const NO_RECEIPT = "The original action has no available receipt.";
 const NOT_SAVED = "Nothing was saved. What you entered is still here.";
 

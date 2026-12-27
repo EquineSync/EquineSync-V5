@@ -202,7 +202,8 @@ def test_each_person_is_told_about_their_own_horses_only(client, world):
     assert told["dw_manager"]["title"] == "Medication error recorded: Bute for Comet, Willow"
     assert sorted(told["dw_manager"]["subject_horse_ids"]) == ["h_dw", "h_dw_b"]
     for uid, name, horse in (("dw_owner", "Comet", "h_dw"), ("dw_vet", "Comet", "h_dw"), ("dw_owner_b", "Willow", "h_dw_b")):
-        assert told[uid]["title"] == f"Medication error recorded: Bute for {name}", uid
+        # The medicine is one line for both horses, so it can name the other's treatment (G-067): held from each
+        assert told[uid]["title"] == f"Medication error recorded: a medication for {name}", uid
         assert told[uid]["subject_horse_ids"] == [horse], uid
     assert "Willow" not in str(told["dw_owner"]) and "Comet" not in str(told["dw_owner_b"])
 

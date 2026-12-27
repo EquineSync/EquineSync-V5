@@ -26,7 +26,7 @@ test("trainer reads the link and its missing provenance without querying student
   render(app());
   expect(await screen.findByText("Avery Student")).toBeInTheDocument();
   expect(screen.getByText("Link maker and time: Not recorded")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Edit link" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit Link" })).toBeNull();
   expect(api.get.mock.calls.map(([route]) => route)).toEqual([path]);
   expect(api.get.mock.calls[0][1].params).toEqual({ rider_id: "local" });
 });
@@ -37,11 +37,11 @@ test("manager retries an uncertain save with the identical action and sees the c
     page([saved ? { ...rider, profile, version: 1, last_change: { by: "Mae Manager", at: "2026-11-30", action: "set" } } : rider]));
   api.put.mockRejectedValueOnce(new Error("Confirmation unavailable")).mockImplementationOnce(async () => { saved = true; });
   render(app());
-  fireEvent.click(await screen.findByRole("button", { name: "Link student profile" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Link Student Profile" }));
   await screen.findByRole("option", { name: /^Avery Student/ });
   fireEvent.change(screen.getByRole("combobox"), { target: { value: profile.id } });
-  fireEvent.click(screen.getByRole("button", { name: "Save link" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Retry same change" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Link" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry Same Change" }));
   expect(await screen.findByText(/Linked by Mae Manager/)).toBeInTheDocument();
   expect(api.put).toHaveBeenCalledTimes(2);
   expect(api.put.mock.calls[1]).toEqual(api.put.mock.calls[0]);
@@ -54,10 +54,10 @@ test("a stale removal reads the new link and requires a fresh confirmation", asy
     page([{ ...rider, profile: changed ? { id: "other", name: "Blair Student" } : profile, version: changed ? 2 : 1 }]));
   api.put.mockImplementationOnce(async () => { changed = true; throw Object.assign(new Error("Stale"), { response: { status: 409 } }); });
   render(app());
-  fireEvent.click(await screen.findByRole("button", { name: "Edit link" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Edit Link" }));
   await waitFor(() => expect(screen.queryByText("Reading student profiles…")).toBeNull());
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });
-  fireEvent.click(screen.getByRole("button", { name: "Remove link" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove Link" }));
   expect(await screen.findByText("Blair Student")).toBeInTheDocument();
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(api.put.mock.calls.map(([, body]) => body)).toEqual([
@@ -68,7 +68,7 @@ test("changing identity clears an open chooser and cannot restore its delayed st
   let finish;
   api.get.mockImplementation(route => route.endsWith("/students") ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(page([rider])));
   const view = render(app());
-  fireEvent.click(await screen.findByRole("button", { name: "Link student profile" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Link Student Profile" }));
   actor("parent");
   view.rerender(app());
   await act(async () => finish(page([profile])));
@@ -89,15 +89,15 @@ test("same-name riders and profiles keep their record references across chooser 
   });
   api.put.mockImplementation(async () => { linked = true; });
   const { unmount } = render(app(path));
-  await screen.findAllByRole("button", { name: "Link student profile" });
+  await screen.findAllByRole("button", { name: "Link Student Profile" });
   const chosen = screen.queryByRole("region", { name: "Casey · Rider reference local-2" });
   expect(chosen).not.toBeNull();
-  fireEvent.click(within(chosen).getByRole("button", { name: "Link student profile" }));
+  fireEvent.click(within(chosen).getByRole("button", { name: "Link Student Profile" }));
   await screen.findByRole("option", { name: "Alex · Student reference child-a" });
-  fireEvent.click(screen.getByRole("button", { name: "More profiles" }));
+  fireEvent.click(screen.getByRole("button", { name: "More Profiles" }));
   await screen.findByRole("option", { name: "Alex · Student reference child-b" });
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "child-b" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save link" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Link" }));
   await screen.findByText("Profile link saved.");
   expect(api.put.mock.calls.map(([route, body]) => [route, body.student_profile_id])).toEqual([[path + "/local-2", "child-b"]]);
   unmount();
@@ -113,15 +113,15 @@ test("an unavailable legacy link needs an explicit removal confirmation", async 
     page([removed ? rider : { ...rider, profile: { id: null, name: "Profile unavailable" } }]));
   api.put.mockImplementation(async () => { removed = true; });
   render(app());
-  fireEvent.click(await screen.findByRole("button", { name: "Edit link" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Edit Link" }));
   await waitFor(() => expect(screen.queryByText("Reading student profiles…")).toBeNull());
-  const removal = screen.getByRole("button", { name: "Remove link" });
+  const removal = screen.getByRole("button", { name: "Remove Link" });
   expect(removal.disabled).toBe(true);
   fireEvent.click(screen.getByRole("checkbox", { name: "Remove the existing unavailable profile link" }));
   expect(removal.disabled).toBe(false);
   fireEvent.click(removal);
   expect(api.put.mock.calls[0][1].student_profile_id).toBeNull();
-  expect(await screen.findByRole("button", { name: "Link student profile" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Link Student Profile" })).toBeInTheDocument();
   expect(screen.getByText("Profile link saved.")).toBeInTheDocument();
 });
 
@@ -145,12 +145,12 @@ test.each([401, 403])("later rider-page refusal %s hides previously loaded rider
   api.get.mockResolvedValueOnce({ data: { items: [rider], next_after: rider.id } })
     .mockReturnValueOnce(nextPage.response);
   render(app(path));
-  fireEvent.click(await screen.findByRole("button", { name: "More rider records" }));
+  fireEvent.click(await screen.findByRole("button", { name: "More Rider Records" }));
   expect(api.get).toHaveBeenNthCalledWith(2, path, expect.objectContaining({ params: { after: rider.id } }));
   expect(screen.getByText("Riley")).toBeInTheDocument();
   await nextPage.refuse(status);
   expect(screen.queryByText("Riley")).toBeNull();
-  expect(screen.queryByRole("button", { name: "More rider records" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "More Rider Records" })).toBeNull();
   expect(screen.queryByRole("heading", { name: "Rider Profile Links" })).toBeNull();
   if (status === 401) {
     expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
@@ -166,16 +166,16 @@ test("later chooser refusal removes the loaded student names and draft controls"
     .mockResolvedValueOnce({ data: { items: [profile], next_after: profile.id } })
     .mockReturnValueOnce(nextPage.response);
   render(app());
-  fireEvent.click(await screen.findByRole("button", { name: "Link student profile" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Link Student Profile" }));
   await screen.findByRole("option", { name: /^Avery Student/ });
   fireEvent.change(screen.getByRole("combobox"), { target: { value: profile.id } });
-  expect(screen.getByRole("button", { name: "Save link" }).disabled).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "More profiles" }));
+  expect(screen.getByRole("button", { name: "Save Link" }).disabled).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "More Profiles" }));
   expect(api.get).toHaveBeenNthCalledWith(3, path + "/students", expect.objectContaining({ params: { after: profile.id } }));
   await nextPage.refuse(403);
   expect(screen.queryByRole("option", { name: /^Avery Student/ })).toBeNull();
   expect(screen.queryByRole("combobox")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Save link" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save Link" })).toBeNull();
   expect(screen.queryByRole("heading", { name: "Rider Profile Links" })).toBeNull();
   expect(screen.getByText("Permission needed.")).toBeInTheDocument();
   expect(api.put).not.toHaveBeenCalled();

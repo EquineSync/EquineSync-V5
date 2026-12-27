@@ -330,6 +330,11 @@ async def user_safe_with_context(db, user: dict) -> dict:
         from core import guardian_terms
         if guardian_terms.enabled():
             safe["guardian_terms"] = True
+    # Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): the app asks for a guardian's waiting requests
+    # (a minor's accept of another barn's invitation) only while this is on.
+    from core import guardian_first_joins
+    if guardian_first_joins.enabled():
+        safe["guardian_first_joins"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     # It is the state the write guards enforce: converted is the workspace's paid plan, never the user row. A plan
     # that cannot be read must not stop a sign-in; the state then makes no claim, and the guards answer 503.

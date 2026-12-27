@@ -36,7 +36,7 @@ test("shows holds, expiry warnings and the forecast as an estimate, and records 
   fireEvent.change(screen.getAllByLabelText("Item")[0], { target: { value: "inv1" } });
   fireEvent.change(screen.getByLabelText("Amount used"), { target: { value: "1" } });
   fireEvent.change(screen.getByLabelText("What it was used for"), { target: { value: "Feed" } });
-  fireEvent.click(screen.getByText("Record use"));
+  fireEvent.click(screen.getByText("Record Use"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/usage", expect.objectContaining({ item_id: "inv1", quantity: 1 })));
 });
 
@@ -49,7 +49,7 @@ test("a purchaser resolves a discrepancy; the order is marked received only by t
   fireEvent.click(screen.getByText("Resolve"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/discrepancies",
     { version: 4, discrepancy_id: "d1", resolution: "Credit note" }));
-  fireEvent.click(screen.getByText("Mark received"));
+  fireEvent.click(screen.getByText("Mark Received"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/actions", { action: "mark_received", version: 4 }));
 });
 
@@ -57,13 +57,13 @@ test("records a delivery with good, damaged and wrong quantities", async () => {
   api.get.mockImplementation(reply({ caps: { can_purchase: false } }));
   api.post.mockResolvedValue({ data: {} });
   render(<InventoryOperationsCard />);
-  fireEvent.click(await screen.findByText("Record delivery"));
+  fireEvent.click(await screen.findByText("Record Delivery"));
   fireEvent.change(screen.getByLabelText("quantity l1"), { target: { value: "2" } });
   fireEvent.change(screen.getByLabelText("damaged l1"), { target: { value: "1" } });
-  fireEvent.click(screen.getAllByText("Record delivery").at(-1));
+  fireEvent.click(screen.getAllByText("Record Delivery").at(-1));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/receive", expect.objectContaining({
     version: 4, final: false, lines: [{ line_id: "l1", quantity: 2, damaged: 1, wrong: 0 }] })));
-  expect(screen.queryByText("Mark received")).toBeNull();  // only purchasers
+  expect(screen.queryByText("Mark Received")).toBeNull();  // only purchasers
 });
 
 const PEOPLE = [{ id: "g1", name: "Gus", role: "groom" }, { id: "t1", name: "Tess", role: "trainer" }];

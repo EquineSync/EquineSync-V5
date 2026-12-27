@@ -116,6 +116,18 @@ const doses={items:[
    given_by:{name:null,profile_type:'Barn manager'},notes_state:'under_review'},
   {id:'d3',medication:null,outcome:'skipped',corrected:true,given_at:null,time_known:false,given_by:{name:'Pat',profile_type:null},reason:'Vet said wait'}]};
 
+// G-067: a dose on a task shared with another family's horse says there is a note, never what it says.
+test('a dose on a task shared with another family\'s horse says there is a note, never what it says',async()=>{
+  route({checks:{items:[]},open:{items:[]},closed:{items:[]},doses:{items:[{id:'d4',medication:null,outcome:'done',corrected:false,
+    given_at:'2026-11-08T18:00:00Z',time_known:true,given_by:{name:'Gina Groom',profile_type:'Groom'},notes_state:'shared_task'}]}});
+  render(<OwnerCareRecords horseId='h1'/>);
+  const d4=await screen.findByTestId('owner-dose-d4');
+  expect(d4).toHaveTextContent('Medication');
+  expect(screen.getByTestId('owner-note-shared-task')).toHaveTextContent(
+    'The barn recorded a note on a task shared with other horses. Ask the barn about it.');
+  expect(d4).not.toHaveTextContent('Note:');
+});
+
 test('the medication given shows who, what, how much, when and the note, without Show notes',async()=>{
   route({checks:{items:[]},open:{items:[]},closed:{items:[]},doses});
   render(<OwnerCareRecords horseId='h1'/>);

@@ -375,13 +375,16 @@ async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime]
 # ---------------- notices: in-app only ----------------
 
 async def _notify(db, *, key: str, event: str, horse: Mapping[str, Any], recipients: Iterable[str], title: str,
-                  summary: str) -> int:
+                  summary: str, urgent: bool = False) -> int:
     """One inbox notice per recipient and key (a retry writes nothing new). Never raises: the change it describes
     already stands, and the need is listed whether or not its notice was delivered. The review page is the
-    frontend PR that follows this one; the switch stays off until it lands."""
+    frontend PR that follows this one; the switch stays off until it lands. ``urgent``: the change is urgent, which
+    the row says for phone notifications (a review notice for an urgent change is a safety push)."""
     written = 0
     try:
         stamp = _now().isoformat()
+        from core import phone_notifications   # call time: harnesses stub core modules
+        flagged = phone_notifications.flags(urgent=urgent)
         for uid in recipients:
             nid = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{key}|{event}|{uid}").hex
             try:   # one recipient at a time: a failed notice for one never costs the rest theirs (the lead, 15 Nov)
@@ -391,7 +394,7 @@ async def _notify(db, *, key: str, event: str, horse: Mapping[str, Any], recipie
                     "event_type": f"{NOTICE_CATEGORY}.{event}", "category": NOTICE_CATEGORY,
                     "title": title[:200], "summary": summary[:200], "link": "/care/instruction-reviews",
                     "link_label": "Review the change", "task_id": None, "subject_horse_ids": [horse["id"]],
-                    "occurred_at": stamp, "read_at": None, "created_at": stamp})
+                    "occurred_at": stamp, "read_at": None, "created_at": stamp, **flagged})
                 written += 1
             except DuplicateKeyError:
                 continue
@@ -662,7 +665,8 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
         verb = "Urgent: care instructions changed" if change.get("urgent") else "Care instructions changed"
         await _notify(db, key=change["id"], event="review_needed", horse=horse, recipients=told,
                       title=f"{verb} for {horse.get('name') or 'a horse'}",
-                      summary=f"Review the new version ({_paths_label(change.get('paths') or [])}).")
+                      summary=f"Review the new version ({_paths_label(change.get('paths') or [])}).",
+                      urgent=bool(change.get("urgent")))
     return {"opened": opened, "reopened": reopened, "unassigned": closed}
 
 

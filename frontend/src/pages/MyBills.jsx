@@ -11,8 +11,9 @@ import OwnerBillingCard from "../components/OwnerBillingCard";
 import BarnCreditCard from "../components/BarnCreditCard";
 import { isMinorAccount } from "../lib/billingAccess";
 import BillingAgeConfirmation, { validBillingAgeEligibility } from "../components/BillingAgeConfirmation";
+import { GUARDIAN_ACCESS_NOTICE, readGuardianAccessNotice } from "../lib/guardianAccessNotice";
 
-function ResponsibilityReview({ row, onAccepted }) {
+function ResponsibilityReview({ row, onAccepted, guardianNotice }) {
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -36,6 +37,7 @@ function ResponsibilityReview({ row, onAccepted }) {
     <p>Agreement: {row.source_reference} · Version {row.source_version}</p>
     <p className="whitespace-pre-wrap my-3">{row.reviewed_terms}</p>
     <p className="text-sm">Accepting records your responsibility for these services. It does not make a payment or give access to another person&apos;s bills.</p>
+    {guardianNotice && <p className="text-sm mt-2" role="note">{GUARDIAN_ACCESS_NOTICE}</p>}
     <label className="block my-3"><input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} disabled={busy} /> I have reviewed and accept this financial responsibility.</label>
     <button className="btn-primary" disabled={!checked || busy || scope.locked} onClick={accept}>{busy ? "Confirming…" : "Accept Responsibility"}</button>
     {error && <p role="alert" className="mt-3">{error}</p>}
@@ -106,7 +108,8 @@ function MyBillsWorkspace() {
           if (!Array.isArray(data)) throw new Error("Invalid responsibility response");
           reviews = data.filter((r) => r.status === "pending");
         }
-        if (current()) setResult({ context, caps, reviews, eligibility, eligibilityError });
+        const guardianNotice = reviews.length ? await readGuardianAccessNotice(requestConfig) : false;
+        if (current()) setResult({ context, caps, reviews, eligibility, eligibilityError, guardianNotice });
       } catch { if (current()) setResult({ context, eligibility, eligibilityError, error: true }); }
     };
     load();
@@ -141,7 +144,7 @@ function MyBillsWorkspace() {
       <button type="button" className="btn-secondary mt-3" onClick={() => setAttempt((value) => value + 1)}>Check Eligibility Again</button>
     </section>}
     {current?.caps?.manage_invoices && <Link className="btn-secondary inline-block mb-5" to="/billing">Manage Invoices</Link>}
-    {current?.reviews?.map((row) => <ResponsibilityReview key={`${context}:${row.id}:${row.version}`} row={row} onAccepted={accepted} />)}
+    {current?.reviews?.map((row) => <ResponsibilityReview key={`${context}:${row.id}:${row.version}`} row={row} onAccepted={accepted} guardianNotice={current.guardianNotice === true} />)}
     {current?.caps?.my_bills && <React.Fragment key={`${context}:${attempt}`}>
       <OwnerBillingCard endpoint="/billing/my-invoices" requestedInvoiceId={otherFacility ? null : requestedInvoice} />
       <OwnerProviderInvoicesCard endpoint="/billing/my-provider-invoices" />

@@ -13,10 +13,14 @@ from core.auth import create_token
 
 BARN = "barn_ida"
 USERS = {"owner_d": "horse_owner", "reporter_d": "horse_owner", "manager_d": "barn_manager", "groom_d": "groom"}
+# The lists the production IncidentDetail.jsx reads, kept empty so an older copy of the app never breaks on a missing
+# one (#1700 8031586656: it reads emergency_contacts.length with no guard).
+OLD_APP_LISTS = {"escalations", "evidence", "emergency_contacts", "escalation_levels", "safety_stops"}
 OWNER_KEYS = {"id", "horse_id", "horse_name", "type", "title", "description", "severity", "occurred_at", "status",
-              "follow_up", "resolution", "resolved_at", "loose_horse", "medication_error", "care_exceptions"}
+              "follow_up", "resolution", "resolved_at", "loose_horse", "medication_error",
+              "care_exceptions"} | OLD_APP_LISTS
 REPORTER_KEYS = {"id", "horse_id", "horse_name", "type", "title", "description", "severity", "occurred_at", "status",
-                 "loose_horse", "medication_error", "care_exceptions"}
+                 "loose_horse", "medication_error", "care_exceptions"} | OLD_APP_LISTS
 STAFF_WORDS = ("Owner phoned at home", "Mia Manager", "Gus Groom", "STAFF-STATEMENT", "groom_d", "manager_d")
 
 
@@ -114,6 +118,17 @@ def test_a_non_staff_evidence_answer_reads_the_owner_view_and_names_the_entry(cl
     assert "OWNER-STATEMENT" not in answer.text and "sha256" not in answer.text
     stored = world.incident_evidence.find_one({"incident_id": "inc_d", "text": "OWNER-STATEMENT"}) or {}
     assert stored.get("id") and answer.json().get("evidence_id") == stored.get("id")
+
+
+@pytest.mark.parametrize("who,incident,keys", [("owner_d", "inc_d", OWNER_KEYS),
+                                               ("reporter_d", "inc_r", REPORTER_KEYS)])
+def test_a_write_s_answer_gives_an_older_app_copy_every_list_it_reads_empty(client, world, who, incident, keys):
+    _delegate(world, who)
+    answer = client.post(f"/api/incidents/{incident}/resolve", headers=h(who), json={"resolution": "Healed"})
+    _says_no_more_than_the_read(answer, keys)
+    body = answer.json()
+    assert {key: body.get(key, "missing") for key in sorted(OLD_APP_LISTS)} == {
+        key: [] for key in sorted(OLD_APP_LISTS)}
 
 
 def test_staff_answers_keep_the_whole_row(client, world):

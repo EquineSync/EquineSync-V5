@@ -15,6 +15,7 @@ import LessonMove from "../components/LessonMove";
 import { riderProfilePath } from "../lib/riderProfiles";
 import { barnTime } from "../lib/barnTime";
 import { purchaseExpiry } from "../lib/packageExpiry";
+import AllowanceUses from "../components/AllowanceUses";
 
 const FAMILY_ROLES = new Set(["parent", "rider", "horse_owner"]);
 
@@ -138,6 +139,7 @@ function MyLessonsWorkspace() {
                         <p>{row.current_period.used_quarters / 4} used · {row.current_period.remaining_quarters / 4} remaining of {row.current_period.total_quarters / 4} {row.unit}</p>
                         <p className="text-sm text-equine-inkMuted">{row.current_period.start} through {row.current_period.end || "open end"} ({row.current_period.zone})</p>
                       </> : <p className="text-sm text-equine-inkMuted">This is the included contract allowance. A remaining balance is not calculated here.</p>}</>}
+                  <AllowanceUses row={row} zone={data.barn_timezone} />
                 </li>)}
               </ul>}
             </section>;

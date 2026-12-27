@@ -110,7 +110,7 @@ def test_rf4_truth_labels_manifest_delivery_signature_and_mobile_readiness():
     assert "Record acknowledgement" in forms_signatures
 
     assert "Credentials and native app tokens are intentionally not stored here" in integrations
-    assert "Record connected" in integrations
+    assert "Record Connected" in integrations
 
     assert "Limited field-recovery queue shape" in mobile_readiness
     assert "Stall-card identification" in mobile_readiness

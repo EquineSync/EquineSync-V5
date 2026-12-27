@@ -45,7 +45,7 @@ test("approving books with the chosen horse and focus, the version read, and ref
   await userEvent.selectOptions(within(item).getByLabelText("Horse"), "h1");
   await userEvent.type(within(item).getByLabelText("Focus (optional)"), "  Canter  ");
   waiting = [];
-  await userEvent.click(within(item).getByRole("button", { name: "Approve and book" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Approve and Book" }));
   await waitFor(() => expect(onBooked).toHaveBeenCalledTimes(1));
   const [url, body] = api.post.mock.calls[0];
   expect(url).toBe("/lesson-booking-requests/q1/decision");
@@ -61,7 +61,7 @@ test("the family's horse is the default, it's named, and approving sends none so
   await showQueue();
   const item = await screen.findByTestId("lesson-request-q1");
   expect(within(item).getByLabelText("Horse")).toHaveDisplayValue("The family's choice: Pepper");
-  await userEvent.click(within(item).getByRole("button", { name: "Approve and book" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Approve and Book" }));
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0][1].lesson).toEqual({});
 });
@@ -72,7 +72,7 @@ test("a trainer can book no horse where the family chose one", async () => {
   await showQueue();
   const item = await screen.findByTestId("lesson-request-q1");
   await userEvent.selectOptions(within(item).getByLabelText("Horse"), "No horse");
-  await userEvent.click(within(item).getByRole("button", { name: "Approve and book" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Approve and Book" }));
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0][1].lesson).toEqual({ horse_id: null });
 });
@@ -80,14 +80,14 @@ test("a trainer can book no horse where the family chose one", async () => {
 test("an unknown overlap on a booking is said", async () => {
   api.post.mockResolvedValue({ data: { overlaps: [{ subject: "trainer", state: "unknown" }] } });
   await showQueue();
-  await userEvent.click(await screen.findByRole("button", { name: "Approve and book" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Approve and Book" }));
   expect(await screen.findByRole("status")).toHaveTextContent("Some bookings for the trainer at this time couldn't be checked");
 });
 
 test("a refusal reloads the queue", async () => {
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "request_settled", message: "Already answered." } } } });
   await showQueue();
-  await userEvent.click(await screen.findByRole("button", { name: "Approve and book" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Approve and Book" }));
   await screen.findByRole("alert");
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
 });
@@ -97,10 +97,10 @@ test("a retry after no answer resends what was sent, whatever was edited meanwhi
   api.post.mockResolvedValueOnce({ data: {} });
   await showQueue();
   const item = await screen.findByTestId("lesson-request-q1");
-  await userEvent.click(within(item).getByRole("button", { name: "Approve and book" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Approve and Book" }));
   await screen.findByRole("alert");
   await userEvent.type(within(item).getByLabelText("Focus (optional)"), "Edited after");
-  await userEvent.click(within(item).getByRole("button", { name: "Approve and book" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Approve and Book" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
 });
@@ -108,7 +108,7 @@ test("a retry after no answer resends what was sent, whatever was edited meanwhi
 test("approving with nothing chosen sends no horse or focus", async () => {
   api.post.mockResolvedValue({ data: {} });
   await showQueue();
-  await userEvent.click(await screen.findByRole("button", { name: "Approve and book" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Approve and Book" }));
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0][1].lesson).toEqual({});
 });
@@ -130,9 +130,9 @@ test("a refusal is shown in the server's words and a new try is a new request", 
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "trainer_busy", message: "The trainer already has a lesson at this time. Choose another time or decline." } } } });
   api.post.mockResolvedValueOnce({ data: {} });
   await showQueue();
-  await userEvent.click(await screen.findByRole("button", { name: "Approve and book" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Approve and Book" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("already has a lesson at this time");
-  await userEvent.click(screen.getByRole("button", { name: "Approve and book" }));
+  await userEvent.click(screen.getByRole("button", { name: "Approve and Book" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
 });
@@ -142,9 +142,9 @@ test.each([["no answer", new Error("Network Error")], ["a server error", { respo
     api.post.mockRejectedValueOnce(failure);
     api.post.mockResolvedValueOnce({ data: {} });
     await showQueue();
-    await userEvent.click(await screen.findByRole("button", { name: "Approve and book" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Approve and Book" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("it will not be done twice");
-    await userEvent.click(screen.getByRole("button", { name: "Approve and book" }));
+    await userEvent.click(screen.getByRole("button", { name: "Approve and Book" }));
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
     expect(api.post.mock.calls[1][1].request_id).toBe(api.post.mock.calls[0][1].request_id);
   });
@@ -160,7 +160,7 @@ test("a failed load says so and can try again", async () => {
   api.get.mockRejectedValueOnce(new Error("Network Error"));
   await showQueue();
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
-  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
   expect(await screen.findByTestId("lesson-request-q1")).toBeInTheDocument();
 });
 
@@ -184,7 +184,7 @@ test("every colour class it uses is one the theme defines, so each one emits CSS
 test("a refusal is in the readable colour, not amber", async () => {
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { message: "No" } } } });
   await showQueue();
-  await userEvent.click(await screen.findByRole("button", { name: "Approve and book" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Approve and Book" }));
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveClass("text-equine-clay");
   expect(alert).not.toHaveClass("text-equine-amber");
@@ -198,9 +198,9 @@ test("a move request names the lesson's time it moves from, and approving moves 
   expect(item).toHaveTextContent(`Move Ada's lesson from ${barnTime("2026-11-08T15:00:00-07:00", undefined, REQUEST_TIME)} to:`);
   expect(within(item).queryByLabelText("Horse")).not.toBeInTheDocument();  // the lesson keeps its own horse and focus
   expect(within(item).queryByLabelText("Focus (optional)")).not.toBeInTheDocument();
-  expect(within(item).queryByRole("button", { name: "Approve and book" })).not.toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "Approve and Book" })).not.toBeInTheDocument();
   waiting = [];
-  await userEvent.click(within(item).getByRole("button", { name: "Approve the move" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Approve the Move" }));
   await waitFor(() => expect(onBooked).toHaveBeenCalledTimes(1));
   const [, body] = api.post.mock.calls[0];
   expect(body).toEqual({ request_id: expect.any(String), version: 3, decision: "approve" });
@@ -221,7 +221,7 @@ test.each([["cancelled", "This lesson was cancelled since the request."], ["move
     await showQueue();
     const item = await screen.findByTestId("lesson-request-q1");
     expect(item).toHaveTextContent(`${words} Decline it with a reason.`);
-    expect(within(item).queryByRole("button", { name: "Approve the move" })).toBeNull();
+    expect(within(item).queryByRole("button", { name: "Approve the Move" })).toBeNull();
     expect(within(item).getByRole("button", { name: "Decline" })).toBeInTheDocument();
   });
 
@@ -231,7 +231,7 @@ test("a move approved with times that couldn't be checked says so", async () => 
   await showQueue();
   const item = await screen.findByTestId("lesson-request-q1");
   waiting = [];
-  await userEvent.click(within(item).getByRole("button", { name: "Approve the move" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Approve the Move" }));
   expect(await screen.findByRole("status")).toHaveTextContent(
     "Moved. The lesson is at the new time. Some bookings at that time couldn't be checked, so look at the schedule.");
 });
