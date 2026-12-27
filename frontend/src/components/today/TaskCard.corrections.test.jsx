@@ -5,7 +5,7 @@
 // the server's C58 and C59 rules allow this reader, in its C58 words; with none, nothing shows. With the switch off
 // there is no block and nothing shows.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "worker", role: "groom", barn_id: "barn" } }) }));
 jest.mock("../../lib/api", () => ({ ...jest.requireActual("../../lib/api"), api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => "barn" } }));
 jest.mock("../../hooks/useCareEditor", () => () => ({ locked: false, busy: false, pending: false, capture: () => () => true,
@@ -129,6 +129,31 @@ test("the correction history is shown when the record has one", async () => {
   fireEvent.click(screen.getByTestId("correct-btn-gate"));
   expect(await screen.findByTestId("task-corrections-gate")).toHaveTextContent("Done to Issue: Water was cloudy (Manager One)");
   expect(api.get).toHaveBeenCalledWith("/tasks/gate/outcome-corrections");
+});
+
+test("a history row whose outcome has no name here is left out, never named with a stand-in word", async () => {
+  api.get.mockResolvedValue({ data: { items: [
+    { id: "k1", before: { outcome: "done" }, after: { outcome: "issue" }, reason: "Water was cloudy", corrected_by_name: "Manager One" },
+    { id: "k2", before: { outcome: "a_later_outcome" }, after: { outcome: "issue" }, reason: "Unknown before" },
+    { id: "k3", before: {}, after: { outcome: "done" }, reason: "No before" },
+    { id: "k4", before: { outcome: "done" }, reason: "No after" },
+  ], recorded: recorded() } });
+  card(gate(recorded()));
+  fireEvent.click(screen.getByTestId("correct-btn-gate"));
+  const list = await screen.findByTestId("task-corrections-gate");
+  expect(within(list).getAllByRole("listitem").map((li) => li.textContent))
+    .toEqual(["Done to Issue: Water was cloudy (Manager One)"]);
+});
+
+test("where no history row can be named, no history list shows", async () => {
+  api.get.mockResolvedValue({ data: { items: [
+    { id: "k2", before: { outcome: "a_later_outcome" }, after: { outcome: "issue" }, reason: "Unknown before" },
+  ], recorded: recorded() } });
+  card(gate(recorded()));
+  fireEvent.click(screen.getByTestId("correct-btn-gate"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/tasks/gate/outcome-corrections"));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));   // the history read has answered
+  expect(screen.queryByTestId("task-corrections-gate")).toBeNull();
 });
 
 // ---------------- a dose (C58/C59, #2268) ----------------

@@ -72,6 +72,10 @@ export default function OutcomeCorrection({ task, onCorrected }) {
       setBusy(false);
     }
   };
+  // A history row names both its outcomes. One this copy can't name (an outcome it doesn't know, or none) is left out,
+  // never given a stand-in word.
+  const lines = history.map((item) => ({ item, from: nameOf(item.before?.outcome), to: nameOf(item.after?.outcome) }))
+    .filter((row) => row.from && row.to);
 
   return (
     <div className="mt-1 ml-[54px]">
@@ -87,11 +91,11 @@ export default function OutcomeCorrection({ task, onCorrected }) {
             value={choice} onChange={setChoice} onRecord={save} onCancel={close} disabled={busy} reasonAlways
             recordLabel="Save Correction" testPrefix="task-correct" className="mt-1" />
           {problem && <div role="alert" className="mt-1 text-sm text-equine-clay" data-testid={`task-correct-problem-${task.id}`}>{problem}</div>}
-          {history.length > 0 && (
+          {lines.length > 0 && (
             <ul className="mt-2 space-y-0.5 text-sm text-equine-inkMuted" data-testid={`task-corrections-${task.id}`}>
-              {history.map((item) => (
+              {lines.map(({ item, from, to }) => (
                 <li key={item.id}>
-                  {`${nameOf(item.before?.outcome) || "Recorded"} to ${nameOf(item.after?.outcome) || "corrected"}: ${item.reason}`}
+                  {`${from} to ${to}: ${item.reason}`}
                   {item.corrected_by_name ? ` (${item.corrected_by_name})` : ""}
                 </li>
               ))}
