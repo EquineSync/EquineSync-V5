@@ -345,17 +345,24 @@ async def send(db,user,root_id,payload):
         # facility changes. A transaction retry reruns all authority guards;
         # the root revision also serializes competing replies/context changes.
         seen=set()
-        for collection,row in [*authority_rows,('messages',current)]:
+        for entry in [*authority_rows,('messages',current)]:
+            collection,row=entry
+            if isinstance(entry,provider_replies.ReportFence):
+                # G-096: a protected report naming a guardian writes this for its student when it is filed, so one
+                # filed while this reply is stored conflicts here, and the retry reads it (core/provider_replies).
+                from core.safeguarding import advance_admission_fence
+                await advance_admission_fence(db,row['barn_id'],row['student_profile_id'],session=session)
+                continue
             identity=(collection,str(row['_id']))
             if identity in seen:continue
             seen.add(identity)
             changed=await db[collection].update_one({'_id':row['_id']},{'$inc':{SERIAL:1}},session=session)
             if changed.matched_count!=1:held()
-            if collection in provider_replies.PUT_BACK:
+            if isinstance(entry,provider_replies.PutBack):
                 # G-096: the write above is what conflicts with the provider's side changing meanwhile. The row is put
                 # back as it was in this transaction, so nothing that shows it (a share of the horse's ledger shows the
                 # grants) changes for a reply.
-                await db[collection].update_one({'_id':row['_id']},{'$unset':{SERIAL:''}},session=session)
+                await db[collection].update_one({'_id':row['_id']},provider_replies.put_back(row),session=session)
         recipient=next((uid for uid in sorted(people) if uid!=user['id']),None)
         if not recipient:held()
         # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a new reply that would reach someone who has blocked

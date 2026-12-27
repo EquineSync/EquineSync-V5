@@ -1,8 +1,8 @@
-"""G-096 (decided 25 Dec 2026), COMMS_FEATURES=provider_replies: an owner replies in the inbox to a service provider's
-message about their horse (core/provider_replies); a guardian for a minor owner is held until a later change opens it.
-The reply stays in that conversation and reaches only the provider, while the provider still holds Premium messaging and
-may still write to this reader about this horse. Off, a provider's message stays read only, as before. Real MongoDB through the real app:
-the provider's message is sent by the provider's own route."""
+"""G-096 (decided 25 Dec 2026), COMMS_FEATURES=provider_replies: an owner, or a guardian the provider wrote to in a minor
+owner's place, replies in the inbox to a service provider's message about their horse (core/provider_replies). The reply
+stays in that conversation and reaches only the provider, while the provider still holds Premium messaging and may still
+write to this reader about this horse. Off, a provider's message stays read only, as before. Real MongoDB through the real
+app: the provider's message is sent by the provider's own route."""
 import pytest
 
 from core import message_notices
@@ -218,18 +218,143 @@ def test_a_provider_change_while_the_reply_is_stored_holds_it(client, isolated_a
     assert db.horses.count_documents({replies.SERIAL: {"$exists": True}}) == 0
 
 
-@pytest.mark.parametrize("rule", ["on", "off"])
-def test_a_guardian_the_provider_wrote_to_in_a_minors_place_is_held_for_now(client, isolated_app_database, monkeypatch, rule):
-    # A minor owner's guardian is offered in the minor's place while the minor sender rule is on. Their reply opens in a
-    # later change, which also fences the minor's age records and protected reports; until then it is held either way.
-    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
-    db = world(isolated_app_database, owner="teen")
+def guardian_world(db, grant="assignment"):
+    """A teen owns the horse. With the minor sender rule on (C47), the provider writes to the teen's guardians in their
+    place, never to the teen."""
+    world(db, owner="teen", grant=grant)
     guardian_record(db)
+    return db
+
+
+@pytest.mark.parametrize("grant", sorted(GRANTS))
+def test_a_guardian_the_provider_wrote_to_in_a_minors_place_replies_and_the_provider_reads_it(
+        client, isolated_app_database, monkeypatch, grant):
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
+    db = guardian_world(isolated_app_database, grant)
     root = from_provider(client, to="guardian")
-    if rule == "off":
+    assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is True
+    _, response = reply(client, root, GUARDIAN, "provider-reply-guardian")
+    assert response.status_code == 201, response.text
+    child = db.messages.find_one({"id": response.json()["result"]["id"]}, {"_id": 0})
+    assert child["from_user_id"] == "guardian" and child["to_user_id"] == "vet"
+    assert child["participant_user_ids"] == ["guardian", "vet"] and child["horse_id"] == "h1"
+    assert {m["id"] for m in provider_list(client, horse_id="h1")} == {root, child["id"]}
+    # The teen never reads it, and nor does the teen's other guardian, whom the provider didn't write to.
+    for actor in (("teen", "rider"), ("other-guardian", "parent")):
+        assert client.get(url(root), headers=headers(*actor)).status_code in {403, 404}
+
+
+async def file_a_report(mongo_db):
+    """A protected report naming the guardian and the teen, filed by the report route's own writer."""
+    from core import safeguarding
+    reporter = await mongo_db.users.find_one({"id": "trainer"})
+    report = await safeguarding.create_report(
+        mongo_db, reporter, details="Synthetic protected report", about_user_id="guardian", about_description=None,
+        student_profile_id="student-teen", anonymous=True, evidence_urls=[])
+    return report["id"]
+
+
+def held_guardian(db, change):
+    if change == "rule_off":
+        # The provider may now write to the teen directly, so the guardian is no longer in the teen's place. They are
+        # still the horse's trainer, whom the provider may write to, but a trainer doesn't reply here.
+        db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "guardian"}})
+    elif change == "withheld_by_a_report":
+        import asyncio
+        import os
+        import motor.motor_asyncio
+
+        async def file():
+            mongo = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+            try:
+                return await file_a_report(mongo[db.name])
+            finally:
+                mongo.close()
+        report = asyncio.run(file())
+        assert db.safeguarding_reports.find_one({"id": report})["guardian_notice_exception"] is True
+    elif change == "link_revoked":
+        db.guardian_links.update_one({"guardian_user_id": "guardian"}, {"$set": {"status": "revoked"}})
+    else:   # turned_18: the barn records the teen as an adult on every record
+        db.users.update_one({"id": "teen"}, {"$set": {"minor_status": "adult"}})
+        db.student_profiles.update_one({"id": "student-teen"}, {"$set": {"minor_status": "adult"}})
+
+
+@pytest.mark.parametrize("change", ["rule_off", "withheld_by_a_report", "link_revoked", "turned_18"])
+def test_a_guardian_is_held_once_they_no_longer_stand_in_for_the_minor_owner(client, isolated_app_database, monkeypatch, change):
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
+    db = guardian_world(isolated_app_database)
+    root = from_provider(client, to="guardian")
+    held_guardian(db, change)
+    if change == "rule_off":
         monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is False
-    _, response = reply(client, root, GUARDIAN, "provider-reply-guardian")
+    _, response = reply(client, root, GUARDIAN, "provider-reply-guardian-held")
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
+
+
+def age_on_a_rider_row(db):
+    """The barn records the teen's age on their rider row (PUT /riders/{id}/age), stricter than the profile, which says
+    adult; the teen's account holds no age of its own. Only the rider row makes the teen a minor."""
+    db.users.update_one({"id": "teen"}, {"$unset": {"minor_status": ""}})
+    db.student_profiles.update_one({"id": "student-teen"}, {"$set": {"minor_status": "adult"}})
+    db.riders.insert_one({"id": "rider-teen", "barn_id": BARN, "user_id": "teen", "student_profile_id": "student-teen",
+                          "status": "active", "minor_status": "minor_13_to_17"})
+
+
+GUARDIAN_RACES = {
+    # The rider row's age is corrected to adult: the teen is no longer a minor, so the guardian isn't in their place.
+    "age_corrected": (age_on_a_rider_row,
+                      lambda db: db.riders.update_one({"id": "rider-teen"}, {"$set": {"minor_status": "adult"}})),
+    "link_revoked": (lambda db: None,
+                     lambda db: db.guardian_links.update_one({"guardian_user_id": "guardian"}, {"$set": {"status": "revoked"}})),
+}
+
+
+@pytest.mark.parametrize("race", sorted(GUARDIAN_RACES))
+def test_a_change_to_a_guardians_standing_while_the_reply_is_stored_holds_it(client, isolated_app_database, monkeypatch, race):
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
+    db = guardian_world(isolated_app_database)
+    before, change = GUARDIAN_RACES[race]
+    before(db)
+    root = from_provider(client, to="guardian")
+    response = raced(client, monkeypatch, root, GUARDIAN, "provider-reply-guardian-race", lambda: change(db))
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
+
+
+def test_a_protected_report_filed_while_a_guardians_reply_is_stored_holds_it(client, isolated_app_database, monkeypatch):
+    # The report names the guardian and the teen, and is filed by its own route's writer after the reply's own checks,
+    # before its fences. A report is a new row: the reply writes the fence the report writes for the teen, so it tries
+    # again, and the guardian is then withheld.
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
+    db = guardian_world(isolated_app_database)
+    root = from_provider(client, to="guardian")
+    body = payload(client, GUARDIAN, root, "provider-reply-guardian-report")
+    original, filed = replies.attachment_rows, []
+
+    async def interleave(store, *args, **kwargs):
+        result = await original(store, *args, **kwargs)
+        if not filed:
+            filed.append(await file_a_report(store.db))
+        return result
+    monkeypatch.setattr(replies, "attachment_rows", interleave)
+    response = client.post(url(root) + "/replies", headers=headers(*GUARDIAN), json=body)
+    assert filed, "the report was never filed"
+    assert db.safeguarding_reports.find_one({"id": filed[0]})["guardian_notice_exception"] is True
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
+
+
+def test_the_guardian_of_the_horses_minor_trainer_may_not_reply_here(client, isolated_app_database, monkeypatch):
+    # The provider writes to the teen trainer's guardian in the teen's place, but only a minor owner's guardian replies.
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
+    db = world(isolated_app_database)
+    guardian_record(db)
+    db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "teen"}})
+    root = from_provider(client, to="guardian")
+    assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is False
+    _, response = reply(client, root, GUARDIAN, "provider-reply-trainer-guardian")
     assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
     assert stored(db) == 0
 
@@ -412,6 +537,7 @@ def test_every_row_of_the_providers_side_the_reply_fences_is_put_back(client, is
 
     async def watched(*args, **kwargs):
         rows, token = await real(*args, **kwargs)
+        assert all(isinstance(entry, provider_replies.PutBack) for entry in rows)
         fenced.update((collection, row["_id"]) for collection, row in rows)
         return rows, token
     monkeypatch.setattr(provider_replies, "standing", watched)
@@ -419,8 +545,39 @@ def test_every_row_of_the_providers_side_the_reply_fences_is_put_back(client, is
     assert response.status_code == 201, response.text
     assert {collection for collection, _ in fenced} == {GRANTS[grant][0], "horses", provider_replies.PLANS}
     for collection, identity in sorted(fenced, key=str):
-        assert collection in provider_replies.PUT_BACK, collection
         assert replies.SERIAL not in db[collection].find_one({"_id": identity}), collection
+
+
+def test_every_row_a_guardians_reply_fences_is_put_back_as_it_was(client, isolated_app_database, monkeypatch):
+    # For a guardian the reply also fences the teen's age records, their student profile and the guardian's link, and
+    # writes the teen's protected-report fence. Each row is put back as the reply's snapshot read it: the teen's account
+    # keeps the reply revision it already carried (an account that replied as an adult before a barn recorded them as a
+    # minor; seeded here directly).
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
+    db = guardian_world(isolated_app_database)
+    db.users.update_one({"id": "teen"}, {"$set": {replies.SERIAL: 7}})
+    root = from_provider(client, to="guardian")
+    real, fenced, reports = provider_replies.standing, [], []
+
+    async def watched(*args, **kwargs):
+        rows, token = await real(*args, **kwargs)
+        fenced.extend(entry for entry in rows if isinstance(entry, provider_replies.PutBack))
+        reports.extend(entry for entry in rows if isinstance(entry, provider_replies.ReportFence))
+        assert all(isinstance(entry, (provider_replies.PutBack, provider_replies.ReportFence)) for entry in rows)
+        return rows, token
+    monkeypatch.setattr(provider_replies, "standing", watched)
+    _, response = reply(client, root, GUARDIAN, "provider-reply-guardian-put-back")
+    assert response.status_code == 201, response.text
+    rows = {(collection, row["id"]) for collection, row in fenced}
+    assert {("users", "teen"), ("student_profiles", "student-teen"), ("guardian_links", "link-guardian")} <= rows
+    assert not {("users", "guardian"), ("guardian_links", "link-other-guardian")} & rows
+    for collection, row in fenced:
+        if (collection, row["id"]) != ("users", "teen"):
+            assert replies.SERIAL not in db[collection].find_one({"_id": row["_id"]}), collection
+    assert db.users.find_one({"id": "teen"})[replies.SERIAL] == 7
+    assert [row for _, row in reports] and all(row == {"barn_id": BARN, "student_profile_id": "student-teen"}
+                                               for _, row in reports)
+    assert db.student_guardian_admission_fences.find_one({"_id": {"barn_id": BARN, "student_profile_id": "student-teen"}})
 
 
 # The rule for which message may be answered, on stored shapes, with no database.
