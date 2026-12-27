@@ -1,0 +1,335 @@
+{
+  "head": "1d8ad7ccffb06b30acafdb6ad2528a3008d81e8b",
+  "tests": {
+    "backend_other_commit": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[backend_other_commit]"
+    },
+    "www_other_commit": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[www_other_commit]"
+    },
+    "www_other_branch": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[www_other_branch]"
+    },
+    "url_credentials": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_readiness_url_is_exact_and_credential_free[credentials]"
+    },
+    "url_liveness": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_readiness_url_is_exact_and_credential_free[liveness]"
+    },
+    "switch_state_maybe": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[switch_state_maybe]"
+    },
+    "removed_switch_no_state": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[removed_switch_no_state]"
+    },
+    "approval_names_no_commit": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[approval_names_no_commit]"
+    },
+    "compatibility_unknown": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[compatibility_unknown]"
+    },
+    "not_ancestor": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_fallback_that_is_not_an_ancestor_is_said_so_and_holds"
+    },
+    "secret_refused": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_command_refuses_secret_evidence_and_writes_nothing"
+    },
+    "unknown_key": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_an_unknown_evidence_key_is_refused"
+    },
+    "switch_changes": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_switch_tokens_the_candidate_adds_and_removes_are_listed"
+    },
+    "own_module": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_module_with_its_own_switch_variable_counts_only_its_feature_constant"
+    },
+    "config_names": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_configuration_changes_are_names_only"
+    },
+    "deleted_file": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_deleted_file_s_index_lines_count_as_removed"
+    },
+    "no_evidence": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_with_no_evidence_every_evidence_binding_holds_and_says_what_is_missing"
+    },
+    "command": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_command_writes_the_record_and_its_markdown_and_exits_by_verdict"
+    },
+    "no_unresolved": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[no_unresolved]"
+    },
+    "dependencies": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_dependency_preimages_are_the_lock_files_hashes_at_each_commit"
+    }
+  },
+  "jest_files": [],
+  "pytest_files": [
+    "backend/tests/test_release_record.py"
+  ],
+  "controls": [
+    {
+      "id": "C-real",
+      "what": "control: a real fault (M1's change)",
+      "file": "backend/scripts/release_record.py",
+      "old": "    elif answered != candidate:",
+      "new": "    elif answered == \"never\":",
+      "test": "backend_other_commit",
+      "expect": "caught"
+    },
+    {
+      "id": "C-comment",
+      "what": "control: a comment",
+      "file": "backend/scripts/release_record.py",
+      "old": "SCHEMA = \"release_record.v1\"",
+      "new": "SCHEMA = \"release_record.v1\"  # a kit control comment",
+      "test": "command",
+      "expect": "passed"
+    },
+    {
+      "id": "C-unused-import",
+      "what": "control: an unused import that exists",
+      "file": "backend/scripts/release_record.py",
+      "old": "import argparse\n",
+      "new": "import argparse\nimport textwrap\n",
+      "test": "command",
+      "expect": "passed"
+    },
+    {
+      "id": "C-broken-import",
+      "what": "control: a broken import in the script, which the test module loads at import",
+      "file": "backend/scripts/release_record.py",
+      "old": "import argparse\n",
+      "new": "import argparse\nimport no_such_module_for_this_kit\n",
+      "test": "command",
+      "expect": "not run"
+    },
+    {
+      "id": "C-syntax",
+      "what": "control: a syntax break in the script",
+      "file": "backend/scripts/release_record.py",
+      "old": "SCHEMA = \"release_record.v1\"",
+      "new": "SCHEMA = \"release_record.v1\" +",
+      "test": "command",
+      "expect": "not run"
+    },
+    {
+      "id": "C1",
+      "what": "control: the exit code written another way",
+      "file": "backend/scripts/release_record.py",
+      "old": "    return 0 if record[\"verdict\"] == COMPLETE else 3",
+      "new": "    return 3 if record[\"verdict\"] != COMPLETE else 0",
+      "test": "command",
+      "expect": "passed"
+    }
+  ],
+  "faults": [
+    {
+      "id": "M1",
+      "what": "a backend that answered another commit no longer holds",
+      "file": "backend/scripts/release_record.py",
+      "old": "    elif answered != candidate:",
+      "new": "    elif answered == \"never\":",
+      "test": "backend_other_commit"
+    },
+    {
+      "id": "M2",
+      "what": "www serving another commit no longer holds",
+      "file": "backend/scripts/release_record.py",
+      "old": "    elif served != candidate:",
+      "new": "    elif served == \"never\":",
+      "test": "www_other_commit"
+    },
+    {
+      "id": "M3",
+      "what": "a production www built from another branch no longer holds",
+      "file": "backend/scripts/release_record.py",
+      "old": "_text(frontend.get(\"ref\")) != \"release/production\"",
+      "new": "_text(frontend.get(\"ref\")) == \"never\"",
+      "test": "www_other_branch"
+    },
+    {
+      "id": "M4",
+      "what": "a readiness URL carrying credentials is accepted",
+      "file": "backend/scripts/release_record.py",
+      "old": "    if parts.username or parts.password or \"@\" in parts.netloc:",
+      "new": "    if False:",
+      "test": "url_credentials"
+    },
+    {
+      "id": "M5",
+      "what": "a readiness URL for another path (liveness) is accepted",
+      "file": "backend/scripts/release_record.py",
+      "old": "    if parts.path.rstrip(\"/\") != \"/api/health/ready\":",
+      "new": "    if False:",
+      "test": "url_liveness"
+    },
+    {
+      "id": "M6",
+      "what": "any switch state counts, not only on or off",
+      "file": "backend/scripts/release_record.py",
+      "old": "            if state not in SWITCH_STATES:",
+      "new": "            if state is None:",
+      "test": "switch_state_maybe"
+    },
+    {
+      "id": "M7",
+      "what": "a removed switch token needs no authorized state",
+      "file": "backend/scripts/release_record.py",
+      "old": "change[\"added\"] + change[\"removed\"]",
+      "new": "change[\"added\"]",
+      "test": "removed_switch_no_state"
+    },
+    {
+      "id": "M8",
+      "what": "an approval need not name the candidate commit",
+      "file": "backend/scripts/release_record.py",
+      "old": "    elif candidate not in action.lower() and candidate[:12] not in action.lower():",
+      "new": "    elif False:",
+      "test": "approval_names_no_commit"
+    },
+    {
+      "id": "M9",
+      "what": "a fallback compatibility result of unknown counts as passed",
+      "file": "backend/scripts/release_record.py",
+      "old": "results.get(k) != \"pass\"",
+      "new": "results.get(k) is None",
+      "test": "compatibility_unknown"
+    },
+    {
+      "id": "M10",
+      "what": "a fallback that is not an ancestor of the candidate no longer holds",
+      "file": "backend/scripts/release_record.py",
+      "old": "    if not facts[\"fallback\"][\"is_ancestor\"]:",
+      "new": "    if False:",
+      "test": "not_ancestor"
+    },
+    {
+      "id": "M11",
+      "what": "a secret-shaped evidence value is accepted and written",
+      "file": "backend/scripts/release_record.py",
+      "old": "            if shape.search(text):",
+      "new": "            if False:",
+      "test": "secret_refused"
+    },
+    {
+      "id": "M12",
+      "what": "the refusal repeats the secret-shaped value",
+      "file": "backend/scripts/release_record.py",
+      "old": "raise RecordError(\"evidence: a value looks like a secret; the record holds ids and links only\")",
+      "new": "raise RecordError(\"evidence: a value looks like a secret: \" + text)",
+      "test": "secret_refused"
+    },
+    {
+      "id": "M13",
+      "what": "unknown evidence keys are accepted",
+      "file": "backend/scripts/release_record.py",
+      "old": "        if unknown:",
+      "new": "        if False:",
+      "test": "unknown_key"
+    },
+    {
+      "id": "M14",
+      "what": "test files are read for switch tokens",
+      "file": "backend/scripts/release_record.py",
+      "old": "    code = (\"backend\", \"frontend/src\", \":!backend/tests\", \":!*.test.js\", \":!*.test.jsx\")",
+      "new": "    code = (\"backend\", \"frontend/src\", \":!*.test.js\", \":!*.test.jsx\")",
+      "test": "switch_changes"
+    },
+    {
+      "id": "M15",
+      "what": "every string constant of a module with its own switch variable counts as a token",
+      "file": "backend/scripts/release_record.py",
+      "old": "            if family_module or name == \"FEATURE\" or name.startswith(\"FEATURE_\") or name.endswith(\"_FEATURE\"):",
+      "new": "            if True:",
+      "test": "own_module"
+    },
+    {
+      "id": "M16",
+      "what": "render.yaml's configuration names are not read",
+      "file": "backend/scripts/release_record.py",
+      "old": "    names.update(_RENDER_KEY.findall(render))",
+      "new": "    names.update(set())",
+      "test": "config_names"
+    },
+    {
+      "id": "M17",
+      "what": "a deleted file's removed index lines are not counted",
+      "file": "backend/scripts/release_record.py",
+      "old": "            current = line[6:] if line.startswith(\"+++ b/\") else old",
+      "new": "            current = line[6:] if line.startswith(\"+++ b/\") else None",
+      "test": "deleted_file"
+    },
+    {
+      "id": "M18",
+      "what": "the verdict reads COMPLETE whatever is missing",
+      "file": "backend/scripts/release_record.py",
+      "old": "        \"verdict\": HOLD if held else COMPLETE,",
+      "new": "        \"verdict\": COMPLETE,",
+      "test": "no_evidence"
+    },
+    {
+      "id": "M19",
+      "what": "the command exits 0 on HOLD",
+      "file": "backend/scripts/release_record.py",
+      "old": "    return 0 if record[\"verdict\"] == COMPLETE else 3",
+      "new": "    return 0",
+      "test": "command"
+    },
+    {
+      "id": "M20",
+      "what": "unresolved outcomes need not be stated",
+      "file": "backend/scripts/release_record.py",
+      "old": "isinstance(evidence.get(\"unresolved\"), list)",
+      "new": "True",
+      "test": "no_unresolved"
+    },
+    {
+      "id": "M21",
+      "what": "the candidate's dependency hashes are read at the fallback",
+      "file": "backend/scripts/release_record.py",
+      "old": "\"dependencies\": dependency_preimages(git, c)}",
+      "new": "\"dependencies\": dependency_preimages(git, f)}",
+      "test": "dependencies"
+    }
+  ]
+}
