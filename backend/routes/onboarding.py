@@ -784,11 +784,20 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             raise HTTPException(422, "Review the required setup fields.")
         from core import feed_schedule as fs
         from task_engine import TaskEngine
-        result = await fs.add_meal_amounts(db, TaskEngine(db), user=user, barn_id=resolve_barn_id(user),
-                                           feed_template_id=tid, amounts=amounts)
-        await audit.record(action="feed_template.amount_added", user=user, request=request,
-                           resource_type="feed_template", resource_id=tid,
-                           metadata={"fields": sorted(amounts), "task_templates_updated": result["task_templates_updated"]})
+        progress: Dict[str, Any] = {}
+        finished = False
+        try:
+            result = await fs.add_meal_amounts(db, TaskEngine(db), user=user, barn_id=resolve_barn_id(user),
+                                               feed_template_id=tid, amounts=amounts, progress=progress)
+            finished = True
+        finally:
+            # One row for every save that wrote anything, finished or stopped part way; a save again that finds
+            # nothing left to do writes none. audit.record never raises, so a refusal is never hidden by it.
+            if any(progress.values()):
+                await audit.record(action="feed_template.amount_added", user=user, request=request,
+                                   resource_type="feed_template", resource_id=tid,
+                                   outcome="success" if finished else "failed",
+                                   metadata={"fields": sorted(amounts), **progress, "finished": finished})
         return {**result, "feed_template": clean(result["feed_template"])}
 
     # ---------- Inventory ----------

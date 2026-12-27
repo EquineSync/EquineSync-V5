@@ -24,6 +24,7 @@ from tests.test_community_help import BARN, GROOM, MANAGER, TRAINER, _DB  # noqa
 A3_HAY = "Hay (lbs) must be more than 0. Leave it blank if you don't know the amount yet."
 A11 = "A care instruction manages this meal for at least one horse, so its amount is changed there."
 STALE = "The setup source changed while saving."
+MARK = "amount_fill_pending"
 
 
 def _db(**meal) -> _DB:
@@ -179,12 +180,13 @@ def test_saving_the_same_amount_again_finishes_a_save_that_stopped_and_then_chan
     db = _db()
     client = _client(MANAGER, db)
     _on(client, "horse-1")
-    _meal(db)["hay_lbs"] = 5   # the meal was written, then the save stopped before the horse's template
+    _meal(db)[MARK] = {"hay_lbs": 5}   # the meal was marked, then the save stopped before the horse's template
 
     finished = _add(client, hay_lbs=5)
 
     assert finished.status_code == 200, finished.text
     assert finished.json()["task_templates_updated"] == 1
+    assert _meal(db)["hay_lbs"] == 5 and MARK not in _meal(db)
     assert _template(db, "horse-1")["payload_defaults"]["hay_lbs"] == 5
     now = iso(now_utc())
     ids = sorted(t["id"] for t in _tasks(db, "horse-1") if t["scheduled_at"] > now)
@@ -202,7 +204,7 @@ def test_feedings_left_from_a_save_that_stopped_after_the_template_are_re_made(m
     db = _db()
     client = _client(MANAGER, db)
     _on(client, "horse-1")
-    _meal(db)["hay_lbs"] = 5   # the meal and the template were written, then the save stopped before the feedings
+    _meal(db)[MARK] = {"hay_lbs": 5}   # the template was written, then the save stopped before the feedings
     _template(db, "horse-1")["payload_defaults"]["hay_lbs"] = 5
 
     finished = _add(client, hay_lbs=5)
@@ -290,3 +292,185 @@ def test_a_horse_template_changed_while_this_save_was_reading_it_is_not_overwrit
 
     assert response.status_code == 409 and _message(response) == STALE
     assert templates.rows[0]["payload_defaults"]["hay_lbs"] == 7
+
+
+def _recorded(monkeypatch):
+    rows = []
+
+    async def record(**kwargs):
+        if kwargs.get("action") == "feed_template.amount_added":
+            rows.append(kwargs)
+    monkeypatch.setattr("core.audit.record", record)
+    return rows
+
+
+def test_a_save_that_stops_part_way_leaves_the_meal_not_set_and_marked_and_saving_again_finishes_it(monkeypatch):
+    rows = _recorded(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    templates = db.task_templates
+    write = templates.update_one
+
+    async def stopped(query, update, **options):   # the horse's template changed meanwhile
+        return type("R", (), {"matched_count": 0, "modified_count": 0})()
+    monkeypatch.setattr(templates, "update_one", stopped)
+
+    first = _add(client, hay_lbs=5)
+
+    assert first.status_code == 409 and _message(first) == STALE
+    assert _meal(db)["hay_lbs"] is None and _meal(db)[MARK] == {"hay_lbs": 5}   # still "amount not set"
+    listed = client.get("/api/feed-templates").json()[0]
+    assert listed["hay_lbs"] is None and listed[MARK] == {"hay_lbs": 5}        # so the screen offers it again
+    assert [(r["outcome"], r["metadata"]["finished"], r["metadata"]["claimed"]) for r in rows] == [
+        ("failed", False, True)]
+
+    monkeypatch.setattr(templates, "update_one", write)
+    again = _add(client, hay_lbs=5)
+
+    assert again.status_code == 200, again.text
+    assert _meal(db)["hay_lbs"] == 5 and MARK not in _meal(db)
+    assert _template(db, "horse-1")["payload_defaults"]["hay_lbs"] == 5
+    assert rows[-1]["outcome"] == "success" and rows[-1]["metadata"]["finished"] is True
+
+    nothing = _add(client, hay_lbs=5)
+
+    assert nothing.status_code == 200 and len(rows) == 2   # a save that finds nothing left to do writes no row
+
+
+def test_another_amount_while_a_save_is_carrying_one_is_refused(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db(**{MARK: {"hay_lbs": 5}})
+    response = _add(_client(MANAGER, db), hay_lbs=6)
+    assert response.status_code == 409 and _message(response) == STALE
+    assert _meal(db)["hay_lbs"] is None and _meal(db)[MARK] == {"hay_lbs": 5}
+
+
+def test_a_feeding_a_person_changed_is_not_re_made_when_its_horse_keeps_its_own_amount(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    _template(db, "horse-1")["payload_defaults"]["hay_lbs"] = 7   # this horse's own amount
+    now = iso(now_utc())
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
+    for task in upcoming:
+        task["payload"]["hay_lbs"] = 7
+    upcoming[0]["payload"]["hay_lbs"] = 8   # changed on that feeding by a person
+    ids = sorted(t["id"] for t in upcoming)
+
+    assert _add(client, hay_lbs=5).status_code == 200
+
+    kept = {t["id"]: t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now}
+    assert sorted(kept) == ids and kept[upcoming[0]["id"]]["payload"]["hay_lbs"] == 8
+
+
+def test_a_horse_taken_off_the_feed_on_its_own_template_is_not_given_its_amount(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    _on(client, "horse-2")
+    _template(db, "horse-2")["payload_defaults"].update({"hay_type": None, "hay_lbs": None})
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["task_templates_updated"] == 1
+    assert _template(db, "horse-2")["payload_defaults"]["hay_lbs"] is None
+    assert _template(db, "horse-1")["payload_defaults"]["hay_lbs"] == 5
+
+
+def test_a_feeding_moved_on_its_own_takes_the_amount_where_it_is(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    now = iso(now_utc())
+    moved = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])[0]
+    moved.update({"occurrence_exception": True, "scheduled_at": "2099-01-01T15:30:00+00:00"})
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["moved_feedings_filled"] == 1
+    kept = next(t for t in db.tasks.rows if t["id"] == moved["id"])
+    assert kept["payload"]["hay_lbs"] == 5
+    assert (kept["scheduled_at"], kept["occurrence_exception"]) == ("2099-01-01T15:30:00+00:00", True)
+
+
+def test_a_horse_template_whose_description_changed_while_this_save_was_reading_is_not_overwritten(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    templates = db.task_templates
+    find = templates.find
+
+    def read_before_it_was_written(query=None, projection=None):
+        cursor = find(query, projection)
+        cursor.rows = [{**r, "description": "Timothy, amount not set"} for r in cursor.rows]
+        return cursor
+    _template(db, "horse-1")["description"] = "Feed in the round pen"   # written by a person after the read
+    monkeypatch.setattr(templates, "find", read_before_it_was_written)
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 409 and _message(response) == STALE
+    assert templates.rows[0]["description"] == "Feed in the round pen"
+    assert templates.rows[0]["payload_defaults"]["hay_lbs"] is None
+
+
+def test_a_horse_template_a_care_instruction_took_while_this_save_was_reading_is_not_changed(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    templates = db.task_templates
+    find = templates.find
+
+    def read_before_it_was_taken(query=None, projection=None):
+        cursor = find(query, projection)
+        cursor.rows = [{k: v for k, v in r.items() if k != "care_instruction_binding_id"} for r in cursor.rows]
+        return cursor
+    _template(db, "horse-1")["care_instruction_binding_id"] = "binding-1"   # bound after this save read it
+    _template(db, "horse-1")["active"] = False   # so the hold at the start, which reads active ones, lets it by
+    monkeypatch.setattr(templates, "find", read_before_it_was_taken)
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 409 and _message(response) == STALE
+    assert templates.rows[0]["payload_defaults"]["hay_lbs"] is None
+
+
+def test_a_switched_off_template_a_care_instruction_manages_is_left_as_it_is(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    care = {"id": "care-tpl", "tenant_id": "default", "barn_id": BARN, "category": "feed",
+            "feed_template_id": "meal-am", "feed_horse_id": "horse-2", "active": False,
+            "care_instruction_binding_id": "binding-1", "payload_defaults": {"hay_type": "Timothy", "hay_lbs": None},
+            "description": "Timothy, amount not set"}
+    db.task_templates.rows.append(dict(care))
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 200, response.text
+    assert next(t for t in db.task_templates.rows if t["id"] == "care-tpl") == care
+    assert _template(db, "horse-1")["payload_defaults"]["hay_lbs"] == 5
+
+
+def test_each_horse_template_it_fills_is_a_new_revision_when_revisions_are_kept(monkeypatch):
+    _no_audit(monkeypatch)
+    from core import care_recurrence
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    _template(db, "horse-1")["revision"] = 3
+    monkeypatch.setattr(care_recurrence, "enabled", lambda: True)
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 200, response.text
+    assert _template(db, "horse-1")["revision"] == 4

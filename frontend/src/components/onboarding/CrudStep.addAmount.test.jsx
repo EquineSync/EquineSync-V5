@@ -89,7 +89,7 @@ test.each([["0", "Hay (lbs) must be more than 0. Leave it blank if you don't kno
 test("a refusal shows the server's words and keeps the form, so the same amount can be saved again", async () => {
   rows = [MISSING_BOTH];
   api.put.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "care_assignment_held", message: A11 } } } });
-  api.put.mockRejectedValueOnce(new Error(""));
+  api.put.mockRejectedValueOnce(new Error("Network Error"));   // a transport message is never shown
   api.put.mockResolvedValueOnce({ data: { id: "f1" } });
   render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
   fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
@@ -99,6 +99,7 @@ test("a refusal shows the server's words and keeps the form, so the same amount 
   expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveValue("5");
   fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
   await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("That could not be saved. Try again."));
+  expect(screen.getByRole("alert")).not.toHaveTextContent("Network Error");
   fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith(SAVED));
   expect(api.put.mock.calls.map(call => call[1])).toEqual([{ hay_lbs: 5 }, { hay_lbs: 5 }, { hay_lbs: 5 }]);
@@ -120,4 +121,53 @@ test("other setup lists offer no Add Amount", async () => {
   render(<CrudStep kind="locations" onAnyChange={jest.fn()} />);
   await screen.findByText("stall · Stall 1");
   expect(screen.queryByText("Add Amount")).not.toBeInTheDocument();
+});
+
+test.each([["a server failure with no words", { message: "Request failed with status code 500", response: { status: 500, data: {} } }, "That could not be saved. Try again."],
+           ["a request the client never sent", Object.assign(new Error("Confirm the current signed-in session before continuing."), { notSent: true }), "Confirm the current signed-in session before continuing."]])(
+  "%s shows the app's words", async (_, failure, words) => {
+    rows = [MISSING_BOTH];
+    api.put.mockRejectedValueOnce(failure);
+    render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+    fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+    change("feed_templates-amount-hay_lbs", "5");
+    fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+  });
+
+test("a save that stopped part way opens with the amount it was carrying, so saving again finishes it", async () => {
+  rows = [{ ...MISSING_BOTH, grain_lbs: 3, amount_fill_pending: { hay_lbs: 5 } }];
+  api.put.mockResolvedValue({ data: { id: "f1" } });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveValue("5");
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(SAVED));
+  expect(api.put.mock.calls[0][1]).toEqual({ hay_lbs: 5 });
+});
+
+test("a second press while the amount is saving sends nothing more", async () => {
+  rows = [MISSING_BOTH];
+  let finish;
+  api.put.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  change("feed_templates-amount-hay_lbs", "5");
+  fireEvent.submit(screen.getByTestId("feed_templates-amount-form-f1"));
+  fireEvent.submit(screen.getByTestId("feed_templates-amount-form-f1"));
+  expect(api.put).toHaveBeenCalledTimes(1);
+  finish({ data: { id: "f1" } });
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(SAVED));
+  expect(api.put).toHaveBeenCalledTimes(1);
+});
+
+test("the form takes focus on its first field, names its meal, and Cancel gives focus back to Add Amount", async () => {
+  rows = [MISSING_BOTH];
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  const open = await screen.findByTestId("feed_templates-add-amount-f1");
+  expect(open).toHaveAccessibleDescription(/Timothy, amount not set/);
+  fireEvent.click(open);
+  await waitFor(() => expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveFocus());
+  fireEvent.click(screen.getByTestId("feed_templates-cancel-amount"));
+  await waitFor(() => expect(screen.getByTestId("feed_templates-add-amount-f1")).toHaveFocus());
 });
