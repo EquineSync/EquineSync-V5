@@ -1,0 +1,615 @@
+{
+  "head": "c4def601faaa3b4ffa82c68319179956fdf1e107",
+  "controls": [
+    {
+      "id": "C1-server-real",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "out = {k: v for k, v in row.items() if k not in (\"proposed_by\", \"decided_by\", \"by\", \"agreement_id\")}",
+      "new": "out = {k: v for k, v in row.items() if k not in (\"decided_by\", \"by\", \"agreement_id\")}",
+      "test": "fixture",
+      "what": "control: a real server fault (S1's)",
+      "expect": "caught"
+    },
+    {
+      "id": "C2-server-comment",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "        # Only a party's look records an end (and only the provider is left once owners sold).",
+      "new": "        # Only a party's look records an end (and only the provider is left once owners sold). (R006)",
+      "test": "fixture",
+      "what": "control: a server comment",
+      "expect": "passed"
+    },
+    {
+      "id": "C3-server-real-import",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "from __future__ import annotations\n",
+      "new": "from __future__ import annotations\nimport string as _unused_r006_c3  # noqa: F401\n",
+      "test": "fixture",
+      "what": "control: an import that exists",
+      "expect": "passed"
+    },
+    {
+      "id": "C4-server-broken-import",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "from __future__ import annotations\n",
+      "new": "from __future__ import annotations\nimport _equinesync_r006_no_such_module  # noqa: F401\n",
+      "test": "fixture",
+      "what": "control: an import that does not exist",
+      "expect": "not run"
+    },
+    {
+      "id": "C5-screen-real",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "{ accept: true, terms_hash: compared.terms_hash }",
+      "new": "{ accept: true }",
+      "test": "accept",
+      "what": "control: a real screen fault (J2's)",
+      "expect": "caught"
+    },
+    {
+      "id": "C6-screen-comment",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "  // The comparison of the open proposal: what the deciding side accepts is the terms_hash this read returns.",
+      "new": "  // The comparison of the open proposal: what the deciding side accepts is the terms_hash this read returns (R006).",
+      "test": "accept",
+      "what": "control: a screen comment",
+      "expect": "passed"
+    }
+  ],
+  "faults": [
+    {
+      "id": "S1_proposer_user_id_shown",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "out = {k: v for k, v in row.items() if k not in (\"proposed_by\", \"decided_by\", \"by\", \"agreement_id\")}",
+      "new": "out = {k: v for k, v in row.items() if k not in (\"decided_by\", \"by\", \"agreement_id\")}",
+      "test": "fixture",
+      "what": "a plan's versions keep the proposer's user id"
+    },
+    {
+      "id": "S2_owner_notice_link",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "summary, \"/me/service-plans\")",
+      "new": "summary, \"/me/plans\")",
+      "test": "links",
+      "what": "the owner's notice links to a path the app has no page for"
+    },
+    {
+      "id": "J1_accept_before_compare",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "disabled={busyAny || !compared || compared.terms_hash !== proposal.terms_hash}",
+      "new": "disabled={busyAny}",
+      "test": "accept_waits",
+      "what": "Accept is pressable before the comparison answers"
+    },
+    {
+      "id": "J2_accept_without_hash",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "{ accept: true, terms_hash: compared.terms_hash }",
+      "new": "{ accept: true }",
+      "test": "accept",
+      "what": "an accept is sent without the comparison's terms_hash"
+    },
+    {
+      "id": "J3_no_one_write_gate",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "    if (gate.current) return false;\n    gate.current = true;",
+      "new": "    gate.current = true;",
+      "test": "once",
+      "what": "a second press sends a second decision"
+    },
+    {
+      "id": "J4_lost_answer_not_reread",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "if (unsure || status === 404 || status === 409) load();",
+      "new": "if (status === 404 || status === 409) load();",
+      "test": "lost",
+      "what": "an answer that never came back leaves the plan unread"
+    },
+    {
+      "id": "J5_renewal_starts_on_term_end",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "plusDays(effectiveEnd, 1) > today ? plusDays(effectiveEnd, 1) : today",
+      "new": "effectiveEnd > today ? effectiveEnd : today",
+      "test": "renew",
+      "what": "a renewal starts on the term's last day"
+    },
+    {
+      "id": "J6_unchanged_one_day_longer",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "daysBetween(base.effective_from, base.ends_on) : 365",
+      "new": "daysBetween(base.effective_from, base.ends_on) + 1 : 365",
+      "test": "unchanged",
+      "what": "Renew Unchanged offers a term one day longer"
+    },
+    {
+      "id": "J7_end_sends_a_body",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "write(\"end\", \"/end\", {}, ",
+      "new": "write(\"end\", \"/end\", { choice: \"end_on_agreed_date\" }, ",
+      "test": "end",
+      "what": "End as Agreed sends more than the choice"
+    },
+    {
+      "id": "J8_past_pause_allowed",
+      "file": "frontend/src/features/servicePlans/PlanPauseForm.jsx",
+      "old": "if (today && form.starts_on < today)",
+      "new": "if (today && form.starts_on < \"0000-00-00\")",
+      "test": "pause_past",
+      "what": "a pause starting before today is sent"
+    },
+    {
+      "id": "J9_pause_accept_without_hash",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "{ accept: true, effects_hash: pausing.effects_hash }",
+      "new": "{ accept: true }",
+      "test": "pause_accept",
+      "what": "a pause is accepted without its effects_hash"
+    },
+    {
+      "id": "J10_return_on_first_day",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "{today > s.pause.starts_on && (",
+      "new": "{today >= s.pause.starts_on && (",
+      "test": "pause_accept",
+      "what": "Record Return is offered on the pause's first day"
+    },
+    {
+      "id": "J11_return_without_review",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "if (!review.trim()) {",
+      "new": "if (false) {",
+      "test": "return",
+      "what": "a return is sent without saying what was checked"
+    },
+    {
+      "id": "J12_sold_plan_has_actions",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "const ended = s.state === \"ended\";",
+      "new": "const ended = s.state === \"never\";",
+      "test": "sold",
+      "what": "a plan a sale ended offers things to do"
+    },
+    {
+      "id": "J13_declined_offer_reads_offered",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": "return pendingVersion(plan) ? \"offered\" : \"not_agreed\";",
+      "new": "return \"offered\";",
+      "test": "not_agreed",
+      "what": "a declined offer reads as Offered"
+    },
+    {
+      "id": "J14_own_proposal_counted",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": "(version && version.proposed_side !== side && ",
+      "new": "(version && ",
+      "test": "provider_list_waiting",
+      "what": "a reader's own proposal shows as waiting for them"
+    },
+    {
+      "id": "J15_list_waits_for_other_side",
+      "file": "frontend/src/features/servicePlans/ServicePlanList.jsx",
+      "old": "const waiting = waitsOn(plan, side);",
+      "new": "const waiting = waitsOn(plan, side === \"owner\" ? \"provider\" : \"owner\");",
+      "test": "owner_list",
+      "what": "the list marks what waits for the other side"
+    },
+    {
+      "id": "J16_horse_page_all_horses",
+      "file": "frontend/src/features/servicePlans/ServicePlanLinks.jsx",
+      "old": "(plan) => plan.subject_id === horseId",
+      "new": "(plan) => Boolean(plan.subject_id)",
+      "test": "horse_page",
+      "what": "a horse's page counts every horse's plans"
+    },
+    {
+      "id": "J17_offer_without_horse",
+      "file": "frontend/src/features/servicePlans/ServicePlanOffer.jsx",
+      "old": "{ horse_id: horseId, ...termsBody(form), operation_id",
+      "new": "{ ...termsBody(form), operation_id",
+      "test": "offer",
+      "what": "an offer is sent without its horse"
+    },
+    {
+      "id": "J18_offer_lost_answer_as_refusal",
+      "file": "frontend/src/features/servicePlans/ServicePlanOffer.jsx",
+      "old": "      if (uncertain(err)) {",
+      "new": "      if (false) {",
+      "test": "offer_lost",
+      "what": "a lost offer answer reads as a refusal and frees the form"
+    },
+    {
+      "id": "J19_setting_drops_range",
+      "file": "frontend/src/features/servicePlans/ServicePlanSettings.jsx",
+      "old": "{ offer_to_new_owners: on, new_owner_range_miles: settings.new_owner_range_miles }",
+      "new": "{ offer_to_new_owners: on }",
+      "test": "settings",
+      "what": "the setting is saved without the stored range"
+    },
+    {
+      "id": "S3_server_ignores_the_id",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "if operation_id:\n        plan.update({\"operation_id\"",
+      "new": "if False:\n        plan.update({\"operation_id\"",
+      "test": "retry",
+      "what": "the server stores no operation_id, so a repeat makes a second plan"
+    },
+    {
+      "id": "S4_repeat_audited_again",
+      "file": "backend/routes/provider_service_plans.py",
+      "old": "        if not plan.pop(\"replayed\", False):",
+      "new": "        plan.pop(\"replayed\", False)\n        if True:",
+      "test": "retry",
+      "what": "a repeat under the same operation_id is audited again"
+    },
+    {
+      "id": "S5_other_offer_under_same_id_replayed",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "        if earlier.get(\"operation_asked\") != asked:",
+      "new": "        if False:",
+      "test": "retry",
+      "what": "another offer under a used operation_id gets the earlier plan, not a refusal"
+    },
+    {
+      "id": "S6_sparse_not_partial_index",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "partialFilterExpression={\"operation_id\": {\"$type\": \"string\"}})",
+      "new": "sparse=True)",
+      "test": "refused_then_new",
+      "what": "a sparse index: two offers with no operation_id collide"
+    },
+    {
+      "id": "J21_new_id_on_uncertain_answer",
+      "file": "frontend/src/features/servicePlans/ServicePlanOffer.jsx",
+      "old": "        setPending(body);",
+      "new": "        setPending(null);",
+      "test": "offer_lost",
+      "what": "the screen makes a new operation_id after an uncertain answer"
+    },
+    {
+      "id": "J22_408_read_as_refusal",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": "[401, 408, 429].includes(status)",
+      "new": "[401, 429].includes(status)",
+      "test": "offer_408",
+      "what": "a 408 frees the form, so the resend gets a new id"
+    },
+    {
+      "id": "J23_429_read_as_refusal",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": "[401, 408, 429].includes(status)",
+      "new": "[401, 408].includes(status)",
+      "test": "offer_429",
+      "what": "a 429 frees the form, so the resend gets a new id"
+    },
+    {
+      "id": "J24_fields_not_locked",
+      "file": "frontend/src/features/servicePlans/ServicePlanOffer.jsx",
+      "old": "<fieldset disabled={Boolean(pending)}",
+      "new": "<fieldset disabled={false}",
+      "test": "offer_lost",
+      "what": "the fields stay open while the offer's answer is uncertain"
+    },
+    {
+      "id": "J25_refusal_keeps_the_id",
+      "file": "frontend/src/features/servicePlans/ServicePlanOffer.jsx",
+      "old": "      } else {\n        setPending(null);",
+      "new": "      } else {",
+      "test": "offer_refused",
+      "what": "a definite refusal keeps the old body and id held"
+    },
+    {
+      "id": "J26_check_again_rebuilds_the_body",
+      "file": "frontend/src/features/servicePlans/ServicePlanOffer.jsx",
+      "old": "    let body = pending;",
+      "new": "    let body = null;",
+      "test": "offer_lost",
+      "what": "Check Again builds a new body, with a new id, from the form"
+    },
+    {
+      "id": "J20_signed_out_read_as_refused",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "{failed === \"signedOut\" ? <SignInAgain testid=\"service-plan\" />",
+      "new": "{failed === \"never\" ? <SignInAgain testid=\"service-plan\" />",
+      "test": "read_401",
+      "what": "a signed-out read shows a refusal, not Sign In"
+    },
+    {
+      "id": "J27_offer_withdraw_says_agreed_terms_stay",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "isOffer ? \"Withdrawn. This plan won't start.\" : \"Withdrawn. The agreed terms stay as they are.\"",
+      "new": "\"Withdrawn. The agreed terms stay as they are.\"",
+      "test": "offer_withdraw",
+      "what": "a withdrawn first offer says agreed terms stay, though nothing was agreed"
+    },
+    {
+      "id": "J28_plan_page_408_read_as_refusal",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "const unsure = uncertain(err);",
+      "new": "const unsure = !err?.response || status >= 500;",
+      "test": "accept_408",
+      "what": "the plan page reads a 408 or 429 as a refusal and does not read the plan again"
+    },
+    {
+      "id": "J29_ended_plan_marked_waiting",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": "  if (plan?.status?.state === \"ended\") return false;\n  const version = pendingVersion(plan);",
+      "new": "  const version = pendingVersion(plan);",
+      "test": "provider_list_waiting",
+      "what": "an ended plan that still holds the other side's open pause shows as waiting"
+    },
+    {
+      "id": "J30_change_withdraw_says_wont_start",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "isOffer ? \"Withdrawn. This plan won't start.\" : \"Withdrawn. The agreed terms stay as they are.\"",
+      "new": "\"Withdrawn. This plan won't start.\"",
+      "test": "change_withdraw",
+      "what": "a withdrawn change says the plan won't start, though its agreed terms stay"
+    },
+    {
+      "id": "J31_plan_page_401_write_read_as_unclear",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "      if (status === 401) { setFailed(\"signedOut\"); setPlan(null); return false; }\n      const unsure",
+      "new": "      const unsure",
+      "test": "write_401",
+      "what": "a write answered 401 reads as unclear and the plan is read again, instead of asking to sign in again"
+    },
+    {
+      "id": "J32_way_in_shown_while_off",
+      "file": "frontend/src/features/servicePlans/ServicePlanLinks.jsx",
+      "old": ".catch(() => { if (current()) setPlans(null); });",
+      "new": ".catch(() => { if (current()) setPlans([]); });",
+      "test": "home_off",
+      "what": "Provider Home's button shows while service plans are off"
+    },
+    {
+      "id": "J33_return_form_left_open_after_reread",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "      if (!(data?.status?.pause && data.status.state !== \"ended\")) setOpen((was) => (was === \"return\" ? null : was));\n",
+      "new": "",
+      "test": "return_408",
+      "what": "after an unclear return whose plan has resumed, the form stays open: no line and no actions show"
+    },
+    {
+      "id": "J34_reread_closes_any_open_form",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "setOpen((was) => (was === \"return\" ? null : was));",
+      "new": "setOpen(null);",
+      "test": "pause_form_408",
+      "what": "a plan read again closes whatever form is open, so a pause proposal's form and its words vanish after an unclear answer"
+    },
+    {
+      "id": "J35_return_form_closed_while_pause_stands",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "if (!(data?.status?.pause && data.status.state !== \"ended\")) setOpen(",
+      "new": "setOpen(",
+      "test": "return_408_pause_stands",
+      "what": "Record Return closes on every read again, even while the pause still stands, losing its words and the review typed"
+    },
+    {
+      "id": "J36_return_form_left_open_on_ended_plan",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "if (!(data?.status?.pause && data.status.state !== \"ended\")) setOpen(",
+      "new": "if (!data?.status?.pause) setOpen(",
+      "test": "return_sold",
+      "what": "a Record Return refused because the horse was sold leaves the form open on a plan that has ended: the refusal never shows"
+    }
+  ],
+  "tests": {
+    "fixture": {
+      "runner": "pytest",
+      "file": "backend/tests/test_service_plan_screen_contract.py",
+      "name": "test_the_pages_fixture_is_what_the_routes_return"
+    },
+    "links": {
+      "runner": "pytest",
+      "file": "backend/tests/test_service_plan_screen_contract.py",
+      "name": "test_the_notice_links_are_the_pages_routes"
+    },
+    "accept": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "an offer the owner accepts it against the terms the comparison showed, and the page shows the plan as it now stands"
+    },
+    "accept_waits": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "an offer Accept waits for the comparison, and stays held when the comparison is of other terms"
+    },
+    "not_agreed": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "an offer a declined offer reads as Not Agreed on both sides, with nothing left to do"
+    },
+    "once": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a change to an agreed plan a decision is sent once, however often it is pressed"
+    },
+    "lost": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a change to an agreed plan a refusal says the server's words and reads the plan again; an answer that never came back is never sent again"
+    },
+    "renew": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "Ending soon the provider renews with changes: the form starts the day after the term ends and sends the body the route took"
+    },
+    "unchanged": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "Ending soon Renew Unchanged keeps the agreed terms and offers the same length of term again"
+    },
+    "end": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "Ending soon an agreed month-to-month continuation shows as scheduled; End as Agreed asks first, then sends nothing but the choice"
+    },
+    "pause_past": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a pause a pause that starts before today is refused here and nothing is sent"
+    },
+    "pause_accept": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a pause the provider reads what the pause does and accepts it as shown"
+    },
+    "return": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a pause after its first day either side records the return, saying what was checked"
+    },
+    "sold": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "reads a plan a sale ended offers nothing to do"
+    },
+    "read_401": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "reads a read answered 401 says so and shows no plan"
+    },
+    "owner_list": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanPages.test.jsx",
+      "name": "the lists an owner's list names each provider and marks what waits for the owner's decision"
+    },
+    "settings": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanPages.test.jsx",
+      "name": "the lists the after-a-sale setting sends what the route took and shows the stored answer"
+    },
+    "offer": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanPages.test.jsx",
+      "name": "Offer a Plan the form sends the body the route took, for a horse shared with this provider, and opens the new plan"
+    },
+    "offer_refused": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanPages.test.jsx",
+      "name": "Offer a Plan a refusal says the server's words and frees the form; the next offer goes with a new operation_id"
+    },
+    "offer_lost": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanPages.test.jsx",
+      "name": "Offer a Plan after no answer the fields stay as sent, and Check Again sends the same offer, operation_id included"
+    },
+    "offer_408": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanPages.test.jsx",
+      "name": "Offer a Plan after a 408 the fields stay as sent, and Check Again sends the same offer, operation_id included"
+    },
+    "offer_429": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanPages.test.jsx",
+      "name": "Offer a Plan after a 429 the fields stay as sent, and Check Again sends the same offer, operation_id included"
+    },
+    "retry": {
+      "runner": "pytest",
+      "file": "backend/tests/test_provider_service_plans.py",
+      "name": "test_an_offer_sent_again_under_its_operation_id_makes_one_plan_and_one_notice"
+    },
+    "refused_then_new": {
+      "runner": "pytest",
+      "file": "backend/tests/test_provider_service_plans.py",
+      "name": "test_a_refused_offer_makes_nothing_and_a_new_operation_id_offers_afresh"
+    },
+    "horse_page": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanPages.test.jsx",
+      "name": "the ways in the owner's horse page shows that horse's plans only, and nothing while plans are off"
+    },
+    "provider_list_waiting": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanPages.test.jsx",
+      "name": "the lists the provider's list marks only what waits for the provider: not its own proposal, nor a plan that ended"
+    },
+    "offer_withdraw": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "an offer the provider sees its own offer waiting, can withdraw it, and is never offered Accept"
+    },
+    "accept_408": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a change to an agreed plan an accept answered by a timeout or a rate limit reads the plan again, and neither is shown as a refusal"
+    },
+    "change_withdraw": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a change to an agreed plan the provider withdraws its own proposed change, and the agreed terms stay"
+    },
+    "write_401": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a change to an agreed plan a write answered 401 asks to sign in again: it is not read as unclear, and nothing is read again"
+    },
+    "home_off": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanPages.test.jsx",
+      "name": "the ways in Provider Home's button opens the provider's plans, and stays away while plans are off"
+    },
+    "return_408": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a pause a return answered by a timeout reads the plan again; once it has resumed, the page says so and its actions are back"
+    },
+    "pause_form_408": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a pause a pause proposal answered by a timeout keeps its form open while the plan is read again"
+    },
+    "return_408_pause_stands": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a pause a return answered by a timeout, while the plan read again still holds the pause, keeps the form, its words and the review typed"
+    },
+    "return_sold": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a pause a return refused because the horse was sold reads the plan again; the plan has ended, so the form closes and the refusal shows"
+    }
+  },
+  "jest_files": [
+    "src/features/servicePlans/ServicePlanDetail.test.jsx",
+    "src/features/servicePlans/ServicePlanPages.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.clientRequests.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.directory.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.documentHandoffs.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.documentRemoval.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.handovers.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.payoutRead.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.planLink.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.readStates.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.signedOut.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.storedFacts.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.updatedClock.test.jsx",
+    "src/features/dashboards/ServiceProviderDashboard.visitPrep.test.jsx",
+    "src/pages/OwnerCareLedger.activity.test.jsx",
+    "src/pages/OwnerCareLedger.careState.test.jsx",
+    "src/pages/OwnerCareLedger.changeRequests.test.jsx",
+    "src/pages/OwnerCareLedger.deletedSender.test.jsx",
+    "src/pages/OwnerCareLedger.documentHandoffs.test.jsx",
+    "src/pages/OwnerCareLedger.entry.test.jsx",
+    "src/pages/OwnerCareLedger.handover.test.jsx",
+    "src/pages/OwnerCareLedger.passport.test.jsx",
+    "src/pages/OwnerCareLedger.programUpdates.test.jsx",
+    "src/pages/OwnerCareLedger.providerServices.test.jsx",
+    "src/pages/OwnerCareLedger.relationshipsShare.test.jsx",
+    "src/pages/OwnerCareLedger.training.test.jsx",
+    "src/pages/OwnerCareLedger.trainingWeek.test.jsx",
+    "src/pages/OwnerCareLedger.visibility.test.jsx",
+    "src/pages/OwnerCareLedger.visitPrep.test.jsx",
+    "src/components/CareHomeLink.test.jsx",
+    "src/components/FeatureHomeTitle.test.jsx",
+    "src/pages/OwnerPurposeNavigation.test.jsx",
+    "src/App.horseShell.test.jsx"
+  ],
+  "pytest_files": [
+    "backend/tests/test_service_plan_screen_contract.py",
+    "backend/tests/test_provider_service_plans.py",
+    "backend/tests/test_agreement_lifecycle.py",
+    "backend/tests/test_service_plan_invoices.py"
+  ]
+}
