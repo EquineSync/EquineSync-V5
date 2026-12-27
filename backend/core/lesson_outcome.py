@@ -28,11 +28,26 @@ def booking(row: Dict[str, Any]) -> str:
     return "completed" if row.get("completed") else "scheduled"
 
 
-def attendance(row: Dict[str, Any]) -> str:
+def current_actuals(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The latest actuals record for the lesson's current start ({} if none): a move doesn't clear the stored fields."""
     current = [entry for entry in row.get("actuals_history") or []
                if isinstance(entry, dict) and entry.get("lesson_start_time") == row.get("start_time")]
-    value = current[-1].get("attendance") if current else None
+    return current[-1] if current else {}
+
+
+# Attendance that means the rider didn't ride the lesson.
+NOT_RIDDEN_ATTENDANCE = ("no_show", "late_cancel")
+
+
+def attendance(row: Dict[str, Any]) -> str:
+    value = current_actuals(row).get("attendance")
     return value if value in ATTENDANCE else "not_recorded"
+
+
+def ridden_horse(row: Dict[str, Any]) -> Optional[str]:
+    """The lesson's horse: the one recorded as used for its current start, else the substitute, else the planned one.
+    None while no horse is chosen (a new group booking has none)."""
+    return current_actuals(row).get("actual_horse_id") or row.get("substitute_horse_id") or row.get("horse_id") or None
 
 
 def notice(row: Dict[str, Any]) -> str:
