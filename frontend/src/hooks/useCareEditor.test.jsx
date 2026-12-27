@@ -141,7 +141,7 @@ test("only explicit repair completes the original saved inbox batch and then rea
   api.get.mockImplementation(path=>Promise.resolve({data:path.endsWith("/local-notices")?{available:true,count:2}:path.includes("editor-commands")?{adapter:"care_editor_access_report",action:"create",request_id:"saved-access-notices",state:"completed",result:{id:"report",status:"open"}}:{source_version:"current-report"}}));
   api.post.mockResolvedValue({data:{ok:true}});
   render(<AccessNoticeHarness/>);restoreAccessNotice();
-  const button=await screen.findByRole("button",{name:"Complete saved inbox notices"});
+  const button=await screen.findByRole("button",{name:"Complete Saved Inbox Notices"});
   expect(api.post).not.toHaveBeenCalled();expect(screen.getByText(/does not repeat the access change/)).toBeInTheDocument();
   fireEvent.click(button);fireEvent.click(button);await screen.findByText("resolved");
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -152,7 +152,7 @@ test("a cancelled transfer's saved notices can be completed too: the other owner
   api.get.mockImplementation(path=>Promise.resolve({data:path.endsWith("/local-notices")?{available:true,count:1}:{}}));
   render(<AccessNoticeHarness name="access_ledger"/>);
   act(()=>options.onRestore({form:{details:"private unsent concern"},baseVersion:"old-report-source",pendingCreate:{request_id:"saved-cancel-notices",action:"cancel_removal",state:"unknown"}}));
-  expect(await screen.findByRole("button",{name:"Complete saved inbox notices"})).toBeInTheDocument();
+  expect(await screen.findByRole("button",{name:"Complete Saved Inbox Notices"})).toBeInTheDocument();
 });
 test("a late saved-notice eligibility response cannot expose a repair button for another actor",async()=>{
   let resolve;
@@ -160,14 +160,14 @@ test("a late saved-notice eligibility response cannot expose a repair button for
   const view=render(<AccessNoticeHarness/>);restoreAccessNotice();await waitFor(()=>expect(resolve).toBeDefined());
   mockUser={id:"different",role:"barn_manager",barn_id:"barn"};view.rerender(<AccessNoticeHarness/>);
   await act(async()=>resolve({data:{available:true,count:2}}));
-  expect(screen.queryByRole("button",{name:"Complete saved inbox notices"})).not.toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button",{name:"Complete Saved Inbox Notices"})).not.toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
 });
 test("a late saved-notice repair cannot consume the old receipt in another actor context",async()=>{
   let resolve;
   api.get.mockImplementation(path=>Promise.resolve({data:path.endsWith("/local-notices")?{available:true,count:2}:{source_version:"current-report"}}));
   api.post.mockImplementation(()=>new Promise(r=>{resolve=r;}));
   const view=render(<AccessNoticeHarness/>);restoreAccessNotice();
-  fireEvent.click(await screen.findByRole("button",{name:"Complete saved inbox notices"}));await waitFor(()=>expect(resolve).toBeDefined());
+  fireEvent.click(await screen.findByRole("button",{name:"Complete Saved Inbox Notices"}));await waitFor(()=>expect(resolve).toBeDefined());
   mockUser={id:"different",role:"barn_manager",barn_id:"barn"};view.rerender(<AccessNoticeHarness/>);
   await act(async()=>resolve({data:{ok:true}}));
   expect(api.get.mock.calls.some(([path])=>path.endsWith("/saved-access-notices"))).toBe(false);

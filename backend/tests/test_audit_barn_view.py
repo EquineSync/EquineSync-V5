@@ -22,6 +22,7 @@ import test_provider_dormancy as dorm
 import test_provider_service_menu as sm
 import test_provider_visit_requests as vq
 import test_provider_word_sharing as ws
+from core import audit
 from core import audit_barn_view as view
 from core.auth import create_token
 from core.provider_dormancy import DORMANCY_REASONS, GUARDIAN_REVOKE_REASON, OWNER_REVOKE_REASON
@@ -99,8 +100,8 @@ def _pinned(rows, expected):
 
 # ---- dormancy: the minor's guardian ends a dormant vet ---------------------------------------------------------------
 
+# The pass itself runs on a platform route, so its row is filed with the platform and is not among them.
 DORMANCY = {
-    "provider_dormancy.pass": ({"ended", "entered", "error", "owners_told"}, None),
     "provider_dormancy.owner_revoked": ({"assignment_ids", "assignments_ended", "horse_ids", "ledger_grants_ended"},
                                         None),
     # 21i: the guardian's stated reason, as written.
@@ -126,6 +127,8 @@ def test_dormancy_barn_readers_read_the_guardians_reason_and_no_minor_and_platfo
         # Known limit (H1): the guardian's rows name them, as the barn's own rider records already would.
         for action in ("provider_dormancy.owner_revoked", "ledger_grant.revoked"):
             assert (rows[action]["actor_user_id"], rows[action]["actor_role"]) == (dorm.GUARD, "parent"), action
+    assert [row["barn_id"] for row in db.audit_log.find({"action": "provider_dormancy.pass"})] == [
+        audit.PLATFORM_AUDIT_BARN_ID]
     for uid in PLATFORM_READERS:
         rows = _served(client, uid, dorm.BARN)
         assert rows["ledger_grant.revoked"]["metadata"]["reason"] == GUARDIAN_REVOKE_REASON, uid

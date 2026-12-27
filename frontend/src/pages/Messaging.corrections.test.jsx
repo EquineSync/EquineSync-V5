@@ -42,8 +42,8 @@ test("a corrected message says so in text and shows the original on request", as
   const lineage = screen.getByTestId("message-lineage-m1");
   expect(lineage).toHaveTextContent("Corrected at 2026-10-27T10:00 · version 2");
   expect(screen.queryByText("Lesson moves to 10am.")).not.toBeInTheDocument();
-  fireEvent.click(within(lineage).getByRole("button", { name: "Show original" }));
-  expect(within(lineage).getByRole("button", { name: "Hide earlier versions" })).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(within(lineage).getByRole("button", { name: "Show Original" }));
+  expect(within(lineage).getByRole("button", { name: "Hide Earlier Versions" })).toHaveAttribute("aria-expanded", "true");
   expect(within(lineage).getByText("Lesson moves to 10am.")).toBeInTheDocument();
   expect(within(lineage).getByText("Original · at 2026-10-27T09:00")).toBeInTheDocument();
   expect(screen.getByTestId("message-read-by-m1")).toHaveTextContent("Acknowledged by Owner (an earlier version)");
@@ -89,7 +89,7 @@ test("the author corrects only where the server offers it, with the expected ver
   expect(screen.queryByTestId("message-correct-m3")).not.toBeInTheDocument();
   fireEvent.click(screen.getByTestId("message-correct-m1"));
   const form = screen.getByTestId("message-correction-form-m1");
-  const save = within(form).getByRole("button", { name: "Save correction" });
+  const save = within(form).getByRole("button", { name: "Save Correction" });
   expect(save).toBeDisabled();
   fireEvent.change(within(form).getByLabelText("Corrected message"), { target: { value: "Lesson moves to 11:30am." } });
   fireEvent.change(within(form).getByLabelText(/Reason/), { target: { value: " Typo " } });
@@ -108,12 +108,12 @@ test("a refused correction keeps the editor open with the server's reason", asyn
   const form = screen.getByTestId("message-correction-form-m1");
   fireEvent.change(within(form).getByLabelText("Corrected message"), { target: { value: "New wording." } });
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "RECIPIENTS_CHANGED", message: "Send a new message instead." } } } });
-  await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "Save correction" })); });
+  await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "Save Correction" })); });
   expect(within(form).getByRole("alert")).toHaveTextContent("Send a new message instead.");
   expect(api.get).toHaveBeenCalledTimes(2);
   expect(api.post.mock.calls[0][1]).toEqual({ body: "New wording.", expected_version: 1, request_id: "req-2-0000" });
   // A retry of the same wording reuses the request id, so a lost reply cannot save twice.
-  await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "Save correction" })); });
+  await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "Save Correction" })); });
   expect(api.post.mock.calls[1][1].request_id).toBe("req-2-0000");
   fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
   expect(screen.queryByTestId("message-correction-form-m1")).not.toBeInTheDocument();
@@ -126,6 +126,6 @@ test("the editor opens where crypto.randomUUID is missing", async () => {
   const form = screen.getByTestId("message-correction-form-m1");
   fireEvent.change(within(form).getByLabelText("Corrected message"), { target: { value: "New wording." } });
   api.post.mockResolvedValue({ data: {} });
-  await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "Save correction" })); });
+  await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "Save Correction" })); });
   expect(api.post.mock.calls[0][1].request_id).toMatch(/^correction-\d+-[a-z0-9]+$/);
 });

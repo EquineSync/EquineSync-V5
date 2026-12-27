@@ -136,7 +136,7 @@ export default function CalendarImportPreview({ preview, busy, onConfirm, source
   };
   const numPages = Math.ceil(rows.length / PER_PAGE);
   return <div className="mt-4 space-y-3">
-    <h3 className="font-display text-xl">Review calendar events</h3>
+    <h3 className="font-display text-xl">Review Calendar Events</h3>
     <p className="text-sm text-equine-inkMuted">Select the one-off lessons and past training sessions to import.</p>
     {(preview.problems || []).map((problem, i) => <p key={i} className="text-sm">{problem}</p>)}
     {rows.length === 0 && <p>No events to review.</p>}
@@ -176,13 +176,13 @@ export default function CalendarImportPreview({ preview, busy, onConfirm, source
       })}
     </ul>
     {numPages > 1 && <div className="flex flex-wrap items-center gap-2">
-      <button type="button" className="btn-secondary" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous events</button>
+      <button type="button" className="btn-secondary" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous Events</button>
       <span>Page {page + 1} of {numPages}</span>
-      <button type="button" className="btn-secondary" disabled={page + 1 >= numPages} onClick={() => setPage(page + 1)}>Next events</button>
+      <button type="button" className="btn-secondary" disabled={page + 1 >= numPages} onClick={() => setPage(page + 1)}>Next Events</button>
     </div>}
     <div className="flex flex-wrap items-center gap-3">
       <button type="button" className="btn-primary" disabled={!selected.length || busy}
-        onClick={confirm}>Confirm import</button>
+        onClick={confirm}>Confirm Import</button>
       <span className="text-sm">{selected.length} selected{sourceLabel && ` from ${sourceLabel}`}</span>
     </div>
   </div>;

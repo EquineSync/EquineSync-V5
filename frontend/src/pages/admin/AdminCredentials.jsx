@@ -50,7 +50,7 @@ const CHECKED = ["verify", "reinstate"];   // these record the manual check agai
 // The lead, 15 Nov 2026: a super admin may reopen a final decline, with a reason of at least this many characters.
 const REOPEN_REASON_MIN = 10;
 const EMPTY = { action: null, source: "", authority_status_seen: "", identity_match: false, expires_at: "", no_expiry_confirmed: false, restrictions: "", evidence_note: "", reason: "" };
-const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-white px-3 py-2 text-[14px] text-equinesync-graphite";
+const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-equine-surface px-3 py-2 text-[14px] text-equinesync-graphite";
 const LABEL = "block text-[14px] text-equinesync-graphite/70";
 
 const detailOf = (error, fallback) => {
@@ -202,7 +202,7 @@ function Review({ id, onChanged }) {
         </p>
       )}
       {row.answer && (
-        <div className="rounded-lg border border-equinesync-graphite/15 bg-white p-3" data-testid="admin-credential-answer">
+        <div className="rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-3" data-testid="admin-credential-answer">
           <div className="text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/75">The provider's answer to a decline{row.answer.at ? `, ${fmtDate(row.answer.at)}` : ""}</div>
           <p className="text-[14px] text-equinesync-graphite break-words whitespace-pre-wrap mt-1">{row.answer.evidence}</p>
           {row.answer.source && <p className="text-[14px] text-equinesync-graphite/75 break-words mt-1">Where to check: {row.answer.source}</p>}
@@ -237,7 +237,7 @@ function Review({ id, onChanged }) {
             <textarea className={FIELD} rows={2} maxLength={1000} value={reopenReason} onChange={(event) => setReopenReason(event.target.value)} />
           </label>
           <button type="submit" disabled={reopenReason.trim().length < REOPEN_REASON_MIN || busy} data-testid="admin-credential-reopen-save"
-            className="px-4 py-2 rounded-lg text-[14px] bg-equinesync-graphite text-equinesync-frost disabled:opacity-50">
+            className="px-4 py-2 rounded-lg text-[14px] bg-equinesync-action text-equinesync-onAction disabled:opacity-50">
             {busy ? "Saving..." : "Reopen"}
           </button>
         </form>
@@ -247,7 +247,7 @@ function Review({ id, onChanged }) {
           {actions.map((action) => (
             <button key={action} type="button" data-testid={`admin-credential-action-${action}`}
               onClick={() => choose(action)}
-              className={`px-3 py-1.5 rounded-lg text-[14px] border ${form.action === action ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-white text-equinesync-graphite border-equinesync-graphite/20"}`}>
+              className={`px-3 py-1.5 rounded-lg text-[14px] border ${form.action === action ? "bg-equinesync-action text-equinesync-onAction border-equinesync-action" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
               {ACTION_LABEL[action]}
             </button>
           ))}
@@ -288,7 +288,7 @@ function Review({ id, onChanged }) {
             </label>
           )}
           <button type="submit" disabled={!ready(form) || busy} data-testid="admin-credential-save"
-            className="px-4 py-2 rounded-lg text-[14px] bg-equinesync-graphite text-equinesync-frost disabled:opacity-50">
+            className="px-4 py-2 rounded-lg text-[14px] bg-equinesync-action text-equinesync-onAction disabled:opacity-50">
             {busy ? "Saving..." : "Save"}
           </button>
         </form>
@@ -334,12 +334,12 @@ export default function AdminCredentials() {
         </p>
       </div>
       {off && (
-        <div className="rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80" data-testid="admin-credentials-off">
+        <div className="rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80" data-testid="admin-credentials-off">
           Credential review isn't switched on in this environment.
         </div>
       )}
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80" data-testid="admin-credentials-error">
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80" data-testid="admin-credentials-error">
           {err}
         </div>
       )}
@@ -351,7 +351,7 @@ export default function AdminCredentials() {
               {FILTERS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
-          <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+          <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
             {items && items.length === 0 && (
               <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-credentials-empty">Nothing here.</div>
             )}

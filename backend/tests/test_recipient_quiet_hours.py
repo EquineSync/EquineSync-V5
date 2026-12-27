@@ -386,6 +386,36 @@ def test_a_recipient_who_turns_email_off_while_deferred_is_closed_not_left_waiti
     _scenario(check)
 
 
+
+@pytest.mark.parametrize("lost", [
+    pytest.param({"account_status": "suspended"}, id="suspended"),
+    pytest.param({"disabled": True}, id="account_ended"),
+    pytest.param({"role": "rider"}, id="no_longer_staff"),
+    pytest.param({"barn_id": "barn_elsewhere"}, id="left_the_barn"),
+])
+def test_a_recipient_who_loses_access_while_an_ordinary_task_notice_waits_is_closed_not_sent(monkeypatch, clock, lost):
+    # FF-29-R004 C3: an ordinary (routine) task notice held for quiet hours is sent only to those who still have
+    # access when the hold ends. The audience is resolved again then; one who lost it is closed, not mailed.
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, tag, sent):
+        await _own(db, f"night_{tag}")
+        ev = _event(tag)
+        await db.task_events.insert_one(dict(ev))
+        await N.drain_once(db)
+        night = await _delivery(db, ev, f"night_{tag}")
+        assert sent == [f"day_{tag}"] and (night["state"], night["classification"]) == (N.EMAIL_DEFERRED, "routine")
+        await db.users.update_one({"id": f"night_{tag}"}, {"$set": lost})
+        clock["now"] = datetime(2026, 10, 28, 6, 1, tzinfo=timezone.utc)
+        await N.drain_once(db)
+        await N.drain_once(db)
+        assert sent == [f"day_{tag}"]
+        night = await _delivery(db, ev, f"night_{tag}")
+        assert (night["state"], night["closed_reason"]) == (N.EMAIL_NOT_SENT, "no_longer_a_recipient")
+        assert night["window"]["until"] == "2026-10-28T06:00:00+00:00"   # the deferral evidence stays
+        assert (await db.task_events.find_one({"id": ev["id"]}, {"_id": 0}))["dispatched_at"]
+    _scenario(check)
+
 def test_errors_before_a_deferral_do_not_count_against_the_passes_after_it(monkeypatch, clock):
     monkeypatch.setenv("COMMS_FEATURES", ON)
 

@@ -1,5 +1,5 @@
 // FF-07-R009 with the lead's L1 (22 Nov): the existing reviewed share is "Share Passport", and its last button says
-// "Share with [recipient]" (founder 13a, 2026-11-09T01:54:27Z), after the person has seen what that person receives.
+// "Share With [recipient]" (founder 13a, 2026-11-09T01:54:27Z), after the person has seen what that person receives.
 // A page may open it straight away (a Share Passport link), and is told whether this person can share at all.
 import React from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
@@ -46,7 +46,7 @@ test("the reviewed share is offered as Share Passport, and its last button names
   expect(screen.getByTestId("ledger-grant-review")).toHaveTextContent("Review");
   await userEvent.click(screen.getByTestId("ledger-grant-review"));
   await screen.findByTestId("ledger-share-review");
-  expect(screen.getByTestId("ledger-grant-submit")).toHaveTextContent("Share with Vic");
+  expect(screen.getByTestId("ledger-grant-submit")).toHaveTextContent("Share With Vic");
 });
 
 test("someone with no account yet is named by the email it goes to", async () => {
@@ -56,7 +56,7 @@ test("someone with no account yet is named by the email it goes to", async () =>
   await userEvent.type(screen.getByTestId("ledger-grant-target"), "dr.lee@example.test");
   await userEvent.type(screen.getByTestId("ledger-grant-purpose"), "Pre-purchase exam");
   await userEvent.click(screen.getByTestId("ledger-grant-review"));
-  expect(await screen.findByTestId("ledger-grant-submit")).toHaveTextContent("Share with dr.lee@example.test");
+  expect(await screen.findByTestId("ledger-grant-submit")).toHaveTextContent("Share With dr.lee@example.test");
 });
 
 test("a Share Passport link opens the share straight away, for someone who can share, and the page is told so", async () => {
@@ -167,13 +167,13 @@ test("someone who can read the access but not share, sent to the share, is told 
   expect(screen.queryByTestId("horse-ledger-share-unavailable")).toBeNull();
 });
 
-test("a failed first read is a landing target of its own, and Try again opens the share and says so", async () => {
+test("a failed first read is a landing target of its own, and Try Again opens the share and says so", async () => {
   api.get.mockRejectedValueOnce({ response: { status: 503 } }).mockResolvedValue({ data: OWNER_READ });
   const target = jest.fn();
   render(<HorseLedgerAccessPanel horseId="h1" startShare="nav-1" showFailure onShareTarget={target} />);
   expect(await screen.findByTestId("horse-ledger-access-failed")).toHaveAttribute("id", "share-passport");
   await waitFor(() => expect(target).toHaveBeenLastCalledWith("failed"));
-  await userEvent.click(screen.getByText("Try again"));
+  await userEvent.click(screen.getByText("Try Again"));
   expect(await screen.findByTestId("ledger-grant-form")).toHaveAttribute("id", "share-passport");
   await waitFor(() => expect(target).toHaveBeenLastCalledWith("share"));
 });
@@ -191,9 +191,9 @@ test("a re-read that fails after a save tells the page this person can't share f
   render(<HorseLedgerAccessPanel horseId="h1" onCanShare={canShare} />);
   await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(true));
   await userEvent.selectOptions(await screen.findByTestId("horse-listing-select"), "for_sale");
-  await userEvent.click(screen.getByText("Save listing"));   // saved; the read after it fails
+  await userEvent.click(screen.getByText("Save Listing"));   // saved; the read after it fails
   await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(false));
   expect(screen.getByTestId("ledger-grant-open")).toBeInTheDocument();   // the list on screen stays, as before
-  await userEvent.click(screen.getByText("Save listing"));   // saved again; this read comes back
+  await userEvent.click(screen.getByText("Save Listing"));   // saved again; this read comes back
   await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(true));
 });

@@ -116,12 +116,12 @@ test("a configured area with no as-of time is unknown, never green", async () =>
   expect(document.querySelector("[data-tone='success']")).toBeNull();
 });
 
-test("a refused read says readiness isn't available, with no states and no Try again", async () => {
+test("a refused read says readiness isn't available, with no states and no Try Again", async () => {
   api.get.mockRejectedValue({ response: { status: 403 } });
   render(<FacilityReadinessPanel progress={{}} steps={[]} />);
   await settle();
   expect(screen.getByTestId("facility-readiness-panel-refused")).toHaveTextContent("Readiness isn't available to you.");
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
   expect(screen.queryByText(/could not be checked/i)).toBeNull();
   expect(document.querySelector("[data-tone='success']")).toBeNull();
   // No tiles at all: an empty tile would read as an area with nothing to say.
@@ -186,7 +186,7 @@ test("while the read is out each area says it is checking, with no state", async
   expect(document.querySelector("[data-tone='success']")).toBeNull();
 });
 
-test("a failed read makes every area unknown with the time it was tried, and Try again reads again", async () => {
+test("a failed read makes every area unknown with the time it was tried, and Try Again reads again", async () => {
   api.get.mockRejectedValueOnce({ response: { status: 500 } }).mockResolvedValue({ data: payload() });
   render(<FacilityReadinessPanel progress={{}} steps={[]} />);
   await settle();
@@ -196,7 +196,7 @@ test("a failed read makes every area unknown with the time it was tried, and Try
   }
   expect(tile("horses")).toHaveTextContent("The count could not be read");
   expect(document.querySelector("[data-tone='success']")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
   await settle();
   expect(pillOf(tile("billing"))).toHaveTextContent("Configured");
 });

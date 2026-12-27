@@ -69,6 +69,9 @@ ACKNOWLEDGEMENT_RECEIPTS = "acknowledgement_receipts"
 # FF-30-R009 PR A (#1701 item 19): a signed agreement changes only through an amendment the signer approves, which makes
 # a new draft for signature. See core/agreement_amendments.py.
 AGREEMENT_AMENDMENTS = "agreement_amendments"
+# Phone notifications PR 1 (#1701, the lead's answers 8021908937): safety, welfare and emergency notices, and same-day
+# changes the reader keeps on, reach their phone as a generic push. See core/phone_notifications.py.
+PHONE_NOTIFICATIONS = "phone_notifications"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

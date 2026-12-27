@@ -346,6 +346,7 @@ async def staff_read(db, user, root_id):
     recheck = attachment_scan.recheck_enabled()
     held = await attachment_scan.withheld_ids(db, [item.get('id') for item in source['_assets']]) if recheck else set()
     labels = {row['id']: inbox.safe_name(row.get('full_name')) for row in source['_people']}
+    from core import directory_shares  # call time: harnesses stub core modules
     for row in [root, *source['_children']]:
         if (not inbox.ordinary(row) or inbox.audience(row) != people
                 or any(row.get(key) for key in ('horse_id', 'student_profile_id', 'student_profile_ids', 'program_id', 'provider_user_id'))):
@@ -368,7 +369,7 @@ async def staff_read(db, user, root_id):
                 continue
             if recheck and item['id'] in shown:
                 continue
-            if recheck and (item['id'] in held or attachment_scan.withheld(item)):   # a placeholder, no filename
+            if recheck and (item['id'] in held or attachment_scan.withheld(item)):   # a placeholder, never its own name
                 assets.append(attachment_scan.placeholder(item))
                 shown.add(item['id'])
             elif (attachment_scan.readable(item) and isinstance(item.get('filename'), str)
@@ -380,6 +381,9 @@ async def staff_read(db, user, root_id):
                 'subject': inbox.text(row['subject']), 'body': inbox.text(row['body']), 'created_at': row['created_at'], 'state': 'stored', 'attachments': assets}
         if row is not root:
             item['parent_message_id'] = row['inbox_parent_id']
+        shared = await directory_shares.card_for(db, row)   # FF-27 D5 (switched): the listing it shares, as shown now
+        if shared:
+            item[directory_shares.CARD] = shared
         correction = inbox.correction_lineage(row)
         if correction:
             item['correction'] = correction

@@ -30,10 +30,10 @@ test("a retried save reuses its request id and a refusal is shown", async () => 
   api.post.mockRejectedValueOnce({}).mockRejectedValueOnce({ response: { status: 409, data: { detail: { message: "An arena with that name already exists." } } } });
   render(<ArenaResourcesCard board={board} canManage onSaved={onSaved} />);
   fireEvent.change(screen.getByLabelText("Arena"), { target: { value: "Indoor" } });
-  fireEvent.click(screen.getByText("Save arena"));
+  fireEvent.click(screen.getByText("Save Arena"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   await screen.findByRole("alert");
-  fireEvent.click(screen.getByText("Save arena"));
+  fireEvent.click(screen.getByText("Save Arena"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].request_id).toBe(api.post.mock.calls[0][1].request_id);
   expect(await screen.findByRole("alert")).toHaveTextContent("already exists");

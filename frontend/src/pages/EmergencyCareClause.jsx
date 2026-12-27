@@ -14,12 +14,12 @@ import {
 } from "../lib/emergencyCareClause";
 import { fmtDate } from "../lib/api";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[15px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-[15px]";
 const PREVIEW_WAIT_MS = 400;
 
 function Paragraphs({ title, paragraphs, testid }) {
   return (
-    <div className="space-y-3 text-[15px] leading-relaxed text-equine-ivory" data-testid={testid}>
+    <div className="space-y-3 text-[15px] leading-relaxed text-equine-ink" data-testid={testid}>
       <div className="font-display text-xl">{title}</div>
       {paragraphs.map((p, i) => <p key={i}>{p}</p>)}
     </div>
@@ -93,7 +93,7 @@ export default function EmergencyCareClause() {
     <div className="max-w-4xl mx-auto">{header}
       <Card data-testid="emergency-care-clause-failed">
         <p role="alert" className="text-[15px] text-equine-clay">The clause could not be loaded. Check your connection and try again.</p>
-        <button type="button" className="btn-secondary text-sm !py-2 !px-3 mt-3" onClick={() => { setState("loading"); load(); }}>Try again</button>
+        <button type="button" className="btn-secondary text-sm !py-2 !px-3 mt-3" onClick={() => { setState("loading"); load(); }}>Try Again</button>
       </Card>
     </div>
   );
@@ -108,7 +108,7 @@ export default function EmergencyCareClause() {
           {mine.approvals.length === 0 ? (
             <p className="text-[15px] text-equine-inkMuted" data-testid="emergency-care-clause-approvals-none">No client has approved this version yet.</p>
           ) : (
-            <ul className="text-[15px] text-equine-ivory space-y-0.5" data-testid="emergency-care-clause-approvals">
+            <ul className="text-[15px] text-equine-ink space-y-0.5" data-testid="emergency-care-clause-approvals">
               {mine.approvals.map((a) => (
                 <li key={a.user_id}>
                   {a.on_behalf ? `${a.approved_by_name || "A guardian"} approved it for ${a.user_name || "their child"}`
@@ -124,14 +124,14 @@ export default function EmergencyCareClause() {
         <Card className="mb-6" data-testid="emergency-care-clause-stale">
           <p role="alert" className="text-[15px] text-equine-clay">{stale.message}</p>
           <button type="button" className="btn-secondary text-sm !py-2 !px-3 mt-3" onClick={load}>
-            {stale.code === "clause_party_changed" ? "Reload" : "Load the current version"}
+            {stale.code === "clause_party_changed" ? "Reload" : "Load the Current Version"}
           </button>
         </Card>
       )}
 
       <Card className="mb-6">
         <fieldset disabled={saving} className="min-w-0">
-        <h3 className="font-display text-2xl text-equine-ivory mb-3">The Blanks</h3>
+        <h3 className="font-display text-2xl text-equine-ink mb-3">The Blanks</h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <label className="block">
             <div className="label-eyebrow mb-1.5">Default approval limit (USD), paragraph 1</div>
@@ -150,7 +150,7 @@ export default function EmergencyCareClause() {
             <legend className="label-eyebrow mb-1.5">Who may approve when the owner has recorded nothing, paragraph 1</legend>
             <div className="flex flex-wrap gap-4">
               {APPROVER_CHOICES.map((c) => (
-                <label key={c.key} className="flex items-center gap-2 text-[15px] text-equine-ivory">
+                <label key={c.key} className="flex items-center gap-2 text-[15px] text-equine-ink">
                   <input type="checkbox" checked={form.default_approvers.includes(c.key)} onChange={() => toggleApprover(c.key)}
                     data-testid={`clause-approver-${c.key}`} /> {c.label}
                 </label>
@@ -161,10 +161,10 @@ export default function EmergencyCareClause() {
         <div className="mt-4 space-y-3">
           {choicesFor(excludeOffered).map((c) => (
             <fieldset key={c.key} data-testid={`clause-choice-${c.key}`}>
-              <legend className="text-[15px] text-equine-ivory">{c.label} <span className="text-equine-inkMuted text-sm">({c.where})</span></legend>
+              <legend className="text-[15px] text-equine-ink">{c.label} <span className="text-equine-inkMuted text-sm">({c.where})</span></legend>
               <div className="flex gap-4 mt-1">
                 {[[true, "Include"], [false, "Leave out"]].map(([value, text]) => (
-                  <label key={text} className="flex items-center gap-2 text-sm text-equine-ivory">
+                  <label key={text} className="flex items-center gap-2 text-sm text-equine-ink">
                     <input type="radio" name={c.key} checked={form[c.key] === value} onChange={() => set(c.key, value)}
                       data-testid={`clause-choice-${c.key}-${value ? "include" : "leave-out"}`} /> {text}
                   </label>
@@ -183,14 +183,14 @@ export default function EmergencyCareClause() {
       </Card>
 
       <Card className="mb-6" data-testid="emergency-care-clause-preview-card">
-        <h3 className="font-display text-2xl text-equine-ivory mb-3">What Clients Read</h3>
+        <h3 className="font-display text-2xl text-equine-ink mb-3">What Clients Read</h3>
         {!blanks ? (
           <p className="text-[15px] text-equine-inkMuted" data-testid="emergency-care-clause-incomplete">Answer every blank to see the finished clause.</p>
         ) : previewError ? (
           <div>
             <p role="alert" className="text-[15px] text-equine-clay" data-testid="emergency-care-clause-preview-error">{previewError}</p>
             <button type="button" className="btn-secondary text-sm !py-2 !px-3 mt-3" onClick={() => setPreviewTry((n) => n + 1)}
-              data-testid="emergency-care-clause-preview-retry">Try again</button>
+              data-testid="emergency-care-clause-preview-retry">Try Again</button>
           </div>
         ) : preview ? (
           <Paragraphs title={preview.title} paragraphs={preview.paragraphs} testid="emergency-care-clause-preview" />
@@ -200,7 +200,7 @@ export default function EmergencyCareClause() {
         <div className="flex justify-end mt-4">
           <button type="button" className="btn-primary disabled:opacity-50" onClick={save}
             disabled={!blanks || !preview || unchanged || saving || Boolean(stale)} data-testid="emergency-care-clause-save">
-            {saving ? "Saving…" : unchanged ? "Saved" : current ? "Save as a new version" : "Save"}
+            {saving ? "Saving…" : unchanged ? "Saved" : current ? "Save as a New Version" : "Save"}
           </button>
         </div>
       </Card>

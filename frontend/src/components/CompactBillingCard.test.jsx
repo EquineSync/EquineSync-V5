@@ -20,7 +20,7 @@ test("compact amount/dates/issuer link to full bills without a viewed or payment
   expect(await screen.findByText("$127.00")).toBeInTheDocument();
   expect(screen.getByText("Overdue: $105.00")).toBeInTheDocument();
   expect(screen.getByText("Next due: 2026-10-12")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "View bills" })).toHaveAttribute("href", "/my-bills");
+  expect(screen.getByRole("link", { name: "View Bills" })).toHaveAttribute("href", "/my-bills");
   expect(api.get).toHaveBeenCalledTimes(1);
   expect(api.get).toHaveBeenCalledWith("/billing/my-summary");
   expect(api.post).not.toHaveBeenCalled();
@@ -31,9 +31,9 @@ test("error and malformed results never say zero; retry can recover", async () =
   render(view());
   expect(await screen.findByRole("alert")).toHaveTextContent("balance is unavailable");
   expect(screen.queryByText("No amount due")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
   expect(await screen.findByRole("alert")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
   expect(await screen.findByText("No invoices on file")).toBeInTheDocument();
 });
 
@@ -67,7 +67,7 @@ test("reconciliation state retains a bills link without inventing a balance", as
   render(view());
   expect(await screen.findByText(/Some bills need review/)).toBeInTheDocument();
   expect(screen.queryByText("No amount due")).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "View bills" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "View Bills" })).toBeInTheDocument();
 });
 
 test("removing current financial authority clears already displayed content immediately", async () => {
@@ -86,7 +86,7 @@ test("mixed staff with current personal authority uses only the personal summary
   render(view());
   await screen.findByText("$127.00");
   expect(api.get.mock.calls.map((call) => call[0])).toEqual(["/billing/my-summary"]);
-  expect(screen.getByRole("link", { name: "View bills" })).toHaveAttribute("href", "/my-bills");
+  expect(screen.getByRole("link", { name: "View Bills" })).toHaveAttribute("href", "/my-bills");
 });
 
 

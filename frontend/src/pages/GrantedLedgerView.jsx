@@ -25,17 +25,17 @@ const REDACTION_LABELS = { owner_identity: "Owner identity", billing_identity: "
 // [heading, the view's rows, the key of its entry in view.sections, shown only when the server sends it]
 const LISTS = [
   ["Medications", (v) => v.health?.medications, "medications"],
-  ["Vet records", (v) => v.health?.vet_records, "vet_records"],
+  ["Vet Records", (v) => v.health?.vet_records, "vet_records"],
   ["Injuries", (v) => v.health?.injuries, "injuries"],
-  ["Wellness checks", (v) => v.health?.wellness, "wellness"],
-  ["Farrier history", (v) => v.farrier_history, "farrier_history"],
+  ["Wellness Checks", (v) => v.health?.wellness, "wellness"],
+  ["Farrier History", (v) => v.farrier_history, "farrier_history"],
   // Founder 14a: sent only with PROVIDER_FEATURES=visit_attribution on; without it there is no such section to show.
-  ["Provider visits", (v) => v.provider_visits, "provider_visits", true],
-  ["Provider visit notes", (v) => v.provider_visit_notes, "provider_visit_notes"],
-  ["Daily checks", (v) => v.daily_checks, "daily_checks"],
-  ["Open alerts", (v) => v.alerts, "alerts"],
+  ["Provider Visits", (v) => v.provider_visits, "provider_visits", true],
+  ["Provider Visit Notes", (v) => v.provider_visit_notes, "provider_visit_notes"],
+  ["Daily Checks", (v) => v.daily_checks, "daily_checks"],
+  ["Open Alerts", (v) => v.alerts, "alerts"],
   ["Equipment", (v) => v.equipment, "equipment"],
-  ["Service providers", (v) => v.service_providers, "service_providers"],
+  ["Service Providers", (v) => v.service_providers, "service_providers"],
 ];
 const TITLE_FIELDS = ["name", "title", "label", "item_name", "provider_name", "alert_type", "check_type", "service_type", "type", "category", "kind"];
 const DATE_FIELDS = ["date", "completed_at", "checked_at", "last_seen_at", "first_seen_at", "created_at", "start_date", "occurred_at",
@@ -140,7 +140,7 @@ export default function GrantedLedgerView() {
       <div className="max-w-3xl mx-auto px-4 py-8 space-y-3" data-testid="ledger-view-failed">
         <BackLink />
         <p role="alert" className="text-equine-ink">This ledger couldn&apos;t be loaded.</p>
-        <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+        <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try Again</button>
       </div>
     );
   }
@@ -154,7 +154,7 @@ export default function GrantedLedgerView() {
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="ledger-view-page">
       <BackLink fallback={home} />
       <header className="space-y-1">
-        <div className="label-eyebrow">{view?.preview ? "Preview of a ledger share" : "Shared ledger"}</div>
+        <div className="label-eyebrow">{view?.preview ? "Shared Ledger Preview" : "Shared Ledger"}</div>
         <h1 className="text-3xl font-serif text-equine-ink">{home
           ? <Link to={home} title="Open this horse's page" data-testid="feature-home-title"
             className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{name}</Link>
@@ -171,7 +171,7 @@ export default function GrantedLedgerView() {
         <p>{view?.material_records_notice}</p>
         <p className="text-equine-inkMuted">{hidden.length ? `Hidden in this share: ${hidden.join(", ")}.` : ownerOnly ? "Nothing else is hidden in this share." : "Nothing is hidden in this share."}</p>
       </div>
-      <Section title="Care profile" testid="ledger-view-care-profile">
+      <Section title="Care Profile" testid="ledger-view-care-profile">
         {profile.length ? (
           <dl className="space-y-1 text-sm">
             {profile.map(([key, value]) => (

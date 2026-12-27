@@ -155,10 +155,10 @@ function Workspace({ horseId }) {
   return <section className="mt-6 border rounded p-4" aria-label="AI care checklist preparation">
     <h3 className="font-semibold">AI Care Checklist</h3>
     <p>Private preparation only. Review changes with the authorized care owner. This does not change a care plan, assign work, administer feed or medication, or record care as performed.</p>
-    {!open ? <button type="button" className="btn-secondary" onClick={() => setOpen(true)}>Open private checklist preparation</button> : <>
+    {!open ? <button type="button" className="btn-secondary" onClick={() => setOpen(true)}>Open Private Checklist Preparation</button> : <>
       <RecoveryStatus recovery={recovery} />
       <p role="status">{message}</p>
-      <button type="button" className="btn-secondary" disabled={busy} onClick={refresh}>Load current care sources</button>
+      <button type="button" className="btn-secondary" disabled={busy} onClick={refresh}>Load Current Care Sources</button>
       <p>Optional photo: first choose “Care photo evidence — observations only” in <a className="underline" href="/ai-automation">AI Assistant</a>, upload the photo and extract it once. Return here and load sources to select that retained extraction. A photo does not identify this horse automatically.</p>
       {sources && <><h4>{sources.horse_name}: separate recorded instructions</h4>
         {!sources.configured && <p role="status">AI extraction is not configured. Ordinary Care remains available.</p>}
@@ -167,11 +167,11 @@ function Workspace({ horseId }) {
           <label>Photo extraction<select aria-label="Photo extraction" value={value.photoJobId} onChange={e => { const photo = photos.find(p => p.id === e.target.value); put({ ...raw.current, photoJobId: photo?.id || "", photoVersion: photo?.output_version || "" }); }}><option value="">No photo selected</option>{photos.map((p, i) => <option key={p.id} value={p.id}>Photo extraction {i + 1} — {when(p.created_at)}</option>)}</select></label>
           <label className="block">Additional authorized details<textarea value={value.suppliedDetails} maxLength={3000} onChange={e => put({ ...raw.current, suppliedDetails: e.target.value })} /></label>
         </fieldset>
-        <button type="button" className="btn-primary" disabled={disabled || !sources.configured || !value.sourceIds.length || value.sourceVersion !== sources.source_version} onClick={prepare}>Generate private checklist proposal</button>
+        <button type="button" className="btn-primary" disabled={disabled || !sources.configured || !value.sourceIds.length || value.sourceVersion !== sources.source_version} onClick={prepare}>Generate Private Checklist Proposal</button>
       </>}
-      {value.pendingCreate && <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={check}>Check original generation receipt</button>}
-      {value.jobId && <><button type="button" className="btn-secondary" onClick={() => setSelected(value.jobId)} disabled={busy}>Reopen current proposal</button><button type="button" className="btn-secondary" onClick={another} disabled={busy || Boolean(value.pendingCreate) || !recovery.ready}>Start another checklist</button></>}
-      {jobs.length > 0 && <div><h4>Recent Private Proposals</h4>{jobs.map((job, i) => <button className="block underline" type="button" key={job.id} disabled={busy || Boolean(value.pendingCreate)} onClick={() => setSelected(job.id)}>Open checklist {i + 1} — {when(job.created_at)}</button>)}</div>}
+      {value.pendingCreate && <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={check}>Check Original Generation Receipt</button>}
+      {value.jobId && <><button type="button" className="btn-secondary" onClick={() => setSelected(value.jobId)} disabled={busy}>Reopen Current Proposal</button><button type="button" className="btn-secondary" onClick={another} disabled={busy || Boolean(value.pendingCreate) || !recovery.ready}>Start Another Checklist</button></>}
+      {jobs.length > 0 && <div><h4>Recent Private Proposals</h4>{jobs.map((job, i) => <button className="block underline" type="button" key={job.id} disabled={busy || Boolean(value.pendingCreate)} onClick={() => setSelected(job.id)}>Open Checklist {i + 1} — {when(job.created_at)}</button>)}</div>}
       {selected && <ReviewProposal key={selected} root={root} horseId={horseId} jobId={selected} onLock={scope.lock} />}
     </>}
   </section>;
@@ -229,10 +229,10 @@ function ReviewProposal({ root, horseId, jobId, onLock }) {
   const points = view?.model_text_shown === false;   // FF-08-R007 (c): the server says the model only pointed
   const eligible = !busy && recovery.ready && !raw.pendingConfirmation && view?.source_current && ready(view.job) && view.proposal?.source_references_valid && view.proposal.items?.length > 0 && !view.review_receipt && (view.required_clarifications || []).every(item => (raw.clarifications[item.id] || "").trim().length >= 10);
   return <section className="mt-4 border-t pt-3" aria-label="Private checklist review"><h4>Review Checklist</h4><RecoveryStatus recovery={recovery} />
-    <p role="status">{message}</p><button type="button" className="btn-secondary" disabled={busy} onClick={reload}>Reload this private proposal</button>
-    {raw.pendingConfirmation && <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={check}>Check original private review receipt</button>}
+    <p role="status">{message}</p><button type="button" className="btn-secondary" disabled={busy} onClick={reload}>Reload This Private Proposal</button>
+    {raw.pendingConfirmation && <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={check}>Check Original Private Review Receipt</button>}
     {view && <>
-      <h5>Original selected instructions</h5>{view.original.sources.map(source => <Source key={source.id} source={source} />)}
+      <h5>Original Selected Instructions</h5>{view.original.sources.map(source => <Source key={source.id} source={source} />)}
       {view.original.photo && (points
         ? <div><h5>Photo extraction — not horse identification</h5><p>{view.original.photo.label}, {when(view.original.photo.as_of)}. {view.original.photo.note}</p></div>
         : <div><h5>Photo observations — uncertain, not horse identification</h5><pre className="whitespace-pre-wrap">{JSON.stringify(view.original.photo.observations, null, 2)}</pre></div>)}
@@ -250,7 +250,7 @@ function ReviewProposal({ root, horseId, jobId, onLock }) {
       {view.reviewed_clarifications && <div><h5>Recorded private review clarifications</h5>{Object.entries(view.reviewed_clarifications).map(([key, text]) => <p key={key}>{text}</p>)}<p>Historical review only; current instructions still govern care.</p></div>}
       {(view.required_clarifications || []).map(item => <label className="block" key={item.id}>{item.message}<textarea aria-label={item.id} maxLength={2000} disabled={busy || Boolean(raw.pendingConfirmation)} value={raw.clarifications[item.id] || ""} onChange={e => { setConfirmed(false); setRaw({ ...raw, clarifications: { ...raw.clarifications, [item.id]: e.target.value } }); }} /></label>)}
       <label><input type="checkbox" checked={confirmed} disabled={!eligible} onChange={e => setConfirmed(e.target.checked)} /> I verified the source questions with the authorized care owner. Record a private reviewed checklist only.</label>
-      <button type="button" className="btn-primary" disabled={!eligible || !confirmed} onClick={submit}>Confirm private review — no care changes</button>
+      <button type="button" className="btn-primary" disabled={!eligible || !confirmed} onClick={submit}>Confirm Private Review — No Care Changes</button>
     </>}
   </section>;
 }

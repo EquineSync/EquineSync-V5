@@ -19,7 +19,9 @@ when the message is sent and again when the notice goes out:
   checks (core/participant_inbox.current_context + authorize_row): an adult
   in a current facility membership of the message's barn, addressed by the
   message, past the guardian rules. Minors never use that inbox, so they are
-  never told; a provider-visibility message is not in it either;
+  never told. A service provider's message, or an owner's question to one
+  (core/participant_inbox.provider_row), is in it for the people it names,
+  as any message is (G-096);
 * staff through the staff Messaging page's rule (core/barn_scope
   .message_visible_to), for a message they are addressed by in a barn they
   belong to;
