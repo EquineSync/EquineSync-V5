@@ -8,7 +8,7 @@
  */
 import React from "react";
 
-const DENIED = "bg-equinesync-slate text-equinesync-frost border-equinesync-slate";
+const DENIED = "bg-equinesync-slate text-equinesync-onAction border-equinesync-slate";
 const CALM = "bg-equinesync-lilac/40 text-equinesync-graphite border-equinesync-slate/30";
 
 // A row with no stored outcome can still carry a status that says it was not served.

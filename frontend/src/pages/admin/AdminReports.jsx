@@ -37,7 +37,7 @@ const CSV_TYPES = [
 const Card = ({ title, children, testid }) => (
   <div
     data-testid={testid}
-    className="rounded-2xl border border-equinesync-graphite/10 bg-white p-6"
+    className="rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-6"
   >
     <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
       {title}
@@ -227,7 +227,7 @@ export default function AdminReports() {
                 data-testid={`admin-reports-window-${w.id}`}
                 className={`px-3 py-1.5 text-[14px] tracking-wide transition-colors ${
                   window === w.id
-                    ? "bg-equinesync-slate text-equinesync-frost"
+                    ? "bg-equinesync-slate text-equinesync-onAction"
                     : "text-equinesync-graphite hover:bg-equinesync-frost"
                 }`}
               >
@@ -248,7 +248,7 @@ export default function AdminReports() {
 
       {err && (
         <div
-          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
+          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
           data-testid="admin-reports-error"
         >
           <span className="inline-flex items-center gap-2">
@@ -259,7 +259,7 @@ export default function AdminReports() {
 
       {loading ? (
         <div
-          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[14px] text-equinesync-graphite/70"
+          className="rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-10 text-center text-[14px] text-equinesync-graphite/70"
           data-testid="admin-reports-loading"
         >
           Loading aggregates…
@@ -326,7 +326,7 @@ export default function AdminReports() {
         </div>
       )}
 
-      <div className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-white p-6">
+      <div className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-6">
         <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           <Users className="w-3.5 h-3.5 inline mr-1.5 -mt-0.5" />
           CSV Export
@@ -353,7 +353,7 @@ export default function AdminReports() {
                 data-testid={`admin-reports-csv-type-${t.id}`}
                 className={`px-3 py-1.5 text-[14px] tracking-wide transition-colors ${
                   csvType === t.id
-                    ? "bg-equinesync-slate text-equinesync-frost"
+                    ? "bg-equinesync-slate text-equinesync-onAction"
                     : "text-equinesync-graphite hover:bg-equinesync-frost"
                 }`}
               >
@@ -367,7 +367,7 @@ export default function AdminReports() {
               onClick={downloadCsv}
               disabled={exporting}
               data-testid="admin-reports-csv-download"
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] tracking-wide hover:bg-equinesync-slate disabled:opacity-60"
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-equinesync-action text-equinesync-onAction text-[14px] tracking-wide hover:bg-equinesync-slate disabled:opacity-60"
             >
               <Download className="w-3.5 h-3.5" />
               {exporting ? "Exporting…" : "Download CSV"}

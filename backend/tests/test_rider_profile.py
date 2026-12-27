@@ -150,10 +150,28 @@ def test_a_naive_lesson_time_is_read_in_the_barns_zone(client, db):
     assert (lessons["upcoming"], lessons["recent"]) == (0, 1)
 
 
-def test_an_aged_out_riders_old_guardian_link_is_not_shown(client, db):
+def _ada_pays(db, payer):
+    db.billing_responsibilities.insert_one({
+        "id": f"br_{payer}", "barn_id": BARN, "payer_user_id": payer, "rider_id": "r_adult", "student_profile_id": None,
+        "horse_id": None, "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01",
+        "effective_through": None})
+
+
+def test_an_adult_riders_guardian_stays_until_the_rider_takes_over_the_billing(client, db):
     db.guardian_links.insert_one({"id": "gl_old", "barn_id": BARN, "guardian_user_id": "guardian_rp", "student_profile_id": "s_rider",
                                   "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    listed = [{"name": "Name guardian_rp", "consent": "granted", "scopes": ["LESSON_PARTICIPATION"]}]
+    assert ok(get(client, "r_adult"))["guardians"] == listed
+    view = ok(get(client, "r_adult", "guardian_rp"))
+    assert view["relationship"] == "guardian" and view["rider"]["age_band"] == "adult"
+    _ada_pays(db, "guardian_rp")
+    _ada_pays(db, "rider_rp")  # her own login accepts paying for herself; the guardian still pays part
+    assert ok(get(client, "r_adult"))["guardians"] == listed
+    assert ok(get(client, "r_adult", "guardian_rp"))["relationship"] == "guardian"
+    db.billing_responsibilities.delete_one({"id": "br_guardian_rp"})
     assert ok(get(client, "r_adult"))["guardians"] == []
+    assert get(client, "r_adult", "guardian_rp").status_code == 404
+    assert ok(get(client, "r_adult", "rider_rp"))["relationship"] == "self"
 
 
 def test_reading_writes_nothing_and_the_switch_hides_it(client, db, monkeypatch):

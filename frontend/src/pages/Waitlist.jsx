@@ -9,6 +9,7 @@ import { canManageWaitlist, canReadWaitlist } from "../lib/operationalResources"
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const STATUSES = ["new", "contacted", "offered", "scheduled", "closed"];
+const MOVE_TO = { contacted: "Contacted", offered: "Offered", scheduled: "Scheduled", closed: "Closed" };
 const PRIORITY_TONE = { high: "urgent", normal: "info", low: "neutral" };
 
 const ADD_FIELDS = [
@@ -114,7 +115,7 @@ function WaitlistWorkspace() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             {canManage && <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2 min-h-[44px]" data-testid="waitlist-add">
-              <Plus className="w-4 h-4" /> Add prospect
+              <Plus className="w-4 h-4" /> Add Prospect
             </button>}
           </div>
         }
@@ -139,7 +140,7 @@ function WaitlistWorkspace() {
           {canManage && <>
             <div className="text-sm text-equine-inkMuted mb-4">Add the first inquiry and keep the pipeline visible.</div>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2 min-h-[44px]" data-testid="waitlist-empty-add">
-              <Plus className="w-4 h-4" /> Add first prospect
+              <Plus className="w-4 h-4" /> Add First Prospect
             </button>
           </>}
         </Empty>
@@ -177,7 +178,7 @@ function WaitlistWorkspace() {
                             className="text-sm text-equine-navy underline inline-flex items-center gap-1 min-h-[44px]"
                             data-testid={`waitlist-advance-${record.id}`}
                           >
-                            Move to {nextStatus} <ArrowRight className="w-3 h-3" />
+                            Move to {MOVE_TO[nextStatus]} <ArrowRight className="w-3 h-3" />
                           </button>
                         ) : <span className="text-sm text-equine-inkMuted">Completed pipeline</span>}
                         <button
@@ -201,13 +202,13 @@ function WaitlistWorkspace() {
       {canManage && <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add waitlist prospect"
+        title="Add Waitlist Prospect"
         eyebrow="Operations"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/waitlist/records"
         initialValues={{ priority: "normal", status: "new", service_type: "board" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save prospect"
+        submitLabel="Save Prospect"
         testidPrefix="waitlist-add"
         onCreated={load}
       />}

@@ -122,7 +122,7 @@ export default function PerformanceAnalytics() {
       ) : sessions.length === 0 && plans.length === 0 && competitions.length === 0 && rides.length === 0 ? (
         <Empty>
           <BarChart3 strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No performance data yet</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No performance data yet</div>
           <div className="text-sm text-equine-inkMuted">Log rides, plans, or shows to populate analytics.</div>
         </Empty>
       ) : (
@@ -197,7 +197,7 @@ export default function PerformanceAnalytics() {
 }
 
 const Metric = ({ label, value }) => (
-  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
   </div>
@@ -220,7 +220,7 @@ const Progress = ({ value }) => (
 );
 
 const SoftEmpty = ({ text }) => (
-  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-sm text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-equine-surface/45 py-8 text-center text-sm text-equine-inkMuted">
     {text}
   </div>
 );

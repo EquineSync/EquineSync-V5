@@ -13,7 +13,8 @@ Provider:
   POST /service-provider/directory/listing/withdraw   leave search at once (revocable opt-in)
 
 Signed-in users:
-  GET  /directory/providers                           search: category, state; one explained ordering
+  GET  /directory/providers                           search: category, state; one explained ordering (and
+                                                      can_share while directory_shares is on: FF-27 D5)
   POST /directory/providers/{listing_id}/reviews      leave a review (held, never shown)
   GET  /directory/reviews/mine
 
@@ -112,7 +113,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                      state: Optional[str] = Query(None, max_length=4),
                      limit: int = Query(50, ge=1, le=100), after: Optional[str] = Query(None, max_length=300),
                      user=Depends(get_current_user)):
-        return await pd.search(db, category=category, state=state, limit=limit, after=after)
+        result = await pd.search(db, category=category, state=state, limit=limit, after=after)
+        from core import directory_shares
+        if await directory_shares.may_share(db, user):
+            result = {**result, "can_share": True}   # FF-27 D5 (switched): each result offers Share
+        return result
 
     @router.post("/directory/providers/{listing_id}/reviews", status_code=201, dependencies=reviews_gated)
     async def review(listing_id: str, body: ReviewIn, request: Request, user=Depends(get_current_user)):

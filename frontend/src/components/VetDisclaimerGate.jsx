@@ -86,14 +86,14 @@ export default function VetDisclaimerGate({ children, frame = (inner) => inner, 
       {(auto || opened) && (
       <AlertDialog open onOpenChange={() => {}}>
         <AlertDialogContent onEscapeKeyDown={(e) => e.preventDefault()} data-testid={testid} data-due={shown.due}
-          className="bg-equine-black border border-equine-hairline text-equine-ivory max-w-2xl max-h-[90vh] flex flex-col rounded-xl">
-          <AlertDialogTitle className="font-display text-2xl text-equine-ivory">{DISCLAIMER_TITLE}</AlertDialogTitle>
+          className="bg-equine-black border border-equine-hairline text-equine-ink max-w-2xl max-h-[90vh] flex flex-col rounded-xl">
+          <AlertDialogTitle className="font-display text-2xl text-equine-ink">{DISCLAIMER_TITLE}</AlertDialogTitle>
           <AlertDialogDescription asChild>
-            <div className="overflow-y-auto space-y-3 text-[15px] leading-relaxed text-equine-ivory pr-1" data-testid={`${testid}-text`}>
+            <div className="overflow-y-auto space-y-3 text-[15px] leading-relaxed text-equine-ink pr-1" data-testid={`${testid}-text`}>
               {shown.paragraphs.map((paragraph, i) => <p key={i}>{paragraph}</p>)}
             </div>
           </AlertDialogDescription>
-          <label className="flex items-start gap-3 text-[15px] text-equine-ivory cursor-pointer">
+          <label className="flex items-start gap-3 text-[15px] text-equine-ink cursor-pointer">
             <input type="checkbox" checked={ticked} disabled={sending} onChange={(e) => setTicked(e.target.checked)}
               className="mt-1" data-testid={`${testid}-box`} />
             <span>{DISCLAIMER_BOX}</span>

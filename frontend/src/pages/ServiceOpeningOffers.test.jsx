@@ -230,8 +230,8 @@ describe("recording the contact's answer", () => {
     await refresh(panel);
     const entry = await panel.findByText("Synthetic Zoe · Accepted, pending steps");
     const pending = within(entry.closest("li")).getByRole("list", { name: "Pending steps" });
-    // In words, never the server's step codes.
-    expect(within(pending).getAllByRole("listitem").map(item => item.textContent)).toEqual(steps.map(step => stepWords[step]));
+    // In words, never the server's step codes (each step's words are its first part; a link to its page may follow).
+    expect(within(pending).getAllByRole("listitem").map(item => item.firstChild.textContent)).toEqual(steps.map(step => stepWords[step]));
     expect(panel.getByText("Places held: 1")).toBeInTheDocument();
     expect(panel.getByText("Places free: 0")).toBeInTheDocument();
     expect(panel.queryByRole("button", { name: accept })).toBeNull();
@@ -255,7 +255,8 @@ describe("recording the contact's answer", () => {
     const panel = await openAnswers({ state: "accepted_pending_steps", steps: ["agreement", "guardian", "payer", "later_step"] });
     const entry = await panel.findByText("Synthetic Zoe · Accepted, pending steps");
     const pending = within(entry.closest("li")).getByRole("list", { name: "Pending steps" });
-    expect(within(pending).getAllByRole("listitem").map(item => item.textContent))
+    // Each step's words are its first part; a link to the page where it is done may follow (ServiceOpeningOffers.stepLinks).
+    expect(within(pending).getAllByRole("listitem").map(item => item.firstChild.textContent))
       .toEqual(["Agreement to sign", "Guardian or adult age to confirm", "Payer to set up", "Another step"]);
   });
 

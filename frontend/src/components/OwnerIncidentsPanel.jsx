@@ -58,7 +58,9 @@ export default function OwnerIncidentsPanel({ horseId }) {
       const { data } = await read("/incidents", { params: { horse_id: horseId } });
       if (attempt !== epoch.current) return;
       if (!Array.isArray(data)) throw new Error("not a list");
-      setState({ rows: data, hidden: false, failed: false, retrying: false });
+      // An older server ignores ?horse_id= and sends every horse's incidents (#1700 8031586656): keep this horse's.
+      const rows = data.filter((row) => row?.horse_id === horseId);
+      setState({ rows, hidden: false, failed: false, retrying: false });
     } catch (err) {
       if (attempt !== epoch.current) return;
       const status = err?.response?.status;

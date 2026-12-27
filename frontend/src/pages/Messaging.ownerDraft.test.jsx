@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 const ask = async () => {
   fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: "ask to move Saturday's lesson" } });
-  fireEvent.click(screen.getByText("Draft my message"));
+  fireEvent.click(screen.getByText("Draft My Message"));
 };
 
 test("an empty compose box takes the drafted subject and message, and nothing is sent", async () => {

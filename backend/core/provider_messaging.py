@@ -224,7 +224,10 @@ ATTACHMENT_BUSY = {"code": OUTCOME_BUSY,
                    "message": "One of these files is still held by a send that hasn't finished. Try again in a minute."}
 # Tries of the claim-and-insert transaction while another transaction holds a file (a write conflict), and the pauses
 # between them: about 0.6 s in all, so a file held by a dead process is answered as busy, never retried in a tight
-# loop. Only a write conflict is retried: the driver also labels a network error inside a transaction as transient.
+# loop. FF-31-R012 PR 2: a transient transaction error is tried again within the same tries too (a lost connection or a
+# primary stepdown before the commit, or a commit the server aborted): a write inside a transaction is never retried by
+# the driver, and every send with a request id now stores in one. A server that can't be reached at all
+# (a selection timeout, labelled transient by the driver) is not: each try would wait out server selection again.
 TRANSACTION_ATTEMPTS = 4
 _TRANSACTION_PAUSES = (0.05, 0.15, 0.4)
 _WRITE_CONFLICT = 112
@@ -242,8 +245,8 @@ COMMIT_SECONDS = 15.0
 # free Motor worker thread.
 ABORT_SECONDS = 2.0
 _MAX_TIME_EXPIRED = 50
-# IllegalOperation: a server that isn't a replica set member refuses transactions, so every send with files fails. A
-# fault to fix (logged as an error), not one that passes.
+# IllegalOperation: a server that isn't a replica set member refuses transactions, so every send with files, or with a
+# request id (FF-31-R012 PR 2), fails. A fault to fix (logged as an error), not one that passes.
 _ILLEGAL_OPERATION = 20
 _LOGGED_LABELS = ("TransientTransactionError", "UnknownTransactionCommitResult", "RetryableWriteError")
 _BIND_FIELDS = {"message_id", "barn_id"}
@@ -288,6 +291,11 @@ def _within(deadline: float):
     its worker thread; an operation that runs out fails as the database's error, so the outcome stays unknown."""
     import pymongo
     return pymongo.timeout(max(deadline - _now(), 0.001))
+
+
+class _TryAgain(Exception):
+    """FF-31-R012 PR 2: a transient transaction error other than a write conflict, met before the commit or answered by
+    the server at it: nothing was stored, so the send is tried again (``_store_with_attachments``)."""
 
 
 class _CommitNeverSent(Exception):
@@ -379,12 +387,13 @@ async def _stored(db, doc: Dict[str, Any], deadline: float) -> bool:
 
 
 async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment_ids: List[str], stop) -> Optional[bool]:
-    """One transaction, in a task of its own that owns the session from start to end: True once the claim and the
-    message are stored together; False if another unfinished transaction holds a file (a write conflict; nothing
-    stored); None if the request was cancelled before the commit (``stop``; nothing stored). Any other outcome raises
-    the sender's answer. Motor runs each operation on a worker thread that a cancellation does not stop, so a cancelled
-    request only sets ``stop``: the operation in flight finishes, the transaction stops at its next step, and its
-    session is aborted and ended here, never while an operation is still using it."""
+    """One transaction, in a task of its own that owns the session from start to end: True once the claim (if there are
+    files) and the message, with its send command's completion, are stored together; False if another unfinished
+    transaction holds a file or the command (a write conflict; nothing stored); None if the request was cancelled before
+    the commit (``stop``; nothing stored); ``_TryAgain`` for another transient error that stored nothing. Any other
+    outcome raises the sender's answer. Motor runs each operation on a worker thread that a cancellation does not stop,
+    so a cancelled request only sets ``stop``: the operation in flight finishes, the transaction stops at its next
+    step, and its session is aborted and ended here, never while an operation is still using it."""
     import asyncio
     from pymongo.errors import OperationFailure, PyMongoError, ServerSelectionTimeoutError
     from pymongo.read_concern import ReadConcern
@@ -407,24 +416,33 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
                 return None
             session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
                                       max_commit_time_ms=10000)
-            await claim_attachments(db, user, attachment_ids, bind={"message_id": doc["id"], "barn_id": doc.get("barn_id")},
-                                    session=session)
-            if stop.is_set():
-                return None
+            if attachment_ids:   # FF-31-R012 PR 2: a send with a command and no files has nothing to claim
+                await claim_attachments(db, user, attachment_ids,
+                                        bind={"message_id": doc["id"], "barn_id": doc.get("barn_id")}, session=session)
+                if stop.is_set():
+                    return None
             await db.messages.insert_one(doc, session=session)
             if doc.get("send_command_key"):
                 # The send command completes with the message, so a message stored after its request was cancelled,
                 # or whose commit's answer was lost, still reads as sent (the receipt and the staff conversation view
-                # need a completed command).
-                await db.message_send_commands.update_one(
-                    {"_id": doc["send_command_key"]}, {"$set": {"state": "completed", "resource_id": doc["id"]}},
-                    session=session)
+                # need a completed command). FF-31-R012 PR 2: only a command still pending. One already settled as
+                # not sent (a try that stalled past its window, core.communication_commands.settle_from_store) stores
+                # nothing, so no duplicate can arrive after "send again".
+                completed = await db.message_send_commands.update_one(
+                    {"_id": doc["send_command_key"], "state": "pending"},
+                    {"$set": {"state": "completed", "resource_id": doc["id"]}}, session=session)
+                if not completed.matched_count:
+                    logger.warning("message %s not stored: its send command was already settled", doc["id"])
+                    raise HTTPException(503, dict(MESSAGE_NOT_SENT))
             if stop.is_set():
                 return None
         except PyMongoError as exc:
             # The transaction never reached its commit, so nothing was stored.
             if getattr(exc, "code", None) == _WRITE_CONFLICT:
                 return False
+            if exc.has_error_label("TransientTransactionError") and not isinstance(exc, ServerSelectionTimeoutError):
+                _log_database_error(doc, "not stored, tried again", exc)
+                raise _TryAgain() from None
             _log_database_error(doc, "not stored", exc)
             raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
         except HTTPException:
@@ -457,8 +475,10 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
                 nothing_stored = True
                 if getattr(exc, "code", None) == _WRITE_CONFLICT:
                     return False
-                _log_database_error(doc, "not stored", exc)
-                raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
+                # FF-31-R012 PR 2: any other abort the server answered (NoSuchTransaction after a primary stepdown)
+                # is tried again too.
+                _log_database_error(doc, "not stored, tried again", exc)
+                raise _TryAgain() from None
             # The commit's answer was lost: the message itself says whether it applied, unless no server could be
             # reached or the commit's time is spent (the read would wait out server selection again).
             if not isinstance(exc, ServerSelectionTimeoutError) and _now() < deadline and await _stored(db, doc, deadline):
@@ -566,18 +586,28 @@ async def _try_to_store(db, user: Dict[str, Any], doc: Dict[str, Any], attachmen
 async def _store_with_attachments(db, user: Dict[str, Any], doc: Dict[str, Any], attachment_ids: List[str]) -> None:
     """FF-31-R002 PR A, for every send with files: the claim (with the barn stamp) and the message insert commit
     together or not at all, so a process that dies between them leaves the files free and no message stored.
-    Transactions need a replica set; a server without them answers "not sent" (503) and stores nothing.
+    FF-31-R012 PR 2 (option (c), the owner's answer to Q1): every send with a command key too, with files or without,
+    whose command completes in the same transaction, only while still pending. Transactions need a replica set; a
+    server without them answers "not sent" (503) and stores nothing.
 
     Motor's ``with_transaction`` is not used: it retries any transient error immediately for up to two minutes
     (a dead process's held file, or a database that can't be reached, alike) and commits outside its own retry loop.
-    Here only a write conflict is tried again, a few times with short pauses, then answered as busy (409). A failure
-    known to have stored nothing is answered "not sent" (503, declined); a commit whose answer is lost is asked again,
-    then the store is read, and only a message that can't be found there is answered as unknown (503, pending)."""
+    Here a write conflict, or another transient error that stored nothing, is tried again, a few times with short
+    pauses. Files held by another transaction at every try are answered as busy (409); with no file, or once another
+    transient error was met, the send is answered "not sent" (503, declined). A failure known to have stored nothing is
+    answered "not sent" (503, declined); a commit whose answer is lost is asked again, then the store is read, and only
+    a message that can't be found there is answered as unknown (503, pending)."""
     import asyncio
 
+    # A try that met another transient error may have left its own transaction open on the server (its abort lost
+    # too), holding the files, so the conflicts that follow don't show another send holding them.
+    transient = False
     for attempt in range(TRANSACTION_ATTEMPTS):
-        if await _try_to_store(db, user, doc, attachment_ids):
-            return
+        try:
+            if await _try_to_store(db, user, doc, attachment_ids):
+                return
+        except _TryAgain:
+            transient = True
         if attempt + 1 < TRANSACTION_ATTEMPTS:
             try:
                 await asyncio.sleep(_TRANSACTION_PAUSES[attempt])
@@ -587,7 +617,9 @@ async def _store_with_attachments(db, user: Dict[str, Any], doc: Dict[str, Any],
                 if doc.get("send_command_key"):
                     _hold(asyncio.ensure_future(_decline_unsent(db, doc)))
                 raise
-    raise HTTPException(409, dict(ATTACHMENT_BUSY))
+    if attachment_ids and not transient:
+        raise HTTPException(409, dict(ATTACHMENT_BUSY))   # every try met a file another transaction holds
+    raise HTTPException(503, dict(MESSAGE_NOT_SENT))
 
 
 async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request: Optional[Request], *,
@@ -596,6 +628,11 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     ``barn_id`` pins the message to a barn other than the sender's (a
     provider writing about a horse in the horse's barn); the gates then see
     the sender in that barn's context."""
+    if doc.get("shared_listing_id") is not None:
+        # FF-27 D5 (switched): a shared listing must be one the directory shows now, or nothing is stored. Under the
+        # send command, so a send already stored is answered from what is stored.
+        from core import directory_shares  # call time: harnesses stub core modules
+        await directory_shares.require_shown(db, doc)
     actor = {**user, "barn_id": barn_id} if barn_id else user
     # A minor listed as a guardian moves to the participants first, so the C47 sender check and every gate after
     # it see each minor however they were named (lead, 3 Nov 2026).
@@ -699,9 +736,13 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         doc["barn_id"] = barn_id
     else:
         stamp_barn(user, doc)
-    if attachment_ids:
+    if attachment_ids or doc.get("send_command_key"):
         # FF-31-R002 PR A: the claim of the sender's own confirmed, unsent files (with the barn stamp) and the message
         # commit together or not at all, so a process that dies between them leaves the files free and no message.
+        # FF-31-R012 PR 2 (option (c)): a send with a command key (a request id), with files or without, stores its
+        # message and completes its command in that one transaction, so a try whose command was settled as not sent
+        # stores nothing. A send without one (POST /messages without a request id, send_provider_message,
+        # provider_service_closure.ask_question) keeps the plain insert.
         await _store_with_attachments(db, user, doc, attachment_ids)
     else:
         await db.messages.insert_one(doc)
@@ -836,7 +877,7 @@ async def recipients_for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[
 
 
 async def send_provider_message(db, user: Dict[str, Any], *, horse_id: str, to_user_id: str, subject: str, body: str,
-                                request: Optional[Request], new_id) -> Dict[str, Any]:
+                                request: Optional[Request], new_id, shared_listing_id: Optional[str] = None) -> Dict[str, Any]:
     subject = (subject or "").strip()[:MAX_SUBJECT]
     body = (body or "").strip()[:MAX_BODY]
     if not subject or not body:
@@ -850,6 +891,14 @@ async def send_provider_message(db, user: Dict[str, Any], *, horse_id: str, to_u
         "horse_id": scope["horse"]["id"], "horse_name": scope["horse"]["name"],
         "provider_user_id": user["id"], "provider_message": True,
     }
+    if shared_listing_id is not None:
+        # FF-27 D5 (switched): a listing shared from the provider's keyed send (provider_editor_commands); an empty
+        # field is dropped. compose_message checks the directory shows it before anything is stored.
+        from core import directory_shares
+        shared = {directory_shares.FIELD: shared_listing_id}
+        directory_shares.take(shared)
+        if shared.get(directory_shares.FIELD):
+            doc[directory_shares.FIELD] = shared[directory_shares.FIELD]
     return await compose_message(db, user, doc, request, new_id=new_id, barn_id=scope["horse"]["barn_id"])
 
 
@@ -862,4 +911,5 @@ async def list_provider_messages(db, user: Dict[str, Any], *, horse_id: Optional
     rows = await db.messages.find(query, {"_id": 0}).sort("created_at", -1).to_list(max(1, min(int(limit or 200), 500)))
     from core import attachment_scan
     rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
-    return [message_response_projection(r, viewer_id=user.get('id')) for r in rows]
+    from core import directory_shares  # FF-27 D5 (switched): each shared listing as shown now
+    return await directory_shares.annotate(db, rows, [message_response_projection(r, viewer_id=user.get('id')) for r in rows])

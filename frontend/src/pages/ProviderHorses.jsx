@@ -25,7 +25,7 @@ function HorseRow({ horse, handedOver }) {
         {context(horse) && <div className="text-sm text-equine-inkMuted mt-1">{context(horse)}</div>}
         {handedOver && (
           <button type="button" className="btn-secondary mt-3" aria-expanded={open} onClick={() => setOpen((now) => !now)} data-testid={`provider-horse-records-${horse.id}`}>
-            {open ? "Hide earlier records" : "Show earlier records"}
+            {open ? "Hide Earlier Records" : "Show Earlier Records"}
           </button>
         )}
         {handedOver && open && <div className="mt-3"><ProviderPredecessorRecords horseId={horse.id} /></div>}
@@ -80,7 +80,7 @@ function ProviderHorsesWorkspace() {
     <div className="max-w-4xl mx-auto pb-20 lg:pb-8" data-testid="provider-horses">
       <PageHeader
         eyebrow="Provider Home"
-        title="Horse records"
+        title="Horse Records"
         subtitle={handovers
           ? "Horses shared with you. When an owner accepts a handover of their horse's care to you, you can open the previous provider's records on that horse here, labelled as theirs."
           : "Horses shared with you."}
@@ -93,7 +93,7 @@ function ProviderHorsesWorkspace() {
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Shared horses unavailable</div>
             <div className="text-sm text-equine-inkMuted mb-3">{error}</div>
-            <button type="button" className="btn-secondary" onClick={() => load()}>Try again</button>
+            <button type="button" className="btn-secondary" onClick={() => load()}>Try Again</button>
           </div>
         </Card>
       ) : !horses ? (
@@ -102,7 +102,7 @@ function ProviderHorsesWorkspace() {
         <div className="space-y-4">
           {receivedFailed && (
             <p className="text-sm text-equine-clay" role="status" data-testid="provider-horses-records-failed">
-              Earlier provider records could not be loaded. <button type="button" className="underline" onClick={() => loadReceived()}>Try again</button>
+              Earlier provider records could not be loaded. <button type="button" className="underline" onClick={() => loadReceived()}>Try Again</button>
             </p>
           )}
           {rows.length === 0 ? (
