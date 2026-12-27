@@ -200,8 +200,8 @@ NOT_YOURS = "Only the person who recorded it, barn management or a trainer can c
 # say it (Care and Safety review, 24 Dec 2026, 8029153504 and 8029664425). Each line says what main's screens do today:
 # a vet record this outcome made is corrected on the horse's Health tab while clinical corrections are on
 # (core/clinical_corrections: the recorder, barn management or the horse's trainer). No screen corrects or voids a
-# farrier record, a turnout record or a task's dose yet (gap #2268 for a dose).
-DOSE_NOT_HERE = "A dose isn't corrected here."
+# farrier record or a turnout record yet. A dose is corrected here, on Today's task card (product answer of 24 Dec
+# 2026, #2268 8030986118), so it has no line.
 TURNOUT_NOT_HERE = "A turnout record isn't corrected here."
 FARRIER_NOT_HERE = "A farrier record isn't corrected here."
 VET_NOT_HERE = "A vet visit isn't corrected here."
@@ -240,8 +240,6 @@ async def reader_lines(db, barn_id: str, pairs: List[tuple], user: Dict[str, Any
 def corrected_where(task: Dict[str, Any], completion: Optional[Dict[str, Any]]) -> Optional[str]:
     """The line for a recorded outcome that is not corrected here, or None for one that is."""
     category = task.get("category")
-    if category == MEDICATION_CATEGORY:
-        return DOSE_NOT_HERE
     if category in TURNOUT_CATEGORIES:
         return TURNOUT_NOT_HERE
     if category == "farrier":
@@ -609,17 +607,18 @@ _RECORDED_STATUSES = frozenset({"completed", "skipped", OPEN_STATUS})
 RECORDED_BLOCK = "recorded"   # FF-21-R005 PR 2: which record speaks, and whether this reader may correct it
 
 # How a recorded outcome is put right, as the ``recorded`` block names it (Care and Safety review, 24 Dec 2026): a
-# correction here; not here for a task that keeps its own record (turnout, vet, farrier) or for a dose (C58/C59), with
-# ``corrected_where`` saying where, or that no screen does yet. A string, so a later kind is a new value, not a flag.
+# correction here; not here for a task that keeps its own record (turnout, vet, farrier), with ``corrected_where``
+# saying where, or that no screen does yet; and a dose, corrected here under C58 and C59 (``correct_to``). A string, so
+# a later kind is a new value, not a flag.
 CORRECTED_BY_CORRECTION = "correction"
 CORRECTED_BY_OWN_RECORD = "own_record"
-CORRECTED_BY_MEDICATIONS = "medications"
+CORRECTED_BY_DOSE = "dose"
 
 
 def corrected_by(task: Dict[str, Any]) -> str:
     category = task.get("category")
     if category == MEDICATION_CATEGORY:
-        return CORRECTED_BY_MEDICATIONS
+        return CORRECTED_BY_DOSE
     if category in OWN_RECORD_CATEGORIES:
         return CORRECTED_BY_OWN_RECORD
     return CORRECTED_BY_CORRECTION
@@ -629,13 +628,23 @@ def recorded_block(task: Dict[str, Any], completion: Dict[str, Any], user: Dict[
                    is_lead: bool, where: Optional[str]) -> Dict[str, Any]:
     """What a screen needs to offer a correction: the record that speaks for the task, how it is put right
     (:func:`corrected_by`), whether this person may correct it here, by :func:`correction_refusal`, the rule the
-    correction route applies, and the line this reader is given (:func:`reader_lines`). Only a ``correction`` task is
-    ever corrected from this block."""
+    correction route applies, and the line this reader is given (:func:`reader_lines`). ``can_correct`` is only ever
+    true for a ``correction`` task, so a copy of the app that knows no other kind never offers one.
+
+    A dose (product answer of 24 Dec 2026, #2268 8030986118) carries ``correct_to`` instead: the outcomes this person
+    may correct it to, empty where C59 refuses them (care_dose_outcomes.correction_targets, the C58 amount rule the
+    route applies), and ``words``, the C58 word for each outcome while dose outcomes are on (None while off)."""
+    from core import care_dose_outcomes
     way = corrected_by(task)
-    return {"completion_id": completion["id"], "outcome": completion["outcome"],
-            "can_correct": way == CORRECTED_BY_CORRECTION
-            and correction_refusal(task, completion, user, is_lead=is_lead) is None,
-            "corrected_by": way, "corrected_where": where}
+    refusal = correction_refusal(task, completion, user, is_lead=is_lead)
+    block = {"completion_id": completion["id"], "outcome": completion["outcome"],
+             "can_correct": way == CORRECTED_BY_CORRECTION and refusal is None,
+             "corrected_by": way, "corrected_where": where}
+    if way == CORRECTED_BY_DOSE:
+        block["correct_to"] = ([] if refusal is not None
+                               else care_dose_outcomes.correction_targets(task, completion["outcome"]))
+        block["words"] = dict(care_dose_outcomes.WORDS) if care_dose_outcomes.enabled() else None
+    return block
 
 
 async def decorate_recorded(db, barn_id: str, tasks: List[Dict[str, Any]], user: Optional[Dict[str, Any]] = None,
