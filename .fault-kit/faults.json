@@ -1,0 +1,401 @@
+{
+ "head": "0221d74d4452565ea42e786fde3b8a8997d5534b",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return GUARDIAN if await _still_acts(db, user, event_id, student, uid) else None",
+   "new": "    return None",
+   "test": "requests",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a docstring reworded",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    \"\"\"Where a new request starts, or a refusal.\"\"\"",
+   "new": "    \"\"\"Where a new request starts, or why it is refused.\"\"\"",
+   "test": "requests",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "file": "backend/core/training_events.py",
+   "old": "\nREQUESTED, AWAITING_TRAINER =",
+   "new": "\nfrom core import no_such_module_planted  # noqa\nREQUESTED, AWAITING_TRAINER =",
+   "test": "requests",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/training_events.py",
+   "old": "\nREQUESTED, AWAITING_TRAINER =",
+   "new": "\nimport re as _kit_unused  # noqa\nREQUESTED, AWAITING_TRAINER =",
+   "test": "requests",
+   "expect": "passed"
+  },
+  {
+   "id": "C5-a-syntax-break",
+   "what": "control: a syntax break at module level, in the same place as C3",
+   "file": "backend/core/training_events.py",
+   "old": "\nREQUESTED, AWAITING_TRAINER =",
+   "new": "\n)  # planted\nREQUESTED, AWAITING_TRAINER =",
+   "test": "requests",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-18-ends-the-request",
+   "what": "turning 18 ends a guardian here, as before: they can't request",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return GUARDIAN if await _still_acts(db, user, event_id, student, uid) else None",
+   "new": "    return None",
+   "test": "requests"
+  },
+  {
+   "id": "F2-18-ends-the-review",
+   "what": "a request waiting at the birthday can't be reviewed, as before",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return how == GUARDIAN or (how == ACCOUNT and await _still_acts(db, user, event_id, student, user[\"id\"]))",
+   "new": "    return how == GUARDIAN and band(student) != MINOR_STATUS_ADULT",
+   "test": "approves"
+  },
+  {
+   "id": "F3-stopped-guardian-requests",
+   "what": "a guardian who stopped still requests",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return await still_guarded(db, user, event_id, student, guardian_user_id=uid) and \\\n        await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, uid)",
+   "new": "    return await still_guarded(db, user, event_id, student, guardian_user_id=uid)",
+   "test": "requests"
+  },
+  {
+   "id": "F4-stopped-guardian-reviews",
+   "what": "a guardian who stopped still reviews",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return how == GUARDIAN or (how == ACCOUNT and await _still_acts(db, user, event_id, student, user[\"id\"]))",
+   "new": "    return how == GUARDIAN or await still_guarded(db, user, event_id, student, guardian_user_id=user[\"id\"])",
+   "test": "stopped"
+  },
+  {
+   "id": "F5-paying-guardian-stops",
+   "what": "a guardian who still pays part stops once the rider takes over",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "        await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, uid)",
+   "new": "        not await rider_billing.taken_over(db, resolve_barn_id(user), student)",
+   "test": "stopped"
+  },
+  {
+   "id": "F6-no-authority-needed",
+   "what": "a guardian whose link ended still requests and reviews for an adult rider",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return await still_guarded(db, user, event_id, student, guardian_user_id=uid) and \\\n        await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, uid)",
+   "new": "    return await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, uid)",
+   "test": "authority"
+  },
+  {
+   "id": "F7-billed-account-reviews",
+   "what": "the account an adult rider is billed to reviews though they are no guardian",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return how == GUARDIAN or (how == ACCOUNT and await _still_acts(db, user, event_id, student, user[\"id\"]))",
+   "new": "    return how in {GUARDIAN, ACCOUNT}",
+   "test": "billed"
+  },
+  {
+   "id": "F8-billed-guardian-cannot-review",
+   "what": "a guardian the barn bills for the adult rider can't review",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return how == GUARDIAN or (how == ACCOUNT and await _still_acts(db, user, event_id, student, user[\"id\"]))",
+   "new": "    return how == GUARDIAN",
+   "test": "billed"
+  },
+  {
+   "id": "F9-anyone-reviews",
+   "what": "the review asks nothing of who is asking",
+   "file": "backend/core/training_events.py",
+   "old": "        if not await guardians.may_review(db, user, rider, student, entry[\"event_id\"]):",
+   "new": "        if False:",
+   "test": "stopped"
+  },
+  {
+   "id": "F10-request-refused-by-the-state",
+   "what": "the request passes the relation and is then refused",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    if student_band == MINOR_STATUS_ADULT and how in {SELF, ACCOUNT, GUARDIAN}:",
+   "new": "    if student_band == MINOR_STATUS_ADULT and how in {SELF, ACCOUNT}:",
+   "test": "requests"
+  },
+  {
+   "id": "F11-guardians-request-waits-for-a-guardian",
+   "what": "a guardian's own request for an adult rider waits for a guardian",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    if student_band == MINOR_STATUS_ADULT and how in {SELF, ACCOUNT, GUARDIAN}:\n",
+   "new": "    if student_band == MINOR_STATUS_ADULT and how == GUARDIAN:\n        return REQUESTED\n    if student_band == MINOR_STATUS_ADULT and how in {SELF, ACCOUNT}:\n",
+   "test": "requests"
+  },
+  {
+   "id": "F12-recorded-as-the-account",
+   "what": "a guardian's request is recorded as the billed account's",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return GUARDIAN if await _still_acts(db, user, event_id, student, uid) else None",
+   "new": "    return ACCOUNT if await _still_acts(db, user, event_id, student, uid) else None",
+   "test": "requests"
+  },
+  {
+   "id": "F13-unread-is-not-found",
+   "what": "when who pays can't be read the guardian is told there is no such rider",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return await still_guarded(db, user, event_id, student, guardian_user_id=uid) and \\\n        await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, uid)",
+   "new": "    try:\n        return await still_guarded(db, user, event_id, student, guardian_user_id=uid) and \\\n            await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, uid)\n    except HTTPException:\n        return False",
+   "test": "unread"
+  },
+  {
+   "id": "F14-unread-lets-them-in",
+   "what": "when who pays can't be read the guardian is let in",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return await still_guarded(db, user, event_id, student, guardian_user_id=uid) and \\\n        await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, uid)",
+   "new": "    try:\n        return await still_guarded(db, user, event_id, student, guardian_user_id=uid) and \\\n            await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, uid)\n    except HTTPException:\n        return True",
+   "test": "unread"
+  },
+  {
+   "id": "F15-18-ends-the-money",
+   "what": "a guardian who still acts loses the adult rider's estimate and budget",
+   "file": "backend/core/training_event_costs.py",
+   "old": "            out[rider_id] = PAYS if how in {guardians.ACCOUNT, guardians.GUARDIAN} else NOT_PAYER",
+   "new": "            out[rider_id] = PAYS if how == guardians.ACCOUNT else NOT_PAYER",
+   "test": "money"
+  },
+  {
+   "id": "F16-stopped-guardian-keeps-the-money",
+   "what": "a guardian who stopped keeps the adult rider's estimate and budget",
+   "file": "backend/core/training_event_costs.py",
+   "old": "            out[rider_id] = PAYS if how in {guardians.ACCOUNT, guardians.GUARDIAN} else NOT_PAYER",
+   "new": "            out[rider_id] = PAYS",
+   "test": "money"
+  },
+  {
+   "id": "F17-waits-for-ever",
+   "what": "a waiting request nobody may review is still refused at Admit, as before",
+   "file": "backend/core/training_events.py",
+   "old": "            if not await guardians.past_review(db, user, event[\"id\"], student):",
+   "new": "            if True:",
+   "test": "own"
+  },
+  {
+   "id": "F18-18-is-enough",
+   "what": "at 18 a waiting request is the rider's own though a guardian still pays",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "        if await _still_acts(db, user, event_id, student, uid):\n            return False\n",
+   "new": "        pass\n",
+   "test": "waits"
+  },
+  {
+   "id": "F19-a-minors-request-too",
+   "what": "a minor's request stops waiting for a guardian once the link ends",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    if band(student) != MINOR_STATUS_ADULT:\n        return False\n",
+   "new": "",
+   "test": "link"
+  },
+  {
+   "id": "F20-ended-account-still-waits",
+   "what": "an adult's request waits for a guardian whose account has ended",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    for uid in await barn_principals(db, barn, linked):",
+   "new": "    for uid in linked:",
+   "test": "account"
+  },
+  {
+   "id": "F21-any-link-still-waits",
+   "what": "an adult's request waits for a guardian whose link has ended",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "        if await _still_acts(db, user, event_id, student, uid):\n            return False\n",
+   "new": "        return False\n",
+   "test": "link"
+  },
+  {
+   "id": "F22-unread-is-admitted",
+   "what": "when who pays can't be read, Admit takes the request as the rider's own",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "        if await _still_acts(db, user, event_id, student, uid):\n            return False\n",
+   "new": "        try:\n            if await _still_acts(db, user, event_id, student, uid):\n                return False\n        except HTTPException:\n            continue\n",
+   "test": "outage"
+  },
+  {
+   "id": "F23-unread-hides-the-page",
+   "what": "when who pays can't be read for one rider, the trainer's page doesn't load",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "        except WhoPaysUnreadable:\n            continue\n",
+   "new": "        except WhoPaysUnreadable:\n            raise\n",
+   "test": "outage"
+  },
+  {
+   "id": "F24-unread-reads-as-the-trainers-turn",
+   "what": "when who pays can't be read, the page says the request waits for the trainer",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "        except WhoPaysUnreadable:\n            continue\n",
+   "new": "        except WhoPaysUnreadable:\n            out.add(rider[\"id\"])\n",
+   "test": "outage"
+  },
+  {
+   "id": "F25-trainers-page",
+   "what": "the trainer's page still says it waits for a guardian, with no Admit button",
+   "file": "backend/core/training_events.py",
+   "old": "        entries = await as_now(db, user, event[\"id\"], entries)\n",
+   "new": "",
+   "test": "own"
+  },
+  {
+   "id": "F26-riders-page",
+   "what": "the rider's page still says it waits for a guardian",
+   "file": "backend/core/training_events.py",
+   "old": "await as_now(db, user, event[\"id\"], [e for e in entries if e[\"rider_id\"] in own])",
+   "new": "[e for e in entries if e[\"rider_id\"] in own]",
+   "test": "own"
+  },
+  {
+   "id": "F27-riders-itinerary",
+   "what": "the rider's itinerary still says it waits for a guardian",
+   "file": "backend/core/training_event_itinerary.py",
+   "old": "await te.as_now(db, user, event[\"id\"], [e for e in entries if e[\"rider_id\"] in own])",
+   "new": "[e for e in entries if e[\"rider_id\"] in own]",
+   "test": "own"
+  },
+  {
+   "id": "F28-withdrawal-preview",
+   "what": "the withdrawal preview still says it waits for a guardian",
+   "file": "backend/core/training_event_withdrawals.py",
+   "old": "    entries = await as_now(db, user, event[\"id\"], [entry] if entry is not None else entries)",
+   "new": "    entries = [entry] if entry is not None else entries",
+   "test": "own"
+  },
+  {
+   "id": "F29-admitted-without-asking",
+   "what": "Admit takes any waiting request, whoever may still review it",
+   "file": "backend/core/training_events.py",
+   "old": "            if not await guardians.past_review(db, user, event[\"id\"], student):",
+   "new": "            if False:",
+   "test": "consented"
+  },
+  {
+   "id": "F30-left-the-barn-still-waits",
+   "what": "an adult's request waits for a guardian whose account has moved to another barn",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    for uid in await barn_principals(db, barn, linked):",
+   "new": "    from core.account_memberships import without_terminated_principals\n    for uid in await without_terminated_principals(db, linked):",
+   "test": "barn"
+  },
+  {
+   "id": "F31-unread-hides-the-estimate",
+   "what": "when who pays can't be read the guardian is shown an estimate with no rider of theirs",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    return await still_guarded(db, user, event_id, student, guardian_user_id=uid) and \\\n        await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, uid)",
+   "new": "    try:\n        return await still_guarded(db, user, event_id, student, guardian_user_id=uid) and \\\n            await rider_billing.guardian_keeps(db, resolve_barn_id(user), student, uid)\n    except HTTPException:\n        return False",
+   "test": "estimate_outage"
+  },
+  {
+   "id": "F32-her-other-entry-too",
+   "what": "a place the rider already holds in the event reads as waiting for the trainer",
+   "file": "backend/core/training_events.py",
+   "old": "{**e, \"state\": AWAITING_TRAINER} if e[\"state\"] == REQUESTED and e[\"rider_id\"] in own else e",
+   "new": "{**e, \"state\": AWAITING_TRAINER} if e[\"rider_id\"] in own else e",
+   "test": "other_entry"
+  }
+ ],
+ "tests": {
+  "requests": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_a_guardian_requests_for_a_rider_who_is_18_until_the_rider_takes_over_the_billing"
+  },
+  "approves": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_a_request_still_waiting_when_the_rider_turns_18_is_reviewed_by_their_guardian[approve-awaiting_trainer]"
+  },
+  "stopped": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_once_the_rider_takes_over_only_a_guardian_who_still_pays_requests_and_reviews"
+  },
+  "billed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_the_account_an_adult_rider_is_billed_to_reviews_only_as_their_guardian"
+  },
+  "authority": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_at_18_a_guardian_still_needs_current_event_signup_authority[change1]"
+  },
+  "unread": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_when_who_pays_cannot_be_read_the_guardian_is_refused_and_nothing_is_saved"
+  },
+  "own": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_a_waiting_request_is_the_riders_own_once_they_take_over_the_billing"
+  },
+  "waits": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_a_waiting_request_goes_on_waiting_for_a_guardian_who_still_pays"
+  },
+  "link": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_an_adults_request_does_not_wait_for_a_guardian_who_can_no_longer_review[link]"
+  },
+  "account": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_an_adults_request_does_not_wait_for_a_guardian_who_can_no_longer_review[account]"
+  },
+  "outage": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_when_who_pays_cannot_be_read_a_waiting_request_is_not_admitted_and_the_page_still_loads"
+  },
+  "consented": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_a_request_waiting_for_the_guardian_cannot_be_admitted_even_with_consent"
+  },
+  "money": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_guardian_keeps_the_estimate_and_budget_past_18_until_the_rider_takes_over_the_billing"
+  },
+  "barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_an_adults_request_does_not_wait_for_a_guardian_who_can_no_longer_review[barn]"
+  },
+  "estimate_outage": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_when_who_pays_cannot_be_read_an_adult_riders_guardian_is_refused_the_estimate_and_the_budget"
+  },
+  "other_entry": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_routing.py",
+   "name": "test_only_the_waiting_request_becomes_the_riders_own_and_her_other_entry_reads_as_it_is"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_training_event_guardian_routing.py",
+  "backend/tests/test_training_event_costs.py",
+  "backend/tests/test_training_event_itinerary.py",
+  "backend/tests/test_training_event_withdrawals.py",
+  "backend/tests/test_training_events_core.py",
+  "backend/tests/test_training_event_duties.py",
+  "backend/tests/test_guardian_lessons_past_18.py",
+  "backend/tests/test_rider_assessment_family.py"
+ ]
+}
