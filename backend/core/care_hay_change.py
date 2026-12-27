@@ -169,7 +169,8 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
     already has a feeding that stays or came from another day; {"bare"}: feedings among the cancelled whose first day
     would be left with none; {"counted"}: (feeding, where it stands) for each kept that stands for one of the new
     version's times; {"held"}: (feeding, whether a record of it stands, whether staff had written or once recorded
-    anything on it) for each a record keeps as it is, its own or that of another given that day, from the first day on.
+    anything on it, whether it was off the plan and had fed nobody) for each a record keeps as it is, its own or that
+    of another given that day, from the first day on.
 
     ``wanted``: each of the new version's times, with the id a feeding planned there gets; ``passed``: the same for the
     first day's time when it has gone by, whose feeding a person may have moved to later that day. ``versions``: every
@@ -197,8 +198,9 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
     cancelled, taken, fed = [], set(), set()
     for when, row in rows:
         by_its_own = row["_id"] in live or row.get("status") in RECORDED
-        if day(when) >= day(start) and (row.get("cancel_reason") == FED_REASON or by_its_own and not unfed(row)):
-            out["held"].append((row, by_its_own, touched(row, recorded - live)))
+        down = row.get("cancel_reason") == FED_REASON
+        if day(when) >= day(start) and (down or by_its_own):
+            out["held"].append((row, by_its_own, touched(row, recorded - live), unfed(row) and not down))
         # The new version's time this feeding stands for: its own, or the one it was planned at before a person moved
         # it, whose id it still has, unless another feeding is at that time.
         moved_from = own.get(row["_id"])
@@ -496,7 +498,8 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
         "updates": [{"collection": c, "id": row["_id"], "was": digest_of(row), "how": how} for c, row, how in rows],
         "counted": [{"task_id": row["id"], "scheduled_at": when} for row, when in out["counted"]],
         "held": [{"task_id": row["id"], "recorded": recorded, "noted": noted, "scheduled_at": row["scheduled_at"],
-                  "window_start": row.get("window_start")} for row, recorded, noted in out["held"]]}
+                  "window_start": row.get("window_start"), "version_id": row.get("instruction_version_id"),
+                  "off": off} for row, recorded, noted, off in out["held"]]}
 
 
 # ---------------------------------------------------------------- the records

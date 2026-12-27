@@ -97,9 +97,9 @@ def test_without_one_the_day_is_made_what_it_would_have_been():
 
 # ---------------------------------------------------------------- what a record kept from a feeding
 
-def _save(name, *held, recorded=False, on=26, version=None):
-    return {"saved": name, "version": version and {"id": version}, "held": {one: {"task_id": one, "recorded": recorded, "noted": False, "scheduled_at": eight(on)}
-                                    for one in held}}
+def _save(name, *held, recorded=False, on=26, version=None, off=False):
+    return {"saved": name, "version": version and {"id": version}, "held": {
+        one: {"task_id": one, "recorded": recorded, "noted": False, "scheduled_at": eight(on), "off": off} for one in held}}
 
 
 def _held_back(rows, saves, put_right=None, live=()):
@@ -130,6 +130,14 @@ def test_a_change_a_feeding_or_the_day_was_put_right_for_is_not_asked_again():
     # That is of the day that change found it on. It is itself put right wherever it is now.
     there = [_save("1", "seven", "eight"), _save("3", "seven", "eight", on=27)]
     assert _held_back([WITHDRAWN, STOOD_DOWN], there) == ({"eight": {"1", "3"}}, {"seven": {"1"}})
+
+
+def test_a_change_that_found_one_off_the_plan_and_refused_planned_that_day_all_the_same():
+    """It is asked about that feeding again only once a day put right has it back on the plan, with no record of its own."""
+    refused = _save("1", "seven", recorded=True, off=True)
+    assert _held_back([WITHDRAWN], [refused]) == ({}, {})
+    assert _held_back([row("seven")], [refused]) == ({"seven": {"1"}}, {})
+    assert _held_back([row("seven")], [refused], live=["seven"]) == ({}, {})
 
 
 def test_a_change_whose_hay_a_feeding_has_took_it_as_work_and_so_did_each_before_it():
@@ -177,12 +185,14 @@ def _replayed(rows, *asks, live=(), waited=None, since="2026-12-26T06:00:00.0000
             versions[name] = _version(name, hour, more.get("until", "2026-12-28T06:00:00.000000Z"))
         proofs.insert(0, {"created_at": saved_at, "result": {"version_id": name, "effective_from": max(saved_at, since)},
                           "held": [{"task_id": one, "recorded": more.get("recorded", one in live), "noted": noted,
+                                    "version_id": now[one]["instruction_version_id"], "off": False,
                                     **{k: {**now, **more.get("then", {})}[one][k] for k in ("scheduled_at", "window_start")}}
                                    for one, noted in held.items()]})
     saves = fed.changes(proofs, versions, ZoneInfo(ZONE), lambda when: when)
     waited = {r["_id"]: {s["saved"] for s in saves if r["_id"] in s["held"]} for r in rows
               if any(r["_id"] in s["held"] for s in saves)} if waited is None else waited
-    return fed.replayed(rows, saves, waited, live=dict(live), versions=set(versions),
+    return fed.replayed(rows, saves, waited, first=min((s["saved"] for s in saves), default=None), live=dict(live),
+                        versions=set(versions),
                         on_day=lambda when: w1.utc(when).astimezone(ZoneInfo(ZONE)).day == DAY)
 
 
@@ -2640,6 +2650,96 @@ def test_a_change_waits_on_while_a_part_of_one_off_the_plan_stands_as_given(clie
     morning.withdraw(client, morning.eight)
     nine = morning.at("2026-12-26T15:00:00.000000Z")
     assert set(morning.today(client)) == {nine["id"]} and nine["payload"]["hay_type"] == "Clover"
+
+
+@pytest.mark.parametrize("then", [{"ends": True}, {"local_time": "10:00", "hay_type": "Clover", "hay_lbs": 2}],
+                         ids=["it_ends", "it_goes_to_ten"])
+@pytest.mark.parametrize("outcome", ["partial", "refused"])
+def test_one_the_next_change_would_have_found_open_stays_also_after_a_correction(client, morning, monkeypatch, outcome, then):
+    """7:00, off the plan, is given by mistake. At 6:55 the hay changes to Brome at 7:00, open from 6:30, and once more at
+    6:58. That one would have found the Brome open and left it. The record is corrected first, and only then withdrawn."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    recorded = morning.record(client, morning.seven)["completion"]["id"]
+    morning.change_again(local_time="07:00", hay_type="Brome", hay_lbs=2.5)
+    morning.change_again(minutes=8, **then)
+    client.portal.call(_correcting(morning.seven, recorded, outcome), *_connection(morning))
+    morning.withdraw(client, morning.seven)
+    assert set(morning.today(client)) == {morning.seven} and morning.task(morning.seven)["payload"]["hay_type"] == "Brome"
+
+
+def test_one_the_next_change_would_have_found_not_open_yet_goes_also_after_a_correction(client, morning, monkeypatch):
+    """The other way round. At 7:42 the old hay of 8:00 was open, from 7:30. The Brome it would have had by then was not."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.change_again(local_time="10:00", hay_type="Orchard", hay_lbs=2.5, window_minutes_before=60)
+    recorded = morning.record(client, morning.eight)["completion"]["id"]
+    morning.change_again(minutes=10, local_time="08:00", hay_type="Brome", hay_lbs=2.5, window_minutes_before=0)
+    morning.change_again(minutes=52, local_time="09:00", hay_type="Clover", hay_lbs=2, window_minutes_before=0)
+    client.portal.call(_correcting(morning.eight, recorded, "partial"), *_connection(morning))
+    morning.withdraw(client, morning.eight)
+    nine = morning.at("2026-12-26T15:00:00.000000Z")
+    assert set(morning.today(client)) == {nine["id"]} and nine["payload"]["hay_type"] == "Clover"
+
+
+@pytest.mark.parametrize("moves", [["14:30"], ["14:30", "14:00"]], ids=["away", "away_and_back"])
+def test_where_a_person_moves_it_after_the_correction_does_not_say_whether_it_was_open(client, morning, monkeypatch, moves):
+    """8:00 would have had the Brome, open from 6:00, when the hay went to 9:00 at 7:03. A move opens it half an hour before."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.change_again(local_time="10:00", hay_type="Orchard", hay_lbs=2.5, window_minutes_before=60)
+    recorded = morning.record(client, morning.eight)["completion"]["id"]
+    morning.change_again(minutes=10, local_time="08:00", hay_type="Brome", hay_lbs=2.5, window_minutes_before=120)
+    morning.change_again(minutes=13, local_time="09:00", hay_type="Clover", hay_lbs=2, window_minutes_before=0)
+    client.portal.call(_correcting(morning.eight, recorded, "partial"), *_connection(morning))
+    for to in moves:
+        _moved(morning, morning.eight, f"2026-12-26T{to}:00+00:00")
+    morning.withdraw(client, morning.eight)
+    assert set(morning.today(client)) == {morning.eight} and morning.task(morning.eight)["payload"]["hay_type"] == "Brome"
+
+
+def test_one_a_person_moved_before_it_was_recorded_opens_when_that_move_says(client, morning):
+    """The hay goes to Brome at 8:00, open from 6:00. It is moved to 8:30, open from 8:00, and recorded by mistake. At 7:03
+    the hay goes to 9:00: that would have found it not open yet."""
+    morning.change_again(local_time="08:00", hay_type="Brome", hay_lbs=2.5, window_minutes_before=120)
+    _moved(morning, morning.eight, "2026-12-26T14:30:00+00:00")
+    morning.record(client, morning.eight)
+    morning.change_again(minutes=13, local_time="09:00", hay_type="Clover", hay_lbs=2, window_minutes_before=0)
+    morning.withdraw(client, morning.eight)
+    nine = morning.at("2026-12-26T15:00:00.000000Z")
+    assert set(morning.today(client)) == {nine["id"]} and nine["payload"]["hay_type"] == "Clover"
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["where_it_was", "moved_between_the_changes"])
+def test_the_second_of_two_mistakes_withdrawn_leaves_what_the_last_change_would_have(client, morning, monkeypatch, moved):
+    """7:00 is given by mistake when the hay changes to Brome at 8:00, open from 6:00. 8:00 is refused by mistake too, and
+    the hay goes to 9:00. That would have found the Brome open, or, moved to 8:30 before, not open until 8:00."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.record(client, morning.seven)
+    morning.change_again(local_time="08:00", hay_type="Brome", hay_lbs=2.5, window_minutes_before=120)
+    morning.record(client, morning.eight, "refused", key="refused-it")
+    if moved:
+        there = client.patch(f"/api/tasks/{morning.eight}", headers=morning.headers, json={
+            "scheduled_at": "2026-12-26T14:30:00+00:00"})
+        assert there.status_code == 200, there.text[:300]
+    morning.change_again(minutes=8, local_time="09:00", hay_type="Clover", hay_lbs=2, window_minutes_before=0)
+    morning.withdraw(client, morning.seven)
+    morning.withdraw(client, morning.eight)
+    stays = morning.at("2026-12-26T15:00:00.000000Z") if moved else morning.task(morning.eight)
+    assert set(morning.today(client)) == {stays["id"]} and stays["payload"]["hay_type"] == ("Clover" if moved else "Brome")
+
+
+@pytest.mark.parametrize("ends", [False, True], ids=["it_goes_to_ten", "it_ends"])
+@pytest.mark.parametrize("outcome", ["refused", "partial"])
+def test_one_off_the_plan_with_a_record_of_its_own_waits_on_too_once_it_is_back(client, morning, monkeypatch, outcome, ends):
+    """8:00 is given by mistake, and 7:00, off the plan, is refused by mistake. The hay goes to 7:00, open from then, and
+    at 6:58 to 10:00. Once 8:00 is withdrawn 7:00 is back, still refused. Once that is too, the last change has its say."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.record(client, morning.eight)
+    morning.record(client, morning.seven, outcome, key="by-mistake")
+    morning.change_again(local_time="07:00", hay_type="Brome", hay_lbs=2.5, window_minutes_before=0)
+    morning.change_again(minutes=8, **({"ends": True} if ends else {"local_time": "10:00", "hay_type": "Clover", "hay_lbs": 2}))
+    morning.withdraw(client, morning.eight)
+    assert morning.task(morning.seven)["payload"]["hay_type"] == "Brome" and set(morning.today(client)) <= {morning.seven}
+    morning.withdraw(client, morning.seven)
+    assert [morning.task(one)["payload"]["hay_type"] for one in morning.today(client)] == ([] if ends else ["Clover"])
 
 
 def test_one_an_end_left_open_stays_when_another_mistake_is_withdrawn(client, morning):

@@ -80,11 +80,11 @@ describe("a private workflow's follow-up", () => {
 
   test("the question sits with its box, not in the list, and an earlier response shows no box", () => {
     const { rerender } = render(panel(next));
-    expect(screen.queryByText("Questions to resolve")).toBeNull();
+    expect(screen.queryByText("Questions to Resolve")).toBeNull();
     expect(screen.getByLabelText(QUESTION)).toBeInTheDocument();
     rerender(<MigrationSourceReview job={next} previous />);
     expect(screen.queryByTestId("certificate-vet-name-job2")).toBeNull();
-    expect(screen.getByText("Questions to resolve")).toBeInTheDocument();
+    expect(screen.getByText("Questions to Resolve")).toBeInTheDocument();
   });
 });
 

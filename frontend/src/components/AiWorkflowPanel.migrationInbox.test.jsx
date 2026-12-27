@@ -33,7 +33,7 @@ const serve = (caps) => { api.get.mockImplementation(async (path) => {
 }); };
 const posts = (path) => api.post.mock.calls.filter((call) => call[0] === path);
 async function openWorkflow() {
-  fireEvent.click(screen.getByText("Open private workflows"));
+  fireEvent.click(screen.getByText("Open Private Workflows"));
   fireEvent.click(await screen.findByRole("button", { name: /Open Supplied migration/ }));
   await screen.findByRole("heading", { name: "Supplied migration" });
 }
@@ -83,7 +83,7 @@ test("the plain workflows panel never asks about an inbox", async () => {
   render(<AiWorkflowPanel />);
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(api.get).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText("Open private workflows"));
+  fireEvent.click(screen.getByText("Open Private Workflows"));
   await screen.findByRole("button", { name: /Open Supplied migration/ });
   expect(api.get.mock.calls.map((call) => call[0])).not.toContain("/inbox/gmail/capabilities");
 });
@@ -159,7 +159,7 @@ test("connected, a person searches their inbox on a source, chooses one file, an
   expect(posts("/inbox/gmail/import")).toEqual([["/inbox/gmail/import",
     { request_id: "imp-m1-1", message_id: "m1", part_id: "1", source_type: "care_evidence" }]]);
   expect(posts("/ai/workflows/w1/commands")).toHaveLength(0);                  // chosen is not extracted
-  fireEvent.click(screen.getByRole("button", { name: "Request extraction" }));
+  fireEvent.click(screen.getByRole("button", { name: "Request Extraction" }));
   await waitFor(() => expect(posts("/ai/workflows/w1/commands")).toHaveLength(1));
   expect(posts("/ai/workflows/w1/commands")[0][1]).toMatchObject({ action: "generate",
     payload: { source_slot_id: "source1", expected_source_version: "v1", source_id: "ai_src_1" } });
@@ -183,7 +183,7 @@ test("a file already imported as another kind of source isn't attached, and the 
   fireEvent.click(await picker.findByRole("button", { name: "Use feed-board.jpg (Feed board photo) for Feed board" }));
   expect(await picker.findByRole("alert")).toHaveTextContent("already imported as Supplier invoice or receipt");
   expect(screen.queryByText(/feed-board\.jpg: confirmed/)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Request extraction" }));
+  fireEvent.click(screen.getByRole("button", { name: "Request Extraction" }));
   expect(await screen.findByText("Add source text or select a file before requesting extraction.")).toBeInTheDocument();
   expect(posts("/ai/workflows/w1/commands")).toHaveLength(0);
 });
@@ -294,13 +294,13 @@ test("while a chosen part is importing, the source's controls are off: nothing c
   await waitFor(() => expect(posts("/inbox/gmail/import")).toHaveLength(1));
   expect(screen.getByLabelText("Source text for Feed board")).toBeDisabled();
   expect(screen.getByLabelText("File for Feed board")).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Request extraction" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "Request extraction" }));
+  expect(screen.getByRole("button", { name: "Request Extraction" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Request Extraction" }));
   expect(posts("/ai/workflows/w1/commands")).toHaveLength(0);                  // the older text is not sent
   await act(async () => { held.land(); });
   expect(await screen.findByText(/feed-board\.jpg: confirmed\./)).toBeInTheDocument();
   expect(screen.getByLabelText("Source text for Feed board")).toBeEnabled();
-  expect(screen.getByRole("button", { name: "Request extraction" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Request Extraction" })).toBeEnabled();
   expect(posts("/ai/workflows/w1/commands")).toHaveLength(0);
 });
 
@@ -329,13 +329,13 @@ test("a fast double click on a file imports it once", async () => {
   expect(posts("/inbox/gmail/import")).toHaveLength(1);
 });
 
-test("Use and Request extraction pressed together: the extraction isn't sent while the part is importing", async () => {
+test("Use and Request Extraction pressed together: the extraction isn't sent while the part is importing", async () => {
   serve(CONNECTED);
   const held = deferImport();
   const picker = await openPicker();
   fireEvent.change(screen.getByLabelText("Source text for Feed board"), { target: { value: "Valencia, grain, 1" } });
   const use = await picker.findByRole("button", { name: USE });
-  act(() => { fireEvent.click(use); fireEvent.click(screen.getByRole("button", { name: "Request extraction" })); });   // before any redraw
+  act(() => { fireEvent.click(use); fireEvent.click(screen.getByRole("button", { name: "Request Extraction" })); });   // before any redraw
   await waitFor(() => expect(posts("/inbox/gmail/import")).toHaveLength(1));
   expect(posts("/ai/workflows/w1/commands")).toHaveLength(0);
   await act(async () => { held.land(); });
@@ -517,7 +517,7 @@ test("a Gmail choice replaces a file selected earlier: that file is never upload
   fireEvent.click(await picker.findByRole("button", { name: USE }));
   expect(await screen.findByText(/feed-board\.jpg: confirmed\./)).toBeInTheDocument();
   expect(screen.queryByText(/old-sheet\.csv/)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Request extraction" }));
+  fireEvent.click(screen.getByRole("button", { name: "Request Extraction" }));
   await waitFor(() => expect(posts("/ai/workflows/w1/commands")).toHaveLength(1));
   expect(posts("/ai/workflows/w1/commands")[0][1].payload).toMatchObject({ source_id: "ai_src_1" });
   expect(api.post.mock.calls.map((call) => call[0]).filter((path) => path.startsWith("/ai/draft-jobs"))).toEqual([]);
@@ -583,14 +583,14 @@ test.each(["receipt_review_required", "receipt_budget_exhausted"])("a restored G
       { client_id: "client2", label: "Second receipt", source_type: "invoice", attachment }], edits: {}, selectedUnitIds: [], attempts: {} }));
   const first = within(screen.getByRole("region", { name: "Source Feed board" }));
   const second = within(screen.getByRole("region", { name: "Source Second receipt" }));
-  expect(first.getByText("Request extraction")).toBeDisabled();
+  expect(first.getByText("Request Extraction")).toBeDisabled();
   fireEvent.click(first.getByText("Review Receipt Destination"));
   fireEvent.click(await first.findByText("Confirm Receipt Destination"));
-  await waitFor(() => expect(first.getByText("Request extraction")).toBeEnabled());
-  expect(second.getByText("Request extraction")).toBeDisabled();
+  await waitFor(() => expect(first.getByText("Request Extraction")).toBeEnabled());
+  expect(second.getByText("Request Extraction")).toBeDisabled();
   expect(mockRecovery.value.sources[0].attachment).toEqual(attachment);
-  fireEvent.click(first.getByText("Request extraction"));
+  fireEvent.click(first.getByText("Request Extraction"));
   expect(await first.findByText("Review Receipt Destination")).toBeVisible();
   expect(posts("/ai/workflows/w1/commands")[0][1].payload.receipt_review_version).toEqual(choice.version);
-  expect(first.getByText("Request extraction")).toBeDisabled();
+  expect(first.getByText("Request Extraction")).toBeDisabled();
 });

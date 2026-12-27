@@ -207,11 +207,11 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
                 disabled={busy} className={inputClass}
                 onChange={(e) => setNeeds({ custom: q.custom.map((c, j) => (j === i ? { ...c, text: e.target.value } : c)) })} />
               <button type="button" className="underline text-sm" disabled={busy} aria-label={`Remove requirement ${i + 1}`}
-                onClick={() => setNeeds({ custom: q.custom.filter((_, j) => j !== i) })}>remove</button>
+                onClick={() => setNeeds({ custom: q.custom.filter((_, j) => j !== i) })}>Remove</button>
             </div>
           ))}
           <button type="button" className="underline text-sm" disabled={busy || (q.custom || []).length >= 20} data-testid="terms-custom-add"
-            onClick={() => setNeeds({ custom: [...(q.custom || []), { label: "", text: "" }] })}>Add a requirement</button>
+            onClick={() => setNeeds({ custom: [...(q.custom || []), { label: "", text: "" }] })}>Add a Requirement</button>
         </div>
       </fieldset>
 
@@ -225,7 +225,7 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
         </label>
       )}
       <div className="flex gap-2">
-        <button type="button" disabled={busy} onClick={submit} className={buttonClass} data-testid="terms-v2-save">Save lease terms</button>
+        <button type="button" disabled={busy} onClick={submit} className={buttonClass} data-testid="terms-v2-save">Save Lease Terms</button>
         <button type="button" disabled={busy} onClick={onCancel} className={buttonClass}>Cancel</button>
       </div>
     </div>

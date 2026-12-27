@@ -116,8 +116,8 @@ const leaves = async (asks) => {
 const sendAlert = () => screen.getByTestId("community-help-alert-send");
 const message = () => screen.getByPlaceholderText("What did you observe?");
 const note = (id) => within(screen.getByTestId(`community-help-review-${id}`)).getByPlaceholderText(/Reviewer note/);
-const approve = (id) => within(screen.getByTestId(`community-help-review-${id}`)).getByRole("button", { name: /Approve/ });
-const reject = (id) => within(screen.getByTestId(`community-help-review-${id}`)).getByRole("button", { name: /Not approved/ });
+const approve = (id) => within(screen.getByTestId(`community-help-review-${id}`)).getByRole("button", { name: "Approve" });
+const reject = (id) => within(screen.getByTestId(`community-help-review-${id}`)).getByRole("button", { name: /Not Approved/ });
 const did = () => screen.getByTestId("community-help-report-t-1");
 const taskNote = () => screen.queryByPlaceholderText(/Optional note/);
 const checkSaved = () => screen.findByRole("button", { name: "Check saved action" });
@@ -354,7 +354,7 @@ describe("input nobody typed is never asked about", () => {
     fireEvent.click(did());
     await screen.findByText(/The source changed/); await ready(did); await stored();
     api.post.mockRejectedValue(new Error("Lost response"));
-    fireEvent.click(screen.getByRole("button", { name: "Partly done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Partly Done" }));
     await checkSaved(); await stored();
     expect(sent()).toHaveLength(2);
     first.unmount();
@@ -455,7 +455,7 @@ describe("a decision is checked against the rows on screen", () => {
     fireEvent.click(screen.getByTestId("community-help-refresh"));
     await waitFor(() => expect(answer).toBeTruthy()); await settle();
     expect(did()).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Partly done" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Partly Done" })).toBeDisabled();
     await act(async () => { answer({ data: board() }); });
     await ready(did);
   });
