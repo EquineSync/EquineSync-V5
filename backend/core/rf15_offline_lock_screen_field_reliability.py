@@ -419,7 +419,8 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         ("frontend/src",),
         ("offline conflict", "conflict review", "sync-review", "merge conflict"),
         "No broad merge or conflict-review UI. WS-D4 (FD-2026-09-20-06) adds only the narrow held-write review "
-        "(SyncConflictsCard: keep existing, both distinct) for daily checks, medication notes and incident reports.",
+        "(SyncConflictsCard: keep existing, both distinct, or apply a held daily-check change) for daily checks, "
+        "medication notes and incident reports.",
     ),
 )
 
