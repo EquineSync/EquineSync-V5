@@ -400,3 +400,20 @@ def test_a_caller_that_judges_each_guardian_itself_still_counts_one_whose_link_g
 def test_a_caller_that_judges_each_guardian_itself_still_refuses_an_expired_link(caller, scope):
     expired = {**NO_COMMUNICATION, "expires_at": "2020-01-01T00:00:00+00:00"}
     assert _gran_counts_for(caller, _world(gran_link=expired), scope) is False, caller
+
+
+def _listed_for_the_teen(db) -> List[str]:
+    found = asyncio.run(mc.resolve_minor_recipients(db, barn_id="barn-1", user_ids=["teen-1"]))
+    return list(found[0]["guardian_user_ids"])
+
+
+def test_the_list_asks_communication_again_after_the_block_even_when_it_ends_in_an_error():
+    db = _world(gran_link=NO_COMMUNICATION)
+    assert _listed_for_the_teen(db) == ["aunt-1"]
+    with mc.guardians_judged_by_the_caller():
+        assert _listed_for_the_teen(db) == ["aunt-1", "gran-1"]
+    assert _listed_for_the_teen(db) == ["aunt-1"]
+    with pytest.raises(RuntimeError):
+        with mc.guardians_judged_by_the_caller():
+            raise RuntimeError("the caller's own error")
+    assert _listed_for_the_teen(db) == ["aunt-1"]
