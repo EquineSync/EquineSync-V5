@@ -342,10 +342,10 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
     clock = day_clock(intervals, versions, at) or ZoneInfo(mine["zone"])   # one ended before it began has no days
     day = at.astimezone(clock).date()
     due = {name: _planned_on(v, day, clock) for name, v in versions.items()}
-    dues = {key(when): when for times in due.values() for when in times}
+    own = {key(when) for times in due.values() for when in times}   # the day's own: those any version planned for it
     near = {"$gte": w1.stamp(at - timedelta(days=2)), "$lt": w1.stamp(at + timedelta(days=2))}   # however it is written
     read = await db.tasks.find({**scope, "template_id": template["id"], "$or": [
-        {"scheduled_at": near}, {"_id": {"$in": sorted(dues)}}]}, session=session).to_list(None)
+        {"scheduled_at": near}, {"_id": {"$in": sorted(own)}}]}, session=session).to_list(None)
     rows = sorted((r for r in read if w1.utc(r["scheduled_at"]).astimezone(clock).date() == day),
                   key=lambda r: w1.utc(r["scheduled_at"]))
     records = await db.task_completions.find(
@@ -380,9 +380,7 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
     stood: Dict[str, tuple] = {}   # each one's last: (the time it was found at, whether as the day's own there)
     for _, one, version_id, when in sorted(found, key=lambda f: w1.utc(f[0])):
         stood[one] = (when, when in due.get(version_id, ()) or stood.get(one) == (when, True))
-    took = {r["_id"]: when for r in rows for when in [w1.stamp(w1.utc(r["scheduled_at"]))]
-            if stood.get(r["id"]) == (when, True)}
-    dues.update(took)
+    own |= {r["_id"] for r in rows if stood.get(r["id"]) == (w1.stamp(w1.utc(r["scheduled_at"])), True)}
 
     def on_day(when: str) -> bool:
         return w1.utc(when).astimezone(clock).date() == day
@@ -395,11 +393,11 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
         {**{k: v for k, v in r.items() if k != "cancel_reason"}, "status": live.get(r["_id"], "scheduled")}
         if r["_id"] in waited else r for r in read], [s for s in saves if first and s["saved"] >= first], waited,
         live=live, versions=set(versions), on_day=on_day)
-    given, steps = decide(rows, set(dues), there)
+    given, steps = decide(rows, own, there)
     # Written also where that leaves a feeding as it is: a person may move it now, and no change has a second say in it.
     # What a record of its own still keeps from a change waits on, and while one off the plan stands as given, so do the
     # day and its own feedings.
-    done = [r["id"] for r in rows if waited.get(r["_id"]) and r["_id"] not in live and not off_with(given, r, set(dues))]
+    done = [r["id"] for r in rows if waited.get(r["_id"]) and r["_id"] not in live and not off_with(given, r, own)]
     done += [day.isoformat(), *(r["id"] for r in rows if r["_id"] in passed)] if first and not given else []
     if done:
         await db.task_templates.update_one({**scope, "id": template["id"]}, {"$set": {
