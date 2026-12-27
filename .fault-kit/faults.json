@@ -1,0 +1,308 @@
+{
+ "head": "5b6de87850828e897cfa35004024bc95c9ac7ad8",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/provider_replies.py",
+   "old": "    if not capability_granted(entitlements, pm.CAPABILITY):\n        held()\n",
+   "new": "    if False and not capability_granted(entitlements, pm.CAPABILITY):\n        held()\n",
+   "test": "lost_premium",
+   "what": "control: a real server fault (R11's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/core/provider_replies.py",
+   "old": "ASSIGNMENTS = \"horse_provider_assignments\"\n",
+   "new": "ASSIGNMENTS = \"horse_provider_assignments\"  # (G-096)\n",
+   "test": "named",
+   "what": "control: a server comment",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/provider_replies.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string as _unused_reply_c3  # noqa: F401\n",
+   "test": "named",
+   "what": "control: an import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/provider_replies.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_reply_no_such_module  # noqa: F401\n",
+   "test": "named",
+   "what": "control: an import that does not exist",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-server-real-2",
+   "file": "backend/core/participant_replies.py",
+   "old": "            horse={'horse_id':current['horse_id'],**({'horse_name':current['horse_name']} if isinstance(current.get('horse_name'),str) else {})}",
+   "new": "            horse={}",
+   "test": "named",
+   "what": "control: a real server fault (R19's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-server-comment-2",
+   "file": "backend/core/participant_replies.py",
+   "old": "        # G-096 (provider_replies): a reply to a provider's message names its horse, as the provider's list shows it.\n",
+   "new": "        # G-096 (provider_replies): a reply to a provider's message names its horse, as the provider's list shows it (C6).\n",
+   "test": "named",
+   "what": "control: a server comment",
+   "expect": "passed"
+  },
+  {
+   "id": "C7-server-syntax",
+   "file": "backend/core/provider_replies.py",
+   "old": "ASSIGNMENTS = \"horse_provider_assignments\"\n",
+   "new": "ASSIGNMENTS = \"horse_provider_assignments\"\ndef _bk_c7_syntax_break(:\n",
+   "test": "named",
+   "what": "control: a syntax break at module level, in a module the test imports",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "R1_switch_ignored",
+   "file": "backend/core/provider_replies.py",
+   "old": "    if not enabled() or not inbox.provider_sent(root):",
+   "new": "    if not inbox.provider_sent(root):",
+   "test": "off",
+   "what": "with the switch off, a provider's message can be answered"
+  },
+  {
+   "id": "R2_any_message_answered",
+   "file": "backend/core/provider_replies.py",
+   "old": "    if not enabled() or not inbox.provider_sent(root):",
+   "new": "    if not enabled():",
+   "test": "shape_not_provider_sent",
+   "what": "a message the provider's own send didn't store (provider_message unset) can be answered"
+  },
+  {
+   "id": "R3_any_sender_answered",
+   "file": "backend/core/provider_replies.py",
+   "old": "    if not (isinstance(provider, str) and provider and root.get(\"from_user_id\") == provider and isinstance(horse, str) and horse):",
+   "new": "    if not (isinstance(provider, str) and provider and isinstance(horse, str) and horse):",
+   "test": "shape_not_from_provider",
+   "what": "a message naming a provider but sent by someone else can be answered"
+  },
+  {
+   "id": "R4_no_horse_answered",
+   "file": "backend/core/provider_replies.py",
+   "old": "    if not (isinstance(provider, str) and provider and root.get(\"from_user_id\") == provider and isinstance(horse, str) and horse):",
+   "new": "    if not (isinstance(provider, str) and provider and root.get(\"from_user_id\") == provider):",
+   "test": "shape_no_horse",
+   "what": "a provider message about no horse can be answered"
+  },
+  {
+   "id": "R5_guardian_copy_answered",
+   "file": "backend/core/provider_replies.py",
+   "old": "    if root.get(\"to_user_id\") != user.get(\"id\") or people != {provider, user.get(\"id\")}:",
+   "new": "    if root.get(\"to_user_id\") != user.get(\"id\") or provider not in people:",
+   "test": "shape_guardian_copy",
+   "what": "a provider message that copied a guardian can be answered: replies reach a minor's conversation"
+  },
+  {
+   "id": "R6_third_person_answered",
+   "file": "backend/core/provider_replies.py",
+   "old": "    if root.get(\"to_user_id\") != user.get(\"id\") or people != {provider, user.get(\"id\")}:",
+   "new": "    if root.get(\"to_user_id\") != user.get(\"id\") or not people >= {provider, user.get(\"id\")}:",
+   "test": "shape_third_person",
+   "what": "a provider message that also names someone else can be answered, and the reply reaches them"
+  },
+  {
+   "id": "R7_any_reader_answered",
+   "file": "backend/core/provider_replies.py",
+   "old": "    if root.get(\"to_user_id\") != user.get(\"id\") or people != {provider, user.get(\"id\")}:",
+   "new": "    if people != {provider, root.get(\"to_user_id\")}:",
+   "test": "shape_to_someone_else",
+   "what": "the check that the provider wrote to this reader is dropped"
+  },
+  {
+   "id": "R8_horse_still_held",
+   "file": "backend/core/participant_replies.py",
+   "old": "    contextual = ('student_profile_id', 'student_profile_ids', 'program_id') + (() if provider else ('horse_id', 'provider_user_id'))",
+   "new": "    contextual = ('student_profile_id', 'student_profile_ids', 'program_id', 'horse_id', 'provider_user_id')",
+   "test": "named",
+   "what": "every provider message stays held: Reply is never offered"
+  },
+  {
+   "id": "R9_provider_age_unchecked",
+   "file": "backend/core/participant_replies.py",
+   "old": "        person = await unique(db, 'users', {'id': uid})\n        require_active(person)\n",
+   "new": "        person = await unique(db, 'users', {'id': uid})\n        if uid == provider:\n            provider_row = person\n            rows.append(('users', person))\n            tokens.append([uid, {}, []])\n            continue\n        require_active(person)\n",
+   "test": "lost_role",
+   "what": "a provider whose role is no longer active is answered: the provider skips the active and adult checks"
+  },
+  {
+   "id": "R10_provider_needs_membership",
+   "file": "backend/core/participant_replies.py",
+   "old": "            tokens.append([uid, {k: person.get(k) for k in ('minor_status','birthdate','status','account_status','disabled','role_status','role')}, []])\n            continue\n",
+   "new": "            tokens.append([uid, {k: person.get(k) for k in ('minor_status','birthdate','status','account_status','disabled','role_status','role')}, []])\n",
+   "test": "named",
+   "what": "the provider is checked for a membership in the barn, which a provider never holds: every reply is held"
+  },
+  {
+   "id": "R11_premium_unchecked",
+   "file": "backend/core/provider_replies.py",
+   "old": "    if not capability_granted(entitlements, pm.CAPABILITY):\n        held()\n",
+   "new": "    if False and not capability_granted(entitlements, pm.CAPABILITY):\n        held()\n",
+   "test": "lost_premium",
+   "what": "a provider without Premium messaging is answered, though they can't read their messages list"
+  },
+  {
+   "id": "R12_reader_not_rechecked",
+   "file": "backend/core/provider_replies.py",
+   "old": "    if scope[\"horse\"].get(\"barn_id\") != context[\"barn_id\"] or user[\"id\"] not in scope[\"recipient_ids\"]:",
+   "new": "    if scope[\"horse\"].get(\"barn_id\") != context[\"barn_id\"]:",
+   "test": "lost_owner",
+   "what": "a reader the provider may no longer write to (no longer an owner) is still let reply"
+  },
+  {
+   "id": "R14_grant_not_fenced",
+   "file": "backend/core/provider_replies.py",
+   "old": "        rows.append((collection, found[0]))\n",
+   "new": "        found[0]\n",
+   "test": "race_grant",
+   "what": "the grant row is not fenced: a grant ended while the reply is stored lets it through"
+  },
+  {
+   "id": "R16_ledger_looked_up_as_assignment",
+   "file": "backend/core/provider_replies.py",
+   "old": "        collection = hlg.COLLECTION if grant.get(\"source\") == \"fd27_grant\" else ASSIGNMENTS\n",
+   "new": "        collection = ASSIGNMENTS\n",
+   "test": "named_ledger",
+   "what": "a ledger grant is looked for among provider assignments: a reply under it is held"
+  },
+  {
+   "id": "R17_assignment_looked_up_as_ledger",
+   "file": "backend/core/provider_replies.py",
+   "old": "        collection = hlg.COLLECTION if grant.get(\"source\") == \"fd27_grant\" else ASSIGNMENTS\n",
+   "new": "        collection = hlg.COLLECTION\n",
+   "test": "named",
+   "what": "a provider assignment is looked for among ledger grants: a reply under it is held"
+  },
+  {
+   "id": "R18_provider_account_not_fenced",
+   "file": "backend/core/participant_replies.py",
+   "old": "            provider_row = person\n            rows.append(('users', person))\n",
+   "new": "            provider_row = person\n",
+   "test": "race_premium",
+   "what": "the provider's account is not fenced: Premium lapsing while the reply is stored lets it through"
+  },
+  {
+   "id": "R19_reply_without_horse",
+   "file": "backend/core/participant_replies.py",
+   "old": "            horse={'horse_id':current['horse_id'],**({'horse_name':current['horse_name']} if isinstance(current.get('horse_name'),str) else {})}",
+   "new": "            horse={}",
+   "test": "named",
+   "what": "the reply leaves out the horse: the provider's list shows it under no horse, and a horse filter hides it"
+  },
+  {
+   "id": "R20_grant_refusal_passes",
+   "file": "backend/core/provider_replies.py",
+   "old": "    except HTTPException as refused:\n        if refused.status_code >= 500:\n            raise\n        held()\n",
+   "new": "    except HTTPException as refused:\n        if refused.status_code >= 500:\n            raise\n        return [], []\n",
+   "test": "lost_grant",
+   "what": "a provider with no grant for the horse is answered, with nothing fenced"
+  }
+ ],
+ "tests": {
+  "off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_switch_off_a_providers_message_stays_read_only"
+  },
+  "named": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_the_named_owner_replies_in_the_conversation_and_the_provider_reads_it_about_the_horse[assignment]"
+  },
+  "named_ledger": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_the_named_owner_replies_in_the_conversation_and_the_provider_reads_it_about_the_horse[ledger]"
+  },
+  "lost_grant": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader[grant_ended]"
+  },
+  "lost_premium": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader[premium_lapsed]"
+  },
+  "lost_owner": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader[no_longer_owner]"
+  },
+  "lost_role": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader[provider_inactive]"
+  },
+  "race_grant": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_a_provider_change_while_the_reply_is_stored_holds_it[assignment_ended]"
+  },
+  "race_premium": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_a_provider_change_while_the_reply_is_stored_holds_it[premium_lapsed]"
+  },
+  "shape_guardian_copy": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_only_a_providers_own_message_to_this_reader_alone_may_be_answered[guardian_copy]"
+  },
+  "shape_third_person": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_only_a_providers_own_message_to_this_reader_alone_may_be_answered[third_person]"
+  },
+  "shape_no_horse": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_only_a_providers_own_message_to_this_reader_alone_may_be_answered[no_horse]"
+  },
+  "shape_not_provider_sent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_only_a_providers_own_message_to_this_reader_alone_may_be_answered[not_provider_sent]"
+  },
+  "shape_not_from_provider": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_only_a_providers_own_message_to_this_reader_alone_may_be_answered[not_from_provider]"
+  },
+  "shape_to_someone_else": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_replies.py",
+   "name": "test_only_a_providers_own_message_to_this_reader_alone_may_be_answered[to_someone_else]"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_provider_replies.py",
+  "backend/tests/test_participant_replies.py",
+  "backend/tests/test_participant_inbox_reads.py",
+  "backend/tests/test_provider_messages_owner_inbox.py",
+  "backend/tests/test_ff28_r001_reply_notices.py",
+  "backend/tests/test_participant_reply_review_regressions.py",
+  "backend/tests/test_service_provider_messaging.py",
+  "backend/tests/test_horse_photo.py",
+  "backend/tests/test_care_staff_notes.py",
+  "backend/tests/test_care_instruction_reviews.py",
+  "backend/tests/test_minor_delivery_recipient_rules.py",
+  "backend/tests/test_staff_reviews.py",
+  "backend/tests/test_owner_never_fenced.py",
+  "backend/tests/test_cross_tenant_paths.py"
+ ]
+}
