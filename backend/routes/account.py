@@ -20,10 +20,10 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any, Dict, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from auth_security import revoke_all_user_refresh_tokens
 from core import audit
@@ -59,6 +59,26 @@ logger = logging.getLogger("equinesync.account")
 class AccountLookBody(BaseModel):
     # The app's colour choices (founder, 17 Dec 2026), the ids in frontend/src/lib/looks.js.
     look: Literal["blue-grey", "lagoon", "lilac"]
+
+
+# FF-01-R006 clause 4: the dashboards whose cards a person may put in their own order, the keys of
+# frontend/src/lib/cardOrder.js ARRANGEABLE_DASHBOARDS. The order is display only. The screen rearranges only the cards
+# the person's role already shows (orderCards ignores a key it doesn't render), and nothing on the server reads it, so
+# it never decides what anyone may see or do.
+DASHBOARD_ORDER_KINDS = ("owner", "guardian", "rider")
+DashboardCardKey = Annotated[str, StringConstraints(strict=True, pattern=r"^[a-z0-9][a-z0-9_]{0,39}$")]
+
+
+class DashboardOrderBody(BaseModel):
+    dashboard: Literal["owner", "guardian", "rider"]
+    order: List[DashboardCardKey] = Field(max_length=30)
+
+    @field_validator("order")
+    @classmethod
+    def _each_card_once(cls, value: List[str]) -> List[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("Name each card once.")
+        return value
 
 
 class AccountDeleteBody(BaseModel):
@@ -651,6 +671,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         returns the choice as ``app_look``; an account without one shows the app's starting look."""
         await db.users.update_one({"id": user["id"]}, {"$set": {"app_look": body.look}})
         return {"app_look": body.look}
+
+    @router.put("/account/dashboard-order")
+    async def arrange_dashboard(body: DashboardOrderBody, user=Depends(get_current_user)):
+        """The person's own order for one dashboard's cards (FF-01-R006 clause 4), on their account so every device
+        they sign in on uses it. /auth/me returns it as ``dashboard_order``, {dashboard: [card keys]}. An empty order
+        puts that dashboard back in its starting order. Display only: it changes no role, capability or gate."""
+        field = f"dashboard_order.{body.dashboard}"
+        update = {"$set": {field: body.order}} if body.order else {"$unset": {field: ""}}
+        await db.users.update_one({"id": user["id"]}, update)
+        return {"dashboard": body.dashboard, "order": body.order}
 
     @router.get("/account/export")
     async def export_my_data(request: Request, user=Depends(get_current_user)):
