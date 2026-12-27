@@ -1,0 +1,34 @@
+// Scripted staging walks. One row per run: the workflow starts this once per
+// row, with that row's spec file and that row's person's secrets.
+'use strict';
+
+const { defineConfig } = require('@playwright/test');
+const { STAGING_SITE } = require('./lib/staging');
+
+module.exports = defineConfig({
+  testDir: './rows',
+  testMatch: '*.spec.js',
+  workers: 1,
+  fullyParallel: false,
+  // No retries: a row that passes only on a second try is not a checked row.
+  retries: 0,
+  timeout: 5 * 60_000,
+  expect: { timeout: 15_000 },
+  reporter: [['./lib/reporter.js']],
+  outputDir: './test-results',
+  use: {
+    baseURL: STAGING_SITE,
+    browserName: 'chromium',
+    headless: true,
+    viewport: { width: 1280, height: 900 },
+    locale: 'en-US',
+    // The walk keeps its own screenshots (results/<row>/screenshots); traces
+    // and videos would hold page text outside the sealed bundle.
+    screenshot: 'off',
+    trace: 'off',
+    video: 'off',
+    serviceWorkers: 'block',
+    actionTimeout: 20_000,
+    navigationTimeout: 60_000,
+  },
+});

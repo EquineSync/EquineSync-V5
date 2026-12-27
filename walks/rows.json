@@ -1,0 +1,10 @@
+{
+  "rows": [
+    {
+      "row": "SELFTEST-SIGN-IN-PAGE",
+      "person": "SIGNED_OUT",
+      "title": "The runner reaches staging: the sign-in page shows its form, signed out",
+      "evidence": false
+    }
+  ]
+}

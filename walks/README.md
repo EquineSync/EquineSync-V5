@@ -1,0 +1,83 @@
+# Scripted staging walks
+
+Playwright replays of walk-pack rows on staging, one run per row, each signed
+in with an account made only for these scripts (route decision D2,
+27 Dec 2026). A checked row can then be checked again after every promotion
+and every day, without anyone at a keyboard.
+
+The workflow is `.github/workflows/staging-walks.yml`. It runs only from
+`main`, by hand (Actions, Staging walks, Run workflow) or daily at 06:41 UTC.
+It never runs from a pull request.
+
+## What a run leaves
+
+One artifact per row, `walk-row-<row>`, with:
+
+- `result.json`: the row, its person, each step (id, title, route, pass or
+  fail, screenshot name and sha256), the failure kind if any, the commit the
+  workflow ran from, and the commits staging's API and site were on before
+  and after the walk (`staging.changed_during_walk` says when staging
+  redeployed mid-walk).
+- `evidence.sealed`: the row's screenshots and full failure text, encrypted
+  with `WALK_EVIDENCE_KEY`. Logs and artifacts of a public repository are
+  public, so nothing a page showed is uploaded in the clear.
+
+And `walk-summary` with `summary.json`: every row's outcome in one file. The
+run's summary page shows the same as a table.
+
+To open a sealed file, pass the key in the environment straight from the
+vault (never typed or printed):
+
+```bash
+WALK_EVIDENCE_KEY="$(op read 'op://<vault>/<item>/password')" node walks/open-evidence.js evidence.sealed opened/
+```
+
+## Setting it up (once)
+
+1. In the repository's settings, create the environment `staging-walks` and
+   limit its deployment branches to `main`. Create it before the first run:
+   a run that names a missing environment creates it with no branch limit.
+2. Add these environment secrets. No value goes anywhere else:
+   - `WALK_<PERSON>_EMAIL` and `WALK_<PERSON>_PASSWORD` for each person in
+     `rows.json` other than `SIGNED_OUT`;
+   - `WALK_EVIDENCE_KEY`, at least 20 characters.
+3. Each person's account is new and used only by these scripts: synthetic,
+   no second factor, terms already agreed, onboarding finished, and the same
+   barn and records as the walk pack's hand walk reads.
+
+## Adding a row
+
+1. Add the row to `rows.json`: `row` (the Build Plan id), `person`, `title`,
+   and `evidence` (true for a Build Plan row).
+2. Add `rows/<row>.spec.js`:
+
+   ```js
+   const { walk } = require('../lib/walk');
+
+   walk({ row: 'FF-00-R000', person: 'BARN_MANAGER' }, async ({ page, step, expect }) => {
+     await step('C1', 'What the person sees, in the walk pack\'s words', async () => {
+       await page.goto('/some/route');
+       await expect(page.getByTestId('some-testid')).toBeVisible();
+     });
+   });
+   ```
+
+   A signed-in row signs in first, as its own step. Each `step` takes a
+   screenshot; the first failing step stops the row. Read only: a row that
+   would write on staging is not scripted here.
+3. Keep page text out of the spec: check test ids, headings and button
+   labels, not people's names. The spec is public.
+
+## Running locally
+
+Signed-out rows need no secrets:
+
+```bash
+cd walks
+npm ci --ignore-scripts
+npx playwright install --only-shell chromium
+npx playwright test --config playwright.config.js rows/SELFTEST-SIGN-IN-PAGE.spec.js
+```
+
+A signed-in row reads `WALK_PERSON`, `WALK_EMAIL` and `WALK_PASSWORD` from the
+environment; locally there are none, so its sign-in step fails and says so.
