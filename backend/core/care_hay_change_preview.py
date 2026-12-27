@@ -166,7 +166,7 @@ async def preview(db, *, user: Mapping[str, Any], horse: Mapping[str, Any], meal
                            **{k: data[k] for k in ("effective_from", "effective_until", "local_time",
                                                    "window_minutes_before", "window_minutes_after")}}
     if answer["reason"] is None:
-        data["feedings_digest"] = change.feedings_digest(plan)
+        data["feedings_digest"] = change.feedings_digest(plan, planned_from)
         answer.update(can_change=True, command={
             "adapter": w1.ADAPTER, "action": change.ACTION, "base_version": base,
             "context": {"subject_id": horse["id"], "record_id": meal_id,

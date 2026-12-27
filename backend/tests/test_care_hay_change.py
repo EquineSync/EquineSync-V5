@@ -602,14 +602,35 @@ def test_a_feeding_touched_after_the_plan_makes_another_plan(meanwhile):
 def test_what_is_shown_is_what_happens_to_each_feeding_and_nothing_else():
     state = saved()
     data = asked(state)
-    shown = change.feedings_digest(planned(state, data)[0])
+    shown = change.feedings_digest(planned(state, data)[0], state)
     noted = copy.deepcopy(state)
     noted["tasks"][3]["notes"] = "Soak it"   # still changed the same way, and keeps its note
-    assert change.feedings_digest(planned(noted, data)[0]) == shown
+    assert change.feedings_digest(planned(noted, data)[0], noted) == shown
     given = copy.deepcopy(state)
     given["live"].add(given["tasks"][3]["_id"])   # stays as it is now, which is not what was shown
-    assert change.feedings_digest(planned(given, data)[0]) != shown
-    assert change.feedings_digest(planned(state, asked(state, ends=True))[0]) != shown
+    assert change.feedings_digest(planned(given, data)[0], given) != shown
+    assert change.feedings_digest(planned(state, asked(state, ends=True))[0], state) != shown
+
+
+@pytest.mark.parametrize("asks", [{}, {"local_time": "08:00"}, {"ends": True}], ids=["new_hay", "new_time", "an_end"])
+def test_a_feeding_moved_within_its_day_since_it_was_shown_is_not_what_was_shown(asks):
+    """G-139. It is still changed, cancelled or ended as before, but at a time the person did not see."""
+    state = saved()
+    data = asked(state, **asks)
+
+    def shown(state):
+        return change.feedings_digest(planned(state, data)[0], state)
+    before, moved = shown(state), copy.deepcopy(state)
+    row = moved["tasks"][3]
+    row.update(scheduled_at="2026-12-28T13:00:00+00:00", window_start="2026-12-28T12:30:00+00:00")
+    assert shown(moved) == before   # the same instants, written the way a move writes them
+    row["window_start"] = "2026-12-28T12:00:00+00:00"
+    assert shown(moved) != before
+    row.update(scheduled_at="2026-12-28T23:00:00+00:00", window_start="2026-12-28T22:30:00+00:00",
+               window_end="2026-12-29T01:00:00+00:00")
+    how = {u["id"]: u["how"] for u in planned(moved, data)[0]["updates"]}
+    assert how == {u["id"]: u["how"] for u in planned(state, data)[0]["updates"]}
+    assert shown(moved) != before
 
 
 # ---------------------------------------------------------------- what a request may say

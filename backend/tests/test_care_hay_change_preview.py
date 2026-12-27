@@ -96,7 +96,7 @@ def test_its_command_plans_exactly_what_it_showed_and_asks_only_for_the_reason()
     assert "reason" not in command["data"]
     data = {**command["data"], "reason": "Losing weight"}
     plan, _ = planned(state, data, base=command["base_version"])
-    assert change.feedings_digest(plan) == command["data"]["feedings_digest"]
+    assert change.feedings_digest(plan, state) == command["data"]["feedings_digest"]
     assert set(data) == set(change.HayChangeIn.model_fields)
     assert data["hay_lbs"] == 4 and type(data["hay_lbs"]) is int   # as a browser sends a whole amount back
 

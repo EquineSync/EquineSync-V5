@@ -116,7 +116,10 @@ async def _claim(db, task: Dict[str, Any], tenant_id: str, stamp: str) -> Option
     owed (_owed) and no closing record is stored for it when the claim reads. A closing record is stored before its
     task's status is written (task_engine.TaskEngine.complete_task), so the status alone can still read owed. A
     part-given record or a voided one closes nothing (care_task_outcomes.canonical_filter, as the status is settled).
-    None: not claimed."""
+    A hay feeding's day is put right first, in the same transaction (G-125): its horse may have had that day's hay from
+    the feeding this one replaced, or the day may have another in its place, and the request that recorded or withdrew
+    it may not have got that far. None: not claimed."""
+    from core import care_hay_change, care_hay_fed
     from core.care_task_outcomes import canonical_filter
     miss = {
         "id": miss_id(task["id"]),
@@ -134,6 +137,8 @@ async def _claim(db, task: Dict[str, Any], tenant_id: str, stamp: str) -> Option
     }
 
     async def work(session):
+        if care_hay_change.follows(task):
+            await care_hay_fed.settle_day(db, task, session)
         closing = await db.task_completions.find_one(
             {"task_id": task["id"], "tenant_id": tenant_id, "voided": {"$ne": True}, **canonical_filter()},
             {"_id": 1}, session=session)
@@ -283,7 +288,7 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
     for task in rows:
         try:
             miss = await _claim(db, task, tenant_id, stamp)
-        except PyMongoError as error:
+        except Exception as error:   # whatever it was, one task's claim never stops the others'
             failures.append(error)
             unclaimed += 1
             continue

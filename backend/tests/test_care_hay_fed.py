@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from pymongo.errors import OperationFailure
@@ -16,6 +17,7 @@ import task_engine
 from core import care_hay_change as change
 from core import care_hay_fed as fed
 from core import care_instruction_versions as w1
+from core import care_lifecycle
 from core import care_task_outcomes as outcomes
 from core.auth import create_token
 from tests.test_care_hay_change import BARN, HORSE, HORSE_ROW, MEAL_ROW, ZONE, applied, asked, eight, made, rows_of, saved, seven
@@ -216,9 +218,27 @@ def test_the_newest_version_with_a_time_that_day_is_the_one_planned():
 def test_a_versions_time_that_day_is_its_own_clocks_whatever_they_do():
     from datetime import date
     version = {"zone": ZONE, "local_time": "02:30"}
-    assert fed._planned_at(version, date(2027, 3, 13)) == "2027-03-13T08:30:00.000000Z"
-    assert fed._planned_at(version, date(2027, 3, 15)) == "2027-03-15T07:30:00.000000Z"
-    assert fed._planned_at(version, date(2027, 3, 14)) is None   # 2:30 AM doesn't happen that day
+    assert fed._planned_on(version, date(2027, 3, 13), ZoneInfo(ZONE)) == ["2027-03-13T08:30:00.000000Z"]
+    assert fed._planned_on(version, date(2027, 3, 15), ZoneInfo(ZONE)) == ["2027-03-15T07:30:00.000000Z"]
+    assert fed._planned_on(version, date(2027, 3, 14), ZoneInfo(ZONE)) == []   # 2:30 AM doesn't happen that day
+
+
+def test_a_day_is_the_one_of_the_clock_a_change_brought_with_it():
+    """Los Angeles from noon on the 27th: a change groups its whole first day by its own clock, so this does too."""
+    versions = {"chicago": {"zone": ZONE}, "la": {"zone": "America/Los_Angeles"}}
+    intervals = [{"from": "2026-12-27T20:00:00.000000Z", "until": "2026-12-31T08:00:00.000000Z", "version_id": "la"},
+                 {"from": "2026-12-26T12:50:00.000000Z", "until": "2026-12-27T20:00:00.000000Z", "version_id": "chicago"}]
+
+    def clock(at):
+        return fed.day_clock(intervals, versions, w1.utc(at)).key
+    assert clock("2026-12-26T12:00:00.000000Z") == ZONE   # before any of them: the first one's
+    assert clock("2026-12-27T07:59:00.000000Z") == ZONE
+    assert clock("2026-12-27T08:00:00.000000Z") == clock("2026-12-28T13:00:00.000000Z") == "America/Los_Angeles"
+    assert fed.day_clock([], versions, w1.utc(seven(DAY))) is None
+    # And what the other clock's version had planned on that day is what falls between that day's midnights.
+    half_past = {"zone": ZONE, "local_time": "00:30"}
+    assert fed._planned_on(half_past, w1.utc(seven(DAY)).date(), ZoneInfo("America/Los_Angeles")) == [
+        "2026-12-27T06:30:00.000000Z"]
 
 
 # ---------------------------------------------------------------- through the app
@@ -947,6 +967,166 @@ def test_another_days_feeding_moved_to_the_same_clock_time_is_left_where_it_was_
     morning.record(client, morning.eight, key="the-moved-one")
     morning.withdraw(client, morning.eight)
     assert (morning.stands()[1], morning.task(morning.eight)["payload"]) == (TO_DO, before["payload"])
+
+
+TEN = "2026-12-26T16:00:00.000000Z"
+
+
+def _taken(morning, reopened=False, day=27):
+    """A person moves an 8:00 feeding, the 27th's, to 10:00 on the 26th, then the hay is changed to 10:00 every day: the
+    change takes the one already there as the 26th's. ``reopened``: a change to 9:00 between the two had taken it off."""
+    moved = morning.at(eight(day))["id"]
+    morning.db.tasks.update_one({"id": moved}, {"$set": {
+        "scheduled_at": "2026-12-26T16:00:00+00:00", "window_start": "2026-12-26T15:30:00+00:00"}})
+    if reopened:
+        morning.change_again(local_time="09:00")
+        assert morning.task(moved)["status"] == "cancelled"
+    morning.change_again(minutes=10, local_time="10:00", hay_type="Orchard", hay_lbs=1.5)
+    assert morning.db.tasks.count_documents({"scheduled_at": TEN}) == 0   # none of its own was made beside it
+    row = morning.task(moved)
+    assert (row["status"], row["payload"]["hay_type"]) == ("scheduled", "Orchard")
+    return moved
+
+
+@pytest.mark.parametrize("reopened", [False, True], ids=["still_on_the_plan", "reopened"])
+def test_one_a_change_took_as_that_days_own_stops_being_work_like_any_other(client, morning, reopened):
+    """G-136. It has the id of the day it was moved from, and the replaced feeding is recorded all the same."""
+    moved = _taken(morning, reopened)
+    replaced = morning.at("2026-12-26T15:00:00.000000Z")["id"] if reopened else morning.eight
+    assert set(morning.today(client)) == {moved}
+    for _ in range(2):   # a resend changes nothing more
+        morning.record(client, replaced)
+        assert morning.today(client) == {replaced: "completed"}
+        assert (morning.task(moved)["status"], morning.task(moved)["cancel_reason"]) == FED
+    morning.withdraw(client, replaced)
+    assert set(morning.today(client)) == {moved} and morning.task(moved)["payload"]["hay_type"] == "Orchard"
+
+
+def test_one_a_change_took_comes_back_when_a_later_changes_time_has_gone_by(client, morning):
+    """The horse was fed when the hay was changed to 7:00, at 7:20. Without that record it still needs today's hay."""
+    moved = _taken(morning)
+    morning.record(client, morning.eight)
+    morning.change_again(minutes=30, local_time="07:00", hay_type="Brome", hay_lbs=2.5)
+    assert morning.today(client) == {morning.eight: "completed"}
+    morning.withdraw(client, morning.eight)
+    assert set(morning.today(client)) == {moved} and morning.task(moved)["payload"]["hay_type"] == "Brome"
+
+
+@pytest.mark.parametrize("day", [27, DAY], ids=["from_another_day", "within_its_day"])
+def test_one_a_change_took_gives_way_to_the_next_change_once_its_record_is_withdrawn(client, morning, day):
+    """It was recorded when the hay was changed to 11:00, so that change left it alone and planned nothing beside it."""
+    moved = _taken(morning, day=day)
+    morning.record(client, moved)
+    morning.change_again(minutes=15, local_time="11:00", hay_type="Brome", hay_lbs=2.5)
+    assert morning.today(client) == {moved: "completed"}
+    morning.withdraw(client, moved)
+    eleven = morning.at("2026-12-26T17:00:00.000000Z")
+    assert set(morning.today(client)) == {eleven["id"]} and eleven["payload"]["hay_type"] == "Brome"
+    assert (morning.task(moved)["status"], morning.task(moved)["cancel_reason"]) == REPLACED
+
+
+def test_one_taken_off_at_the_time_planned_now_comes_back_as_that_days(client, morning):
+    """The 27th's 8:00, moved to 10:00 today, was replaced when the hay went to 9:00. Today was already given when it
+    went to 10:00, so that change made nothing of it; it would have put it back otherwise, and so does this."""
+    moved = morning.at(eight(27))["id"]
+    morning.db.tasks.update_one({"id": moved}, {"$set": {
+        "scheduled_at": "2026-12-26T16:00:00+00:00", "window_start": "2026-12-26T15:30:00+00:00"}})
+    morning.change_again(local_time="09:00")
+    morning.record(client, morning.eight)
+    morning.change_again(minutes=10, local_time="10:00", hay_type="Orchard", hay_lbs=1.5)
+    assert morning.today(client) == {morning.eight: "completed"}
+    morning.withdraw(client, morning.eight)
+    assert set(morning.today(client)) == {moved}
+    assert morning.task(moved)["payload"] == morning.at("2026-12-27T16:00:00.000000Z")["payload"]
+    morning.record(client, morning.eight, key="given-after-all")   # and from then on it is the day's own
+    assert morning.today(client) == {morning.eight: "completed"}
+
+
+def test_the_day_is_the_one_the_new_clock_says_when_the_barns_zone_changed(client, morning):
+    """G-137. 11:00 PM in Chicago became 11:00 PM in Los Angeles: one evening's hay, on two dates in Chicago."""
+    morning.change_again(local_time="23:00")
+    morning.change_again(minutes=10, zone="America/Los_Angeles", local_time="23:00",
+                         effective_until="2026-12-31T08:00:00.000000Z")
+    chicago, los_angeles = (morning.at(f"2026-12-27T0{hour}:00:00.000000Z")["id"] for hour in (5, 7))
+    next_evening = morning.at("2026-12-28T07:00:00.000000Z")
+    morning.record(client, chicago)
+    row = morning.task(los_angeles)
+    assert (row["status"], row.get("cancel_reason")) == FED
+    assert morning.task(next_evening["id"]) == next_evening
+    morning.withdraw(client, chicago)
+    assert (morning.task(los_angeles)["status"], morning.task(los_angeles).get("cancel_reason")) == TO_DO
+
+
+# ---------------------------------------------------------------- the missed-care sweep (G-125)
+
+def _swept(client, now):
+    """The feedings of the 26th that the sweep has recorded as missed by then."""
+    async def go():
+        from core.db import db as app_db
+        await care_lifecycle.sweep_missed_care(app_db, tenant_id="default", now=w1.utc(now))
+        return [m["task_id"] for m in await app_db.care_misses.find(
+            {"scheduled_at": {"$gte": "2026-12-26"}}, {"_id": 0}).to_list(None)]
+    return client.portal.call(go)
+
+
+AFTER_EIGHT = "2026-12-26T17:30:00.000000Z"   # its window closed at 10:00 AM, and an hour more has gone by
+
+
+def _day_not_put_right(monkeypatch, act):
+    """``act``'s own writes land, its feeding's status among them, and the server stops before the rest of the day."""
+    async def stops(*args):
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as patched:
+        patched.setattr(fed, "_settle_once", stops)
+        with pytest.raises(RuntimeError):
+            act()
+
+
+@pytest.mark.parametrize("stopped", ["before_its_status", "before_its_day"])
+def test_the_feeding_that_took_the_place_of_one_given_is_not_missed(client, morning, monkeypatch, stopped):
+    """7:00 is recorded from the old page once the 8:00 that replaced it has closed, and the sweep runs before the day
+    is put right. The horse had its hay: no miss, and nobody is told there was one."""
+    if stopped == "before_its_status":
+        _stored_and_no_more(client, morning, monkeypatch, morning.seven)
+    else:
+        _day_not_put_right(monkeypatch, lambda: morning.record(client, morning.seven))
+    assert morning.stands()[1] == TO_DO
+    assert _swept(client, AFTER_EIGHT) == []
+    assert morning.stands() == [GIVEN, FED] and morning.task(morning.eight).get("missed_at") is None
+    assert morning.db.notifications.count_documents({"miss_ids": care_lifecycle.miss_id(morning.eight)}) == 0
+
+
+def test_a_feeding_its_change_would_have_replaced_is_not_missed(client, morning, monkeypatch):
+    """8:00 is recorded ahead, the hay moves to 9:00, and the record is withdrawn. The sweep runs before the day is put
+    right: 9:00 is that day's feeding, and the one missed if nobody gives it."""
+    morning.record(client, morning.eight)
+    morning.change_again(local_time="09:00")
+    _day_not_put_right(monkeypatch, lambda: morning.withdraw(client, morning.eight))
+    assert morning.stands()[1][0] in fed.WAITING
+    assert _swept(client, AFTER_EIGHT) == []
+    nine = morning.at("2026-12-26T15:00:00.000000Z")["id"]
+    assert morning.stands()[1] == REPLACED and set(morning.today(client)) == {nine}
+    assert _swept(client, "2026-12-26T18:30:00.000000Z") == [nine]
+    assert morning.db.notifications.count_documents({"miss_ids": care_lifecycle.miss_id(nine)}) == 1
+
+
+@pytest.mark.parametrize("outcome", [None, "refused"])
+def test_a_feeding_nobody_gave_is_missed_whatever_became_of_the_one_it_replaced(client, morning, outcome):
+    if outcome:
+        morning.record(client, morning.seven, outcome)
+    assert _swept(client, AFTER_EIGHT) == [morning.eight]
+    assert morning.stands()[1] == TO_DO and morning.task(morning.eight)["missed_at"]
+
+
+def test_a_feeding_that_cannot_be_put_right_stops_no_other_tasks_miss(client, morning, monkeypatch):
+    """The sweep goes over every barn. It still says that it failed, as with any claim that does."""
+    other = {"id": "plain", "tenant_id": "default", "barn_id": BARN, "title": "Grain", "category": "feed",
+             "status": "scheduled", "scheduled_at": "2026-12-26T14:30:00+00:00", "window_end": eight(DAY),
+             "missed_at": None, "linked_horse_ids": [HORSE]}
+    morning.db.tasks.insert_one(dict(other, _id="plain"))
+    _day_not_put_right(monkeypatch, lambda: _swept(client, AFTER_EIGHT))
+    assert [m["task_id"] for m in morning.db.care_misses.find({})] == ["plain"]
+    assert sorted(_swept(client, AFTER_EIGHT)) == sorted(["plain", morning.eight])   # and the next sweep has the rest
 
 
 def test_one_already_open_when_the_change_was_saved_stays_as_it_was(client, morning):

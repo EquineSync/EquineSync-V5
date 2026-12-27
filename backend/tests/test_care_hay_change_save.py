@@ -31,8 +31,8 @@ KEPT = ("tasks", "task_events", "task_templates", "care_assignment_proofs", "car
         "care_instruction_selections", "care_hay_owner_notices", "audit_log", "notifications")
 
 
-def _day(ahead):
-    return str(datetime.now(ZoneInfo(ZONE)).date() + timedelta(days=ahead))
+def _day(ahead, zone=ZONE):
+    return str(datetime.now(ZoneInfo(zone)).date() + timedelta(days=ahead))
 
 
 async def _send(call, user, command, request_id, reason="Losing weight", **data):
@@ -42,17 +42,17 @@ async def _send(call, user, command, request_id, reason="Losing weight", **data)
         "data": {**command["data"], **({} if command["action"] == w1.ACTION else {"reason": reason}), **data}})
 
 
-async def _started(db, call, *, first=2, last=6, time="07:00", before="30", owner=True):
+async def _started(db, call, *, first=2, last=6, time="07:00", before="30", owner=True, zone=ZONE):
     """A saved instruction, 2 lb Timothy a day, made through its own preview and command."""
     assert await _activate(db) is None
-    await db.barns.insert_one({"id": BARN, "timezone": ZONE})
+    await db.barns.insert_one({"id": BARN, "timezone": zone})
     if owner:
         await db.users.insert_one({"id": "owner-1", "role": "horse_owner", "barn_id": BARN, "full_name": "Ona Owner"})
         await db.horses.update_one({"id": HORSE}, {"$set": {"owner_id": "owner-1", "owner_ids": ["owner-1"]}})
     await db.onboarding_command_receipts.update_one({"request_id": "save-meal-am"}, {"$set": {
         "fingerprint": _sha({"data": {**PRODUCER_INPUT, "hay_lbs": 2}, "base_version": "new"})}})
     shown = (await call(LEAD, "GET", f"{READ}/{MEAL}/preview", params={
-        "start": _day(first), "end": _day(last), "time": time, "before": before})).json()
+        "start": _day(first, zone), "end": _day(last, zone), "time": time, "before": before})).json()
     assert shown["can_start"] is True, shown
     saved = await _send(call, LEAD, shown["command"], "start-0001")
     assert saved.status_code == 200 and saved.json()["state"] == "completed", saved.text
@@ -223,13 +223,15 @@ def test_an_end_cancels_what_is_left_and_the_meal_reads_ended(_require_mongo):
 
 
 def test_a_feeding_already_open_stays_with_the_hay_it_was_opened_with(_require_mongo):
-    """Its window opened today, a day ahead; a change from now starts with the next one."""
+    """Its window opened today, a day ahead; a change from now starts with the next one. In a zone whose clocks never
+    change: a day ahead of a feeding is always 24 hours there, which is the longest a window can be open before it."""
     async def scenario(db, call):
-        moment = datetime.now(ZoneInfo(ZONE)) - timedelta(minutes=2)
+        zone = "America/Phoenix"
+        moment = datetime.now(ZoneInfo(zone)) - timedelta(minutes=2)
         first = str(moment.date() + timedelta(days=1))
         at, last = f"{moment:%H:%M}", str(moment.date() + timedelta(days=4))
-        await _started(db, call, first=(moment.date() + timedelta(days=1) - datetime.now(ZoneInfo(ZONE)).date()).days,
-                       last=4, time=at, before="1440")
+        await _started(db, call, first=(moment.date() + timedelta(days=1) - datetime.now(ZoneInfo(zone)).date()).days,
+                       last=4, time=at, before="1440", zone=zone)
         opened = (await _tasks(db))[0]
         assert w1.utc(opened["window_start"]) <= datetime.now(timezone.utc)
         shown = await _shown(call, start=first, end=last, time=at, before="30")
@@ -241,7 +243,8 @@ def test_a_feeding_already_open_stays_with_the_hay_it_was_opened_with(_require_m
 
 # ---------------------------------------------------------------- changed meanwhile
 
-@pytest.mark.parametrize("meanwhile", ["another_change", "a_feeding_recorded", "a_feeding_cancelled", "the_horse"])
+@pytest.mark.parametrize("meanwhile", ["another_change", "a_feeding_recorded", "a_feeding_cancelled", "a_feeding_moved",
+                                       "the_horse"])
 def test_what_changed_since_the_preview_is_a_conflict_and_saves_nothing(_require_mongo, meanwhile):
     async def scenario(db, call):
         await _started(db, call)
@@ -255,6 +258,9 @@ def test_what_changed_since_the_preview_is_a_conflict_and_saves_nothing(_require
                                                   "barn_id": BARN, "completed_by": "groom", "progress_record": True})
         elif meanwhile == "a_feeding_cancelled":
             await db.tasks.update_one({"_id": task["_id"]}, {"$set": {"status": "cancelled"}})
+        elif meanwhile == "a_feeding_moved":   # to that afternoon, as the task board's own edit writes it
+            await db.tasks.update_one({"_id": task["_id"]}, {"$set": {
+                k: (w1.utc(task[k]) + timedelta(hours=9)).isoformat() for k in ("scheduled_at", "window_start", "window_end")}})
         else:
             await db.horses.update_one({"id": HORSE}, {"$set": {"name": "Renamed"}})
         rows = await _rows(db)

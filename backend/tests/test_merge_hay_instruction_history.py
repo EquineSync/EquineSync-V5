@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from tests.test_merge_care_plan_unit import _headers
 from tests.test_merge_care_plan_unit import BARN, _change, _merge, _preview, _seed
 from tests.test_merge_care_plan_unit import switched_on  # noqa: F401  (the switches it needs)
@@ -123,9 +125,12 @@ def _refused(client, preview):
     return [(r["code"], r["message"]) for r in preview["refused"]]
 
 
-def _end_feedings(db, n="1"):
-    """The feedings still to come, cancelled, as ending the instruction leaves them."""
-    db.tasks.update_many({"template_id": f"ht_{n}", "status": "scheduled"},
+def _end_feedings(db, n="1", feedings=("scheduled",)):
+    """An instruction ended from now: its days stop here, and the feedings still to come are cancelled."""
+    now, selection = _stamp(), db.care_instruction_selections.find_one({"_id": f"hs_{n}"})
+    db.care_instruction_selections.update_one({"_id": f"hs_{n}"}, {"$set": {
+        "intervals": [{**i, "until": now} for i in selection["intervals"]]}})
+    db.tasks.update_many({"template_id": f"ht_{n}", "status": {"$in": list(feedings)}},
                          {"$set": {"status": "cancelled", "cancel_reason": "the hay instruction ended"}})
 
 
@@ -308,6 +313,43 @@ def test_a_feeding_already_open_does_not_hold_the_merge(client, isolated_app_dat
     _saved_instruction(db)
     _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
     db.tasks.update_one({"id": "hk_1"}, {"$set": {"window_start": _stamp(minutes=-5), "scheduled_at": _stamp(minutes=25)}})
+    _end_feedings(db, feedings=())
+    assert db.tasks.find_one({"id": "hk_1"})["status"] == "scheduled"
+    assert _preview(client)["refused"] == []
+
+
+@pytest.mark.parametrize("left", [
+    {"status": "cancelled", "cancel_reason": "that day's hay was already given"}, {"status": "completed"}, None],
+    ids=["stood_down", "given_ahead", "never_made"])
+def test_a_feeding_that_can_come_back_holds_the_merge_until_the_instruction_is_ended(client, isolated_app_database, left):
+    """G-138. Nothing of the duplicate's is planned at this moment, but its instruction is in force: once a record is
+    withdrawn, its next feeding is work again, beside the kept horse's own."""
+    db = isolated_app_database
+    _seed(db)
+    _saved_instruction(db)
+    _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
+    if left:
+        db.tasks.update_one({"id": "hk_1"}, {"$set": left})
+    else:
+        db.tasks.delete_one({"id": "hk_1"})
+    assert _refused(client, _preview(client)) == [
+        ("hay_instruction_left", "The other profile has its own hay instruction for the morning meal. End it there first.")]
+    _end_feedings(db)
+    preview = _preview(client)
+    assert preview["refused"] == []
+    assert _merge(client, preview["version"])["state"] == "completed_with_items_left"
+
+
+def test_an_instruction_whose_days_are_over_holds_nothing(client, isolated_app_database):
+    """One left to run out, which nobody ended: its last day is past, so nothing of it can come back."""
+    db = isolated_app_database
+    _seed(db)
+    _saved_instruction(db)
+    _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
+    db.care_instruction_selections.update_one({"_id": "hs_1"}, {"$set": {
+        "intervals": [{"from": _stamp(days=-9), "until": _stamp(days=-1), "version_id": "hv_1"}]}})
+    db.tasks.update_one({"id": "hk_1"}, {"$set": {"status": "completed", "scheduled_at": _stamp(days=-2),
+                                                  "window_start": _stamp(days=-2, hours=-1)}})
     assert _preview(client)["refused"] == []
 
 
@@ -318,6 +360,7 @@ def test_that_open_feeding_stays_with_its_feed_task_is_still_listed_and_can_be_r
     _saved_instruction(db)
     _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
     db.tasks.update_one({"id": "hk_1"}, {"$set": {"window_start": _stamp(minutes=-30), "scheduled_at": _stamp()}})
+    _end_feedings(db, feedings=())
     _merge(client, _preview(client)["version"])
     assert db.task_templates.find_one({"id": "ht_1"})["feed_horse_id"] == "h_dup"
     today = client.get("/api/tasks/today", headers=_headers())
@@ -422,6 +465,37 @@ def test_a_notice_still_owed_holds_a_merge_that_would_leave_it_behind(client, is
                        json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
     assert made.status_code == 409 and made.json()["detail"]["refused"][0]["code"] == "hay_notice_owed", made.text
     assert db.care_hay_owner_notices.find_one({"version_id": "hv_1"})["horse_id"] == "h_dup"
+
+
+def test_a_notice_owed_since_the_merge_was_checked_still_holds_it(client, isolated_app_database, monkeypatch):
+    """G-140. A hay instruction is saved for the duplicate alone once both checks have passed, and the server has not
+    told its owners yet. The merge reads it again as it is made, and sends nothing itself."""
+    from core import care_hay_notices, horse_merge_preview
+    db = isolated_app_database
+    _seed(db)
+    preview = _preview(client)
+    built, sent = horse_merge_preview.build, []
+
+    async def then_saved(*args, **given):
+        found = await built(*args, **given)
+        _saved_instruction(db)
+        _versioned_notice_only(db)
+        return found
+
+    async def sends(*args, **given):
+        sent.append(given)
+    monkeypatch.setattr(horse_merge_preview, "build", then_saved)
+    monkeypatch.setattr(care_hay_notices, "settle_for_horse", sends)
+    made = client.post("/api/horses/h_main/merge", headers=_headers(),
+                       json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
+    assert made.status_code == 409, made.text
+    detail = made.json()["detail"]
+    assert (detail["code"], [r["code"] for r in detail["refused"]]) == ("horse_merge_refused", ["hay_notice_owed"])
+    assert detail["message"] == ("The other profile's owners haven't yet been told about a hay instruction. Try the "
+                                 "merge again once that notice has been sent.")
+    assert sent == [] and db.care_hay_owner_notices.find_one({})["state"] == "owed"
+    assert db.horses.find_one({"id": "h_dup"}).get("lifecycle_state") != "merged"
+    assert db.horse_merges.count_documents({}) == 0
 
 
 def _versioned_notice_only(db, horse="h_dup"):

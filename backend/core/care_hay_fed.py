@@ -28,7 +28,9 @@ and it is written.
   hay. The change left it alone only because it was recorded. One whose window was already open when that change was
   saved stays as it was.
 * A feeding a person moved onto that day from another, or off it, is where they put it: it is left alone. Beside one
-  moved there nothing new is planned, as a change plans nothing beside it either.
+  moved there nothing new is planned, as a change plans nothing beside it either. Once a change has taken such a one as
+  that day's own, it is that day's own here too, though it keeps the id of the day it was moved from.
+* A day is one of the clock a change brought with it, from its first day on (``day_clock``), as it is for the change.
 * The day's own feeding, once a person recorded it as skipped or refused, stays that: nothing takes its place.
 """
 from __future__ import annotations
@@ -51,16 +53,43 @@ _log = logging.getLogger(__name__)
 WAITING = frozenset({"scheduled", "due", "overdue"})   # to do, and not started; a withdrawn record stores the last two
 
 
-def _planned_at(version: Mapping[str, Any], day: date) -> Optional[str]:
-    """When this version's hay is due that day."""
-    start = datetime(day.year, day.month, day.day, tzinfo=ZoneInfo(version["zone"]))
-    first, last = w1.stamp(start), w1.stamp(start + timedelta(days=1))
+def _due(version: Mapping[str, Any], start: datetime, end: datetime) -> List[str]:
+    """When this version's hay is due between two moments, by its own clock."""
+    first, last = w1.stamp(start), w1.stamp(end)
     try:
-        due = w1.due_instants(SimpleNamespace(effective_from=first, as_of=first, effective_until=last, horizon=last,
-                                              zone=version["zone"], local_time=version["local_time"]))
+        return w1.due_instants(SimpleNamespace(effective_from=first, as_of=first, effective_until=last, horizon=last,
+                                               zone=version["zone"], local_time=version["local_time"]))
     except w1.CareAssignmentHeld:   # that clock time doesn't happen, or happens twice, that day: it was never planned
-        return None
-    return due[0] if due else None
+        return []
+
+
+def _planned_on(version: Mapping[str, Any], day: date, clock: ZoneInfo) -> List[str]:
+    """When this version's hay is due on that day of a clock, which may be another version's."""
+    midnight = datetime(day.year, day.month, day.day, tzinfo=clock)
+    return _due(version, midnight, midnight + timedelta(days=1))
+
+
+def day_clock(intervals: List[Mapping[str, Any]], versions: Mapping[str, Any], at: datetime) -> Optional[ZoneInfo]:
+    """The clock that says which day a moment is on: that of the newest version whose first day had begun, since a
+    change groups the whole of its first day by its own (care_hay_change.replan). Before any, the first one's."""
+    found = None
+    for interval in sorted((i for i in intervals if i["version_id"] in versions), key=lambda i: w1.utc(i["from"])):
+        clock = ZoneInfo(versions[interval["version_id"]]["zone"])
+        midnight = w1.utc(interval["from"]).astimezone(clock).replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+        if found is None or midnight <= at:
+            found = clock
+    return found
+
+
+async def still_planned(db, *, barn_id: str, binding_id: str, now: datetime, session=None) -> bool:
+    """Whether a hay instruction has a time still to come: one that ending it now would take off the plan. It goes by
+    the days the instruction is in force, not by its feedings: one stood down, given ahead or never made, as its day
+    was already given, can be work again once a record is withdrawn."""
+    scope = {"tenant_id": w1.TENANT, "barn_id": barn_id, w1.MARKER: binding_id}
+    selection = await db.care_instruction_selections.find_one(scope, session=session) or {}
+    versions = {v["id"]: v for v in await db.care_instruction_versions.find(scope, session=session).to_list(None)}
+    return any(_due(versions[i["version_id"]], max(w1.utc(i["from"]), now), w1.utc(i["until"]))
+               for i in selection.get("intervals") or [] if i["version_id"] in versions)
 
 
 def planned_now(intervals: List[Mapping[str, Any]], times: Mapping[str, Optional[str]]) -> Optional[str]:
@@ -109,10 +138,11 @@ def recorded_status(row: Mapping[str, Any], records: List[Mapping[str, Any]]) ->
 def decide(rows: List[Dict[str, Any]], own: set, planned: Optional[str], row: Optional[Dict[str, Any]], *,
            old: Optional[Dict[str, Any]] = None, over: frozenset = frozenset(), taken: bool = False) -> tuple:
     """(what was given off the plan or None, [(how, feeding)]): what has to change on that day, in order.
-    ``rows``: every feeding standing on the day; ``own``: the ids any version planned for it; ``planned``: the id the
-    instruction plans for it now, None for none; ``row``: that feeding, wherever it stands; ``old``: one of ``rows``
-    that ``outlived`` its version; ``over``: the ids of those at a time the instruction no longer has, since it ended;
-    ``taken``: whether another feeding, off the plan too, is at the planned time."""
+    ``rows``: every feeding standing on the day; ``own``: the ids of its own, those any version planned for it or a
+    change took as its own; ``planned``: the id the instruction plans for it now, None for none; ``row``: that feeding,
+    wherever it stands, or else the one a change took off at that time; ``old``: one of ``rows`` that ``outlived`` its
+    version; ``over``: the ids of those at a time the instruction no longer has, since it ended;
+    ``taken``: whether any feeding, off the plan too, is at the planned time."""
     given = next((r for r in rows if r.get("status") == "completed" and r.get("cancel_reason") in change.OURS), None)
     if given:
         down = next((r for r in rows if r["_id"] in own and r.get("status") in WAITING), None)
@@ -139,6 +169,16 @@ def decide(rows: List[Dict[str, Any]], own: set, planned: Optional[str], row: Op
     return None, steps
 
 
+def _scope(task: Mapping[str, Any]) -> Dict[str, Any]:
+    return {"tenant_id": w1.TENANT, "barn_id": task["barn_id"], w1.MARKER: task[w1.MARKER]}
+
+
+async def settle_day(db, task: Mapping[str, Any], session) -> None:
+    """Put that feeding's day right in the caller's transaction, for a caller who recorded nothing: the missed-care
+    sweep, which may come before the request that did has got that far, or after it stopped."""
+    await _settle_once(db, _scope(task), task["id"], None, session)
+
+
 async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) -> Optional[str]:
     """Put that feeding's day right, then write the event of each withdrawal of its records that has none. Called once
     one of its records, or its status, is written, and by a request that may be a resend, whose first try stopped on the
@@ -149,7 +189,7 @@ async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) ->
     record such a one took, or None."""
     if not change.follows(task):
         return None
-    db, scope = engine.db, {"tenant_id": w1.TENANT, "barn_id": task["barn_id"], w1.MARKER: task[w1.MARKER]}
+    db, scope = engine.db, _scope(task)
     records = await db.task_completions.find(
         {"barn_id": task["barn_id"], "task_id": task["id"]}, {"_id": 0}).to_list(None)
     withdrawn = [r for r in records if r.get("voided_by_user_id")]   # one kept as a double was voided by nobody
@@ -210,12 +250,17 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
     mine = versions.get(row.get("instruction_version_id"))
     if not template or not mine:
         return
-    clock, at = ZoneInfo(mine["zone"]), w1.utc(row["scheduled_at"])
+    selection = await db.care_instruction_selections.find_one(scope, session=session) or {}
+    intervals = selection.get("intervals") or []
+
+    def key(due: str) -> str:
+        """The id of a feeding planned at that time."""
+        return w1._id("occurrence", [w1.TENANT, scope["barn_id"], template["id"], due])
+    at = w1.utc(row["scheduled_at"])
+    clock = day_clock(intervals, versions, at) or ZoneInfo(mine["zone"])   # one ended before it began has no days
     day = at.astimezone(clock).date()
-    times = {name: _planned_at(v, day) for name, v in versions.items()}
-    ids = {name: w1._id("occurrence", [w1.TENANT, scope["barn_id"], template["id"], due])
-           for name, due in times.items() if due}
-    dues = {ids[name]: due for name, due in times.items() if due}
+    due = {name: _planned_on(v, day, clock) for name, v in versions.items()}
+    dues = {key(when): when for times in due.values() for when in times}
     near = {"$gte": w1.stamp(at - timedelta(days=2)), "$lt": w1.stamp(at + timedelta(days=2))}   # however it is written
     read = await db.tasks.find({**scope, "template_id": template["id"], "$or": [
         {"scheduled_at": near}, {"_id": {"$in": sorted(dues)}}]}, session=session).to_list(None)
@@ -230,8 +275,16 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
             feeding["status"] = status
             await db.tasks.update_one({"_id": feeding["_id"]}, {"$set": {"status": status, "updated_at": now}},
                                       session=session)
-    selection = await db.care_instruction_selections.find_one(scope, session=session) or {}
-    intervals = selection.get("intervals") or []
+
+    def adopted(feeding) -> bool:
+        """Whether a person moved this one and a change then took it as this day's own, at the time it was moved to.
+        The change gave it its own version and left it its id: it stands at that version's time, under an id that
+        version never planned. One a person moved since has an id its version planned at another time."""
+        by = versions.get(feeding.get("instruction_version_id"))
+        if by is None or w1.utc(feeding["scheduled_at"]) not in map(w1.utc, due[by["id"]]):
+            return False
+        return feeding["_id"] not in map(key, _due(by, w1.utc(by["effective_from"]), w1.utc(by["effective_until"])))
+    dues.update({r["_id"]: r["scheduled_at"] for r in rows if adopted(r)})
 
     def in_force(feeding) -> Optional[str]:
         """The version whose days hold the time that feeding stands at."""
@@ -243,12 +296,13 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
                    if (p.get("result") or {}).get("effective_from"))
     old = next((r for r in rows if outlived(r, dues.get(r["_id"]), (versions.get(r.get("instruction_version_id")) or {})
                                             .get("created_at"), saves)), None)
+    times = {name: when[0] for name, when in due.items() if when}
     name = planned_now(intervals, times)
-    planned = ids.get(name)
-    given, steps = decide(
-        rows, set(dues), planned, next((r for r in read if r["_id"] == planned), None), old=old,
-        over=frozenset(r["_id"] for r in rows if not in_force(r)),
-        taken=bool(name) and any(w1.utc(r["scheduled_at"]) == w1.utc(times[name]) for r in rows))
+    planned = key(times[name]) if name else None
+    there = [r for r in rows if name and w1.utc(r["scheduled_at"]) == w1.utc(times[name])]
+    its = [*(r for r in read if r["_id"] == planned), *filter(change.off_the_plan, there)]
+    given, steps = decide(rows, set(dues), planned, its[0] if its else None, old=old,
+                          over=frozenset(r["_id"] for r in rows if not in_force(r)), taken=bool(there))
     horse_id = template["feed_horse_id"]
     for how, moved in steps:
         by = name if how in {"create", "replace"} and name else in_force(moved) or name

@@ -308,11 +308,16 @@ def intervals_digest(selection: Optional[Mapping[str, Any]]) -> str:
                        for i in (selection or {}).get("intervals") or []])
 
 
-def feedings_digest(plan: Mapping[str, Any]) -> str:
-    """What a plan does to each feeding: the part of it the person reads in the preview. A note added to a feeding
-    that is still changed the same way is not a difference."""
-    return w1._digest([sorted([u["how"], u["id"]] for u in plan["updates"] if u["collection"] == "tasks"),
-                       plan["occurrences"], plan["skipped"]])
+def feedings_digest(plan: Mapping[str, Any], state: Mapping[str, Any]) -> str:
+    """What a plan does to each feeding, and when that feeding is: the part of it the person reads in the preview. One
+    moved since is a difference, though it is still changed the same way; a note added to it is not. ``state``: the rows
+    the plan was built from."""
+    tasks = {t["_id"]: t for t in state["tasks"]}
+
+    def when(task):
+        return [task.get(k) and w1.stamp(w1.utc(task[k])) for k in ("scheduled_at", "window_start", "window_end")]
+    return w1._digest([sorted([u["how"], u["id"], *when(tasks[u["id"]])] for u in plan["updates"]
+                              if u["collection"] == "tasks"), plan["occurrences"], plan["skipped"]])
 
 
 def in_force(state: Mapping[str, Any], now) -> Dict[str, Any]:
@@ -590,7 +595,7 @@ async def plan_for(db, *, operation: Dict[str, Any], data: HayChangeIn, session=
     state = await read_state(db, barn_id=key["barn_id"], horse_id=data.horse_id, meal_id=data.meal_id,
                              since=data.effective_from, wanted=wanted.values(), session=session)
     plan = build_change_plan(operation=operation, data=data, state=state)
-    if not previewing and feedings_digest(plan) != data.feedings_digest:
+    if not previewing and feedings_digest(plan, state) != data.feedings_digest:
         raise HayChanged("feedings_changed")
     return plan, state
 
