@@ -28,8 +28,8 @@ import CareEditorStatus from "../components/CareEditorStatus";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { api, fmtDate, fmtDateTime } from "../lib/api";
-import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue, retired as queueRetired, SUBMISSION_RETIRED }
-  from "../lib/writeQueue";
+import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue, retired as queueRetired, SUBMISSION_RETIRED,
+  prepareDailyCheckKey } from "../lib/writeQueue";
 import { toast } from "sonner";
 import PendingWrites from "../components/PendingWrites";
 import SyncConflictsCard from "../components/SyncConflictsCard";
@@ -1692,6 +1692,8 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
   const [heldFailure, setHeldFailure] = useState(null);
   const [heldWorking, setHeldWorking] = useState(false);
   const [recoveryEpoch, setRecoveryEpoch] = useState(0);
+  // FF-39-R003: the queue stores this check encrypted under its horse's key, asked for while the drawer is open online.
+  useEffect(() => { prepareDailyCheckKey(horseId); }, [horseId]);
   const draftContext = { adapter: "care_daily_check", subject_id: horseId, record_id: isAmend ? check?.id : null,
     source_version: isAmend ? (check?.amended_at || "original") : `check_type:${seedType}` };
   const resetForm = () => {
@@ -1862,8 +1864,9 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
       await recovery.preserve({ check_type: checkType, status, notes, payload, submission_id: command.id, submission: command });
       setSubmissionId(command.id); setSubmission(command);
       const label = `${CHECK_TYPE_LABELS[checkType] || checkType} check${isAmend ? " amendment" : ""}`;
-      enqueueWrite(command.kind, { id: command.id, method: isAmend ? "patch" : "post", path: command.path,
-        body: command.body, meta: { horse_id: horseId, label } });
+      // Stored encrypted (FF-39-R003): the form's own draft is let go only once the queue has the check.
+      await enqueueWrite(command.kind, { id: command.id, method: isAmend ? "patch" : "post", path: command.path,
+        body: command.body, meta: { horse_id: horseId, ...(isAmend ? { check_id: check?.id } : {}), label } });
       await recovery.complete();
       onSaved();
       return true;

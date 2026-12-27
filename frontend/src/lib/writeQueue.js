@@ -29,7 +29,10 @@
  * D4 field writes share one queue, one retry ladder and one header badge.
  *
  * A single task completion or skip is stored encrypted under a key only the
- * server holds (taskCompletionProtection.js). After a reload, a sign-in or a
+ * server holds (taskCompletionProtection.js), and so is a daily check or its
+ * amendment (FF-39-R003: a key per horse and person; the row's label is inside
+ * the ciphertext too). Each is cut to its route's own fields first; a field the
+ * route does not take refuses the save rather than being left out unsaid. After a reload, a sign-in or a
  * return to the app this device fetches that key again before it can send the
  * item. Until then the item is locked, and why is kept in memory only
  * (`locks`), never in storage: a key request the server refuses (a final 4xx),
@@ -43,7 +46,8 @@
  */
 import { api } from "./api";
 import { registerRecoveryLifecycle } from "./recoveryLifecycle";
-import { TaskCompletionProtection, minimalTaskBody, protectedTaskAction, UNSAVED_TASK } from "./taskCompletionProtection";
+import { TaskCompletionProtection, minimalBody, protectedKind, protectedTaskAction, storedDailyCheckIds, unsavedFor,
+  UNSAVED_TASK } from "./taskCompletionProtection";
 import { TERMS_HOLD_REFUSAL, TERMS_HOLD_WAITING, isTermsHoldRefusal } from "./termsHold";
 
 const MAX_TASK_AGE = 14 * 24 * 60 * 60 * 1000;
@@ -53,8 +57,10 @@ export const QUEUE_KEY = "equine_write_queue_v1";
 export const RETRY_DELAYS = [1000, 5000, 15000, 60000, 5 * 60000, 30 * 60000];
 const RETRY_CYCLE = RETRY_DELAYS.reduce((sum, delay) => sum + delay, 0);
 export const SYNCED_TTL_MS = 60_000;
+// FF-39-R003: medication_log is not taken as a new entry: nothing in the app queues it, and it has no key. One an
+// older app stored is still listed, sent and dismissed as before.
 export const WRITE_KINDS = Object.freeze([
-  "task_complete", "task_skip", "task_bulk_complete", "daily_check", "daily_check_amend", "incident", "medication_log",
+  "task_complete", "task_skip", "task_bulk_complete", "daily_check", "daily_check_amend", "incident",
 ]);
 
 const subscribers = new Set();
@@ -107,6 +113,14 @@ export const prepareTaskCompletions = async tasks => {
 
 // A mixed Today selection includes protected singles. Establish every key
 // before its ordinary bulk component can be committed in the active scope.
+// FF-39-R003: the daily-check form asks for its horse's key while it is open online, so a check recorded after the
+// connection drops can still be stored encrypted. One that gets no key is asked for again by the save itself.
+export const prepareDailyCheckKey = async horseId => {
+  const context = currentContext;
+  if (!context || !horseId) return;
+  try { await context.protection.keyFor("daily_check", horseId); } catch { /* the save reports not saved if still unavailable */ }
+};
+
 export const withCompletionKeys = async (ids, submit) => {
   const context = currentContext;
   if (!context) throw new Error(UNSAVED_TASK);
@@ -187,7 +201,7 @@ export const load = (context = currentContext) => {
     // Nor can anything stored confirm an aged outcome: the person's confirmation is in memory.
     const confirmed = context.confirmed.get(id) === (result.attempts || 0) + 1;
     // A lock counts only while a copy is in fact still closed (or still unencrypted).
-    const closed = protectedTaskAction(item.kind) && commands.some((command) => !command.body || !command.protectedBody);
+    const closed = protectedKind(item.kind) && commands.some((command) => !command.body || !command.protectedBody);
     const lock = closed ? context.locks.get(id) : undefined;
     const locked = lock ? { [lock.refused ? "keyRefused" : "keyWait"]: true, keyStatus: lock.status,
       // Waiting longer than the whole retry ladder: the person may give it up (the row then offers Dismiss).
@@ -196,7 +210,7 @@ export const load = (context = currentContext) => {
     const sendable = ["queued", "syncing"].includes(result.state);
     // A confirmation counts once the outcome can be opened: while it is locked the
     // item keeps its "too old" row, with Confirm and Dismiss, and is not stranded.
-    if (protectedTaskAction(result.kind) && (sendable
+    if (protectedKind(result.kind) && (sendable
         || (result.state === "failed" && isRetryEligible(result))) && Date.now() - Date.parse(result.enqueuedAt) > MAX_TASK_AGE
         && (!confirmed || locked)) {
       return {...result, state: "failed", tooOld: true, ...locked};
@@ -290,17 +304,22 @@ async function prepareStoredTask(id, context) {
   const target = storage();
   let opened = false;
   for (const record of records(context).filter(row => row.type === "command" && row.id === id)) {
-    const item = record.item;
-    const action = protectedTaskAction(item.kind);
-    if (!action) continue;
+    let item = record.item;
+    const spec = protectedKind(item.kind);
+    if (!spec) continue;
     if (item.protectedBody) {
       if (await context.protection.unlock(item)) opened = true;
     } else {
       // Historical, already accepted inputs may predate today's producer schema.
       // Seal the *original* body and replace only this immutable command record.
-      const taskId = item.meta?.task_id;
+      // A daily check stored before FF-39-R003 names its check in its path alone.
+      if (!protectedTaskAction(item.kind)) {
+        const ids = storedDailyCheckIds(item);
+        item = ids && ids.horse_id === item.meta?.horse_id ? {...item, meta: {...item.meta, ...ids}} : null;
+      }
       // This device's own check of the record turned it down: no key can change that.
-      if (!taskId || item.path !== `/tasks/${taskId}/${action.path}` || item.body?.client_completion_id !== id) {
+      if (!item || !item.meta?.[spec.subject] || item.path !== spec.path(item) || item.body?.[spec.id] !== id
+          || (item.method || "post") !== spec.method) {
         throw Object.assign(new Error(UNSAVED_TASK), { unreadable: true });
       }
       const sealed = await context.protection.seal(item);
@@ -352,7 +371,7 @@ async function openStored(id, context, { explicit = false } = {}) {
 
 const attemptItem = async (item, context) => {
   if (!sameContext(context, currentContext)) return false;
-  if (protectedTaskAction(item.kind) && (!item.body || !item.protectedBody || item.commandCopies)) {
+  if (protectedKind(item.kind) && (!item.body || !item.protectedBody || item.commandCopies)) {
     if (!await openStored(item.id, context)) return false;
   }
   // The pass's snapshot can be stale: another tab may have settled this item.
@@ -488,12 +507,14 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
     id: client_write_id, kind, method, path, body: stamped, meta,
     state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: new Date().toISOString(), error: null,
   };
-  if (protectedTaskAction(kind)) {
+  if (protectedKind(kind)) {
     const context = currentContext;
-    if (!context) return Promise.reject(new Error(UNSAVED_TASK));
+    if (!context) return Promise.reject(new Error(unsavedFor(kind)));
     // Encrypt/commit in capture order. A slower per-task key must not let a
     // subsequent click send first. One failed save never blocks the next.
-    const saved = (context.committing || Promise.resolve()).then(() => enqueueProtectedTask(item, context));
+    // A daily check that was not saved says so in its own words (FF-39-R003).
+    const saved = (context.committing || Promise.resolve()).then(() => enqueueProtectedTask(item, context))
+      .catch(error => { if (error?.message === UNSAVED_TASK) error.message = unsavedFor(kind); throw error; });
     context.committing = saved.catch(() => {});
     return saved;
   }
@@ -512,9 +533,10 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
 };
 
 async function enqueueProtectedTask(item, context) {
-  if (context !== currentContext || !item.meta.task_id || item.path !== `/tasks/${item.meta.task_id}/${protectedTaskAction(item.kind).path}`
-      || item.method !== "post" || item.body.client_completion_id !== item.id) throw new Error(UNSAVED_TASK);
-  item.body = minimalTaskBody(item.body, item.meta.task_id, item.kind);
+  const spec = protectedKind(item.kind);
+  if (context !== currentContext || !item.meta[spec.subject] || item.path !== spec.path(item)
+      || item.method !== spec.method || item.body[spec.id] !== item.id) throw new Error(UNSAVED_TASK);
+  item.body = minimalBody(item);
   const envelope = await context.protection.seal(item);
   if (currentContext !== context) throw new Error(UNSAVED_TASK);
   if (load().some(entry => entry.id === item.id)) await prepareStoredTask(item.id, context);

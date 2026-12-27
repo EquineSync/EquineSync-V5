@@ -12,8 +12,8 @@ const recordedAt = (x) => {
   return Number.isNaN(at.getTime()) ? null : at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 };
 
-// A stored task outcome is encrypted, and this device needs its key from the
-// server again after a reload or a sign-in. Until then its details (also whether
+// A stored task outcome or daily check is encrypted (FF-39-R003 for checks), and
+// this device needs its key from the server again after a reload or a sign-in. Until then its details (also whether
 // it is a turnout outcome) cannot be read here.
 const locked = (x) => Boolean(x.protectedBody && !x.body);
 const isTurnout = (x) => Boolean(x.body?.turnout_source_version || x.meta?.turnout);
@@ -25,7 +25,7 @@ const keyText = (x) => {
   if (x.keyWait) return `its key could not be fetched yet, so it cannot be sent for now. It will be tried again${
     x.keyOverdue ? ". If you dismiss it, it will not be sent" : ""}`;
   const why = x.keyStatus === 403 ? "your current access no longer lets this device open it"
-    : x.keyStatus === 404 ? "the task or its saved key no longer exists, so this device cannot open it"
+    : x.keyStatus === 404 ? `${x.kind?.startsWith("daily_check") ? "the horse" : "the task"} or its saved key no longer exists, so this device cannot open it`
     : x.keyStatus ? `the server would not release its key (HTTP ${x.keyStatus}), so this device cannot open it`
     : "the copy saved on this device could not be read";
   return x.unconfirmedAttempt
