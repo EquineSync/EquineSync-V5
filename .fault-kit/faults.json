@@ -1,0 +1,213 @@
+{
+ "head": "c88d3275a2801c0e1d3ab475526bb268e443bd29",
+ "tests": {
+  "reads": {
+   "runner": "jest",
+   "file": "src/components/today/ContinueDrafts.test.jsx",
+   "name": "it reads the drafts Private Drafts lists: this person's active drafts for this barn"
+  },
+  "lines": {
+   "runner": "jest",
+   "file": "src/components/today/ContinueDrafts.test.jsx",
+   "name": "one line per open draft, newest first, each named as on Private Drafts and linking back to its form"
+  },
+  "paperwork": {
+   "runner": "jest",
+   "file": "src/components/today/ContinueDrafts.test.jsx",
+   "name": "a paperwork renewal draft of this barn carries its id to the form, as Private Drafts' link does"
+  },
+  "skips": {
+   "runner": "jest",
+   "file": "src/components/today/ContinueDrafts.test.jsx",
+   "name": "a draft with no form to reopen it, a read-only copy or a discarded draft gets no line"
+  },
+  "short": {
+   "runner": "jest",
+   "file": "src/components/today/ContinueDrafts.test.jsx",
+   "name": "the list is short: at most five lines, then a link to Private Drafts for the rest"
+  },
+  "page": {
+   "runner": "jest",
+   "file": "src/components/today/ContinueDrafts.test.jsx",
+   "name": "a further page of drafts also links to Private Drafts; a list that fits does not"
+  },
+  "nothing": {
+   "runner": "jest",
+   "file": "src/components/today/ContinueDrafts.test.jsx",
+   "name": "no open drafts, or a read that fails, shows nothing at all"
+  },
+  "seal": {
+   "runner": "jest",
+   "file": "src/components/today/ContinueDrafts.test.jsx",
+   "name": "signing out or locking clears the list, and an answer that arrives later is not shown"
+  },
+  "today": {
+   "runner": "jest",
+   "file": "src/pages/Today.continueDrafts.test.jsx",
+   "name": "a groom's open draft shows on Today, linking back to its form"
+  },
+  "today_none": {
+   "runner": "jest",
+   "file": "src/pages/Today.continueDrafts.test.jsx",
+   "name": "with no open drafts Today shows no such list, and the rest of the page is unchanged"
+  }
+ },
+ "pytest_files": [],
+ "jest_files": [
+  "src/components/today/ContinueDrafts.test.jsx",
+  "src/pages/Today.continueDrafts.test.jsx"
+ ],
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F01's)",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "row.state === \"active\" && !row.read_only\n",
+   "new": "!row.read_only\n",
+   "test": "skips",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "import { registerRecoveryLifecycle } from \"../../lib/recoveryLifecycle\";\n",
+   "new": "import { registerRecoveryLifecycle } from \"../../lib/recoveryLifecycle\";\n// a kit control: a comment and nothing else\n",
+   "test": "lines",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-an-import-that-exists",
+   "what": "control: an import that exists",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "import { registerRecoveryLifecycle } from \"../../lib/recoveryLifecycle\";\n",
+   "new": "import { registerRecoveryLifecycle } from \"../../lib/recoveryLifecycle\";\nimport { sealRecovery as kitControlSeal } from \"../../lib/recoveryLifecycle\";\n",
+   "test": "lines",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-a-broken-import",
+   "what": "control: an import that does not exist",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "import { registerRecoveryLifecycle } from \"../../lib/recoveryLifecycle\";\n",
+   "new": "import { registerRecoveryLifecycle } from \"../../lib/recoveryLifecycle\";\nimport KitMissing from \"../NoSuchKitCard\";\n",
+   "test": "lines",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-a-syntax-break",
+   "what": "control: a syntax break",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "import { registerRecoveryLifecycle } from \"../../lib/recoveryLifecycle\";\n",
+   "new": "import { registerRecoveryLifecycle } from \"../../lib/recoveryLifecycle\";\nconst kitBroken = (;\n",
+   "test": "lines",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F01-lists-discarded",
+   "what": "a discarded draft gets a line",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "row.state === \"active\" && !row.read_only\n",
+   "new": "!row.read_only\n",
+   "test": "skips"
+  },
+  {
+   "id": "F02-lists-read-only",
+   "what": "a read-only copy gets a line",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "row.state === \"active\" && !row.read_only\n",
+   "new": "row.state === \"active\"\n",
+   "test": "skips"
+  },
+  {
+   "id": "F03-lists-without-a-form",
+   "what": "a draft no form can take back gets a line",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "          && privateDraftHome(row.adapter, row.subject_id, row.record_id, user.role));",
+   "new": "          );",
+   "test": "skips"
+  },
+  {
+   "id": "F04-oldest-first",
+   "what": "the oldest draft comes first",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "open.sort((a, b) => savedAt(b) - savedAt(a));",
+   "new": "open.sort((a, b) => savedAt(a) - savedAt(b));",
+   "test": "lines"
+  },
+  {
+   "id": "F05-no-cap",
+   "what": "every draft gets a line, however many",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "setRows(open.slice(0, SHORT_LIST));",
+   "new": "setRows(open);",
+   "test": "short"
+  },
+  {
+   "id": "F06-next-page-ignored",
+   "what": "a further page gives no link to Private Drafts",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "setMore(open.length > SHORT_LIST || Boolean(data?.next_after));",
+   "new": "setMore(open.length > SHORT_LIST);",
+   "test": "page"
+  },
+  {
+   "id": "F07-all-drafts-asked",
+   "what": "the list asks for discarded drafts too",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "params: { state: \"active\" } }",
+   "new": "params: {} }",
+   "test": "reads"
+  },
+  {
+   "id": "F08-no-user-guard",
+   "what": "the read is not tied to the signed-in person",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "{ _expectedUser: user.id, _expectedBarn: barn, params:",
+   "new": "{ _expectedBarn: barn, params:",
+   "test": "reads"
+  },
+  {
+   "id": "F09-seal-keeps-lines",
+   "what": "signing out leaves the lines on screen",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "seal: async () => { generation.current += 1; setRows([]); setMore(false); return true; }",
+   "new": "seal: async () => { generation.current += 1; return true; }",
+   "test": "seal"
+  },
+  {
+   "id": "F10-late-answer-shown",
+   "what": "an answer that arrives after signing out is shown",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "        if (attempt !== generation.current) return;\n",
+   "new": "",
+   "test": "seal"
+  },
+  {
+   "id": "F11-paperwork-loses-its-id",
+   "what": "a paperwork draft's link no longer names the draft",
+   "file": "frontend/src/pages/PrivateDrafts.jsx",
+   "old": "&& row.subject_id === barn ? { paperworkDraft: { id: row.draft_id, actor, barn } } : undefined;",
+   "new": "&& row.subject_id === barn ? undefined : undefined;",
+   "test": "paperwork"
+  },
+  {
+   "id": "F12-link-to-private-drafts",
+   "what": "each line links to Private Drafts, not to its form",
+   "file": "frontend/src/components/today/ContinueDrafts.jsx",
+   "old": "            <Link to={privateDraftHome(row.adapter, row.subject_id, row.record_id, user.role)}\n",
+   "new": "            <Link to=\"/account/private-drafts\"\n",
+   "test": "lines"
+  },
+  {
+   "id": "F13-not-on-today",
+   "what": "Today no longer shows the list",
+   "file": "frontend/src/pages/Today.jsx",
+   "old": "        <ContinueDrafts />\n",
+   "new": "",
+   "test": "today"
+  }
+ ]
+}
