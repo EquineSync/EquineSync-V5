@@ -113,11 +113,27 @@ def _who_pays_unreadable(monkeypatch):
     return lambda: monkeypatch.setattr(rider_billing, "accepted_payers", real)
 
 
+@pytest.fixture(params=["policy-off", "policy-on"])
+def minors_policy(request, monkeypatch):
+    """COMMS_FEATURES=minor_sender_policy routes a minor's inbox row through their guardians. It changes nothing for an
+    adult rider or the guardians who still act for them: each is told once, in their own words, off or on."""
+    if request.param == "policy-on":
+        monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    return request.param
+
+
+def _routed(db):
+    """Rows the policy copied to a guardian, and its own audit rows. None of either for an adult."""
+    return (db.notifications.count_documents({"guardian_copy_for": {"$exists": True}}),
+            db.audit_log.count_documents({"action": "minor_communication.in_app_notice_routed"}))
+
+
 def _outbox(db, lesson_id):
     return [owed["op"] for owed in db.lessons.find_one({"id": lesson_id})["notice_outbox"]]
 
 
-def test_an_adult_riders_guardians_are_told_until_the_rider_takes_over_and_the_riders_own_notice_is_unchanged(client, db):
+def test_an_adult_riders_guardians_are_told_until_the_rider_takes_over_and_the_riders_own_notice_is_unchanged(
+        client, db, minors_policy):
     """Turning 18 changes only the messages between a rider and their trainer (core/rider_billing)."""
     def own(lesson):
         row = db.notifications.find_one({"event_id": lesson["id"], "user_id": "rider_br"})
@@ -137,6 +153,25 @@ def test_an_adult_riders_guardians_are_told_until_the_rider_takes_over_and_the_r
     # A guardian who stopped is left out as someone whose link ended is: no skip is recorded about them.
     assert _record(db, after["id"], "booked")["skipped"] == 1  # the trainer, who booked it
     assert db.audit_log.count_documents({"action": "lesson.guardian_notice_skipped"}) == 0
+    assert _routed(db) == (0, 0)
+
+
+def test_an_adult_rider_and_their_guardian_are_each_told_once_of_every_lesson_event(client, db, minors_policy):
+    _past_18(db, "guardian_br")
+    both = ["guardian_br", "rider_br"]
+    done, off, stopped = _book(client), _book(client), _book(client)
+    ok(client.post(f"/api/lessons/{done['id']}/complete", headers=h("trainer_br"), json={}))
+    ok(client.post(f"/api/lessons/{done['id']}/reopen", headers=h("trainer_br"), json={}))
+    ok(client.post(f"/api/lessons/{off['id']}/cancel", headers=h("trainer_br"), json={"reason": "Weather"}))
+    ok(client.post(f"/api/lessons/{stopped['id']}/safety-stop", headers=h("trainer_br"),
+                   json={"subject": "rider", "reason": "Dizzy"}))
+    assert {op: _told(db, lesson["id"], op) for lesson, op in (
+        (done, "booked"), (done, "completed"), (done, "updated"), (off, "cancelled"), (stopped, "stopped"))} == {
+            op: both for op in ("booked", "completed", "updated", "cancelled", "stopped")}
+    summary = {n["user_id"]: n["summary"].split(" on ")[0]
+               for n in db.notifications.find({"event_id": off["id"], "event_type": "lesson.cancelled"})}
+    assert summary == {"rider_br": "Your lesson", "guardian_br": "Ada's lesson"}
+    assert _routed(db) == (0, 0)
 
 
 def test_the_rule_for_an_adult_rider_is_still_their_own_notice_and_the_audience_adds_the_guardians(db):
@@ -169,7 +204,8 @@ def test_the_rule_for_an_adult_rider_is_still_their_own_notice_and_the_audience_
     assert read() == (RULE_GUARDIAN_COPY, ({"rider_br": ("rider", "no_guardian_copy")}, {}, False, "Ada"))
 
 
-def test_when_who_pays_cannot_be_read_the_rider_is_told_at_once_and_the_guardian_by_the_retry(client, db, monkeypatch):
+def test_when_who_pays_cannot_be_read_the_rider_is_told_at_once_and_the_guardian_by_the_retry(
+        client, db, monkeypatch, minors_policy):
     _past_18(db, "guardian_br")
     restore = _who_pays_unreadable(monkeypatch)
     lesson = _book(client)
@@ -181,7 +217,8 @@ def test_when_who_pays_cannot_be_read_the_rider_is_told_at_once_and_the_guardian
     assert _told(db, lesson["id"], "booked") == ["guardian_br", "rider_br"] and _outbox(db, lesson["id"]) == []
 
 
-def test_a_protected_report_withholds_an_adults_guardian_and_never_holds_up_the_rider(client, db, monkeypatch):
+def test_a_protected_report_withholds_an_adults_guardian_and_never_holds_up_the_rider(
+        client, db, monkeypatch, minors_policy):
     from core import safeguarding
     real = safeguarding.notice_cases
 
