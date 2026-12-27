@@ -33,11 +33,11 @@ One artifact per walk, `walk-row-<row>.<PERSON>`, with:
 And `walk-summary` with `summary.json`: every walk's outcome in one file. The
 run's summary page shows the same as a table.
 
-To open a sealed file, pass the key in the environment straight from the
-vault (never typed or printed):
+To open a sealed file, pass the key in the environment, read straight from
+where it is stored (never typed or printed):
 
 ```bash
-WALK_EVIDENCE_KEY="$(op read 'op://<vault>/<item>/password')" node walks/open-evidence.js evidence.sealed opened/
+WALK_EVIDENCE_KEY="$(<command that prints the stored key>)" node walks/open-evidence.js evidence.sealed opened/
 ```
 
 ## Setting it up (once)

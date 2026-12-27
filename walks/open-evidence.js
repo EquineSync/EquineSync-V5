@@ -1,8 +1,8 @@
 // WALK_EVIDENCE_KEY=... node open-evidence.js <evidence.sealed> <out-dir>
 //
 // Opens a downloaded artifact's sealed evidence into <out-dir>/screenshots and
-// <out-dir>/private. Pass the key in the environment, read straight from the
-// vault, never typed on the command line or printed.
+// <out-dir>/private. Pass the key in the environment, read straight from where
+// it is stored, never typed on the command line or printed.
 'use strict';
 
 const fs = require('fs');
