@@ -239,7 +239,7 @@ def test_the_route_never_writes_back_a_switch_another_save_changed_meanwhile(cli
 
 
 # CodeRabbit on 20b5a242 (6504997977), both confirmed: a malformed saved rule, and a first save racing another.
-@pytest.mark.parametrize("rule", [[{}], [["x"]]], ids=["a_dict_in_the_list", "a_list_in_the_list"])
+@pytest.mark.parametrize("rule", [[{}], [["x"]], 5], ids=["a_dict_in_the_list", "a_list_in_the_list", "a_number"])
 def test_a_malformed_saved_rule_never_stops_anyone_else_being_told(client, world, rule):
     _prefs(world, "owner_c", inbox_rules={"incident.reported": rule})
     iid = _report(client).json().get("id")
@@ -266,4 +266,32 @@ def test_a_first_save_never_writes_over_a_row_another_save_created_meanwhile(cli
     saved = client.put("/api/notifications/preferences", headers=h("owner_c"), json={"inbox_rules": OLDER_CARD_RULES})
     assert saved.status_code == 200, saved.text
     assert _stored_rules(world, "owner_c") == {**OLDER_CARD_RULES, "incident.reported": []}
+    assert world.notification_preferences.count_documents({"user_id": "owner_c"}) == 1
+
+
+# #2302 8126256497, fix 1: the incident switch is read exactly as the task rules are read (notifications._rule_matches),
+# so the two agree on any value; one that reader can't read at all (a bare number) reads as off.
+@pytest.mark.parametrize("rule", [[{}], [["x"]], {"a": 1}, {"*": 1}, {"incident": 1}, "incident", "x*", "", None, [],
+                                  ["*"], ["incident"], "*", ["medication"]])
+def test_the_switch_reads_any_value_the_way_task_rules_are_read(rule):
+    import notifications
+    from core import incident_owner_notices as notices
+
+    rules = {"incident.reported": rule}
+    assert notices._rule_allows(rule) is notifications._rule_matches(rules, "incident.reported", "incident")
+
+
+# #2302 8126256497, fix 2: a first save inserts the row the upsert wrote: its fields, and the defaults for the rest.
+def test_a_first_save_stores_what_the_upsert_stored(client, world):
+    import notifications
+
+    world.notification_preferences.delete_many({"user_id": "owner_c"})
+    saved = client.put("/api/notifications/preferences", headers=h("owner_c"),
+                       json={"inbox_rules": OLDER_CARD_RULES})
+    assert saved.status_code == 200, saved.text
+    row = world.notification_preferences.find_one({"user_id": "owner_c"}, {"_id": 0})
+    defaults = notifications._default_prefs("owner_c")
+    assert row["inbox_rules"] == OLDER_CARD_RULES and row["user_id"] == "owner_c" and row.get("updated_at")
+    assert {k: row.get(k) for k in defaults if k not in ("inbox_rules", "user_id")} == {
+        k: v for k, v in defaults.items() if k not in ("inbox_rules", "user_id")}
     assert world.notification_preferences.count_documents({"user_id": "owner_c"}) == 1

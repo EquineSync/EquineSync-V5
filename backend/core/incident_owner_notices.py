@@ -80,13 +80,16 @@ def keeps_switch(sent: Any, stored: Any) -> Any:
     return sent
 
 
-def _rule_allows(rules: Any) -> bool:
-    """``inbox_rules["incident.reported"]`` as ``notifications._rule_matches`` reads a rule: "*", or a list holding
-    "*" or "incident". Members are compared, never hashed, so a malformed saved rule reads as off for its owner
-    alone and never stops anyone else being told (CodeRabbit on 20b5a242)."""
-    if rules == "*":
-        return True
-    return isinstance(rules, (list, tuple, set)) and any(c in ("*", "incident") for c in rules)
+def _rule_allows(rule: Any) -> bool:
+    """``inbox_rules["incident.reported"]``, read exactly as ``notifications._rule_matches`` reads a task rule, with
+    "incident" as the category, so the two agree on any value (#2302 8126256497). A value that reader can't read at
+    all (a bare number) reads as off, for its owner alone: a malformed saved rule never stops anyone else being told
+    (CodeRabbit on 20b5a242)."""
+    from notifications import _rule_matches  # read when used: notifications imports this module's callers
+    try:
+        return _rule_matches({REPORTED: rule}, REPORTED, "incident")
+    except TypeError:
+        return False
 
 
 async def wants_other_incidents(db, user_ids: List[str]) -> List[str]:
