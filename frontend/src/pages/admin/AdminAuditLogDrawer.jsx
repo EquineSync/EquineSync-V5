@@ -12,6 +12,70 @@ import UserStatusBadge from "./UserStatusBadge";
 import useAdminPanelFocus, { focusRecordOpener } from "./useAdminPanelFocus";
 import AdminDialog, { AdminDialogTitle, CLOSE_TARGET } from "./AdminDialog";
 
+// FF-43-R004 PR 4: what allowed an action, by kind (core/audit.py AUTHORITY_KINDS). A kind not named here reads as sent.
+const AUTHORITY_NAMES = {
+  barn_role: "Barn role", platform_role: "Platform role", delegation: "Delegation", guardian_link: "Guardian link",
+  break_glass: "Emergency access", assist_case: "Assist case", provider_grant: "Provider grant",
+  trainer_link: "Trainer link", self: "Own record",
+};
+
+const joined = (...parts) => parts.filter((part) => part !== undefined && part !== null && part !== "").join(" · ");
+
+function referenceText(ref) {
+  return joined(
+    ref.resource_type,
+    ref.resource?.admin_ref,
+    Array.isArray(ref.fields) && ref.fields.length ? `Fields: ${ref.fields.join(", ")}` : null,
+    Number.isInteger(ref.version) ? `Version ${ref.version}` : null,
+  );
+}
+
+function ContextLine({ label, testId, children }) {
+  return (
+    <div data-testid={testId}>
+      <span className="text-equinesync-graphite/70">{label}</span>{" "}
+      <span className="text-equinesync-graphite break-all">{children}</span>
+    </div>
+  );
+}
+
+// The row's typed context, as the portal detail serves it with IDENTITY_FEATURES=audit_context on. With the switch
+// off the server sends neither field and nothing here shows.
+function AuditContext({ context, invalid }) {
+  const { operator, authority, reason, before, after } = context || {};
+  return (
+    <section data-testid="admin-audit-log-drawer-context">
+      <div className="text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">Context</div>
+      <div className="rounded-lg bg-equinesync-frost p-3 text-[14px] grid grid-cols-1 gap-1">
+        {invalid && <ContextLine label="Context not recorded:" testId="admin-audit-context-invalid">{invalid}</ContextLine>}
+        {operator && (
+          <ContextLine label="Operator:" testId="admin-audit-context-operator">
+            {joined(operator.user_id, operator.role, operator.platform_role)}
+          </ContextLine>
+        )}
+        {operator?.on_behalf_of && (
+          <ContextLine label="On behalf of:" testId="admin-audit-context-on-behalf-of">
+            {joined(operator.on_behalf_of.kind, operator.on_behalf_of.id)}
+          </ContextLine>
+        )}
+        {authority && (
+          <ContextLine label="Authority:" testId="admin-audit-context-authority">
+            {joined(AUTHORITY_NAMES[authority.kind] || authority.kind, authority.ref)}
+          </ContextLine>
+        )}
+        {reason?.text && <ContextLine label="Reason:" testId="admin-audit-context-reason">{reason.text}</ContextLine>}
+        {before && <ContextLine label="Before:" testId="admin-audit-context-before">{referenceText(before)}</ContextLine>}
+        {after && <ContextLine label="After:" testId="admin-audit-context-after">{referenceText(after)}</ContextLine>}
+        {context?.correlation_id && (
+          <ContextLine label="Correlation id:" testId="admin-audit-context-correlation">
+            <span className="font-mono">{context.correlation_id}</span>
+          </ContextLine>
+        )}
+      </div>
+    </section>
+  );
+}
+
 const formatTs = (iso) => {
   if (!iso) return "—";
   try { return parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); }
@@ -118,6 +182,10 @@ export default function AdminAuditLogDrawer({ auditRef, open, onClose }) {
                   <div className="text-[14px] text-equinesync-graphite/70">No metadata for this row.</div>
                 )}
               </section>
+
+              {(row.context || row.context_invalid) && (
+                <AuditContext context={row.context} invalid={row.context_invalid} />
+              )}
             </>
           )}
         </div>
