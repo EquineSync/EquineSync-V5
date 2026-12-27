@@ -252,3 +252,41 @@ def test_only_barn_management_adds_an_amount(monkeypatch):
     assert _meal(db)["hay_lbs"] is None
     other_barn = {**MANAGER, "id": "manager-9", "barn_id": "barn-9"}
     assert _add(_client(other_barn, db), hay_lbs=5).status_code == 404
+
+
+def test_an_amount_set_while_this_save_was_reading_is_not_overwritten(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db(hay_lbs=4)   # set by someone else after this save read the meal as having none
+    stored = db.feed_templates
+    read = stored.find_one
+
+    async def read_before_it_was_set(query, projection=None, **options):
+        row = await read(query, projection, **options)
+        return {**row, "hay_lbs": None} if row else row
+    monkeypatch.setattr(stored, "find_one", read_before_it_was_set)
+
+    response = _add(_client(MANAGER, db), hay_lbs=5)
+
+    assert response.status_code == 409 and _message(response) == STALE
+    assert stored.rows[0]["hay_lbs"] == 4
+
+
+def test_a_horse_template_changed_while_this_save_was_reading_it_is_not_overwritten(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    templates = db.task_templates
+    find = templates.find
+
+    def read_before_it_was_set(query=None, projection=None):
+        cursor = find(query, projection)
+        cursor.rows = [{**r, "payload_defaults": {**r["payload_defaults"], "hay_lbs": None}} for r in cursor.rows]
+        return cursor
+    _template(db, "horse-1")["payload_defaults"]["hay_lbs"] = 7   # set for this horse after this save read it
+    monkeypatch.setattr(templates, "find", read_before_it_was_set)
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 409 and _message(response) == STALE
+    assert templates.rows[0]["payload_defaults"]["hay_lbs"] == 7
