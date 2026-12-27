@@ -72,6 +72,29 @@ def test_task_completion_replay_is_returned_only_to_its_author(client, world):
     assert db.task_completions.count_documents({"client_completion_id": key}) == 1
 
 
+
+def test_a_bulk_completion_the_device_sends_again_is_a_replay_for_its_author(client, world):
+    """FF-39-R003: the device queue may send a queued bulk completion again (an unanswered try, or an older app
+    version's copy). Each item's own completion id makes the second send a replay: the same tasks, one completion each."""
+    db = world["db"]
+    tasks = [f"task_rb_{uuid.uuid4().hex[:10]}" for _ in range(2)]
+    for task_id in tasks:
+        db.tasks.insert_one({"id": task_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": world["bid"], "title": "Hay",
+                             "category": "feeding", "status": "open", "due_at": _iso(_now()), "_d4_test": True})
+    keys = [_cwid() for _ in tasks]
+    body = {"client_completion_id": _cwid(), "shared_note": None,
+            "items": [{"task_id": t, "client_completion_id": k, "outcome": "done", "completed_at": _iso(_now())}
+                      for t, k in zip(tasks, keys)]}
+    first = client.post("/api/tasks/bulk-complete", json=body, headers=world["groom"])
+    assert first.status_code == 200, first.text
+    assert [(r["ok"], r["deduped"]) for r in first.json()["results"]] == [(True, False), (True, False)]
+    again = client.post("/api/tasks/bulk-complete", json=body, headers=world["groom"])
+    assert again.status_code == 200, again.text
+    assert [(r["ok"], r["deduped"]) for r in again.json()["results"]] == [(True, True), (True, True)]
+    for task_id, key in zip(tasks, keys):
+        assert db.task_completions.count_documents({"task_id": task_id}) == 1
+        assert db.task_completions.count_documents({"client_completion_id": key}) == 1
+
 def test_a_second_reviewer_can_finish_a_community_help_approval_another_reviewer_started(monkeypatch):
     """The approval key `community-help:{report_id}` is minted by the server
     for a shared review, so any authorized reviewer may replay it. Here the
