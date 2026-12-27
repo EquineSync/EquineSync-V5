@@ -26,7 +26,8 @@ in-process request through the app itself, so the person gets exactly what their
   ones the screen would show.
 
 The parsed answer is then cut to the tool's declared fields and at most ``MAX_ROWS`` rows, after the young riders'
-filter (``core.assistant.minors``) has taken out every row naming a person not known to be an adult.
+filter (``core.assistant.minors``) has taken out every row whose person fields, in the answer or in its stored record,
+name someone not known to be an adult.
 
 ``check_startup`` fails closed. With ``assistant_chat`` on, ``server.py`` calls it once the app is built, and a test
 calls it with the switch off, so a change that breaks a rule fails CI either way.
@@ -282,7 +283,7 @@ async def shape(db, reader, tool: Tool, status: int, data: Any) -> ToolResult:
         rows = data if tool.rows == "" else (data.get(tool.rows) if isinstance(data, dict) else None)
         if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
             return ToolResult(ok=False, status=status, message=COULD_NOT_READ)
-    kept, withheld = await minors.withhold(db, reader, rows, tool.person_fields, tool.person_names)
+    kept, withheld = await minors.withhold(db, reader, rows, tool.person_fields, tool.person_names, tool.stored)
     if tool.rows is None:
         record = {k: kept[0][k] for k in tool.fields if k in kept[0]} if kept else None
         return ToolResult(ok=True, status=status, data=record, withheld=withheld)
@@ -398,6 +399,9 @@ def check_tool(tool: Tool) -> None:
         if name_field in tool.fields and tool.person_names.get(name_field) != id_field:
             raise RuntimeError(f"Assistant tool {tool.name}: field {name_field} names the person {id_field} names; "
                                f"declare the pair in person_names.")
+    if tool.person_fields and tool.stored is None:
+        raise RuntimeError(f"Assistant tool {tool.name}: declare where its rows are stored; an answer may leave out a "
+                           f"person its record names.")
     if not tool.fields:
         raise RuntimeError(f"Assistant tool {tool.name}: no fields declared.")
 
