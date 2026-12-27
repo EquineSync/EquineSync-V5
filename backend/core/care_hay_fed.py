@@ -54,13 +54,19 @@ WAITING = frozenset({"scheduled", "due", "overdue"})   # to do, and not started;
 
 
 def _due(version: Mapping[str, Any], start: datetime, end: datetime) -> List[str]:
-    """When this version's hay is due between two moments, by its own clock."""
-    first, last = w1.stamp(start), w1.stamp(end)
-    try:
-        return w1.due_instants(SimpleNamespace(effective_from=first, as_of=first, effective_until=last, horizon=last,
-                                               zone=version["zone"], local_time=version["local_time"]))
-    except w1.CareAssignmentHeld:   # that clock time doesn't happen, or happens twice, that day: it was never planned
-        return []
+    """When this version's hay is due between two moments, by its own clock. It is asked a day at a time: on one where
+    that clock time doesn't happen, or happens twice, none was ever planned, and the days beside it keep theirs."""
+    clock = ZoneInfo(version["zone"])
+    day, due = start.astimezone(clock).date(), []
+    while (first := w1.stamp(datetime(day.year, day.month, day.day, tzinfo=clock))) < w1.stamp(end):
+        day += timedelta(days=1)
+        last = w1.stamp(datetime(day.year, day.month, day.day, tzinfo=clock))
+        try:
+            due += w1.due_instants(SimpleNamespace(effective_from=first, as_of=first, effective_until=last,
+                                                   horizon=last, zone=version["zone"], local_time=version["local_time"]))
+        except w1.CareAssignmentHeld:
+            continue
+    return [when for when in due if start <= w1.utc(when) < end]
 
 
 def _planned_on(version: Mapping[str, Any], day: date, clock: ZoneInfo) -> List[str]:
@@ -105,7 +111,8 @@ def planned_now(intervals: List[Mapping[str, Any]], times: Mapping[str, Optional
 
 def outlived(row: Mapping[str, Any], due: Optional[str], made: Optional[str], saves: List[tuple]) -> bool:
     """Whether this is work that a change would have rewritten or taken off, had it not been recorded then: its window
-    had not opened when the first change to take its time was saved. Never one a person moved.
+    had not opened when the first change to take its time was saved. Never one a person moved, but for one a change
+    took since as that day's own.
     ``due``: when a feeding with this id is planned; ``made``: when its version was saved; ``saves``: every change and
     end since, as (when it was saved, its first day), oldest first."""
     at = w1.utc(row["scheduled_at"])
@@ -145,8 +152,8 @@ def decide(rows: List[Dict[str, Any]], own: set, planned: Optional[str], row: Op
     ``taken``: whether any feeding, off the plan too, is at the planned time."""
     given = next((r for r in rows if r.get("status") == "completed" and r.get("cancel_reason") in change.OURS), None)
     if given:
-        down = next((r for r in rows if r["_id"] in own and r.get("status") in WAITING), None)
-        return given, [("down", down)] if down else []
+        # Every one: a day can have two of its own, one already open when a change planned another time for it.
+        return given, [("down", r) for r in rows if r["_id"] in own and r.get("status") in WAITING]
     if old and old["_id"] == planned:
         return None, [("renew", old)]
     standing = {r["_id"] for r in rows if r is not old and not change.fed_nobody(r)}
@@ -276,15 +283,23 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
             await db.tasks.update_one({"_id": feeding["_id"]}, {"$set": {"status": status, "updated_at": now}},
                                       session=session)
 
+    def stands_at(feeding, when: str) -> bool:
+        return w1.utc(feeding["scheduled_at"]) == w1.utc(when)
+
     def adopted(feeding) -> bool:
         """Whether a person moved this one and a change then took it as this day's own, at the time it was moved to.
         The change gave it its own version and left it its id: it stands at that version's time, under an id that
-        version never planned. One a person moved since has an id its version planned at another time."""
+        version never planned. Such a one that a person moves on, to another day's own time, looks the same there. But
+        that day has the one planned for it, wherever that is now, and a change takes one only where its day has none
+        for that time, or one a change replaced."""
         by = versions.get(feeding.get("instruction_version_id"))
-        if by is None or w1.utc(feeding["scheduled_at"]) not in map(w1.utc, due[by["id"]]):
+        when = next((d for d in due[by["id"]] if stands_at(feeding, d)), None) if by else None
+        if not when or feeding["_id"] in map(key, _due(by, w1.utc(by["effective_from"]), w1.utc(by["effective_until"]))):
             return False
-        return feeding["_id"] not in map(key, _due(by, w1.utc(by["effective_from"]), w1.utc(by["effective_until"])))
-    dues.update({r["_id"]: r["scheduled_at"] for r in rows if adopted(r)})
+        its = next((r for r in read if r["_id"] == key(when)), None)
+        return its is None or its.get("cancel_reason") in {change.CANCEL_REASON, change.END_REASON}
+    took = {r["_id"]: r["scheduled_at"] for r in rows if adopted(r)}
+    dues.update(took)
 
     def in_force(feeding) -> Optional[str]:
         """The version whose days hold the time that feeding stands at."""
@@ -294,12 +309,14 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
                                                   session=session).to_list(None)
     saves = sorted((p["created_at"], p["result"]["effective_from"]) for p in proofs
                    if (p.get("result") or {}).get("effective_from"))
-    old = next((r for r in rows if outlived(r, dues.get(r["_id"]), (versions.get(r.get("instruction_version_id")) or {})
-                                            .get("created_at"), saves)), None)
     times = {name: when[0] for name, when in due.items() if when}
     name = planned_now(intervals, times)
     planned = key(times[name]) if name else None
-    there = [r for r in rows if name and w1.utc(r["scheduled_at"]) == w1.utc(times[name])]
+    there = [r for r in rows if name and stands_at(r, times[name])]
+    # A change leaves one it had taken, at the time it plans too, with the hay it has once staff wrote on it.
+    left = {r["_id"] for r in there if r["_id"] in took and change.touched(r, set())}
+    old = next((r for r in rows if r["_id"] not in left and outlived(
+        r, dues.get(r["_id"]), (versions.get(r.get("instruction_version_id")) or {}).get("created_at"), saves)), None)
     its = [*(r for r in read if r["_id"] == planned), *filter(change.off_the_plan, there)]
     given, steps = decide(rows, set(dues), planned, its[0] if its else None, old=old,
                           over=frozenset(r["_id"] for r in rows if not in_force(r)), taken=bool(there))

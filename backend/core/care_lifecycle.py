@@ -111,34 +111,42 @@ def _owed() -> Dict[str, Any]:
     ]}
 
 
-async def _claim(db, task: Dict[str, Any], tenant_id: str, stamp: str) -> Optional[Dict[str, Any]]:
+async def _claim(db, task: Dict[str, Any], tenant_id: str, stamp: str, cutoff: str) -> Optional[Dict[str, Any]]:
     """Stamp a task missed and write its miss row and notices-owed row, in one transaction (G-122), while it is still
     owed (_owed) and no closing record is stored for it when the claim reads. A closing record is stored before its
     task's status is written (task_engine.TaskEngine.complete_task), so the status alone can still read owed. A
     part-given record or a voided one closes nothing (care_task_outcomes.canonical_filter, as the status is settled).
     A hay feeding's day is put right first, in the same transaction (G-125): its horse may have had that day's hay from
     the feeding this one replaced, or the day may have another in its place, and the request that recorded or withdrew
-    it may not have got that far. None: not claimed."""
+    it may not have got that far. It is then read again, and is claimed only if its window, which that can have written
+    anew, closed before ``cutoff``. None: not claimed."""
     from core import care_hay_change, care_hay_fed
     from core.care_task_outcomes import canonical_filter
-    miss = {
-        "id": miss_id(task["id"]),
-        "barn_id": task.get("barn_id"),
-        "tenant_id": tenant_id,
-        "task_id": task["id"],
-        "task_title": task.get("title"),
-        "category": task.get("category"),
-        "horse_ids": list(task.get("linked_horse_ids") or []),
-        "scheduled_at": task.get("scheduled_at"),
-        "window_end": task.get("window_end"),
-        "assignee_user_id": task.get("assignee_user_id"),
-        "missed_at": stamp,
-        "acknowledged_at": None,
-    }
+
+    def miss_of(row):
+        return {
+            "id": miss_id(row["id"]),
+            "barn_id": row.get("barn_id"),
+            "tenant_id": tenant_id,
+            "task_id": row["id"],
+            "task_title": row.get("title"),
+            "category": row.get("category"),
+            "horse_ids": list(row.get("linked_horse_ids") or []),
+            "scheduled_at": row.get("scheduled_at"),
+            "window_end": row.get("window_end"),
+            "assignee_user_id": row.get("assignee_user_id"),
+            "missed_at": stamp,
+            "acknowledged_at": None,
+        }
 
     async def work(session):
+        owed = task
         if care_hay_change.follows(task):
             await care_hay_fed.settle_day(db, task, session)
+            owed = await db.tasks.find_one({"id": task["id"], "window_end": {"$lt": cutoff}}, {"_id": 0}, session=session)
+            if not owed:
+                return None
+        miss = miss_of(owed)
         closing = await db.task_completions.find_one(
             {"task_id": task["id"], "tenant_id": tenant_id, "voided": {"$ne": True}, **canonical_filter()},
             {"_id": 1}, session=session)
@@ -287,7 +295,7 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
     unclaimed = 0
     for task in rows:
         try:
-            miss = await _claim(db, task, tenant_id, stamp)
+            miss = await _claim(db, task, tenant_id, stamp, cutoff)
         except Exception as error:   # whatever it was, one task's claim never stops the others'
             failures.append(error)
             unclaimed += 1

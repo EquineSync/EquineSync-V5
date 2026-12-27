@@ -309,9 +309,9 @@ def intervals_digest(selection: Optional[Mapping[str, Any]]) -> str:
 
 
 def feedings_digest(plan: Mapping[str, Any], state: Mapping[str, Any]) -> str:
-    """What a plan does to each feeding, and when that feeding is: the part of it the person reads in the preview. One
-    moved since is a difference, though it is still changed the same way; a note added to it is not. ``state``: the rows
-    the plan was built from."""
+    """What a plan does to each feeding it changes, and when that feeding is: the part of it the person reads in the
+    preview. One moved since is a difference, though it is still changed the same way; a note added to it is not.
+    ``state``: the rows the plan was built from."""
     tasks = {t["_id"]: t for t in state["tasks"]}
 
     def when(task):
