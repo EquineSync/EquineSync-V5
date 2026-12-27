@@ -1,12 +1,11 @@
 """Turning 18 (#1672): before accepting, a rider is told that accepting can end a guardian's access.
 
-The product owner's wording of 26 December 2026: the billing-responsibility and trainer-agreement acceptance screens
-show "If you accept, you affirm financial independence from your parent/guardian, and you will be solely responsible
-for all billing matters as of {start date}. A parent/guardian who pays nothing for you will no longer oversee your
-account." The words name no barn, but the line shows only where they're true of today's code: accepting ends
-a guardian's link only at the barn where the rider accepts (billing_takeover.after_acceptance). So it shows while
-IDENTITY_FEATURES names billing_takeover_ends_link, for an adult rider's login with an active guardian link at this
-barn. Real app and MongoDB, synthetic people only."""
+The words approved on 27 December 2026 (#2367, 8113098092): the billing-responsibility and trainer-agreement
+acceptance screens show "If you accept, you affirm financial independence from your parent/guardian, and you will be
+responsible for paying this yourself as of {date}. A parent/guardian who pays nothing for you here will no longer
+oversee your account at this barn." Accepting ends a guardian's link only at the barn where the rider accepts
+(billing_takeover.after_acceptance), so the line shows while IDENTITY_FEATURES names billing_takeover_ends_link, for an
+adult rider's login with an active guardian link at this barn. Real app and MongoDB, synthetic people only."""
 from __future__ import annotations
 
 import pytest
