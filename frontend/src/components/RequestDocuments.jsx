@@ -47,9 +47,8 @@ export const asSent = (documents) => ({ ...documents, state: documents.shown ? "
 // Two papers of one kind often share a title, so each also says its kind and a date. Those that still read the same get
 // their file names, and those that match even then are numbered.
 const words = (doc) => {
-  const name = doc.title || doc.kind_label;
   const date = doc.issued_at ? `issued ${fmtDate(doc.issued_at)}` : doc.uploaded_at && `added ${fmtDate(doc.uploaded_at)}`;
-  return [name, doc.kind_label !== name && doc.kind_label, date].filter(Boolean).join(", ");
+  return [doc.title, doc.kind_label !== doc.title && doc.kind_label, date].filter(Boolean).join(", ");
 };
 const tellApart = (all, more) => all.map((one, index) => {
   const same = all.flatMap((other, at) => (other === one ? [at] : []));
