@@ -215,7 +215,7 @@ test("the owner's view speaks of this horse, since a guardian reads it too", asy
   expect(await screen.findByText(/Changes the barn made to this horse's routine/)).toBeInTheDocument();
 });
 
-// The merge form's "Open the other profile's care plan" links to ?tab=care#care-plan-changes (#1469 B items, 15 Nov 2026).
+// The merge form's "Open the Other Profile's Care Plan" links to ?tab=care#care-plan-changes (#1469 B items, 15 Nov 2026).
 test("a link to the plan's changes lands on them once they have loaded", async () => {
   const scroll = jest.fn();
   window.location.hash = "#care-plan-changes";

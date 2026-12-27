@@ -104,7 +104,7 @@ test("a meal a versioned instruction holds says when it starts, for readers and 
       scheduled: [{ version_id: "v1", hay: "3.5 lb Orchard", effective_from: "2026-12-24T06:00:00Z",
         effective_until: "2026-12-27T06:00:00Z", zone: "America/Chicago", local_time: "06:30", set_by: { name: "Mo Manager" } }],
       planned_until: "2026-12-27T06:00:00Z", can_start: false,
-      reason: { code: "create_not_open", message: "Versioned hay instructions are not available to start yet." } }] };
+      reason: { code: "create_not_open", message: "Hay instructions are not available to start yet." } }] };
   render(<MemoryRouter><HorseFeedPanel horseId="h1" canManage /></MemoryRouter>);
   expect(await screen.findByText(/^Starts Thu, Dec 24: 3.5 lb Orchard at 6:30 AM, Thu, Dec 24 to Sat, Dec 26. Set by Mo Manager/)).toBeInTheDocument();
   expect(api.get).toHaveBeenCalledWith("/care/w1/horses/h1/instructions");

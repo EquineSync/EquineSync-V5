@@ -69,11 +69,11 @@ test.each([
     expect(exit).toHaveTextContent("This form holds a save that tells the owner");
     expect(screen.getByRole("region", { name: "Held Save" })).toBe(exit);   // finding 9 of 21ec116f
     expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
-    expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();   // only once they know what it holds
-    await userEvent.click(screen.getByText("Check held save"));
+    expect(screen.queryByText("Clear Held Save")).not.toBeInTheDocument();   // only once they know what it holds
+    await userEvent.click(screen.getByText("Check Held Save"));
     expect(await screen.findByTestId("care-plan-held-save-outcome")).toHaveTextContent(OUTCOMES[change]);
     expect(held()).toEqual([[HELD, { ...CONTEXT, clear: false }, expect.anything()]]);
-    await userEvent.click(screen.getByText("Clear held save"));
+    await userEvent.click(screen.getByText("Clear Held Save"));
     await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
     expect(held()[1]).toEqual([HELD, { ...CONTEXT, clear: true }, expect.anything()]);
     const { toast } = require("sonner");
@@ -96,7 +96,7 @@ test.each([
   api.post.mockImplementation((path) => (path === HELD ? Promise.reject({ response: { status, data: { detail: { code, message } } } })
     : Promise.reject(new Error("unexpected"))));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
-  await userEvent.click(await screen.findByText("Check held save"));
+  await userEvent.click(await screen.findByText("Check Held Save"));
   await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
   const { toast } = require("sonner");
   expect(toast.error).toHaveBeenCalledWith(message);
@@ -110,9 +110,9 @@ test("item 2: an exit that could not be reached stays, says so and clears nothin
   drafts();
   api.post.mockImplementation(() => Promise.reject(new Error("Network Error")));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
-  await userEvent.click(await screen.findByText("Check held save"));
+  await userEvent.click(await screen.findByText("Check Held Save"));
   expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent("The held save could not be checked. Try again.");
-  expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();
+  expect(screen.queryByText("Clear Held Save")).not.toBeInTheDocument();
   expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
 });
 
@@ -123,8 +123,8 @@ test("item 2: a refusal that does not end the exit is shown there and the exit s
     : body.clear ? Promise.reject({ response: { status: 409, data: { detail: { code: "recovery_conflict", message: "This draft changed before it could be cleared." } } } })
       : Promise.resolve({ data: { change: "not_saved", cleared: false } })));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
-  await userEvent.click(await screen.findByText("Check held save"));
-  await userEvent.click(await screen.findByText("Clear held save"));
+  await userEvent.click(await screen.findByText("Check Held Save"));
+  await userEvent.click(await screen.findByText("Clear Held Save"));
   expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent("This draft changed before it could be cleared.");
   expect(screen.getByTestId("care-plan-held-save")).toBeInTheDocument();
   expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
@@ -137,9 +137,9 @@ test("item 2: a Check refused in plain text is shown in its own words, and no Cl
   api.post.mockImplementation((path) => (path !== HELD ? Promise.reject(new Error("unexpected"))
     : Promise.reject({ response: { status: 403, data: { detail: "This barn is read-only." } } })));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
-  await userEvent.click(await screen.findByText("Check held save"));
+  await userEvent.click(await screen.findByText("Check Held Save"));
   expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent("This barn is read-only.");
-  expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();
+  expect(screen.queryByText("Clear Held Save")).not.toBeInTheDocument();
   expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
 });
 
@@ -155,10 +155,10 @@ test.each([
   api.post.mockImplementation((path, body) => (path !== HELD ? Promise.reject(new Error("unexpected"))
     : body.clear ? failed() : Promise.resolve({ data: { change: "saved", cleared: false } })));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
-  await userEvent.click(await screen.findByText("Check held save"));
-  await userEvent.click(await screen.findByText("Clear held save"));
+  await userEvent.click(await screen.findByText("Check Held Save"));
+  await userEvent.click(await screen.findByText("Clear Held Save"));
   expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent(message);
-  expect(screen.getByText("Clear held save")).toBeInTheDocument();
+  expect(screen.getByText("Clear Held Save")).toBeInTheDocument();
   expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
 });
 
@@ -174,13 +174,13 @@ test("item 2: the outcome is announced, and a failed second Check removes it and
   const outcome = await screen.findByTestId("care-plan-held-save-outcome");   // the page has other status regions
   expect(outcome).toHaveAttribute("role", "status");
   expect(outcome).toBeEmptyDOMElement();
-  await userEvent.click(screen.getByText("Check held save"));
+  await userEvent.click(screen.getByText("Check Held Save"));
   await waitFor(() => expect(outcome).toHaveTextContent("Saved: your change is on the care plan."));
   expect(screen.getByTestId("care-plan-held-save-outcome")).toBe(outcome);   // the same region, written into
-  await userEvent.click(screen.getByText("Check held save"));
+  await userEvent.click(screen.getByText("Check Held Save"));
   expect(await screen.findByTestId("care-plan-held-save-failure")).toBeInTheDocument();
   expect(screen.getByTestId("care-plan-held-save-outcome")).toBeEmptyDOMElement();
-  expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();
+  expect(screen.queryByText("Clear Held Save")).not.toBeInTheDocument();
 });
 
 // The fresh review of 21ec116f (finding 1): someone plan-only (a manager demoted to trainer with turnout-plan authority)
@@ -200,9 +200,9 @@ test.each([
   // The fresh review of 4cb684ee (finding 4): they have no care-plan form here, so the exit sends them to none.
   expect(exit).toHaveTextContent("The care plan holds a save of yours that tells the owner, and you can no longer tell the owner. Check whether your change was saved, then clear the held save. The plan changes you may make are under Edit on the Care Ledger.");
   expect(exit).not.toHaveTextContent("form");
-  await userEvent.click(screen.getByText("Check held save"));
+  await userEvent.click(screen.getByText("Check Held Save"));
   await waitFor(() => expect(screen.getByTestId("care-plan-held-save-outcome")).toHaveTextContent(OUTCOMES[change]));
-  await userEvent.click(screen.getByText("Clear held save"));
+  await userEvent.click(screen.getByText("Clear Held Save"));
   await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
   expect(held()[2]).toEqual([HELD, { ...CONTEXT, clear: true }, expect.anything()]);
   const { toast } = require("sonner");
@@ -223,8 +223,8 @@ test.each([
     : body.clear ? Promise.reject({ response: { status, data: { detail: { code, message: "Open the form to continue." } } } })
       : Promise.resolve({ data: { change: "not_saved", cleared: false } })));
   render(<CarePlanChangesPanel horseId="h1" planOnly />);
-  await userEvent.click(await screen.findByText("Check held save"));
-  await userEvent.click(await screen.findByText("Clear held save"));
+  await userEvent.click(await screen.findByText("Check Held Save"));
+  await userEvent.click(await screen.findByText("Clear Held Save"));
   await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
   const { toast } = require("sonner");
   expect(toast.error).toHaveBeenCalledWith(message);
@@ -251,8 +251,8 @@ test("item 2: an answer that arrives after the horse changed is dropped", async 
   api.post.mockImplementation((path, body) => (path !== HELD ? Promise.reject(new Error("unexpected"))
     : body.clear ? new Promise((resolve) => { answerClear = resolve; }) : Promise.resolve({ data: { change: "saved", cleared: false } })));
   const { rerender } = render(<CarePlanChangesPanel horseId="h1" canEdit />);
-  await userEvent.click(await screen.findByText("Check held save"));
-  await userEvent.click(await screen.findByText("Clear held save"));
+  await userEvent.click(await screen.findByText("Check Held Save"));
+  await userEvent.click(await screen.findByText("Clear Held Save"));
   rerender(<CarePlanChangesPanel horseId="h2" canEdit />);
   await act(async () => {
     answerClear({ data: { change: "saved", cleared: true } });
@@ -271,10 +271,10 @@ test.each([["nothing", {}], ["a yes-or-no answer", { change_saved: true, cleared
   drafts();
   api.post.mockImplementation((path) => (path === HELD ? Promise.resolve({ data }) : Promise.reject(new Error("unexpected"))));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
-  await userEvent.click(await screen.findByText("Check held save"));
+  await userEvent.click(await screen.findByText("Check Held Save"));
   expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent("The held save could not be checked. Try again.");
   expect(screen.getByTestId("care-plan-held-save-outcome")).toBeEmptyDOMElement();
-  expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();
+  expect(screen.queryByText("Clear Held Save")).not.toBeInTheDocument();
 });
 
 // Finding 10: the answer to a clear was lost; asked again, the exit answers that it was cleared. That is taken as the
@@ -290,10 +290,10 @@ test("item 2: a clear whose answer was lost, answered on the next Check, is take
     return Promise.resolve({ data: { change: "not_saved", cleared: true } });
   });
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
-  await userEvent.click(await screen.findByText("Check held save"));
-  await userEvent.click(await screen.findByText("Clear held save"));
+  await userEvent.click(await screen.findByText("Check Held Save"));
+  await userEvent.click(await screen.findByText("Clear Held Save"));
   expect(await screen.findByTestId("care-plan-held-save-failure")).toBeInTheDocument();
-  await userEvent.click(screen.getByText("Check held save"));
+  await userEvent.click(screen.getByText("Check Held Save"));
   await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
   const { toast } = require("sonner");
   expect(toast.success).toHaveBeenCalledWith("Held save cleared. That change was not saved; you can record a plain change.");

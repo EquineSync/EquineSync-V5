@@ -48,7 +48,7 @@ test("each row button names the document it acts on", async () => {
   api.get.mockResolvedValue(listing());
   render(<HorseDocumentsSection horseId="h1" />);
   await screen.findByTestId("horse-documents-row-hdoc_1");
-  for (const name of ["Open Coggins 2026", "Share link to Coggins 2026", "Remove Coggins 2026"]) {
+  for (const name of ["Open Coggins 2026", "Share Link to Coggins 2026", "Remove Coggins 2026"]) {
     expect(screen.getByRole("button", { name })).toBeInTheDocument();
   }
 });

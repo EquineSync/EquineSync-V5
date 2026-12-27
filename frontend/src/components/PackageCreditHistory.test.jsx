@@ -2,7 +2,7 @@
 import React from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import PackageCreditHistory, { creditLine, validCreditUses } from "./PackageCreditHistory";
+import PackageCreditHistory, { creditLine, removalLine, validCreditUses } from "./PackageCreditHistory";
 import { barnTime } from "../lib/barnTime";
 
 const ZONE = "America/Denver";
@@ -131,4 +131,37 @@ test.each([
 ])("an answer with %s shows nothing rather than a history that disagrees with the purchase", (_, uses, unlisted) => {
   const { container } = render(<PackageCreditHistory purchase={purchase(uses, { unlisted_credits: unlisted })} testId="history" />);
   expect(container).toBeEmptyDOMElement();
+});
+
+describe("FF-14-R007 (b) removed credits", () => {
+  const removal = { credits: 2, reason: "Missed lesson on 5 December", at: "2026-12-05T18:00:00+00:00", remaining_before: 9, remaining_after: 7 };
+
+  test("a removal names the count, when, and the reason the buyer reads", () => {
+    expect(removalLine(removal, ZONE)).toBe(`2 credits removed by the trainer ${barnTime(removal.at, ZONE)}: Missed lesson on 5 December`);
+    expect(removalLine({ ...removal, credits: 1 }, ZONE)).toMatch(/^1 credit removed by the trainer /);
+  });
+
+  test("uses and removals show in one list in time order, and the summary counts the removed", async () => {
+    render(<PackageCreditHistory purchase={purchase([used, back], { credit_removals: [removal] })} testId="history" />);
+    expect(screen.getByTestId("history")).toHaveTextContent("1 credit used, 1 returned, 2 removed");
+    await userEvent.click(screen.getByRole("button", { name: "Credit History" }));
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(
+      [creditLine(used, ZONE), removalLine(removal, ZONE), creditLine(back, ZONE)]);
+  });
+
+  test("a purchase with only a removal still has its history", async () => {
+    render(<PackageCreditHistory purchase={purchase([], { credit_removals: [removal] })} testId="history" />);
+    expect(screen.getByTestId("history")).toHaveTextContent("0 credits used, 2 removed");
+  });
+
+  test.each([
+    ["not a list", "removed"],
+    ["no reason", [{ ...removal, reason: " " }]],
+    ["no count", [{ ...removal, credits: 0 }]],
+    ["no time", [{ ...removal, at: null }]],
+    ["a balance that isn't a whole number", [{ ...removal, remaining_after: 6.5 }]],
+  ])("removals the screen can't read (%s) hide the whole history", (_name, credit_removals) => {
+    render(<PackageCreditHistory purchase={purchase([used], { credit_removals })} testId="history" />);
+    expect(screen.queryByTestId("history")).toBeNull();
+  });
 });

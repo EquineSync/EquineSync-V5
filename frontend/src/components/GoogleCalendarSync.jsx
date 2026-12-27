@@ -97,8 +97,8 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
   const pendingConsent = status.connection?.status === "pending";
   return (
     <Card className="mb-6">
-      <section aria-label="Google Calendar sync" className="space-y-2">
-        <h2 className="font-semibold">Google Calendar sync</h2>
+      <section aria-label="Google Calendar Sync" className="space-y-2">
+        <h2 className="font-semibold">Google Calendar Sync</h2>
         {status.connection?.calendar_may_exist && (
           <p>Google may have created a calendar. Check your Google calendars before clearing this setup.</p>
         )}
@@ -111,7 +111,7 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
                 ? "Calendar access has stopped. The creation result is pending. If it stays pending, contact staging support."
                 : "Check the current Google Calendar connection before continuing."}</p>
             <button type="button" className="btn-secondary" onClick={() => setReadVersion(version => version + 1)}>
-              Check connection
+              Check Connection
             </button>
           </>
         ) : status.connection ? (
@@ -121,22 +121,22 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
             )}
             {status.connection.acknowledgement_id ? (
               <button type="button" className="btn-secondary" disabled={busy} onClick={() => act("acknowledge")}>
-                Acknowledge calendar result
+                Acknowledge Calendar Result
               </button>
             ) : confirmDisconnect ? (
               <>
                 <p>{pendingConsent ? "Cancel this Google Calendar setup?" :
                   "Disconnect to remove EquineSync’s access. Your Google calendar and its events will stay."}</p>
                 <button type="button" className="btn-secondary" disabled={busy} onClick={() => act("disconnect")}>
-                  {pendingConsent ? "Confirm cancellation" : "Confirm disconnect"}
+                  {pendingConsent ? "Confirm Cancellation" : "Confirm Disconnect"}
                 </button>
                 <button type="button" className="btn-secondary" disabled={busy} onClick={() => setConfirmDisconnect(false)}>
-                  {pendingConsent ? "Keep setup" : "Keep connection"}
+                  {pendingConsent ? "Keep Setup" : "Keep Connection"}
                 </button>
               </>
             ) : (
                 <button type="button" className="btn-secondary" onClick={() => setConfirmDisconnect(true)}>
-                  {pendingConsent ? "Cancel Google Calendar setup" : "Disconnect Google Calendar"}
+                  {pendingConsent ? "Cancel Google Calendar Setup" : "Disconnect Google Calendar"}
                 </button>
             )}
           </>

@@ -200,7 +200,8 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
 
         feed_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
                   "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}, **fence("linked_horse_ids")}
-        feed_today_total = await db.tasks.count_documents(feed_q)
+        # G-093: "of N meals today" is the feedings the day lists, and GET /tasks lists no cancelled one.
+        feed_today_total = await db.tasks.count_documents({**feed_q, "status": {"$ne": "cancelled"}})
         feed_pending = await db.tasks.count_documents({**feed_q, "status": {"$nin": ["completed", "skipped", "cancelled"]}})
 
         med_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "medication",
@@ -297,12 +298,13 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         tasks_fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
         horse_fence = await fence_clause(db, user, "horse_id", barn_id)
 
+        planned = {"status": {"$ne": "cancelled"}}   # G-093, as the summary above
         feed = await db.tasks.find({
-            "tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
+            "tenant_id": tenant_id, "barn_id": barn_id, "category": "feed", **planned,
             "scheduled_at": {"$gte": today_start.isoformat(), "$lt": today_end.isoformat()}, **tasks_fence,
         }, {"_id": 0}).sort("scheduled_at", 1).to_list(200)
         meds = await db.tasks.find({
-            "tenant_id": tenant_id, "barn_id": barn_id, "category": "medication",
+            "tenant_id": tenant_id, "barn_id": barn_id, "category": "medication", **planned,
             "scheduled_at": {"$gte": today_start.isoformat(), "$lt": today_end.isoformat()}, **tasks_fence,
         }, {"_id": 0}).sort("scheduled_at", 1).to_list(200)
         # A lesson names its horse, a substitute and the horse actually ridden: none may be a fenced horse.

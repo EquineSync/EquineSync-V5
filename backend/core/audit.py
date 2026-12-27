@@ -55,7 +55,7 @@ from typing import Any, AsyncIterator, Deque, Dict, Optional, Tuple
 from fastapi import HTTPException, Request
 
 from core.db import db
-from core.logging_config import audit_correlation_var
+from core.logging_config import audit_correlation_var, platform_gated
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 
 logger = logging.getLogger(__name__)
@@ -307,7 +307,10 @@ def build_entry(
         if actor_role is None:
             actor_role = user.get("role")
         if barn_id is None:
-            barn_id = resolve_barn_id(user)
+            # A request that passed the platform-role gate (core.logging_config.platform_gated) files a row that names
+            # no barn with the platform, as core/audit_route files the access rows of platform routes. Any other row
+            # that names no barn goes to the actor's barn.
+            barn_id = PLATFORM_AUDIT_BARN_ID if platform_gated() else resolve_barn_id(user)
     if barn_id is None:
         # F-30-5 (2 Oct 2026): a row with no user and no named barn is a system
         # or command-line write. It used to be filed under `primary`, the barn
@@ -317,7 +320,7 @@ def build_entry(
     # Voice actions say where they came from (core.voice_features.origin_of,
     # same rule). Inline on purpose: this pure factory calls only the helpers
     # above it, and reads no application module but the module's own imports
-    # (core.tenancy, and core.logging_config for the correlation id).
+    # (core.tenancy, and core.logging_config for the correlation id and the platform-gate mark).
     headers = getattr(request, "headers", None) if request is not None else None
     origin = ((headers.get("x-client-origin") if headers is not None else None) or "").strip().lower()
     metadata = {**(metadata or {}), "client_origin": "siri"} if origin == "siri" else (metadata or {})

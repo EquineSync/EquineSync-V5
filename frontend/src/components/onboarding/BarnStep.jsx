@@ -83,9 +83,9 @@ const BarnStep = ({ onAnyChange }) => {
         />
       </fieldset>
       <button onClick={save} disabled={editor.disabled} className="btn-primary" data-testid="barn-save">
-        {editor.busy ? "Saving…" : "Save profile"}
+        {editor.busy ? "Saving…" : "Save Profile"}
       </button>
-      <button type="button" className="btn-secondary ml-3" disabled={editor.disabled} onClick={reviewSource}>Review current saved values</button>
+      <button type="button" className="btn-secondary ml-3" disabled={editor.disabled} onClick={reviewSource}>Review Current Saved Values</button>
       {currentSource && <div className="border rounded p-3 space-y-2">
         <p>Review the current facility values before applying your unfinished edits to this version.</p>
         <dl>{Object.entries(rawProfile(currentSource.data)).map(([key, value]) => <div key={key}><dt>{key.replace(/_/g, " ")}</dt><dd className="whitespace-pre-wrap break-words">{value || "—"}</dd></div>)}</dl>
@@ -94,7 +94,7 @@ const BarnStep = ({ onAnyChange }) => {
           try { await editor.recovery.preserve({ form: barn, baseVersion: currentSource.source_version, pendingCreate: null });
             if (current()) { setBaseVersion(currentSource.source_version); setCurrentSource(null); }
           } catch (error) { if (current()) editor.setError(error.message); }
-        }}>Keep my edits against this version</button>
+        }}>Keep My Edits Against This Version</button>
       </div>}
     </div>
   );

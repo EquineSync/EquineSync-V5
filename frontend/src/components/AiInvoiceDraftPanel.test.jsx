@@ -71,7 +71,7 @@ beforeEach(() => {
 });
 async function open() {
   render(<AiInvoiceDraftPanel onOpenDraft={mockOpenDraft} />);
-  fireEvent.click(await screen.findByText("Open AI draft preparation"));
+  fireEvent.click(await screen.findByText("Open AI Draft Preparation"));
   await screen.findByRole("option", { name: "Synthetic Payer" });
 }
 async function context() {
@@ -80,12 +80,12 @@ async function context() {
   fireEvent.change(screen.getByLabelText("Horse (optional)"), { target: { value: "horse" } });
   fireEvent.change(screen.getByLabelText("Service from"), { target: { value: "2026-10-01" } });
   fireEvent.change(screen.getByLabelText("Service through"), { target: { value: "2026-10-31" } });
-  fireEvent.click(screen.getByText("Load service context"));
+  fireEvent.click(screen.getByText("Load Service Context"));
   await screen.findByLabelText("Select Lesson one");
 }
 async function prepare() {
   await context(); fireEvent.click(screen.getByLabelText("Select Lesson one"));
-  fireEvent.click(screen.getByText("Prepare private suggestions"));
+  fireEvent.click(screen.getByText("Prepare Private Suggestions"));
   await screen.findByRole("region", { name: "Review Lesson one" });
   await waitFor(() => expect(mockRecovery.value.pendingConfirmation).toBeNull());
 }
@@ -95,14 +95,14 @@ async function review(id = "one") {
   for (const [label, value] of [["Quantity", "2"], ["Unit", "lessons"], ["Agreed unit rate (USD)", "25"], ["Agreed-rate source", "Reviewed client agreement"]])
     fireEvent.change(region.getByLabelText(label), { target: { value } });
   fireEvent.click(region.getByLabelText("I reviewed this service’s billability and agreed rate."));
-  fireEvent.click(region.getByText("Save private review"));
+  fireEvent.click(region.getByText("Save Private Review"));
   await waitFor(() => expect(region.getByLabelText("Select this reviewed unit for an unsent invoice draft")).toBeEnabled());
 }
 function selectAndConfirm(id = "one") {
   fireEvent.click(within(screen.getByRole("region", { name: `Review Lesson ${id}` })).getByLabelText("Select this reviewed unit for an unsent invoice draft"));
   fireEvent.change(screen.getByLabelText("Draft issue date"), { target: { value: "2026-10-17" } });
   fireEvent.click(screen.getByLabelText("I confirm these exact reviewed units as unsent drafts."));
-  fireEvent.click(screen.getByText("Save selected unsent drafts"));
+  fireEvent.click(screen.getByText("Save Selected Unsent Drafts"));
 }
 
 test("default-off availability never opens recovery or reads finance choices", async () => {
@@ -126,27 +126,27 @@ test("named unavailable lane discloses its reason and ordinary manual path", asy
   expect(screen.getByRole("link", { name: "Use manual Billing" })).toHaveAttribute("href", "/billing"); expect(mockRecovery).toBeNull();
 });
 test("a facility identity change unmounts private data and ignores the former response", async () => {
-  const view = render(<AiInvoiceDraftPanel />); fireEvent.click(await screen.findByText("Open AI draft preparation"));
+  const view = render(<AiInvoiceDraftPanel />); fireEvent.click(await screen.findByText("Open AI Draft Preparation"));
   await screen.findByRole("option", { name: "Synthetic Payer" });
   const oldRecovery = mockRecovery;
   act(() => oldRecovery.onRestore({ ...oldRecovery.value, preparationId: "preparation", scope, edits: { one: { ...unit(), description: "private former description" } } }));
-  const reply = deferred(); api.get.mockReturnValueOnce(reply.promise); fireEvent.click(screen.getByText("Reload current preparation"));
+  const reply = deferred(); api.get.mockReturnValueOnce(reply.promise); fireEvent.click(screen.getByText("Reload Current Preparation"));
   mockUser = { id: "other", barn_id: "other-barn", role: "groom" }; view.rerender(<AiInvoiceDraftPanel />);
   await act(async () => reply.resolve({ data: { preparation: current } })); expect(screen.queryByText("Suggested lesson one")).not.toBeInTheDocument();
-  expect(screen.queryByText("Reload current preparation")).not.toBeInTheDocument(); expect(api.post).not.toHaveBeenCalled();
+  expect(screen.queryByText("Reload Current Preparation")).not.toBeInTheDocument(); expect(api.post).not.toHaveBeenCalled();
 });
 test("unavailable or malformed capabilities fail closed without provider-readiness claims", async () => {
   capability = { available: true, issuer_kind: "trainer_program" };
   render(<AiInvoiceDraftPanel />); await screen.findByText(/Manual Billing remains available/);
-  expect(screen.queryByText("Open AI draft preparation")).not.toBeInTheDocument();
+  expect(screen.queryByText("Open AI Draft Preparation")).not.toBeInTheDocument();
 });
 test("context and explicit source selection precede durable preparation; prices are never adopted", async () => {
   sourceRows[0].configured_lines = [{ description: "Configured", quantity: 99, unit_amount: "777" }];
   current.units[0].evidence = sourceRows[0];
   await context(); expect(api.post).toHaveBeenCalledTimes(1);
   expect(screen.getByText(/Configured reference only/)).toBeInTheDocument();
-  expect(screen.getByText("Prepare private suggestions")).toBeDisabled();
-  fireEvent.click(screen.getByLabelText("Select Lesson one")); fireEvent.click(screen.getByText("Prepare private suggestions"));
+  expect(screen.getByText("Prepare Private Suggestions")).toBeDisabled();
+  fireEvent.click(screen.getByLabelText("Select Lesson one")); fireEvent.click(screen.getByText("Prepare Private Suggestions"));
   await screen.findByLabelText("Agreed unit rate (USD)");
   expect(screen.getByLabelText("Agreed unit rate (USD)")).toHaveValue("");
   expect(screen.getByLabelText("Quantity")).toHaveValue("");
@@ -162,14 +162,14 @@ test("only explicitly reviewed selected versions create unsent drafts, never sen
   const body = api.post.mock.calls.at(-1)[1];
   expect(body).toMatchObject({ units: { one: hash("e") }, confirm_unsent_drafts: true, issue_date: "2026-10-17", due_date: null });
   expect(api.post.mock.calls.map(([path]) => path)).toEqual([`${ROOT}/context`, ROOT, `${ROOT}/preparation/review`, `${ROOT}/preparation/confirm`]);
-  fireEvent.click(screen.getByRole("button", { name: "Open draft INV0001" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open Draft INV0001" }));
   await waitFor(() => expect(mockOpenDraft).toHaveBeenCalledWith("invoice-one"));
   expect(screen.queryByText(/invoice-one/)).not.toBeInTheDocument();
 });
 test("included and previously billed context cannot be selected", async () => {
   sourceRows[0].flags = ["included_service", "previously_billed"];
   await context(); expect(screen.getByLabelText("Select Lesson one")).toBeDisabled();
-  expect(screen.getByText("Prepare private suggestions")).toBeDisabled(); expect(api.post).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Prepare Private Suggestions")).toBeDisabled(); expect(api.post).toHaveBeenCalledTimes(1);
 });
 test("editing a reviewed amount clears selection and group confirmation", async () => {
   await prepare(); await review();
@@ -183,7 +183,7 @@ test("editing a reviewed amount clears selection and group confirmation", async 
 });
 test("restored raw review remains unconfirmed after explicit reload", async () => {
   await prepare(); await review(); const saved = clone(mockRecovery.value);
-  act(() => mockRecovery.onRestore(saved)); fireEvent.click(screen.getByText("Reload current preparation"));
+  act(() => mockRecovery.onRestore(saved)); fireEvent.click(screen.getByText("Reload Current Preparation"));
   await screen.findByLabelText("Agreed unit rate (USD)");
   expect(screen.getByLabelText("Agreed unit rate (USD)")).toHaveValue("25");
   expect(screen.getByLabelText("I reviewed this service’s billability and agreed rate.")).not.toBeChecked();
@@ -194,43 +194,43 @@ test("lost confirmation and missing receipt survive restore without a new key or
   await prepare(); await review(); api.post.mockRejectedValueOnce(new Error("lost transport")); selectAndConfirm();
   await screen.findByText(/outcome could not be confirmed/); const saved = clone(mockRecovery.value); const exact = api.post.mock.calls.at(-1)[1];
   act(() => mockRecovery.onRestore(saved)); api.get.mockRejectedValueOnce({ response: { status: 404 } });
-  fireEvent.click(screen.getByText("Check original request receipt")); await screen.findByText(/original receipt is unavailable/);
+  fireEvent.click(screen.getByText("Check Original Request Receipt")); await screen.findByText(/original receipt is unavailable/);
   expect(mockRecovery.value.pendingConfirmation.body).toEqual(exact); expect(api.post).toHaveBeenCalledTimes(4);
   expect(api.get.mock.calls.at(-1)[0]).toBe(`${ROOT}/preparation/commands/${exact.request_id}`);
 });
 test("lost preparation keeps generation identity and only uses its create receipt", async () => {
   await context(); fireEvent.click(screen.getByLabelText("Select Lesson one")); api.post.mockRejectedValueOnce(new Error("lost"));
-  fireEvent.click(screen.getByText("Prepare private suggestions")); await screen.findByText(/outcome could not be confirmed/);
+  fireEvent.click(screen.getByText("Prepare Private Suggestions")); await screen.findByText(/outcome could not be confirmed/);
   const exact = api.post.mock.calls.at(-1)[1]; api.get.mockResolvedValueOnce({ data: { preparation: clone(current) } });
-  fireEvent.click(screen.getByText("Check original request receipt")); await screen.findByLabelText("Agreed unit rate (USD)");
+  fireEvent.click(screen.getByText("Check Original Request Receipt")); await screen.findByLabelText("Agreed unit rate (USD)");
   await waitFor(() => expect(mockRecovery.value.pendingConfirmation).toBeNull());
   expect(api.get.mock.calls.at(-1)[0]).toBe(`${ROOT}/create-receipts/${exact.request_id}`); expect(api.post).toHaveBeenCalledTimes(2);
 });
 test("private storage failure prevents preparation POST", async () => {
   await context(); fireEvent.click(screen.getByLabelText("Select Lesson one")); mockPreserve.mockRejectedValueOnce(new Error("locked storage"));
-  fireEvent.click(screen.getByText("Prepare private suggestions")); await screen.findByText(/Nothing was submitted/);
+  fireEvent.click(screen.getByText("Prepare Private Suggestions")); await screen.findByText(/Nothing was submitted/);
   expect(api.post).toHaveBeenCalledTimes(1); expect(mockRecovery.value.pendingConfirmation).toBeNull();
 });
 test("privacy lock erases private data and ignores a late generation response", async () => {
   await context(); fireEvent.click(screen.getByLabelText("Select Lesson one")); const reply = deferred(); api.post.mockReturnValueOnce(reply.promise);
-  fireEvent.click(screen.getByText("Prepare private suggestions")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByText("Prepare Private Suggestions")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   act(() => mockRecovery.onLock()); await act(async () => reply.resolve({ data: { preparation: current } }));
   expect(screen.getByRole("status")).toHaveTextContent("locked"); expect(screen.queryByText("Suggested lesson one")).not.toBeInTheDocument();
   expect(mockRecovery.value.preparationId).toBeNull();
 });
 test("rapid clicks reserve a single exact request before transport", async () => {
   await context(); fireEvent.click(screen.getByLabelText("Select Lesson one")); const storage = deferred(); mockPreserve.mockReturnValueOnce(storage.promise);
-  const button = screen.getByText("Prepare private suggestions"); fireEvent.click(button); fireEvent.click(button);
+  const button = screen.getByText("Prepare Private Suggestions"); fireEvent.click(button); fireEvent.click(button);
   expect(api.post).toHaveBeenCalledTimes(1); await act(async () => storage.resolve(true));
   await screen.findByLabelText("Agreed unit rate (USD)"); expect(api.post).toHaveBeenCalledTimes(2);
 });
 test("refresh surfaces changed evidence and demands a newly reviewed version", async () => {
   await prepare(); await review(); current.units[0].current_evidence = evidence("one", { version: hash("f"), label: "Changed lesson" });
   current.units[0].evidence_changed = true;
-  fireEvent.click(screen.getByText("Reload current preparation")); await screen.findByText(/Service evidence changed/);
+  fireEvent.click(screen.getByText("Reload Current Preparation")); await screen.findByText(/Service evidence changed/);
   expect(screen.getByLabelText("Select this reviewed unit for an unsent invoice draft")).toBeDisabled();
   fireEvent.click(screen.getByLabelText("I reviewed this service’s billability and agreed rate."));
-  fireEvent.click(screen.getByText("Save private review"));
+  fireEvent.click(screen.getByText("Save Private Review"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(4)); expect(api.post.mock.calls.at(-1)[1].lines[0].source_version).toBe(hash("f"));
 });
 test("an exact rejected receipt clears pending and requires new review", async () => {
@@ -238,10 +238,10 @@ test("an exact rejected receipt clears pending and requires new review", async (
     command: { request_id: body.request_id, action: "confirm", state: "rejected", reason: "evidence_changed" } } }));
   selectAndConfirm(); await screen.findByText(/exact request was rejected/);
   expect(mockRecovery.value.pendingConfirmation).toBeNull(); expect(screen.getByLabelText("Select this reviewed unit for an unsent invoice draft")).toBeDisabled();
-  expect(screen.getByText("Save private review")).toBeDisabled();
-  fireEvent.click(screen.getByText("Reload current preparation"));
+  expect(screen.getByText("Save Private Review")).toBeDisabled();
+  fireEvent.click(screen.getByText("Reload Current Preparation"));
   await waitFor(() => expect(screen.getByLabelText("I reviewed this service’s billability and agreed rate.")).not.toBeChecked());
-  expect(screen.getByText("Save private review")).toBeDisabled();
+  expect(screen.getByText("Save Private Review")).toBeDisabled();
 });
 test("a different command receipt cannot release the original pending request", async () => {
   await prepare(); await review(); api.post.mockImplementationOnce(async () => ({ data: { preparation: current,
@@ -252,13 +252,13 @@ test("blank, negative and non-finite rates never become a reviewed billable unit
   await prepare(); fireEvent.change(screen.getByLabelText("Decision"), { target: { value: "reviewed" } });
   for (const value of ["", "-1", "Infinity", "NaN"]) {
     fireEvent.change(screen.getByLabelText("Agreed unit rate (USD)"), { target: { value } });
-    expect(screen.getByText("Save private review")).toBeDisabled();
+    expect(screen.getByText("Save Private Review")).toBeDisabled();
   }
   expect(api.post).toHaveBeenCalledTimes(2);
 });
 test("reject and defer are private review decisions and cannot create invoices", async () => {
   await prepare(); fireEvent.change(screen.getByLabelText("Decision"), { target: { value: "deferred" } });
-  fireEvent.click(screen.getByText("Save private review")); await screen.findByText("Lesson one · deferred");
+  fireEvent.click(screen.getByText("Save Private Review")); await screen.findByText("Lesson one · deferred");
   expect(screen.getByLabelText("Select this reviewed unit for an unsent invoice draft")).toBeDisabled();
   expect(api.post.mock.calls.at(-1)[1].lines[0].disposition).toBe("deferred");
 });
@@ -290,9 +290,9 @@ test("partial receipt preserves completed IDs and excludes failed or completed u
 });
 test("failed generation stays held and receipt checks never repeat preparation", async () => {
   current = prep([], { state: "preparing", generation_status: "failed" });
-  await context(); fireEvent.click(screen.getByLabelText("Select Lesson one")); fireEvent.click(screen.getByText("Prepare private suggestions"));
+  await context(); fireEvent.click(screen.getByLabelText("Select Lesson one")); fireEvent.click(screen.getByText("Prepare Private Suggestions"));
   await screen.findByText(/original request is still unresolved/); const retained = clone(mockRecovery.value.pendingConfirmation);
-  api.get.mockResolvedValueOnce({ data: { preparation: clone(current) } }); fireEvent.click(screen.getByText("Check original request receipt"));
+  api.get.mockResolvedValueOnce({ data: { preparation: clone(current) } }); fireEvent.click(screen.getByText("Check Original Request Receipt"));
   await waitFor(() => expect(api.get.mock.calls.at(-1)[0]).toContain("/create-receipts/"));
   expect(mockRecovery.value.pendingConfirmation).toEqual(retained); expect(api.post).toHaveBeenCalledTimes(2);
 });
@@ -300,12 +300,12 @@ test("current authority refusal hides private content while preserving the submi
   await prepare(); await review(); api.post.mockRejectedValueOnce({ response: { status: 403 } }); selectAndConfirm();
   await screen.findByText(/Private invoice preparation is locked/);
   expect(screen.queryByText("Suggested lesson one")).not.toBeInTheDocument(); expect(mockRecovery.value.pendingConfirmation.action).toBe("confirm");
-  expect(screen.queryByText("Check original request receipt")).not.toBeInTheDocument();
+  expect(screen.queryByText("Check Original Request Receipt")).not.toBeInTheDocument();
 });
 test("a receipt for a different payer context never clears pending", async () => {
   await context(); fireEvent.click(screen.getByLabelText("Select Lesson one"));
   api.post.mockResolvedValueOnce({ data: { preparation: prep([unit()], { scope: { ...scope, owner_id: "other-payer" } }) } });
-  fireEvent.click(screen.getByText("Prepare private suggestions")); await screen.findByText(/outcome could not be confirmed/);
+  fireEvent.click(screen.getByText("Prepare Private Suggestions")); await screen.findByText(/outcome could not be confirmed/);
   expect(mockRecovery.value.pendingConfirmation.action).toBe("prepare"); expect(screen.queryByText("Suggested lesson one")).not.toBeInTheDocument();
 });
 test("service facts and preparation summary use authorized human payer and facility labels", async () => {
@@ -318,7 +318,7 @@ test("service facts and preparation summary use authorized human payer and facil
 });
 test.each([401, 403])("context %s clears already visible source evidence and prevents further actions", async (status) => {
   await context(); expect(screen.getByLabelText("Select Lesson one")).toBeInTheDocument();
-  api.post.mockRejectedValueOnce({ response: { status } }); fireEvent.click(screen.getByText("Load service context"));
+  api.post.mockRejectedValueOnce({ response: { status } }); fireEvent.click(screen.getByText("Load Service Context"));
   await screen.findByText(/Private invoice preparation is locked/);
   expect(screen.queryByLabelText("Select Lesson one")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Adult payer")).not.toBeInTheDocument();
@@ -381,73 +381,73 @@ test("start another keeps exact raw edits before retiring the legacy writer and 
   const prior = clone(mockRecovery.value); const destination = deferred();
   keepInvoicePreparation.mockReturnValueOnce(destination.promise);
   const posts = api.post.mock.calls.length;
-  fireEvent.click(screen.getByText("Start another preparation"));
+  fireEvent.click(screen.getByText("Start Another Preparation"));
   await waitFor(() => expect(keepInvoicePreparation).toHaveBeenCalledWith(expect.objectContaining({ value: prior, userId: "issuer", barnId: "barn" })));
   expect(mockComplete).not.toHaveBeenCalled(); expect(screen.getByLabelText("Review note")).toHaveValue("Unfinished private decision");
   await act(async () => destination.resolve(true));
   await screen.findByText("Choose payer and service period");
   expect(mockComplete).toHaveBeenCalledTimes(1); expect(mockRecovery.recordId).toBe("new");
   expect(mockRecovery.value.sourceSelection).toEqual([]); expect(mockRecovery.value.preparationId).toBeNull();
-  expect(screen.getByText("Prepare private suggestions")).toBeDisabled(); expect(api.post).toHaveBeenCalledTimes(posts);
+  expect(screen.getByText("Prepare Private Suggestions")).toBeDisabled(); expect(api.post).toHaveBeenCalledTimes(posts);
 });
 test("failed private handoff preserves the original preparation and does not retire its writer", async () => {
   await prepare(); keepInvoicePreparation.mockRejectedValueOnce(new Error("unacknowledged"));
-  fireEvent.click(screen.getByText("Start another preparation"));
+  fireEvent.click(screen.getByText("Start Another Preparation"));
   await screen.findByText(/could not be safely handed off/);
   expect(mockComplete).not.toHaveBeenCalled(); expect(mockRecovery.value.preparationId).toBe("preparation");
   expect(screen.getByRole("region", { name: "Review Lesson one" })).toBeInTheDocument();
 });
 test("resume opens the exact owned context and restores raw edits without restoring approval or dispatching", async () => {
-  await open(); fireEvent.click(screen.getByText("Find my preparations"));
-  fireEvent.click(await screen.findByText("Resume preparation 2026-10-01 through 2026-10-31"));
+  await open(); fireEvent.click(screen.getByText("Find My Preparations"));
+  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 Through 2026-10-31"));
   await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
   act(() => mockRecovery.onRestore({ ...mockRecovery.value, scope, edits: { one: { id: "one", disposition: "reviewed", description: "Private raw description", quantity: "1.", unit: "lesson", unit_amount: "", rate_source_reference: "", review_note: "still unresolved", billability_confirmed: true } }, selected: ["one"] }));
-  fireEvent.click(screen.getByText("Reload current preparation"));
+  fireEvent.click(screen.getByText("Reload Current Preparation"));
   await screen.findByDisplayValue("Private raw description"); expect(screen.getByLabelText("Quantity")).toHaveValue("1.");
   expect(screen.getByLabelText("I reviewed this service’s billability and agreed rate.")).not.toBeChecked();
   expect(mockRecovery.value.selected).toEqual([]); expect(api.post).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText("Start another preparation"));
+  fireEvent.click(screen.getByText("Start Another Preparation"));
   await screen.findByText("Choose payer and service period"); expect(keepInvoicePreparation).not.toHaveBeenCalled(); expect(mockComplete).not.toHaveBeenCalled();
 });
 test("an owned preparation without a private mirror can be explicitly reloaded from current authorized scope", async () => {
-  await open(); fireEvent.click(screen.getByText("Find my preparations"));
-  fireEvent.click(await screen.findByText("Resume preparation 2026-10-01 through 2026-10-31"));
+  await open(); fireEvent.click(screen.getByText("Find My Preparations"));
+  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 Through 2026-10-31"));
   await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
-  expect(screen.getByText("Start another preparation")).toBeDisabled();
-  fireEvent.click(screen.getByText("Reload current preparation")); await screen.findByRole("region", { name: "Review Lesson one" });
-  expect(mockRecovery.value.scope).toEqual(scope); expect(screen.getByText("Start another preparation")).toBeEnabled(); expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByText("Start Another Preparation")).toBeDisabled();
+  fireEvent.click(screen.getByText("Reload Current Preparation")); await screen.findByRole("region", { name: "Review Lesson one" });
+  expect(mockRecovery.value.scope).toEqual(scope); expect(screen.getByText("Start Another Preparation")).toBeEnabled(); expect(api.post).not.toHaveBeenCalled();
 });
 test("retained request blocks switching and preserves the original GET-only receipt identity after resume", async () => {
-  await open(); fireEvent.click(screen.getByText("Find my preparations"));
-  fireEvent.click(await screen.findByText("Resume preparation 2026-10-01 through 2026-10-31"));
+  await open(); fireEvent.click(screen.getByText("Find My Preparations"));
+  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 Through 2026-10-31"));
   await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
   const attempt = { action: "confirm", body: { request_id: "original-unknown", expected_version: hash("c"), units: { one: hash("e") }, issue_date: "2026-10-17", due_date: null, confirm_unsent_drafts: true } };
   act(() => mockRecovery.onRestore({ ...mockRecovery.value, scope, pendingConfirmation: attempt }));
-  expect(screen.getByText("Start another preparation")).toBeDisabled();
-  fireEvent.click(screen.getByText("Check original request receipt")); await screen.findByText(/original receipt is unavailable/);
+  expect(screen.getByText("Start Another Preparation")).toBeDisabled();
+  fireEvent.click(screen.getByText("Check Original Request Receipt")); await screen.findByText(/original receipt is unavailable/);
   expect(api.get).toHaveBeenCalledWith(`${ROOT}/preparation/commands/original-unknown`);
   expect(mockRecovery.value.pendingConfirmation).toEqual(attempt); expect(api.post).not.toHaveBeenCalled(); expect(mockComplete).not.toHaveBeenCalled();
 });
 test.each(["pending", "outcome_unknown"])("terminal aggregate with a %s unit still blocks switching", async (state) => {
   await prepare(); current.units[0] = { ...current.units[0], state: "conflict", outcome: { state } };
-  fireEvent.click(screen.getByText("Reload current preparation")); await screen.findByText(new RegExp(`Draft outcome: ${state.replaceAll("_", " ")}`));
-  expect(mockRecovery.value.pendingConfirmation).toBeNull(); expect(screen.getByText("Start another preparation")).toBeDisabled();
+  fireEvent.click(screen.getByText("Reload Current Preparation")); await screen.findByText(new RegExp(`Draft outcome: ${state.replaceAll("_", " ")}`));
+  expect(mockRecovery.value.pendingConfirmation).toBeNull(); expect(screen.getByText("Start Another Preparation")).toBeDisabled();
   expect(keepInvoicePreparation).not.toHaveBeenCalled();
 });
 test("late private handoff does not retire or open a workspace for a changed account", async () => {
-  const view = render(<AiInvoiceDraftPanel />); fireEvent.click(await screen.findByText("Open AI draft preparation"));
+  const view = render(<AiInvoiceDraftPanel />); fireEvent.click(await screen.findByText("Open AI Draft Preparation"));
   await screen.findByRole("option", { name: "Synthetic Payer" });
   act(() => mockRecovery.onRestore({ ...mockRecovery.value, preparationId: "preparation", scope }));
-  fireEvent.click(screen.getByText("Reload current preparation")); await screen.findByRole("region", { name: "Review Lesson one" });
+  fireEvent.click(screen.getByText("Reload Current Preparation")); await screen.findByRole("region", { name: "Review Lesson one" });
   const destination = deferred(); keepInvoicePreparation.mockReturnValueOnce(destination.promise);
-  fireEvent.click(screen.getByText("Start another preparation")); await waitFor(() => expect(keepInvoicePreparation).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByText("Start Another Preparation")); await waitFor(() => expect(keepInvoicePreparation).toHaveBeenCalledTimes(1));
   mockUser = { id: "different", barn_id: "different", role: "groom" }; view.rerender(<AiInvoiceDraftPanel />);
   await act(async () => destination.resolve(true)); expect(mockComplete).not.toHaveBeenCalled();
   expect(screen.queryByText("Choose payer and service period")).not.toBeInTheDocument();
 });
 test("explicit acknowledged discard from a resumed context returns to the new input context", async () => {
-  await open(); fireEvent.click(screen.getByText("Find my preparations"));
-  fireEvent.click(await screen.findByText("Resume preparation 2026-10-01 through 2026-10-31"));
+  await open(); fireEvent.click(screen.getByText("Find My Preparations"));
+  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 Through 2026-10-31"));
   await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
   act(() => mockRecovery.onDiscard());
   await waitFor(() => expect(mockRecovery.recordId).toBe("new"));
@@ -463,7 +463,7 @@ test("terminal receipt preservation does not render an intermediate adopted draf
   api.get.mockImplementation(async (path) => path.endsWith("/commands/original-confirm") ? { data: { preparation: clone(current),
     command: { request_id: attempt.body.request_id, action: "confirm", state: "completed", outcomes: [current.units[0].outcome] } } } : get(path));
   const preservation = deferred(); mockPreserve.mockReturnValueOnce(preservation.promise);
-  fireEvent.click(screen.getByText("Check original request receipt"));
+  fireEvent.click(screen.getByText("Check Original Request Receipt"));
   await waitFor(() => expect(mockPreserve.mock.calls.at(-1)[0].pendingConfirmation).toBeNull());
   // Until the exact terminal value is retained, React must not expose a new
   // autosave value that reintroduces the old pending command behind that write.
@@ -483,9 +483,9 @@ test("a terminal receipt whose private preservation fails keeps the original req
   api.get.mockImplementation(async (path) => path.endsWith("/commands/original-confirm") ? { data: { preparation: clone(current),
     command: { request_id: attempt.body.request_id, action: "confirm", state: "completed", outcomes: [] } } } : get(path));
   mockPreserve.mockRejectedValueOnce(new Error("Private storage failed"));
-  fireEvent.click(screen.getByText("Check original request receipt"));
+  fireEvent.click(screen.getByText("Check Original Request Receipt"));
   await screen.findByText(/original receipt is unavailable or unresolved/);
   expect(mockRecovery.value.pendingConfirmation).toEqual(attempt);
-  expect(screen.getByText("Start another preparation")).toBeDisabled();
+  expect(screen.getByText("Start Another Preparation")).toBeDisabled();
   expect(api.post.mock.calls.filter(([path]) => path.endsWith("/confirm"))).toHaveLength(0);
 });

@@ -35,7 +35,7 @@ export default function LookCard({ className = "" }) {
 
   return (
     <Card className={className} data-testid="look-card">
-      <h2 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Palette aria-hidden="true" className="w-5 h-5 text-equine-deepIce" /> Colors</h2>
+      <h2 className="font-display text-2xl text-equine-ink flex items-center gap-2"><Palette aria-hidden="true" className="w-5 h-5 text-equine-deepIce" /> Colors</h2>
       <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">Choose how EquineSync looks for you, on every device you sign in on. Nobody else's colors change.</p>
       <LookOptions name="app-look" value={saving || current} busy={saving} onChoose={choose} className="mt-4" />
       <p role={notice?.failed ? "alert" : "status"} className={`text-sm mt-3 ${notice?.failed ? "text-equine-clay" : "text-equine-ink"}`}>{saving ? "Saving…" : notice?.text}</p>

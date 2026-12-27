@@ -171,7 +171,7 @@ class _Coll:
                         out.append(item)
         return out
 
-    async def insert_one(self, doc):
+    async def insert_one(self, doc, session=None):
         self.db.written.add(self.name)
         self.rows.append(copy.deepcopy(doc))
 
@@ -194,7 +194,7 @@ class _Coll:
             else:
                 row[k] = [*(row.get(k) or []), copy.deepcopy(v)]
 
-    async def update_one(self, query, update, upsert=False):
+    async def update_one(self, query, update, upsert=False, session=None):
         self.db.written.add(self.name)
         for row in self.rows:
             if _matches(row, query or {}):
@@ -207,7 +207,7 @@ class _Coll:
             return type("R", (), {"matched_count": 0, "modified_count": 0, "upserted_id": row.get("id")})()
         return type("R", (), {"matched_count": 0, "modified_count": 0})()
 
-    async def update_many(self, query, update):
+    async def update_many(self, query, update, session=None):
         self.db.written.add(self.name)
         n = 0
         for row in self.rows:
@@ -223,6 +223,48 @@ class _Coll:
         return type("R", (), {"deleted_count": before - len(self.rows)})()
 
 
+class _Session:
+    """As Motor's client session, for this in-memory store (FF-31-R012 PR 2: every send with a request id stores in a
+    transaction): a write inside the transaction applies at once, and an abort puts every collection back as it was
+    when the transaction started."""
+
+    def __init__(self, db):
+        self._db = db
+        self._before = None
+        self.delegate = self   # what core.provider_messaging ends the session through
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._before is not None
+
+    def start_transaction(self, **_options) -> None:
+        colls = object.__getattribute__(self._db, "_colls")
+        self._before = {name: copy.deepcopy(coll.rows) for name, coll in colls.items()}
+
+    async def commit_transaction(self) -> None:
+        self._before = None
+
+    async def abort_transaction(self) -> None:
+        if self._before is None:
+            return
+        for name, coll in object.__getattribute__(self._db, "_colls").items():
+            coll.rows[:] = self._before.get(name, [])
+        self._before = None
+
+    def end_session(self) -> None:
+        self._before = None
+
+
+class _Client:
+    """One per store, as Motor's ``db.client`` is one client."""
+
+    def __init__(self, db):
+        self._db = db
+
+    async def start_session(self, **_options) -> _Session:
+        return _Session(self._db)
+
+
 class _DB:
     """Collections are created lazily; every write records its collection
     name in ``written`` so a test can prove what community help touched."""
@@ -230,6 +272,7 @@ class _DB:
     def __init__(self):
         object.__setattr__(self, "_colls", {})
         object.__setattr__(self, "written", set())
+        object.__setattr__(self, "client", _Client(self))
 
     def __getattr__(self, name):
         return self[name]

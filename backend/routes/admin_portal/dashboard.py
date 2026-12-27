@@ -25,7 +25,7 @@ from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from core import audit, platform_authority
+from core import audit, platform_authority, privileged_session
 
 from ._observations import MetricSet
 from core.recurring_revenue import compute_recurring_revenue, headline_cents  # P01-F
@@ -200,9 +200,12 @@ def register(router, ctx) -> None:
         """Tiny liveness ping. Same gate as /me; no audit emission (called
         on every layout render — would flood the audit log). P01-E (D-08):
         carries the audit store's process-local health so the portal can show
-        the audit-degraded indication and failure count."""
+        the audit-degraded indication and failure count. FF-42-R004: also when
+        this privileged session ends (``session``), read from its row by the
+        gate; the poll is not activity, so reading it never moves the time."""
         require_platform_role(user)
-        return {"status": "ok", "platform_role": platform_role(user), "audit": audit.health()}
+        return {"status": "ok", "platform_role": platform_role(user), "audit": audit.health(),
+                "session": privileged_session.session_window(privileged_session.verdict_of(user))}
 
     # ------------------------------------------------------------------
     # Admin-2 — read-only dashboard endpoints
