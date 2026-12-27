@@ -43,7 +43,7 @@ function Evidence({ evidence, payerLabel, facilityLabel, title = "Service Facts"
     {!!evidence.configured_lines?.length && <div>Configured reference only; an agreed rate still needs review.
       <ul>{evidence.configured_lines.map((line, index) => <li key={index}>{line.description} · quantity {String(line.quantity ?? "unknown")} · rate {String(line.unit_amount ?? "unknown")}</li>)}</ul>
     </div>}
-    <details><summary>Source identity and version</summary><p className="break-all">{evidence.kind} · {evidence.id} · {evidence.version}</p></details>
+    <details><summary>Source Identity and Version</summary><p className="break-all">{evidence.kind} · {evidence.id} · {evidence.version}</p></details>
   </div>;
 }
 
@@ -84,7 +84,7 @@ function Availability({ onCreated, onOpenDraft, facilityLabel }) {
       onCreated={onCreated} onOpenDraft={onOpenDraft} facilityLabel={facilityLabel} /> :
       <button type="button" className="btn-secondary mt-3" onClick={() => setOpen(true)}>Open AI Draft Preparation</button>) :
       <p className="text-sm mt-2">{capability ? capability.reason || "This optional facility billing lane is unavailable. Manual Billing remains available; trainer program and delegated draft workspaces are separate." : "Checking availability…"}
-        {capability?.manual_path === "/billing" && <> <Link to="/billing">Use manual Billing</Link></>}</p>}
+        {capability?.manual_path === "/billing" && <> <Link to="/billing">Use Manual Billing</Link></>}</p>}
     {capability && !capability.available && capability.recovery_available && <RecoveryView onOpenDraft={onOpenDraft} />}
   </section>;
 }
