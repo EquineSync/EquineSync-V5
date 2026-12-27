@@ -267,7 +267,9 @@ def test_no_reply_is_offered_on_a_provider_message(on_mongo):
     on_mongo(scenario)
 
 
-REFUSED = {"code": "NO_ELIGIBLE_RECIPIENT", "message": "No one you chose can receive this message. Choose another recipient."}
+# A blocked provider's refusal (approved 27 Dec 2026): the same code as any blocked send, naming the barn's managers.
+REFUSED = {"code": "NO_ELIGIBLE_RECIPIENT",
+           "message": "No one you chose can receive this message. You can still write to the barn's managers."}
 
 
 @pytest.fixture

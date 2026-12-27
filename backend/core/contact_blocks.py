@@ -15,8 +15,9 @@ Founder CM-02r and the lead's rulings (#1701, 24 Nov 2026):
   an agreement or an assignment can't be blocked, as for any trainer.
 * **The check runs at send time**, from the facts as they stand: an agreement that ends makes the trainer blockable on
   the next send, and a new one stops the block applying. A block row is never rewritten by either.
-* **The blocked person sees only** the existing ``NO_ELIGIBLE_RECIPIENT`` refusal (core/provider_messaging.py). No
-  reason is stored, and the refusal writes no audit row of its own.
+* **The blocked person sees only** the existing ``NO_ELIGIBLE_RECIPIENT`` refusal (core/provider_messaging.py). A
+  blocked service provider's own send is also told the barn's managers can still be written to (``BLOCKED_PROVIDER``,
+  the same code). No reason is stored, and the refusal writes no audit row of its own.
 * The guardian-to-minor rule (FD-2026-09-20-02) stays separate.
 * Cedar interface A (#1817): ``contact_allowed(barn_id, sender_id, recipient_id)``. A block affects new contact only:
   messages already sent stay readable and reportable.
