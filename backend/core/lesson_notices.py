@@ -350,9 +350,11 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
                         skipped[user] = (role, "no_guardian_copy")
                         continue
                     # The inbox's minors' policy follows the lesson rule: a guardian told above gets no copy of the
-                    # rider's notice as well, and one the rule left out gets none at all. With no guardian told it is
-                    # held. A guardian the rule never weighed (another barn's record names them) gets the usual copy.
-                    with in_app_notices.told_already(told), in_app_notices.excluding_guardians(guardians - told):
+                    # rider's notice as well, and one the rule left out gets none at all. With no guardian to tell, it is
+                    # held. The usual copy still goes to a guardian the rule allows whose own notice the inbox didn't
+                    # give them, and to one it has no answer for (only another barn's record names them, say).
+                    held = {uid for uid, (_, why) in skipped.items() if why == "recipient_routed_or_held"}
+                    with in_app_notices.told_already(told), in_app_notices.excluding_guardians(guardians - told - held):
                         result = await _write(db, notice)
                 else:
                     result = await _write(db, notice)

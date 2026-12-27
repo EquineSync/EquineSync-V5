@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
-from test_lesson_booking_requests import BARN, db, h, ok  # noqa: F401 (db is the shared fixture)
+from test_lesson_booking_requests import BARN, db, forget_ada_age, guards_tia, h, ok  # noqa: F401 (db is the shared fixture)
 
 START = (datetime.now(timezone.utc) + timedelta(days=5)).replace(hour=10, minute=0, second=0, microsecond=0).isoformat()
 
@@ -345,6 +345,21 @@ def test_a_minors_correction_is_held_when_no_guardian_told_of_the_completion_can
     assert _told(db, lesson["id"], "updated") == [] and _copies(db) == []
     record = _record(db, lesson["id"], "updated", ref)
     assert (record.get("sent"), record["skipped"], record["done"]) == (None, 2, True) and _outbox(db, lesson["id"]) == []
+
+
+def test_a_guardian_the_inbox_gives_no_notice_of_their_own_still_gets_the_riders_copy(client, db, monkeypatch):
+    """Their own age isn't recorded, so the inbox holds the guardian's own notice. The lesson rule allows them, so they
+    get the usual copy of the rider's notice, and the rider is told."""
+    _policy_on(monkeypatch)
+    _consent(db)
+    forget_ada_age(db)
+    guards_tia(db, "rider_br")
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked"}})   # they are the only guardian
+    lesson = _book(client, rider="r_m")
+    assert _told(db, lesson["id"], "booked") == ["minor_br", "rider_br"]
+    assert _copies(db) == [("rider_br", "minor_br", "Your lesson")]
+    record = _record(db, lesson["id"], "booked")
+    assert record["sent"] == {"minor_br": "rider"} and record["skipped"] == 2   # the trainer, and the guardian's own
 
 
 def test_a_minor_trainers_notice_is_still_copied_to_a_guardian_told_of_the_rider(client, db, monkeypatch):
