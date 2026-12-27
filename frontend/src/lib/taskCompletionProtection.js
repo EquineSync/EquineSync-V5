@@ -12,7 +12,8 @@ const SOURCE = "everyday-editor:v1";
 export const UNSAVED_TASK = "This task outcome was not saved. Keep the form open and try again.";
 export const UNSAVED_DAILY_CHECK = "This daily check was not saved. Keep the form open and try again.";
 export const UNSAVED_INCIDENT = "This incident report was not saved and is not kept on this device. Keep the form open and try again.";
-export const UNSAVED_TASKS = "These task outcomes were not saved. Keep the form open and try again.";
+// A bulk completion is made on Today, which says this when one is not saved, and keeps the selection (FF-39-R003).
+export const UNSAVED_TASKS = "The selected completions could not be saved. Your selection is still here.";
 const protectedActions = new Map([
   ["task_complete", {path: "complete", purpose: "queued_task_completion"}],
   ["task_skip", {path: "skip", purpose: "queued_task_skip"}],

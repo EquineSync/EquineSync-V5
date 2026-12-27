@@ -7,6 +7,7 @@ import QuickAddSheet from "../components/QuickAddSheet";
 import IncidentDraft from "../components/IncidentDraft";
 import PendingWrites from "../components/PendingWrites";
 import { subscribe as subscribeWriteQueue } from "../lib/writeQueue";
+import { useQueueKey } from "../hooks/useQueueKey";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import IncidentDetail from "../components/IncidentDetail";
 import ProtectedReportCard from "../components/ProtectedReportCard";
@@ -26,6 +27,8 @@ function defaultOccurredAt() {
 
 export default function Incidents() {
   const [params] = useSearchParams();
+  // FF-39-R003: a report saved after the connection drops is stored encrypted under the barn's key, asked for here.
+  useQueueKey("incident");
   const [items, setItems] = useState([]);
   const [horses, setHorses] = useState([]);
   const [addOpen, setAddOpen] = useState(false);

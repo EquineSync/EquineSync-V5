@@ -190,3 +190,19 @@ test("a daily check whose horse key is gone says the horse, not a task", () => {
   subscribe.mockImplementation(fn => { fn([refused]); return () => {}; }); render(<PendingWrites />);
   expect(screen.getByText(/the horse or its saved key no longer exists/)).toBeInTheDocument();
 });
+
+// FF-39-R003: an incident report is stored encrypted under its barn's key, with its label inside: until the key is back
+// its row names it as its form does.
+test("a locked incident report names its kind as its form does", () => {
+  const locked = { id: "cw-7", kind: "incident", state: "queued", keyWait: true, protectedBody: { ciphertext_b64: "x" },
+    meta: { barn_id: "b1" } };
+  subscribe.mockImplementation(fn => { fn([locked]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText(/^Incident report/)).toBeInTheDocument();
+});
+
+test.each([["incident"], ["task_bulk_complete"]])("%s: an entry whose barn key is gone says the barn, not a task", (kind) => {
+  const refused = { id: "cw-6", kind, state: "failed", keyRefused: true, keyStatus: 404,
+    protectedBody: { ciphertext_b64: "x" }, meta: { barn_id: "b1" } };
+  subscribe.mockImplementation(fn => { fn([refused]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText(/the barn or its saved key no longer exists/)).toBeInTheDocument();
+});

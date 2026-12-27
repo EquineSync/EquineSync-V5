@@ -4,6 +4,7 @@
 // (SYNCED_TTL_MS), then leaves the list (FF-39-R008).
 import React, { useEffect, useState } from "react";
 import { subscribe, retryItem, isRetryEligible, confirmAgedCompletion, dismiss, stateLabel, reconcileTurnout, SYNCED_TTL_MS } from "../lib/writeQueue";
+import { barnQueueKind } from "../lib/taskCompletionProtection";
 
 const savedUntil = (x) => new Date(x.syncedAt || "").getTime() + SYNCED_TTL_MS;
 
@@ -16,8 +17,11 @@ const recordedAt = (x) => {
 // this device needs its key from the server again after a reload or a sign-in. Until then its details (also whether
 // it is a turnout outcome) cannot be read here.
 const locked = (x) => Boolean(x.protectedBody && !x.body);
-// A daily check's label is inside its ciphertext (FF-39-R003): until its key is back the row names its kind.
-const LOCKED_LABEL = { daily_check: "Daily check", daily_check_amend: "Daily check amendment" };
+// A daily check's or incident report's label is inside its ciphertext (FF-39-R003): until its key is back the row
+// names its kind, an incident report as its form does.
+const LOCKED_LABEL = { daily_check: "Daily check", daily_check_amend: "Daily check amendment", incident: "Incident report" };
+// Whose key it was (FF-39-R003): a daily check's horse, an incident report's or bulk completion's barn, or the task.
+const keyOwner = (kind) => (kind?.startsWith("daily_check") ? "the horse" : barnQueueKind(kind) ? "the barn" : "the task");
 const isTurnout = (x) => Boolean(x.body?.turnout_source_version || x.meta?.turnout);
 
 // Why a locked outcome has not gone, in what is known: nothing is sent while it
@@ -27,7 +31,7 @@ const keyText = (x) => {
   if (x.keyWait) return `its key could not be fetched yet, so it cannot be sent for now. It will be tried again${
     x.keyOverdue ? ". If you dismiss it, it will not be sent" : ""}`;
   const why = x.keyStatus === 403 ? "your current access no longer lets this device open it"
-    : x.keyStatus === 404 ? `${x.kind?.startsWith("daily_check") ? "the horse" : "the task"} or its saved key no longer exists, so this device cannot open it`
+    : x.keyStatus === 404 ? `${keyOwner(x.kind)} or its saved key no longer exists, so this device cannot open it`
     : x.keyStatus ? `the server would not release its key (HTTP ${x.keyStatus}), so this device cannot open it`
     : "the copy saved on this device could not be read";
   return x.unconfirmedAttempt

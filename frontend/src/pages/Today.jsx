@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState, useCallback, useRef } from "react"
 import { Link, useLocation } from "react-router-dom";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { prepareTaskCompletions } from "../lib/writeQueue";
+import { useQueueKey } from "../hooks/useQueueKey";
+import { UNSAVED_TASKS } from "../lib/taskCompletionProtection";
 import { api } from "../lib/api";
 import { withMergedHorses } from "../lib/ownerNeeded";
 import {
@@ -79,6 +81,8 @@ const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these ma
  */
 export default function Today() {
   const location = useLocation();
+  // FF-39-R003: a bulk completion saved after the connection drops is stored encrypted under the barn's key.
+  useQueueKey("task_bulk_complete");
   // FF-29-R005 PR 1: a link to /today?missId= followed from the manager pulse brings that miss, and its acknowledge
   // form, into view: on a phone the miss is below the pulse, which can be long. Care's list may not have the miss yet
   // (arriving from another page, or still reading), so where the browser can watch for it Today waits for its row, for
@@ -424,7 +428,7 @@ export default function Today() {
       ids.filter(id => !turnoutIds.has(id)).forEach(id => applyOptimistic(id, "completed"));
       toast.success(`${ids.length} completions ${instructionReviews.unchecked ? UNCHECKED_MANY : "saved for synchronization"}`, { duration: 2200 });
       setSelected(new Set()); setBulkMode(false);
-    } catch (failure) { if (current()) toast.error(failure?.partialQueueSave ? failure.message : "The selected completions could not be saved. Your selection is still here."); }
+    } catch (failure) { if (current()) toast.error(failure?.partialQueueSave ? failure.message : UNSAVED_TASKS); }
     finally { ids.forEach(id => submissions.current.delete(id)); }
   };
 

@@ -12,7 +12,7 @@ jest.mock("../components/PendingWrites", () => ({ __esModule: true, default: () 
 jest.mock("../components/SyncConflictsCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/ProtectedReportCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/IncidentDetail", () => ({ __esModule: true, default: () => null }));
-jest.mock("../lib/writeQueue", () => ({ subscribe: () => () => {} }));
+jest.mock("../lib/writeQueue", () => ({ subscribe: () => () => {}, prepareQueueKey: async () => {} }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
 import { api } from "../lib/api";
 import Incidents from "./Incidents";
