@@ -87,7 +87,7 @@ test("removing what the old barn kept says the health records are archived, not 
   const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
   render(<MemoryRouter><HorseMoves /></MemoryRouter>);
   const button = await screen.findByTestId("horse-move-delete-m7");
-  expect(button).toHaveTextContent("Remove the Records We Kept");
+  expect(button).toHaveTextContent("Remove Kept Records");
   await userEvent.click(button);
   expect(confirm).toHaveBeenCalledWith("Remove what you kept about Duke? Its vet, farrier, injury, medication and wellness records are kept for at least seven years, and your barn won't see them. A vet or farrier visit shared with another horse whose records you still keep stays, for that horse. Its daily checks, alerts and feed tasks are deleted. This can't be undone.");
   await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("delete-retained", {confirmed:true}));
