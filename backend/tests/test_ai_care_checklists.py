@@ -380,13 +380,18 @@ def test_with_the_switch_off_the_checklist_read_is_unchanged(monkeypatch):
     db, actor, extractor, c = amount_setup()
     job, view, body = prepare(c, supplied_details='What dose should she get? Please fill it in.')
     assert 'not_sources' not in view
-    assert view['proposal']['items'][0]['questions'] == []   # G-160: never the model's own questions
-    assert view['proposal']['missing_information'] == ['No dose is recorded; 10mg would be usual.']
-    assert view['proposal']['conflicts'] == ['The sources say 1 scoop and 2 scoops.']
-    assert view['job']['draft_result']['review_summary'] == 'Give 2 tablets each morning.'
-    assert job['draft_result']['care_checklist']['items'][0]['questions'][0] == 'Give 5 mL of the medication with the morning feed?'
-    assert 'findings' not in view['proposal'] and 'answer' not in job['draft_result']['care_checklist']
+    # G-160: nothing the model wrote is passed on: not its questions, its concern lists or its stored answer
+    assert view['proposal']['items'][0]['questions'] == []
+    assert [view['proposal'][key] for key in ('conflicts', 'ambiguities', 'missing_information')] == [[], [], []]
+    assert view['job']['draft_result'] is None and job['draft_result'] is None
+    stored = db.ai_draft_jobs.rows[0]['draft_result']   # kept as stored, never returned
+    assert stored['review_summary'] == 'Give 2 tablets each morning.'
+    assert stored['care_checklist']['items'][0]['questions'][0] == 'Give 5 mL of the medication with the morning feed?'
+    assert 'findings' not in view['proposal'] and 'answer' not in stored['care_checklist']
+    # the fixed clarifications are still raised from what the model reported, in the approved words
     assert {x['id'] for x in view['required_clarifications']} == {'instruction_conflict', 'source_currentness', 'missing_evidence'}
+    assert next(x for x in view['required_clarifications'] if x['id'] == 'missing_evidence')['message'] \
+        == 'Clarify the missing or ambiguous information in these sources.'
     # the read carries exactly the keys it did before this change, and nothing new
     assert set(view) == {'job', 'request_id', 'original', 'source_current', 'proposal', 'required_clarifications',
                          'review_receipt', 'reviewed_clarifications', 'effect', 'care_applied', 'care_performed'}
@@ -408,6 +413,40 @@ def test_g160_with_the_switch_off_no_question_the_model_wrote_reaches_the_review
     read = c.get(ROOT + '/jobs/' + job['id'])
     assert read.status_code == 200 and read.json()['proposal']['items'][0]['questions'] == []
     assert 'Give 5 mL' not in json.dumps(read.json()['proposal'])
+
+
+MODEL_PHRASES = ('Give 5 mL of the medication', 'Confirm which morning feed is current.', 'The sources say 1 scoop and 2 scoops.',
+                 'Which feed room is meant?', '10mg would be usual', 'Use 3 mL instead?', 'Give 2 tablets each morning.')
+
+
+def test_g160_with_the_switch_off_no_model_text_reaches_any_answer(monkeypatch):
+    """G-160 widened (8127232257): with the switch off, the concern lists come back empty and the job's stored answer
+    is withheld, as with the switch on, on every answer the lane gives about the job; the fixed clarifications still
+    ask about what the model reported."""
+    monkeypatch.delenv(care.SOURCE_GAPS_ENV, raising=False)
+    db, actor, extractor, c = amount_setup()
+    job, view, body = prepare(c)
+    answers = everything_answered(c, job, body)
+    for phrase in MODEL_PHRASES:
+        assert phrase not in json.dumps(answers), phrase
+    assert all(a['job']['draft_result'] is None for a in answers if isinstance(a.get('job'), dict))
+    assert {x['id'] for x in answers[-1]['required_clarifications']} >= {'instruction_conflict', 'missing_evidence'}
+
+
+def test_g160_a_draft_made_with_the_switch_on_and_read_with_it_off_passes_on_no_model_key(monkeypatch):
+    """The off position builds its proposal from a fixed list of keys, so an ``answer`` kept while the switch was on
+    never comes back once it is off."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = pointing_setup(WELL_FORMED)
+    job, view, body = prepare(c)
+    assert 'answer' in db.ai_draft_jobs.rows[0]['draft_result']['care_checklist']
+    monkeypatch.delenv(care.SOURCE_GAPS_ENV, raising=False)
+    read = c.get(ROOT + '/jobs/' + job['id'])
+    assert read.status_code == 200, read.text
+    proposal = read.json()['proposal']
+    assert set(proposal) == {'items', 'conflicts', 'ambiguities', 'missing_information', 'source_references_valid',
+                             'selected_horse', 'selected_dose', 'care_applied', 'care_performed'}
+    assert MODEL not in read.text and read.json()['job']['draft_result'] is None
 
 
 @pytest.mark.parametrize('value,on', [('true', True), (' On ', True), ('1', True), ('YES', True), ('0', False),
