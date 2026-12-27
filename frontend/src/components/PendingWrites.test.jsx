@@ -170,3 +170,23 @@ test("a held outcome whose key the server refused can be retried or dismissed", 
   fireEvent.click(screen.getByRole("button", { name: "Retry" })); expect(retryItem).toHaveBeenCalledWith("saved-command");
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
 });
+
+// FF-39-R003: a daily check stored encrypted, after a reload and before its key is back: the row names its kind, and an
+// aged one still offers Confirm and send.
+test.each([["daily_check", "Daily check"], ["daily_check_amend", "Daily check amendment"]])(
+  "a locked %s names its kind and, when too old, waits for the person to confirm it", (kind, label) => {
+  const locked = { id: "cw-9", kind, state: "failed", tooOld: true, protectedBody: { ciphertext_b64: "x" },
+    meta: { horse_id: "h1" }, enqueuedAt: "2026-12-01T07:00:00.000Z" };
+  subscribe.mockImplementation(fn => { fn([locked]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText("Needs attention: too old to send")).toBeInTheDocument();
+  expect(screen.getByText(new RegExp(`^${label}`))).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm and send" }));
+  expect(confirmAgedCompletion).toHaveBeenCalledWith("cw-9");
+});
+
+test("a daily check whose horse key is gone says the horse, not a task", () => {
+  const refused = { id: "cw-8", kind: "daily_check", state: "failed", keyRefused: true, keyStatus: 404,
+    protectedBody: { ciphertext_b64: "x" }, meta: { horse_id: "h1" } };
+  subscribe.mockImplementation(fn => { fn([refused]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText(/the horse or its saved key no longer exists/)).toBeInTheDocument();
+});

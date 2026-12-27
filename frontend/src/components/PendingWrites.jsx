@@ -16,6 +16,8 @@ const recordedAt = (x) => {
 // this device needs its key from the server again after a reload or a sign-in. Until then its details (also whether
 // it is a turnout outcome) cannot be read here.
 const locked = (x) => Boolean(x.protectedBody && !x.body);
+// A daily check's label is inside its ciphertext (FF-39-R003): until its key is back the row names its kind.
+const LOCKED_LABEL = { daily_check: "Daily check", daily_check_amend: "Daily check amendment" };
 const isTurnout = (x) => Boolean(x.body?.turnout_source_version || x.meta?.turnout);
 
 // Why a locked outcome has not gone, in what is known: nothing is sent while it
@@ -86,7 +88,7 @@ export function PendingWriteList({ items, testid }) {
                : "border-equine-lilac/30 bg-equine-lilac/5 text-equine-inkMuted"}`}>
           <span>
             <span className="uppercase tracking-[0.06em] text-sm mr-2">{x.tooOld ? "Needs attention: too old to send" : stateLabel(x.state)}</span>
-            {x.meta?.label || x.kind.replace(/_/g, " ")}{x.tooOld && x.meta?.task_id ? ` · ${x.meta.task_id}` : ""}
+            {x.meta?.label || LOCKED_LABEL[x.kind] || x.kind.replace(/_/g, " ")}{x.tooOld && x.meta?.task_id ? ` · ${x.meta.task_id}` : ""}
             {recordedAt(x) && <span>{` · recorded ${recordedAt(x)}`}</span>}
             {x.state === "failed" && failedText(x) ? ` — ${failedText(x)}` : ""}
             {x.state === "held" ? ` — ${heldText(x)}` : ""}
