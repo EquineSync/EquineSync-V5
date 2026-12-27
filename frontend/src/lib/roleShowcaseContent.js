@@ -469,7 +469,7 @@ export const ROLES = {
     page: {
       eyebrow: "For vets, farriers and other service providers",
       title: ["See the horses you have been granted, ", "and nothing else", "."],
-      body: "Owners, trainers and barns share the horses you look after. You see their care and health records, recommend changes the owner decides on, and bill for your visits.", // dashboard "What you can see"; /service-provider/recommendations; /service-provider/invoices
+      body: "Owners, trainers and barns share the horses you look after. You see their care and health records, recommend changes the owner decides on, and bill for your visits.", // dashboard "What You Can See"; /service-provider/recommendations; /service-provider/invoices
       capture: "providerCenter",
       captureFrame: "browser",
       captureCaption: "A vet's own center, limited to the horses shared with her.",
@@ -511,7 +511,7 @@ export const ROLES = {
           {
             title: "Your clients' horses",
             points: [
-              "Only the horses an owner, a trainer or a barn has shared with you", // dashboard "What you can see"
+              "Only the horses an owner, a trainer or a barn has shared with you", // dashboard "What You Can See"
               "Each shared horse's vet and farrier history", // "their vet and farrier records"
               "Access that ends when the people responsible end it", // "Your access can be ended at any time by the people responsible"
             ],

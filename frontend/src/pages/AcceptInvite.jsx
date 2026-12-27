@@ -142,7 +142,7 @@ export default function AcceptInvite() {
           {error && (
             <div className="equine-card p-8 text-center" data-testid="invite-error">
               <AlertTriangle className="mx-auto text-equine-clay mb-3" />
-              <h2 className="font-display text-2xl text-equine-ivory mb-2">Invitation Unavailable</h2>
+              <h2 className="font-display text-2xl text-equine-ink mb-2">Invitation Unavailable</h2>
               <p className="text-equine-inkMuted text-[15px]">{error}</p>
               {askAgain && (
                 <p className="mt-3 text-equine-inkMuted text-[15px]" data-testid="invite-ask-again">
@@ -167,15 +167,15 @@ export default function AcceptInvite() {
           {!error && invite && invite.awaiting_guardian !== true && (
             <>
               <div className="label-eyebrow mb-4">Welcome to {invite.barn?.name || <span className="normal-case">EquineSync</span>}</div>
-              <h1 className="font-display text-4xl text-equine-ivory leading-none">Set Your Password</h1>
+              <h1 className="font-display text-4xl text-equine-ink leading-none">Set Your Password</h1>
               <p className="mt-3 text-equine-inkMuted">
-                You've been invited as <span className="text-equine-ink capitalize">{invite.role.replace('_', ' ')}</span> by <span className="text-equine-ivory">{invite.invited_by_name}</span>.
+                You've been invited as <span className="text-equine-ink capitalize">{invite.role.replace('_', ' ')}</span> by <span className="text-equine-ink">{invite.invited_by_name}</span>.
               </p>
 
               <form onSubmit={submit} className="mt-8 space-y-5" data-testid="accept-form">
                 <div>
                   <label className="label-eyebrow block mb-2">Email</label>
-                  <div className="text-[15px] text-equine-silver bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3">{invite.email}</div>
+                  <div className="text-[15px] text-equine-inkMuted bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3">{invite.email}</div>
                 </div>
                 <div>
                   <label className="label-eyebrow block mb-2">Full name</label>

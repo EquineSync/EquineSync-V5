@@ -57,7 +57,7 @@ export default function Enrollment() {
               <Link
                 key={path.id}
                 to={path.signupPath}
-                className={`group rounded-2xl border p-5 md:p-6 bg-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-charcoal ${
+                className={`group rounded-2xl border p-5 md:p-6 bg-equine-surface transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-charcoal ${
                   selected ? "border-equine-charcoal" : "border-equine-lilac/60 hover:border-equine-charcoal"
                 }`}
                 data-testid={`enrollment-path-${path.id}`}
@@ -106,7 +106,7 @@ export default function Enrollment() {
         </section>
 
         <section
-          className="mt-6 rounded-2xl border border-equine-lilac/60 bg-white p-5 md:p-6"
+          className="mt-6 rounded-2xl border border-equine-lilac/60 bg-equine-surface p-5 md:p-6"
           data-testid="assisted-trial-guidance"
         >
           <div className="flex items-start gap-4">
@@ -140,7 +140,7 @@ export default function Enrollment() {
         </section>
 
         <section
-          className="mt-4 rounded-2xl border border-equine-lilac/60 bg-white p-5 md:p-6"
+          className="mt-4 rounded-2xl border border-equine-lilac/60 bg-equine-surface p-5 md:p-6"
           data-testid="leasee-invite-guidance"
         >
           <div className="text-[15px] font-semibold text-equine-ink mb-2">

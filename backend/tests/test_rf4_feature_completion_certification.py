@@ -113,7 +113,7 @@ def test_rf4_truth_labels_manifest_delivery_signature_and_mobile_readiness():
     assert "Record Connected" in integrations
 
     assert "Limited field-recovery queue shape" in mobile_readiness
-    assert "Stall-card identification" in mobile_readiness
+    assert "Stall-Card Identification" in mobile_readiness
     assert "Native background sync" in backlog
 
 

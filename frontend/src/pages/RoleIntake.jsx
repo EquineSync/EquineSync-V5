@@ -486,7 +486,7 @@ function StaffHome({ user }) {
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="role-home-staff">
       <header className="mb-8">
         <div className="label-eyebrow mb-3">Staff Home</div>
-        <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
+        <h1 className="font-display text-4xl md:text-5xl text-equine-ink">
           Staff Setup Intent{profile.preferred_name ? ` for ${profile.preferred_name}` : ""}
         </h1>
         <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
@@ -499,7 +499,7 @@ function StaffHome({ user }) {
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
               <div className="label-eyebrow">Profile Completion</div>
-              <h2 className="font-display text-3xl text-equine-ivory mt-1">Staff Intake</h2>
+              <h2 className="font-display text-3xl text-equine-ink mt-1">Staff Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
               <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
@@ -649,7 +649,7 @@ function StaffHome({ user }) {
               <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
-              <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
+              <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
               <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
@@ -730,7 +730,7 @@ function ManagerHome({ user }) {
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="role-home-manager">
       <header className="mb-8">
         <div className="label-eyebrow mb-3">Manager Home</div>
-        <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
+        <h1 className="font-display text-4xl md:text-5xl text-equine-ink">
           Manager Setup Intent{profile.preferred_name ? ` for ${profile.preferred_name}` : ""}
         </h1>
         <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
@@ -743,7 +743,7 @@ function ManagerHome({ user }) {
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
               <div className="label-eyebrow">Profile Completion</div>
-              <h2 className="font-display text-3xl text-equine-ivory mt-1">Manager Intake</h2>
+              <h2 className="font-display text-3xl text-equine-ink mt-1">Manager Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
               <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
@@ -913,7 +913,7 @@ function ManagerHome({ user }) {
               <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
-              <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
+              <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
               <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
@@ -1035,7 +1035,7 @@ function TrainerHome({ user }) {
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="role-home-trainer">
       <header className="mb-8">
         <div className="label-eyebrow mb-3">Trainer Home</div>
-        <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
+        <h1 className="font-display text-4xl md:text-5xl text-equine-ink">
           Trainer Workspace{profile.preferred_name ? ` for ${profile.preferred_name}` : ""}
         </h1>
         <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
@@ -1067,7 +1067,7 @@ function TrainerHome({ user }) {
           ].map(([label, value]) => (
             <div key={label} className="rounded-2xl bg-equine-card border border-equine-hairline p-4">
               <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted">{label}</div>
-              <div className="mt-2 font-display text-3xl text-equine-ivory">{value}</div>
+              <div className="mt-2 font-display text-3xl text-equine-ink">{value}</div>
             </div>
           ))}
         </section>
@@ -1076,7 +1076,7 @@ function TrainerHome({ user }) {
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
               <div className="label-eyebrow">Profile Completion</div>
-              <h2 className="font-display text-3xl text-equine-ivory mt-1">Trainer Intake</h2>
+              <h2 className="font-display text-3xl text-equine-ink mt-1">Trainer Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
               <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
@@ -1296,7 +1296,7 @@ function TrainerHome({ user }) {
               <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
-              <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
+              <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
               <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
@@ -1378,7 +1378,7 @@ function BarnOwnerHome({ user }) {
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="role-home-barn-owner">
       <header className="mb-8">
         <div className="label-eyebrow mb-3">Facility Founder</div>
-        <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
+        <h1 className="font-display text-4xl md:text-5xl text-equine-ink">
           Facility Setup Intent{profile.facility_name ? ` for ${profile.facility_name}` : ""}
         </h1>
         <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
@@ -1391,7 +1391,7 @@ function BarnOwnerHome({ user }) {
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
               <div className="label-eyebrow">Profile Completion</div>
-              <h2 className="font-display text-3xl text-equine-ivory mt-1">Founder Intake</h2>
+              <h2 className="font-display text-3xl text-equine-ink mt-1">Founder Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
               <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
@@ -1582,7 +1582,7 @@ function BarnOwnerHome({ user }) {
               <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
-              <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
+              <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
               <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
@@ -1654,7 +1654,7 @@ function OwnerHome({ user }) {
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="role-home-owner">
       <header className="mb-8">
         <div className="label-eyebrow mb-3">Owner Home</div>
-        <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
+        <h1 className="font-display text-4xl md:text-5xl text-equine-ink">
           Horse Owner Setup{profile.primary_horse_name ? ` for ${profile.primary_horse_name}` : ""}
         </h1>
         <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
@@ -1667,7 +1667,7 @@ function OwnerHome({ user }) {
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
               <div className="label-eyebrow">Profile Completion</div>
-              <h2 className="font-display text-3xl text-equine-ivory mt-1">Owner Intake</h2>
+              <h2 className="font-display text-3xl text-equine-ink mt-1">Owner Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
               <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
@@ -1810,7 +1810,7 @@ function OwnerHome({ user }) {
             <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
               <Heart className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
             </div>
-            <h2 className="font-display text-2xl text-equine-ivory">My Horse</h2>
+            <h2 className="font-display text-2xl text-equine-ink">My Horse</h2>
             <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">
               {profile.primary_horse_name || "Add your primary horse name to personalize this space."}
             </p>
@@ -1837,7 +1837,7 @@ function OwnerHome({ user }) {
               <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
-              <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
+              <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
               <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
@@ -1915,7 +1915,7 @@ function RiderHome({ user }) {
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="role-home-rider">
       <header className="mb-8">
         <div className="label-eyebrow mb-3">Rider Home</div>
-        <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
+        <h1 className="font-display text-4xl md:text-5xl text-equine-ink">
           Welcome{profile.preferred_name ? `, ${profile.preferred_name}` : user?.full_name ? `, ${user.full_name}` : ""}
         </h1>
         <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
@@ -1928,7 +1928,7 @@ function RiderHome({ user }) {
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
               <div className="label-eyebrow">Profile Completion</div>
-              <h2 className="font-display text-3xl text-equine-ivory mt-1">Rider Intake</h2>
+              <h2 className="font-display text-3xl text-equine-ink mt-1">Rider Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
               <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
@@ -2064,7 +2064,7 @@ function RiderHome({ user }) {
               <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
-              <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
+              <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
               <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
@@ -2146,7 +2146,7 @@ function GuardianHome({ user }) {
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="role-home-guardian">
       <header className="mb-8">
         <div className="label-eyebrow mb-3">Guardian Home</div>
-        <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
+        <h1 className="font-display text-4xl md:text-5xl text-equine-ink">
           Minor Rider Intake{profile.minor_display_name ? ` for ${profile.minor_display_name}` : ""}
         </h1>
         <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
@@ -2159,7 +2159,7 @@ function GuardianHome({ user }) {
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
               <div className="label-eyebrow">Profile Completion</div>
-              <h2 className="font-display text-3xl text-equine-ivory mt-1">Guardian Intake</h2>
+              <h2 className="font-display text-3xl text-equine-ink mt-1">Guardian Intake</h2>
             </div>
             <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
               <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
@@ -2350,7 +2350,7 @@ function GuardianHome({ user }) {
               <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
-              <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
+              <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
               <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
@@ -2384,7 +2384,7 @@ export default function RoleIntake({ forcedProfile }) {
     >
       <header className="mb-8">
         <div className="label-eyebrow mb-3">{config.eyebrow}</div>
-        <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
+        <h1 className="font-display text-4xl md:text-5xl text-equine-ink">
           {config.title}
         </h1>
         <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
@@ -2401,7 +2401,7 @@ export default function RoleIntake({ forcedProfile }) {
             <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
               <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
             </div>
-            <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
+            <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
             <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">
               {body}
             </p>

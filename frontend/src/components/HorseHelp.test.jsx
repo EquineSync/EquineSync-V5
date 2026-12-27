@@ -23,7 +23,7 @@ test("Help opens the list, owner first, with each person's role and company", as
   const rows = screen.getAllByRole("listitem");
   expect(rows.map((r) => r.textContent)).toEqual(["Olive OwnerOwner",
     "Terry TrainerTrainer", "Fay FarrierFarrier · Fay's Forge"]);
-  expect(screen.getByText("Who to turn to for Bella")).toBeInTheDocument();
+  expect(screen.getByText("Who to Turn to for Bella")).toBeInTheDocument();
   expect(api.get).toHaveBeenCalledWith("/horses/h1/help");
 });
 

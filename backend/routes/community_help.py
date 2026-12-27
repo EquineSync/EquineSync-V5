@@ -5,7 +5,7 @@ Surfaces, all barn-scoped and all on top of core/community_help.py:
   * settings: the facility-wide switch (barn admin/manager), each trainer's
     roster switch (the trainer only), and the member's own opt-in;
   * the member board: routine-husbandry tasks the member may report on;
-  * reports: a member's "I did this" lands as pending community review and
+  * reports: a member's "I Did This" lands as pending community review and
     is approved or rejected by a trainer / barn manager / barn admin —
     approval is what writes the official completion, as the reviewer;
   * alerts: a member's observed injury / issue / work-order item, sent to

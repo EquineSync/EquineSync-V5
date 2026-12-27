@@ -23,8 +23,6 @@ const ATTEMPT_PREFIX = "tev-attempt:";
 
 const STATE_LABEL = { interested: "Interested", entered: "Entered", waitlisted: "Waitlisted", withdrawn: "Withdrawn",
   requested: "Waiting for guardian", awaiting_trainer: "Waiting for trainer" };
-// FF-17-R005: the server decides who is a guardian; parents are offered the review.
-const GUARDIAN_ROLES = ["parent"];
 const CONFIRMATION_LABEL = { not_recorded: "Show office: not recorded", confirmed: "Show office: confirmed", declined: "Show office: declined" };
 const STATUS_ACTIONS = { draft: [["open", "Open for Entries"]], open: [["closed", "Close Entries"]], closed: [["open", "Reopen Entries"]], cancelled: [] };
 
@@ -187,10 +185,35 @@ export function TrainingEventsList() {
   );
 }
 
+const entryName = (entry) => `${entry.rider_name}${entry.horse_name ? ` on ${entry.horse_name}` : ""}`;
+
+// A guardian's review of a waiting request. The server says whose it is (entry.can_review), whatever their login's role.
+function RequestReview({ event, entry, onChanged, reload, setError }) {
+  const [division, setDivision] = useState(entry.division_id);
+  const [busy, setBusy] = useState(false);
+  const who = entryName(entry);
+  const decide = async (decision) => {
+    setError(""); setBusy(true);
+    const body = { version: entry.version, decision, ...(decision === "approve" && division !== entry.division_id ? { division_id: division } : {}) };
+    try { onChanged(await send(`${entry.id}:guardian-${decision}`, "post", `${HOME}/${event.id}/entries/${entry.id}/guardian-review`, body)); }
+    catch (err) { setError(errorText(err, "Your review was not saved.")); reload(); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="flex gap-2 flex-wrap">
+      <label>Division for {who}<select value={division} onChange={(e) => setDivision(e.target.value)}>
+        {event.divisions.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+      </select></label>
+      <button type="button" disabled={busy} aria-label={`Approve request for ${who}`} onClick={() => decide("approve")}>Approve</button>
+      <button type="button" disabled={busy} aria-label={`Decline request for ${who}`} onClick={() => decide("decline")}>Decline</button>
+    </div>
+  );
+}
+
 function EntryRow({ event, entry, onChanged, setError, reload }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
-  const who = `${entry.rider_name}${entry.horse_name ? ` on ${entry.horse_name}` : ""}`;
+  const who = entryName(entry);
   const base = `${HOME}/${event.id}/entries/${entry.id}`;
   const act = async (key, path, body) => {
     setError(""); setBusy(true);
@@ -207,6 +230,7 @@ function EntryRow({ event, entry, onChanged, setError, reload }) {
       {entry.guardian_authority_current === false && (
         <p role="status">This rider is a minor whose guardian authority or event consent has been withdrawn. Review this place.</p>
       )}
+      {entry.can_review && <RequestReview key={entry.version} event={event} entry={entry} onChanged={onChanged} reload={reload} setError={setError} />}
       <div className="flex gap-2 flex-wrap">
         {["interested", "waitlisted", "awaiting_trainer"].includes(entry.state) && (
           <button type="button" disabled={busy} aria-label={`Admit ${who}`} onClick={() => act("admit", "admit", {})}>Admit</button>
@@ -270,29 +294,11 @@ function RequestEntryForm({ event, onChanged, reload, userId }) {
   );
 }
 
-function MyEntryRow({ event, entry, canReview, onChanged, reload, setError }) {
-  const [division, setDivision] = useState(entry.division_id);
-  const [busy, setBusy] = useState(false);
-  const who = `${entry.rider_name}${entry.horse_name ? ` on ${entry.horse_name}` : ""}`;
-  const decide = async (decision) => {
-    setError(""); setBusy(true);
-    const body = { version: entry.version, decision, ...(decision === "approve" && division !== entry.division_id ? { division_id: division } : {}) };
-    try { onChanged(await send(`${entry.id}:guardian-${decision}`, "post", `${HOME}/${event.id}/entries/${entry.id}/guardian-review`, body)); }
-    catch (err) { setError(errorText(err, "Your review was not saved.")); reload(); }
-    finally { setBusy(false); }
-  };
+function MyEntryRow({ event, entry, onChanged, reload, setError }) {
   return (
     <li>
-      {who} — {STATE_LABEL[entry.state] || entry.state}{entry.state === "waitlisted" ? ` #${entry.waitlist_position}` : ""}{rideText(entry.ride_time)}
-      {entry.state === "requested" && canReview && (
-        <div className="flex gap-2 flex-wrap">
-          <label>Division for {who}<select value={division} onChange={(e) => setDivision(e.target.value)}>
-            {event.divisions.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-          </select></label>
-          <button type="button" disabled={busy} aria-label={`Approve request for ${who}`} onClick={() => decide("approve")}>Approve</button>
-          <button type="button" disabled={busy} aria-label={`Decline request for ${who}`} onClick={() => decide("decline")}>Decline</button>
-        </div>
-      )}
+      {entryName(entry)} — {STATE_LABEL[entry.state] || entry.state}{entry.state === "waitlisted" ? ` #${entry.waitlist_position}` : ""}{rideText(entry.ride_time)}
+      {entry.can_review && <RequestReview event={event} entry={entry} onChanged={onChanged} reload={reload} setError={setError} />}
     </li>
   );
 }
@@ -454,8 +460,7 @@ function EventDetailWorkspace({ barn }) {
               <h3 className="font-semibold">Your Entries</h3>
               {(event.my_entries || []).length === 0 ? <p>None of your riders are on this event.</p> : (
                 <ul>{event.my_entries.map((entry) => (
-                  <MyEntryRow key={`${entry.id}:${entry.version}`} event={event} entry={entry} canReview={GUARDIAN_ROLES.includes(user?.role)}
-                    onChanged={changed} reload={load} setError={setError} />
+                  <MyEntryRow key={`${entry.id}:${entry.version}`} event={event} entry={entry} onChanged={changed} reload={load} setError={setError} />
                 ))}</ul>
               )}
               <ReadinessPanel event={event} staff={false} onChanged={load} />

@@ -43,7 +43,7 @@ test("Archive asks first with the same notice, and archives once on confirm", as
   expect(api.delete.mock.calls[0][0]).toBe("/service-provider/documents/pdoc_1");
 });
 
-test("Keep it archives nothing", async () => {
+test("Keep It archives nothing", async () => {
   render(<MemoryRouter><ServiceProviderDashboard /></MemoryRouter>);
   fireEvent.click(await screen.findByTestId("provider-document-archive-pdoc_1", {}, { timeout: 5000 }));
   fireEvent.click(screen.getByTestId("provider-document-archive-confirm-cancel"));

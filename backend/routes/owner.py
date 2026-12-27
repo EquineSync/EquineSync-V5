@@ -1,7 +1,7 @@
 """routes/owner.py — Phase 7D-2: owner self-service reads (Owner Trust Layer).
 
 Small, focused home for owner-facing, read-only views. First endpoint:
-`GET /api/owner/upcoming` — a calm "Looking ahead" list of the owner's own
+`GET /api/owner/upcoming` — a calm "Looking Ahead" list of the owner's own
 horses' upcoming appointment-like care (vet / farrier / rehab) in the next
 14 days.
 

@@ -91,7 +91,7 @@ export default function PersonalDashboard({ profile }) {
         {config.cards.map(([title, body, Icon]) => (
           <section
             key={title}
-            className="rounded-2xl border border-equine-cloud bg-white p-6 min-h-[180px] shadow-[0_10px_24px_-20px_rgba(35,39,52,0.28)]"
+            className="rounded-2xl border border-equine-cloud bg-equine-surface p-6 min-h-[180px] shadow-[0_10px_24px_-20px_rgba(35,39,52,0.28)]"
           >
             <div className="w-11 h-11 rounded-2xl bg-equine-lavender text-equine-navy flex items-center justify-center mb-5">
               <Icon className="w-5 h-5" strokeWidth={1.5} />

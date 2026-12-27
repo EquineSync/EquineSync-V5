@@ -129,7 +129,7 @@ def test_provider_access_panel_renders_contract_markers():
     assert "PROVIDER_ACCESS_SIGNALS" in panel
     assert "PROVIDER_ACCESS_STATUS" in panel
     assert "PROVIDER_ACCESS_STOP_RULES" in panel
-    assert "What you can see" in panel
+    assert "What You Can See" in panel
     assert 'data-testid={`provider-access-${item.id}`}' in panel
     assert 'data-testid="provider-access-stop-rules"' in panel
 
