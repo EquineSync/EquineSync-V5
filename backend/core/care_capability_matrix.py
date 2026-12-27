@@ -461,7 +461,7 @@ ACTIONS: Tuple[Action, ...] = (
            on_note="All three views list the same occurrences from one read (also FF-21-R010's views). A horse's "
                    "location is its stall or active turnout; a planned turnout is shown as a plan, and no stall is "
                    "made up."),
-    Action("typed_owner_requests", "FF-11", ("FF-11-R002", "FF-11-R004", "FF-11-R007", "FF-11-R008"),
+    Action("typed_owner_requests", "FF-11", ("FF-11-R002", "FF-11-R004", "FF-11-R007", "FF-11-R008", "FF-11-R010"),
            "Ask the barn for a care change, a service or a visibility change", HELD,
            reason="Off here. Owners send a simple care request from the horse's care page.",
            prerequisites=("environment_switch",), switch="core.care_owner_requests",
@@ -493,7 +493,8 @@ ACTIONS: Tuple[Action, ...] = (
                    "the requester through the shared message path; the owner side starting a message waits "
                    "on Communications. A temporary change shows its phase by its own dates; at the end nothing "
                    "goes back or is marked done, and the barn records a review (the care plan changes only "
-                   "through its own workflow)."),
+                   "through its own workflow). With CARE_OWNER_OPERATIONS_ENABLED, a replayed submit, withdrawal "
+                   "or cancellation also sends that change's notices still missing, never one twice."),
     Action("owner_wellness_pulse", "FF-11", ("FF-11-R006",),
            "A dated account of what was recorded about a horse over recent days", HELD,
            reason="Off here. Owners read their horse's recorded care activity on its care page.",

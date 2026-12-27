@@ -74,6 +74,12 @@ requester, whichever ``afterward`` they asked for; barn management or the horse'
 (the care plan was updated through its own workflow, or no change is needed, with a note), which changes no
 care plan itself. Applying an approved successor waits on the barn's decisions (FF-11-R003).
 
+A replay finishes the notices (FF-11-R010): with ``CARE_OWNER_OPERATIONS_ENABLED`` on, a replayed submit,
+withdrawal or cancellation also sends any of that change's notices still missing, under each notice's stable id, so
+a notice lost between the write and its send (a crash, a lost answer) is sent on the resend and never twice. A
+replayed submit does so only while the request is still submitted. Who is told is worked out as on the first send,
+when the resend arrives. With it off, a replay sends nothing, as before.
+
 Off unless ``CARE_OWNER_REQUESTS_ENABLED`` is true for the environment.
 """
 from __future__ import annotations
@@ -107,6 +113,15 @@ log = logging.getLogger(__name__)
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     value = (env if env is not None else os.environ).get(ENV) or ""
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+OPERATIONS_ENV = "CARE_OWNER_OPERATIONS_ENABLED"
+
+
+def operations_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    """FF-11-R010: a replay also sends the change's notices still missing. Off unless set."""
+    value = (env if env is not None else os.environ).get(OPERATIONS_ENV) or ""
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -331,6 +346,8 @@ async def submit(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body:
         if prior.get("fingerprint") != fingerprint:
             raise HTTPException(409, {"code": "care_request_id_reused",
                                       "message": "That request id was already used for a different request."})
+        if operations_enabled() and prior.get("status") == "submitted":   # FF-11-R010: a notice lost is sent now
+            await notify(db, prior, horse, "submitted", user)
         return {"request": await view(db, user, prior), "replayed": True}
     if basis == LESSEE and body.get("category") == "visibility":
         raise HTTPException(403, {"code": "care_request_owner_only",
@@ -456,6 +473,8 @@ async def _close(db, *, user, barn_id, horse_id, rid, status, reason=None, now=N
         current = await db[COLLECTION].find_one({"_id": row["_id"]})
         done = (current or {}).get("closed") or {}
         if current and current.get("status") == status and (done.get("by") or {}).get("user_id") == user["id"]:
+            if operations_enabled():   # FF-11-R010: this change's notice lost before it was sent is sent now
+                await notify(db, current, horse, status, user)
             return {"request": await view(db, user, current), "replayed": True}
         if current and current.get("status") == "submitted":   # still open: a review landed since it was read
             raise HTTPException(409, {"code": "care_request_changed", "message": "This request changed meanwhile; reload it."})
