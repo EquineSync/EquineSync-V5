@@ -24,6 +24,8 @@ const fail = (status, detail) => Promise.reject(Object.assign(new Error(`Request
 const lost = () => Promise.reject(Object.assign(new Error("Network Error"), { request: {} }));
 let reads;
 const off = () => fail(404, "Not Found");
+// Every answer already asked for lands: promise chains finish before a timer runs, and act renders what they set.
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
 function Opened() {
   const { planId } = useParams();
@@ -71,6 +73,26 @@ describe("the lists", () => {
     expect(screen.queryByTestId("service-plan-settings")).toBeNull();
     fireEvent.click(within(row).getByTestId(`service-plan-open-${R.offered_provider.id}`));
     expect(await screen.findByTestId("opened-plan")).toHaveTextContent(R.offered_provider.id);
+  });
+
+  test("the provider's list marks only what waits for the provider: not its own proposal, nor a plan that ended", async () => {
+    // The owner's pause waits for the provider; the provider's own renewal waits for the owner; an ended plan waits for no one.
+    // A plan that ended can still hold the owner's open pause (a sale ends the plan and withdraws nothing): it waits for no one.
+    const ownRenewal = { ...R.renewal_owner, id: `${R.renewal_owner.id}-renewal` };
+    const endedWithPause = { ...R.pause_provider, id: `${R.pause_provider.id}-ended`, status: { ...R.pause_provider.status, state: "ended" } };
+    reads = {
+      [PROVIDER_LIST]: () => Promise.resolve({ data: { items: [R.pause_provider, ownRenewal, R.sold_provider, endedWithPause] } }),
+      [SETTINGS]: () => Promise.resolve({ data: R.settings }),
+    };
+    show(PROVIDER_LIST, <ServicePlanList side="provider" />);
+    await screen.findByTestId("service-plans-list");
+    expect(screen.getByTestId(`service-plan-waiting-${R.pause_provider.id}`)).toHaveTextContent("Waiting for You");
+    expect(screen.getByTestId(`service-plan-${ownRenewal.id}`)).toBeTruthy();
+    expect(screen.queryByTestId(`service-plan-waiting-${ownRenewal.id}`)).toBeNull();
+    expect(screen.getByTestId(`service-plan-${R.sold_provider.id}`)).toBeTruthy();
+    expect(screen.queryByTestId(`service-plan-waiting-${R.sold_provider.id}`)).toBeNull();
+    expect(screen.getByTestId(`service-plan-state-${endedWithPause.id}`)).toHaveTextContent("Ended");
+    expect(screen.queryByTestId(`service-plan-waiting-${endedWithPause.id}`)).toBeNull();
   });
 
   test("a plan the owner's sale ended is not on the owner's list", async () => {
@@ -176,7 +198,8 @@ describe("Offer a Plan", () => {
     await waitFor(() => expect(screen.getByTestId("service-plan-offer-send")).toHaveTextContent("Check Again"));
     api.post.mockImplementationOnce(refused);
     send();
-    await waitFor(() => expect(problem).toHaveTextContent(words));
+    // Each send takes the last words away, so the refusal is looked for afresh, not on the node it showed first.
+    await waitFor(() => expect(screen.getByTestId("service-plan-offer-problem")).toHaveTextContent(words));
     freed();
     fireEvent.change(screen.getByTestId("offer-price"), { target: { value: "95" } });
     api.post.mockResolvedValueOnce({ data: R.offered_provider });
@@ -193,7 +216,7 @@ describe("Offer a Plan", () => {
   test.each([
     ["no answer", lost], ["a 500", () => fail(500, "Internal Server Error")], ["a 408", () => fail(408, "Request Timeout")],
     ["a 429", () => fail(429, "Too many requests.")],
-    // A Check Again answered 401 may follow a send that landed: the held offer stays held, id and all.
+    // A 401 may come after the offer landed and before the answer did: the offer stays held, id and all, for Check Again.
     ["a 401", () => fail(401, "Not authenticated")],
   ])("after %s the fields stay as sent, and Check Again sends the same offer, operation_id included", async (_, answer) => {
     ready();
@@ -231,17 +254,18 @@ describe("Offer a Plan", () => {
 });
 
 describe("the ways in", () => {
-  test("Provider Home's button counts what waits for the provider, and stays away while plans are off", async () => {
-    // The owner's pause waits for the provider; the provider's own renewal waits for the owner; an ended plan waits for no one.
-    reads = { [PROVIDER_LIST]: () => Promise.resolve({ data: { items: [R.pause_provider, R.renewal_owner, R.sold_provider] } }) };
+  test("Provider Home's button opens the provider's plans, and stays away while plans are off", async () => {
+    // The button names the page and nothing more, even with a plan waiting: the list's pill says what waits.
+    reads = { [PROVIDER_LIST]: () => Promise.resolve({ data: { items: [R.pause_provider, R.sold_provider] } }) };
     const first = render(<MemoryRouter><ProviderServicePlansLink /></MemoryRouter>);
     const link = await screen.findByTestId("provider-service-plans-link");
-    expect(link).toHaveTextContent(/^Service Plans\s*\(1 waiting\)$/);
+    expect(link).toHaveTextContent(/^Service Plans$/);
     expect(link).toHaveAttribute("href", PROVIDER_LIST);
     first.unmount();
     reads = {};
     render(<MemoryRouter><ProviderServicePlansLink /></MemoryRouter>);
     await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    await settle();   // the 404 lands before the page is checked
     expect(screen.queryByTestId("provider-service-plans-link")).toBeNull();
   });
 
@@ -258,13 +282,13 @@ describe("the ways in", () => {
     first.unmount();
     const other = render(<MemoryRouter><OwnerHorseServicePlans horseId="another-horse" /></MemoryRouter>);
     await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
-    await act(async () => {});   // the list's answer lands before the page is checked
+    await settle();   // the list's answer lands before the page is checked
     expect(screen.queryByTestId("owner-horse-service-plans")).toBeNull();
     other.unmount();
     reads = {};
     render(<MemoryRouter><OwnerHorseServicePlans horseId={R.offered_provider.subject_id} /></MemoryRouter>);
     await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
-    await act(async () => {});
+    await settle();   // the 404 lands before the page is checked
     expect(screen.queryByTestId("owner-horse-service-plans")).toBeNull();
   });
 });

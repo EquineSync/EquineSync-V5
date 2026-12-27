@@ -35,6 +35,8 @@ const show = (side, plan) => render(
 );
 const plansRead = (plan) => api.get.mock.calls.filter(([url]) => url === planRoute(plan.id)).length;
 const posted = () => api.post.mock.calls.map(([url, body]) => [url, body]);
+// Every answer already asked for lands: promise chains finish before a timer runs, and act renders what they set.
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -86,7 +88,8 @@ describe("an offer", () => {
     expect(screen.queryByTestId("service-plan-accept")).toBeNull();
     expect(screen.queryByTestId("service-plan-decline")).toBeNull();
     fireEvent.click(screen.getByTestId("service-plan-withdraw"));
-    await screen.findByTestId("service-plan-notice");
+    // Nothing was ever agreed, so the words say the plan won't start, not that agreed terms stay.
+    expect(await screen.findByTestId("service-plan-notice")).toHaveTextContent("Withdrawn. This plan won't start.");
     expect(posted()).toEqual([[`${planRoute(plan.id)}/versions/1/withdraw`, {}]]);
   });
 
@@ -154,6 +157,54 @@ describe("a change to an agreed plan", () => {
     fireEvent.click(screen.getByTestId("service-plan-decline"));
     expect(await screen.findByText("We couldn't confirm that this was saved. The plan has been read again: check it before trying again.")).toBeTruthy();
     await waitFor(() => expect(plansRead(plan)).toBe(3));
+    expect(api.post).toHaveBeenCalledTimes(2);
+  });
+
+  test("the provider withdraws its own proposed change, and the agreed terms stay", async () => {
+    const plan = R.renewal_owner;   // the provider's own renewal, waiting for the owner
+    // The plan as the withdraw route answers it: version 2 withdrawn by the provider, nothing pending.
+    const withdrawn = { ...plan, status: { ...plan.status, pending_version: null },
+      versions: plan.versions.map((v) => (v.number === 2 ? { ...v, status: "withdrawn", decided_side: "provider", decided_at: v.proposed_at } : v)) };
+    expect(plan.versions[1].terms.price_cents).not.toBe(plan.versions[0].terms.price_cents);   // so the price says which version is agreed
+    served(plan, { 2: R.compare_renewal });
+    api.post.mockResolvedValue({ data: withdrawn });
+    show("provider", plan);
+    fireEvent.click(await screen.findByTestId("service-plan-withdraw"));
+    expect(await screen.findByTestId("service-plan-notice")).toHaveTextContent("Withdrawn. The agreed terms stay as they are.");
+    expect(screen.queryByTestId("service-plan-proposal")).toBeNull();
+    expect(screen.getByTestId("service-plan-agreed-terms")).toHaveTextContent(cents(plan.versions[0].terms.price_cents));
+    expect(posted()).toEqual([[`${planRoute(plan.id)}/versions/2/withdraw`, {}]]);
+  });
+
+  test("a write answered 401 asks to sign in again: it is not read as unclear, and nothing is read again", async () => {
+    const plan = R.renewal_owner;
+    served(plan, { 2: R.compare_renewal });
+    api.post.mockImplementationOnce(() => fail(401, "Not authenticated"));
+    show("owner", plan);
+    await waitFor(() => expect(screen.getByTestId("service-plan-accept")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("service-plan-accept"));
+    expect(await screen.findByTestId("service-plan-read-signed-out")).toBeTruthy();
+    expect(screen.queryByTestId("service-plan-state")).toBeNull();
+    expect(plansRead(plan)).toBe(1);   // read as unclear, the plan would have been read again
+  });
+
+  test("an accept answered by a timeout or a rate limit reads the plan again, and neither is shown as a refusal", async () => {
+    // A 408 or a 429 says nothing about whether the accept landed, as on the offer page: the plan is read again.
+    const plan = R.renewal_owner;
+    served(plan, { 2: R.compare_renewal });
+    api.post.mockImplementationOnce(() => fail(408, "Request Timeout")).mockImplementationOnce(() => fail(429, "Too many requests."));
+    show("owner", plan);
+    const unsure = "We couldn't confirm that this was saved. The plan has been read again: check it before trying again.";
+    await waitFor(() => expect(screen.getByTestId("service-plan-accept")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("service-plan-accept"));
+    await waitFor(() => expect(plansRead(plan)).toBe(2));
+    expect(screen.getByTestId("service-plan-error")).toHaveTextContent(unsure);
+    expect(screen.getByTestId("service-plan-error")).not.toHaveTextContent("Request Timeout");
+    await waitFor(() => expect(screen.getByTestId("service-plan-accept")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("service-plan-accept"));
+    await waitFor(() => expect(plansRead(plan)).toBe(3));
+    expect(screen.getByTestId("service-plan-error")).toHaveTextContent(unsure);
+    expect(screen.getByTestId("service-plan-error")).not.toHaveTextContent("Too many requests.");
     expect(api.post).toHaveBeenCalledTimes(2);
   });
 });
@@ -284,6 +335,89 @@ describe("a pause", () => {
     fireEvent.click(screen.getByTestId("service-plan-return-send"));
     expect(await screen.findByTestId("service-plan-notice")).toHaveTextContent("Return recorded. The plan has resumed.");
     expect(posted()).toEqual([[`${planRoute(plan.id)}/pauses/${plan.status.pause.id}/return`, { review: "Sound at the walk and trot." }]]);
+  });
+
+  test("a return answered by a timeout reads the plan again; once it has resumed, the page says so and its actions are back", async () => {
+    // The return may have landed though its answer did not: the plan read again has no pause, so the form closes.
+    const today = plusDays(R.paused.status.pause.starts_on, 1);
+    const plan = { ...R.paused, status: { ...R.paused.status, on: today } };
+    // The plan as the server reads it once the return landed: the pause returned today, nothing paused, the state
+    // what lay under the pause, and version 2 still waiting.
+    const { underlying_state: underlying, ...rest } = plan.status;
+    const resumed = { ...plan, status: { ...rest, state: underlying, pause: null },
+      pauses: plan.pauses.map((p) => (p.id === plan.status.pause.id
+        ? { ...p, status: "returned", returned_on: today, return_review: { side: "provider", note: "Sound at the walk and trot.", at: `${today}T10:00:00+00:00` } }
+        : p)) };
+    let readCount = 0;
+    reads = { [planRoute(plan.id)]: () => Promise.resolve({ data: readCount++ === 0 ? plan : resumed }) };
+    api.post.mockImplementationOnce(() => fail(408, "Request Timeout"));
+    show("provider", plan);
+    expect(await screen.findByTestId("service-plan-state")).toHaveTextContent("Paused");
+    fireEvent.click(await screen.findByTestId("service-plan-return"));
+    fireEvent.change(screen.getByTestId("service-plan-return-review"), { target: { value: "Sound at the walk and trot." } });
+    fireEvent.click(screen.getByTestId("service-plan-return-send"));
+    await waitFor(() => expect(plansRead(plan)).toBe(2));
+    await settle();   // the plan read again lands
+    expect(screen.queryByTestId("service-plan-current-pause")).toBeNull();
+    expect(screen.getByTestId("service-plan-state")).toHaveTextContent("Ending Soon");
+    expect(screen.queryByTestId("service-plan-error")).not.toBeNull();
+    expect(screen.getByTestId("service-plan-error")).toHaveTextContent("We couldn't confirm that this was saved. The plan has been read again: check it before trying again.");
+    expect(screen.queryByTestId("service-plan-actions")).not.toBeNull();
+  });
+
+  test("a return refused because the horse was sold reads the plan again; the plan has ended, so the form closes and the refusal shows", async () => {
+    const plan = { ...R.paused, status: { ...R.paused.status, on: plusDays(R.paused.status.pause.starts_on, 1) } };
+    // The plan as the server reads it after the sale: ended, though the pause it held is still in its status.
+    const sold = { ...plan, terminated: { reason: "horse_sold", at: `${plan.status.on}T09:00:00+00:00` },
+      status: { ...plan.status, state: "ended", ended_reason: "horse_sold" } };
+    let readCount = 0;
+    reads = { [planRoute(plan.id)]: () => Promise.resolve({ data: readCount++ === 0 ? plan : sold }) };
+    api.post.mockImplementationOnce(() => fail(409, "This plan ended when the horse was sold."));
+    show("provider", plan);
+    fireEvent.click(await screen.findByTestId("service-plan-return"));
+    fireEvent.change(screen.getByTestId("service-plan-return-review"), { target: { value: "Sound at the walk and trot." } });
+    fireEvent.click(screen.getByTestId("service-plan-return-send"));
+    await waitFor(() => expect(plansRead(plan)).toBe(2));
+    await settle();   // the plan read again lands
+    expect(screen.getByTestId("service-plan-state")).toHaveTextContent("Ended");
+    expect(screen.queryByTestId("service-plan-current-pause")).toBeNull();
+    expect(screen.queryByTestId("service-plan-error")).not.toBeNull();
+    expect(screen.getByTestId("service-plan-error")).toHaveTextContent("This plan ended when the horse was sold.");
+  });
+
+  test("a return answered by a timeout, while the plan read again still holds the pause, keeps the form, its words and the review typed", async () => {
+    const plan = { ...R.paused, status: { ...R.paused.status, on: plusDays(R.paused.status.pause.starts_on, 1) } };
+    served(plan);   // read again, the pause still stands: the return did not land
+    api.post.mockImplementationOnce(() => fail(408, "Request Timeout"));
+    show("provider", plan);
+    fireEvent.click(await screen.findByTestId("service-plan-return"));
+    fireEvent.change(screen.getByTestId("service-plan-return-review"), { target: { value: "Sound at the walk and trot." } });
+    fireEvent.click(screen.getByTestId("service-plan-return-send"));
+    await waitFor(() => expect(plansRead(plan)).toBe(2));
+    await settle();   // the plan read again lands
+    const card = screen.getByTestId("service-plan-current-pause");
+    expect(within(card).queryByTestId("service-plan-return-review")).not.toBeNull();
+    expect(within(card).getByTestId("service-plan-return-review")).toHaveValue("Sound at the walk and trot.");
+    expect(within(card).getByTestId("service-plan-error")).toHaveTextContent("We couldn't confirm that this was saved. The plan has been read again: check it before trying again.");
+  });
+
+  test("a pause proposal answered by a timeout keeps its form open while the plan is read again", async () => {
+    const plan = R.accepted;
+    served(plan);
+    api.post.mockImplementationOnce(() => fail(408, "Request Timeout"));
+    show("owner", plan);
+    fireEvent.click(await screen.findByTestId("service-plan-propose-pause"));
+    fireEvent.click(screen.getByTestId("pause-charges-reduced"));
+    fireEvent.change(screen.getByTestId("pause-reduced"), { target: { value: "45" } });
+    fireEvent.click(screen.getByTestId("pause-visits-made_up_later"));
+    fireEvent.change(screen.getByTestId("pause-end-days"), { target: { value: String(SENT.pause.end_date_effect_days) } });
+    fireEvent.change(screen.getByTestId("pause-note"), { target: { value: SENT.pause.effects.note } });
+    fireEvent.click(screen.getByTestId("service-plan-pause-send"));
+    await waitFor(() => expect(plansRead(plan)).toBe(2));
+    await settle();   // the plan read again lands
+    expect(screen.queryByTestId("service-plan-pause-form")).not.toBeNull();
+    expect(within(screen.getByTestId("service-plan-pause-form")).getByTestId("service-plan-error")).toHaveTextContent("We couldn't confirm that this was saved. The plan has been read again: check it before trying again.");
+    expect(screen.getByTestId("pause-note")).toHaveValue(SENT.pause.effects.note);
   });
 });
 

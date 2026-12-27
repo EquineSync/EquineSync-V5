@@ -22,10 +22,10 @@ function usePlans(path) {
 export function ProviderServicePlansLink() {
   const plans = usePlans(PROVIDER_LIST);
   if (!plans) return null;
-  const waiting = plans.filter((plan) => waitsOn(plan, "provider")).length;
+  // The button names the page and nothing more: the list's Waiting for You pill and the notices say what waits.
   return (
     <Link to={PROVIDER_LIST} className="btn-secondary inline-flex items-center gap-2" data-testid="provider-service-plans-link">
-      Service Plans{waiting ? <span className="text-xs">({waiting} waiting)</span> : null}
+      Service Plans
     </Link>
   );
 }

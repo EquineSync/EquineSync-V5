@@ -6,7 +6,6 @@ import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { readFailure } from "../../lib/readFailure";
 import { refusal } from "../../lib/providerVisits";
-import { unclear } from "../../lib/providerServiceMenu";
 import ReadProblem from "../../components/ReadProblem";
 import SignInAgain from "../../components/SignInAgain";
 import PlanTermsFields, { termsBody, termsForm, termsProblem } from "./PlanTermsFields";
@@ -14,7 +13,7 @@ import PlanPauseForm, { EMPTY_PAUSE, pauseBody, pauseProblem } from "./PlanPause
 import {
   CHANGE_LABEL, CHARGES_LABEL, STATE, VISITS_LABEL, accepted, categoryLabel, changeValue, cents, continuationWords, day,
   daysBetween, governing, latestAccepted, pagePath, pendingPause, pendingVersion, planRoute, plusDays, priceLine,
-  shownVersion, standingEnd, stateKey,
+  shownVersion, standingEnd, stateKey, uncertain,
 } from "../../lib/servicePlans";
 
 // FF-46-R006: one recurring provider service plan, for either side (founder A25 with QR-103, QR-104 and QR-106;
@@ -163,6 +162,9 @@ function PlanWorkspace({ side, planId }) {
       const { data } = await api.get(planRoute(planId), requestConfig);
       if (!mine()) return;
       setPlan(data); setFailed(null);
+      // Record Return sits on the Paused card. A plan read again with no current pause (a return that landed though its
+      // answer did not) has no such card, so the form closes and the page's own line and its actions show.
+      if (!(data?.status?.pause && data.status.state !== "ended")) setOpen((was) => (was === "return" ? null : was));
     } catch (err) {
       if (!mine()) return;
       const kind = readFailure(err);
@@ -192,8 +194,10 @@ function PlanWorkspace({ side, planId }) {
   }, [capture, requestConfig, planId, compareKey]);
   useEffect(() => { loadCompare(); }, [loadCompare]);
 
-  // One write at a time. Each write's answer is the plan as it now stands. A refusal says the server's own words; an
-  // answer that never came back may still have been saved, so the plan is read again rather than the write repeated.
+  // One write at a time. Each write's answer is the plan as it now stands. A refusal says the server's own words. An
+  // answer that says nothing about whether the write landed (none at all, the server's own failure, a timeout or a rate
+  // limit: `uncertain`, as on the offer page) may still have been saved, so the plan is read again rather than the
+  // write repeated. A lapsed sign-in is handled first: it asks to sign in again.
   const write = async (key, path, body, done) => {
     if (gate.current) return false;
     gate.current = true;
@@ -211,9 +215,10 @@ function PlanWorkspace({ side, planId }) {
       if (!current()) return false;
       const status = err?.response?.status;
       if (status === 401) { setFailed("signedOut"); setPlan(null); return false; }
-      setError(unclear(err) ? "We couldn't confirm that this was saved. The plan has been read again: check it before trying again."
+      const unsure = uncertain(err);
+      setError(unsure ? "We couldn't confirm that this was saved. The plan has been read again: check it before trying again."
         : refusal(err, "This could not be saved."));
-      if (unclear(err) || status === 404 || status === 409) load();   // show what is on record now
+      if (unsure || status === 404 || status === 409) load();   // show what is on record now
       return false;
     } finally {
       if (n === writeNo.current) { gate.current = false; if (current()) setBusy(null); }
@@ -341,7 +346,8 @@ function PlanWorkspace({ side, planId }) {
                 <>
                   <p className="text-sm text-equine-inkMuted w-full">Waiting for {who(side === "provider" ? "owner" : "provider")} to decide.</p>
                   <button type="button" className="btn-secondary min-h-[44px]" disabled={busyAny} data-testid="service-plan-withdraw"
-                    onClick={() => write("withdraw", `/versions/${proposal.number}/withdraw`, {}, "Withdrawn. The agreed terms stay as they are.")}>
+                    onClick={() => write("withdraw", `/versions/${proposal.number}/withdraw`, {},
+                      isOffer ? "Withdrawn. This plan won't start." : "Withdrawn. The agreed terms stay as they are.")}>
                     {busy === "withdraw" ? "Withdrawing…" : "Withdraw"}
                   </button>
                 </>
