@@ -508,8 +508,9 @@ async def _fill_horse(db, row: Dict[str, Any], *, meal: Dict[str, Any], amounts:
     not_yet_due = {"$or": [{"window_start": {"$gt": now}}, {"window_start": None, "scheduled_at": {"$gt": now}}]}
     for field in amounts:
         kind = _type_of(field)
-        if not tpl.get(kind) or set_amount(tpl.get(field)) is None or tpl.get(field) != amounts[field]:
-            continue    # only the amount this save carries: a horse with its own amount keeps its feedings as made
+        if (not tpl.get(kind) or tpl.get(kind) != meal.get(kind) or set_amount(tpl.get(field)) is None
+                or tpl.get(field) != amounts[field]):
+            continue    # only this meal's feed and the amount this save carries: any other horse keeps its feedings
         # A feeding not yet due (still scheduled, its window not yet open) that names this feed and has no amount for
         # it takes the amount where it is, moved or not. One with its own amount, another feed, already due or done
         # keeps what it has, and the rest of every feeding, a person's change included, is left as it is.

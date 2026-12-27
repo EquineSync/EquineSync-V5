@@ -1041,8 +1041,8 @@ def test_feedings_take_the_template_as_it_is_now_not_as_this_save_first_read_it(
 
     assert _add(client, hay_lbs=5).status_code == 200
 
-    assert all((t["payload"]["hay_lbs"], t[care_recurrence.REVISION_FIELD]) == (5, 4)
-               for t in _tasks(db, "horse-1") if _not_yet_due(t, now))
+    upcoming = [t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)]
+    assert upcoming and all((t["payload"]["hay_lbs"], t[care_recurrence.REVISION_FIELD]) == (5, 4) for t in upcoming)
 
 
 def test_a_horse_template_a_care_instruction_took_after_this_save_read_it_keeps_its_feedings(monkeypatch):
@@ -1071,7 +1071,8 @@ def test_a_horse_template_a_care_instruction_took_after_this_save_read_it_keeps_
 
     assert _add(client, hay_lbs=5).status_code == 200
 
-    assert all(t["payload"]["hay_lbs"] is None for t in _tasks(db, "horse-1") if _not_yet_due(t, now))
+    upcoming = [t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)]
+    assert upcoming and all(t["payload"]["hay_lbs"] is None for t in upcoming)
 
 
 def test_a_horse_with_its_own_amount_keeps_its_feedings_as_they_were_made(monkeypatch):
@@ -1088,3 +1089,22 @@ def test_a_horse_with_its_own_amount_keeps_its_feedings_as_they_were_made(monkey
 
     assert template["payload_defaults"]["hay_lbs"] == 7
     assert next(t for t in db.tasks.rows if t["id"] == "moved")["payload"]["hay_lbs"] is None
+
+
+def test_a_horse_on_another_hay_with_the_same_amount_of_its_own_keeps_its_feedings_as_made(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    template = _template(db, "horse-1")
+    template["payload_defaults"].update({"hay_type": "Alfalfa", "hay_lbs": 5})   # changed on this horse's own template
+    at = now_utc()
+    moved = _feeding(db, "horse-1", "moved", at + timedelta(hours=5))
+    moved["payload"]["hay_type"] = "Alfalfa"
+    _move(moved, iso(at + timedelta(hours=7)))   # left as moved, so not made again from the template
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 200, response.text
+    assert next(t for t in db.tasks.rows if t["id"] == "moved")["payload"]["hay_lbs"] is None
+    assert response.json()["feedings_filled"] == 0
