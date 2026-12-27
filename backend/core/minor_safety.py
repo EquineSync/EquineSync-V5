@@ -627,6 +627,66 @@ def guardian_rows_stand(rows: Iterable[Dict[str, Any]], *, student: Dict[str, An
                for row in rows)
 
 
+def guardian_link_row_blocks_workflow(link: Dict[str, Any], *, workflow: str, required_scope: str = "") -> bool:
+    """guardian_link_row_blocks for one workflow: a live row that is suspended, disputed or in a status not known
+    here, or restricted from this workflow (or from ``required_scope``, when one is asked), refuses the pair. A
+    restriction for anything else does not. A lapsed row (revoked, expired, pending) never blocks."""
+    status = str(link.get("status") or "").strip().lower()
+    if status in _LAPSED_OR_PENDING_LINK_STATUSES:
+        return False
+    if status not in _KNOWN_LINK_STATUSES:
+        return True
+    if link.get("suspended_at") or bool(link.get("suspended")) or bool(link.get("disputed")):
+        return True
+    try:
+        return _link_restricts(link, (workflow or "").strip().lower(), (required_scope or "").strip().upper())
+    except (TypeError, ValueError, AttributeError):  # restriction markers that can't be read refuse the pair
+        return True
+
+
+def guardian_rows_stand_for_workflow(rows: Iterable[Dict[str, Any]], *, student: Dict[str, Any], barn_id: str,
+                                     workflow: str, required_scope: str = "",
+                                     as_of: Optional[datetime] = None) -> bool:
+    """guardian_rows_stand for one workflow: one guardian's rows for this student, in any barn, judged together.
+    More rows than GUARDIAN_LINK_ROWS_CAP is refused, and a row that blocks this workflow
+    (guardian_link_row_blocks_workflow) outweighs a clean one. Otherwise one row must pass the workflow's link check
+    (_link_failure_reason: proven to ``barn_id``, active, not expired, suspended or disputed, not restricted from
+    the workflow or ``required_scope``, granting ``required_scope`` when one is asked), have an expiry that can be
+    read, and grant some authority."""
+    rows = list(rows or [])
+    scope = (required_scope or "").strip().upper()
+    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(
+            guardian_link_row_blocks_workflow(row, workflow=workflow, required_scope=scope) for row in rows):
+        return False
+    now = as_of or datetime.now(timezone.utc)
+    for row in rows:
+        try:
+            if _unreadable_expiry(row) or not _clean_scope_set(row.get("authority_scopes")):
+                continue
+            if _link_failure_reason(row, student=student, barn_id=barn_id, workflow=(workflow or "").strip().lower(),
+                                    required_scope=scope, as_of=now) is None:
+                return True
+        except (TypeError, ValueError, AttributeError):  # a malformed row is refused, not a server error
+            continue
+    return False
+
+
+def guardians_who_stand_for_workflow(rows: Iterable[Dict[str, Any]], *, student: Dict[str, Any], barn_id: str,
+                                     workflow: str, guardian_user_ids: Iterable[Any], required_scope: str = "",
+                                     as_of: Optional[datetime] = None) -> list[str]:
+    """Of ``guardian_user_ids``, in that order, those whose rows for this student stand for the workflow
+    (guardian_rows_stand_for_workflow). ``rows`` are all the rows for the student and those guardians, in any
+    barn; rows for another student are left out."""
+    student_id = student.get("id")
+    by_guardian: Dict[str, list] = {}
+    for row in rows or []:
+        if row.get("guardian_user_id") and row.get("student_profile_id") == student_id:
+            by_guardian.setdefault(str(row["guardian_user_id"]), []).append(row)
+    return [g for g in _clean_id_list(guardian_user_ids)
+            if guardian_rows_stand_for_workflow(by_guardian.get(g, []), student=student, barn_id=barn_id,
+                                                workflow=workflow, required_scope=required_scope, as_of=as_of)]
+
+
 def guardians_who_stand(rows: Iterable[Dict[str, Any]], *, student: Dict[str, Any],
                         required_scope: Optional[str] = None,
                         guardian_user_ids: Optional[Iterable[Any]] = None) -> list[str]:

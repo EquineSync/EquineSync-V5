@@ -12,8 +12,9 @@ Two real writers: a trainer's POST /api/messages, and a farrier's send about a h
 teen's guardians are offered in the teen's place. No database: test_minor_messaging_rules' in-memory harness,
 with C47 in effect.
 
-A stop action reads more widely: who may see, decline or revoke a testimonial consent comes from the guardian's
-media-release links, so a restriction for another scope leaves them able to take it down.
+A testimonial consent reads the guardian's media-release links instead, not the message list: authorizing asks the
+MEDIA_RELEASE scope, and seeing, declining or revoking, which only stop something, ask none, so a restriction for
+another scope leaves the guardian able to take it down. Each guardian's rows are still judged together.
 """
 from __future__ import annotations
 
@@ -274,3 +275,69 @@ def test_who_may_revoke_a_testimonial_consent_is_read_from_the_media_release_lin
     except HTTPException as refused:
         answer = refused.status_code
     assert answer == expected, case
+
+
+def _requested_consent(db) -> Dict[str, Any]:
+    row = {"id": "tc-1", "subject_user_id": "teen-1", "status": "requested", "version": 1,
+           "testimonial": "Comet is a star.", "media": ["quote"], "channels": ["site"], "ends_on": None}
+    row["terms_hash"] = testimonial_consents.terms_hash(row)
+    db.testimonial_consents.rows.append(row)
+    return row
+
+
+def _gran_authorizes(db, row):
+    """Who the stored authorization names after gran-1 signs, or the status code that refused it."""
+    try:
+        out = asyncio.run(testimonial_consents.sign(db, dict(GRAN), row["id"], terms=row["terms_hash"],
+                                                    typed_name="Gran"))
+    except HTTPException as refused:
+        return refused.status_code
+    return (out.get("your_mark") or {}).get("by")
+
+
+def _gran_revokes(db, row):
+    try:
+        return asyncio.run(testimonial_consents.revoke(db, dict(GRAN), row["id"], reason=None))["status"]
+    except HTTPException as refused:
+        return refused.status_code
+
+
+AUTHORIZES = {
+    "media_release_only": ({"authority_scopes": ["MEDIA_RELEASE"]}, "gran-1"),
+    "restricted_for_billing_only": ({"authority_scopes": ["MEDIA_RELEASE"], "restricted_scopes": ["BILLING_PAYMENT"]},
+                                    "gran-1"),
+    "restricted_for_messages": ({"authority_scopes": ["MEDIA_RELEASE", "COMMUNICATION"],
+                                 "restricted_scopes": ["COMMUNICATION"]}, "gran-1"),
+    "restricted_for_the_media_release_scope": ({"authority_scopes": ["MEDIA_RELEASE"],
+                                                "restricted_scopes": ["MEDIA_RELEASE"]}, 403),
+    "no_media_release_granted": ({"authority_scopes": ["COMMUNICATION"]}, 403),
+}
+
+
+@pytest.mark.parametrize("case", sorted(AUTHORIZES))
+def test_who_may_authorize_a_testimonial_consent_is_read_from_the_media_release_links(case):
+    change, expected = AUTHORIZES[case]
+    db = _world(gran_link={**GRAN_LINK, **change})
+    assert _gran_authorizes(db, _requested_consent(db)) == expected, case
+
+
+# A second row of gran-1's for the teen, beside a clean one granting MEDIA_RELEASE: what gran-1's authorizing,
+# then revoking, give. A row that blocks media release outweighs the clean one; one restricted for the
+# MEDIA_RELEASE scope stops authorizing only; one restricted for another scope stops neither.
+DUPLICATES = {
+    "disputed_here": ({"barn_id": "barn-1", "disputed": True}, (404, 404)),
+    "disputed_in_another_barn": ({"barn_id": "barn-2", "disputed": True}, (404, 404)),
+    "restricted_here_for_the_media_release_scope": ({"barn_id": "barn-1", "restricted_scopes": ["MEDIA_RELEASE"]},
+                                                    (403, "revoked")),
+    "restricted_here_for_billing_only": ({"barn_id": "barn-1", "restricted_scopes": ["BILLING_PAYMENT"]},
+                                         ("gran-1", "revoked")),
+}
+
+
+@pytest.mark.parametrize("case", sorted(DUPLICATES))
+def test_each_guardian_is_judged_on_all_their_rows_for_a_testimonial_consent(case):
+    change, expected = DUPLICATES[case]
+    db = _world(gran_link={**GRAN_LINK, "authority_scopes": ["COMMUNICATION", "MEDIA_RELEASE"]})
+    db.guardian_links.rows.append({**GRAN_LINK, "id": "gl-g2", "authority_scopes": ["MEDIA_RELEASE"], **change})
+    row = _requested_consent(db)
+    assert (_gran_authorizes(db, row), _gran_revokes(db, row)) == expected, case

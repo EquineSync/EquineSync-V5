@@ -267,18 +267,22 @@ def test_an_authorization_stops_counting_when_the_guardian_loses_standing(client
     assert out["usable"] is False and "missing an eligible guardian's authorization on these terms" in out["reasons"]
 
 
-@pytest.mark.parametrize("change", [
-    {"disputed": True}, {"suspended": True}, {"restricted_workflows": ["media_release"]},
-    {"restricted_scopes": ["MEDIA_RELEASE"]}, {"authority_scopes": ["MESSAGING"]},
-    {"expires_at": "2020-01-01T00:00:00+00:00"},
+@pytest.mark.parametrize("change, status", [
+    # still a current guardian of it: sees it, may decline or revoke, may not authorize
+    ({"restricted_scopes": ["MEDIA_RELEASE"]}, 403), ({"authority_scopes": ["MESSAGING"]}, 403),
+    # a link that no longer stands lets them neither authorize nor see it (G-153)
+    ({"disputed": True}, 404), ({"suspended": True}, 404), ({"restricted_workflows": ["media_release"]}, 404),
+    ({"expires_at": "2020-01-01T00:00:00+00:00"}, 404),
 ])
-def test_only_a_guardian_with_media_release_standing_counts(client, isolated_app_database, enabled, change):
+def test_only_a_guardian_with_media_release_standing_counts(client, isolated_app_database, enabled, change, status):
     db = seed(isolated_app_database)
     db.guardian_links.update_one({"id": "tc-gl"}, {"$set": change})
     row = ask(client, subject=KID).json()
     assert row["warnings"]
-    r = sign(client, row, PARENT)                    # still a current guardian: sees it, may not authorize
-    assert r.status_code == 403 and "media-release" in r.json()["detail"]
+    r = sign(client, row, PARENT)
+    assert r.status_code == status
+    if status == 403:
+        assert "media-release" in r.json()["detail"]
 
 
 def test_a_person_classified_as_a_minor_later_needs_a_guardian(client, isolated_app_database, enabled):
