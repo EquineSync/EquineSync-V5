@@ -409,7 +409,7 @@ test("a guardian reads that any of the child's guardians may decide, and that a 
   expect(screen.getByText("It would take effect Dec 24, 2026, or the day a guardian signs the updated agreement if that's later.")).toBeInTheDocument();
   expect(screen.getByText("The Text Signed (Version 1)")).toBeInTheDocument();
   expect(screen.getByText(/Nothing changes until a guardian signs the updated agreement\./)).toBeInTheDocument();
-  expect(screen.queryByText(/you sign/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/you sign/i)).not.toBeInTheDocument();
 });
 
 test("with sending live, a guardian reads that each guardian is sent it and the first signature counts", async () => {
