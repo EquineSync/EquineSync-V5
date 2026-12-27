@@ -163,7 +163,8 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
     would be left with none; {"counted"}: (feeding, where it stands) for each kept that stands for one of the new
     version's times; {"held"}: (feeding, whether a record of it stands, whether staff had written or once recorded
     anything on it, whether it was off the plan and had fed nobody) for each a record keeps as it is, its own or that
-    of another given that day, from the first day on.
+    of another given that day, from the first day on; {"off_plan"}: (feeding, whether staff had written or once recorded
+    anything on it) for each other one off the plan by then, from the first day on.
 
     ``wanted``: each of the new version's times, with the id a feeding planned there gets; ``passed``: the same for the
     first day's time when it has gone by, whose feeding a person may have moved to later that day. ``versions``: every
@@ -187,13 +188,15 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
     rows = sorted(((w1.utc(row["scheduled_at"]), row) for row in tasks), key=lambda pair: pair[0])
     at_their_time = {when for when, _ in rows}
     out: Dict[str, List[Any]] = {k: [] for k in ("keep", "update", "cancel", "reopen", "create", "hold", "skip", "bare",
-                                                 "counted", "held")}
+                                                 "counted", "held", "off_plan")}
     cancelled, taken, fed = [], set(), set()
     for when, row in rows:
         by_its_own = row["_id"] in live or row.get("status") in RECORDED
         down = row.get("cancel_reason") == FED_REASON
         if day(when) >= day(start) and (down or by_its_own):
             out["held"].append((row, by_its_own, touched(row, recorded - live), unfed(row) and not down))
+        elif day(when) >= day(start) and off_the_plan(row):
+            out["off_plan"].append((row, touched(row, recorded)))
         # The new version's time this feeding stands for: its own, or the one it was planned at before a person moved
         # it, whose id it still has, unless another feeding is at that time.
         moved_from = own.get(row["_id"])
@@ -492,7 +495,10 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
         "counted": [{"task_id": row["id"], "scheduled_at": when} for row, when in out["counted"]],
         "held": [{"task_id": row["id"], "recorded": recorded, "noted": noted, "scheduled_at": row["scheduled_at"],
                   "window_start": row.get("window_start"), "version_id": row.get("instruction_version_id"),
-                  "off": off} for row, recorded, noted, off in out["held"]]}
+                  "off": off} for row, recorded, noted, off in out["held"]],
+        "off_plan": [{"task_id": row["id"], "noted": noted, "scheduled_at": row["scheduled_at"],
+                      "window_start": row.get("window_start"), "version_id": row.get("instruction_version_id")}
+                     for row, noted in out["off_plan"]]}
 
 
 # ---------------------------------------------------------------- the records
@@ -577,9 +583,10 @@ def change_records(plan: Dict[str, Any], digest: str, operation: Dict[str, Any],
         **common, "_id": plan["proof_id"], "id": plan["proof_id"], "operation": deepcopy(operation),
         "result": w1.proof_projection(plan, digest), "task_ids": [t["id"] for t in tasks],
         "event_ids": [r[-1]["id"] for r in events] + [e["id"] for e in created], "audit_id": plan["audit_id"],
-        # The feedings that stand for its times and that it left as they are, and those a record kept from it: nothing
-        # else says so (care_hay_fed).
+        # The feedings that stand for its times and that it left as they are, those a record kept from it, and those off
+        # the plan by then: nothing else says how it found them (care_hay_fed).
         "updated": deepcopy(plan["updates"]), "counted": deepcopy(plan["counted"]), "held": deepcopy(plan["held"]),
+        "off_plan": deepcopy(plan["off_plan"]),
         "authorization": None}))
     records.append(w1.owed_notice(plan, actor_id=actor_id, actor_name=actor_name, staged_at=staged_at))
     counts = {how: sum(u["how"] == how for u in plan["updates"]) for how in ("update", "cancel", "reopen")}
