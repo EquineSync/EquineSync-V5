@@ -365,6 +365,12 @@ async def send(db,user,root_id,payload):
         # comes after it waits on the gate.
         from core import contact_blocks
         await contact_blocks.gate_send(db,barn_id=context['barn_id'],user_ids=people,session=session)
+        # G-096 (provider_replies): a block between the reader and the provider, either way round, holds the reply,
+        # read in this transaction after the gate (decided 27 Dec 2026). It reads the snapshot the open view's own
+        # check read; a block committed since conflicts on the gate above, and the retry reruns every check.
+        provider=provider_replies.provider_of(user,current,people)
+        if provider and await provider_replies.blocked(db,context['barn_id'],provider,user['id'],session=session):
+            held()
         await contact_blocks.refuse_if_blocked(db,barn_id=context['barn_id'],sender_id=user['id'],recipient_ids=people,session=session)
         sender=next(row for collection,row in authority_rows if collection=='users' and row['id']==user['id'])
         # G-096 (provider_replies): a reply to a provider's message names its horse, as the provider's list shows it.

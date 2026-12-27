@@ -347,25 +347,51 @@ def test_an_owner_who_blocked_the_provider_is_held_and_the_block_still_stops_the
     assert again.status_code == 422 and again.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT", again.text
 
 
+def test_a_provider_who_blocked_the_reader_is_held(client, isolated_app_database, monkeypatch):
+    # Either way round (decided 27 Dec 2026). A provider can't make a block today (the block route needs a participant
+    # role), so the block is made with the tests' own writer, which goes through the gate as the route does.
+    import asyncio
+    import os
+    import motor.motor_asyncio
+    from core import contact_blocks
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},contact_blocks")
+    db = world(isolated_app_database)
+    root = from_provider(client)
+
+    async def block():
+        mongo = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await contact_blocks.ensure_indexes(mongo[db.name])
+            await contact_blocks.record_block(mongo[db.name], barn_id=BARN, blocker_user_id="vet", blocked_user_id="owner")
+        finally:
+            mongo.close()
+    asyncio.run(block())
+    assert opened(client, root)["capabilities"]["reply"] is False
+    _, response = reply(client, root)
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
+
+
 def test_an_owners_block_committed_after_the_reply_began_holds_it(client, isolated_app_database, monkeypatch):
-    # As test_ff28_r008_block_writers does for a member's reply: the block writes both people's contact gates, which the
-    # reply writes too, so the reply tries again and is held.
-    from core import contact_blocks, contact_gates
+    # The block commits after the reply's own checks, before its fences. It writes both people's contact gates, which
+    # the reply then writes too, so the reply tries again and is held.
+    from core import contact_blocks
     monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},contact_blocks")
     db = world(isolated_app_database)
     root = from_provider(client)
     body = payload(client, OWNER, root, "provider-reply-block-race")
-    real, calls = contact_gates.touch, []
+    original, made = replies.attachment_rows, []
 
-    async def touch(m, barn_id, user_ids, *, session):
-        calls.append(sorted(user_ids))
-        if len(calls) == 1:                                   # the reply has its snapshot; the owner's block commits
-            await contact_blocks.record_block(m, barn_id=BARN, blocker_user_id="owner", blocked_user_id="vet")
-        return await real(m, barn_id, user_ids, session=session)
-    monkeypatch.setattr(contact_gates, "touch", touch)
+    async def interleave(store, *args, **kwargs):
+        result = await original(store, *args, **kwargs)
+        if not made:
+            made.append(True)
+            await contact_blocks.record_block(store.db, barn_id=BARN, blocker_user_id="owner", blocked_user_id="vet")
+        return result
+    monkeypatch.setattr(replies, "attachment_rows", interleave)
     response = client.post(url(root) + "/replies", headers=headers(*OWNER), json=body)
+    assert made, "the block was never made"
     assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
-    assert len([c for c in calls if c == ["owner", "vet"]]) >= 2        # the block's, and the reply's before its retry
     assert stored(db) == 0
 
 

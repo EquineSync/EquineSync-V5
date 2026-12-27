@@ -54,6 +54,18 @@ def enabled() -> bool:
     return comms_features.enabled(comms_features.PROVIDER_REPLIES)
 
 
+async def blocked(db, barn_id: Any, provider_id: str, reader_id: str, *, session=None) -> bool:
+    """A contact block between the reader and the provider, either way round (decided 27 Dec 2026), where the block
+    applies: core/contact_blocks.blocked_among decides that, as it does for every send. A provider can't make a block
+    today (the block route needs a participant role); that way round is held too, should one ever be able to."""
+    from core import contact_blocks
+    if await contact_blocks.blocked_among(db, barn_id=barn_id, sender_id=provider_id, recipient_ids=[reader_id],
+                                          session=session):
+        return True   # the reader blocked the provider
+    return bool(await contact_blocks.blocked_among(db, barn_id=barn_id, sender_id=reader_id,
+                                                   recipient_ids=[provider_id], session=session))
+
+
 def provider_of(user: Dict[str, Any], root: Dict[str, Any], people: Set[str]) -> Optional[str]:
     """The provider who sent this message, when it is one this reader may answer: with the switch on, the provider's own
     message about a horse, to this reader and no one else (no guardian copied either). None for anything else, which
@@ -101,12 +113,10 @@ async def standing(live, db, user: Dict[str, Any], context: Dict[str, Any], root
     owners = owner_user_ids(horses[0])
     if user["id"] not in owners:
         held()
-    # A block between the reader and the provider holds the reply, either way round, where the block applies. A block
-    # made while the reply is stored writes the reader's contact gate, which the send writes too (core/contact_blocks),
-    # so the send tries again, and is held here.
-    from core import contact_blocks
-    if await contact_blocks.blocked_among(live, barn_id=context["barn_id"], sender_id=provider["id"],
-                                          recipient_ids=[user["id"]]):
+    # A block between the reader and the provider holds the reply, so Reply isn't offered. A block made while the reply
+    # is stored writes the reader's contact gate, which the send writes too (core/contact_blocks), so the send tries
+    # again, and is held here.
+    if await blocked(live, context["barn_id"], provider["id"], user["id"]):
         held()
     # A grant with no barn of its own reaches the horse wherever it is (core/provider_access.grant_horse_filter); the
     # horse's barn was checked just above.
