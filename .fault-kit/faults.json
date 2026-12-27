@@ -1,0 +1,354 @@
+{
+ "head": "b7c8aafe34e1c1e0a54e2f81454feacf0a3b7d6d",
+ "tests": {
+  "off_typed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_audit_drawer_context.py",
+   "name": "test_with_the_switch_off_the_detail_is_as_before[typed]"
+  },
+  "typed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_audit_drawer_context.py",
+   "name": "test_the_detail_serves_a_typed_context_shaped_for_the_portal"
+  },
+  "corr_only": {
+   "runner": "pytest",
+   "file": "backend/tests/test_audit_drawer_context.py",
+   "name": "test_a_row_with_only_a_correlation_id_serves_just_that"
+  },
+  "invalid": {
+   "runner": "pytest",
+   "file": "backend/tests/test_audit_drawer_context.py",
+   "name": "test_an_invalid_context_is_served_as_not_recorded_with_its_reason"
+  },
+  "no_context": {
+   "runner": "pytest",
+   "file": "backend/tests/test_audit_drawer_context.py",
+   "name": "test_a_row_with_no_context_at_all_serves_neither_field"
+  },
+  "refs": {
+   "runner": "pytest",
+   "file": "backend/tests/test_audit_drawer_context.py",
+   "name": "test_a_reference_names_a_subscription_by_its_admin_ref_and_drops_any_other_id"
+  },
+  "behalf": {
+   "runner": "pytest",
+   "file": "backend/tests/test_audit_drawer_context.py",
+   "name": "test_on_behalf_of_stays_with_the_operator"
+  },
+  "auditor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_audit_drawer_context.py",
+   "name": "test_every_unscoped_platform_reader_is_served_the_context[drawer-auditor]"
+  },
+  "billing": {
+   "runner": "pytest",
+   "file": "backend/tests/test_audit_drawer_context.py",
+   "name": "test_billing_admin_reads_the_context_only_on_a_row_in_its_scope"
+  },
+  "list_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_audit_drawer_context.py",
+   "name": "test_the_list_serves_neither_field[on]"
+  },
+  "j_none": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminAuditLogDrawer.context.test.jsx",
+   "name": "a row the server serves no context for shows no context section"
+  },
+  "j_typed": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminAuditLogDrawer.context.test.jsx",
+   "name": "a typed context shows who acted, what allowed it, why, the records and the request"
+  },
+  "j_kinds": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminAuditLogDrawer.context.test.jsx",
+   "name": "each authority kind reads by its name"
+  },
+  "j_behalf": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminAuditLogDrawer.context.test.jsx",
+   "name": "someone acted for is named beside the operator"
+  },
+  "j_invalid": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminAuditLogDrawer.context.test.jsx",
+   "name": "a context that could not be recorded says so, with the server's reason"
+  }
+ },
+ "controls": [
+  {
+   "id": "S1-server-comment",
+   "what": "control: a comment",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "_OPERATOR_KEYS = (\"user_id\", \"role\", \"platform_role\")\n",
+   "new": "_OPERATOR_KEYS = (\"user_id\", \"role\", \"platform_role\")  # a comment and nothing else\n",
+   "test": "typed",
+   "expect": "passed"
+  },
+  {
+   "id": "S2-server-syntax",
+   "what": "control: a syntax break at module level, in a module the test file imports at collection",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "_OPERATOR_KEYS = (\"user_id\", \"role\", \"platform_role\")\n",
+   "new": "_OPERATOR_KEYS = (\"user_id\", \"role\", \"platform_role\")\n)\n",
+   "test": "typed",
+   "expect": "not run"
+  },
+  {
+   "id": "S3-server-real",
+   "what": "control: a real fault (the detail never reads the context)",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "        with_context = audit.context_enabled()\n",
+   "new": "        with_context = False\n",
+   "test": "typed",
+   "expect": "caught"
+  },
+  {
+   "id": "S5-server-broken-import",
+   "what": "control: an import that does not exist, in a module the test file imports at collection",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "from core import audit\n",
+   "new": "from core import audit\nimport _equinesync_no_such_module\n",
+   "test": "typed",
+   "expect": "not run"
+  },
+  {
+   "id": "S6-server-real-import",
+   "what": "control: an import that exists",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "from core import audit\n",
+   "new": "from core import audit\nimport string  # unused\n",
+   "test": "typed",
+   "expect": "passed"
+  },
+  {
+   "id": "S7-screen-real",
+   "what": "control: a real screen fault (the section never shows)",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "              {(row.context || row.context_invalid) && (\n",
+   "new": "              {false && (\n",
+   "test": "j_typed",
+   "expect": "caught"
+  },
+  {
+   "id": "S8-screen-comment",
+   "what": "control: a screen comment",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "// FF-43-R004 PR 4: what allowed an action, by kind",
+   "new": "// FF-43-R004 PR 4 (unchanged): what allowed an action, by kind",
+   "test": "j_kinds",
+   "expect": "passed"
+  },
+  {
+   "id": "S4-screen-attribute",
+   "what": "control: an attribute no test reads",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "<section data-testid=\"admin-audit-log-drawer-context\">",
+   "new": "<section data-testid=\"admin-audit-log-drawer-context\" data-kit=\"s4\">",
+   "test": "j_typed",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "D1-switch-never-read",
+   "what": "the detail never serves the context, switch on",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "        with_context = audit.context_enabled()\n",
+   "new": "        with_context = False\n",
+   "test": "typed"
+  },
+  {
+   "id": "D2-switch-ignored",
+   "what": "the detail serves the context with the switch off",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "        with_context = audit.context_enabled()\n",
+   "new": "        with_context = True\n",
+   "test": "off_typed"
+  },
+  {
+   "id": "D3-list-serves-it",
+   "what": "the list serves the context too",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "            mongo_q, _AUDIT_SAFE_FIELDS,\n",
+   "new": "            mongo_q, {**_AUDIT_SAFE_FIELDS, **_AUDIT_CONTEXT_FIELDS},\n",
+   "test": "list_on"
+  },
+  {
+   "id": "D4-reason-unscrubbed",
+   "what": "a Stripe id in the reason is shown",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "                context[\"reason\"] = {\"text\": _scrub_text(reason[\"text\"])}\n",
+   "new": "                context[\"reason\"] = {\"text\": reason[\"text\"]}\n",
+   "test": "typed"
+  },
+  {
+   "id": "D5-reference-id-kept",
+   "what": "a reference's raw id is served",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "        out = {k: ref[k] for k in (\"resource_type\", \"fields\", \"version\") if k in ref}\n",
+   "new": "        out = {k: ref[k] for k in (\"resource_type\", \"id\", \"fields\", \"version\") if k in ref}\n",
+   "test": "refs"
+  },
+  {
+   "id": "D6-reference-unresolved",
+   "what": "a reference names no resource",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "        if resource:\n            out[\"resource\"] = resource\n",
+   "new": "        if False:\n            out[\"resource\"] = resource\n",
+   "test": "refs"
+  },
+  {
+   "id": "D7-version-dropped",
+   "what": "a reference loses its version",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "        out = {k: ref[k] for k in (\"resource_type\", \"fields\", \"version\") if k in ref}\n",
+   "new": "        out = {k: ref[k] for k in (\"resource_type\", \"fields\") if k in ref}\n",
+   "test": "typed"
+  },
+  {
+   "id": "D8-operator-dropped",
+   "what": "the operator is not served",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "            if isinstance(operator, dict):\n",
+   "new": "            if False:\n",
+   "test": "typed"
+  },
+  {
+   "id": "D9-on-behalf-dropped",
+   "what": "someone acted for is not served",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "                if isinstance(whom, dict):\n",
+   "new": "                if False:\n",
+   "test": "behalf"
+  },
+  {
+   "id": "D10-authority-dropped",
+   "what": "the authority is not served",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "            if isinstance(authority, dict):\n",
+   "new": "            if False:\n",
+   "test": "auditor"
+  },
+  {
+   "id": "D11-correlation-dropped",
+   "what": "the correlation id is not served",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "            if isinstance(stored.get(\"correlation_id\"), str):\n",
+   "new": "            if False:\n",
+   "test": "corr_only"
+  },
+  {
+   "id": "D12-invalid-dropped",
+   "what": "a context that wasn't recorded isn't flagged",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "        if isinstance(invalid, str):\n",
+   "new": "        if False:\n",
+   "test": "invalid"
+  },
+  {
+   "id": "D13-empty-context-served",
+   "what": "a row with no context is served an empty one",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "        if context:\n            out[\"context\"] = context\n",
+   "new": "        out[\"context\"] = context\n",
+   "test": "no_context"
+  },
+  {
+   "id": "D14-reason-not-served",
+   "what": "the reason is not served",
+   "file": "backend/routes/admin_portal/audit_logs.py",
+   "old": "            if isinstance(reason, dict) and isinstance(reason.get(\"text\"), str):\n",
+   "new": "            if False:\n",
+   "test": "billing"
+  },
+  {
+   "id": "F1-invalid-hidden",
+   "what": "a context not recorded doesn't say so",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "        {invalid && <ContextLine label=\"Context not recorded:\"",
+   "new": "        {false && <ContextLine label=\"Context not recorded:\"",
+   "test": "j_invalid"
+  },
+  {
+   "id": "F2-kind-name",
+   "what": "emergency access reads by its code name",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "break_glass: \"Emergency access\"",
+   "new": "break_glass: \"Break glass\"",
+   "test": "j_kinds"
+  },
+  {
+   "id": "F3-kind-names-unused",
+   "what": "every kind reads as its code",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "            {joined(AUTHORITY_NAMES[authority.kind] || authority.kind, authority.ref)}\n",
+   "new": "            {joined(authority.kind, authority.ref)}\n",
+   "test": "j_typed"
+  },
+  {
+   "id": "F4-fields-hidden",
+   "what": "the changed fields aren't shown",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "    Array.isArray(ref.fields) && ref.fields.length ? `Fields: ${ref.fields.join(\", \")}` : null,\n",
+   "new": "    null,\n",
+   "test": "j_typed"
+  },
+  {
+   "id": "F5-version-hidden",
+   "what": "the version isn't shown",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "    Number.isInteger(ref.version) ? `Version ${ref.version}` : null,\n",
+   "new": "    null,\n",
+   "test": "j_typed"
+  },
+  {
+   "id": "F6-behalf-hidden",
+   "what": "someone acted for isn't shown",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "        {operator?.on_behalf_of && (\n",
+   "new": "        {false && (\n",
+   "test": "j_behalf"
+  },
+  {
+   "id": "F7-correlation-hidden",
+   "what": "the correlation id isn't shown",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "        {context?.correlation_id && (\n",
+   "new": "        {false && (\n",
+   "test": "j_invalid"
+  },
+  {
+   "id": "F8-resource-hidden",
+   "what": "a record's reference isn't shown",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "    ref.resource?.admin_ref,\n",
+   "new": "    null,\n",
+   "test": "j_typed"
+  },
+  {
+   "id": "F9-reason-hidden",
+   "what": "the reason isn't shown",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "        {reason?.text && <ContextLine label=\"Reason:\"",
+   "new": "        {false && <ContextLine label=\"Reason:\"",
+   "test": "j_typed"
+  },
+  {
+   "id": "F10-section-always",
+   "what": "a row with no context shows an empty section",
+   "file": "frontend/src/pages/admin/AdminAuditLogDrawer.jsx",
+   "old": "              {(row.context || row.context_invalid) && (\n",
+   "new": "              {true && (\n",
+   "test": "j_none"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_audit_drawer_context.py"
+ ],
+ "jest_files": [
+  "src/pages/admin/AdminAuditLogDrawer.context.test.jsx"
+ ]
+}
