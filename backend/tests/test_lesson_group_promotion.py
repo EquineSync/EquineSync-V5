@@ -614,7 +614,7 @@ def test_with_the_minors_policy_on_a_minor_trainer_hears_of_the_place_and_their_
 def test_a_minor_is_not_told_of_their_place_when_their_guardian_can_no_longer_open_the_app(
         client, db, full, monkeypatch, policy):
     """The guardian was told as the place was booked. Before the rest are told, they change their email and haven't
-    confirmed the new one, so this delivery tells no guardian and the minor's notice waits for none."""
+    confirmed the new one, so this delivery tells no guardian, and the minor isn't told."""
     from core import lesson_notices
     import server
 

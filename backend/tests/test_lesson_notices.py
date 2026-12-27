@@ -115,8 +115,8 @@ def _who_pays_unreadable(monkeypatch):
 
 @pytest.fixture(params=["policy-off", "policy-on"])
 def minors_policy(request, monkeypatch):
-    """COMMS_FEATURES=minor_sender_policy routes a minor's inbox row through their guardians. It changes nothing for an
-    adult rider or the guardians who still act for them: each is told once, in their own words, off or on."""
+    """COMMS_FEATURES=minor_sender_policy routes a minor's inbox row through their guardians. An adult rider and the
+    guardians who still act for them are each told once, in their own words, off or on, and so are a minor and theirs."""
     if request.param == "policy-on":
         monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
     return request.param
@@ -328,7 +328,7 @@ def test_a_correction_reaches_the_rider_and_not_a_guardian_who_was_never_told_of
 
 
 @pytest.mark.parametrize("why", ["link-ended", "withheld"])
-def test_a_minors_correction_is_held_when_no_guardian_told_of_the_completion_can_be_told_now(client, db, minors_policy, why):
+def test_a_minors_correction_isnt_sent_when_no_guardian_told_of_the_completion_can_be_told_now(client, db, minors_policy, why):
     """Their one guardian was told of the completion and can't be told of the correction. Another, linked since, was never
     told of the completion. No guardian is told of the correction, so the rider isn't either, with the policy off or on."""
     _consent(db)
@@ -345,6 +345,25 @@ def test_a_minors_correction_is_held_when_no_guardian_told_of_the_completion_can
     assert _told(db, lesson["id"], "updated") == [] and _copies(db) == []
     record = _record(db, lesson["id"], "updated", ref)
     assert (record.get("sent"), record["skipped"], record["done"]) == (None, 2, True) and _outbox(db, lesson["id"]) == []
+
+
+@pytest.mark.parametrize("manager_is", ["still-their-guardian", "link-ended", "withheld"])
+def test_whoever_undoes_the_completion_counts_as_the_riders_guardian_only_while_they_are_one(client, db, minors_policy, manager_is):
+    """The manager is a guardian too, and was told of the completion. The other guardian who was told of it is one no
+    longer. When the manager undoes it, the rider is told only if the manager may still be told of the rider's lessons."""
+    _consent(db)
+    _guardian_too(db, "manager_br")
+    lesson = _book(client, rider="r_m")
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("trainer_br"), json={}))
+    assert _told(db, lesson["id"], "completed") == ["guardian_br", "manager_br", "minor_br"]
+    _guardian_too(db, "stranger_br")
+    ended = ["guardian_br"] + (["manager_br"] if manager_is == "link-ended" else [])
+    db.guardian_links.update_many({"guardian_user_id": {"$in": ended}}, {"$set": {"status": "revoked"}})
+    if manager_is == "withheld":
+        _report(db, "manager_br")
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("manager_br"), json={}))
+    assert _told(db, lesson["id"], "updated") == (["minor_br"] if manager_is == "still-their-guardian" else [])
+    assert _copies(db) == []
 
 
 def test_a_guardian_the_inbox_gives_no_notice_of_their_own_still_gets_the_riders_copy(client, db, monkeypatch):

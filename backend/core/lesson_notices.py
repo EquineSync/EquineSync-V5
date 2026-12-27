@@ -2,7 +2,8 @@
 
 When a lesson is booked, cancelled, completed or stopped, the rider (a minor's guardians, by the one minors policy
 every message follows) and the trainer are told; a safety stop also tells barn management. Undoing a completion
-sends one short correction to whoever was told it was completed and may still be told, and nothing when no one was.
+sends one short correction to whoever was told it was completed and may still be told (a 13 to 17 rider only
+beside a guardian), and nothing when no one was.
 
 **Owed with the effect.** Each operation records what it owes on the lesson in the same write as its effect
 (``notice_outbox``: ``{"op", "ref", "by", "at"}``, nothing about any recipient), so a notice is owed exactly when the
@@ -329,9 +330,13 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
         skipped: Dict[str, Tuple[str, str]] = {}
         failed = False
         guardians = {uid for uid, (its_role, _) in audience.items() if its_role == "guardian"}
-        if op == "updated":  # a correction's audience says nothing of a guardian who wasn't told of the completion
+        knows = {owed.get("by")}  # a guardian who made the change knows of it
+        if op == "updated":
+            # A correction's audience comes from its record. It names no guardian who wasn't told of the completion, and
+            # can name one who isn't the rider's guardian any more: as the person undoing it, they don't count as one.
             family = (await _rider_audience(db, lesson))[0]
             guardians |= {uid for uid, (its_role, _) in family.items() if its_role == "guardian"}
+            knows &= {uid for uid, (_, why) in family.items() if why is None}
         # The rider last: their notice needs to know which guardians this delivery told, and a correction's audience
         # comes in its stored record's order, which can put the rider first.
         for user, (role, reason) in sorted(audience.items(), key=lambda person: person[1][0] == "rider"):
@@ -341,10 +346,9 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
             notice = _recipient_notice(lesson, owed, user, role, name, when)
             try:
                 if role == "rider":
-                    # A guardian who made the change knows of it. They stay out of ``sent``: a correction isn't theirs.
-                    told = set(sent) | {owed.get("by")}
-                    # A minor is never told alone (canon §27). Elsewhere _rider_audience has seen to it, but a correction's
-                    # readers come from the stored record, and a place's guardian can lose the app since they were told.
+                    told = set(sent) | knows  # not in ``sent``: a correction isn't owed to whoever made the change
+                    # A minor is never told alone (canon §27). _rider_audience answers for the other notices, but a
+                    # correction's readers come from the stored record, and a place's guardian can lose the app since.
                     if ((op == "updated" or (op == "booked" and lesson.get("group_waitlist_entry_id")))
                             and not guardians & told and not await _adult_rider(db, lesson)):
                         skipped[user] = (role, "no_guardian_copy")
