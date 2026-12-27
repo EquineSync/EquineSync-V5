@@ -46,6 +46,7 @@ test("zero inventory values survive filtering and stay bound to the reviewed sav
   expect(await screen.findByTestId("ai-draft-inventory-edit-quantity-candidate-job-0")).toHaveValue("0");
   expect(screen.queryByTestId("ai-draft-inventory-candidate-candidate-job-1")).not.toBeInTheDocument();
   await userEvent.click(screen.getByTestId("ai-draft-official-save-open-inventory-candidate-job"));
+  expect(screen.getByTestId("ai-draft-official-save-confirm-candidate-job")).toHaveTextContent("Confirm Inventory Save");
   const submit = screen.getByTestId("ai-draft-official-save-confirm-submit-candidate-job");
   expect(submit).toBeDisabled();
   await userEvent.click(screen.getByTestId("ai-draft-official-save-checkbox-candidate-job"));
@@ -76,6 +77,7 @@ test("substantive repair and zero invoice facts remain while blank sibling rows 
   expect(preview.getByText("Invoice candidates")).toBeInTheDocument();
   expect(preview.getByText(/total: 0/)).toBeInTheDocument();
   expect(preview.getByText(/Repair stall latch/)).toBeInTheDocument();
-  expect(screen.getByTestId("ai-draft-official-save-open-work-candidate-job")).toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("ai-draft-official-save-open-work-candidate-job"));
+  expect(screen.getByTestId("ai-draft-official-save-confirm-candidate-job")).toHaveTextContent("Confirm Work Tickets Save");
   expect(api.post).not.toHaveBeenCalled();
 });

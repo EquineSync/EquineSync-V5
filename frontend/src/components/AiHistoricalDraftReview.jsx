@@ -32,17 +32,17 @@ export default function AiHistoricalDraftReview({ draft }) {
   };
   if (scope.locked) return null;
   return <section className="mb-3 rounded-lg border border-equine-cloud p-3" data-testid={`ai-history-${draft.draft_id}`}>
-    <h3 className="font-semibold">Historical unconfirmed draft</h3>
+    <h3 className="font-semibold">Historical Unconfirmed Draft</h3>
     <p className="text-sm text-equine-inkMuted">Read only. These suggestions and your saved edits belong to an earlier version. Review the current suggestions separately before any official save.</p>
     <p className="text-sm break-all my-2">Previous source version: {draft.source_version}</p>
-    {!result && <button type="button" className="btn-secondary" disabled={busy} onClick={load}>View historical unconfirmed draft</button>}
+    {!result && <button type="button" className="btn-secondary" disabled={busy} onClick={load}>View Historical Unconfirmed Draft</button>}
     {error && <p role="alert">{error}</p>}
     {result && <div data-testid={`ai-history-content-${draft.draft_id}`} className="mt-3 space-y-3">
-      {result.original_output_available ? <div><h4 className="font-semibold">Original suggestions</h4><ReadOnlyValues value={result.original_output?.draft_result} /></div>
+      {result.original_output_available ? <div><h4 className="font-semibold">Original Suggestions</h4><ReadOnlyValues value={result.original_output?.draft_result} /></div>
         : <p>The original generated values were not retained for this older draft. Your saved edits below remain available.</p>}
-      <div><h4 className="font-semibold">Your saved edits</h4><ReadOnlyValues value={result.private_input?.candidateEdits} /></div>
-      <div><h4 className="font-semibold">Your note</h4><p className="whitespace-pre-wrap break-words text-sm">{result.private_input?.reviewNote || "No note entered"}</p></div>
-      <button type="button" className="btn-secondary" onClick={() => setResult(null)}>Close historical view</button>
+      <div><h4 className="font-semibold">Your Saved Edits</h4><ReadOnlyValues value={result.private_input?.candidateEdits} /></div>
+      <div><h4 className="font-semibold">Your Note</h4><p className="whitespace-pre-wrap break-words text-sm">{result.private_input?.reviewNote || "No note entered"}</p></div>
+      <button type="button" className="btn-secondary" onClick={() => setResult(null)}>Close Historical View</button>
     </div>}
   </section>;
 }
