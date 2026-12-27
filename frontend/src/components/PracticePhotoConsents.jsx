@@ -94,7 +94,7 @@ function GrantorConsents() {
   if (locked || (!rows?.length && !withdrawn && !message)) return null;
   return <section className="my-4" aria-label="Practice photo consents">
     <button type="button" className="btn-secondary" disabled={busy} onClick={() => load()}>
-      Refresh practice photo consents</button>
+      Refresh Practice Photo Consents</button>
     {withdrawn && <p role="status">Photo consent withdrawn.</p>}
     {message && <p role="status">{message}</p>}
     {rows && (rows.length ? <ul>{rows.map(row =>

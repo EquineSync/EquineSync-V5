@@ -311,13 +311,44 @@ def test_a_guardian_link_to_oneself_does_not_let_a_minor_consent(client, db, eve
     assert _consent(client, event, "teen_it").status_code == 409
 
 
-def test_a_parent_does_not_decide_for_an_aged_out_ward(client, db, event):
+def _ward_who_is_18(db, event):
+    """Tia is 18 and has her own login; her guardian's link stands."""
     db.users.update_one({"id": "guardian_it"}, {"$set": {"minor_status": "adult"}})
-    _teen(db, linked_user=None)
+    _teen(db)
     db.student_profiles.update_one({"id": "sp_teen"}, {"$set": {"minor_status": "adult"}})
     db.riders.update_one({"id": "r_teen"}, {"$set": {"minor_status": "adult"}})
     _entry(db, event, "r_teen")
+
+
+def _pays_for_tia(db, payer):
+    db.billing_responsibilities.insert_one({
+        "id": f"br_{payer}", "barn_id": BARN, "payer_user_id": payer, "rider_id": "r_teen", "student_profile_id": None,
+        "horse_id": None, "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01",
+        "effective_through": None})
+
+
+def test_a_guardian_decides_for_a_ward_who_is_18_until_the_rider_takes_over_the_billing(client, db, event):
+    _ward_who_is_18(db, event)
+    assert itinerary(client, event, "guardian_it")["location_sharing"]["can_consent"] is True
+    assert ok(_consent(client, event, "guardian_it"))["location_sharing"]["consented"] is True
+    _pays_for_tia(db, "teen_it")  # her own login accepts paying for herself
+    assert itinerary(client, event, "guardian_it")["location_sharing"]["can_consent"] is False
     assert _consent(client, event, "guardian_it").status_code == 409
+    assert itinerary(client, event, "teen_it")["location_sharing"]["can_consent"] is True
+
+
+def test_a_guardian_who_still_pays_part_keeps_deciding_after_the_rider_takes_over(client, db, event):
+    _ward_who_is_18(db, event)
+    _pays_for_tia(db, "teen_it")
+    _pays_for_tia(db, "guardian_it")
+    assert ok(_consent(client, event, "guardian_it"))["location_sharing"]["consented"] is True
+
+
+def test_a_guardian_the_barn_bills_for_the_rider_keeps_deciding(client, db, event):
+    _ward_who_is_18(db, event)
+    _pays_for_tia(db, "teen_it")
+    db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": "guardian_it"}})
+    assert ok(_consent(client, event, "guardian_it"))["location_sharing"]["consented"] is True
 
 
 def test_the_last_day_is_judged_in_the_barns_zone(client, db, event, monkeypatch):

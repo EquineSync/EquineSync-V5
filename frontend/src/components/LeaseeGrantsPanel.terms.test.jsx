@@ -1,5 +1,5 @@
 // FF-07-R002 (interim): the lease terms a grantor records on a lessee grant.
-// A record only: the panel sends them with the grant or through the "terms"
+// A record only: the panel sends them with the grant or through the "Terms"
 // command with the version it opened, and both sides show the server's notice.
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";

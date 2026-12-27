@@ -35,7 +35,7 @@ export default function MyAssessments() {
       <h1 className="font-display text-4xl text-equine-ink">Assessments</h1>
       <p className="mt-3 text-equine-inkMuted">What the rider&apos;s trainer recorded. An assessment is not a riding clearance or a safety certificate.</p>
       {/* Staff who are family read here too; My lessons is for the family roles only. */}
-      {FAMILY_ROLES.has(user?.role) && <Link className="btn-secondary mt-4 inline-block" to="/my-lessons">Back to my lessons</Link>}
+      {FAMILY_ROLES.has(user?.role) && <Link className="btn-secondary mt-4 inline-block" to="/my-lessons">Back to My Lessons</Link>}
     </header>
     {state === "loading" ? <p role="status">Loading assessments…</p>
       : state === "none" ? <p role="status">No assessments are available for this rider.</p>
@@ -45,7 +45,7 @@ export default function MyAssessments() {
 }
 
 function LevelsAchieved({ data }) {
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-6" aria-label="Levels Achieved">
+  return <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-6" aria-label="Levels Achieved">
     <h2 className="font-display text-2xl text-equine-ink">Levels Achieved</h2>
     {data.levels_achieved.length === 0 ? <p className="mt-3">No levels achieved yet.</p>
       : <ul className="mt-3 space-y-2">{data.levels_achieved.map((row) =>
@@ -58,7 +58,7 @@ function LevelsAchieved({ data }) {
 function FullRecord({ data }) {
   const current = (data?.assessments || []).filter((row) => row.current);
   return <>
-    <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Standing">
+    <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Standing">
       <h2 className="font-display text-2xl text-equine-ink">Standing</h2>
       {(data?.standing || []).length === 0 ? <p className="mt-3">Nothing has been assessed yet.</p>
         : <ul className="mt-3 space-y-2">{data.standing.map((row) =>
@@ -70,7 +70,7 @@ function FullRecord({ data }) {
             </ul>}
           </li>)}</ul>}
     </section>
-    <section className="bg-white border border-equine-hairline rounded-2xl p-6" aria-label="Assessments">
+    <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-6" aria-label="Assessments">
       <h2 className="font-display text-2xl text-equine-ink">Assessments</h2>
       {current.length === 0 ? <p className="mt-3">No assessments yet.</p> : <ul className="mt-3 space-y-4">
         {current.map((row) => <li key={row.id} className="border border-equine-hairline rounded-xl p-4">

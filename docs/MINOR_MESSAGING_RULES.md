@@ -49,7 +49,7 @@ One audit entry, `minor_communication.recipients_adjusted`, records the policy v
 
 ## "Sent" means logged and held
 
-A Group Messaging record whose `status` is `sent` carries `data.delivery_state: "logged_and_held"`; no other delivery state exists, because no delivery provider is active. The page labels the state "logged locally, held", the action "Log locally and hold", and says in the banner that nothing leaves EquineSync. When a live delivery provider is turned on (staged automation, cutover plan section 4.5), that provider's proof, not this label, is what may change the wording.
+A Group Messaging record whose `status` is `sent` carries `data.delivery_state: "logged_and_held"`; no other delivery state exists, because no delivery provider is active. The page labels the state "logged locally, held", the action "Log Locally and Hold", and says in the banner that nothing leaves EquineSync. When a live delivery provider is turned on (staged automation, cutover plan section 4.5), that provider's proof, not this label, is what may change the wording.
 
 ## What this does not do
 

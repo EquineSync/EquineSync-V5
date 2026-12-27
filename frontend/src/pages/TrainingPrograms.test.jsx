@@ -223,7 +223,8 @@ describe("a delegate's drafts", () => {
     expect(without(lastBody("post"))).toEqual(sent.delegate_create);
     const shown = card(sent.delegate_create.name);
     expect(shown).toHaveTextContent("Draft · Terms version 1");
-    expect(shown).toHaveTextContent("Not published yet. Waiting for trainer_tp to publish it.");
+    // Seen, not only in the page's text: a hidden line's words are still in textContent.
+    expect(within(shown).getByText("Not published yet. Waiting for trainer_tp to publish it.")).toBeVisible();
     expect(within(shown).queryByRole("button", { name: "Publish Program" })).not.toBeInTheDocument();
   });
 

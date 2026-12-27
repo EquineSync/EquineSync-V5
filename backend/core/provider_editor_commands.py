@@ -157,6 +157,12 @@ def register_messages(router,db,get_current_user,model):
     async def preflight(body,user,context,base):
         await verify_source(db,user,adapter,base);await recovery.validate_references(db,user,{'form':body.model_dump()},adapter)
         if not body.subject.strip() or not body.body.strip():raise HTTPException(422,'Subject and message are required')
+        if body.shared_listing_id is not None:
+            # FF-27 D5 (switched): a hidden or unknown listing is refused before the command is claimed, so nothing is
+            # stored; compose_message checks again as it stores.
+            from core import directory_shares
+            shared={directory_shares.FIELD:body.shared_listing_id}
+            directory_shares.take(shared);await directory_shares.require_shown(db,shared)
     async def send(body,request,user,context,base,request_id):
         await preflight(body,user,context,base)
         result=await pm.send_provider_message(db,user,**body.model_dump(),request=request,new_id=lambda:command_id(user,adapter,request_id))

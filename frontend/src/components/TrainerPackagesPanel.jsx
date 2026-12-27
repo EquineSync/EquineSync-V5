@@ -19,6 +19,8 @@ import { purchaseLabel } from "./TrainerPackagesShop";
 import { describeTerms, expiryToSend, purchaseExpiry } from "../lib/packageExpiry";
 import { RefundDueSheet, refundDue } from "./TrainerRefundDue";
 import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
+import PackageCreditHistory from "./PackageCreditHistory";
+import RemoveCreditsSheet from "./RemoveCreditsSheet";
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
@@ -46,6 +48,8 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
   const [refunding, setRefunding] = useState(null);
   // FF-14-R006: expired credits held as a refund due, confirmed one purchase at a time.
   const [confirming, setConfirming] = useState(null);
+  // FF-14-R007 (b): one removal of unused credits at a time, offered only where the server lists removals.
+  const [removing, setRemoving] = useState(null);
   const [walletVersion, setWalletVersion] = useState(0);
   const proceedsCents = dollarsToCents(form.proceeds);
   const preview = packagePricing(proceedsCents);
@@ -205,9 +209,14 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
                     <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
                     </> : <span className="text-equine-inkMuted">Current balance unavailable</span>}
                     {purchasesCurrent && s.status === "active" && !s.financial_projection?.hold && (s.lesson_credits_remaining ?? 0) > 0 && s.stripe_payment_intent_id && (
-                      <button type="button" disabled={Boolean(refunding || confirming)} onClick={() => setRefunding((cur) => cur || s)} className="btn-secondary text-sm !py-1.5 !px-2.5 inline-flex items-center gap-1 disabled:opacity-40" data-testid={`trainer-package-refund-${s.id}`}>
+                      <button type="button" disabled={Boolean(refunding || confirming || removing)} onClick={() => setRefunding((cur) => cur || s)} className="btn-secondary text-sm !py-1.5 !px-2.5 inline-flex items-center gap-1 disabled:opacity-40" data-testid={`trainer-package-refund-${s.id}`}>
                         <Undo2 className="w-3.5 h-3.5" /> Refund
                       </button>
+                    )}
+                    {purchasesCurrent && s.status === "active" && !s.financial_projection?.hold && (s.lesson_credits_remaining ?? 0) > 0 && Array.isArray(s.credit_removals) && (
+                      <button type="button" disabled={Boolean(refunding || confirming || removing)} onClick={() => setRemoving((cur) => cur || s)}
+                        aria-label={`Remove Credits from ${s.package_name || "this purchase"}`}
+                        className="btn-secondary text-sm !py-1.5 !px-2.5 disabled:opacity-40" data-testid={`trainer-package-remove-${s.id}`}>Remove Credits</button>
                     )}
                   </div>
                 </div>
@@ -223,7 +232,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
                     <span>Expired credits to return: {[refundDue(s).cashCredits > 0 && `${refundDue(s).cashCredits} as cash`, refundDue(s).creditCredits > 0 && `${refundDue(s).creditCredits} as account credit`].filter(Boolean).join(", ")}. Waiting for your confirmation.</span>
                     {s.financial_projection?.hold
                       ? <span data-testid={`trainer-package-due-hold-${s.id}`}>This purchase needs review before its refund can be confirmed.</span>
-                      : <button type="button" disabled={Boolean(refunding || confirming)} onClick={() => setConfirming((cur) => cur || s)} className="btn-secondary text-sm !py-1 !px-2.5 disabled:opacity-40" data-testid={`trainer-package-due-review-${s.id}`}>Review and confirm</button>}
+                      : <button type="button" disabled={Boolean(refunding || confirming || removing)} onClick={() => setConfirming((cur) => cur || s)} className="btn-secondary text-sm !py-1 !px-2.5 disabled:opacity-40" data-testid={`trainer-package-due-review-${s.id}`}>Review and confirm</button>}
                   </div>
                 )}
                 {purchasesCurrent && refundDue(s).creditedCredits > 0 && (
@@ -236,12 +245,17 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
                     Refunded {centsToMoney(s.refunded_amount_cents)}{s.platform_fee_retained_cents > 0 ? `; platform service fee ${centsToMoney(s.platform_fee_retained_cents)} retained` : ""}
                   </div>
                 )}
+                {purchasesCurrent && <PackageCreditHistory purchase={s} testId={`trainer-package-sale-history-${s.id}`} />}
               </div>
             ))}
           </div>
         </div>
       )}
-      {(refunding || confirming) && <p role="status" className="text-sm text-equine-inkMuted mt-3">Finish or cancel the current refund before opening another.</p>}
+      {removing && <RemoveCreditsSheet key={removing.id} purchase={purchases.find((p) => p.id === removing.id) || removing}
+        scope={{ capture, requestConfig }} onDone={() => { setRemoving(null); load(); }} refresh={() => load()} onCancel={() => setRemoving(null)} />}
+      {/* One purchase action at a time: each button above waits while another is open, and this says why. */}
+      {(refunding || confirming || removing) && <p role="status" className="text-sm text-equine-inkMuted mt-3">
+        {removing ? "Finish or cancel removing credits before starting anything else." : "Finish or cancel the current refund before opening another."}</p>}
       {confirming && <RefundDueSheet key={confirming.id} purchase={confirmPurchase || confirming} accountCredit={wallets.status}
         balanceCurrent={Boolean(purchasesCurrent && confirmPurchase && refundDue(confirmPurchase).held && !confirmPurchase.financial_projection?.hold)}
         onDone={() => { setConfirming(null); setWalletVersion((v) => v + 1); load(); }} onCancel={() => setConfirming(null)}

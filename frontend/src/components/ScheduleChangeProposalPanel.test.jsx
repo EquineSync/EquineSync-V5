@@ -24,15 +24,15 @@ function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve
 function mount(){return render(<ScheduleChangeProposalPanel lessons={[lesson]} />);}
 // Fills the review and asks for the current source and agreements; fill also waits for the answer.
 async function ask(overrides={}){
-  fireEvent.click(screen.getByText('Open schedule proposal review'));
-  fireEvent.click(screen.getByText('Load sources and retained proposals'));
+  fireEvent.click(screen.getByText('Open Schedule Proposal Review'));
+  fireEvent.click(screen.getByText('Load Sources and Retained Proposals'));
   await screen.findByText('Schedule extraction 1');
   const fields={'Schedule extraction':'job','Source candidate':'0','Current lesson':'lesson','Proposed local date':'2026-11-02','Proposed arena local time':'11:15','Duration in minutes':'30','Arena name':'Indoor','Reviewed reason':'Review proposed time.',...overrides};
   for(const [label,value] of Object.entries(fields)) fireEvent.change(screen.getByLabelText(label),{target:{value}});
-  fireEvent.click(screen.getByText('Check current source and agreements'));
+  fireEvent.click(screen.getByText('Check Current Source and Agreements'));
 }
 async function fill(overrides={}){await ask(overrides);await screen.findByText('Current Agreement Requirements');}
-async function approve(){await fill();fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByText('Confirm reviewed proposal for agreement'));}
+async function approve(){await fill();fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByText('Confirm Reviewed Proposal for Agreement'));}
 beforeEach(()=>{
  mockUser={id:'trainer',barn_id:'barn',role:'trainer'};mockLocked=false;mockPreserve=jest.fn().mockResolvedValue(true);jest.clearAllMocks();
  api.get.mockImplementation(path=>Promise.resolve({data:path===root+'/sources'?{jobs:[{id:'job',candidates:[{date:'2026-11-02',start_time:'11:00'}]}]}:{proposals:[]}}));
@@ -40,10 +40,10 @@ beforeEach(()=>{
 });
 
 test('normal review shows actual holds, creates only the proposal, and preserves before dispatch',async()=>{
- mount();await fill();expect(screen.getByText('Confirm reviewed proposal for agreement')).toBeDisabled();
+ mount();await fill();expect(screen.getByText('Confirm Reviewed Proposal for Agreement')).toBeDisabled();
  expect(screen.getByText(/guardian readiness/)).toBeInTheDocument();expect(screen.getByText(/arena time conflicts/)).toBeInTheDocument();
  expect(screen.getByText(/No mail or SMS is sent here/)).toBeInTheDocument();
- fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByText('Confirm reviewed proposal for agreement'));
+ fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByText('Confirm Reviewed Proposal for Agreement'));
  await screen.findByText(/Reviewed proposal retained for scheduling agreement/);
  expect(api.post.mock.calls.map(([path])=>path)).toEqual([root+'/context',root+'/confirm']);
  expect(mockPreserve.mock.calls[0][0].pendingConfirmation.body.context_version).toBe(context.context_version);
@@ -54,7 +54,7 @@ test('normal review shows actual holds, creates only the proposal, and preserves
 test('editing after context review invalidates human confirmation',async()=>{
  mount();await fill();fireEvent.click(screen.getByRole('checkbox'));
  fireEvent.change(screen.getByLabelText('Reviewed reason'),{target:{value:'New reason'}});
- expect(screen.queryByText('Confirm reviewed proposal for agreement')).not.toBeInTheDocument();
+ expect(screen.queryByText('Confirm Reviewed Proposal for Agreement')).not.toBeInTheDocument();
  expect(api.post.mock.calls.filter(([p])=>p.endsWith('/confirm'))).toHaveLength(0);
 });
 
@@ -64,7 +64,7 @@ test('server-normalized arena and reason permit confirmation while raw private i
  expect(api.post.mock.calls[0][1]).toEqual(selection);
  expect(screen.getByLabelText('Reviewed reason')).toHaveValue(rawReason);
  expect(screen.getByLabelText('Arena name')).toHaveValue(rawArena);
- fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByText('Confirm reviewed proposal for agreement'));
+ fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByText('Confirm Reviewed Proposal for Agreement'));
  await screen.findByText(/Reviewed proposal retained for scheduling agreement/);
  const body=api.post.mock.calls.find(([p])=>p.endsWith('/confirm'))[1];
  expect(body.reason).toBe(selection.reason);expect(body.arena_name).toBe(selection.arena_name);
@@ -79,7 +79,7 @@ test('lost response retains exact request and receipt check does not repeat POST
  const pending=mockValue.pendingConfirmation.body;
  expect(screen.getByLabelText('Reviewed reason')).toBeDisabled();
  api.get.mockResolvedValue({data:receipt(pending)});
- fireEvent.click(screen.getByText('Check original proposal receipt'));
+ fireEvent.click(screen.getByText('Check Original Proposal Receipt'));
  await screen.findByText(/Reviewed proposal retained/);
  expect(api.get).toHaveBeenLastCalledWith(root+'/receipts/'+pending.request_id,expect.any(Object));
  expect(api.post.mock.calls.filter(([p])=>p.endsWith('/confirm'))).toHaveLength(1);
@@ -88,23 +88,23 @@ test('lost response retains exact request and receipt check does not repeat POST
 test('missing receipt retains request without replacement or reset',async()=>{
  api.post.mockImplementation((p)=>p.endsWith('/context')?Promise.resolve({data:context}):Promise.reject(new Error('lost')));
  mount();await approve();await screen.findByText(/original result is unresolved/);const pending=mockValue.pendingConfirmation;
- api.get.mockRejectedValue({response:{status:404}});fireEvent.click(screen.getByText('Check original proposal receipt'));
- await waitFor(()=>expect(screen.getByText('Check original proposal receipt')).not.toBeDisabled());
+ api.get.mockRejectedValue({response:{status:404}});fireEvent.click(screen.getByText('Check Original Proposal Receipt'));
+ await waitFor(()=>expect(screen.getByText('Check Original Proposal Receipt')).not.toBeDisabled());
  expect(mockValue.pendingConfirmation).toEqual(pending);expect(api.post.mock.calls.filter(([p])=>p.endsWith('/confirm'))).toHaveLength(1);
 });
 
 test('restoration keeps raw fields and original pending identity but never confirmation',async()=>{
- mount();fireEvent.click(screen.getByText('Open schedule proposal review'));
+ mount();fireEvent.click(screen.getByText('Open Schedule Proposal Review'));
  const pending={body:{...selection,request_id:'original-id',context_version:context.context_version,expected_output_version:context.output_version,confirm_review:true}};
  act(()=>mockRestore({form:Object.fromEntries(Object.entries(selection).map(([k,v])=>[k,String(v)])),pendingConfirmation:pending}));
  expect(screen.getByLabelText('Reviewed reason')).toHaveValue(selection.reason);
- expect(screen.getByText('Check original proposal receipt')).toBeInTheDocument();
+ expect(screen.getByText('Check Original Proposal Receipt')).toBeInTheDocument();
  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
 });
 
 test('late source response cannot cross an actor context change',async()=>{
  const pending=deferred();api.get.mockReturnValue(pending.promise);
- const rendered=mount();fireEvent.click(screen.getByText('Open schedule proposal review'));fireEvent.click(screen.getByText('Load sources and retained proposals'));
+ const rendered=mount();fireEvent.click(screen.getByText('Open Schedule Proposal Review'));fireEvent.click(screen.getByText('Load Sources and Retained Proposals'));
  mockUser={...mockUser,id:'other'};rendered.rerender(<ScheduleChangeProposalPanel lessons={[lesson]} />);
  await act(async()=>pending.resolve({data:{jobs:[{id:'secret',candidates:[]}]}}));
  expect(screen.queryByText('Schedule extraction 1')).not.toBeInTheDocument();expect(api.get).toHaveBeenCalledTimes(1);
@@ -120,12 +120,12 @@ test('unmount during context request produces no confirmation or preserve',async
 });
 
 test.each(['horse_owner','parent','groom','working_student','barn_owner'])('denied %s has no panel or request',role=>{
- mockUser={...mockUser,role};mount();expect(screen.queryByText('Open schedule proposal review')).not.toBeInTheDocument();expect(api.get).not.toHaveBeenCalled();
+ mockUser={...mockUser,role};mount();expect(screen.queryByText('Open Schedule Proposal Review')).not.toBeInTheDocument();expect(api.get).not.toHaveBeenCalled();
 });
 
 test('repeated confirm click is fenced while preserving original body',async()=>{
  const pending=deferred();api.post.mockImplementation(p=>p.endsWith('/context')?Promise.resolve({data:context}):pending.promise);
- mount();await fill();fireEvent.click(screen.getByRole('checkbox'));const button=screen.getByText('Confirm reviewed proposal for agreement');fireEvent.click(button);fireEvent.click(button);
+ mount();await fill();fireEvent.click(screen.getByRole('checkbox'));const button=screen.getByText('Confirm Reviewed Proposal for Agreement');fireEvent.click(button);fireEvent.click(button);
  await waitFor(()=>expect(api.post.mock.calls.filter(([p])=>p.endsWith('/confirm'))).toHaveLength(1));
  const body=api.post.mock.calls.find(([p])=>p.endsWith('/confirm'))[1];await act(async()=>pending.resolve({data:receipt(body)}));
 });
@@ -140,7 +140,7 @@ test('definite terminal source rejection clears only pending identity and requir
  api.post.mockImplementation((p,b)=>Promise.resolve({data:p.endsWith('/context')?context:{...receipt(b),state:'rejected',reviewed_context:{...context,blockers:['current_review_required']}}}));
  mount();await approve();await screen.findByText(/original proposal was rejected before/);
  expect(mockValue.pendingConfirmation).toBeNull();expect(mockValue.form.reason).toBe(selection.reason);
- expect(screen.queryByText('Confirm reviewed proposal for agreement')).not.toBeInTheDocument();
+ expect(screen.queryByText('Confirm Reviewed Proposal for Agreement')).not.toBeInTheDocument();
  expect(api.post.mock.calls.filter(([p])=>p.endsWith('/confirm'))).toHaveLength(1);
 });
 
@@ -173,14 +173,14 @@ function withHistory(extra={}){
   return Promise.reject({response:{status:404}});
  });
 }
-async function openHistory(){mount();fireEvent.click(screen.getByText('Open schedule proposal review'));fireEvent.click(screen.getByText('Load sources and retained proposals'));await screen.findByText('Check before applying');}
+async function openHistory(){mount();fireEvent.click(screen.getByText('Open Schedule Proposal Review'));fireEvent.click(screen.getByText('Load Sources and Retained Proposals'));await screen.findByText('Check Before Applying');}
 
 test('the trainer applies a held proposal once, after checking, with one confirmation',async()=>{
  withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:applyView})});
  api.post.mockResolvedValue({data:{proposal:{...heldRow,state:'applied'},lesson:{id:'lesson',start_time:'2026-11-02T11:15:00+00:00'},arena_booking_moved:false,messages_sent:false}});
- await openHistory();fireEvent.click(screen.getByText('Check before applying'));
- await screen.findByText(/There is no override/);expect(screen.getByText('Apply change')).toBeDisabled();
- fireEvent.click(screen.getByLabelText(/I teach this lesson/));fireEvent.click(screen.getByText('Apply change'));
+ await openHistory();fireEvent.click(screen.getByText('Check Before Applying'));
+ await screen.findByText(/There is no override/);expect(screen.getByText('Apply Change')).toBeDisabled();
+ fireEvent.click(screen.getByLabelText(/I teach this lesson/));fireEvent.click(screen.getByText('Apply Change'));
  await screen.findByText(/Lesson moved to 2026-11-02T11:15/);
  expect(api.post).toHaveBeenCalledTimes(1);
  expect(api.post).toHaveBeenCalledWith(root+'/proposal/apply',{context_version:applyView.context_version,confirm_apply:true},expect.any(Object));
@@ -190,27 +190,27 @@ test('the trainer applies a held proposal once, after checking, with one confirm
 test('a conflict found while applying is named and nothing is retried',async()=>{
  withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:applyView})});
  api.post.mockRejectedValue({response:{status:409,data:{detail:{code:'schedule_conflict_review_required',blockers:['guardian_agreement_required']}}}});
- await openHistory();fireEvent.click(screen.getByText('Check before applying'));await screen.findByText(/There is no override/);
- fireEvent.click(screen.getByLabelText(/I teach this lesson/));fireEvent.click(screen.getByText('Apply change'));
+ await openHistory();fireEvent.click(screen.getByText('Check Before Applying'));await screen.findByText(/There is no override/);
+ fireEvent.click(screen.getByLabelText(/I teach this lesson/));fireEvent.click(screen.getByText('Apply Change'));
  await screen.findByText(/Not applied. The lesson is unchanged/);
  expect(within(screen.getByLabelText('Apply this proposal')).getByText(/guardian readiness/)).toBeInTheDocument();
- expect(screen.queryByText('Apply change')).not.toBeInTheDocument();expect(api.post).toHaveBeenCalledTimes(1);
+ expect(screen.queryByText('Apply Change')).not.toBeInTheDocument();expect(api.post).toHaveBeenCalledTimes(1);
 });
 
 test('a blocked proposal offers no apply button',async()=>{
  withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:{...applyView,blockers:['arena_agreement_required'],can_apply:false}})});
- await openHistory();fireEvent.click(screen.getByText('Check before applying'));
- await screen.findByText(/cannot be applied while/);expect(screen.queryByText('Apply change')).not.toBeInTheDocument();
+ await openHistory();fireEvent.click(screen.getByText('Check Before Applying'));
+ await screen.findByText(/cannot be applied while/);expect(screen.queryByText('Apply Change')).not.toBeInTheDocument();
 });
 
 test('a proposal the lease refuses says the lease is why',async()=>{
  withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:{...applyView,blockers:['rider_not_allowed_by_lease'],can_apply:false}})});
- await openHistory();fireEvent.click(screen.getByText('Check before applying'));
- await screen.findByText(/lease does not allow this rider in lessons/);expect(screen.queryByText('Apply change')).not.toBeInTheDocument();
+ await openHistory();fireEvent.click(screen.getByText('Check Before Applying'));
+ await screen.findByText(/lease does not allow this rider in lessons/);expect(screen.queryByText('Apply Change')).not.toBeInTheDocument();
 });
 
 test('with the switch off the trainer is told to use Reschedule',async()=>{
- withHistory();await openHistory();fireEvent.click(screen.getByText('Check before applying'));
+ withHistory();await openHistory();fireEvent.click(screen.getByText('Check Before Applying'));
  await screen.findByText(/Applying from here is not available/);expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -218,25 +218,25 @@ test('another clear time fills the form for a fresh review and nothing is sent',
  const other={...selection,proposed_date:'2026-11-04',proposed_time:'15:00'};
  withHistory({[root+'/proposal/options']:()=>Promise.resolve({data:{proposal_id:'proposal',options:[{opening_id:'o',selection:other,start_time:'2026-11-04T15:00:00+00:00'}],
    message_suggestion:'Could we move the lesson to one of these times?',communications:{send_allowed:false},calendar_changed:false}})});
- await openHistory();fireEvent.click(screen.getByText('Find other clear times'));
- await screen.findByText('Use this time');expect(screen.getByLabelText(/nothing is sent here/)).toHaveValue('Could we move the lesson to one of these times?');
- fireEvent.click(screen.getByText('Use this time'));
+ await openHistory();fireEvent.click(screen.getByText('Find Other Clear Times'));
+ await screen.findByText('Use This Time');expect(screen.getByLabelText(/nothing is sent here/)).toHaveValue('Could we move the lesson to one of these times?');
+ fireEvent.click(screen.getByText('Use This Time'));
  expect(screen.getByLabelText('Proposed local date')).toHaveValue('2026-11-04');expect(screen.getByLabelText('Proposed arena local time')).toHaveValue('15:00');
  expect(api.post).not.toHaveBeenCalled();
 });
 
 test('managers see held proposals without apply controls',async()=>{
  mockUser={...mockUser,role:'barn_manager'};withHistory();mount();
- fireEvent.click(screen.getByText('Open schedule proposal review'));fireEvent.click(screen.getByText('Load sources and retained proposals'));
- await screen.findByText(/Held for agreement/);expect(screen.queryByText('Check before applying')).not.toBeInTheDocument();
+ fireEvent.click(screen.getByText('Open Schedule Proposal Review'));fireEvent.click(screen.getByText('Load Sources and Retained Proposals'));
+ await screen.findByText(/Held for agreement/);expect(screen.queryByText('Check Before Applying')).not.toBeInTheDocument();
 });
 
 test('an already-applied proposal reports so and refreshes the lessons', async () => {
  const refresh = jest.fn();
  withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:{proposal_id:'proposal',state:'applied',applied_start_time:'x',blockers:[],can_apply:false,arena_booking_moved:false}})});
  render(<ScheduleChangeProposalPanel lessons={[lesson]} onLessonsChanged={refresh} />);
- fireEvent.click(screen.getByText('Open schedule proposal review'));fireEvent.click(screen.getByText('Load sources and retained proposals'));
- fireEvent.click(await screen.findByText('Check before applying'));
+ fireEvent.click(screen.getByText('Open Schedule Proposal Review'));fireEvent.click(screen.getByText('Load Sources and Retained Proposals'));
+ fireEvent.click(await screen.findByText('Check Before Applying'));
  await screen.findByText(/already applied/);expect(refresh).toHaveBeenCalled();
  expect(screen.getByText(/Applied by the lesson's trainer/)).toBeInTheDocument();
  expect(screen.queryByText(/ordinary lesson Reschedule action only after/)).not.toBeInTheDocument();
@@ -245,7 +245,7 @@ test('an already-applied proposal reports so and refreshes the lessons', async (
 test('a refusal that is not a conflict never claims the lesson is unchanged', async () => {
  withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:applyView})});
  api.post.mockRejectedValue({response:{status:409,data:{detail:{code:'schedule_change_unavailable',message:'This proposal was already applied.'}}}});
- await openHistory();fireEvent.click(screen.getByText('Check before applying'));await screen.findByText(/There is no override/);
- fireEvent.click(screen.getByLabelText(/I teach this lesson/));fireEvent.click(screen.getByText('Apply change'));
+ await openHistory();fireEvent.click(screen.getByText('Check Before Applying'));await screen.findByText(/There is no override/);
+ fireEvent.click(screen.getByLabelText(/I teach this lesson/));fireEvent.click(screen.getByText('Apply Change'));
  await screen.findByText(/Check it again before applying/);expect(screen.queryByText(/lesson is unchanged/)).not.toBeInTheDocument();
 });

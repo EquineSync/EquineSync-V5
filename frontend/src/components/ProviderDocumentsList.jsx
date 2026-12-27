@@ -39,7 +39,7 @@ function ProviderDocumentsWorkspace({horseId,testid="provider-documents-list",ti
   };
   if (!data || (data.items || []).length === 0) return null;
   return (
-    <section data-testid={testid} data-viewer={data.viewer || ""} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+    <section data-testid={testid} data-viewer={data.viewer || ""} className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4">
       <div className="flex items-center gap-2 mb-2">
         <FileText className="w-4 h-4 text-equine-lilac" />
         <div className="label-eyebrow">{title}</div>
@@ -47,12 +47,12 @@ function ProviderDocumentsWorkspace({horseId,testid="provider-documents-list",ti
       <p className="text-sm text-equine-inkMuted mb-3">Reports and results your providers have filed on this horse. Only the provider who filed one can remove it.</p>
       <ul className="space-y-1.5">
         {data.items.map((d) => (
-          <li key={d.id} data-testid={`${testid}-row-${d.id}`} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm py-2.5 border-b border-equine-silver/5 last:border-b-0">
+          <li key={d.id} data-testid={`${testid}-row-${d.id}`} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm py-2.5 border-b border-equine-inkMuted/5 last:border-b-0">
             <div className="min-w-0">
-              <div className="text-equine-ivory">{d.title || d.filename}</div>
+              <div className="text-equine-ink">{d.title || d.filename}</div>
               <div className="text-sm text-equine-inkMuted">{KIND_LABEL[d.kind] || d.kind}{d.provider_name ? ` · ${d.provider_name}` : ""}{d.uploaded_at ? ` · ${fmtDate(d.uploaded_at)}` : ""}</div>
             </div>
-            <button type="button" onClick={() => open(d)} data-testid={`${testid}-open-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1 shrink-0"><Download className="w-3 h-3" />Open</button>
+            <button type="button" onClick={() => open(d)} data-testid={`${testid}-open-${d.id}`} className="min-h-9 px-2 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/15 rounded inline-flex items-center gap-1 shrink-0"><Download className="w-3 h-3" />Open</button>
           </li>
         ))}
       </ul>

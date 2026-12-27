@@ -30,7 +30,7 @@ const uses = (pattern, files = FILES) => files.flatMap(({ name, text }) => (text
 
 test("the scan reads the app's own files and the theme's colours", () => {
   expect(FILES.length).toBeGreaterThan(200);
-  expect(colors.equine.ink).toBe("#2A2A32");
+  expect(colors.equine.ink).toBe("rgb(var(--look-ink, 42 42 50) / <alpha-value>)"); // #2A2A32, a look setting since Night step 1
 });
 
 test("platinum, inkSoft and amber are never a text or icon colour", () => {

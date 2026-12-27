@@ -65,8 +65,8 @@ export default function ReceiptIntakeReview({ sourceId, sourceType, manualSource
     {error && <p role="alert">{error}</p>}
     {error && manual.current && <button type="button" disabled={busy} onClick={() => perform(async current => {
       manual.current = null; onManualSelected?.(null); await propose(current, null);
-    })}>Review without the previous manual selection</button>}
-    {!review ? <button type="button" disabled={busy} onClick={() => perform(current => propose(current, manual.current))}>Review receipt destination</button> : <>
+    })}>Review Without the Previous Manual Selection</button>}
+    {!review ? <button type="button" disabled={busy} onClick={() => perform(current => propose(current, manual.current))}>Review Receipt Destination</button> : <>
       <p>Proposed barn: {review.barn_name} ({review.choice.barn_id})</p>
       <p>Destination: Private AI drafts</p><p>Candidate type: {typeLabel(review.choice.candidate_type)}</p>
       <ul>{review.sources.map(s => <li key={s.id}>{s.origin === "gmail" ? "Gmail attachment" : "Manual upload"} · {s.id}</li>)}</ul>
@@ -78,8 +78,8 @@ export default function ReceiptIntakeReview({ sourceId, sourceType, manualSource
       <button type="button" disabled={busy} onClick={() => perform(async current => {
         const { data } = await api.post(path + "/confirm", review.choice);
         if (current()) onConfirmed(data);
-      })}>Confirm receipt destination</button>
-      <button type="button" disabled={busy} onClick={() => setReview(null)}>Cancel receipt review</button>
+      })}>Confirm Receipt Destination</button>
+      <button type="button" disabled={busy} onClick={() => setReview(null)}>Cancel Receipt Review</button>
     </>}
   </section>;
 }

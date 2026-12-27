@@ -111,7 +111,7 @@ function Pieces({ data, riderId, base, staff, config, onExpiry }) {
         </li>)}</ul>
       </fieldset>
       <button className="btn-secondary mt-4" type="button" disabled={selected.length !== 2 || submitted !== null}
-        onClick={() => setSubmitted([...selected])}>Compare selected records</button>
+        onClick={() => setSubmitted([...selected])}>Compare Selected Records</button>
     </>}
     {submitted && <RiderEvidenceRead path={base + "/history/compare"} pick={pick} config={compareConfig} onExpiry={onExpiry}
       label="Comparison">{answer => <Comparison data={answer} recordNames={recordNames} />}</RiderEvidenceRead>}

@@ -20,9 +20,9 @@ test("an unconfirmed save reuses its request ID and needs no second approval act
   for (const [label,value] of [["Horse","h"],["Location","p"],["Start with time zone","2026-12-08T07:00:00Z"],["End with time zone","2026-12-08T12:00:00Z"]]) {
     fireEvent.change(screen.getByLabelText(label), {target:{value}});
   }
-  fireEvent.click(screen.getByText("Save placement"));
+  fireEvent.click(screen.getByText("Save Placement"));
   expect(await screen.findByRole("status")).toHaveTextContent("Save unconfirmed");
-  fireEvent.click(screen.getByText("Save placement"));
+  fireEvent.click(screen.getByText("Save Placement"));
   await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0]).toEqual(api.post.mock.calls[1]);
   expect(api.post.mock.calls[1][1]).toEqual(expect.objectContaining({horse_id:"h",location_id:"p",revision:0,request_id:expect.any(String)}));
@@ -31,7 +31,7 @@ test("an unconfirmed save reuses its request ID and needs no second approval act
 test("a plan does not establish an actual location when movements are missing or stale", () => {
   render(<FacilityPlacements board={{...board, actual: {locations:[], unknown:2, stale:1, away:0}}} />);
   expect(screen.getByText(/Hill · 2 approved/)).toBeInTheDocument();
-  const actual = screen.getByRole("region", {name:"Recorded occupancy"});
+  const actual = screen.getByRole("region", {name:"Recorded Occupancy"});
   expect(actual).toHaveTextContent("No current location confirmed.");
   expect(actual).toHaveTextContent("Location unknown · 2 · Stale · 1");
   expect(actual).not.toHaveTextContent("Hill");

@@ -28,11 +28,11 @@ test("ordinary composer explicitly sends only after selected current contacts ar
 test("restored selection does not send or silently accept a changed care context", async () => {
   render(<Messaging />);
   await act(async () => [...mockOptions].reverse().find(options => options.adapter === "message_composer").onRestore({ form: { subject: "Recovered", body: "Recovered text", visibility: "staff_only", horse_id: "horse", selected_recipient_ids: ["owner"], recipient_context_version: "previous" } }));
-  await screen.findByRole("button", { name: "Confirm current recipients" });
+  await screen.findByRole("button", { name: "Confirm Current Recipients" });
   fireEvent.click(screen.getByTestId("message-send"));
   expect(await screen.findByText(/Review current care recipients before sending/)).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled(); expect(screen.getByPlaceholderText("Message…")).toHaveValue("Recovered text");
-  fireEvent.click(screen.getByRole("button", { name: "Confirm current recipients" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Current Recipients" }));
   fireEvent.click(screen.getByTestId("message-send"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
 });
