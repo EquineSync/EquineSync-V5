@@ -1,5 +1,13 @@
 import React, { useMemo, useState } from "react";
 import { captureWebMonitoringProof, sentryEnabled, sentryProofEnabled } from "../../monitoring";
+import { useAuth } from "../../context/AuthContext";
+import SmsProofCard from "../../components/SmsProofCard";
+import PushProofCard from "../../components/PushProofCard";
+
+// FF-01-R008 clause 3: the SMS and push proofs are platform tools, so they sit here under the Admin Portal's own
+// header, not in a barn's Settings. They keep the roles their routes allow (notifications.py sms_proof_send and
+// send_push_proof_to_self), and inside the portal a proof refused for step-up gets the portal's step-up dialog.
+const PROOF_SENDERS = ["super_admin", "platform_admin"];
 
 const proofFromLocation = () => {
   try {
@@ -10,6 +18,7 @@ const proofFromLocation = () => {
 };
 
 export default function AdminMonitoringProof() {
+  const { user } = useAuth();
   const [result, setResult] = useState(null);
   const proofHash = useMemo(() => proofFromLocation(), []);
   const canSend = sentryEnabled && sentryProofEnabled && proofHash.length > 0;
@@ -67,6 +76,13 @@ export default function AdminMonitoringProof() {
           </div>
         )}
       </section>
+
+      {PROOF_SENDERS.includes(user?.platform_role) && (
+        <div className="mt-6 space-y-6" data-testid="admin-phone-proofs">
+          <SmsProofCard />
+          <PushProofCard />
+        </div>
+      )}
     </div>
   );
 }
