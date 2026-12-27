@@ -380,7 +380,7 @@ def test_with_the_switch_off_the_checklist_read_is_unchanged(monkeypatch):
     db, actor, extractor, c = amount_setup()
     job, view, body = prepare(c, supplied_details='What dose should she get? Please fill it in.')
     assert 'not_sources' not in view
-    assert view['proposal']['items'][0]['questions'][0] == 'Give 5 mL of the medication with the morning feed?'
+    assert view['proposal']['items'][0]['questions'] == []   # G-160: never the model's own questions
     assert view['proposal']['missing_information'] == ['No dose is recorded; 10mg would be usual.']
     assert view['proposal']['conflicts'] == ['The sources say 1 scoop and 2 scoops.']
     assert view['job']['draft_result']['review_summary'] == 'Give 2 tablets each morning.'
@@ -391,6 +391,23 @@ def test_with_the_switch_off_the_checklist_read_is_unchanged(monkeypatch):
     assert set(view) == {'job', 'request_id', 'original', 'source_current', 'proposal', 'required_clarifications',
                          'review_receipt', 'reviewed_clarifications', 'effect', 'care_applied', 'care_performed'}
     assert 'Propose a private preparation checklist' in extractor.calls[0]['prompt']   # the prompt as before
+
+
+def test_g160_with_the_switch_off_no_question_the_model_wrote_reaches_the_review(monkeypatch):
+    """G-160 (FF-08-R007's off position): a question the model wrote beside its items could name an amount, and nothing
+    checks it, so the proposal passes none of them on. Each item keeps its exact sources and its ``questions`` key, empty,
+    on the prepare answer and on the read."""
+    monkeypatch.delenv(care.SOURCE_GAPS_ENV, raising=False)
+    db, actor, extractor, c = amount_setup()
+    job, view, body = prepare(c, supplied_details='What dose should she get? Please fill it in.')
+    item = view['proposal']['items'][0]
+    assert set(item) == {'source_ids', 'stage', 'sources', 'questions'} and item['questions'] == []
+    assert [s['id'] for s in item['sources']] == ['profile:feeding', 'legacy:feeding']   # the exact sources, as before
+    shown = json.dumps(view['proposal'])
+    assert 'Give 5 mL' not in shown and 'Confirm which morning feed is current.' not in shown
+    read = c.get(ROOT + '/jobs/' + job['id'])
+    assert read.status_code == 200 and read.json()['proposal']['items'][0]['questions'] == []
+    assert 'Give 5 mL' not in json.dumps(read.json()['proposal'])
 
 
 @pytest.mark.parametrize('value,on', [('true', True), (' On ', True), ('1', True), ('YES', True), ('0', False),

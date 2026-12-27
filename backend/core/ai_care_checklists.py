@@ -674,7 +674,7 @@ class Checklists:
 
     @staticmethod
     def as_before(raw, allowed, exact):
-        """The proposal with the switch off, as on main."""
+        """The proposal with the switch off: as before, except that no question the model wrote is passed on (G-160)."""
         draft = {**raw, 'items': []}
         invalid_refs = False
         for item in raw.get('items', []):
@@ -684,8 +684,10 @@ class Checklists:
                 continue
             # The model groups sources; actionable text/amounts remain exact source
             # quotations, never invented or selected by model-generated prose.
+            # G-160: nor are its own questions passed on. Nothing checks them, and one could name an amount, so none
+            # reaches the reviewer (FF-08; ruling (c), 28 Nov). The key stays, empty, for apps that read it.
             draft['items'].append({'source_ids': ids, 'stage': 'preparation',
-                'sources': [exact.get(key, allowed[key]) for key in ids], 'questions': item.get('questions') or []})
+                'sources': [exact.get(key, allowed[key]) for key in ids], 'questions': []})
         draft['source_references_valid'] = not invalid_refs
         draft['selected_horse'] = None
         draft['selected_dose'] = None
