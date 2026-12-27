@@ -1,0 +1,169 @@
+{
+ "head": "dfde0672c9c0332d02c5ee0bf2f50dc36b53a75d",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (W2's)",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "localDay(end, timeZone) === localDay(now, timeZone) ? \"\"",
+   "new": "false ? \"\"",
+   "test": "j01",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "const localDay = (date, timeZone)",
+   "new": "// control: a comment\nconst localDay = (date, timeZone)",
+   "test": "j02",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-an-import-that-exists",
+   "what": "control: an import that exists",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "import React, { createContext, useContext, useLayoutEffect } from \"react\";\n",
+   "new": "import React, { createContext, useContext, useLayoutEffect } from \"react\";\nimport \"react\";\n",
+   "test": "j01",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-a-broken-import",
+   "what": "control: an import that does not exist",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "import React, { createContext, useContext, useLayoutEffect } from \"react\";\n",
+   "new": "import React, { createContext, useContext, useLayoutEffect } from \"react\";\nimport \"./no-such-file-ff42w\";\n",
+   "test": "j05",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "W1-never-names-the-day",
+   "what": "the bar never names the day",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "const day = localDay(end, timeZone) === localDay(now, timeZone) ? \"\" : `${end.toLocaleDateString(\"en-US\", { weekday: \"long\", timeZone })} `;",
+   "new": "const day = \"\";",
+   "test": "j02"
+  },
+  {
+   "id": "W2-always-names-the-day",
+   "what": "the bar names the day even when the session ends today",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "localDay(end, timeZone) === localDay(now, timeZone) ? \"\"",
+   "new": "false ? \"\"",
+   "test": "j01"
+  },
+  {
+   "id": "W3-utc-days",
+   "what": "the days compared are UTC days, not the operator's",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "localDay(end, timeZone) === localDay(now, timeZone)",
+   "new": "end.toISOString().slice(0, 10) === now.toISOString().slice(0, 10)",
+   "test": "j05"
+  },
+  {
+   "id": "W4-weekday-of-now",
+   "what": "the weekday named is today's, not the end's",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "${end.toLocaleDateString(\"en-US\", { weekday: \"long\", timeZone })}",
+   "new": "${now.toLocaleDateString(\"en-US\", { weekday: \"long\", timeZone })}",
+   "test": "j02"
+  },
+  {
+   "id": "W5-no-why",
+   "what": "the bar drops why the session ends then",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "{sessionEndsText(session.expires_at)} ({why}).",
+   "new": "{sessionEndsText(session.expires_at)}.",
+   "test": "j01"
+  },
+  {
+   "id": "W6-short-weekday",
+   "what": "the weekday is shortened (Fri, not Friday)",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "weekday: \"long\"",
+   "new": "weekday: \"short\"",
+   "test": "j02"
+  },
+  {
+   "id": "W7-zone-left-out-of-the-day",
+   "what": "the day comparison ignores the zone the time is shown in",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "day: \"numeric\", timeZone });",
+   "new": "day: \"numeric\" });",
+   "test": "j05"
+  },
+  {
+   "id": "W8-midnight-is-today",
+   "what": "an end at exactly 12:00 AM counts as today",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "const end = new Date(iso);\n",
+   "new": "const end = new Date(iso);\n  if (end.getHours() === 0 && end.getMinutes() === 0) now = end;\n",
+   "test": "j04"
+  },
+  {
+   "id": "W9-weekday-in-the-browser-language",
+   "what": "the weekday follows the browser's language (Freitag in a German browser)",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "toLocaleDateString(\"en-US\", { weekday: \"long\", timeZone })",
+   "new": "toLocaleDateString([], { weekday: \"long\", timeZone })",
+   "test": "j07"
+  },
+  {
+   "id": "W10-weekday-from-utc",
+   "what": "the weekday is taken in UTC, not the operator's zone",
+   "file": "frontend/src/pages/admin/SupportSessionBanner.jsx",
+   "old": "{ weekday: \"long\", timeZone }",
+   "new": "{ weekday: \"long\", timeZone: \"UTC\" }",
+   "test": "j06"
+  }
+ ],
+ "tests": {
+  "j01": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "dashboard shows the session bar with the server's end time and End Session"
+  },
+  "j02": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "a session that ends after midnight names the day it ends"
+  },
+  "j03": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "a session that ends later the same day names no day"
+  },
+  "j04": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "midnight starts the next day: an end at 12:00 AM names its day"
+  },
+  "j05": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "the days compared are the operator's local days, not UTC days"
+  },
+  "j06": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "the weekday named is the operator's, in a zone ahead of UTC too"
+  },
+  "j07": {
+   "runner": "jest",
+   "file": "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+   "name": "the weekday is English whatever language the browser is set to"
+  }
+ },
+ "jest_files": [
+  "src/pages/admin/AdminLayout.supportBanner.test.jsx",
+  "src/pages/admin/AdminLayout.auditDegraded.test.jsx",
+  "src/pages/admin/AdminLayout.facilityAdmin.test.jsx",
+  "src/pages/admin/AdminLayout.pageGuard.test.jsx",
+  "src/pages/admin/AdminLayout.privilegedSession.test.jsx",
+  "src/pages/admin/AdminAssist.emergencyAccess.test.jsx"
+ ],
+ "pytest_files": []
+}
