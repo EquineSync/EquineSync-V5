@@ -181,7 +181,7 @@ def test_apply_this_change_writes_it_through_the_ledger_with_its_alert(client, w
     listed = client.get(f"/api/horse-ledger/{world['hid']}/daily-checks", headers=world["groom"])
     assert listed.status_code == 200
     for item in listed.json()["items"]:
-        assert not {"amended_by_user_id", "last_amend_made_at", "last_amend_reviewed", "amend_made_at_by"} & set(item)
+        assert not {"amended_by_user_id", "last_amend_made_at", "amend_made_at_by"} & set(item)
 
 
 def test_after_a_reviewer_applies_a_change_its_authors_next_late_change_is_held(client, world):
@@ -196,33 +196,75 @@ def test_after_a_reviewer_applies_a_change_its_authors_next_late_change_is_held(
     held = client.patch(url, json=later, headers=world["groom"])
     assert held.status_code == 202, held.text
     assert db.horse_daily_check_logs.find_one({"id": check_id})["notes"] == "bucket cracked"
+    # The applied change is the reviewer's, at the time of the review; the audit row and the held row name the groom.
+    row = db.horse_daily_check_logs.find_one({"id": check_id})
+    assert row["amended_by_user_id"] == world["mgr_id"] and row["last_amend_made_at"] == row["amended_at"]
+    assert db.sync_conflicts.find_one({"id": answer["sync_conflict_id"]})["queued_by_user_id"] == world["groom_id"]
 
 
 def test_an_older_held_change_is_not_applied_over_the_same_persons_later_one_whoever_edited_since(client, world):
+    """The groom's later change is on the check, then someone else edits, then the groom's older offline change
+    arrives and is held. Applying it would put back the groom's own older values."""
     db = world["db"]
     check_id, url = _check(client, world)
-    _manager_edits(client, world, url)
-    older = _late_change(notes="made first", queued_at=_iso(_now() - timedelta(minutes=60)))
-    newer = _late_change(notes="made second", queued_at=_iso(_now() - timedelta(minutes=30)))
-    held_older = client.patch(url, json=older, headers=world["groom"])
-    held_newer = client.patch(url, json=newer, headers=world["groom"])
-    assert held_older.status_code == 202 and held_newer.status_code == 202, (held_older.text, held_newer.text)
-    resolve = "/api/sync-conflicts/{}/resolve"
-    first = client.post(resolve.format(held_newer.json()["sync_conflict_id"]), json={"decision": "write_incoming"},
-                        headers=world["mgr"])
-    assert first.status_code == 200, first.text
-    # The manager edits again after applying the later change: the check's last change is now someone else's.
+    newer = {"notes": "made second, sent first", "client_write_id": _cwid(),
+             "queued_at": _iso(_now() - timedelta(minutes=10)), "base_amended_at": None}
+    assert client.patch(url, json=newer, headers=world["groom"]).status_code == 200
     assert client.patch(url, json={"status": "ok"}, headers=world["mgr"]).status_code == 200
-    refused = client.post(resolve.format(held_older.json()["sync_conflict_id"]), json={"decision": "write_incoming"},
-                          headers=world["mgr"])
+    held = client.patch(url, json=_late_change(notes="made first, sent second"), headers=world["groom"])
+    assert held.status_code == 202, held.text
+    refused = client.post(f"/api/sync-conflicts/{held.json()['sync_conflict_id']}/resolve",
+                          json={"decision": "write_incoming"}, headers=world["mgr"])
     assert refused.status_code == 409, refused.text
     assert refused.json()["detail"] == ("A later change by the same person is already on this check, so this older "
                                         "change cannot be applied. Choose Keep Existing.")
-    assert db.horse_daily_check_logs.find_one({"id": check_id})["notes"] == "made second"
-    assert db.sync_conflicts.find_one({"id": held_older.json()["sync_conflict_id"]})["status"] == "open"
-    kept = client.post(resolve.format(held_older.json()["sync_conflict_id"]), json={"decision": "keep_existing"},
-                       headers=world["mgr"])
+    assert db.horse_daily_check_logs.find_one({"id": check_id})["notes"] == "made second, sent first"
+    assert db.sync_conflicts.find_one({"id": held.json()["sync_conflict_id"]})["status"] == "open"
+    kept = client.post(f"/api/sync-conflicts/{held.json()['sync_conflict_id']}/resolve",
+                       json={"decision": "keep_existing"}, headers=world["mgr"])
     assert kept.status_code == 200, kept.text
+
+
+def test_apply_is_refused_when_the_check_was_edited_after_the_hold(client, world):
+    db = world["db"]
+    check_id, url, body, answer = _held(client, world)
+    assert db.sync_conflicts.find_one({"id": answer["sync_conflict_id"]})["existing_amended_at"] \
+        == db.horse_daily_check_logs.find_one({"id": check_id})["amended_at"]
+    assert client.patch(url, json={"notes": "edited again, after the hold"}, headers=world["mgr"]).status_code == 200
+    before = db.horse_daily_check_logs.find_one({"id": check_id}, {"_id": 0})
+    refused = client.post(f"/api/sync-conflicts/{answer['sync_conflict_id']}/resolve",
+                          json={"decision": "write_incoming"}, headers=world["mgr"])
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == ("This check was edited after this change was held, so it cannot be applied. "
+                                        "Choose Keep Existing.")
+    assert db.horse_daily_check_logs.find_one({"id": check_id}, {"_id": 0}) == before
+    assert db.sync_conflicts.find_one({"id": answer["sync_conflict_id"]})["status"] == "open"
+
+
+def test_a_managers_online_edit_between_a_grooms_two_queued_changes_holds_both(client, world):
+    """Offline, the groom changes the check twice, once before and once after the manager's online edit. Neither
+    change saw that edit, so both are held."""
+    db = world["db"]
+    check_id, url = _check(client, world)
+    before_edit = _late_change(notes="first", queued_at=_iso(_now() - timedelta(minutes=5)))
+    _manager_edits(client, world, url)
+    after_edit = _late_change(notes="second", queued_at=_iso(_now() + timedelta(seconds=30)))
+    for body in (before_edit, after_edit):
+        held = client.patch(url, json=body, headers=world["groom"])
+        assert held.status_code == 202, held.text
+    assert db.sync_conflicts.count_documents({"existing_id": check_id, "status": "open"}) == 2
+    assert db.horse_daily_check_logs.find_one({"id": check_id})["notes"] == "topped up"
+
+
+def test_a_late_change_to_a_check_amended_before_this_change_is_held(client, world):
+    """A check amended before the server kept who made the last change: no change on it vouches for a late one."""
+    db = world["db"]
+    check_id, url = _check(client, world)
+    db.horse_daily_check_logs.update_one({"id": check_id}, {"$set": {"amended_at": _iso(_now() - timedelta(minutes=2)),
+                                                                     "notes": "amended earlier"}})
+    held = client.patch(url, json=_late_change(queued_at=_iso(_now())), headers=world["groom"])
+    assert held.status_code == 202, held.text
+    assert db.horse_daily_check_logs.find_one({"id": check_id})["notes"] == "amended earlier"
 
 
 def test_both_were_real_is_not_a_decision_for_a_change(client, world):

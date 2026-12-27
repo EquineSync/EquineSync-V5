@@ -19,9 +19,11 @@ Three server-side properties the joined routes share:
    made before the record's newer edit (the base it was made from, null for a
    record never amended, is not the record's current one; a client that sends
    no base is judged by its queued-at time) is held as a ``daily_check_amend``
-   row for staff review and changes nothing. A person's own changes, sent in
-   the order they were made, still apply, unless a reviewer applied the
-   earlier one; one that lands over a newer server stamp adds an audit row
+   row for staff review and changes nothing; the row keeps the record's
+   version, and applying it is refused once the record has changed since. A
+   person's own changes, sent in the order they were made, still apply (a
+   change a reviewer applied counts as the reviewer's); one that lands over a
+   newer server stamp adds an audit row
    ``<record>.late_write`` with the client id, the queued-at time and the
    field names that changed, never the values.
 
@@ -174,6 +176,10 @@ async def open_sync_conflict(
         "resolved_by_user_id": None,
         "decision": None,
     }
+    if kind == "daily_check_amend":
+        # The check's version when the change was held: Apply refuses once the check has changed since, because the
+        # reviewer never saw that edit (FF-39-R006 D5).
+        doc["existing_amended_at"] = existing.get("amended_at")
     if held:
         # One row per held client id, even for two replays racing past the
         # lookup above: the second insert meets the first row's key.
