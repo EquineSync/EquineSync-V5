@@ -53,8 +53,9 @@ def test_every_loop_failure_handler_in_lifespan_reports_its_job():
     loop_handlers = re.findall(
         r'logger\.(?:exception|error)\("((?:[^"]*) (?:loop failed|loop iteration failed|sweep failed|crashed; restarting|exited unexpectedly; restarting\.))"\)\n(\s*)(\S.*)',
         LIFESPAN)
-    # 38 since turning-18 PR 3 (#2307): the billing takeover's sweep, in the adulthood loop, reports that loop's job.
-    assert len(loop_handlers) == 38, [h[0] for h in loop_handlers]
+    # 39 since turning-18 PR 3 (#2307: the billing takeover's sweep, in the adulthood loop, reports that loop's job) and
+    # FF-36-R001 (the estimate expiry's loop).
+    assert len(loop_handlers) == 39, [h[0] for h in loop_handlers]
     for message, _indent, following in loop_handlers:
         assert re.fullmatch(r'runtime_state\.mark_job_failure\("([a-z_]+)"\)', following), message
     reported = set(re.findall(r'runtime_state\.mark_job_failure\("([a-z_]+)"\)', LIFESPAN))

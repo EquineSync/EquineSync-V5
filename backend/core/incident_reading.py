@@ -18,6 +18,9 @@ from typing import Any, Collection, Dict, Optional
 REPORTED = ("id", "horse_id", "horse_name", "type", "title", "description", "severity", "occurred_at")
 DONE = ("follow_up", "resolution", "resolved_at")
 MEDICATION_FACTS = ("medication_name", "dose_given", "dose_expected", "route")
+# The lists the production incident screen (IncidentDetail.jsx) reads. Each is kept, empty, so an older copy of the app
+# never breaks on a missing one: it reads emergency_contacts.length with no guard (#1700 8031586656). Nothing private.
+OLDER_APP_LISTS = ("escalations", "evidence", "emergency_contacts", "escalation_levels", "safety_stops")
 
 
 def _facts(row: Dict[str, Any], kind: str, keys) -> Optional[Dict[str, Any]]:
@@ -39,6 +42,7 @@ def view(row: Dict[str, Any], *, owner_side: bool) -> Dict[str, Any]:
         out["status"] = "resolved" if row.get("status") == "resolved" else "open"  # not how it was handled
         out["loose_horse"] = _facts(row, "loose_horse", ("last_seen_location",))
         out["medication_error"] = None
+    out.update({key: [] for key in OLDER_APP_LISTS})
     return out
 
 

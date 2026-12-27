@@ -32,7 +32,7 @@ export function NotNotified({ row, onRetry, busy }) {
     <div className="text-sm space-y-1" role="status" data-testid={`identity-not-notified-${row.id}`}>
       <p className="font-medium">{NOT_NOTIFIED}</p>
       <p className="text-equine-inkMuted">{NOT_NOTIFIED_WHY[n.reason] || NOT_NOTIFIED_WHY.delivery_failed}</p>
-      {onRetry && <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => onRetry(row)} data-testid={`identity-notify-${row.id}`}>Try notifying again</button>}
+      {onRetry && <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => onRetry(row)} data-testid={`identity-notify-${row.id}`}>Try Notifying Again</button>}
     </div>
   );
 }

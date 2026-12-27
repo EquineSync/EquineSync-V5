@@ -1988,6 +1988,18 @@ def _owner_announcement_clauses(user: Dict[str, Any]) -> List[Dict[str, Any]]:
     return clauses
 
 
+# What an owner or parent reads of an announcement (G-124): what it says, and when. A list, so the recipient list, its
+# policies and any key a writer adds to the row later are left off. Staff read the row as stored.
+_OWNER_ANNOUNCEMENT_KEYS = ("id", "created_at", "updated_at")
+_OWNER_ANNOUNCEMENT_DATA_KEYS = ("subject", "body", "audience", "channel", "status")
+
+
+def _owner_announcement(row: Dict[str, Any]) -> Dict[str, Any]:
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
+    return {**{k: row[k] for k in _OWNER_ANNOUNCEMENT_KEYS if k in row},
+            "data": {k: data[k] for k in _OWNER_ANNOUNCEMENT_DATA_KEYS if k in data}}
+
+
 # FF-31-R006: the fields that name a horse on a record, as core.health_module_fence.ID_FIELDS. Only the singular two
 # open a record to the horse's owner, as before; any of them can close one.
 _OPENING_HORSE_FIELDS = ("horse_id", "data.horse_id")
@@ -3828,6 +3840,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         elif role not in ("admin", "barn_manager", "trainer"):
             raise HTTPException(403, "Permission denied")
         rows = await db.group_messages.find(q, {"_id": 0}).sort("updated_at", -1).to_list(100)
+        if role in ("horse_owner", "parent"):
+            return [_owner_announcement(row) for row in rows]   # what it says, not who it went to (G-124)
         return rows
 
     @router.get("/staff-portal/my-work")

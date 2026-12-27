@@ -1,7 +1,7 @@
 """#1587 (the lead on #2081, 17 Dec 2026): the deletion check and the deletion call Stripe off the event loop.
 
 `_billing_from_stripe`, `_open_checkouts` and the deletion's other Stripe calls ran inside async code, and the client
-waited up to 80 seconds by default: while one call waited, the process answered nobody else. "Your data" did this when
+waited up to 80 seconds by default: while one call waited, the process answered nobody else. "Your Data" did this when
 a person opened it, and with the Terms hold on every held person with a plan starts it just by landing on the screen.
 
 So, in routes/account.py:

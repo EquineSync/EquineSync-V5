@@ -25,7 +25,7 @@ async function open(copy, status = "sent") {
     return Promise.reject(new Error(`unexpected ${url}`));
   });
   await act(async () => { render(<OwnerDocuments />); });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the agreement you were sent" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the Agreement You Were Sent" })); });
 }
 
 beforeEach(() => jest.clearAllMocks());
@@ -34,7 +34,7 @@ test("a newer version is said in words, with both versions, and the copy sent is
   await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: "sent" });
   const notice = screen.getByText(CHANGED);
   expect(notice).toHaveAttribute("role", "status");
-  expect(screen.getByRole("heading", { name: "Version 3, as sent to you on date(2026-11-10T12:00:00Z)" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Version 3, as Sent to You on date(2026-11-10T12:00:00Z)" })).toBeInTheDocument();
   expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
 });
 
@@ -105,10 +105,10 @@ test("switched off (no notice in the answer) the pane is as before", async () =>
 
 // The text sent never changes, so it is kept once read; whether it is current can, so it is checked again on each reopen.
 const toggleButton = name => screen.getByRole("button", { name });
-const hide = async () => { await act(async () => { fireEvent.click(toggleButton("Hide the agreement you were sent")); }); };
+const hide = async () => { await act(async () => { fireEvent.click(toggleButton("Hide the Agreement You Were Sent")); }); };
 // A person's click focuses the button, which fireEvent.click alone doesn't.
 const reopen = async () => {
-  const button = toggleButton("Read the agreement you were sent");
+  const button = toggleButton("Read the Agreement You Were Sent");
   button.focus();
   await act(async () => { fireEvent.click(button); });
 };
@@ -133,7 +133,7 @@ test("reopening checks again whether it is current, and the copy sent is still w
   expect(screen.getByText(CHANGED)).toHaveAttribute("role", "status");
   expect(screen.queryByText(CURRENT)).toBeNull();
   expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
-  expect(toggleButton("Hide the agreement you were sent")).toHaveFocus();
+  expect(toggleButton("Hide the Agreement You Were Sent")).toHaveFocus();
 });
 
 // Their own copy's status can change while the page stays open (the agreement completes): each check says it anew.
@@ -177,7 +177,7 @@ test("a check that finds a different copy than the one shown doesn't describe th
   expect(screen.getByText(UNKNOWN)).toHaveAttribute("role", "status");
   expect(screen.queryByText(CURRENT)).toBeNull();
   expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
-  expect(screen.getByRole("heading", { name: "Version 3, as sent to you on date(2026-11-10T12:00:00Z)" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Version 3, as Sent to You on date(2026-11-10T12:00:00Z)" })).toBeInTheDocument();
   expect(screen.getByText("a".repeat(64))).toBeInTheDocument();
   expect(screen.queryByText("b".repeat(64))).toBeNull();
 });
@@ -206,11 +206,11 @@ test.each([["text", "<!doctype html><title>Sign in</title>"], ["a number", 7], [
   "an answer that is %s, not the copy, is a failed read and never breaks the page", async (_what, body) => {
     await open(body);
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load the agreement text. Try again.");
-    expect(screen.queryByRole("heading", { name: /as sent to you/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /as Sent to You/ })).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
-    const toggle = screen.getByRole("button", { name: "Hide the agreement you were sent" });
+    const toggle = screen.getByRole("button", { name: "Hide the Agreement You Were Sent" });
     await act(async () => { fireEvent.click(toggle); });
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the agreement you were sent" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the Agreement You Were Sent" })); });
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load the agreement text. Try again.");
     expect(screen.getByText("Agreement r1")).toBeInTheDocument();
   });

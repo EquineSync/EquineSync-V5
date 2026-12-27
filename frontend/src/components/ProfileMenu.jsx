@@ -114,7 +114,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
           </span>
           {!compact && <>
             <span className="flex-1 min-w-0">
-              <span className="block text-sm text-equine-ink truncate">{user.full_name || "My profile"}</span>
+              <span className="block text-sm text-equine-ink truncate">{user.full_name || "My Profile"}</span>
               <span className="block text-sm text-equine-ink capitalize leading-snug break-words">{currentRole} · {currentName}</span>
             </span>
             <ChevronUp aria-hidden="true" className="h-4 w-4 shrink-0 text-equine-ink" />
@@ -124,7 +124,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
       <DropdownMenuContent align={compact ? "end" : "start"} side={compact ? "bottom" : "top"} collisionPadding={12}
         aria-label="Profile menu" className="w-72 max-w-[calc(100vw-24px)] bg-equine-surface text-equine-navy border-equine-graphite/40 p-2 shadow-xl">
         <DropdownMenuLabel className="px-3 py-2 font-normal break-words">
-          <span className="block font-semibold">{user.full_name || "My profile"}</span>
+          <span className="block font-semibold">{user.full_name || "My Profile"}</span>
           <span className="block text-sm text-equine-inkMuted mt-1">Active context: {currentName} · <span className="capitalize">{currentRole}</span></span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
@@ -138,13 +138,13 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
           {inlineContexts ? <>
             <DropdownMenuItem disabled={busy} className={itemClass} aria-expanded={contextsOpen} aria-controls={contextsOpen ? contextsId : undefined}
               onSelect={(event) => { event.preventDefault(); setContextsOpen((value) => !value); }}>
-              <Building2 aria-hidden="true" />Switch role/facility
+              <Building2 aria-hidden="true" />Switch Role/Facility
               <ChevronDown aria-hidden="true" className={`ml-auto ${contextsOpen ? "rotate-180" : ""}`} />
             </DropdownMenuItem>
             {contextsOpen && contextChoices}
           </> : <DropdownMenuSub>
             <DropdownMenuSubTrigger disabled={busy} className={itemClass}>
-              <Building2 aria-hidden="true" />Switch role/facility
+              <Building2 aria-hidden="true" />Switch Role/Facility
             </DropdownMenuSubTrigger>
             <DropdownMenuPortal>
             <DropdownMenuSubContent collisionPadding={12} className="w-64 max-w-[calc(100vw-24px)] max-h-[60vh] overflow-y-auto bg-equine-surface text-equine-navy p-2">
@@ -155,7 +155,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
         </>}
         <DropdownMenuSeparator />
         <DropdownMenuItem disabled={busy} onSelect={signOut} className={itemClass} data-testid="logout-btn">
-          <LogOut aria-hidden="true" />{busy ? "Please wait…" : "Sign out"}
+          <LogOut aria-hidden="true" />{busy ? "Please Wait…" : "Sign Out"}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

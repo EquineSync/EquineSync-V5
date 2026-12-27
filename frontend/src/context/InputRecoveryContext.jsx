@@ -198,7 +198,7 @@ export function InputRecoveryProvider({ children }) {
   const value = useMemo(() => ({ register, requestLeave, leaveDialogOpen, registerLeaveDialogContainer }),
     [register, requestLeave, leaveDialogOpen, registerLeaveDialogContainer]);
   const leaveDialog = dialog && <div className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4">
-      <div ref={dialogRef} role="alertdialog" aria-modal="true" aria-labelledby="leave-draft-title" aria-describedby="leave-draft-description" className="w-full max-w-lg rounded-xl bg-white text-equine-ink p-5 shadow-xl" onKeyDown={(event) => {
+      <div ref={dialogRef} role="alertdialog" aria-modal="true" aria-labelledby="leave-draft-title" aria-describedby="leave-draft-description" className="w-full max-w-lg rounded-xl bg-equine-surface text-equine-ink p-5 shadow-xl" onKeyDown={(event) => {
         if (event.key === "Escape") { event.preventDefault(); stay(); }
         if (event.key === "Tab") {
           const buttons = [...event.currentTarget.querySelectorAll("button:not(:disabled)")];

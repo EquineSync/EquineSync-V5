@@ -255,7 +255,7 @@ class Authority:
                 unavailable()
         self.barn_name = barn.get("name") or "Current barn"
 
-    async def guardian(self, uid, workflow):
+    async def guardian(self, uid, workflow, student=None):
         sid = self.student["id"]
         links = await limited(self.db.guardian_links.find({"student_profile_id": sid, "guardian_user_id": uid,
             "barn_id": {"$in": [None, self.barn]}, "status": "active"}), 1)
@@ -272,7 +272,7 @@ class Authority:
             "scope_reference": {"$in": [scope, student_scope, ms.workflow_scope(workflow)]}}))
         consents = [c for c in consents if not ms._unreadable_expiry(c) and (
             not c.get("effective_at") or ms._parse_instant(c["effective_at"]) is not None)]
-        gate = ms.guardian_minor_workflow_gate(workflow=workflow, students=[self.student], guardian_links=links,
+        gate = ms.guardian_minor_workflow_gate(workflow=workflow, students=[student or self.student], guardian_links=links,
             workflow_consents=consents, barn_id=self.barn, guardian_user_ids=[uid], require_guardian_participant=True,
             scope_reference=scope, policy_version=policy, action="estimate_review")
         if gate["decision"] != ms.DECISION_ALLOW:
@@ -281,6 +281,29 @@ class Authority:
         granted = [self.remember("guardian_workflow_consents", row) for row in consents if row["id"] in gate["consent_ids"]]
         return [link["id"], str(link["_id"]), link.get("version"),
                 sorted((r["id"], str(r["_id"]), r.get("version", 1)) for r in granted)]
+
+    async def kept_guardian(self, uid, workflow):
+        """A guardian of a rider who is 18 acts for them as before, under the same link and consent check as at 17,
+        until the rider has taken over the billing and this guardian pays nothing for them (core.rider_billing)."""
+        from core import rider_billing
+        if not self.student.get("id") or not await rider_billing.guardian_keeps(self.db, self.barn, self.student, uid):
+            unavailable()
+        return await self.guardian(uid, workflow, student={**self.student, "minor_status": ms.MINOR_STATUS_MINOR_13_TO_17})
+
+    async def kept_guardians(self):
+        """Every guardian of an adult rider who still acts for them (kept_guardian), as payer choices."""
+        links = await limited(self.db.guardian_links.find({"student_profile_id": self.student.get("id"),
+            "barn_id": {"$in": [self.barn, None]}, "status": "active"}))
+        kept = []
+        for uid in sorted({link["guardian_user_id"] for link in links if link.get("guardian_user_id")}):
+            try:
+                await self.kept_guardian(uid, ms.WORKFLOW_PAYMENT)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+                continue
+            kept.append(uid)
+        return kept
 
     async def proof(self, uid, *, nominator):
         person, membership = await self.adult(uid)
@@ -291,7 +314,7 @@ class Authority:
                     or person.get("student_profile_id") not in (None, "", self.student["id"])
                     or not (person.get("student_profile_id") == self.student["id"]
                             or self.student.get("linked_user_id") == uid)):
-                unavailable()
+                binding.append(await self.kept_guardian(uid, ms.WORKFLOW_EVENT_SIGNUP))
         else:
             binding.append(await self.guardian(uid, ms.WORKFLOW_EVENT_SIGNUP if nominator else ms.WORKFLOW_PAYMENT))
         return te._digest(binding)

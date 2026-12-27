@@ -106,22 +106,22 @@ export default function Settings() {
 
   return (
     <div data-testid="settings-page">
-      <PageHeader eyebrow="Your workspace" title="Settings" subtitle="Preferences and authorized facility and team settings." />
+      <PageHeader eyebrow="Your Workspace" title="Settings" subtitle="Preferences and authorized facility and team settings." />
       <Card>
         <p className="text-sm text-equine-inkMuted">Looking for your personal details or sign-in security?</p>
         <div className="flex gap-4 flex-wrap mt-3">
           <Link to="/profile" className="underline">My Profile</Link>
-          <Link to="/account" className="underline">Account and security</Link>
+          <Link to="/account" className="underline">Account and Security</Link>
         </div>
       </Card>
 
       <LookCard className="mt-6" />
 
       <Card className="mt-6" data-testid="settings-your-data">
-        <h3 className="font-display text-2xl text-equine-ivory">Your data</h3>
+        <h3 className="font-display text-2xl text-equine-ink">Your Data</h3>
         <div className="flex gap-4 flex-wrap mt-3">
-          <Link to="/settings/your-data" className="underline" data-testid="settings-download-data">Download your data</Link>
-          <Link to="/settings/your-data" className="underline" data-testid="settings-delete-account">Delete account</Link>
+          <Link to="/settings/your-data" className="underline" data-testid="settings-download-data">Download Your Data</Link>
+          <Link to="/settings/your-data" className="underline" data-testid="settings-delete-account">Delete Account</Link>
         </div>
       </Card>
       {/* FF-45-R005: the reader's own testimonial consents (and a guardian's for a minor); shows nothing while the switch is off */}
@@ -130,14 +130,14 @@ export default function Settings() {
       <Card className="mt-6">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex-1 min-w-[260px]">
-            <div className="label-eyebrow">Guided setup</div>
-            <h3 className="font-display text-2xl text-equine-ivory mt-1">Re-open barn setup wizard</h3>
+            <div className="label-eyebrow">Guided Setup</div>
+            <h3 className="font-display text-2xl text-equine-ink mt-1">Re-Open Barn Setup Wizard</h3>
             <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">
               Restart the 10-step guided onboarding to add another barn, refresh templates, or correct configuration. Existing data (horses, owners, etc.) is preserved.
             </p>
           </div>
           <button onClick={reopenSetup} disabled={resetting} data-testid="reopen-setup" className="btn-secondary inline-flex items-center gap-2 whitespace-nowrap">
-            <RotateCcw className="w-4 h-4" /> {resetting ? "Opening…" : "Re-open setup"}
+            <RotateCcw className="w-4 h-4" /> {resetting ? "Opening…" : "Re-Open Setup"}
           </button>
         </div>
       </Card>
@@ -151,8 +151,8 @@ export default function Settings() {
       {["admin", "barn_owner", "barn_manager"].includes(user?.role) && user?.workspace !== "private" && <BarnJoinRequestsCard className="mt-6" />}
       {user?.workspace === "private" && (
         <Card className="mt-6" data-testid="barn-access-link-card">
-          <div className="label-eyebrow">Your barn</div>
-          <h3 className="font-display text-2xl text-equine-ivory mt-1">Create a barn or join one</h3>
+          <div className="label-eyebrow">Your Barn</div>
+          <h3 className="font-display text-2xl text-equine-ink mt-1">Create a Barn or Join One</h3>
           <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">Your account is on its own until you create a barn or join one.</p>
           <button type="button" onClick={() => navigate("/barn-access")} className="btn-primary mt-3" data-testid="barn-access-link">Open</button>
         </Card>
@@ -173,13 +173,13 @@ export default function Settings() {
           <div className="flex items-start justify-between gap-4 flex-wrap">
             <div className="flex-1 min-w-[260px]">
               <div className="label-eyebrow">Records</div>
-              <h3 className="font-display text-2xl text-equine-ivory mt-1">Bulk import from CSV</h3>
+              <h3 className="font-display text-2xl text-equine-ink mt-1">Bulk Import From CSV</h3>
               <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">
                 Horses, owners, riders, team invitations, feed templates, medications, inventory and supplies, schedules, training logs and service providers. Every file is previewed row by row; riders under 18 are held for guardian review.
               </p>
             </div>
             <button onClick={() => navigate("/settings/import")} data-testid="open-bulk-import" className="btn-secondary inline-flex items-center gap-2 whitespace-nowrap">
-              <Upload className="w-4 h-4" /> Open bulk import
+              <Upload className="w-4 h-4" /> Open Bulk Import
             </button>
           </div>
         </Card>
@@ -200,7 +200,7 @@ export default function Settings() {
           <div className="flex items-start justify-between gap-4 flex-wrap">
             <div className="flex-1 min-w-[260px]">
               <div className="label-eyebrow">Owner-Safe Summary Visibility</div>
-              <h3 className="font-display text-2xl text-equine-ivory mt-1">Total Horse Count</h3>
+              <h3 className="font-display text-2xl text-equine-ink mt-1">Total Horse Count</h3>
               <p className="text-equine-inkMuted text-[15px] mt-2 max-w-2xl">
                 Choose whether owner, guardian, and rider views show the barn-wide horse total. This is count-only: no staff notes, alert details, care payloads, billing data, or private horse records are shared.
               </p>
@@ -219,7 +219,7 @@ export default function Settings() {
             >
               <EyeOff className="w-4 h-4 mt-0.5 text-equine-lilac flex-shrink-0" />
               <div>
-                <div className="text-sm text-equine-ivory">Siloed</div>
+                <div className="text-sm text-equine-ink">Siloed</div>
                 <div className="text-sm text-equine-inkMuted mt-0.5">
                   Owners and riders see only their approved horse context.
                 </div>
@@ -234,7 +234,7 @@ export default function Settings() {
             >
               <Eye className="w-4 h-4 mt-0.5 text-equine-sage flex-shrink-0" />
               <div>
-                <div className="text-sm text-equine-ivory">Community Count</div>
+                <div className="text-sm text-equine-ink">Community Count</div>
                 <div className="text-sm text-equine-inkMuted mt-0.5">
                   Owner-safe views may show the total active horse count only.
                 </div>

@@ -22,10 +22,10 @@ def test_owner_dashboard_uses_premium_pending_connection_copy_without_route():
 
     # Keep truthful current-care copy and the private create/join fallback.
     # The earlier disabled placeholder is no longer the owner experience.
-    assert 'primary: { label: "View my horses", to: "/my-horses" }' in src
+    assert 'primary: { label: "View My Horses", to: "/my-horses" }' in src
     assert "Choose a linked horse to view the care information currently available to your account." in src
     assert "const primary = needsBarnAccess(user)" in src
-    assert '? { label: "Create a barn or join one", to: BARN_ACCESS_ROUTE }' in src
+    assert '? { label: "Create a Barn or Join One", to: BARN_ACCESS_ROUTE }' in src
     assert ": config.primary;" in src
     landing = _read(FRONTEND / "lib" / "roleLanding.js")
     assert 'needsBarnAccess = (user) => user?.workspace === "private"' in landing

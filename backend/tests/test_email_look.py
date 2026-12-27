@@ -188,7 +188,8 @@ def test_every_message_written_in_code_is_in_the_look():
     for name, html in _written_messages():
         check_look(name, html)
         seen.append(name)
-    assert sorted(seen) == ["core/guardian_first_joins.py", "core/minor_communication.py", "core/provider_kyc.py", "core/tack_loans.py",
+    assert sorted(seen) == ["core/event_estimate_reviews.py", "core/event_estimate_reviews.py", "core/guardian_first_joins.py",
+                            "core/minor_communication.py", "core/provider_kyc.py", "core/tack_loans.py",
                             "notifications.py", "routes/auth.py", "routes/owner_record_links.py"]
 
 

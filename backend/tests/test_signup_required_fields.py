@@ -241,7 +241,7 @@ def test_signup_page_collects_the_same_fields_before_creating_the_account():
     assert "signup_fields_required" in src
     # The RF5-pinned limited-trial surfaces are untouched.
     for pin in ("facility_or_provider_contact", "signup-step-limited-trial", "signup-finish-limited-trial",
-                "Continue with limited access", "signup-change-role-path", "signup-enrollment-context"):
+                "Continue With Limited Access", "signup-change-role-path", "signup-enrollment-context"):
         assert pin in src, pin
 
 
