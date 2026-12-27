@@ -65,11 +65,11 @@ export function MessageCorrectionEditor({ message, post, onSaved, onStale, onCan
       <label className="block text-sm">Corrected message
         <textarea value={body} rows={4} maxLength={10000} disabled={busy}
           onChange={e => { setBody(e.target.value); setRequestId(newRequestId()); }}
-          className="mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory" />
+          className="mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink" />
       </label>
       <label className="block text-sm">Reason (optional, shown with the correction)
         <input value={reason} maxLength={300} disabled={busy} onChange={e => { setReason(e.target.value); setRequestId(newRequestId()); }}
-          className="mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory" />
+          className="mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink" />
       </label>
       <p className="text-sm">Recipients see that the message was corrected and can read the original. Correcting it does not approve or change anything the message is about.</p>
       {error && <p role="alert" className="text-sm">{error}</p>}

@@ -11,7 +11,7 @@ import SessionsCard from "../components/SessionsCard";
 
 // Founder, 12 Nov 2026: "Yes, downloads and account cancelation should be functional", and "No refund to be issues
 // for early cancelation, but they will not be billed for the next subscription cycle." The legal page sends people
-// here (Settings, Your data, Delete account). The page sits under /settings, which PaymentGate lets an owner with no
+// here (Settings, Your Data, Delete Account). The page sits under /settings, which PaymentGate lets an owner with no
 // paid plan reach (lib/paymentGatePaths.js), and every call it makes is on routes/account.py or routes/auth.py, which
 // no payment gate covers. The server decides who may delete and what a deletion cancels (GET /account/deletion-check).
 export const CONFIRM_WORD = "DELETE";
@@ -57,7 +57,7 @@ function DownloadCard() {
 
   return (
     <Card data-testid="your-data-download">
-      <h2 className="font-display text-2xl">Download your data</h2>
+      <h2 className="font-display text-2xl">Download Your Data</h2>
       <p className="mt-2 text-sm text-equine-inkMuted" data-testid="your-data-download-contents">
         A JSON file of your account details; the records about you in your current barn: your profile, your guardian
         links, incidents you reported, and your own activity log; and, wherever they are kept, your bills, subscription
@@ -72,7 +72,7 @@ function DownloadCard() {
       ) : (
         <button type="button" onClick={download} disabled={busy} aria-busy={busy} data-testid="your-data-download-btn"
           className="btn-secondary inline-flex items-center gap-2 mt-4 disabled:opacity-50">
-          <Download className="w-4 h-4" aria-hidden="true" /> {busy ? "Preparing…" : "Download your data"}
+          <Download className="w-4 h-4" aria-hidden="true" /> {busy ? "Preparing…" : "Download Your Data"}
         </button>
       )}
       {error && <p role="alert" className="mt-4 text-sm text-equine-clay">{error}</p>}
@@ -192,7 +192,7 @@ function DeleteCard() {
           data-testid="your-data-confirm" className={`${input} mt-2 max-w-xs`} />
         <button type="submit" disabled={deleting || !ready} aria-busy={deleting} data-testid="your-data-delete"
           className="btn-secondary inline-flex items-center gap-2 mt-4 text-equine-clay border-equine-clay/60 disabled:opacity-50">
-          <Trash2 className="w-4 h-4" aria-hidden="true" /> {deleting ? "Deleting…" : "Delete my account"}
+          <Trash2 className="w-4 h-4" aria-hidden="true" /> {deleting ? "Deleting…" : "Delete My Account"}
         </button>
       </form>
       {error && (
@@ -206,7 +206,7 @@ function DeleteCard() {
 
   return (
     <Card className="mt-6 !border-equine-clay/30" data-testid="your-data-delete-card">
-      <h2 className="font-display text-2xl">Delete account</h2>
+      <h2 className="font-display text-2xl">Delete Account</h2>
       {notice && <p role="alert" className="mt-2 text-sm text-equine-clay" data-testid="your-data-delete-notice">{notice}</p>}
       {body}
     </Card>
@@ -216,7 +216,7 @@ function DeleteCard() {
 export default function YourData() {
   return (
     <div data-testid="your-data-page">
-      <PageHeader eyebrow="Settings · Account" title="Your data" subtitle="Download your data, sign out everywhere, or delete your account." />
+      <PageHeader eyebrow="Settings · Account" title="Your Data" subtitle="Download your data, sign out everywhere, or delete your account." />
       <DownloadCard />
       <SessionsCard />
       <PracticePhotoConsents />

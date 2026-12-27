@@ -120,7 +120,7 @@ def test_bn17d_production_copy_cleanup_removes_flagged_strings():
     ]:
         assert forbidden not in combined
 
-    assert "Invite link available" in combined
+    assert "Invite Link Available" in combined
     assert "Email delivery is not available for this invite." in combined
     assert "Additional delivery channels appear here after they are configured." in combined
     assert "Envelope sending appears only after the signature provider is enabled for this account." in combined

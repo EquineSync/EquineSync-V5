@@ -108,7 +108,7 @@ def test_business_source_declares_capability_and_portability_posture():
         "Some parts of EquineSync are not switched on yet.",
         # Founder, 12 Nov 2026: downloads are live. The signal names where the download is and, in the same
         # sentence, its scope; the former pin was "...is planned".
-        "You can download your account data from Settings, Your data: your account details and the records about you in your current barn.",
+        "You can download your account data from Settings, Your Data: your account details and the records about you in your current barn.",
         # The in-product "What we show publicly" card. Public marketing copy is written against the build plan
         # since the founder's direction of 11 Nov 2026 (confirmed for this gate by answer 21e), so the card no
         # longer says public material reflects what the platform actually does; it says the two can differ.

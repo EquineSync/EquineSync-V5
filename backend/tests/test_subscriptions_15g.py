@@ -555,4 +555,4 @@ def test_signup_jsx_defaults_service_provider_to_provider_free_plan():
     assert 'service_provider: "service_provider_free"' in signup
     assert 'new Set(["free", "service_provider_free"])' in signup
     assert 'plan_tier_code: tier' in signup
-    assert "Start with invited access" in signup  # FD-2026-09-28-38
+    assert "Start With Invited Access" in signup  # FD-2026-09-28-38

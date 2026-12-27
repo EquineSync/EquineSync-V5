@@ -104,8 +104,8 @@ function Duties({ data, event, write, staff = [] }) {
       {manage ? <>
         {data.fee_terms && <><p>Work-fee terms · {data.fee_terms.reference} · Version {data.fee_terms.version}</p>
           {data.attendance_rule !== "none" && <p>The rider or their family accepts the work-fee terms on this page. For a child, that is their guardian. For an
-            adult rider, it is the rider or the account the barn bills for them. A rider whose guardian still agrees for
-            them waits until they have taken over their own billing.</p>}</>}
+            adult rider, it is the rider or the account the barn bills for them, and a guardian who still pays for them. A
+            rider whose guardian still agrees for them waits until they have taken over their own billing.</p>}</>}
         <Attendance {...{ data, event, roster, write }} />
       </> : <EventFamilyAttendance {...{ data, event, roster, write }} />}
     </Card>

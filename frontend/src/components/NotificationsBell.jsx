@@ -498,7 +498,7 @@ function SwitchBarnAsk({ ask, targetName, currentName, onStay, onSwitch, returnF
         {/* The notice list has closed, so focus goes back to the bell that opened it, not the top of the page. */}
         <AlertDialog.Content data-testid="notification-switch-ask"
           onCloseAutoFocus={(event) => { event.preventDefault(); returnFocusTo?.current?.focus(); }}
-          className="fixed left-1/2 top-1/2 z-[111] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl bg-white p-5 text-equine-ink shadow-xl">
+          className="fixed left-1/2 top-1/2 z-[111] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl bg-equine-surface p-5 text-equine-ink shadow-xl">
           <AlertDialog.Title className="text-lg font-semibold">
             {targetName ? `Switch to ${targetName}?` : "Switch barns to open this notice?"}
           </AlertDialog.Title>

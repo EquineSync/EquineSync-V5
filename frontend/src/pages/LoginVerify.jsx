@@ -2,7 +2,7 @@
 // Login.jsx sends a person here when the server answers the password or Google step with mfa_required, and hands over
 // the challenge, whether the device may be remembered, and returnTo, in router state only. This page takes the sign-in
 // page's history entry (replace), reads that state once and takes it out of the entry, so a typed URL, a bookmark, a
-// new tab, a reload or Forward finds no challenge and goes to the sign-in page. Start over is unavailable while a code
+// new tab, a reload or Forward finds no challenge and goes to the sign-in page. Start Over is unavailable while a code
 // is being checked: that request may still sign the person in.
 import React, { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -94,7 +94,7 @@ export default function LoginVerify() {
       <div className="min-w-0 flex items-center justify-center px-4 py-12 sm:px-6 lg:px-8">
         <div className="w-full min-w-0 max-w-md [overflow-wrap:anywhere]">
           <div className="es-logo-frame lg:hidden mb-10 [&_.es-tagline]:whitespace-nowrap"><Logo /></div>
-          <div className="label-eyebrow mb-4">Sign in</div>
+          <div className="label-eyebrow mb-4">Sign In</div>
           <h1 className="es-page-title text-equine-ink">Enter Your Code</h1>
           <p className="es-body mt-3 text-equine-inkMuted">Open your authenticator app and enter the code it shows.</p>
 
@@ -108,12 +108,12 @@ export default function LoginVerify() {
                 <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} data-testid="login-mfa-remember" className="h-4 w-4 shrink-0 mt-0.5" />
                 Remember this device for 30 days
               </label>}
-              <div className="es-label text-equine-inkMuted mt-2">Lost the app? A recovery code works once. <button type="button" onClick={startOver} disabled={loading} className="underline disabled:opacity-60 disabled:no-underline" data-testid="login-mfa-back">Start over</button></div>
+              <div className="es-label text-equine-inkMuted mt-2">Lost the app? A recovery code works once. <button type="button" onClick={startOver} disabled={loading} className="underline disabled:opacity-60 disabled:no-underline" data-testid="login-mfa-back">Start Over</button></div>
             </div>
             {err && <div className="es-label text-equine-clay" data-testid="login-error">{err}</div>}
             <button type="submit" disabled={loading || !code.trim()} data-testid="login-submit"
               className={`${BUTTON_PRIMARY} min-h-[48px] text-[15px] w-full disabled:opacity-60`}>
-              {loading ? "Signing in…" : "Verify code"}
+              {loading ? "Signing In…" : "Verify Code"}
             </button>
           </form>
         </div>

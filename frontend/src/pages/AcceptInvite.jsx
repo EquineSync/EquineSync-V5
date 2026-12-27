@@ -132,7 +132,7 @@ export default function AcceptInvite() {
 
   return (
     <div className="es-light min-h-screen w-full grid lg:grid-cols-2 bg-equine-black" data-testid="accept-invite-page">
-      <AccountPanel eyebrow="You've been invited" title="A seat at the barn awaits.">
+      <AccountPanel eyebrow="You've Been Invited" title="A seat at the barn awaits.">
         Set your password to join the team. A short guided setup follows so you can get started.
       </AccountPanel>
 
@@ -142,14 +142,14 @@ export default function AcceptInvite() {
           {error && (
             <div className="equine-card p-8 text-center" data-testid="invite-error">
               <AlertTriangle className="mx-auto text-equine-clay mb-3" />
-              <h2 className="font-display text-2xl text-equine-ivory mb-2">Invitation unavailable</h2>
+              <h2 className="font-display text-2xl text-equine-ivory mb-2">Invitation Unavailable</h2>
               <p className="text-equine-inkMuted text-[15px]">{error}</p>
               {askAgain && (
                 <p className="mt-3 text-equine-inkMuted text-[15px]" data-testid="invite-ask-again">
                   If you've already joined, sign in. If not, ask the person who invited you to send a new invitation.
                 </p>
               )}
-              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Go to sign in</button>
+              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Go to Sign In</button>
             </div>
           )}
 
@@ -167,7 +167,7 @@ export default function AcceptInvite() {
           {!error && invite && invite.awaiting_guardian !== true && (
             <>
               <div className="label-eyebrow mb-4">Welcome to {invite.barn?.name || <span className="normal-case">EquineSync</span>}</div>
-              <h1 className="font-display text-4xl text-equine-ivory leading-none">Set your password</h1>
+              <h1 className="font-display text-4xl text-equine-ivory leading-none">Set Your Password</h1>
               <p className="mt-3 text-equine-inkMuted">
                 You've been invited as <span className="text-equine-ink capitalize">{invite.role.replace('_', ' ')}</span> by <span className="text-equine-ivory">{invite.invited_by_name}</span>.
               </p>
@@ -235,12 +235,12 @@ export default function AcceptInvite() {
                     <div className="text-equine-clay font-medium">{termsError.words}</div>
                     {termsError.next && (
                       // A plain link, so the browser fetches the page again.
-                      <a href={termsError.next} className="mt-2 inline-block text-equine-ink underline" data-testid="accept-terms-reload">Reload this page</a>
+                      <a href={termsError.next} className="mt-2 inline-block text-equine-ink underline" data-testid="accept-terms-reload">Reload This Page</a>
                     )}
                   </div>
                 )}
                 <button disabled={submitting || termsShut || (asksTerms && !(acceptTerms && acceptPrivacy))} data-testid="accept-submit" className={`${BUTTON_PRIMARY} w-full min-h-[48px] text-[15px] disabled:opacity-60`}>
-                  <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting up…" : "Accept & enter the barn"}
+                  <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting Up…" : "Accept & Enter the Barn"}
                 </button>
                 <div className="text-[15px] text-equine-inkMuted text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>
               </form>

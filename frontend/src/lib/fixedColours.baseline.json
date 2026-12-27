@@ -42,31 +42,13 @@
  "components/FounderWalkthrough.jsx": {
   "name": 6
  },
- "components/GoogleAccountAction.jsx": {
-  "name": 1
- },
  "components/GuardianAuthorityPanel.jsx": {
   "name": 3
- },
- "components/GuardianContactRestrictions.jsx": {
-  "name": 1
- },
- "components/HorseEquipmentLinks.jsx": {
-  "name": 1
  },
  "components/HorseLedgerAccessPanel.jsx": {
   "white": 3,
   "hex": 1,
   "name": 3
- },
- "components/HorseOwnerUpdates.jsx": {
-  "name": 2
- },
- "components/HorsePassportView.jsx": {
-  "name": 1
- },
- "components/HorseRelationshipsPanel.jsx": {
-  "name": 1
  },
  "components/HorseSharingCard.jsx": {
   "name": 3
@@ -95,25 +77,13 @@
  "components/LookOptions.jsx": {
   "white": 1
  },
- "components/MessageCorrection.jsx": {
-  "name": 2
- },
- "components/MessageOutcomes.jsx": {
-  "name": 1
- },
  "components/MfaCard.jsx": {
   "white": 1
  },
  "components/MissingAgesPrompt.jsx": {
   "name": 2
  },
- "components/NotificationDeliveriesCard.jsx": {
-  "name": 6
- },
  "components/NotificationPrefsCard.jsx": {
-  "white": 1
- },
- "components/NotificationsBell.jsx": {
   "white": 1
  },
  "components/OwnerDigestCard.jsx": {
@@ -128,17 +98,11 @@
  "components/OwnerProviderVisitsPanel.jsx": {
   "name": 7
  },
- "components/OwnerUpdateEditors.jsx": {
-  "white": 1
- },
  "components/PaperworkRenewalCard.jsx": {
   "name": 3
  },
  "components/Primitives.jsx": {
   "name": 1
- },
- "components/ProtectedReportCard.jsx": {
-  "name": 3
  },
  "components/QuickAddSheet.jsx": {
   "white": 1,
@@ -146,9 +110,6 @@
  },
  "components/RemoveCreditsSheet.jsx": {
   "name": 1
- },
- "components/ReportFamilyDownloads.jsx": {
-  "white": 1
  },
  "components/RiderBirthdatePrompt.jsx": {
   "white": 1,
@@ -183,9 +144,6 @@
  },
  "components/dashboard/EmptyBarnCard.jsx": {
   "name": 1
- },
- "components/dashboard/MessagesForYouCard.jsx": {
-  "name": 2
  },
  "components/dashboard/SetupConciergeCard.jsx": {
   "name": 5
@@ -247,9 +205,6 @@
  "pages/AcceptInvite.jsx": {
   "name": 4
  },
- "pages/BulkImport.jsx": {
-  "name": 3
- },
  "pages/CareInstructionReviews.jsx": {
   "name": 7
  },
@@ -275,10 +230,6 @@
  "pages/Horses.jsx": {
   "name": 1
  },
- "pages/Integrations.jsx": {
-  "white": 1,
-  "name": 1
- },
  "pages/Inventory.jsx": {
   "white": 1
  },
@@ -296,9 +247,6 @@
  "pages/MobileReadiness.jsx": {
   "white": 9
  },
- "pages/MonitoringProof.jsx": {
-  "white": 1
- },
  "pages/MyLessons.jsx": {
   "white": 1
  },
@@ -312,17 +260,11 @@
   "white": 1,
   "name": 78
  },
- "pages/OwnerDocuments.jsx": {
-  "name": 1
- },
  "pages/OwnerPortal.jsx": {
   "name": 1
  },
- "pages/OwnerUpdates.jsx": {
-  "name": 1
- },
  "pages/Owners.jsx": {
-  "name": 5
+  "name": 1
  },
  "pages/PressPage.jsx": {
   "white": 3,
@@ -347,9 +289,6 @@
  "pages/RolePage.jsx": {
   "white": 2,
   "name": 18
- },
- "pages/Settings.jsx": {
-  "name": 7
  },
  "pages/Signup.jsx": {
   "white": 2,

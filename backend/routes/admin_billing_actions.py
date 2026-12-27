@@ -3960,7 +3960,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def send_set_up_link_again(subscription_id: str, request: Request, user=Depends(get_current_user)):
         """Mail a new set-password link to a free period's holder that was set up here and has not set a password
         (core/admin_setup.link_pending), while the free period is in force. The older link stops working. Once a
-        password is set, 409: the sign-in page's "Forgot your password?" serves them as anyone. Behind
+        password is set, 409: the sign-in page's "Forgot Your Password?" serves them as anyone. Behind
         FINANCE_FEATURES=free_period."""
         _free_period_switch()
         _require_comp_authority(user)
@@ -3973,14 +3973,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not admin_setup.link_pending(person):
             _refuse(409, "free_period_set_up_link_not_needed",
                     "No set-up link is needed: this free period's holder was not set up here, or has already set a "
-                    "password. They can choose \"Forgot your password?\" on the sign-in page.")
+                    "password. They can choose \"Forgot Your Password?\" on the sign-in page.")
         # The email says the plan is free until this free period's end, so it is sent only while that is so: not once
         # the free period was ended, or its end has passed.
         end = free_periods.parse_end(row.get(free_periods.FIELD))
         if row.get("status") != "active" or end is None or end <= free_periods.now():
             _refuse(409, "free_period_set_up_link_not_in_force",
                     "This free period is not in force, and the set-up email names its end, so no link is sent. The "
-                    "holder can choose \"Forgot your password?\" on the sign-in page.")
+                    "holder can choose \"Forgot Your Password?\" on the sign-in page.")
         now = _now_iso()
         claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=person["email"],
                                              kind=admin_setup.INVITE_KIND)

@@ -41,10 +41,10 @@ async function openMenu() {
 }
 test("six distinct approved destinations and Home resolved for the active role", async () => {
   show(); await openMenu();
-  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Home", "My Profile", "Account", "Settings", "Help & Support", "Sign out"]);
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Home", "My Profile", "Account", "Settings", "Help & Support", "Sign Out"]);
   for (const [name, path] of [["Home", "/dashboard/owner"], ["My Profile", "/profile"], ["Account", "/account"], ["Settings", "/settings"], ["Help & Support", "/support"]]) expect(screen.getByRole("menuitem", { name })).toHaveAttribute("href", path);
   expect(screen.getByText(/Active context:/)).toHaveTextContent("Home Barn · horse owner");
-  expect(screen.queryByText("Switch role/facility")).not.toBeInTheDocument();
+  expect(screen.queryByText("Switch Role/Facility")).not.toBeInTheDocument();
 });
 test("compact trigger opens the same destinations and closes drawer on navigation", async () => {
   const onNavigate = jest.fn(); show({ compact: true, onNavigate });
@@ -69,7 +69,7 @@ test("keyboard opens, moves and Escape returns focus", async () => {
 test("sign out waits for session cleanup", async () => {
   let finish; auth.logout.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   show(); const interaction = await openMenu();
-  await interaction.click(screen.getByRole("menuitem", { name: "Sign out" }));
+  await interaction.click(screen.getByRole("menuitem", { name: "Sign Out" }));
   expect(auth.logout).toHaveBeenCalledTimes(1);
   expect(screen.getByTestId("location")).toHaveTextContent("/horses");
   await act(async () => finish());
@@ -78,7 +78,7 @@ test("sign out waits for session cleanup", async () => {
 test("failed sign out stays in place and reports error", async () => {
   auth.logout.mockRejectedValue(new Error("cleanup failed")); show();
   const interaction = await openMenu();
-  await interaction.click(screen.getByRole("menuitem", { name: "Sign out" }));
+  await interaction.click(screen.getByRole("menuitem", { name: "Sign Out" }));
   expect(screen.getByTestId("location")).toHaveTextContent("/horses");
   expect(toast.error).toHaveBeenCalledWith("Could not sign out. Please try again.");
 });
@@ -99,7 +99,7 @@ test.each(["Save Draft", "Stay"])("sign-out recovery dialog accepts %s after clo
     <ProfileMenu /><UnfinishedEditor /><Location />
   </InputRecoveryProvider></MemoryRouter>);
   const interaction = await openMenu();
-  await interaction.click(screen.getByRole("menuitem", { name: "Sign out" }));
+  await interaction.click(screen.getByRole("menuitem", { name: "Sign Out" }));
   expect(await screen.findByRole("alertdialog")).toBeVisible();
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   await interaction.click(screen.getByRole("button", { name: choice, exact: true }));
@@ -118,7 +118,7 @@ test.each(["Save Draft", "Stay"])("sign-out recovery dialog accepts %s after clo
 async function chooseSecondContext() {
   auth.user = { ...member, barns }; show();
   const interaction = await openMenu();
-  act(() => screen.getByRole("menuitem", { name: "Switch role/facility" }).focus());
+  act(() => screen.getByRole("menuitem", { name: "Switch Role/Facility" }).focus());
   await interaction.keyboard("{ArrowRight}");
   const choice = await screen.findByRole("menuitemradio", { name: "Training Barn trainer" });
   act(() => choice.focus());
@@ -146,7 +146,7 @@ test("failed membership refresh does not imply revocation or change context", as
 test("pending, malformed and duplicate membership cannot create a role switch", async () => {
   auth.user = { ...member, barns: [barns[0], barns[0], { ...barns[1], membership_status: "pending_review" }, { name: "Bogus" }] };
   show(); await openMenu();
-  expect(screen.queryByText("Switch role/facility")).not.toBeInTheDocument();
+  expect(screen.queryByText("Switch Role/Facility")).not.toBeInTheDocument();
 });
 
 const useMobileViewport = () => {
@@ -159,7 +159,7 @@ test.each([true, false])("narrow-screen context choices stay inside the original
   show({ compact });
   const interaction = await openMenu();
   const menu = screen.getByRole("menu");
-  const switcher = screen.getByRole("menuitem", { name: "Switch role/facility" });
+  const switcher = screen.getByRole("menuitem", { name: "Switch Role/Facility" });
   expect(switcher).toHaveAttribute("aria-expanded", "false");
   await interaction.click(switcher);
   expect(switcher).toHaveAttribute("aria-expanded", "true");
@@ -168,7 +168,7 @@ test.each([true, false])("narrow-screen context choices stay inside the original
   expect(menu).toContainElement(choices);
   expect(menu).toContainElement(screen.getByRole("menuitemradio", { name: "Training Barn trainer" }));
   expect(screen.getByRole("menuitemradio", { name: "Home Barn horse owner · Active" })).toHaveAttribute("aria-checked", "true");
-  for (const name of ["Home", "My Profile", "Account", "Settings", "Help & Support", "Sign out"]) {
+  for (const name of ["Home", "My Profile", "Account", "Settings", "Help & Support", "Sign Out"]) {
     expect(menu).toContainElement(screen.getByRole("menuitem", { name }));
   }
   await interaction.click(switcher);
@@ -182,7 +182,7 @@ test("mobile inline choice still refreshes authority before changing workspace",
   useMobileViewport();
   show({ compact: true });
   const interaction = await openMenu();
-  await interaction.click(screen.getByRole("menuitem", { name: "Switch role/facility" }));
+  await interaction.click(screen.getByRole("menuitem", { name: "Switch Role/Facility" }));
   await interaction.click(screen.getByRole("menuitemradio", { name: "Training Barn trainer" }));
   await waitFor(() => expect(activeBarn.set).toHaveBeenCalledWith("second"));
   expect(auth.refreshMe).toHaveBeenCalledTimes(1);
@@ -194,12 +194,12 @@ test("mobile inline choice refuses a revoked membership and reopening starts col
   auth.refreshMe.mockResolvedValue({ ...member, barns: [barns[0]] });
   show({ compact: true });
   const interaction = await openMenu();
-  await interaction.click(screen.getByRole("menuitem", { name: "Switch role/facility" }));
+  await interaction.click(screen.getByRole("menuitem", { name: "Switch Role/Facility" }));
   await interaction.click(screen.getByRole("menuitemradio", { name: "Training Barn trainer" }));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("no longer available")));
   expect(activeBarn.set).not.toHaveBeenCalled();
   expect(window.location.assign).not.toHaveBeenCalled();
   await interaction.click(screen.getByRole("button", { name: "Open profile menu" }));
-  expect(screen.getByRole("menuitem", { name: "Switch role/facility" })).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByRole("menuitem", { name: "Switch Role/Facility" })).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByRole("menuitemradio")).not.toBeInTheDocument();
 });

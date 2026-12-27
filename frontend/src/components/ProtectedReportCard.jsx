@@ -14,7 +14,7 @@ import { fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card, StatusPill } from "./Primitives";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[15px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-[15px]";
 const STAFF = ["admin", "barn_manager", "trainer", "groom", "working_student"];
 const LEADS = ["admin", "barn_manager"];
 
@@ -90,7 +90,7 @@ export default function ProtectedReportCard({ className = "" }) {
           <div className="label-eyebrow mb-1.5">Open Reports (safeguarding leads)</div>
           {reports.reports.length === 0 ? <div className="text-sm text-equine-inkMuted">None open.</div> : reports.reports.map((r) => (
             <div key={r.id} className="py-2 hairline" data-testid={`protected-report-${r.id}`}>
-              <div className="text-sm text-equine-ivory">{r.details}</div>
+              <div className="text-sm text-equine-ink">{r.details}</div>
               <div className="text-sm text-equine-inkMuted">{fmtDate(r.created_at)} · {r.anonymous ? "reporter withheld" : `by ${r.reported_by_name}`}{r.about_description ? ` · about ${r.about_description}` : r.about_role ? ` · about a ${String(r.about_role).replace(/_/g, " ")}` : ""}{!(r.reported_by_user_id && r.reported_by_user_id === user?.id) && (r.guardian_notice_scope === "rider_link"
                 ? " · rider profile link notices withheld" : (r.guardian_notice_scope === "all" || r.guardian_notice_exception) ? " · guardian-notice exception in force" : "")}</div>
               {r.reported_by_user_id && r.reported_by_user_id === user?.id ? (
@@ -107,7 +107,7 @@ export default function ProtectedReportCard({ className = "" }) {
               <div className="label-eyebrow mb-1.5">Closed, Guardian Still Withheld</div>
               {reports.withholding.map((r) => (
                 <div key={r.id} className="py-2 hairline" data-testid={`protected-report-withheld-${r.id}`}>
-                  <div className="text-sm text-equine-ivory">{r.guardian_name}, guardian of {r.student_name}</div>
+                  <div className="text-sm text-equine-ink">{r.guardian_name}, guardian of {r.student_name}</div>
                   <div className="text-sm text-equine-inkMuted">{fmtDate(r.closed_at)} · closed {String(r.outcome).replace(/_/g, " ")}{r.closed_by_name ? ` by ${r.closed_by_name}` : ""}{r.about_description ? ` · about ${r.about_description}` : ""}</div>
                   <div className="text-sm text-equine-inkMuted">{r.guardian_notice_scope === "rider_link"
                     ? `${r.guardian_name} does not receive rider profile link notices about ${r.student_name} until a safeguarding lead restores them.`
