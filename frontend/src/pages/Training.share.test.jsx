@@ -1,4 +1,4 @@
-// FD-2026-09-18-02 (F-2): the trainer's "Share with owner" control on the
+// FD-2026-09-18-02 (F-2): the trainer's "Share With Owner" control on the
 // Training Sessions calls the share route and the page reflects the new state.
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -39,13 +39,13 @@ test("sharing a session posts owner_visible=true and the badge appears after rel
   render(<MemoryRouter><Training /></MemoryRouter>);
 
   const share = await screen.findByTestId("training-share-t1");
-  expect(share).toHaveTextContent("Share with owner");
+  expect(share).toHaveTextContent("Share With Owner");
   expect(screen.queryByText("shared with owner")).not.toBeInTheDocument();
 
   await userEvent.click(share);
 
   expect(api.post).toHaveBeenCalledWith("/training/t1/share", { owner_visible: true },expect.objectContaining({_expectedUser:"trainer",_expectedBarn:"barn"}));
-  await waitFor(() => expect(screen.getByTestId("training-share-t1")).toHaveTextContent("Unshare from owner"));
+  await waitFor(() => expect(screen.getByTestId("training-share-t1")).toHaveTextContent("Unshare From Owner"));
   expect(screen.getByText("shared with owner")).toBeInTheDocument();
 });
 

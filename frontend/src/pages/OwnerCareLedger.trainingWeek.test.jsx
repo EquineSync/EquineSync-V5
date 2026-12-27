@@ -60,7 +60,7 @@ async function openFromDashboard() {
       <Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} />
     </Routes>
   </MemoryRouter>);
-  fireEvent.click(screen.getByRole("link", { name: "View my horses" }));
+  fireEvent.click(screen.getByRole("link", { name: "View My Horses" }));
   fireEvent.click(await screen.findByRole("link", { name: "Juniper" }));
   await screen.findByTestId("owner-care-ledger");
 }

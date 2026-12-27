@@ -118,7 +118,9 @@ test("a plan sold only on the six-month cycle resumes on it", async () => {
   serve({ tier_code: "advanced_barn", name: "Advanced", has_six_month: true, six_month_price_cents: 99900 }, "canceled",
     "advanced_barn");
   render(view());
-  expect(await screen.findByTestId("subscription-resume-advanced_barn-six_month")).toBeEnabled();
+  const resume = await screen.findByTestId("subscription-resume-advanced_barn-six_month");
+  expect(resume).toBeEnabled();
+  expect(resume).toHaveTextContent("Resume Six-Month");
   expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
 });
 
@@ -136,16 +138,16 @@ test("an expired checkout's card says the checkout expired and offers a new one,
   serve(SOLD, "incomplete_expired");
   render(view());
   const card = await screen.findByTestId("subscription-resume-card");
-  expect(card).toHaveTextContent("Your checkout expired");
+  expect(card).toHaveTextContent("Your Checkout Expired");
   expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
     "Your checkout for the Individual Horse Owner plan expired before it was paid, so no plan started. "
     + "Pick a cycle to start a new checkout for the same plan, or choose another plan below.");
   expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();          // "below" is there to choose from
   expect(card.textContent).not.toMatch(/resume|membership|Checkout expired\./i);
   const monthly = screen.getByTestId("subscription-resume-individual_owner-monthly");
-  expect(monthly).toHaveTextContent("Start monthly");
+  expect(monthly).toHaveTextContent("Start Monthly");
   expect(monthly).toHaveAttribute("title", "Start a new checkout on the monthly cycle");
-  expect(screen.getByTestId("subscription-resume-individual_owner-annual")).toHaveTextContent("Start annual");
+  expect(screen.getByTestId("subscription-resume-individual_owner-annual")).toHaveTextContent("Start Annual");
 });
 
 test("an expired checkout for a plan that sells no cycle offers no cycle to pick", async () => {
@@ -168,9 +170,9 @@ test.each(["canceled", "unpaid"])("a %s plan's card keeps its words: it had a pl
   serve(SOLD, status);
   render(view());
   const card = await screen.findByTestId("subscription-resume-card");
-  expect(card).toHaveTextContent("Resume your membership");
+  expect(card).toHaveTextContent("Resume Your Membership");
   expect(card).toHaveTextContent("Pick a cycle below to restart with the same tier");
   const monthly = screen.getByTestId("subscription-resume-individual_owner-monthly");
-  expect(monthly).toHaveTextContent("Resume monthly");
+  expect(monthly).toHaveTextContent("Resume Monthly");
   expect(monthly).toHaveAttribute("title", "Resume on the monthly cycle");
 });

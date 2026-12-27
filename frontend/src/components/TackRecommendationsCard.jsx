@@ -78,7 +78,7 @@ export function TrainerTackCard({ horseId }) {
 
   return (
     <Card hover={false} className="mt-4" data-testid="trainer-tack">
-      <div className="label-eyebrow-muted mb-1">Owners' tack</div>
+      <div className="label-eyebrow-muted mb-1">Owners' Tack</div>
       <div className="text-sm text-equine-inkMuted mb-3">What this horse's owners have recorded, so you can check what training needs. Read only.</div>
       {view === undefined && <div className="text-sm text-equine-inkMuted" role="status">Loading…</div>}
       {view && view.owners.length === 0 && <div className="text-sm text-equine-inkMuted">No owner you can reach has recorded tack.</div>}
@@ -107,7 +107,7 @@ export function TrainerTackCard({ horseId }) {
             onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))} />
           <input className="input sm:col-span-2" value={form.url} maxLength={500} placeholder="https:// shop link (optional)" aria-label="Purchase link"
             onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))} />
-          <button type="button" className="btn-primary" disabled={busy || !form.item.trim()} onClick={send} data-testid="trainer-tack-send">Send recommendation</button>
+          <button type="button" className="btn-primary" disabled={busy || !form.item.trim()} onClick={send} data-testid="trainer-tack-send">Send Recommendation</button>
         </div>
       )}
     </Card>
@@ -154,7 +154,7 @@ export function MyTackRecommendations() {
 
   return (
     <Card hover={false} className="mt-4" data-testid="my-tack-recommendations">
-      <div className="label-eyebrow-muted mb-1">Tack recommendations</div>
+      <div className="label-eyebrow-muted mb-1">Tack Recommendations</div>
       <ul className="space-y-3">
         {rows.map((r) => (
           <li key={r.id} className="text-sm" data-testid={`tack-rec-${r.id}`}>
@@ -167,8 +167,8 @@ export function MyTackRecommendations() {
             <OutsideLink url={r.purchase_url} site={r.purchase_site} />
             {r.status === "open" && !caps.read_only && (
               <div className="flex gap-2 mt-1">
-                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => decide(r, "bought")}>I bought it</button>
-                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => decide(r, "not_needed")}>Not needed</button>
+                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => decide(r, "bought")}>I Bought It</button>
+                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => decide(r, "not_needed")}>Not Needed</button>
               </div>
             )}
           </li>

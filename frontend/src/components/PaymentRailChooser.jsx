@@ -73,7 +73,7 @@ export default function PaymentRailChooser({ id, pricing, rails, sellerLabel = "
       )}</> : <p role="status">Payment options are unavailable. Contact the issuer before trying to pay.</p>}
       <div className="flex gap-2">
         <button type="button" disabled={busy || !rail} onClick={() => { if (!busy && rail) onConfirm(rail); }} className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" data-testid={`rail-continue-${id}`}>
-          {busy ? "Opening checkout…" : "Continue to payment"}
+          {busy ? "Opening Checkout…" : "Continue to Payment"}
         </button>
         {onCancel && <button type="button" onClick={onCancel} className="btn-secondary text-sm !py-2 !px-3">Cancel</button>}
       </div>

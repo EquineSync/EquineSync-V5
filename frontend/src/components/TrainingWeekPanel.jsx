@@ -29,6 +29,9 @@ function Session({ item, date, canOpenWork, onSelect }) {
         {item.trainer_name && ` · ${item.trainer_name}`}{canOpenWork && item.attendance && ` · ${words(item.attendance)}`}</>;
     case "training_log":
       return <>Training log{item.discipline && ` · ${item.discipline}`}{item.trainer_name && ` · ${item.trainer_name}`}</>;
+    case "ride_entry":
+      // FF-13-R002 C2: a ride its rider added from their own device. Never its rider, as on the training log.
+      return <>A ride{Number.isInteger(item.duration_min) && item.duration_min > 0 && ` · ${item.duration_min} min`}</>;
     case "other_trainer_session":
       return <>Another trainer’s session</>;
     default:
@@ -85,7 +88,8 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage, 
   }, [currentVisit, visitId]);
   const load = useCallback(async (requestedWeek = weekOf) => {
     const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-week`,
-      requestedWeek === null ? requestConfig : { ...requestConfig, params: { week_of: requestedWeek } });
+      // FF-13-R002 C2: this screen shows rider-added rides, so it asks for them.
+      { ...requestConfig, params: requestedWeek === null ? { rides: "shown" } : { week_of: requestedWeek, rides: "shown" } });
     if (data?.horse?.id !== horseId || (requestedWeek !== null && data.week_of !== requestedWeek)) throw new Error("Invalid week");
     const dates = Array.from({ length: 7 }, (_, i) => weekDate(data.week_of, i));
     if (!Array.isArray(data.days) || !data.days.length ||

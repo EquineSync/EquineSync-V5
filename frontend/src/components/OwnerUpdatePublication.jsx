@@ -78,7 +78,7 @@ export function PublicationConfirm({ shown, verb, busy, onConfirm, onCancel, tes
       <div className="flex gap-2 mt-2">
         <button type="button" onClick={onConfirm} disabled={busy} data-testid={`${testid}-confirm`}
           className="btn-primary !py-1.5 !px-3 text-sm disabled:opacity-40">
-          {verb === "approve" ? "Approve and publish exactly this" : "Publish exactly this"}
+          {verb === "approve" ? "Approve and Publish Exactly This" : "Publish Exactly This"}
         </button>
         <button type="button" onClick={onCancel} disabled={busy} data-testid={`${testid}-cancel`}
           className="text-sm text-equine-inkMuted disabled:opacity-40">Cancel</button>

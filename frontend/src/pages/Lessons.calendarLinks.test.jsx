@@ -38,7 +38,7 @@ function setUser(role = "trainer") {
 function openPage() { return render(<MemoryRouter><Lessons /></MemoryRouter>); }
 async function panel() {
   const chooser = await screen.findByRole("region", { name: "Calendar import" });
-  const link = within(chooser).queryByRole("button", { name: "Private link" });
+  const link = within(chooser).queryByRole("button", { name: "Private Link" });
   if (link) fireEvent.click(link);
   return screen.findByRole("region", { name: "Private calendar links" });
 }
@@ -72,7 +72,7 @@ test.each([Object.assign(new Error(), { response: { status: 404 } }), { connecti
   "the Lessons screen hides the importer unless its gated endpoint offers connections", async unavailable => {
     listing = unavailable;
     openPage();
-    fireEvent.click(await screen.findByRole("button", { name: "Private link" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Private Link" }));
     await waitFor(() => expect(api.get).toHaveBeenCalledWith(path, expect.any(Object)));
     await act(async () => {});
     expect(screen.queryByRole("region", { name: "Private calendar links" })).toBeNull();
@@ -87,11 +87,11 @@ test("management chooses a trainer and saves the masked link only in the request
   const field = screen.getByLabelText("Private calendar link");
   expect(field.type).toBe("password");
   expect(field.closest("[data-sentry-block]")).toBeTruthy();
-  expect(button("Save link")).toBeDisabled();
+  expect(button("Save Link")).toBeDisabled();
   fireEvent.change(field, { target: { value: secret } });
-  expect(button("Save link")).toBeDisabled();
+  expect(button("Save Link")).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Trainer for this calendar"), { target: { value: "trainer" } });
-  fireEvent.click(button("Save link"));
+  fireEvent.click(button("Save Link"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(path, { trainer_user_id: "trainer", url: secret }, expect.any(Object)));
   expect(field).toHaveValue("");
   expect(await screen.findByText(/Tess Manager/)).toBeInTheDocument();
@@ -114,14 +114,14 @@ test("a manager can retry a failed trainer roster while existing links remain us
   openPage();
   await panel();
   fireEvent.change(screen.getByLabelText("Private calendar link"), { target: { value: secret } });
-  expect(button("Save link")).toBeDisabled();
-  for (const control of ["Preview", "Replace link", "Disconnect"]) expect(button(control)).toBeEnabled();
+  expect(button("Save Link")).toBeDisabled();
+  for (const control of ["Preview", "Replace Link", "Disconnect"]) expect(button(control)).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: /retry.*trainer/i }));
   const picker = screen.getByLabelText("Trainer for this calendar");
   await within(picker).findByRole("option", { name: "Taylor Trainer" });
   fireEvent.change(picker, { target: { value: "trainer" } });
   fireEvent.change(screen.getByLabelText("Private calendar link"), { target: { value: secret } });
-  expect(button("Save link")).toBeEnabled();
+  expect(button("Save Link")).toBeEnabled();
   expect(button("Preview")).toBeEnabled();
   expect(api.get.mock.calls.filter(([url]) => url === "/calendar-import/trainer-options")).toHaveLength(2);
 });
@@ -149,7 +149,7 @@ test.each(["file", "link"])("a stale manager target refreshes only the authorize
   openPage();
   if (!file) await panel();
   const label = file ? "Trainer for this file" : "Trainer for this calendar";
-  const submit = () => button(file ? "Preview file" : "Save link");
+  const submit = () => button(file ? "Preview File" : "Save Link");
   const enterLink = (value = secret) => fireEvent.change(screen.getByLabelText("Private calendar link"), { target: { value } });
   const chooseFile = text => fireEvent.change(screen.getByLabelText("Calendar file (.ics)"), {
     target: { files: [new File([text], "ordinary.ics")] },
@@ -179,7 +179,7 @@ test.each(["file", "link"])("a stale manager target refreshes only the authorize
   await waitFor(() => expect(gets(options)).toBe(2));
   if (!file) {
     await waitFor(() => expect(button("Preview")).toBeEnabled());
-    expect(button("Replace link")).toBeEnabled();
+    expect(button("Replace Link")).toBeEnabled();
     expect(button("Disconnect")).toBeEnabled();
   }
   await act(async () => finishRoster({ data: { trainers: [replacement] } }));
@@ -187,7 +187,7 @@ test.each(["file", "link"])("a stale manager target refreshes only the authorize
   expect(screen.getByLabelText(label)).toHaveValue("");
   if (!file) {
     await waitFor(() => expect(button("Preview")).toBeEnabled());
-    expect(button("Replace link")).toBeEnabled();
+    expect(button("Replace Link")).toBeEnabled();
     enterLink();
   }
   expect(submit()).toBeDisabled();
@@ -214,19 +214,19 @@ test.each(["save", "replace", "disconnect"])("confirmed %s is reflected across a
   await panel();
   if (action === "disconnect") {
     fireEvent.click(button("Disconnect"));
-    fireEvent.click(button("Confirm disconnect"));
+    fireEvent.click(button("Confirm Disconnect"));
   } else {
-    if (action === "replace") fireEvent.click(button("Replace link"));
+    if (action === "replace") fireEvent.click(button("Replace Link"));
     fireEvent.change(screen.getByLabelText(isSave ? "Private calendar link" : "Replacement calendar link"),
       { target: { value: secret } });
-    fireEvent.click(button(isSave ? "Save link" : "Save replacement"));
+    fireEvent.click(button(isSave ? "Save Link" : "Save Replacement"));
   }
   expect(method).toHaveBeenCalledTimes(1);
   const switchAwayAndBack = () => {
     if (button("File").disabled) return; // Blocking switches during a mutation is also valid.
     fireEvent.click(button("File"));
     expect(screen.getByLabelText("Calendar file (.ics)")).toBeInTheDocument();
-    fireEvent.click(button("Private link"));
+    fireEvent.click(button("Private Link"));
   };
   if (action !== "replace") {
     switchAwayAndBack();
@@ -255,10 +255,10 @@ test("a target may disconnect another supplier's link but cannot preview or repl
   openPage(); const area = within(await panel());
   expect(area.getByText(/Tess Manager/)).toBeInTheDocument();
   expect(area.queryByRole("button", { name: "Preview" })).toBeNull();
-  expect(area.queryByRole("button", { name: "Replace link" })).toBeNull();
+  expect(area.queryByRole("button", { name: "Replace Link" })).toBeNull();
   fireEvent.click(area.getByRole("button", { name: "Disconnect" }));
   expect(api.delete).not.toHaveBeenCalled();
-  fireEvent.click(area.getByRole("button", { name: "Confirm disconnect" }));
+  fireEvent.click(area.getByRole("button", { name: "Confirm Disconnect" }));
   await waitFor(() => expect(api.delete).toHaveBeenCalledWith(path + "/connection-1", expect.any(Object)));
   await waitFor(() => expect(area.queryByText(/Tess Manager/)).toBeNull());
 });
@@ -273,7 +273,7 @@ test("a barn owner can remove a listed link without a save form or use controls"
   expect(area.queryByRole("button", { name: "Preview" })).toBeNull();
   api.delete.mockImplementation(async () => { listing.connections = []; return { data: {} }; });
   fireEvent.click(area.getByRole("button", { name: "Disconnect" }));
-  fireEvent.click(area.getByRole("button", { name: "Confirm disconnect" }));
+  fireEvent.click(area.getByRole("button", { name: "Confirm Disconnect" }));
   expect(await screen.findByText("Calendar link disconnected.")).toBeInTheDocument();
 });
 
@@ -295,7 +295,7 @@ test("after rollback a fresh Lessons screen can disconnect just one of two same-
   expect(screen.queryByText(/Tess Manager|Lesson with Avery|Last fetch succeeded/)).toBeNull();
   fireEvent.click(within(secondChoice).getByRole("button", { name: "Disconnect" }));
   expect(api.delete).not.toHaveBeenCalled();
-  fireEvent.click(button("Confirm disconnect"));
+  fireEvent.click(button("Confirm Disconnect"));
 
   await waitFor(() => expect(screen.queryByRole("group", { name: /connection-2/ })).toBeNull());
   expect(screen.getByRole("group", { name: /connection-1/ })).toBeInTheDocument();
@@ -324,8 +324,8 @@ test.each([
   if (outcome === "recovered") removable = [retained];
 
   openPage();
-  const chooserName = "Saved calendar connections";
-  const retryName = "Retry connection list";
+  const chooserName = "Saved Calendar Connections";
+  const retryName = "Retry Connection List";
   const chooser = await screen.findByRole("region", { name: chooserName });
   const retry = within(chooser).getByRole("button", { name: retryName });
   expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
@@ -336,8 +336,8 @@ test.each([
     fireEvent.change(screen.getByLabelText("Calendar file (.ics)"), {
       target: { files: [new File([ics], "lessons.ics")] },
     });
-    await waitFor(() => expect(button("Preview file")).toBeEnabled());
-    fireEvent.click(button("Preview file"));
+    await waitFor(() => expect(button("Preview File")).toBeEnabled());
+    fireEvent.click(button("Preview File"));
     expect(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" })).toBeInTheDocument();
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledWith("/calendar-import/preview", { ics, trainer_user_id: "trainer" }, expect.any(Object));
@@ -385,7 +385,7 @@ test("the retained chooser hides stale choices when removal authority changes be
   });
   openPage();
   fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
-  fireEvent.click(button("Confirm disconnect"));
+  fireEvent.click(button("Confirm Disconnect"));
   expect(await screen.findByText(/no longer available|could not (?:be )?(?:disconnect|remove)/i)).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByRole("group", { name: /connection-1/ })).toBeNull());
   expect(api.delete).toHaveBeenCalledWith(path + "/" + retained.id, expect.any(Object));
@@ -404,7 +404,7 @@ test.each([
   api.delete.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   const { rerender } = openPage();
   fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
-  fireEvent.click(button("Confirm disconnect"));
+  fireEvent.click(button("Confirm Disconnect"));
   await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(1));
 
   useAuth.mockReturnValue({ user });
@@ -429,11 +429,11 @@ test("preview fetches on click; confirm sends only explicitly selected importabl
   fireEvent.click(button("Preview"));
   await screen.findByText("Lesson with Avery");
   expect(api.post).toHaveBeenCalledWith(path + "/connection-1/preview", {}, expect.any(Object));
-  expect(button("Confirm import")).toBeDisabled();
+  expect(button("Confirm Import")).toBeDisabled();
   expect(screen.queryByRole("checkbox", { name: "Import Already here" })).toBeNull();
   fireEvent.change(screen.getByLabelText("Horse for Training ride"), { target: { value: "h1" } });
   fireEvent.click(screen.getByRole("checkbox", { name: "Import Training ride" }));
-  fireEvent.click(button("Confirm import"));
+  fireEvent.click(button("Confirm Import"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(path + "/connection-1/commit",
     { receipt: "signed-receipt", rows: [{ key: "ev02", horse_id: "h1", reviewed_match: { rider_id: null, horse_id: null, start: null } }] }, expect.any(Object)));
   expect(await screen.findByText(/1 imported/)).toBeInTheDocument();
@@ -445,19 +445,19 @@ test("a changed feed clears its receipt and selected rows and asks for another p
   openPage(); await panel();
   fireEvent.click(button("Preview"));
   fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
-  fireEvent.click(button("Confirm import"));
+  fireEvent.click(button("Confirm Import"));
   expect(await screen.findByText(/preview again/i)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Confirm Import" })).toBeNull();
   expect(document.body).not.toHaveTextContent("fictional-marker");
 });
 
 test("a failed replacement clears the credential and renders only safe errors and retry instructions", async () => {
   api.put.mockRejectedValue({ response: { status: 429, data: { detail: secret } }, message: secret });
   openPage(); await panel();
-  fireEvent.click(button("Replace link"));
+  fireEvent.click(button("Replace Link"));
   const field = screen.getByLabelText("Replacement calendar link");
   fireEvent.change(field, { target: { value: secret } });
-  fireEvent.click(button("Save replacement"));
+  fireEvent.click(button("Save Replacement"));
   expect(await screen.findByText(/try again later/i)).toBeInTheDocument();
   expect(api.put).toHaveBeenCalledWith(path + "/connection-1", { url: secret }, expect.any(Object));
   expect(screen.getByLabelText("Replacement calendar link")).toHaveValue("");
@@ -476,7 +476,7 @@ test("a preview returned after switching barns cannot appear in the next workspa
   expect(await screen.findByText(/New barn supplier/)).toBeInTheDocument();
   await act(async () => resolvePreview({ data: { participant_options: participantOptions, receipt: "old", rows: [row] } }));
   expect(screen.queryByText("Lesson with Avery")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Confirm Import" })).toBeNull();
 });
 
 test("a partial import pairs same-title results with the reviewed date, time and offset by event key", async () => {
@@ -492,7 +492,7 @@ test("a partial import pairs same-title results with the reviewed date, time and
   openPage(); await panel();
   fireEvent.click(button("Preview"));
   for (const pick of await screen.findAllByRole("checkbox", { name: "Import Lesson with Avery" })) fireEvent.click(pick);
-  fireEvent.click(button("Confirm import"));
+  fireEvent.click(button("Confirm Import"));
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === path)).toHaveLength(3));
   expect(screen.queryByRole("list", { name: "Import results" })).toBeNull();
   expect(screen.queryByText(/Lesson with Avery|2026-11-01|\d+ imported/)).toBeNull();
@@ -513,7 +513,7 @@ test("only a supplier with a fresh preview receipt can confirm an import", async
   openPage(); await panel();
   fireEvent.click(button("Preview"));
   expect(await screen.findByText(/preview could not be confirmed/i)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Confirm Import" })).toBeNull();
 });
 
 
@@ -526,7 +526,7 @@ test("a refresh that no longer grants use withholds even a successfully fetched 
   fireEvent.click(button("Preview"));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Preview" })).toBeNull());
   expect(screen.queryByText("Lesson with Avery")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Confirm Import" })).toBeNull();
 });
 
 test("a disabled calendar importer renders neither source and makes no connection-list request", async () => {
@@ -545,14 +545,14 @@ test.each([{}, { disconnect_only: true }])("file import uses the existing C1/C2 
     .mockResolvedValueOnce({ data: { results: [{ key: row.key, status: "created" }] } });
   openPage();
   const field = await screen.findByLabelText("Calendar file (.ics)");
-  expect(screen.queryByRole("button", { name: "Private link" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Private Link" })).toBeNull();
   expect(screen.queryByLabelText("Private calendar link")).toBeNull();
-  expect(button("Preview file")).toBeDisabled();
+  expect(button("Preview File")).toBeDisabled();
   fireEvent.change(field, { target: { files: [new File([ics], "lessons.ics", { type: "text/calendar" })] } });
-  fireEvent.click(button("Preview file"));
+  fireEvent.click(button("Preview File"));
   fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
   expect(api.post).toHaveBeenCalledWith("/calendar-import/preview", { ics, trainer_user_id: "trainer" }, expect.any(Object));
-  fireEvent.click(button("Confirm import"));
+  fireEvent.click(button("Confirm Import"));
   expect(await screen.findByText(/1 imported/)).toBeInTheDocument();
   expect(api.post).toHaveBeenCalledWith("/calendar-import/commit", { ics, trainer_user_id: "trainer", rows: [{ key: row.key, rider_id: "r1", horse_id: null, reviewed_match: { rider_id: "r1", horse_id: null, start: row.start } }] }, expect.any(Object));
   expect(api.get.mock.calls.some(([url]) => url === path)).toBe(false);
@@ -563,28 +563,28 @@ test("changing the selected file discards the prior preview and its row selectio
   api.post.mockResolvedValue({ data: { participant_options: participantOptions, rows: [row] } });
   openPage(); const input = await screen.findByLabelText("Calendar file (.ics)");
   fireEvent.change(input, { target: { files: [new File(["calendar"], "first.ics")] } });
-  fireEvent.click(button("Preview file"));
+  fireEvent.click(button("Preview File"));
   fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
   fireEvent.change(input, { target: { files: [new File([other], "next.ics")] } });
-  expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Confirm Import" })).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
-test("management must choose the file's trainer; switching to Private link discards the file review", async () => {
+test("management must choose the file's trainer; switching to Private Link discards the file review", async () => {
   setUser("barn_manager");
   api.post.mockResolvedValue({ data: { participant_options: participantOptions, rows: [row] } });
   openPage(); const input = await screen.findByLabelText("Calendar file (.ics)");
   fireEvent.change(input, { target: { files: [new File(["calendar"], "lesson.ics")] } });
-  expect(button("Preview file")).toBeDisabled();
+  expect(button("Preview File")).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Trainer for this file"), { target: { value: "trainer" } });
-  fireEvent.click(button("Preview file"));
+  fireEvent.click(button("Preview File"));
   await screen.findByRole("checkbox", { name: "Import Lesson with Avery" });
-  fireEvent.click(button("Private link"));
+  fireEvent.click(button("Private Link"));
   await screen.findByLabelText("Private calendar link");
   expect(screen.queryByText("Lesson with Avery")).toBeNull();
   fireEvent.click(button("File"));
   expect(screen.getByLabelText("Calendar file (.ics)").files).toHaveLength(0);
-  expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Confirm Import" })).toBeNull();
 });
 
 test.each(["file", "link"])("a %s preview allows switching sources and cannot restore its event details", async source => {
@@ -594,13 +594,13 @@ test.each(["file", "link"])("a %s preview allows switching sources and cannot re
   openPage();
   if (file) {
     fireEvent.change(await screen.findByLabelText("Calendar file (.ics)"), { target: { files: [new File(["calendar"], "lesson.ics")] } });
-    fireEvent.click(button("Preview file"));
+    fireEvent.click(button("Preview File"));
   } else {
     await panel();
     fireEvent.click(button("Preview"));
   }
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
-  fireEvent.click(button(file ? "Private link" : "File"));
+  fireEvent.click(button(file ? "Private Link" : "File"));
   await screen.findByLabelText(file ? "Private calendar link" : "Calendar file (.ics)");
   await act(async () => finish({ data: { participant_options: participantOptions, receipt: "signed", rows: [row] } }));
   expect(screen.queryByText("Lesson with Avery")).toBeNull();
@@ -626,13 +626,13 @@ test("a calendar file over 5 MB is refused before opening the file or sending it
     Object.defineProperty(file, "size", { value: 5000001 });
     fireEvent.change(field, { target: { files: [file] } });
     expect(await screen.findByText(/5 MB or less/)).toBeInTheDocument();
-    expect(button("Preview file")).toBeDisabled();
+    expect(button("Preview File")).toBeDisabled();
     expect(reader).not.toHaveBeenCalled();
     expect(api.post).not.toHaveBeenCalled();
     const withinLimit = new File(["valid fixture"], "within.ics");
     Object.defineProperty(withinLimit, "size", { value: 5000000 });
     fireEvent.change(field, { target: { files: [withinLimit] } });
-    expect(button("Preview file")).toBeEnabled();
+    expect(button("Preview File")).toBeEnabled();
     expect(screen.queryByText(/5 MB or less/)).toBeNull();
   } finally {
     reader.mockRestore();
@@ -647,16 +647,16 @@ test.each(["file", "link"])("a pending %s confirmation keeps a completion signal
   openPage();
   if (file) {
     fireEvent.change(await screen.findByLabelText("Calendar file (.ics)"), { target: { files: [new File(["calendar"], "session.ics")] } });
-    fireEvent.click(button("Preview file"));
+    fireEvent.click(button("Preview File"));
   } else {
     await panel();
     fireEvent.click(button("Preview"));
   }
   fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
-  fireEvent.click(button("Confirm import"));
+  fireEvent.click(button("Confirm Import"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   const loads = api.get.mock.calls.filter(([url]) => url === "/lessons").length;
-  const otherSource = file ? "Private link" : "File";
+  const otherSource = file ? "Private Link" : "File";
   const otherField = file ? "Private calendar link" : "Calendar file (.ics)";
   const stays = button(otherSource).disabled;
   if (!stays) {
@@ -700,7 +700,7 @@ test("the selected row contains its reviewed auto-match and time separately from
   fireEvent.change(screen.getByLabelText("Lesson horse for Lesson with Avery (optional)"), { target: { value: "" } });
   fireEvent.change(screen.getByLabelText("Rider for Lesson with Avery"), { target: { value: "r2" } });
   for (const title of ["Comet workout", "Barn lesson"]) fireEvent.click(screen.getByRole("checkbox", { name: "Import " + title }));
-  fireEvent.click(button("Confirm import"));
+  fireEvent.click(button("Confirm Import"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(path + "/connection-1/commit", { receipt: "signed", rows: [
     { key: row.key, rider_id: "r2", horse_id: null, reviewed_match: { rider_id: "r1", horse_id: "h1", start: row.start } },
     { key: "training", horse_id: "h1", reviewed_match: { rider_id: null, horse_id: "h1", start: row.start } },
@@ -714,11 +714,11 @@ test.each(["file", "link"])("a failed %s confirmation refreshes possible partial
   openPage();
   if (source === "file") {
     fireEvent.change(await screen.findByLabelText("Calendar file (.ics)"), { target: { files: [new File(["test"], "a.ics")] } });
-    fireEvent.click(button("Preview file"));
+    fireEvent.click(button("Preview File"));
   } else { await panel(); fireEvent.click(button("Preview")); }
   fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
   const loads = api.get.mock.calls.filter(([url]) => url === "/lessons").length;
-  fireEvent.click(button("Confirm import"));
+  fireEvent.click(button("Confirm Import"));
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/lessons")).toHaveLength(loads + 1));
 });
 
@@ -733,7 +733,7 @@ test("a completed private confirmation with only a skipped row gives neutral fee
   openPage(); await panel();
   fireEvent.click(button("Preview"));
   fireEvent.click(await screen.findByRole("checkbox", { name: `Import ${row.title}` }));
-  fireEvent.click(button("Confirm import"));
+  fireEvent.click(button("Confirm Import"));
   await waitFor(() => expect(button("File")).toBeEnabled());
   expect(screen.queryByRole("button", { name: "Preview" })).toBeNull();
 
@@ -763,7 +763,7 @@ test.each([
   await panel();
   fireEvent.click(button("Preview"));
   fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
-  fireEvent.click(button("Confirm import"));
+  fireEvent.click(button("Confirm Import"));
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === path)).toHaveLength(3));
   const guidance = await screen.findByText(partialGuidance);
   expect(guidance).toHaveTextContent("Lessons");
@@ -774,7 +774,7 @@ test.each([
   fireEvent.click(button("File"));
   expect(await screen.findByLabelText("Calendar file (.ics)")).toBeInTheDocument();
   expect(screen.getByText(partialGuidance)).toBeInTheDocument();
-  fireEvent.click(button("Private link"));
+  fireEvent.click(button("Private Link"));
   expect(screen.getByText(partialGuidance)).toBeInTheDocument();
 
   useAuth.mockReturnValue({ user });
@@ -790,9 +790,9 @@ test.each(["file", "link"])("a failed %s confirmation from the old barn cannot r
   const { rerender } = openPage();
   if (source === "file") {
     fireEvent.change(await screen.findByLabelText("Calendar file (.ics)"), { target: { files: [new File(["test"], "a.ics")] } });
-    fireEvent.click(button("Preview file"));
+    fireEvent.click(button("Preview File"));
   } else { await panel(); fireEvent.click(button("Preview")); }
-  fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" })); fireEvent.click(button("Confirm import"));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" })); fireEvent.click(button("Confirm Import"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   useAuth.mockReturnValue({ user: { id: "trainer", role: "trainer", barn_id: "new" } });
   rerender(<MemoryRouter><Lessons /></MemoryRouter>);
@@ -809,17 +809,17 @@ test("a temporary list failure keeps a safe action status and a metadata-only re
     listing = Object.assign(new Error(secret), { response: { status: 503 } });
     return { data: own };
   });
-  openPage(); await panel(); fireEvent.click(button("Replace link"));
+  openPage(); await panel(); fireEvent.click(button("Replace Link"));
   fireEvent.change(screen.getByLabelText("Replacement calendar link"), { target: { value: secret } });
-  fireEvent.click(button("Save replacement"));
-  expect(await screen.findByRole("button", { name: "Retry connection list" })).toBeInTheDocument();
+  fireEvent.click(button("Save Replacement"));
+  expect(await screen.findByRole("button", { name: "Retry Connection List" })).toBeInTheDocument();
   expect(screen.getByText("Calendar link saved.")).toBeInTheDocument();
   expect(screen.queryByLabelText("Private calendar link")).toBeNull();
   expect(screen.queryByText(/Tess Manager/)).toBeNull();
   expect(document.body).not.toHaveTextContent("fictional-marker");
   listing = Object.assign(new Error(secret), { response: { status: 403 } });
-  fireEvent.click(button("Retry connection list"));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry connection list" })).toBeNull());
+  fireEvent.click(button("Retry Connection List"));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry Connection List" })).toBeNull());
   expect(screen.queryByRole("region", { name: "Private calendar links" })).toBeNull();
   expect(screen.queryByText("Calendar link saved.")).toBeNull();
   expect(api.put).toHaveBeenCalledTimes(1);
@@ -835,17 +835,17 @@ test("recovering the connection list restores only a still-authorized supplier's
   openPage(); await panel(); fireEvent.click(button("Preview"));
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === path)).toHaveLength(2));
   expect(screen.queryByText("Lesson with Avery")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Confirm Import" })).toBeNull();
   await act(async () => rejectRefresh({ response: { status: 502 } }));
-  await screen.findByRole("button", { name: "Retry connection list" });
+  await screen.findByRole("button", { name: "Retry Connection List" });
   expect(screen.queryByText("Lesson with Avery")).toBeNull();
   listing = { can_supply: true, connections: [own] };
-  fireEvent.click(button("Retry connection list"));
+  fireEvent.click(button("Retry Connection List"));
   expect(await screen.findByText("Lesson with Avery")).toBeInTheDocument();
   fireEvent.click(button("File"));
   await panel();
   expect(screen.queryByText("Lesson with Avery")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Confirm Import" })).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
@@ -860,16 +860,16 @@ test("a temporary list failure after commit shows only counts until authority fo
   openPage(); await panel(); fireEvent.click(button("Preview"));
   const selection = await screen.findByRole("checkbox", { name: "Import Lesson with Avery" });
   await waitFor(() => expect(selection).toBeEnabled());
-  fireEvent.click(selection); fireEvent.click(button("Confirm import"));
+  fireEvent.click(selection); fireEvent.click(button("Confirm Import"));
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === path)).toHaveLength(3));
   expect(screen.queryByRole("list", { name: "Import results" })).toBeNull();
   expect(screen.queryByText(/Lesson with Avery/)).toBeNull();
   await act(async () => rejectRefresh({ response: { status: 500 } }));
-  await screen.findByRole("button", { name: "Retry connection list" });
+  await screen.findByRole("button", { name: "Retry Connection List" });
   expect(screen.getByText(/1 imported/)).toBeInTheDocument();
   expect(screen.queryByText(/Lesson with Avery/)).toBeNull();
   listing = { can_supply: true, connections: [{ ...own, can_use: false }] };
-  fireEvent.click(button("Retry connection list"));
+  fireEvent.click(button("Retry Connection List"));
   await screen.findByRole("button", { name: "Disconnect" });
   expect(screen.queryByRole("list", { name: "Import results" })).toBeNull();
   expect(screen.queryByText(/Lesson with Avery|2026-11-23|\d+ imported/)).toBeNull();
@@ -882,7 +882,7 @@ test("switching to File clears an authorized private import result", async () =>
   const selection = await screen.findByRole("checkbox", { name: "Import Lesson with Avery" });
   await waitFor(() => expect(selection).toBeEnabled());
   fireEvent.click(selection);
-  fireEvent.click(button("Confirm import"));
+  fireEvent.click(button("Confirm Import"));
   const result = await screen.findByRole("list", { name: "Import results" });
   expect(result).toHaveTextContent("Lesson with Avery");
   await waitFor(() => expect(button("File")).toBeEnabled());

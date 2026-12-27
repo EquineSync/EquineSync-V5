@@ -47,7 +47,7 @@ test("no adjustment type is preselected, and nothing can be recorded until one i
   expect(await screen.findByLabelText("Adjustment type")).toHaveValue("");
   expect(screen.queryByLabelText("Payment method")).toBeNull();
   expect(confirm()).toBeDisabled();
-  expect(form().getByRole("button", { name: "Record adjustment" })).toBeDisabled();
+  expect(form().getByRole("button", { name: "Record Adjustment" })).toBeDisabled();
   fireEvent.submit(screen.getByLabelText("Adjustment type").closest("form"));
   expect(mockSetError).toHaveBeenCalledWith("Choose the adjustment type.");
   expect(previews).toEqual([]);
@@ -66,7 +66,7 @@ test("a chosen credit shows what it records, that no money moves, and the balanc
   await userEvent.type(form().getByLabelText("Evidence reference"), "credit-memo-7");
   await userEvent.type(form().getByLabelText("Reason"), "Agreed goodwill credit");
   await userEvent.click(confirm());
-  await userEvent.click(form().getByRole("button", { name: "Record adjustment" }));
+  await userEvent.click(form().getByRole("button", { name: "Record Adjustment" }));
   expect(mockExecute).toHaveBeenCalledWith("adjust", expect.objectContaining({ target_id: "inv",
     payload: expect.objectContaining({ kind: "credit", amount_cents: 2500, preview_token: "token-2500", confirmed: true }) }));
 });
@@ -145,10 +145,10 @@ test("a ledger-less invoice saves its historical reconciliation with its own con
   expect(await screen.findByRole("alert")).toHaveTextContent("needs explicit source reconciliation");
   expect(confirm()).toBeDisabled();  // a single adjustment still needs its preview
   await userEvent.click(screen.getByText("Reconcile historical allocations"));
-  await userEvent.click(screen.getByRole("button", { name: "Add to historical allocations" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add to Historical Allocations" }));
   const legacy = screen.getByLabelText("I reviewed these historical allocations and their exact supporting records.");
   await userEvent.click(legacy);
-  await userEvent.click(screen.getByRole("button", { name: "Save reviewed historical ledger" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save Reviewed Historical Ledger" }));
   expect(mockExecute).toHaveBeenCalledWith("reconcile_legacy", expect.objectContaining({ target_id: "inv",
     payload: expect.objectContaining({ entries: [expect.objectContaining({ kind: "external_payment", amount_cents: 10000 })], confirmed: true }) }));
 });
@@ -203,7 +203,7 @@ test("a reversal picks the entry recorded in error, takes its whole amount, and 
   await userEvent.type(form().getByLabelText("Evidence reference"), "wrong-invoice-note");
   await userEvent.type(form().getByLabelText("Reason"), "Recorded against the wrong invoice");
   await userEvent.click(confirm());
-  await userEvent.click(form().getByRole("button", { name: "Record adjustment" }));
+  await userEvent.click(form().getByRole("button", { name: "Record Adjustment" }));
   expect(mockExecute).toHaveBeenCalledWith("adjust", expect.objectContaining({ payload: expect.objectContaining({
     kind: "reversal", amount_cents: 4000, related_entry_id: "pay-1", preview_token: "token-rev", confirmed: true }) }));
 });

@@ -88,7 +88,7 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
     <div data-testid="invoice-payment-return-page">
       <PageHeader eyebrow="Billing" title={title} subtitle={error ? "Invoice status is unavailable." : headline(row, paid)} />
       <Card>
-        {error && <div role="alert"><p>We could not load the current invoice status. Try again before taking another payment action.</p><button className="btn-secondary mt-3" onClick={() => setTries((n) => n + 1)}>Try again</button></div>}
+        {error && <div role="alert"><p>We could not load the current invoice status. Try again before taking another payment action.</p><button className="btn-secondary mt-3" onClick={() => setTries((n) => n + 1)}>Try Again</button></div>}
         {!error && row === undefined && <div className="text-sm text-equine-inkMuted">Loading…</div>}
         {row === null && <div className="text-sm text-equine-inkMuted" data-testid="invoice-payment-missing">We could not find this invoice on your account.</div>}
         {row && (
@@ -149,7 +149,7 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
             )}
           </div>
         )}
-        {row && <button className="btn-secondary mt-4 mr-4" onClick={() => setTries((n) => n + 1)}>Refresh status</button>}
+        {row && <button className="btn-secondary mt-4 mr-4" onClick={() => setTries((n) => n + 1)}>Refresh Status</button>}
         <Link to="/my-bills" className="inline-flex items-center gap-2 mt-4 text-sm text-equine-navy" data-testid="invoice-payment-back">
           Back to My Bills <ArrowRight className="w-4 h-4" />
         </Link>

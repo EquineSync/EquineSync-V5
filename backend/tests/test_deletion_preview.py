@@ -296,9 +296,12 @@ def test_the_periods_said_are_the_periods_the_code_keeps():
     # The agreement to the Terms is on the users row, which no pass removes; the clean-up test below reads the field.
     agreed = _line("kept", "If you agreed to the Terms of Service")
     assert agreed.endswith("kept for at least seven years.")
+    # So is the permission for the AI assistant, on the same row (test_assistant_permission.py runs the clean-up on it).
+    allowed = _line("kept", "If you allowed the AI assistant")
+    assert allowed.endswith("Kept for at least seven years.")
     for section in DELETION_PREVIEW:
         for line in section["items"]:
-            if line not in (audit, checks, reviews, agreed):
+            if line not in (audit, checks, reviews, agreed, allowed):
                 assert not any(word in line for word in ("days", "year", "month")), line
     # The legal page's unbuilt promises never appear here (lead, 12 Nov 2026).
     text = " ".join(item for s in DELETION_PREVIEW for item in s["items"])

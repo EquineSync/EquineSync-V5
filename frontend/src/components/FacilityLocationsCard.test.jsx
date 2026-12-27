@@ -38,7 +38,7 @@ test("a status change sends the version read and the reason", async () => {
   fireEvent.change(screen.getByLabelText("Location"), { target: { value: "a1" } });
   fireEvent.change(screen.getByLabelText("Status"), { target: { value: "active" } });
   fireEvent.change(screen.getByLabelText("Why"), { target: { value: "Latch fixed" } });
-  fireEvent.click(screen.getByText("Change status"));
+  fireEvent.click(screen.getByText("Change Status"));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/facility-locations/a1", { version: 2, status: "active", reason: "Latch fixed" }));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("A1 is active. 3 staff told."));
 });

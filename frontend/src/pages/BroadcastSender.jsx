@@ -189,7 +189,7 @@ function Compose({ people, peopleById, onSent }) {
             {saved.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
           </select>
           <p className="text-sm mt-1">{count(savedChoice.reviewed_count, "person", "people")} when you last reviewed it, on {fmtDate(savedChoice.reviewed_at)}.</p>
-          <button type="button" className="underline min-h-11" disabled={busy} onClick={archive}>Remove this saved audience</button>
+          <button type="button" className="underline min-h-11" disabled={busy} onClick={archive}>Remove This Saved Audience</button>
         </div>
       )}
       {choice === "named" && (
@@ -209,12 +209,12 @@ function Compose({ people, peopleById, onSent }) {
         </div>
       )}
       <button type="button" className="btn-primary min-h-11 mt-3" disabled={busy || !chosen}
-        onClick={() => run(reviewAudience, "This audience could not be reviewed. Try again.")}>Review audience</button>
+        onClick={() => run(reviewAudience, "This audience could not be reviewed. Try again.")}>Review Audience</button>
       {review && <ReviewPanel review={review} peopleById={peopleById} />}
       {needsAccepting && (
         <div className="mt-3">
           <p className="text-sm">This audience changed since you last reviewed it. Accept it to send.</p>
-          <button type="button" className="btn-primary min-h-11 mt-2" disabled={busy} onClick={accept}>Accept this audience</button>
+          <button type="button" className="btn-primary min-h-11 mt-2" disabled={busy} onClick={accept}>Accept This Audience</button>
         </div>
       )}
       {review && !savedChoice && (
@@ -222,7 +222,7 @@ function Compose({ people, peopleById, onSent }) {
           <label className="block text-sm font-semibold" htmlFor="broadcast-save-name">Save this audience (optional)</label>
           <input id="broadcast-save-name" className="input-field w-full mt-1" maxLength={MAX_NAME} value={saveName} onChange={e => setSaveName(e.target.value)} />
           <p className="text-sm mt-1">It is rebuilt each time you use it, so you always review who it reaches now.</p>
-          <button type="button" className="underline min-h-11" disabled={busy || !saveName.trim()} onClick={save}>Save audience</button>
+          <button type="button" className="underline min-h-11" disabled={busy || !saveName.trim()} onClick={save}>Save Audience</button>
         </div>
       )}
       <label className="block text-sm font-semibold mt-4" htmlFor="broadcast-subject">Subject</label>
@@ -233,7 +233,7 @@ function Compose({ people, peopleById, onSent }) {
       {review && review.count === 0 && <p className="text-sm mt-2">No one is in this audience.</p>}
       {error && <p role="alert" className="text-sm mt-2">{error}</p>}
       {notice && <p role="status" className="text-sm mt-2">{notice}</p>}
-      <button type="button" className="btn-primary min-h-11 mt-3" disabled={busy || !ready} onClick={send}>{busy ? "Working" : "Send broadcast"}</button>
+      <button type="button" className="btn-primary min-h-11 mt-3" disabled={busy || !ready} onClick={send}>{busy ? "Working" : "Send Broadcast"}</button>
     </Card>
   );
 }

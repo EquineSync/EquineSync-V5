@@ -85,7 +85,7 @@ export default function StaffScheduling() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="staff-scheduling-add">
-              <Plus className="w-4 h-4" /> Add shift
+              <Plus className="w-4 h-4" /> Add Shift
             </button>
           </div>
         }
@@ -96,7 +96,7 @@ export default function StaffScheduling() {
 
       <div className="grid grid-cols-3 gap-4 mb-6">
         {Object.entries(stats).map(([state, count]) => (
-          <div key={state} className="rounded-lg border border-equine-hairline bg-white/70 p-4">
+          <div key={state} className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-4">
             <div className="label-eyebrow-muted mb-2 capitalize">{state}</div>
             <div className="font-display text-4xl text-equine-ink leading-none">{count}</div>
           </div>
@@ -116,10 +116,10 @@ export default function StaffScheduling() {
       ) : records.length === 0 ? (
         <Empty>
           <CalendarClock strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No shifts scheduled</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No shifts scheduled</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add a staff shift with area coverage and handoff notes.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="staff-scheduling-empty-add">
-            <Plus className="w-4 h-4" /> Add first shift
+            <Plus className="w-4 h-4" /> Add First Shift
           </button>
         </Empty>
       ) : (
@@ -160,13 +160,13 @@ export default function StaffScheduling() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add staff shift"
+        title="Add Staff Shift"
         eyebrow="Staff"
         fields={addFields}
         endpoint="/feature-modules/staff-scheduling/records"
         initialValues={{ shift_start: new Date().toISOString().slice(0, 16) }}
         transform={(form) => ({ data: { ...form, staff_name: staffNameById(staff, form.staff_user_id) } })}
-        submitLabel="Save shift"
+        submitLabel="Save Shift"
         testidPrefix="staff-scheduling-add"
         onCreated={load}
       />

@@ -18,7 +18,7 @@ test("a rider with no age saves a date of birth and the account is re-read", asy
   useAuth.mockReturnValue({ user: { id: "u1", role: "rider", needs_birthdate: true }, refreshMe });
   api.post.mockResolvedValue({ data: { ok: true, minor_status: "adult" } });
   render(<RiderBirthdatePrompt />);
-  expect(screen.getByTestId("rider-birthdate-prompt")).toHaveTextContent("Add your date of birth");
+  expect(screen.getByTestId("rider-birthdate-prompt")).toHaveTextContent("Add Your Date of Birth");
   fireEvent.change(screen.getByTestId("rider-birthdate-input"), { target: { value: "1990-05-06" } });
   fireEvent.click(screen.getByTestId("rider-birthdate-save"));
   await waitFor(() => expect(refreshMe).toHaveBeenCalled());

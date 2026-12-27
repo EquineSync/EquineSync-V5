@@ -35,11 +35,11 @@ test("refresh retains a placement draft, its exact retry key and the confirmed r
   api.post.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce({data: {state: "approved"}});
   const page = <MemoryRouter><BarnLocations /></MemoryRouter>;
   const view = render(page);
-  await screen.findByText("Save placement");
+  await screen.findByText("Save Placement");
   for (const [label, value] of [["Horse", "h"], ["Location", "p"], ["Start with time zone", "2026-12-08T07:00:00Z"], ["End with time zone", "2026-12-08T12:00:00Z"]]) {
     fireEvent.change(screen.getByLabelText(label), {target: {value}});
   }
-  fireEvent.click(screen.getByText("Save placement"));
+  fireEvent.click(screen.getByText("Save Placement"));
   expect(await screen.findByText(/Save unconfirmed/)).toBeInTheDocument();
   let finish;
   api.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -50,9 +50,9 @@ test("refresh retains a placement draft, its exact retry key and the confirmed r
   fireEvent.click(screen.getByTestId("barn-locations-refresh"));
   expect(await screen.findByRole("alert")).toHaveTextContent("Refresh failed");
   expect(screen.getByLabelText("Horse")).toHaveValue("h");
-  fireEvent.click(screen.getByText("Save placement"));
+  fireEvent.click(screen.getByText("Save Placement"));
   await screen.findByText("Placement approved.");
-  await waitFor(() => expect(screen.getByText("Save placement")).toBeEnabled());
+  await waitFor(() => expect(screen.getByText("Save Placement")).toBeEnabled());
   expect(api.post.mock.calls[0]).toEqual(api.post.mock.calls[1]);
   expect(api.post.mock.calls[0][1].request_id).toEqual(expect.any(String));
   mockUser.id = "o2";
@@ -63,5 +63,5 @@ test("refresh retains a placement draft, its exact retry key and the confirmed r
   api.get.mockRejectedValueOnce({response: {status: 403, data: {detail: "Access changed"}}});
   fireEvent.click(screen.getByTestId("barn-locations-refresh"));
   await screen.findByText("Access changed");
-  expect(screen.queryByText("Save placement")).toBeNull();
+  expect(screen.queryByText("Save Placement")).toBeNull();
 });

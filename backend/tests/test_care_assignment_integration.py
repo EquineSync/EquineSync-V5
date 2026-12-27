@@ -48,7 +48,8 @@ def admit_synthetic(b, e, *, policy=True):
         expected=plan['expected_postimage']
         assert staged==expected
         if 'records' in expected:
-            for collection,row in expected['records']:
+            for op,collection,*rows in expected['records']:
+                row=rows[-1]
                 actual=await db[collection].find_one({'_id':row['_id']},session=session)
                 if actual!=row:raise RuntimeError('actual staged postimage mismatch')
             result=expected['projection']
@@ -67,7 +68,7 @@ def admit_synthetic(b, e, *, policy=True):
         if e.change_attempt:session._server_session.transaction_id+=1
 
     async def persist(db, *, plan, decision, session):
-        expected=plan['expected_postimage']; proof=next(r for col,r in expected['records'] if col=='care_assignment_proofs')
+        expected=plan['expected_postimage']; proof=next(r[-1] for r in expected['records'] if r[1]=='care_assignment_proofs')
         ack=await db.care_assignment_proofs.update_one({'_id':proof['_id'],'authorization':None},
             {'$set':{'authorization':decision}},session=session)
         if ack.modified_count!=1:raise RuntimeError('authorization slot mismatch')
@@ -93,7 +94,7 @@ def test_same_session_atomic_record_inventory_and_buffered_commit_release(bundle
     e=environment(bundle);admit_synthetic(bundle,e);e.db.calls=[]
     pending=run(stage(bundle,e))
     assert type(pending) is bundle.identity._CareHandle
-    expected=['care_instruction_bindings','care_instruction_versions','care_instruction_selections','task_templates','tasks','tasks','tasks','task_events','task_events','task_events','care_assignment_proofs','audit_log']
+    expected=['care_instruction_bindings','care_instruction_versions','care_instruction_selections','task_templates','tasks','tasks','tasks','task_events','task_events','task_events','care_assignment_proofs','care_hay_owner_notices','audit_log']
     assert [c for c,op,_,s in e.db.calls if op=='insert']==expected
     assert all(s is e.session for c,op,q,s in e.db.calls)
     proof=e.db.care_assignment_proofs.rows[0]

@@ -1580,6 +1580,24 @@ def test_refund_plan_retains_the_fee_on_a_partial_refund_of_an_unused_package():
     assert "not refunded in full" in tbp.refund_disclosure(plan, "Ten lessons")
 
 
+def test_credits_the_trainer_removed_are_taken_out_never_counted_as_used():
+    # FF-14-R007 (b): the trainer removed 2 of 10 unused credits, then the other 8 are refunded. The amount is the
+    # same as for 8 credits refunded after 2 were used, but the fee is kept because the package wasn't refunded in
+    # full, not because a credit was used: none was.
+    plan = tbp.refund_plan(_paid_purchase(lesson_credits_remaining=8, removed_credits=2), 8)
+    assert plan["credits_consumed"] == 0 and plan["full_unused_package"] is False
+    assert plan["refund_cents"] == 12000 and plan["fee_retained_cents"] == 1050 and plan["fee_refunded_cents"] == 0
+    text = tbp.refund_disclosure(plan, "Ten lessons")
+    assert "retained because the package was not refunded in full" in text and "lesson credit was used" not in text
+
+
+def test_a_removal_never_makes_a_refund_held_at_expiry_a_full_unused_one():
+    # Every credit the buyer paid for can't come back once some were removed: the fee stays.
+    plan = tbp.refund_plan(_paid_purchase(lesson_credits_remaining=0, removed_credits=2, refund_due_credits=8), 8,
+                           source="refund_due")
+    assert plan["full_unused_package"] is False and plan["fee_retained_cents"] == 1050 and plan["credits_consumed"] == 0
+
+
 def test_partial_refund_capped_by_what_remains_paid_caps_the_reversal_too():
     # Earlier refunds from another path already returned most of the payment:
     # the trainer is never reversed more than the payer gets back.

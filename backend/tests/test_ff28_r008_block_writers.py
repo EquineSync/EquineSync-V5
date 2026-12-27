@@ -1197,7 +1197,7 @@ def _acts_on(response):
                 "authors": [(m["author"]["is_self"], m["author"].get("blocked")) for m in response["messages"]]}
     detail = response.get("detail")
     return {"code": detail.get("code") if isinstance(detail, dict) else detail,
-            "block": sorted(response.get("block") or {})}
+            "block": sorted(response.get("block") or {}), "provider": response.get("provider")}
 
 
 def test_the_thread_screens_fixture_is_what_the_routes_return(client, isolated_app_database, switched_on):
@@ -1213,6 +1213,20 @@ def test_the_thread_screens_fixture_is_what_the_routes_return(client, isolated_a
                         json={"conversation_id": "from-manager", "message_id": "from-manager"})
     assert staff.status_code == 409, staff.text
     captured["refused_staff"] = staff.json()
+    # A service provider's own message about the owner's horse (G-096, as core/provider_messaging.send_provider_message
+    # stores it): blocking its author answers provider: true, so the screen says the visit and invoice updates go on.
+    db.users.insert_one({"id": "vet", "barn_id": "other-barn", "role": "veterinarian", "full_name": "Val Vet",
+                         "email": "vet@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    from test_participant_inbox_reads import row
+    db.messages.insert_one(row("from-vet", "owner", from_user_id="vet", visibility="provider", provider_message=True,
+                               provider_user_id="vet", horse_id="h-vet", horse_name="Comet",
+                               participant_user_ids=["owner", "vet"]))
+    provider = client.post("/api/contact-blocks", headers=owner,
+                           json={"conversation_id": "from-vet", "message_id": "from-vet"})
+    assert provider.status_code == 200, provider.text
+    captured["blocked_provider"] = provider.json()
+    assert captured["blocked_provider"]["provider"] is True and "provider" not in captured["blocked"]
     if os.environ.get("UPDATE_CONTACT_BLOCK_THREAD_FIXTURE"):
         THREAD_FIXTURE.write_text(json.dumps(captured, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     recorded = json.loads(THREAD_FIXTURE.read_text(encoding="utf-8"))

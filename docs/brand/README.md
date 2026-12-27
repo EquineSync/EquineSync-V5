@@ -581,5 +581,8 @@ the ink. Those are estimates; the gate is the SVG measurement.
 | `icon_horse_frost.png` | `#2E3550` | `#F7F8FA` (11.34), `#B8AECF`@65% (3.37) | 3.37:1 |
 
 The light row fails, which is why the on-light files in the logo folder draw the circuit lines
-in `#6E5A99` (5.85:1 on white) instead. The app's own artwork changes only when its
-references move to the logo folder.
+in `#6E5A99` (5.85:1 on white) instead. Since 24 Dec 2026 the logo on light grounds, including
+the website header and footer, does the same with `icon_horse_purple.svg` (3.97:1 on the
+header's lavender `#D8D2E3`; the old lines were 1.25:1 there). The icon-only loading
+mark uses the `_square` files the same way. Inside the app each look has its own colour of both. `icon_horse_dark.png` stays
+as the trace's source and the faint picture behind the account pages.

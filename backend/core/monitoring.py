@@ -110,10 +110,12 @@ _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_lead
 # decrypted file (#1888).
 # The website's lead form (FF-45-R004) carries a visitor's name, contact details and message, and loading the form
 # retries held leads, so both of its routes are here.
-# The AI assistant's chat (step 1c): its body is the person's question and the open chat's earlier turns.
+# The AI assistant's chat (step 1c): its body is the person's question and the open chat's earlier turns; a reported
+# answer's (step 1d, /api/assistant/chat/reports) is the conversation and the answer. Staff read those reports at
+# /api/admin/assistant, whose frames hold them.
 _NO_DATA_PATHS = ("/api/rider-health", "/api/account/export", "/api/shared-horse-document", "/api/recovery-drafts",
                   "/api/account/private-export", "/api/account/private-closure-export", "/api/recovery-files",
-                  "/api/public/leads", "/api/public/lead-form", "/api/assistant/chat")
+                  "/api/public/leads", "/api/public/lead-form", "/api/assistant/chat", "/api/admin/assistant")
 
 
 _PRIVATE_OAUTH_PATHS = ("/api/calendar-import/", "/api/calendar-sync/google/", "/api/auth/google/")

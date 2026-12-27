@@ -61,7 +61,7 @@ function PrivateInvoiceFiles({ selected, onChange, onStatus, disabled }) {
     {files.ready && unavailable && <p role="alert">A selected file is unavailable. Reopen its private recovery before saving this invoice.</p>}
     {files.files.some((file) => file.state !== "ready") && <button type="button" className="btn-secondary mt-2"
       disabled={disabled || !files.ready || files.busy || working || scope.locked}
-      onClick={() => files.sync().catch(() => {})}>Retry file upload</button>}
+      onClick={() => files.sync().catch(() => {})}>Retry File Upload</button>}
     {(error || files.error) && <p role="alert" className="mt-2 text-sm">{error || files.error}</p>}
     {files.files.length > selected.length && <p className="text-sm mt-2">Unchecked files remain private and are not included in this invoice.</p>}
   </section>;

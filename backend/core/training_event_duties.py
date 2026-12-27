@@ -21,6 +21,13 @@ Fees: only a reference to the agreed terms and its version are kept. Nothing
 here computes, charges or changes money; work fees follow the accepted terms
 through Finance. Care tasks stay with Care: duties are event checklist
 items, not Care tasks.
+
+The terms' text can name an amount, so a family reads it, and signs, by the
+rule for an event's money (``training_event_costs.payer_standing``): a
+rider's current guardian until the rider is an adult and has taken over their
+own billing, or an adult rider with no guardian for themselves. The family read
+says so for each of the reader's riders (``my_riders``), from the same checks
+the attendance write makes.
 """
 from __future__ import annotations
 
@@ -127,6 +134,22 @@ def covers(record: Dict[str, Any], agreement: Optional[Dict[str, Any]], section_
     return agreement.get("scope") == "whole_event" or section_key in (agreement.get("sections") or [])
 
 
+async def _standing(db, user, event_id: str) -> Dict[str, str]:
+    """For each of this family reader's riders: PAYS where they may read the work-fee terms and agree to attendance."""
+    from core.training_event_costs import payer_standing
+    return await payer_standing(db, user, event_id)
+
+
+async def _not_open(db, event, record, rider_id: str) -> Optional[HTTPException]:
+    """Why no attendance agreement can be recorded for this rider now, or None. The write raises it; the read's
+    ``may_sign`` answers from it, so the two never disagree."""
+    if not await _placed(db, event, rider_id):
+        return HTTPException(422, "Only a rider with an entered or waitlisted place can agree to attend.")
+    if record["attendance_rule"] == "none":
+        return _te()._changed("attendance_not_asked", "This event does not ask for attendance.")
+    return None
+
+
 async def _placed(db, event, rider_id: str) -> bool:
     """A rider with an entered or waitlisted place (not interest or a pending request)."""
     te = _te()
@@ -193,11 +216,33 @@ async def duties_view(db, user, event_id: str) -> Dict[str, Any]:
             if assignee.get("rider_id") in own:
                 mine.append({"section": section["title"], "id": item["id"], "label": item["label"], "status": item["status"],
                              "rider_id": assignee["rider_id"]})
+    # The attendance write refuses a withdrawal while the rider holds a duty in any section, switched off or not. An
+    # outcome is never undone and a duty that has one can't be unassigned, so a recorded duty keeps the agreement.
+    blocked: Dict[str, str] = {}
+    for section in record["sections"]:
+        for item in section["items"]:
+            rid = (item.get("assignee") or {}).get("rider_id")
+            if rid in own:
+                if item["status"] != OPEN:
+                    blocked[rid] = "recorded_duty"
+                else:
+                    blocked.setdefault(rid, "assigned_duty")
+    from core.training_event_costs import NEEDS_OWN_BILLING, PAYS
+    standing = await _standing(db, user, event["id"])
+    signs_for = {rid for rid, how in standing.items() if how == PAYS}
+    terms = record.get("fee_terms")
     return {"event_id": record["event_id"], "version": record["version"], "attendance_rule": record["attendance_rule"],
-            "fee_terms": record.get("fee_terms"),
+            # Withheld, not absent: a reader who may not read the terms is told there are some.
+            "fee_terms": terms if signs_for else None, "fee_terms_withheld": bool(terms) and not signs_for,
+            "my_riders": {rid: {"may_read_fee_terms": rid in signs_for,
+                                "may_sign": rid in signs_for and await _not_open(db, event, record, rid) is None,
+                                "needs_own_billing": standing.get(rid) == NEEDS_OWN_BILLING}
+                          for rid in sorted(own)},
             "sections": [{"key": s["key"], "title": s["title"]} for s in record["sections"] if s["enabled"]],
-            "my_agreements": {rid: a for rid, a in (record.get("agreements") or {}).items() if rid in own},
-            "my_duties": mine}
+            # Which terms version an agreement was for is the terms' business: only their readers get it.
+            "my_agreements": {rid: a if rid in signs_for else {k: v for k, v in a.items() if k != "fee_terms_version"}
+                              for rid, a in (record.get("agreements") or {}).items() if rid in own},
+            "withdrawal_blocked": blocked, "my_duties": mine}
 
 
 async def _duty_step(db, user, event_id: str, body: Dict[str, Any], op: str, decide, *, staff_only: bool = True) -> Dict[str, Any]:
@@ -282,22 +327,21 @@ async def record_agreement(db, user, event_id: str, body: Dict[str, Any]) -> Dic
         if not staff:
             if rider_id not in await te._own_rider_ids(db, user):
                 raise HTTPException(404, "Rider not found")
-            from core import training_event_guardians as guardians
-            rider = await te._rider(db, user, rider_id)
-            student = await guardians.student_for_rider(db, user, rider)
-            if guardians.band(student) != guardians.MINOR_STATUS_ADULT and \
-                    await guardians.relation(db, user, rider, student, event["id"]) != guardians.GUARDIAN:
-                raise HTTPException(403, "A guardian agrees to attendance and work-fee terms for a rider under 18.")
+            from core.training_event_costs import NEEDS_OWN_BILLING, PAYS
+            how = (await _standing(db, user, event["id"])).get(rider_id)
+            if how != PAYS:
+                raise HTTPException(403, "A guardian agrees for a rider until the rider is an adult and has taken over their own billing."
+                                    + (" Ask your barn to send you a billing responsibility. You accept it on My Bills."
+                                       if how == NEEDS_OWN_BILLING else ""))
         agreements = dict(record.get("agreements") or {})
         if scope == "withdrawn":
             if any((i.get("assignee") or {}).get("rider_id") == rider_id for s in record["sections"] for i in s["items"]):
                 raise te._changed("agreement_in_use", "This rider has assigned duties. Unassign them before withdrawing the agreement.")
             agreements.pop(rider_id, None)
             return {"agreements": agreements}
-        if not await _placed(db, event, rider_id):
-            raise HTTPException(422, "Only a rider with an entered or waitlisted place can agree to attend.")
-        if record["attendance_rule"] == "none":
-            raise te._changed("attendance_not_asked", "This event does not ask for attendance.")
+        refused = await _not_open(db, event, record, rider_id)
+        if refused:
+            raise refused
         sections = body.get("sections") or []
         enabled = {s["key"] for s in record["sections"] if s["enabled"]}
         if scope == "sections" and (not isinstance(sections, list) or not sections
