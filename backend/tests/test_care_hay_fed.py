@@ -1549,6 +1549,56 @@ def test_the_sweep_takes_off_the_feeding_beside_one_given_when_that_stopped(clie
     assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.stands() == [GIVEN, FED]
 
 
+def test_the_sweep_gives_a_feeding_the_status_that_its_corrected_record_says(client, morning, monkeypatch):
+    """8:00 still reads as given, and its record now says that the horse refused it."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    recorded = morning.record(client, morning.eight)["completion"]["id"]
+
+    async def stops(*args):
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as patched:
+        patched.setattr(outcomes, "_settle_status", stops)
+        with pytest.raises(RuntimeError):
+            client.portal.call(_correcting(morning.eight, recorded, "refused"), *_connection(morning))
+    assert morning.stands()[1] == ("completed", None)
+    assert _swept(client, AFTER_EIGHT) == [] and morning.stands()[1] == ("skipped", None)
+
+
+def test_one_barn_that_cannot_be_read_stops_no_other(client, morning, monkeypatch):
+    """Whichever is read first. The sweep still says that it failed."""
+    eight_ = morning.db.tasks.find_one({"id": morning.eight})
+    morning.db.tasks.insert_one({**eight_, "_id": "elsewhere", "id": "elsewhere", "barn_id": "another-barn"})
+    read, barns = fed._may_have_stopped, []
+
+    async def reads(db, tenant_id, barn_id, feedings):
+        barns.append(barn_id)
+        if len(barns) == 1:
+            raise RuntimeError("it could not be read")
+        return await read(db, tenant_id, barn_id, feedings)
+    monkeypatch.setattr(fed, "_may_have_stopped", reads)
+    with pytest.raises(RuntimeError):
+        _swept(client, BEFORE_IT_CLOSED)
+    assert sorted(barns) == sorted([BARN, "another-barn"])
+
+
+def test_one_day_that_cannot_be_put_right_stops_no_other(client, morning, monkeypatch):
+    """The day before's feeding reads as given and no record says so. The sweep still says that it failed."""
+    _withdrawal_stopped(client, morning, monkeypatch, "before_its_day")
+    before = morning.at(seven(25))["id"]
+    morning.db.tasks.update_one({"id": before}, {"$set": {"status": "completed"}})
+    settle_once, tried = fed._settle_once, []
+
+    async def fails(db, scope, task_id, *rest):
+        tried.append(task_id)
+        if task_id == (before if tried[0] == before else morning.seven):   # the first of the two, whichever that is
+            raise RuntimeError("the day could not be put right")
+        return await settle_once(db, scope, task_id, *rest)
+    monkeypatch.setattr(fed, "_settle_once", fails)
+    with pytest.raises(RuntimeError):
+        _swept(client, BEFORE_IT_CLOSED)
+    assert {before, morning.seven} <= set(tried)
+
+
 @pytest.mark.parametrize("module, step", [(fed, "finish_stopped"), (notices, "ask_again")], ids=["stopped", "reviews"])
 def test_a_failed_read_of_every_barns_hay_stops_no_miss(client, morning, monkeypatch, module, step):
     """Both go before the rest of the sweep, which still says that it failed."""

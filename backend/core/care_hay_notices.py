@@ -161,7 +161,8 @@ async def _ask_staff(db, row: Mapping[str, Any], horse: Optional[Mapping[str, An
 
 async def _ask_in_order(db, row: Mapping[str, Any], horse: Optional[Mapping[str, Any]]) -> str:
     """Ask about this horse's earlier saves whose review is still owed, then about this one, and say how this one's
-    stands: what staff are asked about last is the horse's current version."""
+    stands: what staff are asked about last is the horse's current version. An earlier one that fails again never holds
+    this one back, which may be urgent."""
     owed = await db[OWED].find({"barn_id": row["barn_id"], "horse_id": row["horse_id"], "review": "owed",
                                 "created_at": {"$lt": row["created_at"]}}).sort("created_at", 1).to_list(None)
     for earlier in owed:
