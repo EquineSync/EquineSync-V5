@@ -1,0 +1,123 @@
+{
+ "head": "ab2660b23202157101634b522ee1eb996654a6f3",
+ "tests": {
+  "signed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_testimonial_consent_audit_subject.py",
+   "name": "test_the_person_signing_is_named_on_the_signed_row"
+  },
+  "minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_testimonial_consent_audit_subject.py",
+   "name": "test_a_minor_and_their_guardian_each_write_a_signed_row_naming_the_minor"
+  },
+  "declined": {
+   "runner": "pytest",
+   "file": "backend/tests/test_testimonial_consent_audit_subject.py",
+   "name": "test_a_decline_names_the_person"
+  },
+  "revoked": {
+   "runner": "pytest",
+   "file": "backend/tests/test_testimonial_consent_audit_subject.py",
+   "name": "test_a_revocation_by_the_person_or_a_guardian_names_the_person_it_is_about"
+  },
+  "staff": {
+   "runner": "pytest",
+   "file": "backend/tests/test_testimonial_consent_audit_subject.py",
+   "name": "test_staff_rows_still_name_the_person"
+  }
+ },
+ "controls": [
+  {
+   "id": "S1-server-comment",
+   "what": "control: a comment",
+   "file": "backend/routes/testimonial_consents.py",
+   "old": "class ReasonIn(BaseModel):\n",
+   "new": "class ReasonIn(BaseModel):  # a comment and nothing else\n",
+   "test": "signed",
+   "expect": "passed"
+  },
+  {
+   "id": "S2-server-syntax",
+   "what": "control: a syntax break at module level, in a module the test file imports at collection",
+   "file": "backend/routes/testimonial_consents.py",
+   "old": "class ReasonIn(BaseModel):\n",
+   "new": ")\nclass ReasonIn(BaseModel):\n",
+   "test": "signed",
+   "expect": "not run"
+  },
+  {
+   "id": "S3-server-real",
+   "what": "control: a real fault (the subject is never read from the record)",
+   "file": "backend/routes/testimonial_consents.py",
+   "old": "        if subject is None:\n",
+   "new": "        if False:\n",
+   "test": "signed",
+   "expect": "caught"
+  },
+  {
+   "id": "S5-server-broken-import",
+   "what": "control: an import that does not exist, in a module the test file imports at collection",
+   "file": "backend/routes/testimonial_consents.py",
+   "old": "from core import audit\n",
+   "new": "from core import audit\nimport _equinesync_no_such_module\n",
+   "test": "signed",
+   "expect": "not run"
+  },
+  {
+   "id": "S6-server-real-import",
+   "what": "control: an import that exists",
+   "file": "backend/routes/testimonial_consents.py",
+   "old": "from core import audit\n",
+   "new": "from core import audit\nimport string  # unused\n",
+   "test": "signed",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "A1-never-looked-up",
+   "what": "the subject is never read from the record: a decline names no one",
+   "file": "backend/routes/testimonial_consents.py",
+   "old": "        if subject is None:\n",
+   "new": "        if False:\n",
+   "test": "declined"
+  },
+  {
+   "id": "A2-wrong-field",
+   "what": "the record's other id is read: a revocation names no one",
+   "file": "backend/routes/testimonial_consents.py",
+   "old": "{\"_id\": 0, \"subject_user_id\": 1}",
+   "new": "{\"_id\": 0, \"requested_by\": 1}",
+   "test": "revoked"
+  },
+  {
+   "id": "A3-view-only",
+   "what": "the row is built from the party view again",
+   "file": "backend/routes/testimonial_consents.py",
+   "old": "                           metadata={\"subject_user_id\": subject, \"status\": row.get(\"status\")})\n",
+   "new": "                           metadata={\"subject_user_id\": row.get(\"subject_user_id\"), \"status\": row.get(\"status\")})\n",
+   "test": "minor"
+  },
+  {
+   "id": "A4-wrong-record",
+   "what": "the record is looked up by the actor's id, not the consent's",
+   "file": "backend/routes/testimonial_consents.py",
+   "old": "            stored = await db[tc.COLLECTION].find_one({\"id\": row[\"id\"]}, ",
+   "new": "            stored = await db[tc.COLLECTION].find_one({\"id\": user[\"id\"]}, ",
+   "test": "signed"
+  },
+  {
+   "id": "A5-actor-as-subject",
+   "what": "the actor is named as the subject: a guardian names themselves",
+   "file": "backend/routes/testimonial_consents.py",
+   "old": "            subject = (stored or {}).get(\"subject_user_id\")\n",
+   "new": "            subject = user[\"id\"]\n",
+   "test": "minor"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_testimonial_consent_audit_subject.py"
+ ],
+ "jest_files": []
+}
