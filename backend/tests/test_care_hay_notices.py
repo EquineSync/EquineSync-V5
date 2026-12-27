@@ -13,6 +13,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from core import care_hay_notices as notices  # noqa: E402
+from core import care_instruction_reviews as reviews  # noqa: E402
 from core import care_instruction_versions as w1  # noqa: E402
 from core import care_item_instructions as ci  # noqa: E402
 from core import minor_communication  # noqa: E402
@@ -62,12 +63,12 @@ def _setup(monkeypatch, *, owners=("owner-1",), minors=None, speaks=None, fail=(
     return db, sent
 
 
-def _owe(db, actor=LEAD, *, version=VERSION, before=None, starts=None, name="Lee Lead"):
+def _owe(db, actor=LEAD, *, version=VERSION, before=None, starts=None, name="Lee Lead", **plan):
     """The row a save writes inside its own transaction, then the sender's check of that save."""
     if not db[notices.OWED].rows:
         _, _, row = w1.owed_notice(
             {"receipt_id": SAVE, "barn_id": BARN, "horse_id": "horse-1", "version_id": version,
-             "before_version_id": before, "effective_from": starts or _at(days=1)},
+             "before_version_id": before, "effective_from": starts or _at(days=1), **plan},
             actor_id=actor["id"], actor_name=name, staged_at=_at(days=-9))
         db.seed(notices.OWED, [row])
     return asyncio.run(notices.settle(db, barn_id=BARN, receipt_id=SAVE))
@@ -259,6 +260,106 @@ def test_the_person_who_set_it_is_not_told_and_another_barn_owes_nothing(monkeyp
     row = _owe(db, actor={"id": "owner-1"})
     assert row["state"] == "written" and row["told"] == [] and sent == []
     assert asyncio.run(notices.settle(db, barn_id="other-barn", receipt_id=SAVE)) is None
+
+
+# ---------------------------------------------------------------- the staff's review of it (FF-08-R005)
+
+def _asks(monkeypatch, *, on=True, fails=False):
+    """What staff are asked to review, as core/care_instruction_reviews is called."""
+    asked = []
+
+    async def record_once(db_, **change):
+        if fails:
+            raise RuntimeError("the review could not be written")
+        asked.append(change)
+    monkeypatch.setenv(reviews.ENV, "true" if on else "false")
+    monkeypatch.setattr(reviews, "record_once", record_once)
+    return asked
+
+
+def _review(db):
+    return db[notices.OWED].rows[0].get("review")
+
+
+@pytest.mark.parametrize("plan, urgent, reason", [
+    ({}, False, None), ({"urgent": False, "reason": "Losing weight"}, False, "Losing weight"),
+    ({"urgent": True, "reason": "Colic"}, True, "Colic")], ids=["a_new_one", "a_change", "an_urgent_change"])
+def test_staff_are_asked_once_to_review_what_was_saved(monkeypatch, plan, urgent, reason):
+    db, sent = _setup(monkeypatch)
+    asked = _asks(monkeypatch)
+    _owe(db, **plan)
+    [one] = asked
+    assert (one["horse"]["id"], one["actor"]) == ("horse-1", {"id": LEAD["id"], "full_name": "Lee Lead"})
+    assert (one["source"], one["source_id"], one["paths"]) == ("hay_instruction", SAVE, ["hay.morning"])
+    assert (one["urgent"], one["reason"]) == (urgent, reason)
+    assert _review(db) == "written" and len(sent) == 1
+    _owe(db)
+    asyncio.run(notices.settle_for_horse(db, barn_id=BARN, horse_id="horse-1"))
+    assert len(asked) == 1 and len(sent) == 1
+
+
+def test_an_end_asks_about_the_meal_whose_hay_ended(monkeypatch):
+    db, _ = _setup(monkeypatch)
+    asked = _asks(monkeypatch)
+    _owe(db, version=None, before=VERSION, urgent=True, reason="Sold")
+    assert [(a["paths"], a["urgent"]) for a in asked] == [(["hay.morning"], True)]
+
+
+def test_with_reviews_off_nobody_is_asked_then_or_once_they_are_on(monkeypatch):
+    db, sent = _setup(monkeypatch)
+    asked = _asks(monkeypatch, on=False)
+    _owe(db, urgent=True, reason="Colic")
+    assert asked == [] and _review(db) == "not_asked" and len(sent) == 1
+    asked = _asks(monkeypatch)
+    asyncio.run(notices.settle_for_horse(db, barn_id=BARN, horse_id="horse-1"))
+    assert asked == [] and _review(db) == "not_asked"
+
+
+def test_a_review_not_written_holds_back_no_notice_and_is_asked_for_at_the_next_read(monkeypatch):
+    db, sent = _setup(monkeypatch)
+    _asks(monkeypatch, fails=True)
+    row = _owe(db, urgent=True, reason="Colic")
+    assert (row["state"], row["review"], _review(db)) == ("written", "owed", "owed") and len(sent) == 1
+    asked = _asks(monkeypatch)
+    _read(db)
+    assert len(asked) == 1 and _review(db) == "written" and len(sent) == 1
+
+
+def test_a_notice_not_written_holds_back_no_review_and_never_asks_again(monkeypatch):
+    db, _ = _setup(monkeypatch, fail={"owner-1"})
+    asked = _asks(monkeypatch)
+    assert _owe(db)["state"] == "owed" and _review(db) == "written"
+    asyncio.run(notices.settle_for_horse(db, barn_id=BARN, horse_id="horse-1"))
+    assert len(asked) == 1
+
+
+def test_staff_are_asked_though_the_notice_cannot_say_what_changed(monkeypatch):
+    db, sent = _setup(monkeypatch)
+    asked = _asks(monkeypatch)
+    with pytest.raises(w1.CareAssignmentHeld):
+        _owe(db, version="gone", before=VERSION, urgent=True, reason="Colic")
+    assert [a["paths"] for a in asked] == [["hay.morning"]] and sent == [] and _review(db) == "written"
+
+
+@pytest.mark.parametrize("horse", [{"barn_id": "other-barn"}, {"moved_at": _at(days=-2)}], ids=["left", "left_and_back"])
+def test_staff_are_not_asked_about_a_stay_that_is_over(monkeypatch, horse):
+    db, _ = _setup(monkeypatch)
+    asked = _asks(monkeypatch)
+    db.horses.rows[0].update(horse)
+    _owe(db, urgent=True, reason="Colic")
+    assert asked == [] and _review(db) == "not_asked"
+
+
+def test_the_earlier_save_is_asked_about_first(monkeypatch):
+    """The horse's current version is then the later one's."""
+    db, _ = _setup(monkeypatch)
+    _asks(monkeypatch, fails=True)
+    _owe(db)
+    first = db[notices.OWED].rows[0]
+    db[notices.OWED].rows.insert(0, {**first, "_id": "receipt-2", "id": "receipt-2", "created_at": _at(days=-8)})
+    asked = _asks(monkeypatch)
+    asyncio.run(notices.settle_for_horse(db, barn_id=BARN, horse_id="horse-1"))
+    assert [a["source_id"] for a in asked] == [SAVE, "receipt-2"]
 
 
 @pytest.mark.parametrize("state", ["owed", "written"])

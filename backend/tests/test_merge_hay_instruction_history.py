@@ -453,6 +453,20 @@ def test_a_notice_owed_is_sent_before_a_merge_that_moves_the_history_too(client,
     assert db.care_hay_owner_notices.find_one({"version_id": "hv_1"})["state"] == "written"
 
 
+def test_a_staff_review_still_owed_is_asked_for_before_a_merge_that_would_leave_it_behind(client, isolated_app_database):
+    """Its notice is written, so nothing else would have it looked at again."""
+    db = isolated_app_database
+    _seed(db)
+    _saved_instruction(db)
+    _versioned_notice_only(db)
+    db.care_hay_owner_notices.update_one({}, {"$set": {"state": "written", "review": "owed", "urgent": True,
+                                                       "reason": "Colic", "actor_name": "Lee Lead"}})
+    preview = _preview(client)
+    assert preview["refused"] == [] and db.care_hay_owner_notices.find_one({})["review"] == "written"
+    asked = db.care_instruction_changes.find_one({"source": "hay_instruction"})
+    assert (asked["horse_id"], asked["source_id"], asked["urgent"], asked["reason"]) == ("h_dup", "rcpt_1", True, "Colic")
+
+
 def test_a_notice_still_owed_holds_a_merge_that_would_leave_it_behind(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
@@ -480,12 +494,12 @@ def test_a_notice_owed_since_the_merge_was_checked_still_holds_it(client, isolat
         found = await built(*args, **given)
         _saved_instruction(db)
         _versioned_notice_only(db)
+        monkeypatch.setattr(care_hay_notices, "settle_for_horse", sends)   # what is sent from here on
         return found
 
     async def sends(*args, **given):
         sent.append(given)
     monkeypatch.setattr(horse_merge_preview, "build", then_saved)
-    monkeypatch.setattr(care_hay_notices, "settle_for_horse", sends)
     made = client.post("/api/horses/h_main/merge", headers=_headers(),
                        json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
     assert made.status_code == 409, made.text

@@ -111,6 +111,7 @@ class HayChangeIn(BaseModel):
     feedings_digest: str = Field(pattern=r"^[0-9a-f]{64}$")   # what the preview said would happen to each feeding
     ends: bool
     reason: str = Field(min_length=1, max_length=REASON_MAX)
+    urgent: bool = False   # who feeds the horse must read it before they record a feeding as done (C65)
     effective_from: str
     zone: str
     as_of: str
@@ -462,7 +463,7 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
         "audit_id": w1._id("audit", key["_id"]), "binding_id": binding, "version_id": version_id,
         "before_version_id": before, "template_id": template["id"], "horse_id": data.horse_id,
         "meal_id": data.meal_id, "barn_id": barn_id, "tenant_id": w1.TENANT, "ends": data.ends,
-        "reason": data.reason.strip(), "horse_source_version": data.horse_source_version,
+        "reason": data.reason.strip(), "urgent": data.urgent, "horse_source_version": data.horse_source_version,
         "source": None if data.ends else {
             "barn_id": barn_id, "meal_id": data.meal_id, "content": content, "content_digest": w1._digest(content),
             "provenance": "reviewed_change", "replaces": before},
@@ -570,7 +571,8 @@ def change_records(plan: Dict[str, Any], digest: str, operation: Dict[str, Any],
                         user={"id": actor_id}, barn_id=plan["barn_id"], resource_type="horse",
                         resource_id=plan["horse_id"], metadata={
                             "receipt_id": plan["receipt_id"], "before_version_id": plan["before_version_id"],
-                            "version_id": plan["version_id"], "reason": plan["reason"], "planned_count": len(tasks),
+                            "version_id": plan["version_id"], "reason": plan["reason"], "urgent": plan["urgent"],
+                            "planned_count": len(tasks),
                             "updated_count": counts["update"], "cancelled_count": counts["cancel"],
                             "reopened_count": counts["reopen"]})
     entry.update(_id=plan["audit_id"], id=plan["audit_id"])

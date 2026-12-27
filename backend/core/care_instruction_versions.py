@@ -277,14 +277,16 @@ def proof_projection(plan, digest):
 
 
 def owed_notice(plan, *, actor_id, actor_name, staged_at):
-    """The owner-side notice a save owes, written with it (core/care_hay_notices sends it afterwards). Its key is the
-    save's receipt: an end owes one too, and saves no version."""
+    """What a save owes, written with it (core/care_hay_notices does it afterwards): the owner side's notice, and the
+    horse's staff's review of it (``review``), with the change's reason and urgent mark, which a new instruction has
+    none of. Its key is the save's receipt: an end owes them too, and saves no version."""
     receipt = plan["receipt_id"]
     return ("insert", OWED_NOTICES, {
         "_id": receipt, "id": receipt, "barn_id": plan["barn_id"], "horse_id": plan["horse_id"],
         "version_id": plan["version_id"], "before_version_id": plan.get("before_version_id"),
         "effective_from": plan["effective_from"], "actor_id": actor_id, "actor_name": actor_name, "state": "owed",
-        "tries": 0, "created_at": staged_at})
+        "tries": 0, "created_at": staged_at, "review": "owed", "urgent": plan.get("urgent", False),
+        "reason": plan.get("reason")})
 
 
 async def _insert_exact(db, collection, row, session):

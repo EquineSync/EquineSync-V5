@@ -1,5 +1,6 @@
-"""The horse's owner side is told of each hay instruction saved, changed or ended, once (FF-08-R003): who did it and
-when, and what the hay was and is now.
+"""What follows each hay instruction saved, changed or ended (FF-08-R003), each once: the horse's staff are asked to
+review it (FF-08-R005, core/care_instruction_reviews), and its owner side is told who did it and when, and what the hay
+was and is now.
 
 A save records the notice it owes (``OWED``, keyed by the save's own receipt, since an end saves no version) inside its
 transaction (``care_instruction_versions.owed_notice``, admitted by Identity's A1 policy), so a save whose answer was
@@ -7,6 +8,10 @@ lost still owes it; the sender's check then writes it. A notice that could not b
 on the sender's next check and whenever barn management or a trainer opens the horse's instructions. Nothing says the
 owner side was told until every notice is written, and nothing says it was read. The notice is not an approval: the
 instruction is in force whether or not it is written.
+
+The staff's review rides on the same row (``review``: "owed", "written", or "not_asked" when it asks nobody) and is
+finished apart from the notice: one that fails neither holds the other back nor repeats it. It goes first, since an
+urgent change keeps its workers from recording a feeding as done only once it is recorded.
 """
 from __future__ import annotations
 
@@ -125,17 +130,45 @@ def _words(row, horse, version, before) -> tuple:
     return title, f"{who(most)} {now(_short(hay, max(room, 1)))}"[:200]
 
 
+async def _ask_staff(db, row: Mapping[str, Any], horse: Optional[Mapping[str, Any]], version) -> str:
+    """Ask the horse's staff to review this save, once, and keep that it was done. Nobody is asked while reviews are
+    off, nor later about what was saved then; nor about a horse that has left this barn since, back again or not. A
+    failure leaves it owed and is logged, never raised: the save stands, and its notice is still to write."""
+    from core import care_instruction_reviews as reviews
+
+    try:
+        gone = not horse or bool(horse.get("moved_at")) and w1.utc(horse["moved_at"]) > w1.utc(row["created_at"])
+        asks = reviews.enabled() and not gone
+        if asks:
+            # Its own dots would read as a path's (section.field).
+            meal = (((version or {}).get("source") or {}).get("content", {}).get("meal") or "").replace(".", "").strip()
+            await reviews.record_once(
+                db, horse=horse, actor={"id": row["actor_id"], "full_name": row.get("actor_name")},
+                source="hay_instruction", source_id=row["_id"], paths=[f"hay.{meal}" if meal else "hay"],
+                reason=row.get("reason"), urgent=row["urgent"])
+        done = "written" if asks else "not_asked"
+        await db[OWED].update_one({"_id": row["_id"], "review": "owed"}, {"$set": {"review": done}})
+        return done
+    except Exception:
+        _log.exception("The staff review of hay save %s could not be written", row["_id"])
+        return "owed"
+
+
 async def settle(db, *, barn_id: str, receipt_id: str) -> Optional[Dict[str, Any]]:
-    """Write what this save still owes. Returns the owed row as it now stands, or None when it owes nothing."""
+    """Do what this save still owes. Returns the owed row as it now stands, or None when there is none."""
     row = await db[OWED].find_one({"_id": receipt_id, "barn_id": barn_id})
-    if not row or row.get("state") == "written":
+    if not row or row.get("state") == "written" and row.get("review") != "owed":
         return row
     ids = [row.get("version_id"), row.get("before_version_id")]
     version, before = [await db.care_instruction_versions.find_one({"id": i, "barn_id": barn_id}, {"_id": 0}) if i
                        else None for i in ids]
+    horse = await db.horses.find_one({"id": row["horse_id"], "barn_id": barn_id}, {"_id": 0})
+    if row.get("review") == "owed":
+        row["review"] = await _ask_staff(db, row, horse, version or before)
+    if row.get("state") == "written":
+        return row
     if any(i and not found for i, found in zip(ids, (version, before))) or not (version or before):
         w1._hold("unreadable_version")   # never a notice that says less than what was saved
-    horse = await db.horses.find_one({"id": row["horse_id"], "barn_id": barn_id}, {"_id": 0})
     people = await readers(db, barn_id, horse, row.get("actor_id")) if horse else []
     title, summary = _words(row, horse or {}, version, before)
     written = set(row.get("told") or [])
@@ -156,9 +189,11 @@ async def _record(db, receipt_id: str, *, people: List[str], written: set) -> Di
 
 
 async def settle_for_horse(db, *, barn_id: str, horse_id: str) -> None:
-    """Try again what this horse's saves still owe. A failure leaves them owed, and is logged: a merge waits on it."""
-    for row in await db[OWED].find({"barn_id": barn_id, "horse_id": horse_id, "state": "owed"},
-                                   {"_id": 0, "id": 1}).to_list(None):
+    """Try again what this horse's saves still owe, the earliest first, so staff are asked about them in that order. A
+    failure leaves them owed, and is logged: a merge waits on a notice."""
+    for row in await db[OWED].find({"barn_id": barn_id, "horse_id": horse_id,
+                                    "$or": [{"state": "owed"}, {"review": "owed"}]},
+                                   {"_id": 0, "id": 1, "created_at": 1}).sort("created_at", 1).to_list(None):
         try:
             settled = await settle(db, barn_id=barn_id, receipt_id=row["id"])
         except Exception:   # owed, and tried again at the next read

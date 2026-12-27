@@ -15,6 +15,8 @@ import pytest
 from core import care_authority_policies as policies
 from core import care_hay_change as change
 from core import care_hay_change_paths as paths
+from core import care_hay_notices as notices
+from core import care_instruction_reviews as reviews
 from core import care_instruction_versions as w1
 from core import care_w1_activation as activation
 from core import editor_commands as commands
@@ -137,6 +139,179 @@ def test_the_owner_side_is_told_what_changed_and_when_it_ends(_require_mongo):
         assert "Before: 3 lb Alfalfa" in told[2]["summary"] and "no hay instruction" in told[2]["summary"]
         assert all("Losing weight" not in n["summary"] for n in told)
         assert await db.care_hay_owner_notices.count_documents({"state": "owed"}) == 0
+    _run(scenario)
+
+
+# ---------------------------------------------------------------- the staff's review of it (FF-08-R005)
+
+def _reviews(monkeypatch, on=True):
+    monkeypatch.setenv(reviews.ENV, "true" if on else "false")
+
+
+async def _given_to_the_groom(db):
+    await db.tasks.update_many({}, {"$set": {"assignee_user_id": "groom"}})
+
+
+async def _asked(db):
+    """Each change staff were asked to review: (source, urgent, reason), oldest first, and who was asked of each."""
+    changes = await db.care_instruction_changes.find({}).sort("version", 1).to_list(20)
+    needs = await db.care_instruction_reviews.find({}).to_list(100)
+    return [(c["source"], c["urgent"], c["reason"]) for c in changes], [
+        sorted(n["worker_id"] for n in needs if n["change_id"] == c["id"]) for c in changes]
+
+
+async def _held(db, task_id):
+    """Whether the groom is kept from recording this feeding as done until they have reviewed."""
+    task = await db.tasks.find_one({"_id": task_id})
+    try:
+        await reviews.require_reviewed(db, GROOM, BARN, [HORSE], "done", None, task)
+    except Exception as refused:
+        assert getattr(refused, "detail", {}).get("code") == "instruction_review_required", refused
+        return True
+    return False
+
+
+def test_each_save_asks_the_horses_staff_once_to_review_it(_require_mongo, monkeypatch):
+    async def scenario(db, call):
+        _reviews(monkeypatch)
+        await _started(db, call)
+        await _given_to_the_groom(db)
+        change_, end = [(await _shown(call))["command"], "change-0001"], None
+        for _ in range(2):   # sent twice
+            assert (await _send(call, LEAD, *change_)).json()["state"] == "completed"
+        end = (await _shown(call, ends=True, start=_day(5)))["command"]
+        assert (await _send(call, LEAD, end, "end-00001", reason="Sold", urgent=True)).json()["state"] == "completed"
+        await _meal(call)
+        await asyncio.gather(*(notices.settle_for_horse(db, barn_id=BARN, horse_id=HORSE) for _ in range(3)))
+        assert await _asked(db) == ([("hay_instruction", False, None), ("hay_instruction", False, "Losing weight"),
+                                     ("hay_instruction", True, "Sold")], [[], ["groom"], ["groom"]])
+        rows = await db.care_hay_owner_notices.find({}).to_list(10)
+        assert {r["review"] for r in rows} == {"written"} and {
+            c["source_id"] for c in await db.care_instruction_changes.find({}).to_list(10)} == {r["_id"] for r in rows}
+    _run(scenario)
+
+
+@pytest.mark.parametrize("urgent", [True, False], ids=["urgent", "not_urgent"])
+def test_an_urgent_change_holds_a_feeding_left_on_the_old_hay_until_its_worker_has_read_it(
+        _require_mongo, monkeypatch, urgent):
+    """The first feeding opened before the change, so it stays with the hay it was opened with. In a zone whose clocks
+    never change, as in the test of that."""
+    async def scenario(db, call):
+        _reviews(monkeypatch)
+        zone = "America/Phoenix"
+        moment = datetime.now(ZoneInfo(zone)) - timedelta(minutes=2)
+        first, last = [str(moment.date() + timedelta(days=n)) for n in (1, 4)]
+        at = f"{moment:%H:%M}"
+        await _started(db, call, first=(moment.date() + timedelta(days=1) - datetime.now(ZoneInfo(zone)).date()).days,
+                       last=4, time=at, before="1440", zone=zone)
+        await _given_to_the_groom(db)
+        opened = (await _tasks(db))[0]
+        shown = await _shown(call, start=first, end=last, time=at, before="30")
+        saved = await _send(call, LEAD, shown["command"], "change-0001", urgent=urgent)
+        assert saved.json()["state"] == "completed", saved.text
+        assert (await db.tasks.find_one({"_id": opened["_id"]}))["instruction_version_id"] == opened[
+            "instruction_version_id"]
+        assert await _held(db, opened["_id"]) is urgent
+        current = await db.care_instruction_changes.find_one({}, sort=[("version", -1)])
+        await reviews.review(db, GROOM, BARN, HORSE, current["version"])
+        assert await _held(db, opened["_id"]) is False
+    _run(scenario)
+
+
+def test_with_reviews_off_a_save_works_and_asks_nobody(_require_mongo, monkeypatch):
+    async def scenario(db, call):
+        _reviews(monkeypatch, on=False)
+        await _started(db, call)
+        await _given_to_the_groom(db)
+        saved = await _send(call, LEAD, (await _shown(call))["command"], "change-0001", urgent=True)
+        assert saved.json()["state"] == "completed", saved.text
+        _reviews(monkeypatch)   # switched on later, it asks nobody about what was saved before
+        await _meal(call)
+        assert await _asked(db) == ([], [])
+        assert {r["review"] for r in await db.care_hay_owner_notices.find({}).to_list(10)} == {"not_asked"}
+    _run(scenario)
+
+
+@pytest.mark.parametrize("stops", ["before_it_is_recorded", "before_anyone_is_asked"])
+def test_a_review_that_stopped_on_the_way_is_finished_at_the_next_read_and_the_save_stands(
+        _require_mongo, monkeypatch, stops):
+    async def scenario(db, call):
+        await db.users.insert_one({"id": "manager", "role": "barn_manager", "barn_id": BARN, "account_status": "active"})
+        _reviews(monkeypatch, on=False)
+        await _started(db, call)
+        await _given_to_the_groom(db)
+        _reviews(monkeypatch)
+        command = (await _shown(call))["command"]
+
+        async def stopped(*args, **more):
+            raise RuntimeError("the server stopped here")
+        with monkeypatch.context() as patched:
+            if stops == "before_it_is_recorded":
+                patched.setattr(reviews, "record_change", stopped)
+            else:   # nobody is asked, and management is not told
+                patched.setattr(reviews, "_close_earlier_stay", stopped)
+                patched.setattr(reviews, "_tell_managers", stopped)
+            saved = await _send(call, LEAD, command, "change-0001", urgent=True)
+        assert saved.json()["state"] == "completed", saved.text
+        [owed] = await db.care_hay_owner_notices.find({"review": "owed"}).to_list(10)
+        assert owed["state"] == "written"   # the owners are told all the same
+        assert await db.care_instruction_reviews.count_documents({}) == 0
+        for _ in range(2):
+            await _meal(call)
+            assert await _asked(db) == ([("hay_instruction", True, "Losing weight")], [["groom"]])
+        assert await db.care_hay_owner_notices.count_documents({"review": "owed"}) == 0
+        told = await db.notifications.find({"category": reviews.NOTICE_CATEGORY}).to_list(20)
+        assert sorted((n["user_id"], n["event_type"].split(".")[1]) for n in told) == [
+            ("groom", "review_needed"), ("manager", "urgent_change")]
+    _run(scenario)
+
+
+def test_two_tries_at_once_ask_the_staff_once(_require_mongo, monkeypatch):
+    """The second try runs whole between the first one's look for the change and its record of it."""
+    async def scenario(db, call):
+        _reviews(monkeypatch, on=False)
+        await _started(db, call)
+        await _given_to_the_groom(db)
+        _reviews(monkeypatch)
+        record, tries = reviews.record_change, []
+
+        async def overtaken(db_, **change_):
+            tries.append(change_["source_id"])
+            if len(tries) == 1:
+                await reviews.record_once(db_, **change_)
+            return await record(db_, **change_)
+        with monkeypatch.context() as patched:
+            patched.setattr(reviews, "record_change", overtaken)
+            saved = await _send(call, LEAD, (await _shown(call))["command"], "change-0001", urgent=True)
+        assert saved.json()["state"] == "completed" and len(tries) == 2, (saved.text, tries)
+        assert await _asked(db) == ([("hay_instruction", True, "Losing weight")], [["groom"]])
+        assert await db.care_hay_owner_notices.count_documents({"review": "written"}) == 1
+        await _meal(call)
+        assert len(tries) == 2 and len((await _asked(db))[0]) == 1
+    _run(scenario)
+
+
+def test_a_review_finished_after_a_later_change_still_holds_for_the_urgent_one(_require_mongo, monkeypatch):
+    """The urgent change was recorded and nobody asked yet; a routine one is then saved. The groom is held for the
+    urgent one they never read, as they would be had it finished at once."""
+    async def scenario(db, call):
+        _reviews(monkeypatch, on=False)
+        await _started(db, call)
+        await _given_to_the_groom(db)
+        _reviews(monkeypatch)
+
+        async def stopped(*args, **more):
+            raise RuntimeError("the server stopped here")
+        with monkeypatch.context() as patched:
+            patched.setattr(reviews, "_close_earlier_stay", stopped)
+            await _send(call, LEAD, (await _shown(call))["command"], "change-0001", urgent=True)
+        with monkeypatch.context() as patched:   # and the screen is not read in between
+            patched.setattr(notices, "settle_for_horse", lambda *a, **k: asyncio.sleep(0))
+            again = (await _shown(call, hay_lbs="4"))["command"]
+        assert (await _send(call, LEAD, again, "change-0002")).json()["state"] == "completed"
+        await _meal(call)
+        assert [u for _, u, _ in (await _asked(db))[0]] == [True, False]
+        assert await _held(db, (await _tasks(db))[-1]["_id"]) is True
     _run(scenario)
 
 

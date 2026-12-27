@@ -89,12 +89,12 @@ def test_it_shows_the_hay_before_and_after_and_every_feeding_from_the_first_day(
     assert answer["can_change"] is True and answer["reason"] is None and answer["problems"] == []
 
 
-def test_its_command_plans_exactly_what_it_showed_and_asks_only_for_the_reason():
+def test_its_command_plans_exactly_what_it_showed_and_asks_only_for_the_reason_and_the_urgent_mark():
     state = saved()
     command = _ask(_db(state), local_time="08:00")["command"]
     assert (command["action"], command["base_version"]) == ("change", current(state))
-    assert "reason" not in command["data"]
-    data = {**command["data"], "reason": "Losing weight"}
+    assert not {"reason", "urgent"} & set(command["data"])
+    data = {**command["data"], "reason": "Losing weight", "urgent": True}
     plan, _ = planned(state, data, base=command["base_version"])
     assert change.feedings_digest(plan, state) == command["data"]["feedings_digest"]
     assert set(data) == set(change.HayChangeIn.model_fields)

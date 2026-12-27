@@ -51,6 +51,7 @@ from core import care_instruction_versions as w1
 
 _log = logging.getLogger(__name__)
 WAITING = frozenset({"scheduled", "due", "overdue"})   # to do, and not started; a withdrawn record stores the last two
+STOPPED_FOR = timedelta(days=7)   # how far back the sweep looks for what to finish (finish_stopped)
 
 
 def _due(version: Mapping[str, Any], start: datetime, end: datetime) -> List[str]:
@@ -230,6 +231,57 @@ async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) ->
             await _tell_withdrawn(engine, row, record)
             finished = record["id"]
     return finished
+
+
+async def finish_stopped(db, *, tenant_id: str, now: datetime, barn_id: Optional[str] = None) -> List[Exception]:
+    """Finish what stopped on the way (G-142), as sending it again would, so that the day's own feeding is work again.
+    The missed-care sweep calls this before it looks for what is owed: one brought back late may be missed by then. It
+    goes by what is stored for the hay feedings due in the last ``STOPPED_FOR`` and the next two days, since one can be
+    recorded ahead:
+
+    * a withdrawn record says who withdrew it and why, and has no event until that is finished;
+    * the event that stood a feeding down names the one that was given, and none of that one's records says so now: it
+      was withdrawn, or corrected. (Where the horse had its hay from yet another, the day stays as it is.)
+
+    Returns what failed: left for the next sweep, and it stops no other."""
+    from core import care_task_outcomes as outcomes
+    from task_engine import TaskEngine
+
+    feedings = {f["id"]: f for f in await db.tasks.find({
+        "tenant_id": tenant_id, w1.MARKER: {"$exists": True},
+        "scheduled_at": {"$gte": w1.stamp(now - STOPPED_FOR), "$lt": w1.stamp(now + timedelta(days=2))},
+        **({"barn_id": barn_id} if barn_id is not None else {})},
+        {"_id": 0, "id": 1, "barn_id": 1, "status": 1, "cancel_reason": 1, w1.MARKER: 1}).to_list(None)}
+    if not feedings:
+        return []
+    down = [i for i, f in feedings.items()
+            if f.get("cancel_reason") == change.FED_REASON and f["status"] == "cancelled"]
+    given = {e["task_id"]: e["payload_snapshot"]["given_task_id"] for e in await db.task_events.find(
+        {"tenant_id": tenant_id, "event_type": change.EVENT_TYPE, "task_id": {"$in": down},
+         "payload_snapshot.status": "cancelled"}, {"_id": 0, "task_id": 1, "occurred_at": 1, "payload_snapshot": 1}
+    ).sort("occurred_at", 1).to_list(None)} if down else {}   # the last that stood it down
+    records = await db.task_completions.find(
+        {"tenant_id": tenant_id, "task_id": {"$in": sorted({*feedings, *given.values()} - {None})}},
+        {"_id": 0, "id": 1, "task_id": 1, "voided": 1, "voided_by_user_id": 1, "outcome": 1, outcomes.PROGRESS_FIELD: 1}
+    ).to_list(None)
+    # One kept as a double was voided by nobody, and has no event (settle).
+    withdrawn = {r["id"]: r for r in records if r.get("voided_by_user_id") and r["task_id"] in feedings}
+    told = {e["payload_snapshot"]["voided_completion_id"] for e in await db.task_events.find(
+        {"tenant_id": tenant_id, "event_type": "task.voided",
+         "task_id": {"$in": sorted({r["task_id"] for r in withdrawn.values()})},
+         "payload_snapshot.voided_completion_id": {"$in": sorted(withdrawn)}},
+        {"_id": 0, "payload_snapshot.voided_completion_id": 1}).to_list(None)} if withdrawn else set()
+    stopped = {r["task_id"]: r["voided_by_user_id"] for i, r in withdrawn.items() if i not in told}
+    fed = {r["task_id"] for r in records if not r.get("voided") and not r.get(outcomes.PROGRESS_FIELD)
+           and TaskEngine._outcome_to_status(r.get("outcome")) == "completed"}
+    stopped.update({i: None for i, by in given.items() if by not in fed and by not in stopped})
+    failures: List[Exception] = []
+    for task_id, person in stopped.items():
+        try:
+            await settle(TaskEngine(db), feedings[task_id], actor_id=person)
+        except Exception as error:   # logged where it failed
+            failures.append(error)
+    return failures
 
 
 async def _tell_withdrawn(engine, feeding: Mapping[str, Any], record: Mapping[str, Any]) -> None:

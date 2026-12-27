@@ -492,6 +492,19 @@ def test_an_instruction_ended_before_it_started_says_ended_and_plans_nothing_mor
     assert after["template"]["materialized_until"] == w1.stamp(NOW)
 
 
+@pytest.mark.parametrize("ends", [False, True], ids=["a_change", "an_end"])
+@pytest.mark.parametrize("asks, urgent", [({}, False), ({"urgent": False}, False), ({"urgent": True}, True)],
+                         ids=["left_out", "no", "yes"])
+def test_the_urgent_mark_is_kept_with_what_the_save_owes_and_its_audit_entry(asks, urgent, ends):
+    state = saved()
+    plan, operation, records = made(state, asked(state, ends=ends, **asks))
+    admitted(plan, operation, records)
+    [owed] = [r[-1] for r in records if r[1] == w1.OWED_NOTICES]
+    [audit] = [r[-1] for r in records if r[1] == "audit_log"]
+    assert (plan["urgent"], owed["urgent"], audit["metadata"]["urgent"]) == (urgent,) * 3
+    assert (owed["review"], owed["reason"], owed["state"]) == ("owed", "Losing weight", "owed")
+
+
 def test_an_ended_instruction_cannot_be_changed_or_ended_again():
     state = saved()
     state = applied(state, made(state, asked(state, ends=True, effective_from=w1.stamp(NOW)))[2])
@@ -504,7 +517,8 @@ def test_an_ended_instruction_cannot_be_changed_or_ended_again():
 
 @pytest.mark.parametrize("changes", [
     {"hay_type": "Timothy", "hay_lbs": 2}, {"hay_type": " Timothy ", "hay_lbs": 2.0},
-    {"ends": True, "effective_from": LAST}], ids=["the_same_terms", "the_same_hay_typed_with_spaces", "an_end_at_the_end"])
+    {"ends": True, "effective_from": LAST}, {"hay_type": "Timothy", "hay_lbs": 2, "urgent": True}],
+    ids=["the_same_terms", "the_same_hay_typed_with_spaces", "an_end_at_the_end", "an_urgent_mark_alone"])
 def test_a_change_that_changes_nothing_is_refused(changes):
     state = saved()
     with pytest.raises(change.HayChangeRefused) as refused:
@@ -728,6 +742,8 @@ TAMPERED = {
     "no_notice_owed": lambda r: [x for x in r if x[1] != w1.OWED_NOTICES],
     "a_notice_naming_no_version": lambda r: _swapped(r, w1.OWED_NOTICES, "insert", _with(version_id=None)),
     "a_notice_of_another_before": lambda r: _swapped(r, w1.OWED_NOTICES, "insert", _with(before_version_id="v-x")),
+    "a_notice_with_another_mark": lambda r: _swapped(r, w1.OWED_NOTICES, "insert", _with(urgent=True)),
+    "a_notice_with_another_reason": lambda r: _swapped(r, w1.OWED_NOTICES, "insert", _with(reason="Another")),
     "an_audit_that_says_ended": lambda r: _swapped(r, "audit_log", "insert", _with(action=policies.ENDED)),
     "an_audit_that_says_created": lambda r: _swapped(r, "audit_log", "insert", _with(action=policies.AUDIT_ACTION)),
     "a_proof_that_lists_no_updates": lambda r: _swapped(r, policies.PROOFS, "insert", _with(updated=[])),

@@ -175,7 +175,8 @@ def _record_in_scope(collection, row, *, action, actor_id, barn_id, horse_id, me
         return row.get("subject_horse_ids") == [horse_id]
     if kind == "notice":
         return (row.get("horse_id") == horse_id and row.get("actor_id") == actor_id and row.get("state") == "owed"
-                and not row.get("told") and row.get("id") == row["_id"])
+                and not row.get("told") and row.get("id") == row["_id"] and row.get("review") == "owed"
+                and type(row.get("urgent")) is bool and (action == CHANGE or not row["urgent"]))
     return (row.get("action") in _AUDIT_ACTIONS[action] and row.get("resource_type") == "horse"
             and row.get("resource_id") == horse_id and row.get("actor_user_id") == actor_id)
 
@@ -289,6 +290,10 @@ def _whole_change(updates, *, proof, staged, notices, audits):
             or [a["action"] for a in audits] != [CHANGED if staged else ENDED] or len(notices) != 1
             or any(pre.get("template_id") != by["task_templates"][0][0].get("id") for pre, _ in by["tasks"])
             or not _only_cut(*(row["intervals"] for row in by["care_instruction_selections"][0]), staged, notices[0])):
+        _deny("staged_record_out_of_scope")
+    # Staff are asked to review what the audit entry says was saved: the same reason, and the same urgent mark.
+    said = audits[0].get("metadata") or {}
+    if any(_strict(notices[0].get(k)) != _strict(said.get(k)) for k in ("urgent", "reason")):
         _deny("staged_record_out_of_scope")
     before = _interval_versions(by["care_instruction_selections"][0][0])
     if notices[0].get("version_id") not in (staged or {None}) or notices[0].get("before_version_id") not in before - {None}:

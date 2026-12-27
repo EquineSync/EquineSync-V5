@@ -287,6 +287,7 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
             writers.append(path.relative_to(BACKEND).as_posix())
     assert sorted(writers) == ["core/care_capability_matrix.py",
                                "core/care_editor_commands.py",   # approving a member's report: asks the hold before the claim
+                               "core/care_hay_notices.py",       # what a hay save owes: through record_once
                                "core/care_instruction_reviews.py",
                                "core/care_ledger_turnout.py", "core/care_notice_configuration.py",
                                "core/care_rehab_limits.py",
@@ -315,6 +316,8 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
         assert "cir.after_write(" in (BACKEND / path).read_text() and "REVIEWS" not in (BACKEND / path).read_text()
     merge_run = (BACKEND / "core/horse_merge_run.py").read_text()
     assert "cir.record_change(" in merge_run and "REVIEWS" not in merge_run
+    hay = (BACKEND / "core/care_hay_notices.py").read_text()
+    assert "reviews.record_once(" in hay and "REVIEWS" not in hay and "record_change(" not in hay
 
 
 # ---------------- C65: an urgent version holds "done" ----------------

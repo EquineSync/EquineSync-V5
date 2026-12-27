@@ -97,6 +97,7 @@ HOLD_MESSAGE = "An urgent care change you have not reviewed yet covers this task
 DOSE_HOLD_MESSAGE = "You have an urgent care change you haven't reviewed yet. Review it before you record a dose as given."
 SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall_rest_ended", "turnout_request",
            "stall_rest_restrictions",   # FF-10-R007: a revised stall-rest restriction
+           "hay_instruction",           # FF-08-R003: a versioned hay instruction set, changed or ended (record_once)
            "merge_care_plan")           # a merge brought a care plan across without a history current here (core/horse_merge_run)
 # Descriptive care-profile fields that are not instructions anyone carries out.
 NOT_MATERIAL: Mapping[str, frozenset] = {
@@ -137,6 +138,9 @@ async def _ensure_indexes(db) -> None:
                                        partialFilterExpression={"source": "merge_care_plan"})
     except OperationFailure:
         _log.warning("care_instruction_reviews: cic_merge_once_any_barn not built", exc_info=True)
+    # One change per save of a hay instruction, however often it is tried (record_once).
+    await db[CHANGES].create_index([("source", 1), ("source_id", 1)], unique=True, name="cic_hay_save_once",
+                                   partialFilterExpression={"source": "hay_instruction"})
     await db[CHANGES].create_index([("horse_id", 1), ("barn_id", 1), ("version", 1)], unique=True,
                                    name="cic_horse_barn_version_unique")
     await db[REVIEWS].create_index([("horse_id", 1), ("barn_id", 1), ("worker_id", 1), ("version", 1)], unique=True,
@@ -705,15 +709,40 @@ async def record_change(db, *, horse: Mapping[str, Any], actor: Mapping[str, Any
         # The change stands once it is recorded, so management hears of an urgent one whatever follows the record
         # raises (the lead, 15 Nov 2026); the error still goes up to after_write.
         if change["urgent"]:
-            from core.barn_scope import BARN_MANAGEMENT_ROLES
-            skip = _removed(horse) | {actor.get("id")}
-            managers = [u for u in await _role_holders(db, horse["barn_id"], sorted(BARN_MANAGEMENT_ROLES))
-                        if u not in skip]
-            escalated = await _notify(db, key=change["id"], event="urgent_change", horse=horse, recipients=managers,
-                                      title=f"Urgent care instruction change for {horse.get('name') or 'a horse'}",
-                                      summary=f"{_paths_label(paths)}: {(reason or 'no reason given')[:150]}")
+            escalated = await _tell_managers(db, horse, change)
     return {"version": version, "change_id": change["id"], "superseded": superseded,
             "escalated": escalated, **counts}
+
+
+async def _tell_managers(db, horse: Mapping[str, Any], change: Mapping[str, Any]) -> int:
+    """Tell barn management of an urgent change, each once (_notify), but never whoever made it."""
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    skip = _removed(horse) | {change.get("created_by")}
+    managers = [u for u in await _role_holders(db, horse["barn_id"], sorted(BARN_MANAGEMENT_ROLES)) if u not in skip]
+    return await _notify(db, key=change["id"], event="urgent_change", horse=horse, recipients=managers,
+                         title=f"Urgent care instruction change for {horse.get('name') or 'a horse'}",
+                         summary=f"{_paths_label(change['paths'])}: {(change['reason'] or 'no reason given')[:150]}")
+
+
+async def record_once(db, *, horse: Mapping[str, Any], source: str, source_id: str, **change) -> None:
+    """``record_change`` for a source whose index allows one change per ``source_id``, called until it returns: a try
+    that stopped after the change was recorded is finished here, so its needs are open and management knows, each
+    once. The needs are the recorded change's own even when a later one has followed it: an urgent one unread carries
+    into that (``reconcile``)."""
+    made = {"source": source, "source_id": source_id}
+    if not await db[CHANGES].find_one(made, {"_id": 1}):
+        try:
+            await record_change(db, horse=horse, source=source, source_id=source_id, **change)
+            return
+        except DuplicateKeyError:   # another try recorded it meanwhile
+            if not await db[CHANGES].find_one(made, {"_id": 1}):
+                raise   # another index refused it, and nothing was recorded
+    stored = await db[CHANGES].find_one({**made, **_scope(horse), **_this_stay(horse)}, {"_id": 0})
+    if stored:
+        await _close_earlier_stay(db, horse, _now().isoformat())
+        await reconcile(db, horse, change=stored)
+        if stored["urgent"]:
+            await _tell_managers(db, horse, stored)
 
 
 async def after_write(db, **kwargs) -> Optional[Dict[str, Any]]:

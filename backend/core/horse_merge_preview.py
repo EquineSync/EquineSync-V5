@@ -177,13 +177,12 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
             refused.append({"code": f"both_{collection}", "message": f"{message}. A person needs to end one first."})
     from core import horse_merge_same_work as same_work
     refused.extend(await same_work.care_bound_refusals(db, barn_id=barn_id, source=source_id, target=target_id))
-    if await hay_notice_owed_now(db, barn_id, source_id):
-        # Sent before the merge: the owners are owed it whatever the merge does, one left behind would never be read
-        # again (core/care_hay_notices.settle_for_horse reads by horse), and one moved across would read as the kept
-        # horse's. The merge waits only while one still can't be written.
-        from core import care_hay_notices
-        await care_hay_notices.settle_for_horse(db, barn_id=barn_id, horse_id=source_id)
-        refused.extend(await hay_notice_owed_now(db, barn_id, source_id))
+    # What a hay save still owes is done before the merge: the owners' notice and the staff's review are owed whatever the
+    # merge does, one left behind would never be read again (core/care_hay_notices.settle_for_horse reads by horse), and
+    # one moved across would read as the kept horse's. The merge waits only while a notice still can't be written.
+    from core import care_hay_notices
+    await care_hay_notices.settle_for_horse(db, barn_id=barn_id, horse_id=source_id)
+    refused.extend(await hay_notice_owed_now(db, barn_id, source_id))
     return refused
 
 
