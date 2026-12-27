@@ -206,6 +206,13 @@ def test_a_meal_stored_before_this_change_with_its_grain_as_0_still_can():
     assert source.get("held") is None and source["content"]["grain_lbs"] == 0
 
 
+def test_a_grain_amount_stored_after_a_save_that_left_it_out_is_not_that_save():
+    db = FakeDb()
+    assert _command(_app(db), HAY_ONLY).status_code == 200
+    db.feed_templates.rows[-1]["grain_lbs"] = 3   # changed after the save, which left the grain amount out
+    assert _hay_source(db, HAY_ONLY) == {"held": "producer_save_or_content_unconfirmed"}
+
+
 def test_an_amount_the_save_was_sent_must_still_be_the_one_stored():
     db = FakeDb()
     sent = {**HAY_ONLY, "grain_lbs": None}

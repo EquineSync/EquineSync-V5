@@ -190,12 +190,12 @@ async def _unique(db, collection, query, session):
 
 
 def _as_saved(meal, original_input):
-    """The meal's eight fields, with an amount the save was not sent read as the 0 it stood for (FF-05-R002-A: setup
-    stores it as not set since 27 Dec 2026, and stored it as 0 before)."""
+    """The meal's eight fields, with a grain amount the save was not sent read as the 0 it stood for (FF-05-R002-A:
+    setup stores it as not set since 27 Dec 2026, and stored it as 0 before). Hay needs no such reading: a hay source
+    is always sent its amount, or it is held before this comparison."""
     saved = {k: meal[k] for k in CONTENT_FIELDS}
-    for k in ("hay_lbs", "grain_lbs"):
-        if k not in original_input and saved[k] is None:
-            saved[k] = 0
+    if "grain_lbs" not in original_input and saved["grain_lbs"] is None:
+        saved["grain_lbs"] = 0
     return saved
 
 
