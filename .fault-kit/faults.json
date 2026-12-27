@@ -1,0 +1,307 @@
+{
+ "head": "712ff23c656e0009d0a73dc8cc850ccb891d7dda",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/service_openings.py",
+   "old": "\"rider_id\", \"desired_start\", \"desired_end\", \"needs\", \"priority\", \"offer\",",
+   "new": "\"rider_id\", \"desired_start\", \"desired_end\", \"priority\", \"offer\",",
+   "test": "fixture",
+   "what": "control: a real server fault (S1's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/core/service_openings.py",
+   "old": "PRIORITIES = (\"high\", \"normal\", \"low\")",
+   "new": "PRIORITIES = (\"high\", \"normal\", \"low\")  # (R003)",
+   "test": "fixture",
+   "what": "control: a server comment",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/service_openings.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string as _unused_r003_c3  # noqa: F401\n",
+   "test": "fixture",
+   "what": "control: an import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/service_openings.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_r003_no_such_module  # noqa: F401\n",
+   "test": "fixture",
+   "what": "control: an import that does not exist",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-screen-real",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "if (draft.desired_start && draft.desired_end && draft.desired_end < draft.desired_start) {",
+   "new": "if (draft.desired_start && draft.desired_end && draft.desired_end > draft.desired_start) {",
+   "test": "end_before_start",
+   "what": "control: a real screen fault (J5's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-screen-comment",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "// A save naming a horse or rider that has left this barn since its list was read (core/service_openings.add_interest).",
+   "new": "// A save naming a horse or rider that has left this barn since its list was read (core/service_openings.add_interest). (R003)",
+   "test": "gone_horse",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "S1_server_drops_needs",
+   "file": "backend/core/service_openings.py",
+   "old": "\"rider_id\", \"desired_start\", \"desired_end\", \"needs\", \"priority\", \"offer\",",
+   "new": "\"rider_id\", \"desired_start\", \"desired_end\", \"priority\", \"offer\",",
+   "test": "fixture",
+   "what": "the interest answer leaves out the needs the screen shows"
+  },
+  {
+   "id": "S2_server_horse_words_changed",
+   "file": "backend/core/service_openings.py",
+   "old": "raise HTTPException(404, \"Horse not found in this barn\")",
+   "new": "raise HTTPException(404, \"Horse not found\")",
+   "test": "fixture",
+   "what": "a horse that left the barn is refused in words the screen doesn't know, so it can't take the horse off the inquiry"
+  },
+  {
+   "id": "J1_needs_not_sent",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "const OPTIONAL = [\"contact_email\", \"horse_id\", \"rider_id\", \"desired_start\", \"desired_end\", \"needs\"];",
+   "new": "const OPTIONAL = [\"contact_email\", \"horse_id\", \"rider_id\", \"desired_start\", \"desired_end\"];",
+   "test": "sends_all",
+   "what": "the needs are not sent"
+  },
+  {
+   "id": "J2_blank_fields_sent",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "const value = draft[key].trim(); if (value) body[key] = value; }",
+   "new": "const value = draft[key].trim(); body[key] = value; }",
+   "test": "name_only",
+   "what": "empty optional fields are sent as empty text"
+  },
+  {
+   "id": "J3_priority_not_sent",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "const body = { contact_name: name, priority: draft.priority };",
+   "new": "const body = { contact_name: name };",
+   "test": "sends_all",
+   "what": "the priority chosen is not sent"
+  },
+  {
+   "id": "J4_list_failure_fails_the_queue",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "api.get(\"/riders\", requestConfig).catch(() => null)",
+   "new": "api.get(\"/riders\", requestConfig)",
+   "test": "no_lists",
+   "what": "a refused rider list fails the whole queue"
+  },
+  {
+   "id": "J5_dates_not_checked",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "if (draft.desired_start && draft.desired_end && draft.desired_end < draft.desired_start) {",
+   "new": "if (draft.desired_start && draft.desired_end && draft.desired_end > draft.desired_start) {",
+   "test": "end_before_start",
+   "what": "an end before the start is sent"
+  },
+  {
+   "id": "J6_rider_name_wrong_field",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "setRiders(named(riderList, \"full_name\"));",
+   "new": "setRiders(named(riderList, \"name\"));",
+   "test": "queue",
+   "what": "the queue names a rider from a field riders don't have"
+  },
+  {
+   "id": "J7_needs_not_shown",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "{row.needs && <span className=\"block text-sm text-equine-inkMuted\">Needs: {row.needs}</span>}",
+   "new": "{null}",
+   "test": "queue",
+   "what": "the queue leaves out the needs"
+  },
+  {
+   "id": "J8_dates_raw",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "`Wanted ${dayLabel(row.start)} to ${dayLabel(row.end)}`",
+   "new": "`Wanted ${row.start} to ${row.end}`",
+   "test": "queue",
+   "what": "the dates show as stored, not as days"
+  },
+  {
+   "id": "J9_refusal_drops_the_form",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "setAlert(\"Check the inquiry and try again.\");",
+   "new": "setAlert(\"Check the inquiry and try again.\"); setDraft(null);",
+   "test": "refusal_422",
+   "what": "a refusal throws away what was typed"
+  },
+  {
+   "id": "J10_saved_inquiry_put_first",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "[...previous.filter(row => row.id !== contact.id), contact].sort(inQueueOrder)",
+   "new": "[contact, ...previous.filter(row => row.id !== contact.id)]",
+   "test": "order_normal",
+   "what": "a saved inquiry goes to the top of the queue, whatever its place"
+  },
+  {
+   "id": "J11_saved_inquiry_put_last",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "[...previous.filter(row => row.id !== contact.id), contact].sort(inQueueOrder)",
+   "new": "[...previous.filter(row => row.id !== contact.id), contact]",
+   "test": "order_high",
+   "what": "a saved inquiry goes to the bottom, so a high priority sits below a normal one"
+  },
+  {
+   "id": "J12_priority_not_ranked",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "((RANK[a.priority] ?? 1) - (RANK[b.priority] ?? 1)) ||",
+   "new": "0 ||",
+   "test": "order_high",
+   "what": "the queue order ignores priority, so a saved high inquiry sits below an earlier normal one"
+  },
+  {
+   "id": "J13_until_reads_from",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "row.end ? `Wanted until ${dayLabel(row.end)}`",
+   "new": "row.end ? `Wanted from ${dayLabel(row.end)}`",
+   "test": "until_only",
+   "what": "an end date alone reads as a start"
+  },
+  {
+   "id": "J14_dates_unbounded",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "const DATES = { min: \"2000-01-01\", max: \"2099-12-31\" };",
+   "new": "const DATES = {};",
+   "test": "date_bounds",
+   "what": "the date fields take years the server refuses"
+  },
+  {
+   "id": "J15_end_min_ignores_start",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "min={draft.desired_start || DATES.min}",
+   "new": "min={DATES.min}",
+   "test": "date_bounds",
+   "what": "the end date can still be picked before the start"
+  },
+  {
+   "id": "J16_gone_kept_on_draft",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "setDraft(previous => ({ ...previous, [gone]: \"\" }));",
+   "new": "setDraft(previous => previous);",
+   "test": "gone_rider",
+   "what": "a rider who left stays on the inquiry, so saving again is refused again"
+  },
+  {
+   "id": "J17_gone_left_in_picker",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "next.delete(body[gone]);",
+   "new": "next.has(body[gone]);",
+   "test": "gone_rider",
+   "what": "a rider who left is still offered in the picker"
+  },
+  {
+   "id": "J18_gone_drops_the_form",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": "const gone = status === 404 ? GONE[error?.response?.data?.detail] : null;",
+   "new": "const gone = null;",
+   "test": "gone_horse",
+   "what": "a horse that left the barn reads as the opening unavailable, and what was typed is lost"
+  },
+  {
+   "id": "J19_time_not_ranked",
+   "file": "frontend/src/pages/ServiceOpeningInquiries.jsx",
+   "old": " || before(a.createdAt, b.createdAt)\n  || before(a.id, b.id);",
+   "new": "\n  || before(a.id, b.id);",
+   "test": "order_normal",
+   "what": "the queue order skips first come, so a saved normal inquiry can sit above an earlier one"
+  }
+ ],
+ "tests": {
+  "fixture": {
+   "runner": "pytest",
+   "file": "backend/tests/test_service_opening_screen_contract.py",
+   "name": "test_the_inquiry_fixture_is_what_the_routes_return"
+  },
+  "sends_all": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "the form sends every field as the route took it"
+  },
+  "name_only": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "a name alone sends the name and the normal priority, and no empty field"
+  },
+  "queue": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "the queue shows each inquiry's contact, horse, rider, dates, priority and needs"
+  },
+  "no_lists": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "without the horse and rider lists there is no picker and no name, and the queue still loads"
+  },
+  "date_bounds": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "the dates take only the server's years, and the end can't be set before the start"
+  },
+  "end_before_start": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "an end before the start is stopped on the screen, and nothing is sent"
+  },
+  "refusal_422": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "a refusal (422) keeps the form as it was and asks to check the inquiry"
+  },
+  "order_high": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "a saved inquiry takes its place in the queue's order: a high priority goes above a normal one recorded before it"
+  },
+  "order_normal": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "a saved normal inquiry goes after the waiting high and normal ones, not at the top"
+  },
+  "until_only": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "an inquiry with only an end date reads Wanted until that day"
+  },
+  "gone_horse": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "a save refused as missing_horse keeps the form, takes that one off the inquiry and its picker, and says so"
+  },
+  "gone_rider": {
+   "runner": "jest",
+   "file": "src/pages/ServiceOpenings.fields.test.jsx",
+   "name": "a save refused as missing_rider keeps the form, takes that one off the inquiry and its picker, and says so"
+  }
+ },
+ "jest_files": [
+  "src/pages/ServiceOpenings.fields.test.jsx",
+  "src/pages/ServiceOpenings.inquiry.test.jsx",
+  "src/pages/ServiceOpenings.test.jsx",
+  "src/pages/ServiceOpeningOffers.test.jsx",
+  "src/pages/ServiceOpeningOffers.stepLinks.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_service_opening_screen_contract.py",
+  "backend/tests/test_service_openings.py"
+ ]
+}
