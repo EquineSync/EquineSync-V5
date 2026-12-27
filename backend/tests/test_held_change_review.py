@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from test_daily_check_change_hold import _check, _late_change, _manager_edits
-from test_field_reliability_d4 import _barn, _cwid, _iso, _now, _staff, world  # noqa: F401  (fixture)
+from test_field_reliability_d4 import _barn, _cwid, _horse, _iso, _now, _staff, world  # noqa: F401  (fixture)
 
 COMPARED_AGAIN = "This check changed after you opened this list. Look at this change again before you choose."
 
@@ -90,6 +90,30 @@ def test_the_comparison_says_when_the_check_was_edited_after_the_hold(client, wo
     answer = client.get(f"/api/sync-conflicts/{held['sync_conflict_id']}/comparison", headers=world["mgr"]).json()
     assert answer["edited_since_hold"] is True
     assert {f["field"]: f["current"] for f in answer["fields"]}["notes"] == "edited meanwhile"
+    # The version it names is the one the change was held at, which Apply checks: not the check's newer one.
+    held_at_version = world["db"].sync_conflicts.find_one({"id": held["sync_conflict_id"]})["existing_amended_at"]
+    check_version = world["db"].horse_daily_check_logs.find_one({"id": check_id})["amended_at"]
+    assert answer["existing_amended_at"] == held_at_version != check_version
+
+
+def test_a_change_is_compared_only_on_the_fields_it_sets(client, world):
+    check_id, url = _check(client, world)
+    _manager_edits(client, world, url)
+    body = {"notes": "only the note", "client_write_id": _cwid(), "queued_at": _iso(_now() - timedelta(hours=1)),
+            "base_amended_at": None}
+    held = client.patch(url, json=body, headers=world["groom"])
+    assert held.status_code == 202, held.text
+    answer = client.get(f"/api/sync-conflicts/{held.json()['sync_conflict_id']}/comparison", headers=world["mgr"]).json()
+    assert [f["field"] for f in answer["fields"]] == ["notes"]
+
+
+def test_a_stripe_shaped_id_in_a_held_note_is_redacted_in_the_comparison(client, world):
+    check_id, url = _check(client, world)
+    _manager_edits(client, world, url)
+    held = client.patch(url, json=_late_change(notes="refund cus_ABCDEFGHIJKLMNOP"), headers=world["groom"]).json()
+    compared = client.get(f"/api/sync-conflicts/{held['sync_conflict_id']}/comparison", headers=world["mgr"])
+    assert {f["field"]: f["proposed"] for f in compared.json()["fields"]}["notes"] == "refund [stripe_id_redacted]"
+    assert "cus_ABCDEFGHIJKLMNOP" not in compared.text
 
 
 def test_a_held_medication_note_is_compared_with_the_note_it_matched(client, world):
@@ -109,6 +133,26 @@ def test_a_held_medication_note_is_compared_with_the_note_it_matched(client, wor
     assert fields["notes"]["differs"] is True and fields["status"]["differs"] is False
     assert answer["held_by_name"] == "Sam Manager"
     assert "existing_amended_at" not in answer
+
+
+def test_a_medication_notes_comparison_is_fenced_through_the_horse_its_medication_is_now_on(client, world):
+    """A merge since the hold moves the medication to the kept horse; whoever is removed from that horse reads neither
+    the note nor its comparison."""
+    db, mid = world["db"], world["mid"]
+    slot = _iso(_now().replace(microsecond=0))
+    first = {"medication_id": mid, "scheduled_time": slot, "status": "given", "notes": "given by A",
+             "client_write_id": _cwid(), "queued_at": slot}
+    assert client.post("/api/medication-logs", json=first, headers=world["groom"]).status_code == 200
+    second = {**first, "notes": "given by B", "client_write_id": _cwid(), "queued_at": _iso(_now() + timedelta(seconds=5))}
+    conflict_id = client.post("/api/medication-logs", json=second, headers=world["mgr"]).json()["sync_conflict_id"]
+    kept = _horse(db, world["bid"])
+    db.medications.update_one({"id": mid}, {"$set": {"horse_id": kept}})
+    removed, removed_id = _staff(client, db, world["bid"], "barn_manager")
+    db.horses.update_one({"id": kept}, {"$set": {"removed_custodian_user_ids": [removed_id]}})
+    path = f"/api/sync-conflicts/{conflict_id}/comparison"
+    fenced = client.get(path, headers=removed)
+    assert fenced.status_code == 404 and "given by B" not in fenced.text
+    assert client.get(path, headers=world["groom"]).status_code == 200
 
 
 def test_the_comparison_is_refused_to_anyone_who_may_not_read_the_record(client, world):
