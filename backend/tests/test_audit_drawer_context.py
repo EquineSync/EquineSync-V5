@@ -19,6 +19,7 @@ import pytest
 from core import audit
 from core.logging_config import audit_correlation_var
 from privileged_session_support import establish_privileged_session
+from routes.admin_portal import audit_logs as portal
 from routes.admin_portal._helpers import _admin_ref
 
 BARN = "barn-drawer"
@@ -177,3 +178,4 @@ def test_the_list_serves_neither_field(client, world, monkeypatch, on):
     items = got.json()["items"]
     assert len(items) == 2
     assert [sorted({"context", "context_invalid"} & set(item)) for item in items] == [[], []]
+    assert not set(portal._AUDIT_CONTEXT_FIELDS) & set(portal._AUDIT_SAFE_FIELDS)   # the list's projection
