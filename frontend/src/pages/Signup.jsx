@@ -325,6 +325,8 @@ const pageShows = (server) => !!server && server.terms_version === TERMS_VERSION
 // the page's own (which a correct server never names in a refusal), aren't ahead.
 export const pageAhead = (server) => !!server && !pageShows(server)
   && TERMS_VERSION >= server.terms_version && PRIVACY_VERSION >= server.privacy_version;
+// FF-02-R009: the server named a pair this page doesn't show and isn't ahead of, so a reload (or an update) can help.
+export const pageBehind = (server) => !!server && !pageShows(server) && !pageAhead(server);
 
 // The refusal of this loaded page's versions: the server's versions and when. A reload loads the page afresh and
 // forgets it; moving within the app and back to sign-up doesn't, until 15 minutes after the refusal.
@@ -533,10 +535,21 @@ export default function Signup() {
   const [birthdateRequired, setBirthdateRequired] = useState(false);
   useEffect(() => {
     let alive = true;
-    Promise.resolve().then(() => api.get("/auth/signup/profile-types"))
-      .then((r) => { if (alive) setBirthdateRequired(r?.data?.birthdate_required === true); })
+    // FF-02-R009 (IDENTITY_FEATURES=account_terms): the catalog names the pair sign-up checks. A page that shows an older
+    // version says so now, as a page reloaded after a refusal does (`unconfirmed`), and the server still checks at
+    // submit. Read again when the tab comes back into view, so a tab left open across a version change hears of it.
+    const read = () => Promise.resolve().then(() => api.get("/auth/signup/profile-types"))
+      .then((r) => {
+        if (!alive) return;
+        setBirthdateRequired(r?.data?.birthdate_required === true);
+        const server = serverVersionsOf(r?.data);
+        if (pageBehind(server)) setUnconfirmed((shown) => shown || { server });
+      })
       .catch(() => {});
-    return () => { alive = false; };
+    read();
+    const back = () => { if (document.visibilityState === "visible") read(); };
+    document.addEventListener("visibilitychange", back);
+    return () => { alive = false; document.removeEventListener("visibilitychange", back); };
   }, []);
   const needsBirthdate = birthdateRequired || !!profileType?.requiresBirthdate || form.role === "rider";
   const ageRefusal = birthdateRequired ? selfSignupRefusal(form.birthdate) : null;
