@@ -258,8 +258,33 @@ def test_a_share_of_one_horse_carries_the_shared_visit_held(first):
 
 # ---------------- Q3: a correction request on the shared visit ----------------
 
+def _answer(call):
+    """Runs an app call and returns what it answered, or its refusal (an HTTPException) as a value: raised, a refusal
+    would end the test before any assert of its own reads it."""
+    from fastapi import HTTPException
+    try:
+        return asyncio.run(call)
+    except HTTPException as refused:
+        return refused
+
+
+def _taken(answer):
+    """``answer`` (see _answer) is not a refusal: one fails here, on this file's assert, and shows."""
+    from fastapi import HTTPException
+    assert not isinstance(answer, HTTPException), answer
+    return answer
+
+
+def _refusal(answer):
+    """``answer`` (see _answer) is a refusal: a call the app took fails here, on this file's assert."""
+    from fastapi import HTTPException
+    assert isinstance(answer, HTTPException), answer
+    return answer
+
+
 def _ask(monkeypatch, db, changes):
-    """The owner side asks for a correction (core/clinical_correction_requests.ask), stopped short of storing it."""
+    """The owner side asks for a correction (core/clinical_correction_requests.ask), stopped short of storing it.
+    Returns its answer, or its refusal (_answer)."""
     from core import clinical_correction_requests as ccr
 
     async def nothing(*_a, **_k):
@@ -280,7 +305,7 @@ def _ask(monkeypatch, db, changes):
         monkeypatch.setattr(ccr, name, stub)
     body = {"collection": "vet_records", "record_id": "vr-shared", "kind": "typed_wrong", "changes": changes,
             "reason": "It reads wrong."}
-    return asyncio.run(ccr.ask(db, dict(OWNER), "h-bella", body, now="2026-12-24T09:00:00+00:00"))
+    return _answer(ccr.ask(db, dict(OWNER), "h-bella", body, now="2026-12-24T09:00:00+00:00"))
 
 
 @pytest.mark.parametrize("field", ["cost", "notes", "document_url", "title"])
@@ -288,17 +313,14 @@ def test_a_correction_request_never_confirms_what_a_held_field_holds(monkeypatch
     """A request equal to what is stored is refused as asking nothing. On the shared visit Olive was shown none of
     these, so that refusal would confirm a value she guessed. Her request is read against what she was shown."""
     stored = _vet("h-bella")[field]
-    receipt, created = _ask(monkeypatch, _world("h-bella"), {field: stored})
-    assert created and receipt["changes"] == {field: stored}
+    receipt, created = _taken(_ask(monkeypatch, _world("h-bella"), {field: stored}))
+    assert (created, receipt["changes"]) == (True, {field: stored})
 
 
 def test_a_correction_request_on_a_visit_for_her_horse_alone_is_read_as_before(monkeypatch):
-    from fastapi import HTTPException
-
     alone = _vet("h-bella", horse_ids=["h-bella"])
-    with pytest.raises(HTTPException) as refused:
-        _ask(monkeypatch, _world(vet=alone), {"cost": 450.0})
-    assert refused.value.status_code == 422
+    refused = _refusal(_ask(monkeypatch, _world(vet=alone), {"cost": 450.0}))
+    assert refused.status_code == 422
 
 
 @pytest.mark.parametrize("field", ["cost", "notes", "document_url", "title"])
@@ -306,8 +328,8 @@ def test_the_owner_of_the_second_horse_can_ask_for_a_correction_and_is_shown_not
     """Bella is second on the visit, which is stored under Willow. Olive may still ask about it from Bella's side, her
     request is read against what she was shown, and nothing held comes back to her."""
     stored = _vet("h-willow")[field]
-    receipt, created = _ask(monkeypatch, _world("h-willow"), {field: stored})
-    assert created and receipt["changes"] == {field: stored} and receipt["horse_id"] == "h-bella"
+    receipt, created = _taken(_ask(monkeypatch, _world("h-willow"), {field: stored}))
+    assert (created, receipt["changes"], receipt["horse_id"]) == (True, {field: stored}, "h-bella")
     told = {k: v for k, v in receipt.items() if k != "changes"}   # what she typed comes back to her as typed
     assert not [w for w in PRIVATE if w in str(told)], told
 
@@ -464,16 +486,14 @@ def test_the_owner_ledger_names_the_horse_read_when_she_owns_two_horses_on_the_v
 def test_a_correction_request_on_her_horses_own_visit_is_read_whole_where_her_own_horse_list_leaves_it_out(monkeypatch):
     """A requester who may ask about the horse (a guardian, say) may not be on its own-horse list. The horse asked
     about is theirs to ask about, so a visit for it alone is read whole: a request equal to it asks nothing."""
-    from fastapi import HTTPException
     from core import shared_visit_records as svr
 
     async def none_of_them(*_a, **_k):
         return set()
 
     monkeypatch.setattr(svr, "own_horses", none_of_them)
-    with pytest.raises(HTTPException) as refused:
-        _ask(monkeypatch, _world(vet=_vet("h-bella", horse_ids=["h-bella"])), {"cost": 450.0})
-    assert refused.value.status_code == 422
+    refused = _refusal(_ask(monkeypatch, _world(vet=_vet("h-bella", horse_ids=["h-bella"])), {"cost": 450.0}))
+    assert refused.status_code == 422
 
 
 @pytest.mark.parametrize("first", ["horse-2", "horse-1"])
@@ -629,7 +649,9 @@ class _Tx:
 
 
 def _corrected_from_a_request(world, *, asked, values, asked_from="h-bella", asker="owner-1"):
-    """Staff correct the shared visit (stored under its first horse) from a request asked on ``asked_from``."""
+    """Staff correct the shared visit (stored under its first horse) from a request asked on ``asked_from``. Returns
+    the request's decision, or the refusal (_answer)."""
+    from fastapi import HTTPException
     from core import clinical_corrections as cc
     request = {"id": "req-1", "collection": "vet_records", "record_id": "vr-shared", "horse_id": asked_from,
                "route": "barn", "status": "pending", "record_version": 0, "kind": "typed_wrong", "changes": asked,
@@ -638,9 +660,11 @@ def _corrected_from_a_request(world, *, asked, values, asked_from="h-bella", ask
     tx = _Tx(world)
     entry = next(r for r in world.vet_records.rows if r["id"] == "vr-shared")
     first = next(h for h in world.horses.rows if h["id"] == entry["horse_id"])
-    asyncio.run(cc.correct(tx, dict(MANAGER), "vet_records", dict(entry), first, values={**entry, **values},
-                           reason="The vet's name was misspelt.", evidence_on_file=True, expected_version=0,
-                           now="2026-12-24T12:00:00+00:00", request=request))
+    answer = _answer(cc.correct(tx, dict(MANAGER), "vet_records", dict(entry), first, values={**entry, **values},
+                                reason="The vet's name was misspelt.", evidence_on_file=True, expected_version=0,
+                                now="2026-12-24T12:00:00+00:00", request=request))
+    if isinstance(answer, HTTPException):
+        return answer
     answered = [u for q, u in tx["clinical_correction_requests"].writes if q.get("id") == "req-1"]
     assert answered, "the request was not answered"
     return answered[-1]["$set"]["decision"]
@@ -650,17 +674,17 @@ def _corrected_from_a_request(world, *, asked, values, asked_from="h-bella", ask
 def test_a_correction_asked_from_either_horse_is_written_on_the_shared_visit(first):
     """The guarded write names the horse the request was asked on. A visit stored under Willow is Bella's too, so a
     request asked from Bella's side is answered on it, not refused as changed every time."""
-    decision = _corrected_from_a_request(_world(first), asked={"vet_name": "Dr Vail"}, values={"vet_name": "Dr Vail"})
+    decision = _taken(_corrected_from_a_request(_world(first), asked={"vet_name": "Dr Vail"},
+                                                values={"vet_name": "Dr Vail"}))
     assert decision["result"] == "corrected"
 
 
 def test_a_correction_from_a_horse_a_merge_moved_off_the_visit_is_refused_as_changed():
     """A merge rewrites the visit's horses too: a request whose horse is no longer on it writes nothing."""
-    from fastapi import HTTPException
     merged = _vet("h-willow", horse_ids=["h-willow", "h-kept"])
-    with pytest.raises(HTTPException) as refused:
-        _corrected_from_a_request(_world(vet=merged), asked={"vet_name": "Dr Vail"}, values={"vet_name": "Dr Vail"})
-    assert refused.value.status_code == 409
+    refused = _refusal(_corrected_from_a_request(_world(vet=merged), asked={"vet_name": "Dr Vail"},
+                                                 values={"vet_name": "Dr Vail"}))
+    assert refused.status_code == 409
 
 
 @pytest.mark.parametrize("first", ["h-bella", "h-willow"])
@@ -668,15 +692,16 @@ def test_a_correction_from_a_horse_a_merge_moved_off_the_visit_is_refused_as_cha
 def test_whether_a_correction_was_as_asked_is_judged_on_what_the_asker_reads(asked_cost, first):
     """Olive was shown no cost on the shared visit. Whatever cost she asked for, her receipt never says it now reads as
     she asked, so it never tells her whether she guessed the stored one."""
-    decision = _corrected_from_a_request(_world(first), asked={"vet_name": "Dr Vail", "cost": asked_cost},
-                                         values={"vet_name": "Dr Vail"})
+    decision = _taken(_corrected_from_a_request(_world(first), asked={"vet_name": "Dr Vail", "cost": asked_cost},
+                                                values={"vet_name": "Dr Vail"}))
     assert decision["as_asked"] is False
 
 
 @pytest.mark.parametrize("first", ["h-bella", "h-willow"])
 def test_an_owner_of_every_horse_on_the_visit_is_told_it_was_as_asked(first):
-    decision = _corrected_from_a_request(_world(first, owns_both=True), asked={"vet_name": "Dr Vail", "cost": 450.0},
-                                         values={"vet_name": "Dr Vail"})
+    decision = _taken(_corrected_from_a_request(_world(first, owns_both=True),
+                                                asked={"vet_name": "Dr Vail", "cost": 450.0},
+                                                values={"vet_name": "Dr Vail"}))
     assert decision["as_asked"] is True
 
 
@@ -688,11 +713,12 @@ def _horse(world, horse_id):
     return next(h for h in world.horses.rows if h["id"] == horse_id)
 
 
-def _applied(world, user, *, values=None, state=None, asked=None, tx=None):
+def _decide(world, user, *, values=None, state=None, asked=None, tx=None):
     """As the route does it (routes/care.py, _correct_clinical and _mark_clinical): the visit is read under its first
     horse, the request it answers is checked (to_apply), then the correction or marking is written with it. Olive's
-    request is asked from Bella, for ``asked`` (by default, the ``values`` applied). Returns the request's decision; a
-    refusal raises."""
+    request is asked from Bella, for ``asked`` (by default, the ``values`` applied). Returns the request's decision, or
+    the refusal (_answer)."""
+    from fastapi import HTTPException
     from core import clinical_correction_requests as ccr
     from core import clinical_corrections as cc
     kind = {"kind": "marking", "state": state} if state else {"kind": "typed_wrong",
@@ -714,17 +740,22 @@ def _applied(world, user, *, values=None, state=None, asked=None, tx=None):
                                 reason="The visit record was typed wrong.", evidence_on_file=True, expected_version=0,
                                 now=NOW, request=request)
 
-    asyncio.run(apply())
+    answer = _answer(apply())
+    if isinstance(answer, HTTPException):
+        return answer
     answered = [u for q, u in tx["clinical_correction_requests"].writes if q.get("id") == "req-1"]
     assert answered, "the request was not answered"
     return answered[-1]["$set"]["decision"]
 
 
+def _applied(world, user, **kw):
+    """The request's decision (_decide): a refusal fails on _taken's assert."""
+    return _taken(_decide(world, user, **kw))
+
+
 def _refused(world, user, **kw):
-    from fastapi import HTTPException
-    with pytest.raises(HTTPException) as refused:
-        _applied(world, user, **kw)
-    return refused.value
+    """The refusal (_decide): a request the app applied fails on _refusal's assert."""
+    return _refusal(_decide(world, user, **kw))
 
 
 HELD_CHANGES = {"notes": "Floats done, no ulcer.", "cost": 500.0, "title": "Floats",
@@ -1149,6 +1180,16 @@ def test_the_shared_facts_of_a_mixed_request_are_applied_by_someone_with_its_hor
     mixed = {"vet_name": "Dr Vail", **NOTE_ONLY}
     decision = _applied(_world(first), TRAINER, values={"vet_name": "Dr Vail"}, asked=mixed)
     assert decision["result"] == "corrected" and decision["as_asked"] is False
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_the_held_part_of_a_mixed_request_is_not_applied_by_someone_with_its_horse_alone(first):
+    """Olive asks for the vet's name and the note together. Bella's trainer may apply the vet's name (the control
+    above), not the note with it: the note is Willow's family's too, so changing it needs someone who may correct
+    every horse on the visit, whatever else the request asks."""
+    mixed = {"vet_name": "Dr Vail", **NOTE_ONLY}
+    refused = _refused(_world(first), TRAINER, values=mixed, asked=mixed)
+    assert (refused.status_code, refused.detail) == (403, NOT_YOURS)
 
 
 @pytest.mark.parametrize("first", ["h-willow", "h-bella"])
