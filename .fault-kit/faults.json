@@ -1,0 +1,680 @@
+{
+ "head": "67bdc57cddb0851e0402749f9d28153f6ee6e568",
+ "jest_files": [
+  "src/components/PendingWrites.test.jsx",
+  "src/components/SyncConflictsCard.test.jsx",
+  "src/pages/CareLedgerTab.dailyCheckHeld.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ai_review_off_owner_paths.py",
+  "backend/tests/test_daily_check_change_hold.py",
+  "backend/tests/test_daily_check_held_exit.py",
+  "backend/tests/test_field_reliability_d4.py"
+ ],
+ "tests": {
+  "held": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_late_change_is_held_and_the_newer_edit_stands"
+  },
+  "stale-base": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_change_from_a_stale_base_is_held_even_when_the_phone_clock_runs_ahead"
+  },
+  "replay": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_replayed_held_change_meets_its_conflict_and_only_its_author_does"
+  },
+  "own-order": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_persons_own_changes_sent_in_the_order_made_still_apply"
+  },
+  "own-older": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_persons_older_change_after_their_newer_one_is_held"
+  },
+  "keep": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_keep_existing_leaves_the_check_and_the_replay_gets_a_final_answer"
+  },
+  "apply": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_apply_this_change_writes_it_through_the_ledger_with_its_alert"
+  },
+  "both": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_both_were_real_is_not_a_decision_for_a_change"
+  },
+  "groom": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_groom_cannot_apply_a_held_change"
+  },
+  "exit-mine": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_held_exit.py",
+   "name": "test_an_amendment_held_for_review_after_a_newer_edit_is_not_confirmed[mine-not_confirmed]"
+  },
+  "exit-theirs": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_held_exit.py",
+   "name": "test_an_amendment_held_for_review_after_a_newer_edit_is_not_confirmed[theirs-not_saved]"
+  },
+  "d4": {
+   "runner": "pytest",
+   "file": "backend/tests/test_field_reliability_d4.py",
+   "name": "test_queued_write_is_never_silently_lost"
+  },
+  "card-apply": {
+   "runner": "jest",
+   "file": "src/components/SyncConflictsCard.test.jsx",
+   "name": "a held daily-check change is named as one, and a barn manager can apply it"
+  },
+  "card-dup": {
+   "runner": "jest",
+   "file": "src/components/SyncConflictsCard.test.jsx",
+   "name": "a held duplicate still offers Both Were Real, and no Apply This Change"
+  },
+  "card-groom": {
+   "runner": "jest",
+   "file": "src/components/SyncConflictsCard.test.jsx",
+   "name": "a groom sees a held change but cannot apply it"
+  },
+  "drawer": {
+   "runner": "jest",
+   "file": "src/pages/CareLedgerTab.dailyCheckHeld.test.jsx",
+   "name": "an amendment held for review says it arrived after a newer edit"
+  },
+  "never-amended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_change_made_from_a_never_amended_check_is_held_after_a_newer_edit"
+  },
+  "clock-behind": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_change_made_from_the_current_check_applies_when_the_phone_clock_runs_behind"
+  },
+  "after-review": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_after_a_reviewer_applies_a_change_its_authors_next_late_change_is_held"
+  },
+  "older-held": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_an_older_held_change_is_not_applied_over_the_same_persons_later_one_whoever_edited_since"
+  },
+  "edited-since": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_apply_is_refused_when_the_check_was_edited_after_the_hold"
+  },
+  "two-held": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_two_held_changes_can_both_be_applied_oldest_first"
+  },
+  "half-finished": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_an_apply_that_wrote_the_check_but_did_not_finish_is_finished_on_retry"
+  },
+  "retried-since": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_retried_apply_does_not_open_the_other_held_change_to_an_edit_made_since"
+  },
+  "carried-differences": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_carried_held_change_names_its_differences_against_the_check_as_it_now_is"
+  },
+  "retried-carry": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_retried_apply_with_nothing_written_since_leaves_the_other_held_change_open_to_apply"
+  },
+  "keep-refused": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_keep_existing_is_refused_for_a_change_an_apply_already_wrote"
+  },
+  "saved-while-edited": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_change_saved_while_someone_else_edits_the_check_is_held"
+  },
+  "between": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_managers_online_edit_between_a_grooms_two_queued_changes_holds_both"
+  },
+  "legacy": {
+   "runner": "pytest",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "name": "test_a_late_change_to_a_check_amended_before_this_change_is_held"
+  },
+  "grant": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ai_review_off_owner_paths.py",
+   "name": "test_a_ledger_grant_packet_leaves_out_the_late_change_bookkeeping"
+  },
+  "pending-amend": {
+   "runner": "jest",
+   "file": "src/components/PendingWrites.test.jsx",
+   "name": "a daily-check change held after a newer edit says so, and is not called a matching record"
+  },
+  "pending-dup": {
+   "runner": "jest",
+   "file": "src/components/PendingWrites.test.jsx",
+   "name": "a held duplicate daily check is still called a matching record"
+  },
+  "card-changes": {
+   "runner": "jest",
+   "file": "src/components/SyncConflictsCard.test.jsx",
+   "name": "a list of held changes is not described as duplicates"
+  },
+  "card-mixed": {
+   "runner": "jest",
+   "file": "src/components/SyncConflictsCard.test.jsx",
+   "name": "a list with duplicates and changes describes both"
+  },
+  "card-refused": {
+   "runner": "jest",
+   "file": "src/components/SyncConflictsCard.test.jsx",
+   "name": "a held change the server will not apply keeps its row and shows why"
+  }
+ },
+ "controls": [
+  {
+   "id": "T1-a-comment",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        if late and not own_earlier:\n",
+   "new": "        if late and not own_earlier:\n            # kit self-test: this line changes nothing\n",
+   "test": "held",
+   "expect": "passed"
+  },
+  {
+   "id": "T2-a-syntax-break-in-the-test-file",
+   "file": "backend/tests/test_daily_check_change_hold.py",
+   "old": "from datetime import timedelta\n",
+   "new": "from datetime import timedelta\n)\n",
+   "test": "held",
+   "expect": "not run"
+  },
+  {
+   "id": "T3-a-real-fault-H1s-edit",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        if late and not own_earlier:\n",
+   "new": "        if False:\n",
+   "test": "held",
+   "expect": "caught"
+  },
+  {
+   "id": "T4-a-jsx-comment",
+   "file": "frontend/src/components/SyncConflictsCard.jsx",
+   "old": "const isChange = (c) => c.kind === \"daily_check_amend\";\n",
+   "new": "const isChange = (c) => c.kind === \"daily_check_amend\";\n// kit self-test: this line changes nothing\n",
+   "test": "card-apply",
+   "expect": "passed"
+  },
+  {
+   "id": "T5-a-syntax-break-in-the-card",
+   "file": "frontend/src/components/SyncConflictsCard.jsx",
+   "old": "const isChange = (c) => c.kind === \"daily_check_amend\";\n",
+   "new": "const isChange = (c) => c.kind === \"daily_check_amend\";\n)\n",
+   "test": "card-apply",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "H1-no-hold",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        if late and not own_earlier:\n",
+   "new": "        if False:\n",
+   "test": "held",
+   "what": "the hold is gone: a late change is written over the newer edit again (last write wins)"
+  },
+  {
+   "id": "H1b-no-hold-d4",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        if late and not own_earlier:\n",
+   "new": "        if False:\n",
+   "test": "d4",
+   "what": "the hold is gone, read by the WS-D4 test that pinned last write wins"
+  },
+  {
+   "id": "B1-null-base-skipped",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        elif \"base_amended_at\" in body:\n            late = (body.get(\"base_amended_at\") or None) != (existing.get(\"amended_at\") or None)\n",
+   "new": "        elif \"base_amended_at\" in body:\n            late = bool(body.get(\"base_amended_at\")) and body[\"base_amended_at\"] != existing.get(\"amended_at\")\n",
+   "test": "never-amended",
+   "what": "a change made from a check never amended (a null base) is judged by the device clock alone"
+  },
+  {
+   "id": "B2-base-ignored",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        elif \"base_amended_at\" in body:\n",
+   "new": "        elif False:\n",
+   "test": "stale-base",
+   "what": "the base is never read: a change from a stale base, from a phone whose clock runs ahead, overwrites"
+  },
+  {
+   "id": "B3-clock-also-decides",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        elif \"base_amended_at\" in body:\n            late = (body.get(\"base_amended_at\") or None) != (existing.get(\"amended_at\") or None)\n",
+   "new": "        elif \"base_amended_at\" in body:\n            late = ((body.get(\"base_amended_at\") or None) != (existing.get(\"amended_at\") or None)\n                    or _fr.landed_late(body.get(\"queued_at\"), existing.get(\"amended_at\")))\n",
+   "test": "clock-behind",
+   "what": "a phone clock running behind holds a change made from the check as it is"
+  },
+  {
+   "id": "B4-time-path-off",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            late = _fr.landed_late(body.get(\"queued_at\"), existing.get(\"amended_at\"))\n",
+   "new": "            late = False\n",
+   "test": "d4",
+   "what": "a client that sends no base is never late, so its change overwrites a newer edit"
+  },
+  {
+   "id": "H4-own-changes-held",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        own_earlier = (existing.get(\"amended_by_user_id\") == user.get(\"id\")\n                       and _fr.made_no_later(existing.get(\"last_amend_made_at\"), body.get(\"queued_at\")))\n",
+   "new": "        own_earlier = False\n",
+   "test": "own-order",
+   "what": "a person's own second change, made after their first, is held for review"
+  },
+  {
+   "id": "H5-own-order-ignored",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        own_earlier = (existing.get(\"amended_by_user_id\") == user.get(\"id\")\n                       and _fr.made_no_later(existing.get(\"last_amend_made_at\"), body.get(\"queued_at\")))\n",
+   "new": "        own_earlier = existing.get(\"amended_by_user_id\") == user.get(\"id\")\n",
+   "test": "own-older",
+   "what": "any change of the same person applies, even one made before their newer change"
+  },
+  {
+   "id": "H6-author-ignored",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        own_earlier = (existing.get(\"amended_by_user_id\") == user.get(\"id\")\n                       and _fr.made_no_later(existing.get(\"last_amend_made_at\"), body.get(\"queued_at\")))\n",
+   "new": "        own_earlier = _fr.made_no_later(existing.get(\"last_amend_made_at\"), body.get(\"queued_at\"))\n",
+   "test": "between",
+   "what": "anyone's change made after the newer edit's time applies, though it never saw that edit"
+  },
+  {
+   "id": "L1-no-author-counts-as-own",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        own_earlier = (existing.get(\"amended_by_user_id\") == user.get(\"id\")\n                       and _fr.made_no_later(existing.get(\"last_amend_made_at\"), body.get(\"queued_at\")))\n",
+   "new": "        own_earlier = (existing.get(\"amended_by_user_id\") in (user.get(\"id\"), None)\n                       and (not existing.get(\"last_amend_made_at\")\n                            or _fr.made_no_later(existing.get(\"last_amend_made_at\"), body.get(\"queued_at\"))))\n",
+   "test": "legacy",
+   "what": "a check amended before the author was recorded lets anyone's late change apply"
+  },
+  {
+   "id": "E1-applied-change-stays-the-authors",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        updates[\"amended_by_user_id\"] = user.get(\"id\") if reviewed else author_id\n",
+   "new": "        updates[\"amended_by_user_id\"] = author_id\n",
+   "test": "after-review",
+   "what": "a change a reviewer applied is recorded as its author's, so it can vouch for their next late change"
+  },
+  {
+   "id": "E2-applied-change-keeps-its-queued-time",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        updates[\"last_amend_made_at\"] = updates[\"amended_at\"] if reviewed else made_at\n",
+   "new": "        updates[\"last_amend_made_at\"] = made_at\n",
+   "test": "after-review",
+   "what": "a change a reviewer applied keeps its old queued time, not the time of the review"
+  },
+  {
+   "id": "C1-siblings-not-carried",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        await _carry_siblings(conflict, held_version, {**current, **written})\n",
+   "new": "        pass\n",
+   "test": "two-held",
+   "what": "applying one held change shuts out every other change held on the check"
+  },
+  {
+   "id": "R1-applied-change-refused-on-retry",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        if held_id and held_id in (current.get(\"applied_amend_client_write_ids\") or []):\n",
+   "new": "        if False:\n",
+   "test": "half-finished",
+   "what": "an Apply that wrote the check but did not finish is refused on retry as an edit after the hold"
+  },
+  {
+   "id": "R2-retry-skips-the-alert",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            await _mint_alert_for_check(horse, current)   # dedupes on the check\n",
+   "new": "            pass\n",
+   "test": "half-finished",
+   "what": "a retried Apply never raises the alert the first attempt missed"
+  },
+  {
+   "id": "K1-carry-ignores-a-later-edit",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            if current.get(\"last_amend_client_write_id\") == held_id \\\n                    and current.get(\"last_reviewed_amended_at\") == current.get(\"amended_at\"):   # nothing written since\n",
+   "new": "            if current.get(\"last_amend_client_write_id\") == held_id:\n",
+   "test": "retried-since",
+   "what": "a retried Apply opens the other held changes to an edit made since without a client id"
+  },
+  {
+   "id": "K2-finish-skips-the-audit",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            if not await db.horse_ledger_audit.find_one({\"id\": audit_id}, {\"_id\": 0, \"id\": 1}):\n",
+   "new": "            if False:\n",
+   "test": "half-finished",
+   "what": "a retried Apply never writes the ledger audit row the first attempt missed"
+  },
+  {
+   "id": "K3-audit-not-keyed",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        audit_id = f\"hla_{conflict['id']}\"   # one ledger audit row per applied held change\n",
+   "new": "        audit_id = None\n",
+   "test": "apply",
+   "what": "an applied change's ledger row is not tied to its review, so a retry cannot tell it was written"
+  },
+  {
+   "id": "D1-carried-differences-stale",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            seen = row.get(\"incoming\") or {}\n",
+   "new": "            seen = {}\n",
+   "test": "carried-differences",
+   "what": "a carried held change names differences against nothing, not the check as it now is"
+  },
+  {
+   "id": "W1-reviewed-version-not-recorded",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            updates[\"last_reviewed_amended_at\"] = updates[\"amended_at\"]\n",
+   "new": "            pass\n",
+   "test": "retried-carry",
+   "what": "a retried Apply never moves the other held changes, so they are refused as edited after"
+  },
+  {
+   "id": "W2-retry-never-carries",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "                await _carry_siblings(conflict, held_version, current)\n",
+   "new": "                pass\n",
+   "test": "retried-carry",
+   "what": "a retried Apply leaves the other held changes behind the version it wrote"
+  },
+  {
+   "id": "KE1-keep-over-an-applied-change",
+   "file": "backend/routes/sync_conflicts.py",
+   "old": "                and appliers.get(\"daily_check_amend_on_record\") and await appliers[\"daily_check_amend_on_record\"](conflict):\n",
+   "new": "                and False:\n",
+   "test": "keep-refused",
+   "what": "Keep Existing closes a change already on the check, and its author is told it was not applied"
+  },
+  {
+   "id": "Q1-queued-write-unconditional",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "                                               expect_amended_at=existing.get(\"amended_at\") if queued else _ANY_VERSION)\n",
+   "new": "                                               expect_amended_at=_ANY_VERSION)\n",
+   "test": "saved-while-edited",
+   "what": "a queued change writes over an edit that landed while it was being saved"
+  },
+  {
+   "id": "Q2-miss-called-a-duplicate",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            return await _hold(fresh)\n",
+   "new": "            return {\"ok\": True, \"duplicate\": True}\n",
+   "test": "saved-while-edited",
+   "what": "a queued change that missed a concurrent edit is reported as already saved and dropped"
+  },
+  {
+   "id": "V1-version-not-compared",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        held_version = conflict.get(\"existing_amended_at\")\n",
+   "new": "        held_version = current.get(\"amended_at\")\n",
+   "test": "edited-since",
+   "what": "Apply writes over an edit made after the hold, which the reviewer never saw"
+  },
+  {
+   "id": "V2-version-not-stored",
+   "file": "backend/core/field_reliability.py",
+   "old": "        doc[\"existing_amended_at\"] = existing.get(\"amended_at\")\n",
+   "new": "        doc[\"existing_amended_at\"] = None\n",
+   "test": "apply",
+   "what": "the held row does not keep the check's version, so Apply refuses every held change on an amended check"
+  },
+  {
+   "id": "O1-guard-reads-the-last-writer-only",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        if _fr.landed_late(conflict.get(\"queued_at\"),\n                           (current.get(\"amend_made_at_by\") or {}).get(conflict.get(\"queued_by_user_id\"))):\n",
+   "new": "        if (current.get(\"amended_by_user_id\") == conflict.get(\"queued_by_user_id\")\n                and _fr.landed_late(conflict.get(\"queued_at\"), current.get(\"last_amend_made_at\"))):\n",
+   "test": "older-held",
+   "what": "the order guard looks only at the check's last writer, so another edit lets the older change through"
+  },
+  {
+   "id": "O2-no-order-guard",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        if _fr.landed_late(conflict.get(\"queued_at\"),\n                           (current.get(\"amend_made_at_by\") or {}).get(conflict.get(\"queued_by_user_id\"))):\n",
+   "new": "        if False:\n",
+   "test": "older-held",
+   "what": "an older held change is applied over the same person's later one, putting back their older values"
+  },
+  {
+   "id": "M1-mark-never-set",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            mark[f\"amend_made_at_by.{author_id}\"] = made_at\n",
+   "new": "            pass\n",
+   "test": "older-held",
+   "what": "a person's latest change is never marked, so nothing stops an older one of theirs"
+  },
+  {
+   "id": "P1-grant-carries-bookkeeping",
+   "file": "backend/core/horse_ledger_grants.py",
+   "old": "\"amended_by_user_id\": 0,\n               \"last_amend_made_at\": 0, \"amend_made_at_by\": 0,\n               \"last_reviewed_amended_at\": 0,",
+   "new": "\"amended_by_user_id\": 0,",
+   "test": "grant",
+   "what": "a grant's packet carries who made the last change, when, and the version a reviewer wrote"
+  },
+  {
+   "id": "H7-no-replay-answer",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        if held:\n            return JSONResponse(status_code=held[0], content=held[1])\n        if not _amendment_updates(existing, body):",
+   "new": "        if not _amendment_updates(existing, body):",
+   "test": "keep",
+   "what": "a replay after Keep Existing is not given the final answer"
+  },
+  {
+   "id": "H8-held-answer-carries-values",
+   "file": "backend/core/field_reliability.py",
+   "old": "        \"differences\": conflict.get(\"differences\") or [],\n        \"message\": _HELD_MESSAGE",
+   "new": "        \"differences\": conflict.get(\"differences\") or [],\n        \"incoming\": conflict.get(\"incoming\"),\n        \"message\": _HELD_MESSAGE",
+   "test": "held",
+   "what": "the held answer sends the change's values back"
+  },
+  {
+   "id": "H9-held-message-generic",
+   "file": "backend/core/field_reliability.py",
+   "old": "        \"message\": _HELD_MESSAGE.get(conflict[\"kind\"], _HELD_MESSAGE[None]),",
+   "new": "        \"message\": _HELD_MESSAGE[None],",
+   "test": "held",
+   "what": "a held change is told it was a duplicate of a matching record"
+  },
+  {
+   "id": "H10-kept-message-generic",
+   "file": "backend/core/field_reliability.py",
+   "old": "\"message\": _KEPT_MESSAGE.get(earlier.get(\"kind\"), _KEPT_MESSAGE[None])}}",
+   "new": "\"message\": _KEPT_MESSAGE[None]}}",
+   "test": "keep",
+   "what": "a kept change is told its entry was not added"
+  },
+  {
+   "id": "H11-replay-not-author-only",
+   "file": "backend/core/field_reliability.py",
+   "old": "    if not earlier:\n        return None\n    require_replay_author(earlier, \"queued_by_user_id\", user)\n    if earlier.get(\"status\") == \"open\":",
+   "new": "    if not earlier:\n        return None\n    if earlier.get(\"status\") == \"open\":",
+   "test": "keep",
+   "what": "anyone presenting the held id after the review gets its final answer"
+  },
+  {
+   "id": "A1-apply-does-nothing",
+   "file": "backend/routes/sync_conflicts.py",
+   "old": "                written_id = await appliers[\"daily_check_amend\"](conflict, user)",
+   "new": "                written_id = conflict.get(\"existing_id\")",
+   "test": "apply",
+   "what": "Apply This Change closes the review and leaves the check unchanged"
+  },
+  {
+   "id": "A2-apply-without-alert",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        # mint a new alert.\n        await _mint_alert_for_check(horse, merged_doc)\n        return updates",
+   "new": "        # mint a new alert.\n        return updates",
+   "test": "apply",
+   "what": "an applied change mints no alert"
+  },
+  {
+   "id": "A3-apply-forgets-the-replay-id",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        incoming[\"client_write_id\"] = held_id",
+   "new": "        incoming.pop(\"client_write_id\", None)",
+   "test": "apply",
+   "what": "the applied change is not recorded under its id, so its replay is not known as applied"
+  },
+  {
+   "id": "A4-apply-without-ledger-audit",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        sensitivity = \"operational\" if existing.get(\"check_type\") == \"feed\" else \"staff_only\"\n        await _emit_audit(\n            horse[\"id\"], horse[\"barn_id\"], user,",
+   "new": "        sensitivity = \"operational\" if existing.get(\"check_type\") == \"feed\" else \"staff_only\"\n        if False: await _emit_audit(\n            horse[\"id\"], horse[\"barn_id\"], user,",
+   "test": "apply",
+   "what": "an applied change leaves no ledger audit row"
+  },
+  {
+   "id": "D1-both-allowed",
+   "file": "backend/core/field_reliability.py",
+   "old": "_KIND_DECISIONS = {\"daily_check_amend\": (\"keep_existing\", \"write_incoming\")}",
+   "new": "_KIND_DECISIONS = {}",
+   "test": "both",
+   "what": "Both Were Real is accepted for a change, and applies it"
+  },
+  {
+   "id": "D2-groom-resolves",
+   "file": "backend/routes/sync_conflicts.py",
+   "old": "        if not barn_scope.is_barn_management(user):",
+   "new": "        if False:",
+   "test": "groom",
+   "what": "a groom can apply a held change"
+  },
+  {
+   "id": "R1-reads-carry-the-author",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "_CHECK_READ_PROJECTION = {\"_id\": 0, \"applied_amend_client_write_ids\": 0, \"amended_by_user_id\": 0,\n                          \"last_amend_made_at\": 0, \"amend_made_at_by\": 0, \"last_reviewed_amended_at\": 0}",
+   "new": "_CHECK_READ_PROJECTION = {\"_id\": 0, \"applied_amend_client_write_ids\": 0}",
+   "test": "apply",
+   "what": "the daily-check reads carry whose change was last applied and when it was made"
+  },
+  {
+   "id": "X1-exit-ignores-the-review",
+   "file": "backend/core/input_recovery.py",
+   "old": "            return \"not_saved\" if review is None else \"not_confirmed\"\n        if await checks.find_one(",
+   "new": "            return \"not_saved\"\n        if await checks.find_one(",
+   "test": "exit-mine",
+   "what": "the held-check answer says a held change was not saved"
+  },
+  {
+   "id": "X2-exit-reads-anyones-review",
+   "file": "backend/core/input_recovery.py",
+   "old": "                {\"barn_id\": barn, \"kind\": \"daily_check_amend\", \"incoming_client_write_id\": command_id,\n                 \"queued_by_user_id\": user[\"id\"]}, {\"_id\": 1})",
+   "new": "                {\"barn_id\": barn, \"kind\": \"daily_check_amend\", \"incoming_client_write_id\": command_id},\n                {\"_id\": 1})",
+   "test": "exit-theirs",
+   "what": "another person's held change under the same id answers for this one"
+  },
+  {
+   "id": "J1-card-no-label",
+   "file": "frontend/src/components/SyncConflictsCard.jsx",
+   "old": "incident: \"Incident report\",\n  daily_check_amend: \"Daily check change\" };",
+   "new": "incident: \"Incident report\" };",
+   "test": "card-apply",
+   "what": "the card names a held change by its raw kind"
+  },
+  {
+   "id": "J2-card-apply-sends-both",
+   "file": "frontend/src/components/SyncConflictsCard.jsx",
+   "old": "onClick={() => resolve(c.id, \"write_incoming\")}",
+   "new": "onClick={() => resolve(c.id, \"both_distinct\")}",
+   "test": "card-apply",
+   "what": "Apply This Change sends Both Were Real, which the server refuses"
+  },
+  {
+   "id": "J3-card-offers-both-on-a-change",
+   "file": "frontend/src/components/SyncConflictsCard.jsx",
+   "old": "{!c.incoming_written_id && !isChange(c) && (",
+   "new": "{!c.incoming_written_id && (",
+   "test": "card-apply",
+   "what": "a held change also offers Both Were Real, Save It"
+  },
+  {
+   "id": "J4-card-apply-on-duplicates",
+   "file": "frontend/src/components/SyncConflictsCard.jsx",
+   "old": "                {isChange(c) && (",
+   "new": "                {(",
+   "test": "card-dup",
+   "what": "a held duplicate offers Apply This Change"
+  },
+  {
+   "id": "J5-card-groom-decides",
+   "file": "frontend/src/components/SyncConflictsCard.jsx",
+   "old": "const canResolve = RESOLVER_ROLES.has(String(user?.role || \"\").toLowerCase());",
+   "new": "const canResolve = true;",
+   "test": "card-groom",
+   "what": "a groom is shown Apply This Change"
+  },
+  {
+   "id": "J6-drawer-duplicate-words",
+   "file": "frontend/src/pages/CareLedgerTab.jsx",
+   "old": "{heldAnswer ? (isAmend && heldAnswer === \"not_confirmed\"",
+   "new": "{heldAnswer ? (false && heldAnswer === \"not_confirmed\"",
+   "test": "drawer",
+   "what": "the drawer tells a held change it went to review as a possible duplicate"
+  },
+  {
+   "id": "J7-queue-calls-a-change-a-duplicate",
+   "file": "frontend/src/components/PendingWrites.jsx",
+   "old": "return x.result?.kind === \"daily_check_amend\" ?",
+   "new": "return false ?",
+   "test": "pending-amend",
+   "what": "the queue tells a held change a matching record exists"
+  },
+  {
+   "id": "J8-queue-calls-a-duplicate-a-change",
+   "file": "frontend/src/components/PendingWrites.jsx",
+   "old": "return x.result?.kind === \"daily_check_amend\" ?",
+   "new": "return true ?",
+   "test": "pending-dup",
+   "what": "the queue tells a held duplicate that the check was edited after it"
+  },
+  {
+   "id": "J9-card-duplicate-words-for-changes",
+   "file": "frontend/src/components/SyncConflictsCard.jsx",
+   "old": "{items.some((c) => !isChange(c)) && (",
+   "new": "{items.length > 0 && (",
+   "test": "card-changes",
+   "what": "a list of held changes is described as duplicates"
+  },
+  {
+   "id": "J10-card-no-change-words",
+   "file": "frontend/src/components/SyncConflictsCard.jsx",
+   "old": "{items.some(isChange) && (",
+   "new": "{false && (",
+   "test": "card-mixed",
+   "what": "the card never says a held change arrived after a newer edit"
+  },
+  {
+   "id": "J11-card-hides-the-refusal",
+   "file": "frontend/src/components/SyncConflictsCard.jsx",
+   "old": "setError(e?.response?.data?.detail?.message || e?.response?.data?.detail || \"Could not resolve.\");",
+   "new": "setError(\"Could not resolve.\");",
+   "test": "card-refused",
+   "what": "a refused Apply This Change does not say why"
+  }
+ ]
+}
