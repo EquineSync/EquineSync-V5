@@ -69,6 +69,16 @@ def test_a_feeding_before_the_change_or_already_open_stays_as_it_is():
     assert out["update"] == [] and out["create"] == [] and out["cancel"] == []
 
 
+def test_a_feeding_left_as_it_is_at_one_of_the_new_times_is_named_with_that_time():
+    """Nothing is planned beside it, and nothing on the feeding says so. Not one left alone at any other time."""
+    noted = {**task(26, 14), "_id": "t-28-13", "notes": "Soak it"}   # the 28th's, which a person moved
+    opened = task(25, 13, opens="2026-12-24T14:00:00.000000Z")
+    out = plan([task(24, 16), opened, noted, task(27, 15, status="completed"), task(29, 13)],
+               [at(25, 13), at(26, 14), at(27, 13), at(28, 13), at(29, 13)])
+    assert ids(out["keep"]) == ["t-24-16", "t-25-13", "t-27-15", "t-28-13"] and ids(out["update"]) == ["t-29-13"]
+    assert {row["_id"]: when for row, when in out["counted"]} == {"t-25-13": at(25, 13), "t-28-13": at(26, 14)}
+
+
 @pytest.mark.parametrize("extra,live", [
     ({"status": "completed"}, ()), ({"status": "skipped"}, ()), ({"status": "in_progress"}, ()),
     ({"version": "v-someone-else"}, ()), ({}, ("t-25-13",))],

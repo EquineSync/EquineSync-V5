@@ -159,7 +159,8 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
     """{"keep", "update", "cancel", "reopen"}: the existing feedings, each in one; {"create", "hold", "skip"}: the new
     version's times that need a new feeding, whose own feeding can be neither updated nor reopened, or whose day
     already has a feeding that stays or came from another day; {"bare"}: feedings among the cancelled whose first day
-    would be left with none.
+    would be left with none; {"counted"}: (feeding, time) for each kept at one of the new version's times, beside which
+    nothing is planned.
 
     ``wanted``: each of the new version's times, with the id a feeding planned there gets; ``passed``: the same for the
     first day's time when it has gone by, whose feeding a person may have moved to later that day. ``versions``: every
@@ -182,7 +183,8 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
 
     rows = sorted(((w1.utc(row["scheduled_at"]), row) for row in tasks), key=lambda pair: pair[0])
     at_their_time = {when for when, _ in rows}
-    out: Dict[str, List[Any]] = {k: [] for k in ("keep", "update", "cancel", "reopen", "create", "hold", "skip", "bare")}
+    out: Dict[str, List[Any]] = {k: [] for k in ("keep", "update", "cancel", "reopen", "create", "hold", "skip", "bare",
+                                                 "counted")}
     cancelled, taken, fed = [], set(), set()
     for when, row in rows:
         # The new version's time this feeding stands for: its own, or the one it was planned at before a person moved
@@ -199,6 +201,8 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
                 or moved and slot is not None and within(when) and touched(row, recorded)):
             out["keep"].append(row)
             fed.add(day(when))
+            if when in slots:
+                out["counted"].append((row, slots[when]))
         elif slot is not None and within(when):
             out["update"].append(row)
             if day(when) != day(slot):   # moved here from another day: this one is not given a second
@@ -310,8 +314,8 @@ def intervals_digest(selection: Optional[Mapping[str, Any]]) -> str:
 
 def feedings_digest(plan: Mapping[str, Any], state: Mapping[str, Any]) -> str:
     """What a plan does to each feeding it changes, and when that feeding is: the part of it the person reads in the
-    preview. One moved since is a difference, though it is still changed the same way. A note is one only on a feeding
-    a person had moved, which the change then leaves as it is.
+    preview. One moved since is a difference, though it is still changed the same way. A note is one only when it
+    makes the change leave a feeding a person had moved as it is.
     ``state``: the rows the plan was built from."""
     tasks = {t["_id"]: t for t in state["tasks"]}
 
@@ -478,7 +482,8 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
         "unassigned": [row["_id"] for row in out["reopen"]
                        if row.get("assignee_user_id") and row["assignee_user_id"] not in state["can_act"]],
         "intervals": left + ([] if data.ends else [{"from": since, "until": until, "version_id": version_id}]),
-        "updates": [{"collection": c, "id": row["_id"], "was": digest_of(row), "how": how} for c, row, how in rows]}
+        "updates": [{"collection": c, "id": row["_id"], "was": digest_of(row), "how": how} for c, row, how in rows],
+        "counted": [{"task_id": row["id"], "scheduled_at": w1.stamp(w1.utc(when))} for row, when in out["counted"]]}
 
 
 # ---------------------------------------------------------------- the records
@@ -563,7 +568,8 @@ def change_records(plan: Dict[str, Any], digest: str, operation: Dict[str, Any],
         **common, "_id": plan["proof_id"], "id": plan["proof_id"], "operation": deepcopy(operation),
         "result": w1.proof_projection(plan, digest), "task_ids": [t["id"] for t in tasks],
         "event_ids": [r[-1]["id"] for r in events] + [e["id"] for e in created], "audit_id": plan["audit_id"],
-        "updated": deepcopy(plan["updates"]), "authorization": None}))
+        # The feedings it planned nothing beside and left as they are: nothing else says so (care_hay_fed).
+        "updated": deepcopy(plan["updates"]), "counted": deepcopy(plan["counted"]), "authorization": None}))
     records.append(w1.owed_notice(plan, actor_id=actor_id, actor_name=actor_name, staged_at=staged_at))
     counts = {how: sum(u["how"] == how for u in plan["updates"]) for how in ("update", "cancel", "reopen")}
     entry = build_entry(action="care.hay_assignment.ended" if plan["ends"] else "care.hay_assignment.changed",
