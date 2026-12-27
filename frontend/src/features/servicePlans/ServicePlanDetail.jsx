@@ -520,13 +520,13 @@ function PlanWorkspace({ side, planId }) {
           <h2 className="font-display text-xl text-equine-ink mb-3">Agreed Terms</h2>
           <TermsList version={ruling || agreed} testid="service-plan-agreed-terms" />
           {nextAgreed.map((v) => (
-            <div key={v.number} className="mt-4 pt-4 border-t border-equine-silver/15" data-testid={`service-plan-next-${v.number}`}>
+            <div key={v.number} className="mt-4 pt-4 border-t border-equine-inkMuted/15" data-testid={`service-plan-next-${v.number}`}>
               <p className="text-sm text-equine-ink mb-2">Agreed to start on {day(v.effective_from)}:</p>
               <TermsList version={v} />
             </div>
           ))}
           {upcomingPauses.map((p) => (
-            <div key={p.id} className="mt-4 pt-4 border-t border-equine-silver/15" data-testid={`service-plan-upcoming-pause-${p.id}`}>
+            <div key={p.id} className="mt-4 pt-4 border-t border-equine-inkMuted/15" data-testid={`service-plan-upcoming-pause-${p.id}`}>
               <p className="text-sm text-equine-ink mb-2">Agreed pause:</p>
               <PauseWords pause={p} />
             </div>

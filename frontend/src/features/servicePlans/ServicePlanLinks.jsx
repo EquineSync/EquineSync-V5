@@ -36,7 +36,7 @@ export function OwnerHorseServicePlans({ horseId }) {
   if (!mine.length) return null;
   const waiting = mine.filter((plan) => waitsOn(plan, "owner")).length;
   return (
-    <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4" data-testid="owner-horse-service-plans">
+    <section className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4" data-testid="owner-horse-service-plans">
       <h2 className="text-lg font-serif text-equine-ink">Service Plans</h2>
       <p className="text-sm text-equine-inkMuted mt-1">
         {mine.length === 1 ? "A provider has a service plan for this horse." : `Providers have ${mine.length} service plans for this horse.`}
