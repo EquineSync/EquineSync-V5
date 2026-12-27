@@ -6,7 +6,10 @@ import { Card, StatusPill } from "./Primitives";
 
 // FF-18-R001/R002/R008 (FACILITY_FEATURES=locations): the barn's places, each
 // with a stable id, kind, parent, capacity and a status kept apart from who
-// is in it. A status change says why and tells the staff.
+// is in it. A status change says why and tells the staff. FF-37-R003: a place's
+// capacity can be set or cleared after it was added, by the version read, so a
+// kind's usable capacity isn't left unknown for good; the server refuses less
+// than the place already holds.
 const STATUS_TONE = { active: "success", restricted: "warning", quarantined: "critical", unavailable: "critical", retired: "neutral" };
 const label = (value) => String(value || "").replace(/_/g, " ");
 
@@ -14,6 +17,7 @@ export default function FacilityLocationsCard({ caps, canManage }) {
   const [rows, setRows] = useState([]);
   const [form, setForm] = useState({ name: "", kind: "stall", parent_id: "", capacity: "" });
   const [change, setChange] = useState({ id: "", status: "active", reason: "" });
+  const [resize, setResize] = useState({ id: "", capacity: "" });
   const [busy, setBusy] = useState(false);
   const attempt = useRef({ body: "", id: "" });
 
@@ -57,6 +61,23 @@ export default function FacilityLocationsCard({ caps, canManage }) {
       await load();
     } catch (err) {
       toast.error(refusalText(err, "The status could not be changed."));
+      await load();
+    } finally { setBusy(false); }
+  };
+
+  const changeCapacity = async (event) => {
+    event.preventDefault();
+    const row = rows.find((r) => r.id === resize.id);
+    if (!row) return;
+    const cap = String(resize.capacity).trim();
+    setBusy(true);
+    try {
+      const saved = (await api.patch(`/facility-locations/${row.id}`, { version: row.version, capacity: cap === "" ? null : Number(cap) })).data;
+      toast.success(saved.capacity ? `${saved.name} holds ${saved.capacity}.` : `${saved.name} has no capacity set.`);
+      setResize({ id: "", capacity: "" });
+      await load();
+    } catch (err) {
+      toast.error(refusalText(err, "The capacity could not be changed."));
       await load();
     } finally { setBusy(false); }
   };
@@ -122,6 +143,22 @@ export default function FacilityLocationsCard({ caps, canManage }) {
                 <input className="input block w-full" value={change.reason} onChange={(e) => setChange({ ...change, reason: e.target.value })} required maxLength={500} />
               </label>
               <button type="submit" className="btn-secondary" disabled={busy}>Change Status</button>
+            </form>
+          )}
+          {rows.length > 0 && (
+            <form onSubmit={changeCapacity} className="flex flex-wrap items-end gap-2 mt-3" data-testid="location-capacity">
+              <label className="text-sm text-equine-inkMuted">Set capacity for
+                <select className="input block" value={resize.id} required
+                  onChange={(e) => { const r = rows.find((x) => x.id === e.target.value); setResize({ id: e.target.value, capacity: r?.capacity ? String(r.capacity) : "" }); }}>
+                  <option value="">Choose</option>
+                  {rows.filter((r) => r.status !== "retired").map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                </select>
+              </label>
+              <label className="text-sm text-equine-inkMuted">It holds
+                <input className="input block w-20" type="number" min={1} max={500} value={resize.capacity} placeholder="—"
+                  onChange={(e) => setResize({ ...resize, capacity: e.target.value })} />
+              </label>
+              <button type="submit" className="btn-secondary" disabled={busy}>Change Capacity</button>
             </form>
           )}
         </>
