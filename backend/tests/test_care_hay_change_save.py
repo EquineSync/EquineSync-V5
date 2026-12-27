@@ -172,6 +172,7 @@ async def _held(db, task_id):
 
 
 def test_each_save_asks_the_horses_staff_once_to_review_it(_require_mongo, monkeypatch):
+    """The first save's feedings are given to nobody yet, so whether it asks the groom is that rule's own answer."""
     async def scenario(db, call):
         _reviews(monkeypatch)
         await _started(db, call)
@@ -184,7 +185,8 @@ def test_each_save_asks_the_horses_staff_once_to_review_it(_require_mongo, monke
         await _meal(call)
         await asyncio.gather(*(notices.settle_for_horse(db, barn_id=BARN, horse_id=HORSE) for _ in range(3)))
         assert await _asked(db) == ([("hay_instruction", False, None), ("hay_instruction", False, "Losing weight"),
-                                     ("hay_instruction", True, "Sold")], [[], ["groom"], ["groom"]])
+                                     ("hay_instruction", True, "Sold")],
+                                    [["groom"] if reviews.UNASSIGNED_ASKS_ON_EVERY_SAVE else [], ["groom"], ["groom"]])
         rows = await db.care_hay_owner_notices.find({}).to_list(10)
         assert {r["review"] for r in rows} == {"written"} and {
             c["source_id"] for c in await db.care_instruction_changes.find({}).to_list(10)} == {r["_id"] for r in rows}
