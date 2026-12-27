@@ -1,0 +1,250 @@
+{
+ "head": "8c4886bf39184baa5b10218b97ded87878fbd982",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "        if len(found) != 1:\n            inbox.deny()\n        author = found[0].get(\"from_user_id\")",
+   "new": "        if len(found) != 1:\n            inbox.deny()\n        if inbox.provider_sent(found[0]):\n            inbox.deny()\n        author = found[0].get(\"from_user_id\")",
+   "test": "owner_blocks",
+   "what": "control: a real server fault (B2's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-server-docstring",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "  then says ``provider: true``.",
+   "new": "  then says ``provider: true`` (bk).",
+   "test": "owner_blocks",
+   "what": "control: a server docstring",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/participant_inbox.py",
+   "old": "\nimport re\n",
+   "new": "\nimport re\nimport string as _unused_bk_c3  # noqa: F401\n",
+   "test": "owner_blocks",
+   "what": "control: an import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/participant_inbox.py",
+   "old": "\nimport re\n",
+   "new": "\nimport re\nimport _equinesync_bk_no_such_module  # noqa: F401\n",
+   "test": "owner_blocks",
+   "what": "control: an import that does not exist",
+   "expect": "not run"
+  },
+  {
+   "id": "C7-server-syntax-break",
+   "file": "backend/core/participant_inbox.py",
+   "old": "\nimport re\n",
+   "new": "\nimport re\ndef _bk_c7_syntax_break(:\n",
+   "test": "owner_blocks",
+   "what": "control: a syntax break at module level",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-screen-real",
+   "file": "frontend/src/pages/ParticipantInbox.jsx",
+   "old": "      onBlocked(name, answer?.data?.provider === true);",
+   "new": "      onBlocked(name, false);",
+   "test": "j_provider",
+   "what": "control: a real screen fault (J1's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-screen-comment",
+   "file": "frontend/src/pages/ParticipantInbox.jsx",
+   "old": "// A blocked service provider's visit and invoice notices still come:",
+   "new": "// A blocked service provider's visit and invoice notices (bk) still come:",
+   "test": "j_provider",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "B1_thread_hides_block",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "        if not await adult_here(db, user):\n            return\n        authors: Dict[str, Any] = {}",
+   "new": "        if not await adult_here(db, user):\n            return\n        root = await db.messages.find_one({\"id\": conversation[\"conversation_id\"], \"barn_id\": context[\"barn_id\"]},\n                                          {\"_id\": 0, \"visibility\": 1, \"provider_message\": 1})\n        if root and inbox.provider_sent(root):\n            return\n        authors: Dict[str, Any] = {}",
+   "test": "owner_blocks",
+   "what": "a provider's thread offers no Block (#2318's interim view)"
+  },
+  {
+   "id": "B2_post_refuses_provider",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "        if len(found) != 1:\n            inbox.deny()\n        author = found[0].get(\"from_user_id\")",
+   "new": "        if len(found) != 1:\n            inbox.deny()\n        if inbox.provider_sent(found[0]):\n            inbox.deny()\n        author = found[0].get(\"from_user_id\")",
+   "test": "owner_blocks",
+   "what": "POST answers a provider's message as one the thread doesn't hold (#2318's interim answer)"
+  },
+  {
+   "id": "B3_no_provider_fields_read",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "{\"_id\": 0, \"from_user_id\": 1, \"visibility\": 1, \"provider_message\": 1}).to_list(2)",
+   "new": "{\"_id\": 0, \"from_user_id\": 1}).to_list(2)",
+   "test": "owner_blocks",
+   "what": "POST reads the message without its provider fields, so the answer never says provider"
+  },
+  {
+   "id": "B4_never_says_provider",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "**({\"provider\": True} if inbox.provider_sent(found[0]) else {})",
+   "new": "**{}",
+   "test": "guardian",
+   "what": "a provider block's answer doesn't say provider"
+  },
+  {
+   "id": "B5_always_says_provider",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "**({\"provider\": True} if inbox.provider_sent(found[0]) else {})",
+   "new": "**{\"provider\": True}",
+   "test": "fixture",
+   "what": "every block's answer says provider"
+  },
+  {
+   "id": "B6_provider_trainer_blockable",
+   "file": "backend/core/contact_block_routes.py",
+   "old": "            if await contact_blocks.unblockable(contact_blocks.reads_in(db, session), barn_id=barn,",
+   "new": "            if not inbox.provider_sent(found[0]) and await contact_blocks.unblockable(contact_blocks.reads_in(db, session), barn_id=barn,",
+   "test": "trainer",
+   "what": "a provider who is also the horse's trainer can be blocked"
+  },
+  {
+   "id": "B7_provider_send_ignores_blocks",
+   "file": "backend/core/provider_messaging.py",
+   "old": "                                               recipient_ids=addressees({**doc, \"from_user_id\": user.get(\"id\")}))",
+   "new": "                                               recipient_ids=[] if doc.get(\"provider_message\") else addressees({**doc, \"from_user_id\": user.get(\"id\")}))",
+   "test": "blocked_send",
+   "what": "a blocked provider's send to the blocker is stored"
+  },
+  {
+   "id": "B10_provider_refusal_drops_managers",
+   "file": "backend/core/provider_messaging.py",
+   "old": "            raise HTTPException(status_code=422, detail=dict(BLOCKED_PROVIDER)) from None",
+   "new": "            raise",
+   "test": "blocked_send",
+   "what": "a blocked provider's refusal drops the barn's managers sentence and keeps the old words"
+  },
+  {
+   "id": "B11_managers_sentence_for_everyone",
+   "file": "backend/core/provider_messaging.py",
+   "old": "        if doc.get(\"provider_message\") and refused.status_code == 422 and refused.detail == NO_ELIGIBLE_RECIPIENT:",
+   "new": "        if refused.status_code == 422 and refused.detail == NO_ELIGIBLE_RECIPIENT:",
+   "test": "share_block",
+   "what": "every blocked sender, not only a provider, is told the barn's managers sentence"
+  },
+  {
+   "id": "B8_unblock_keeps_row",
+   "file": "backend/core/contact_blocks.py",
+   "old": "    return (await db[BLOCKS].delete_one(key, session=session)).deleted_count == 1",
+   "new": "    return await db[BLOCKS].count_documents(key, session=session) == 1",
+   "test": "unblock",
+   "what": "unblocking answers done but keeps the block"
+  },
+  {
+   "id": "B9_block_stops_manager",
+   "file": "backend/core/contact_blocks.py",
+   "old": "    rows = await db[BLOCKS].find({\"barn_id\": barn, \"blocked_user_id\": sender, \"blocker_user_id\": {\"$in\": ids}},\n                                 {\"_id\": 0, \"blocker_user_id\": 1}).to_list(None)\n    blockers = sorted({r[\"blocker_user_id\"] for r in rows if r.get(\"blocker_user_id\") in ids})\n    applies = {uid for uid in blockers if not await unblockable(db, barn_id=barn, sender_id=sender, recipient_id=uid)}",
+   "new": "    rows = await db[BLOCKS].find({\"barn_id\": barn, \"blocked_user_id\": sender},\n                                 {\"_id\": 0, \"blocker_user_id\": 1}).to_list(None)\n    blockers = sorted(set(ids)) if rows else []\n    applies = set(blockers)",
+   "test": "blocked_send",
+   "what": "a block stops the provider's messages to everyone in the barn, the barn's manager included (management is no longer exempt)"
+  },
+  {
+   "id": "N1_visit_notice_skips_blocker",
+   "file": "backend/core/provider_visit_requests.py",
+   "old": "                if uid in skip:\n                    continue\n                event_id = f\"{request['id']}:{event}:{revision}\"",
+   "new": "                if uid in skip or await db.contact_blocks.count_documents(\n                        {\"blocker_user_id\": uid, \"blocked_user_id\": request.get(\"provider_user_id\")}):\n                    continue\n                event_id = f\"{request['id']}:{event}:{revision}\"",
+   "test": "notices",
+   "what": "a provider's visit notice skips an owner who blocked them"
+  },
+  {
+   "id": "N2_bell_skips_blocker",
+   "file": "backend/core/in_app_notices.py",
+   "old": "    doc = await _named(db, doc)\n    if already_routed or not _in_effect():\n        return await _collection(db).insert_one(doc, **kwargs)",
+   "new": "    doc = await _named(db, doc)\n    if await db.contact_blocks.count_documents({\"blocker_user_id\": doc.get(\"user_id\")}):\n        return None\n    if already_routed or not _in_effect():\n        return await _collection(db).insert_one(doc, **kwargs)",
+   "test": "notices",
+   "what": "the bell writer drops notices to someone who has blocked anyone"
+  },
+  {
+   "id": "J1_provider_sentence_dropped",
+   "file": "frontend/src/pages/ParticipantInbox.jsx",
+   "old": "      onBlocked(name, answer?.data?.provider === true);",
+   "new": "      onBlocked(name, false);",
+   "test": "j_provider",
+   "what": "a provider block's confirmation leaves out the sentence"
+  },
+  {
+   "id": "J2_sentence_for_everyone",
+   "file": "frontend/src/pages/ParticipantInbox.jsx",
+   "old": "      onBlocked(name, answer?.data?.provider === true);",
+   "new": "      onBlocked(name, true);",
+   "test": "j_plain",
+   "what": "every block's confirmation adds the provider sentence"
+  }
+ ],
+ "tests": {
+  "owner_blocks": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_messages_owner_inbox.py",
+   "name": "test_an_owner_blocks_a_provider_from_the_providers_message"
+  },
+  "blocked_send": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_messages_owner_inbox.py",
+   "name": "test_a_blocked_providers_send_to_the_owner_is_refused_and_everyone_else_still_gets_theirs"
+  },
+  "guardian": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_messages_owner_inbox.py",
+   "name": "test_a_minor_owners_guardian_blocks_a_provider_and_still_reaches_everyone_else"
+  },
+  "unblock": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_messages_owner_inbox.py",
+   "name": "test_unblocking_a_provider_lets_them_write_again"
+  },
+  "notices": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_messages_owner_inbox.py",
+   "name": "test_a_blocked_providers_visit_and_invoice_notices_still_reach_the_owners_bell"
+  },
+  "trainer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_messages_owner_inbox.py",
+   "name": "test_a_provider_who_is_a_trainer_assigned_to_the_horse_cannot_be_blocked"
+  },
+  "share_block": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff27_d5_directory_shares.py",
+   "name": "test_a_sender_the_recipient_has_blocked_is_refused"
+  },
+  "fixture": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff28_r008_block_writers.py",
+   "name": "test_the_thread_screens_fixture_is_what_the_routes_return"
+  },
+  "j_provider": {
+   "runner": "jest",
+   "file": "src/pages/ParticipantInbox.block.test.jsx",
+   "name": "blocking a service provider also says their visit and invoice updates still come"
+  },
+  "j_plain": {
+   "runner": "jest",
+   "file": "src/pages/ParticipantInbox.block.test.jsx",
+   "name": "confirming blocks the author once, reads the thread again, and says so where focus moves"
+  }
+ },
+ "jest_files": [
+  "src/pages/ParticipantInbox.block.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_provider_messages_owner_inbox.py",
+  "backend/tests/test_ff28_r008_block_writers.py",
+  "backend/tests/test_ff27_d5_directory_shares.py"
+ ]
+}
