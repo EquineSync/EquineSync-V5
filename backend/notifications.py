@@ -951,6 +951,13 @@ async def _dispatch_event(db, event: dict, mailer):
                 logger.exception("message notice outcome not recorded for event=%s", event.get("id"))
         if email_ok:
             email_wanted.append(uid)
+    try:
+        # FF-40-R007 (RELIABILITY_FEATURES=sms_notices, off): a critical notice's urgent text. It resolves its own
+        # route at send time and keeps its own record, so a failure here never stops the inbox or the email.
+        from core import sms_notices
+        await sms_notices.dispatch(db, event, recipients)
+    except Exception:
+        logger.exception("sms notices not dispatched for event=%s", event.get("id"))
     from core import recipient_quiet_hours as rqh
     per_recipient_quiet = rqh.enabled()
     if email_wanted and not per_recipient_quiet:
