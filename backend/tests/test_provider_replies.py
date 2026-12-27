@@ -347,6 +347,28 @@ def test_an_owner_who_blocked_the_provider_is_held_and_the_block_still_stops_the
     assert again.status_code == 422 and again.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT", again.text
 
 
+def test_an_owners_block_committed_after_the_reply_began_holds_it(client, isolated_app_database, monkeypatch):
+    # As test_ff28_r008_block_writers does for a member's reply: the block writes both people's contact gates, which the
+    # reply writes too, so the reply tries again and is held.
+    from core import contact_blocks, contact_gates
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},contact_blocks")
+    db = world(isolated_app_database)
+    root = from_provider(client)
+    body = payload(client, OWNER, root, "provider-reply-block-race")
+    real, calls = contact_gates.touch, []
+
+    async def touch(m, barn_id, user_ids, *, session):
+        calls.append(sorted(user_ids))
+        if len(calls) == 1:                                   # the reply has its snapshot; the owner's block commits
+            await contact_blocks.record_block(m, barn_id=BARN, blocker_user_id="owner", blocked_user_id="vet")
+        return await real(m, barn_id, user_ids, session=session)
+    monkeypatch.setattr(contact_gates, "touch", touch)
+    response = client.post(url(root) + "/replies", headers=headers(*OWNER), json=body)
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert len([c for c in calls if c == ["owner", "vet"]]) >= 2        # the block's, and the reply's before its retry
+    assert stored(db) == 0
+
+
 def test_the_grant_rows_put_back_are_where_every_provider_grant_is_kept():
     from core import horse_ledger_grants as hlg
     assert provider_replies.GRANTS == {provider_replies.ASSIGNMENTS, hlg.COLLECTION}
