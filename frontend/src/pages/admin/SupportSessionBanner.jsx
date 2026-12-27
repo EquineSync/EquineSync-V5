@@ -10,6 +10,8 @@ import React, { createContext, useContext, useLayoutEffect } from "react";
  *   row (the earlier of 30 minutes after the last privileged action and 12 hours after sign-in). The browser
  *   never computes it; it is shown in the operator's local time with its zone. When that time comes the shell
  *   asks the server again rather than leaving a past time up.
+ * - A session lasts at most 12 hours, so it ends today or the next day. When it does not end today the weekday
+ *   is named ("Session ends Saturday at 1:15 AM CST"), so a time after midnight is not read as tonight's.
  * - Once the server refuses the poll, the time is replaced by "Session ended: sign in again" and a way to do it.
  * - End Session is the ordinary sign-out (AuthContext.logout), which revokes the refresh token and the
  *   privileged-session row on the server.
@@ -35,8 +37,18 @@ export function useSupportSubject(subject) {
 export const ASSIST_PATH = "/admin/portal/assist";
 export const isAssistPath = (pathname) => pathname === ASSIST_PATH || Boolean(pathname?.startsWith(`${ASSIST_PATH}/`));
 
-export const localTimeWithZone = (iso) =>
-  new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+export const localTimeWithZone = (iso, timeZone) =>
+  new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short", timeZone });
+
+// Both days are the operator's local days, in the zone the time is shown in. On screen `timeZone` is unset (the
+// browser's zone); a test passes one so the comparison is checked in a zone other than the test runner's. The
+// sentence is English, so the weekday is English too, whatever language the browser is set to.
+const localDay = (date, timeZone) => date.toLocaleDateString([], { year: "numeric", month: "numeric", day: "numeric", timeZone });
+export const sessionEndsText = (iso, now = new Date(), timeZone = undefined) => {
+  const end = new Date(iso);
+  const day = localDay(end, timeZone) === localDay(now, timeZone) ? "" : `${end.toLocaleDateString("en-US", { weekday: "long", timeZone })} `;
+  return `Session ends ${day}at ${localTimeWithZone(iso, timeZone)}`;
+};
 
 function EndsAt({ session, checking, readFailedAt }) {
   if (checking) {
@@ -52,7 +64,7 @@ function EndsAt({ session, checking, readFailedAt }) {
   const why = session.ends_by === "absolute" ? "12 hours after sign-in" : "30 minutes after your last action";
   return (
     <span data-testid="admin-support-ends" data-expires-at={session.expires_at}>
-      Session ends at {localTimeWithZone(session.expires_at)} ({why}).
+      {sessionEndsText(session.expires_at)} ({why}).
     </span>
   );
 }
