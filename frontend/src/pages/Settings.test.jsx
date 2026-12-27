@@ -6,6 +6,7 @@ import PrivateDrafts from "./PrivateDrafts";
 import { activeBarn, api } from "../lib/api";
 import { decryptDraft, encryptDraft, importDraftKey } from "../lib/protectedDraftJournal";
 import { SETUP_ROUTE } from "../lib/roleLanding";
+import { getRoleNavigation } from "../lib/roleNavigation";
 
 let mockUser;
 let mockRealRecovery = false;
@@ -84,26 +85,67 @@ test.each([["admin", "no"], ["barn_manager", "no"], ["trainer", "no"], ["groom",
     expect(cards[0]).toHaveAttribute("data-offers-only", offersOnly);
   });
 
-// FF-01-R008 clause 1: POST /onboarding/reset admits admin, barn_owner and barn_manager only (BN16B_SETUP_ACCESS_ROLES
-// in routes/onboarding.py), so the card that calls it shows to those roles alone, by the same rule as the setup route
-// (isFacilitySetupVisible). Every other role that may open Settings (accountSettings in App.js) gets no card.
-test.each([["admin", true], ["barn_owner", true], ["barn_manager", true], ["trainer", false], ["groom", false],
-  ["working_student", false], ["horse_owner", false], ["parent", false], ["rider", false], ["service_provider", false],
-  ["veterinarian", false], ["farrier", false]])("the Re-Open Setup card for %s: %p", async (role, shown) => {
-    mockUser = { id: "u", barn_id: "barn", role };
-    await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
-    expect(screen.queryAllByTestId("reopen-setup")).toHaveLength(shown ? 1 : 0);
-    expect(screen.queryAllByRole("heading", { name: "Re-Open Barn Setup Wizard" })).toHaveLength(shown ? 1 : 0);
-  });
+// FF-01-R008 clause 1: the card shows where the menu shows Setup: a setup role in this barn (admin, barn_owner and
+// barn_manager, the roles GET /onboarding/readiness and POST /onboarding/reset admit: BN16B_SETUP_ACCESS_ROLES in
+// routes/onboarding.py), and not a platform account with no barn chosen, whose menu is the platform one. Every other
+// role that may open Settings (accountSettings in App.js) gets no card.
+const SETTINGS_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student", "horse_owner", "parent",
+  "rider", "service_provider", "veterinarian", "farrier"];
+const SETUP_ROLES = ["admin", "barn_owner", "barn_manager"];
 
-// The setup route sends a platform account away (isFacilitySetupVisible is false for one), so Settings offers it no
-// card either, whatever its role in the barn.
-test("a platform account with a barn setup role gets no Re-Open Setup card", async () => {
-  mockUser = { id: "u", barn_id: "barn", role: "admin", platform_role: "super_admin" };
+test.each(SETTINGS_ROLES.map(role => [role, SETUP_ROLES.includes(role)]))("the Re-Open Setup card for %s: %p", async (role, shown) => {
+  mockUser = { id: "u", barn_id: "barn", role };
   await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
-  expect(screen.queryByTestId("reopen-setup")).toBeNull();
-  expect(screen.queryByRole("heading", { name: "Re-Open Barn Setup Wizard" })).toBeNull();
+  expect(screen.queryAllByTestId("reopen-setup")).toHaveLength(shown ? 1 : 0);
+  expect(screen.queryAllByRole("heading", { name: "Re-Open Barn Setup Wizard" })).toHaveLength(shown ? 1 : 0);
 });
+
+test("a platform account working in a barn where it holds a setup role gets the Re-Open Setup card", async () => {
+  mockUser = { id: "u", barn_id: "barn", role: "admin", platform_role: "super_admin" };
+  const active = jest.spyOn(activeBarn, "get").mockReturnValue("barn");
+  try {
+    await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+    expect(screen.getByTestId("reopen-setup")).toBeInTheDocument();
+  } finally {
+    active.mockRestore();
+  }
+});
+
+test("a platform account with no barn chosen gets no Re-Open Setup card", async () => {
+  mockUser = { id: "u", barn_id: "barn", role: "admin", platform_role: "super_admin" };
+  const active = jest.spyOn(activeBarn, "get").mockReturnValue(null);
+  try {
+    await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+    expect(screen.queryByTestId("reopen-setup")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Re-Open Barn Setup Wizard" })).toBeNull();
+  } finally {
+    active.mockRestore();
+  }
+});
+
+// One rule for the card and the menu: for every role that may open Settings, the card shows exactly where
+// getRoleNavigation offers the setup route, so the two cannot drift apart.
+test.each([["a barn member", undefined, null, SETUP_ROLES], ["a platform account in a chosen barn", "super_admin", "barn", SETUP_ROLES],
+  ["a platform account with no barn chosen", "super_admin", null, []]])("the Re-Open Setup card shows where the menu shows Setup, for %s",
+  async (_who, platformRole, chosenBarn, expected) => {
+    const active = jest.spyOn(activeBarn, "get").mockReturnValue(chosenBarn);
+    try {
+      const rows = [];
+      for (const role of SETTINGS_ROLES) {
+        mockUser = { id: "u", barn_id: "barn", role, ...(platformRole ? { platform_role: platformRole } : {}) };
+        let view;
+        await act(async () => { view = render(<MemoryRouter><Settings /></MemoryRouter>); });
+        const card = screen.queryAllByTestId("reopen-setup").length === 1;
+        const menu = getRoleNavigation(mockUser).some(section => section.items.some(entry => entry.to === SETUP_ROUTE));
+        rows.push({ role, card, menu });
+        view.unmount();
+      }
+      expect(rows.filter(row => row.card !== row.menu)).toEqual([]);
+      expect(rows.filter(row => row.card).map(row => row.role)).toEqual(expected);
+    } finally {
+      active.mockRestore();
+    }
+  });
 
 test("a barn manager's Re-Open Setup resets setup and opens the setup route", async () => {
   mockUser = { id: "u", barn_id: "barn", role: "barn_manager" };
