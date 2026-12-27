@@ -311,10 +311,9 @@ def test_a_guardian_who_made_the_change_is_never_recorded_as_told_so_no_correcti
 
 
 @pytest.mark.parametrize("who", ["linked-after-it", "completed-it"])
-def test_a_correction_reaches_the_rider_and_not_a_guardian_who_was_never_told_of_the_completion(client, db, monkeypatch, who):
+def test_a_correction_reaches_the_rider_and_not_a_guardian_who_was_never_told_of_the_completion(client, db, minors_policy, who):
     """A guardian linked after the completion, or one who completed the lesson themselves, gets neither the correction nor
     a copy of the rider's. The guardian who was told of it gets theirs, and so does the rider."""
-    _policy_on(monkeypatch)
     _consent(db)
     completed_by = "trainer_br"
     if who == "completed-it":
@@ -329,10 +328,9 @@ def test_a_correction_reaches_the_rider_and_not_a_guardian_who_was_never_told_of
 
 
 @pytest.mark.parametrize("why", ["link-ended", "withheld"])
-def test_a_minors_correction_is_held_when_no_guardian_told_of_the_completion_can_be_told_now(client, db, monkeypatch, why):
+def test_a_minors_correction_is_held_when_no_guardian_told_of_the_completion_can_be_told_now(client, db, minors_policy, why):
     """Their one guardian was told of the completion and can't be told of the correction. Another, linked since, was never
-    told of the completion. No guardian may receive the rider's notice, so the inbox holds it: they aren't told alone."""
-    _policy_on(monkeypatch)
+    told of the completion. No guardian is told of the correction, so the rider isn't either, with the policy off or on."""
     _consent(db)
     lesson = _book(client, rider="r_m")
     ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("trainer_br"), json={}))

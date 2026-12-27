@@ -343,8 +343,10 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
                 if role == "rider":
                     # A guardian who made the change knows of it. They stay out of ``sent``: a correction isn't theirs.
                     told = set(sent) | {owed.get("by")}
-                    if (op == "booked" and lesson.get("group_waitlist_entry_id") and guardians and not guardians & told
-                            and not await _adult_rider(db, lesson)):
+                    # A minor is never told alone (canon §27). Elsewhere _rider_audience has seen to it, but a correction's
+                    # readers come from the stored record, and a place's guardian can lose the app since they were told.
+                    if ((op == "updated" or (op == "booked" and lesson.get("group_waitlist_entry_id")))
+                            and not guardians & told and not await _adult_rider(db, lesson)):
                         skipped[user] = (role, "no_guardian_copy")
                         continue
                     # The inbox's minors' policy follows the lesson rule: a guardian told above gets no copy of the
