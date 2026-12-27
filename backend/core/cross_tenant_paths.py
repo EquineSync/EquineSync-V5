@@ -210,6 +210,18 @@ PATHS: Tuple[Dict[str, object], ...] = (
                 "grant only its horse id and barn id are used, in memory"),
      "purpose_recorded": "none",
      "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_replies", "modules": ("core/provider_replies.py",),
+     "recipient": ("the provider whose own message about a horse the reply answers, while they may still write to this "
+                   "reader about it; the reader learns only whether a reply is offered (the reply route's one held "
+                   "sentence), never which grant or barn decided it"),
+     "authority": ("as provider_horse_reads (G-096, decided 25 Dec 2026; COMMS_FEATURES=provider_replies); "
+                   "provider_grants is read only to find the provider's grant rows for that horse in this barn, which "
+                   "the reply's transaction fences"),
+     "fields": ("of each grant only its id, horse id, barn id and source are used, in memory; the fence writes the reply "
+                "route's revision counter on those rows and on the provider's account row; the reply row carries the "
+                "horse id and name the provider's own message already gave"),
+     "purpose_recorded": "none",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_editors_payments_reminders", "modules": (
         "core/provider_editor_commands.py", "core/recovery_provider_editors.py",
         # a provider draft's save that newly names a horse asks the grant again (the Add forms new-name rule)
