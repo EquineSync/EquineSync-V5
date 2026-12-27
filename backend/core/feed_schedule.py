@@ -36,6 +36,8 @@ def build_w1_hay_records(plan, plan_digest, operation, *, staged_at):
     version = {**common, "_id": plan["version_id"], "id": plan["version_id"],
                "effective_from": plan["effective_from"], "effective_until": plan["effective_until"],
                "zone": plan["zone"], "local_time": plan["local_time"],
+               "window_minutes_before": plan["window_minutes_before"],
+               "window_minutes_after": plan["window_minutes_after"],
                "source": plan["source"], "receipt_id": plan["receipt_id"], "plan_digest": plan_digest}
     binding = {**common, "_id": plan["binding_id"], "id": plan["binding_id"],
                "template_id": plan["template_id"], "state": "scheduled"}
@@ -183,8 +185,8 @@ async def versioned_instructions(db, *, barn_id: str, links: List[Dict[str, Any]
     out = {}
     for selection in selections:
         binding = selection[w1.MARKER]
-        state, interval = w1.instruction_in_force(selection.get("intervals") or [], now)
-        if state == w1.UNREADABLE:
+        state, interval = w1.instruction_in_force(selection.get("intervals"), now)
+        if state == w1.UNREADABLE or interval is None:   # unreadable, or ended before it ever started: no hay to show
             continue
         try:
             says = w1.version_says(versions.get(interval["version_id"]), binding)

@@ -537,8 +537,8 @@ test.each(receiptLabelPairs)("Winter Show follows each cancellation impact link 
   for (const receipt of receipts) {
     const mounted = renderEventRoutes();
     fireEvent.click(await screen.findByRole("link", { name: "Winter Show" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel event" }));
-    const panel = await screen.findByRole("region", { name: "Cancel event" });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel Event" }));
+    const panel = await screen.findByRole("region", { name: "Cancel Event" });
     const links = within(panel).getAllByRole("link", { name: /Approved v1/ });
     expect(links).toHaveLength(2);
     expect(links.map(accessibleLabel)).toEqual(expect.arrayContaining(

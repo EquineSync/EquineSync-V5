@@ -42,15 +42,15 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onOrder, o
   const sides = (item.barn_decides ? ["owner", "management"] : ["owner"])
     .filter((s) => item.status === "open" || item[`${s}_decision`]);
   return (
-    <li className="border-t border-equine-silver/10 pt-3 first:border-t-0 first:pt-0" data-testid={`recommendation-${item.id}`}>
+    <li className="border-t border-equine-inkMuted/10 pt-3 first:border-t-0 first:pt-0" data-testid={`recommendation-${item.id}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
-          <div className="text-equine-ivory break-words">{item.kind_label}</div>
+          <div className="text-equine-ink break-words">{item.kind_label}</div>
           <div className="text-sm text-equine-inkMuted break-words">{by ? `From ${by}` : "From a provider"}</div>
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>
       </div>
-      <div className="mt-2 space-y-0.5 text-sm text-equine-ivory">
+      <div className="mt-2 space-y-0.5 text-sm text-equine-ink">
         {med && <div className="break-words" data-testid={`recommendation-medication-${item.id}`}>{med}</div>}
         {item.medication?.start_date && <div className="text-sm text-equine-inkMuted">From {item.medication.start_date}{item.medication.end_date ? ` to ${item.medication.end_date}` : ""}</div>}
         {item.text && <div className="whitespace-pre-wrap break-words">{item.text}</div>}
@@ -63,7 +63,7 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onOrder, o
       </div>
       {notice && <p className="mt-2 text-sm text-equine-clay break-words" role="status" data-testid="recommendation-panel-notice">{notice}</p>}
       {item.can_decide && item.also_decided_other_side && (
-        <p className="mt-2 text-sm text-equine-ivory" data-testid={`recommendation-also-${item.id}`}>{ALSO[side]} This is a separate decision from the one you made for the other side.</p>
+        <p className="mt-2 text-sm text-equine-ink" data-testid={`recommendation-also-${item.id}`}>{ALSO[side]} This is a separate decision from the one you made for the other side.</p>
       )}
       {item.can_decide && !declining && (
         <div className="mt-2 flex gap-2 flex-wrap">
@@ -76,7 +76,7 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onOrder, o
         <div className="mt-2 space-y-2" data-testid={`recommendation-order-${item.id}`}>
           {!item.medication?.route && (
             <>
-              <label className="block text-sm text-equine-ivory" htmlFor={`recommendation-route-${item.id}`}>Route (optional)</label>
+              <label className="block text-sm text-equine-ink" htmlFor={`recommendation-route-${item.id}`}>Route (optional)</label>
               <p id={`recommendation-route-hint-${item.id}`} className="text-sm text-equine-inkMuted">The provider didn't name one. Leave it blank if you don't know it.</p>
               <input id={`recommendation-route-${item.id}`} aria-describedby={`recommendation-route-hint-${item.id}`} className="input block w-full" maxLength={200} value={route} onChange={(e) => setRoute(e.target.value)} data-testid={`recommendation-route-${item.id}`} />
             </>
@@ -86,7 +86,7 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onOrder, o
       )}
       {item.can_decide && declining && (
         <div className="mt-2 space-y-2" data-testid={`recommendation-decline-form-${item.id}`}>
-          <label className="block text-sm text-equine-ivory" htmlFor={`recommendation-why-${item.id}`}>Why are you declining? (optional)</label>
+          <label className="block text-sm text-equine-ink" htmlFor={`recommendation-why-${item.id}`}>Why are you declining? (optional)</label>
           <p id={`recommendation-why-hint-${item.id}`} className="text-sm text-equine-inkMuted" data-testid={`recommendation-why-hint-${item.id}`}>The provider will read exactly what you write here. It won't show who declined, so leave out your name and anything else you don't want them to see.</p>
           <textarea id={`recommendation-why-${item.id}`} aria-describedby={`recommendation-why-hint-${item.id}`} autoFocus className="input block w-full" rows={3} maxLength={1000} value={why} onChange={(e) => setWhy(e.target.value)} />
           <div className="flex gap-2 flex-wrap">
@@ -176,7 +176,7 @@ export default function ProviderRecommendationsPanel({ horseId, side, className 
 
   if (!items?.length) return null;
   return (
-    <section id={`provider-recommendations-${side}`} data-testid={`provider-recommendations-${side}`} className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20 ${className}`}>
+    <section id={`provider-recommendations-${side}`} data-testid={`provider-recommendations-${side}`} className={`rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 scroll-mt-20 ${className}`}>
       <div className="label-eyebrow mb-2">Recommendations From Providers</div>
       {failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="provider-recommendations-stale">

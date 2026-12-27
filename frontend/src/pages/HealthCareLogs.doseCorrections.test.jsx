@@ -48,9 +48,9 @@ test("archiving a dose record asks why and sends the reason in the body", async 
   await show([dose("given", "administered")]);
   fireEvent.click(screen.getByRole("button", { name: "Archive" }));
   expect(api.delete).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Archive record" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Archive Record" })).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"), { target: { value: "entered twice" } });
-  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  fireEvent.click(screen.getByRole("button", { name: "Archive Record" }));
   await waitFor(() => expect(api.delete).toHaveBeenCalledWith("/feature-modules/medication-logs/records/given",
     { data: { reason: "entered twice" } }));
 });
@@ -67,7 +67,7 @@ test("the server's refusal is shown in its own words and the reason stays", asyn
   await show([dose("given", "administered")]);
   fireEvent.click(screen.getByRole("button", { name: "Archive" }));
   fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"), { target: { value: "mine" } });
-  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  fireEvent.click(screen.getByRole("button", { name: "Archive Record" }));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
     "The 24 hours to correct your own record have passed. Ask barn management to correct it."));
   expect(screen.getByLabelText("Why is this dose record being archived?")).toHaveValue("mine");
@@ -80,7 +80,7 @@ test("every correction stays readable on the card, oldest first", async () => {
   ] })]);
   const within = card("fixed");
   expect(within).toHaveTextContent("Corrected 2 times");
-  fireEvent.click(screen.getByRole("button", { name: "Show changes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show Changes" }));
   const items = screen.getByTestId("dose-corrections-fixed").querySelectorAll("li");
   expect(items[0]).toHaveTextContent("dosage: 1 g to 2 g");
   expect(items[0]).toHaveTextContent("Reason: wrong amount");

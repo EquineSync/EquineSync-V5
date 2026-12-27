@@ -153,7 +153,7 @@ export default function AgreementTextCard({ template, refreshKey = 0 }) {
     <div className="mt-2 border-t border-equine-hairline pt-2" data-testid={`agreement-text-${template.id}`}>
       <button type="button" className="text-sm underline text-equine-ink" onClick={() => setOpen(!open)} aria-expanded={open}
         data-testid="agreement-text-toggle">
-        Agreement text · {versions.length ? `version ${history.latest_version}` : "none stored"}
+        Agreement Text · {versions.length ? `Version ${history.latest_version}` : "None Stored"}
       </button>
       {draftDropped && (
         <div role="status" className="text-sm text-equine-ink" data-testid="agreement-text-draft-dropped">
@@ -223,7 +223,7 @@ export default function AgreementTextCard({ template, refreshKey = 0 }) {
             placeholder="The exact agreement text this template sends for signature"
             data-testid="agreement-text-draft" />
           <button type="button" className="btn-secondary" disabled={busy || !draft.trim()} onClick={save} data-testid="agreement-text-save">
-            {failing.length ? "Add a version superseding the failed one" : `Add as version ${history.latest_version + 1}`}
+            {failing.length ? "Add a Version Superseding the Failed One" : `Add as Version ${history.latest_version + 1}`}
           </button>
           {message && <div role="status" data-testid="agreement-text-message">{message}</div>}
         </div>

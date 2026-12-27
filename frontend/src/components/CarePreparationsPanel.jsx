@@ -95,10 +95,10 @@ function PreparationForm({ horseId, onSaved, onCancel }) {
           ))}
           <div className="flex flex-wrap gap-2">
             {form.items.length < 20 ? (
-              <button type="button" className={button} onClick={() => setForm({ ...form, items: [...form.items, blankItem()] })}>Add an item</button>
+              <button type="button" className={button} onClick={() => setForm({ ...form, items: [...form.items, blankItem()] })}>Add an Item</button>
             ) : null}
             {form.items.length > 1 ? (
-              <button type="button" className={button} onClick={() => setForm({ ...form, items: form.items.slice(0, -1) })}>Remove the last item</button>
+              <button type="button" className={button} onClick={() => setForm({ ...form, items: form.items.slice(0, -1) })}>Remove the Last Item</button>
             ) : null}
           </div>
         </fieldset>
@@ -118,7 +118,7 @@ function PreparationForm({ horseId, onSaved, onCancel }) {
         ))}
         {form.checklist.length < 30 ? (
           <div><button type="button" className={button}
-            onClick={() => setForm({ ...form, checklist: [...form.checklist, { item: "", result: "pass" }] })}>Add a check</button></div>
+            onClick={() => setForm({ ...form, checklist: [...form.checklist, { item: "", result: "pass" }] })}>Add a Check</button></div>
         ) : null}
       </fieldset>
       {needsReason ? (
@@ -133,7 +133,7 @@ function PreparationForm({ horseId, onSaved, onCancel }) {
       </label>
       {error ? <p role="alert">{error}</p> : null}
       <div className="flex flex-wrap gap-2">
-        <button type="submit" className={button} disabled={busy || !ready} data-testid="care-prep-save">Save the preparation</button>
+        <button type="submit" className={button} disabled={busy || !ready} data-testid="care-prep-save">Save the Preparation</button>
         <button type="button" className={button} onClick={onCancel} disabled={busy} data-testid="care-prep-cancel">Cancel</button>
       </div>
     </form>
@@ -170,7 +170,7 @@ export default function CarePreparationsPanel({ horseId, role, merged = false })
               : "This profile was merged into another. Any preparations it had were moved there, and new ones are recorded there."}
           </p>
         )
-          : <div><button type="button" className={button} onClick={() => setAdding(true)} data-testid="care-prep-add">Record a preparation</button></div>}
+          : <div><button type="button" className={button} onClick={() => setAdding(true)} data-testid="care-prep-add">Record a Preparation</button></div>}
       {!state.rows.length ? (merged ? null : <p className="text-sm text-equine-inkMuted" data-testid="care-prep-empty">No preparations recorded yet.</p>) : (
             <ul className="grid gap-2">
               {state.rows.map((p) => (

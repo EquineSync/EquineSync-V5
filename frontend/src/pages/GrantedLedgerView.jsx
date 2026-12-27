@@ -140,7 +140,7 @@ export default function GrantedLedgerView() {
       <div className="max-w-3xl mx-auto px-4 py-8 space-y-3" data-testid="ledger-view-failed">
         <BackLink />
         <p role="alert" className="text-equine-ink">This ledger couldn&apos;t be loaded.</p>
-        <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+        <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try Again</button>
       </div>
     );
   }

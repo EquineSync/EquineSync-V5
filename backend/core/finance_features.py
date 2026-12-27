@@ -43,6 +43,9 @@ PLAN_NAMES = "plan_names"
 # FF-33-R007 PR 2 (Q13 on #1670): a failed payout tells the payee in the app and is listed on the admin Alerts tab
 # (core/payout_failure_notice.py). Off, payouts are recorded as before and nobody is told.
 PAYOUT_FAILURE_NOTICE = "payout_failure_notice"
+# FF-33-R004 PR 1 (Q10 on #1670): a provider invoice whose payee account changed since it was issued is refused at
+# checkout until it is reissued, as trainer agreements are (core/provider_payee.account_changed_since_issue).
+PAYEE_CONTINUITY = "payee_continuity"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

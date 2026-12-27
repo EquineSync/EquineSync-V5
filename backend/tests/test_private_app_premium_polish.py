@@ -22,10 +22,10 @@ def test_owner_dashboard_uses_premium_pending_connection_copy_without_route():
 
     # Keep truthful current-care copy and the private create/join fallback.
     # The earlier disabled placeholder is no longer the owner experience.
-    assert 'primary: { label: "View my horses", to: "/my-horses" }' in src
+    assert 'primary: { label: "View My Horses", to: "/my-horses" }' in src
     assert "Choose a linked horse to view the care information currently available to your account." in src
     assert "const primary = needsBarnAccess(user)" in src
-    assert '? { label: "Create a barn or join one", to: BARN_ACCESS_ROUTE }' in src
+    assert '? { label: "Create a Barn or Join One", to: BARN_ACCESS_ROUTE }' in src
     assert ": config.primary;" in src
     landing = _read(FRONTEND / "lib" / "roleLanding.js")
     assert 'needsBarnAccess = (user) => user?.workspace === "private"' in landing
@@ -64,7 +64,7 @@ def test_support_form_uses_light_legible_private_app_fields():
     src = _read(FRONTEND / "pages" / "Support.jsx")
 
     assert "const fieldClass =" in src
-    assert "bg-white" in src
+    assert "bg-equine-surface" in src
     assert "text-equine-ink" in src
     assert "placeholder:text-equine-inkMuted" in src     # inkSoft measured under 3:1 (colour rule, 7 Nov 2026)
     assert "equine-cloud" not in src                       # an undefined token: it emitted no CSS

@@ -84,7 +84,7 @@ export default function AdminAuditLogs() {
         </p>
       </div>
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
            data-testid="admin-audit-logs-filters">
         <div className="flex-1 min-w-[220px]">
           <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Search</label>
@@ -105,7 +105,7 @@ export default function AdminAuditLogs() {
             onChange={(e) => { setCursor(0); setActionPrefix(e.target.value); }}
             placeholder="admin.portal."
             data-testid="admin-audit-logs-action-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
           />
         </div>
         <div className="min-w-[160px]">
@@ -114,7 +114,7 @@ export default function AdminAuditLogs() {
             value={outcome}
             onChange={(e) => { setCursor(0); setOutcome(e.target.value); }}
             data-testid="admin-audit-logs-outcome-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
           >
             {OUTCOMES.map((o) => (<option key={o} value={o}>{o.replace(/_/g, " ") || "Any outcome"}</option>))}
           </select>
@@ -123,11 +123,11 @@ export default function AdminAuditLogs() {
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-audit-logs-error">{err}</div>
       )}
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
         {loading && !items && (
           <div className="p-6 space-y-3" data-testid="admin-audit-logs-loading">
             {[0,1,2,3,4].map((i) => <div key={i} className="h-9 bg-equinesync-graphite/5 rounded animate-pulse" />)}

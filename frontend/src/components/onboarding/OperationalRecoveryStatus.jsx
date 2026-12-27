@@ -10,7 +10,7 @@ export default function OperationalRecoveryStatus({ editor }) {
     {editor.pending && <div className="text-sm space-y-2">
       <p>The outcome of this action needs confirmation. Your input is held; checking does not submit it again.</p>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={editor.check}>Check action receipt</button>
+        <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={editor.check}>Check Action Receipt</button>
         <WithdrawAction editor={editor} />
       </div>
     </div>}

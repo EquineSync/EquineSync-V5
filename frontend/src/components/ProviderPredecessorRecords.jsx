@@ -23,7 +23,7 @@ const DOCUMENT_KIND_LABEL = {
 function Result({ result }) {
   if (!result) return null;
   return (
-    <div className="mt-1 space-y-0.5 text-sm text-equine-ivory">
+    <div className="mt-1 space-y-0.5 text-sm text-equine-ink">
       {result.outcome !== "completed" && <div>{OUTCOME_LABEL[result.outcome] || result.outcome}</div>}
       {result.performed_on && <div className="text-sm text-equine-inkMuted">Done {dayLabel(result.performed_on)}</div>}
       {result.service_performed && <div className="break-words">{result.service_performed}</div>}
@@ -38,7 +38,7 @@ function Handover({ handover, index }) {
   const { visits = [], visit_notes: notes = [], documents = [] } = handover;
   const empty = visits.length === 0 && notes.length === 0 && documents.length === 0;
   return (
-    <div className="border-t border-equine-silver/10 pt-3 first:border-t-0 first:pt-0" data-testid={`provider-predecessor-handover-${index}`}>
+    <div className="border-t border-equine-inkMuted/10 pt-3 first:border-t-0 first:pt-0" data-testid={`provider-predecessor-handover-${index}`}>
       <div className="text-sm text-equine-inkMuted">{handover.label}{handover.handover_on ? ` Handover date ${dayLabel(handover.handover_on)}.` : ""}</div>
       {empty && <p className="mt-2 text-sm text-equine-inkMuted" data-testid={`provider-predecessor-empty-${index}`}>No earlier records were shared on this horse.</p>}
       {visits.length > 0 && (
@@ -46,10 +46,10 @@ function Handover({ handover, index }) {
           {visits.map((visit) => {
             const [tone, label] = VISIT_STATE[visit.state] || ["neutral", visit.state];
             return (
-              <li key={visit.id} className="rounded-lg border border-equine-silver/10 bg-equine-black/30 p-3" data-testid={`provider-predecessor-visit-${visit.id}`}>
+              <li key={visit.id} className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/30 p-3" data-testid={`provider-predecessor-visit-${visit.id}`}>
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div className="min-w-0">
-                    <div className="text-equine-ivory break-words">{visit.service}</div>
+                    <div className="text-equine-ink break-words">{visit.service}</div>
                     <div className="text-sm text-equine-inkMuted break-words">{[CATEGORY_LABEL[visit.category] || visit.category, timingLabel(visit.timing)].filter(Boolean).join(" · ")}</div>
                   </div>
                   <StatusPill tone={tone}>{label}</StatusPill>
@@ -64,7 +64,7 @@ function Handover({ handover, index }) {
         <ul className="mt-2 space-y-1.5">
           {notes.map((note) => (
             <li key={note.id} className="text-sm" data-testid={`provider-predecessor-note-${note.id}`}>
-              <span className="text-equine-ivory break-words">{note.title || "Visit note"}</span>
+              <span className="text-equine-ink break-words">{note.title || "Visit note"}</span>
               <span className="text-sm text-equine-inkMuted"> · {[CATEGORY_LABEL[note.category] || note.category, note.visit_date ? dayLabel(note.visit_date) : null, note.follow_up_due ? `follow up by ${dayLabel(note.follow_up_due)}` : null].filter(Boolean).join(" · ")}</span>
             </li>
           ))}
@@ -74,7 +74,7 @@ function Handover({ handover, index }) {
         <ul className="mt-2 space-y-1.5">
           {documents.map((doc) => (
             <li key={doc.id} className="text-sm" data-testid={`provider-predecessor-doc-${doc.id}`}>
-              <span className="text-equine-ivory break-words">{doc.title || doc.filename}</span>
+              <span className="text-equine-ink break-words">{doc.title || doc.filename}</span>
               <span className="text-sm text-equine-inkMuted"> · {[DOCUMENT_KIND_LABEL[doc.kind] || doc.kind, doc.uploaded_at ? new Date(doc.uploaded_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : null].filter(Boolean).join(" · ")}</span>
             </li>
           ))}
@@ -115,7 +115,7 @@ export default function ProviderPredecessorRecords({ horseId }) {
   }
   if (!data) return <p className="text-sm text-equine-inkMuted" data-testid={`provider-predecessor-loading-${horseId}`}>Loading earlier records...</p>;
   return (
-    <section data-testid={`provider-predecessor-records-${horseId}`} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+    <section data-testid={`provider-predecessor-records-${horseId}`} className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4">
       <div className="label-eyebrow mb-1">Earlier Provider Records</div>
       <div className="space-y-3">
         {data.handovers.map((handover, index) => <Handover key={index} handover={handover} index={index} />)}

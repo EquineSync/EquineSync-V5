@@ -82,9 +82,9 @@ function Workspace({ barn, lessons, user, onLessonsChanged }) {
   return <section className="mb-6 border rounded p-4" aria-label="Reviewed schedule change">
     <h2 className="font-semibold">Review Schedule Change</h2>
     <p>Bring a retained lesson-schedule extraction from AI Assistant into the scheduling workflow. Confirmation records a proposal for agreement; it does not move a lesson or contact anyone.</p>
-    {!open ? <button type="button" onClick={() => setOpen(true)}>Open schedule proposal review</button> : <>
+    {!open ? <button type="button" onClick={() => setOpen(true)}>Open Schedule Proposal Review</button> : <>
       <RecoveryStatus recovery={recovery} /><p role="status">{message}</p>
-      <button type="button" disabled={busy} onClick={load}>Load sources and retained proposals</button>
+      <button type="button" disabled={busy} onClick={load}>Load Sources and Retained Proposals</button>
       <fieldset disabled={disabled}>
         <label className="block">Schedule extraction<select value={raw.form.job_id} onChange={e => { change('job_id', e.target.value); change('candidate_index', ''); }}><option value="">Choose your retained extraction</option>{jobs.map((row, index) => <option key={row.id} value={row.id}>Schedule extraction {index + 1}</option>)}</select></label>
         <label className="block">Source candidate<select value={raw.form.candidate_index} onChange={e => change('candidate_index', e.target.value)}><option value="">Choose a candidate</option>{(job?.candidates || []).map((row, index) => <option key={index} value={index}>Candidate {index + 1}</option>)}</select></label>
@@ -96,22 +96,22 @@ function Workspace({ barn, lessons, user, onLessonsChanged }) {
         <label className="block">Arena name<input maxLength={100} value={raw.form.arena_name} onChange={e => change('arena_name', e.target.value)} /></label>
         <label className="block">Reviewed reason<textarea maxLength={2000} value={raw.form.reason} onChange={e => change('reason', e.target.value)} /></label>
       </fieldset>
-      <button type="button" disabled={disabled || Object.values(raw.form).some(v => !String(v).trim())} onClick={checkContext}>Check current source and agreements</button>
+      <button type="button" disabled={disabled || Object.values(raw.form).some(v => !String(v).trim())} onClick={checkContext}>Check Current Source and Agreements</button>
       {view && <div><h3>Current Agreement Requirements</h3><p>Original lesson: {view.lesson.start_time}. Proposed: {view.selection.proposed_date} {view.selection.proposed_time}, {view.selection.duration_min} minutes in {view.selection.arena_name}.</p>
         {view.blockers.map(code => <p key={code}>{BLOCKERS[code] || 'Current scheduling review is required.'}</p>)}
         {view.participants && <p>Recorded schedules — {['trainer', 'horse', 'rider'].map(s => `${s}: ${PARTICIPANT[view.participants.subjects?.[s]?.state] || 'unknown'}`).join('; ')}. Personal availability is not recorded in EquineSync.</p>}
         <p>Communication is separately unapproved. Review guardian involvement, recipients and content in the ordinary communication workflow. No mail or SMS is sent here.</p>
         <label><input type="checkbox" checked={confirmed} disabled={disabled} onChange={e => setConfirmed(e.target.checked)} />I reviewed this exact source and proposed change. Submit it for scheduling agreement only.</label>
-        <button type="button" disabled={disabled || !confirmed} onClick={confirm}>Confirm reviewed proposal for agreement</button>
+        <button type="button" disabled={disabled || !confirmed} onClick={confirm}>Confirm Reviewed Proposal for Agreement</button>
       </div>}
-      {raw.pendingConfirmation && <button type="button" disabled={busy || !recovery.ready} onClick={receipt}>Check original proposal receipt</button>}
+      {raw.pendingConfirmation && <button type="button" disabled={busy || !recovery.ready} onClick={receipt}>Check Original Proposal Receipt</button>}
       {history.length > 0 && <div><h3>Retained Scheduling Proposals</h3>{history.map(row => <article key={row.id} className="border rounded p-3 my-2"><p>{row.state === 'rejected' ? 'Rejected; fresh review required' : row.state === 'applied' ? 'Applied' : 'Held for agreement'} — {row.reviewed_context.selection.proposed_date} {row.reviewed_context.selection.proposed_time} in {row.reviewed_context.selection.arena_name}.</p>
         {row.state !== 'applied' && <>{row.source_current === false && <p>The source or agreement state changed. This historical proposal is not current approval.</p>}
         {(row.current_context || row.reviewed_context).blockers.map(code => <p key={code}>{BLOCKERS[code] || 'Scheduling review required.'}</p>)}
         <p>Next: resolve required guardian and arena agreement with their authorized owners. Then use the ordinary lesson Reschedule action only after its current requirements are satisfied. Communication recipients and content require a separate review. This retained proposal grants no scheduling or sending authority.</p></>}
         {user.role === 'trainer' && row.state === 'held_for_agreement' && <ApplyControls row={row} run={run} scope={scope} busy={busy} setMessage={setMessage}
           onApplied={data => { setHistory(old => old.map(item => item.id === row.id ? { ...item, ...data.proposal, current_context: null } : item)); onLessonsChanged?.(); }}
-          onUse={choice => { put({ ...value.current, form: Object.fromEntries(Object.entries(choice).map(([k, v]) => [k, String(v)])) }); setView(null); setConfirmed(false); setMessage('Other time placed in the form. Check current source and agreements, then confirm it as a new proposal.'); }} />}
+          onUse={choice => { put({ ...value.current, form: Object.fromEntries(Object.entries(choice).map(([k, v]) => [k, String(v)])) }); setView(null); setConfirmed(false); setMessage('Other time placed in the form. Check Current Source and Agreements, then confirm it as a new proposal.'); }} />}
         {row.state === 'applied' && <p>Applied by the lesson's trainer. The arena booking was not moved and no message was sent.</p>}
       </article>)}</div>}
     </>}
@@ -161,20 +161,20 @@ function ApplyControls({ row, run, scope, busy, setMessage, onApplied, onUse }) 
   });
   if (off) return <p>Applying from here is not available for this proposal. Use the ordinary lesson Reschedule action.</p>;
   return <div aria-label="Apply this proposal">
-    <button type="button" disabled={busy} onClick={review}>Check before applying</button>
-    <button type="button" disabled={busy} onClick={others}>Find other clear times</button>
+    <button type="button" disabled={busy} onClick={review}>Check Before Applying</button>
+    <button type="button" disabled={busy} onClick={others}>Find Other Clear Times</button>
     {refused && refused.map(code => <p key={code}>{BLOCKERS[code] || 'Current scheduling review is required.'}</p>)}
     {check && <div>
       {check.blockers.map(code => <p key={code}>{BLOCKERS[code] || 'Current scheduling review is required.'}</p>)}
       {check.can_apply ? <>
         <p>Applying moves this lesson to {check.selection.proposed_date} {check.selection.proposed_time} for {check.selection.duration_min} minutes. The arena booking is not moved and nobody is contacted. There is no override: any new conflict stops it.</p>
         <label><input type="checkbox" checked={agreed} disabled={busy} onChange={e => setAgreed(e.target.checked)} />I teach this lesson and apply this exact change.</label>
-        <button type="button" disabled={busy || !agreed} onClick={apply}>Apply change</button>
+        <button type="button" disabled={busy || !agreed} onClick={apply}>Apply Change</button>
       </> : <p>This proposal cannot be applied while the items above stand.</p>}
     </div>}
     {options && <div><h4>Other Clear Times</h4>
       {options.options.map(option => <p key={`${option.opening_id}-${option.selection.proposed_date}`}>{option.start_time}
-        <button type="button" disabled={busy} onClick={() => onUse(option.selection)}>Use this time</button></p>)}
+        <button type="button" disabled={busy} onClick={() => onUse(option.selection)}>Use This Time</button></p>)}
       {options.message_suggestion && <label className="block">Suggested message (edit and send it from Messages; nothing is sent here)<textarea readOnly value={options.message_suggestion} /></label>}
     </div>}
   </div>;

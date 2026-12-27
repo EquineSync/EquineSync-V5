@@ -1,15 +1,16 @@
 """W1 hay assignment: the activation path, off unless CARE_W1_ENABLED=1.
 
-The dormant W1 core (core/care_instruction_versions.py) stages a versioned hay
-instruction and its planned occurrences in a caller-owned transaction. This
-module is that caller, plus everything W1 needs before it may run, and the
-two reads a screen needs (core/care_hay_view.py):
+The dormant W1 core stages a versioned hay instruction and its planned
+occurrences (core/care_instruction_versions.py), or a change to one or its end
+(core/care_hay_change.py), in a caller-owned transaction. This module is that
+caller, plus everything W1 needs before it may run, and the reads a screen
+needs (core/care_hay_view.py, core/care_hay_change_preview.py):
 
 * **Transport.** The editor-command domain protocol claims the operation
   (``pending``, guard revision ``Int64(0)``). ``execute`` freezes the plan
   outside the transaction, then opens one native Motor transaction:
-  ``stage_hay_assignment``, commit, and ``resolve_hay_decision`` inside the
-  same ``start_session`` block. Any failure aborts. An unknown commit result
+  ``stage_hay_assignment`` or ``stage_hay_change``, commit, and
+  ``resolve_hay_decision`` inside the same ``start_session`` block. Any failure aborts. An unknown commit result
   is kept as unknown and never retried; the receipt reads the result back
   under the reader's current authority (R1).
 * **Indexes.** The unique indexes W1 relies on (``INDEXES``), installed at
@@ -58,20 +59,21 @@ def _transaction_options():
 TRANSACTION_OPTIONS = _transaction_options()
 # What an active W1 still cannot do; shown with readiness and in the matrix.
 LIMITS = (
-    "Test horses only. No writer yet revises or retires an assignment, so its template stays active for good: "
-    "every move or ownership transfer of that horse away from that barn, and retiring that meal, is refused "
-    "until one exists.",
-    "Each assignment plans at most 14 days (15 occurrences) and is not extended: after its horizon the "
-    "horse's hay tasks for that meal stop, and a second assignment for the same horse and meal is refused.",
+    "Test horses only. Ending an assignment plans no more feedings but keeps its template active, so every move or "
+    "ownership transfer of that horse away from that barn, and retiring that meal, is still refused.",
+    "Each assignment, and each change to one, plans at most 14 days (15 occurrences) and is not extended: after its "
+    "horizon the horse's hay tasks for that meal stop, and a second assignment for the same horse and meal is refused.",
     "A save that wrote nothing answers rejected to its sender, and its request id is finished: send a new one. A 409 is "
     "not known yet: its sender asks for its receipt again. Anyone else, or a sender no longer barn management or a "
     "trainer, gets 409.",
-    "New assignments are closed (CREATE_OPEN): each is refused before it is claimed, because an instruction cannot "
-    "yet be changed, ended or planned past 14 days. An assignment made earlier still reads back through its receipt.",
+    "New assignments, changes and ends are closed (CREATE_OPEN): each is refused before it is claimed, because an "
+    "instruction cannot yet be planned past 14 days or started again once it ends. One made earlier still reads back "
+    "through its receipt.",
 )
-# FF-08-R003/R004: closed until an instruction can be changed, ended and planned past its first 14 days. Without those,
-# a horse's hay tasks for the meal stop after the last planned day, and the meal can neither be switched on the
-# ordinary way nor given another instruction. Not an environment switch: only the change that adds them opens it.
+# FF-08-R003/R004: closed until an instruction can be planned past its first 14 days and started again once it ends.
+# Without those, a horse's hay tasks for the meal stop after the last planned day, and the meal can neither be switched
+# on the ordinary way nor given another instruction. Both saves wait for it: a new instruction, and a change or an end
+# (core/care_hay_change.py). Not an environment switch: only the change that adds them opens it.
 CREATE_OPEN = False
 
 # (collection, keys, options). Every W1 record also has a deterministic _id.
@@ -89,6 +91,15 @@ INDEXES: Tuple[Tuple[str, Tuple[Tuple[str, int], ...], Dict[str, Any]], ...] = (
     # One assignment binding per horse and meal.
     ("care_instruction_bindings", (("tenant_id", 1), ("barn_id", 1), ("horse_id", 1), ("feed_template_id", 1)),
      {"name": "care_w1_binding_unique", "unique": True}),
+)
+
+# Lookups this module's reads need. Not unique and not a readiness contract: without one a read is slower, never wrong.
+LOOKUPS: Tuple[Tuple[str, Tuple[Tuple[str, int], ...], Dict[str, Any]], ...] = (
+    # The setup save that described a meal, found by the meal it made (care_hay_view._receipts).
+    ("onboarding_command_receipts", (("barn_id", 1), ("action", 1), ("result.id", 1)),
+     {"name": "care_w1_meal_receipt_lookup"}),
+    # Every save of one instruction (care_hay_fed, care_hay_view).
+    ("care_assignment_proofs", (("barn_id", 1), (w1.MARKER, 1)), {"name": "care_w1_instruction_proofs_lookup"}),
 )
 
 # Reviewed participant evidence that no runtime check can observe. A missing
@@ -169,10 +180,10 @@ async def transaction(db):
 
 # ---------------------------------------------------------------- readiness
 
-async def install_indexes(db) -> List[str]:
+async def install_indexes(db, wanted=INDEXES) -> List[str]:
     """Create the W1 indexes; returns the names that could not be created."""
     failed = []
-    for collection, keys, options in INDEXES:
+    for collection, keys, options in wanted:
         try:
             await db[collection].create_index(list(keys), **options)
         except Exception:  # duplicates in existing data, or a conflicting index
@@ -283,6 +294,7 @@ async def startup(db, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
     if not switch_on(env):
         return "switch_off"
     await install_indexes(db)
+    await install_indexes(db, LOOKUPS)
     reason = await bind(db, env)
     if reason:
         logger.warning("Care W1 stays held: %s", reason)
@@ -301,10 +313,10 @@ def _held(reason: str) -> HTTPException:
     # 404 so the editor-command framework answers "not currently available"
     # rather than "receipt pending"; GET /care/w1/readiness says why.
     return HTTPException(404, {"code": "care_w1_unavailable",
-                               "message": "Versioned hay assignment is not available here yet.", "reason": reason})
+                               "message": "Hay instructions are not available here yet.", "reason": reason})
 
 
-async def _authorize(db, user, context):
+async def _authorize(db, user, context, action=w1.ACTION):
     from core import barn_scope
 
     barn_scope.require_barn_lead(user, "Barn management or a trainer assigns care instructions")
@@ -314,6 +326,11 @@ async def _authorize(db, user, context):
         raise _held("create_not_open")
     if context.get("source_version") != SOURCE_VERSION or not context.get("subject_id") or not context.get("record_id"):
         raise HTTPException(422, "This assignment's context is not a hay assignment.")
+    if action == w1.CHANGE:   # Identity's A1 policy decides it again, in the save's own transaction
+        from core import care_hay_change_paths as paths
+        from core.tenancy import resolve_barn_id
+        if await paths.path_for(db, user, resolve_barn_id(user), {"id": context["subject_id"]}) != paths.DIRECT:
+            raise HTTPException(403, paths.REQUEST_REFUSAL)
 
 
 async def _preflight(parsed, user, context, base_version):
@@ -332,19 +349,39 @@ async def _preflight(parsed, user, context, base_version):
         raise ValueError("as_of must be the present time.")
 
 
+async def _preflight_change(db, parsed, user, context, base_version):
+    """The change its own form can put right is refused here, before anything is claimed. The command's answer says only
+    that; the sentences are the change preview's (core/care_hay_change_preview.py), which the form reads first. One
+    that lost to another change goes on to be claimed and is answered as a conflict."""
+    from core import care_hay_change as change
+    from core.tenancy import resolve_barn_id
+
+    data = change.HayChangeIn.model_validate(parsed)
+    if context.get("subject_id") != data.horse_id or context.get("record_id") != data.meal_id:
+        raise ValueError("The change does not match its horse and meal.")
+    try:
+        if abs(w1.utc(data.as_of) - datetime.now(timezone.utc)) > AS_OF_TOLERANCE:
+            raise ValueError("as_of must be the present time.")
+        await change.plan_for(db, data=data, operation=change.unclaimed(resolve_barn_id(user), base_version))
+    except change.HayChanged:
+        return
+    except (w1.CareAssignmentHeld, change.HayChangeRefused) as error:
+        raise ValueError(str(error)) from error
+
+
 def _principal(user):
     from core import recovery_care_editors as care
     return care.principal_context_from_authenticated_user(user)
 
 
-async def _execute(db, parsed, request, user, context, base_version, request_id):
+async def _execute(db, parsed, request, user, context, base_version, request_id, save=None):
     """Freeze the plan, then one transaction: stage, commit, resolve.
 
     Every exception is swallowed by the editor-command framework, which then
     reads the original operation back through the receipt handler.
     """
     try:
-        await _assign(db, parsed, request, user)
+        await (save or _assign)(db, parsed, request, user)
     except BaseException as error:
         # The framework hides this from the client by design; keep the cause.
         logger.warning("Care W1 assignment %s did not complete: %r", request_id, error, exc_info=True)
@@ -359,13 +396,36 @@ async def _assign(db, parsed, request, user):
         reference=data.producer.model_dump(), original_input=data.producer_input, session=None)
     plan = w1.build_hay_plan(operation=scope, raw_data=dict(parsed), source=source)
     await commands.freeze_operation_plan(db, **scope, candidate_plan=plan)
+    await _commit(db, user, w1.stage_hay_assignment, operation=scope, raw_data=dict(parsed))
+
+
+async def _change(db, parsed, request, user):
+    """A change to an instruction, or its end. One that met something it was not planned from saves nothing, and its
+    claim says so: the sender is told it was changed meanwhile, never that it may be sent again as it is."""
+    from pymongo.errors import OperationFailure
+
+    from core import care_hay_change as change
+
+    scope = commands.command_operation(request)
+    data = change.HayChangeIn.model_validate(parsed)
+    try:
+        plan, _ = await change.plan_for(db, operation=scope, data=data)
+        await commands.freeze_operation_plan(db, **scope, candidate_plan=plan)
+        await _commit(db, user, change.stage_hay_change, operation=scope, raw_data=dict(parsed))
+    except (change.HayChanged, change.HayChangeRefused, OperationFailure) as error:
+        # 112, a write conflict: a row this change updates was written after it was read.
+        if not isinstance(error, OperationFailure) or error.code == 112:
+            await _close_claim(db, scope["receipt_key"], CHANGED_MEANWHILE)
+        raise
+
+
+async def _commit(db, user, stage, **asked):
     original = _principal(user)
     async with transaction(db) as (session, view):
         pending = None
         try:
             async with session.start_transaction(**TRANSACTION_OPTIONS):
-                pending = await w1.stage_hay_assignment(db, original=original, operation=scope,
-                                                        raw_data=dict(parsed), session=session, view=view)
+                pending = await stage(db, original=original, session=session, view=view, **asked)
         except BaseException as error:
             # Staging failed (the core already discarded its context and the
             # transaction aborted), or the commit itself failed. Neither
@@ -400,19 +460,28 @@ async def _receipt(db, user, locator, expected_fingerprint=None):
         return answer
     if locator["actor_id"] == user.get("id"):
         from core import care_hay_notices
-        version_id = answer["response"]["result"]["version_id"]
         try:
-            version = await db.care_instruction_versions.find_one({"id": version_id, "barn_id": locator["barn_id"]},
-                                                                  {"_id": 0, "horse_id": 1})
-            await care_hay_notices.owe(db, barn_id=locator["barn_id"], version_id=version_id,
-                                       horse_id=version["horse_id"], actor=user)
-            await care_hay_notices.settle(db, barn_id=locator["barn_id"], version_id=version_id)
+            await care_hay_notices.settle(db, barn_id=locator["barn_id"], receipt_id=locator["_id"])
         except Exception as error:   # the save stands; what it owes is tried again at the next check or read
             logger.warning("Care W1 owner notice for %s was not written: %r", locator["request_id"], error)
     return answer
 
 
-NOT_SAVED = "care_hay_not_saved"   # a closed claim's code, so receipt counts can tell it apart
+# A closed claim's code: it saved nothing, or it saved nothing because what it would change had changed meanwhile.
+NOT_SAVED, CHANGED_MEANWHILE = "care_hay_not_saved", "care_hay_changed_meanwhile"
+
+
+def _claims(db):
+    # Majority: told "nothing was saved", the person sends it again, so a failover must not lose this.
+    from pymongo.write_concern import WriteConcern
+    return db[commands.COLLECTION].with_options(write_concern=WriteConcern("majority"))
+
+
+async def _close_claim(db, locator, code):
+    """Close a claim that has saved nothing: the save raises its guard revision from 0 with every record it writes."""
+    await _claims(db).update_one({**locator, "state": "pending", commands._DOMAIN_GUARD_REVISION: 0},
+                                 {"$set": {"state": "rejected", "rejection_code": code,
+                                           "closed_at": datetime.now(timezone.utc).isoformat()}})
 
 
 async def _close_unsaved(db, user, locator, expected_fingerprint=None):
@@ -423,15 +492,14 @@ async def _close_unsaved(db, user, locator, expected_fingerprint=None):
     raise, so that save fails. A check for a request that never arrived leaves a closed claim, so a late copy fails too.
     """
     from pymongo.errors import DuplicateKeyError
-    from pymongo.write_concern import WriteConcern
 
     from core import barn_scope
 
-    if (locator != commands.identity(user, w1.ADAPTER, w1.ACTION, locator["request_id"])
+    if (locator["action"] not in w1.ACTIONS
+            or locator != commands.identity(user, w1.ADAPTER, locator["action"], locator["request_id"])
             or barn_scope.role_of(user) not in barn_scope.BARN_LEAD_ROLES):
         return None
-    # Majority: told "nothing was saved", the person sends it again, so a failover must not lose this.
-    claims = db[commands.COLLECTION].with_options(write_concern=WriteConcern("majority"))
+    claims = _claims(db)
     if expected_fingerprint is None:   # a check, not the save itself
         try:
             await claims.insert_one({
@@ -443,12 +511,14 @@ async def _close_unsaved(db, user, locator, expected_fingerprint=None):
             pass
     # Read first: the same request id sent with other data settles nothing.
     await commands.read_domain_operation(db, locator=locator, session=None, expected_fingerprint=expected_fingerprint)
-    await claims.update_one({**locator, "state": "pending", commands._DOMAIN_GUARD_REVISION: 0},
-                            {"$set": {"state": "rejected", "rejection_code": NOT_SAVED,
-                                      "closed_at": datetime.now(timezone.utc).isoformat()}})
+    await _close_claim(db, locator, NOT_SAVED)
     found = await commands.read_domain_operation(db, locator=locator, session=None,
                                                  expected_fingerprint=expected_fingerprint)
-    return {"operation": found["scope"], "response": {"state": "rejected"}} if found["state"] == "rejected" else None
+    if found["state"] != "rejected":
+        return None
+    closed = await claims.find_one({"_id": locator["_id"]}, {"rejection_code": 1})
+    state = "conflict" if (closed or {}).get("rejection_code") == CHANGED_MEANWHILE else "rejected"
+    return {"operation": found["scope"], "response": {"state": state}}
 
 
 async def _saved_receipt(db, user, locator, expected_fingerprint=None):
@@ -471,7 +541,10 @@ async def _saved_receipt(db, user, locator, expected_fingerprint=None):
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
-    """The W1 command, its receipt and an operator readiness view."""
+    """The W1 commands (a new instruction; a change to one, or its end), their receipts, the reads a screen needs and
+    an operator readiness view."""
+    from core import care_hay_change as change
+
     router = APIRouter(tags=["care-w1"])
     fields = set(w1.HayAssignmentIn.model_fields)
 
@@ -488,6 +561,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         router, db=db, get_current_user=get_current_user, adapter=w1.ADAPTER, action=w1.ACTION,
         model=dict, data_fields=fields, authorize=authorize, preflight=_preflight, execute=execute,
         receipt_handler=receipt, initialize_guard_revision=True)
+
+    async def authorize_change(db_, user, context):
+        await _authorize(db, user, context, w1.CHANGE)
+
+    async def preflight_change(parsed, user, context, base_version):
+        await _preflight_change(db, parsed, user, context, base_version)
+
+    async def execute_change(parsed, request, user, context, base_version, request_id):
+        await _execute(db, parsed, request, user, context, base_version, request_id, save=_change)
+
+    commands.register_editor_command(
+        router, db=db, get_current_user=get_current_user, adapter=w1.ADAPTER, action=w1.CHANGE,
+        model=dict, data_fields=set(change.HayChangeIn.model_fields), authorize=authorize_change,
+        preflight=preflight_change, execute=execute_change, receipt_handler=receipt, initialize_guard_revision=True)
 
     async def horse_for_lead(user, horse_id):
         from core import barn_scope
@@ -519,6 +606,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         return await care_hay_view.preview(db, user=user, horse=horse, meal_id=meal_id, start=start, end=end,
                                            local_time=time, before=before, after=after)
+
+    @router.get("/care/w1/horses/{horse_id}/instructions/{meal_id}/change-preview")
+    async def preview_change(horse_id: str, meal_id: str, response: Response, ends: bool = False, start: str = "",
+                             end: str = "", time: str = "", before: str = "30", after: str = "120", hay_type: str = "",
+                             hay_lbs: str = "", user=Depends(get_current_user)):
+        """What this change, or this end, would do to each feeding, or the field to change. Saves nothing. The reason
+        is asked for in the form and sent only with the save, never in an address."""
+        from core import care_hay_change_preview
+
+        horse = await horse_for_lead(user, horse_id)
+        response.headers["Cache-Control"] = "no-store"
+        return await care_hay_change_preview.preview(
+            db, user=user, horse=horse, meal_id=meal_id, ends=ends, start=start, end=end, local_time=time,
+            before=before, after=after, hay_type=hay_type, hay_lbs=hay_lbs)
 
     @router.get("/care/w1/readiness")
     async def readiness(response: Response, user=Depends(get_current_user)):

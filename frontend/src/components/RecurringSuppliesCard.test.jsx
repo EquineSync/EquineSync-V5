@@ -1,4 +1,4 @@
-// Founder B7 phase 4: staff recommend a recurring supply; the owner answers it and keeps Recurring orders.
+// Founder B7 phase 4: staff recommend a recurring supply; the owner answers it and keeps Recurring Orders.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
@@ -49,7 +49,7 @@ test("the owner answers a recommendation and keeps their recurring orders", asyn
   expect(rec).toHaveTextContent("Supplement · One scoop daily · for Comet · from Avery");
   expect(screen.getAllByRole("link")[0]).toHaveAttribute("rel", "noopener noreferrer nofollow");
   expect(screen.getByTestId("recurring-order-ro_1")).toHaveTextContent("Specialized feed · Two bags a month · for Comet");
-  fireEvent.click(screen.getByText("I bought it"));
+  fireEvent.click(screen.getByText("I Bought It"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/consumable-recommendations/crec_1/decision", { status: "bought" }));
   // The answer came back without an order yet (it is added on the next look): the toast says so.
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Marked bought. It will be added to the recurring orders shortly."));
@@ -80,7 +80,7 @@ test("a failed load says so instead of showing an empty list", async () => {
   expect(screen.queryByTestId("recurring-order-add")).toBeNull();
 });
 
-// Founder B7-5: a verified guardian manages a minor's Recurring orders; the minor reads them.
+// Founder B7-5: a verified guardian manages a minor's Recurring Orders; the minor reads them.
 test("a guardian manages the minor's recurring orders", async () => {
   api.get.mockImplementation((url, config) => Promise.resolve({ data: url.endsWith("/capabilities")
     ? { enabled: true, managed_minors: [{ user_id: "m1", name: "Riley" }] }
@@ -91,7 +91,7 @@ test("a guardian manages the minor's recurring orders", async () => {
   expect(await screen.findByTestId("recurring-order-ro_1")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Whose recurring orders"), { target: { value: "m1" } });
   expect(await screen.findByTestId("recurring-order-ro_m")).toHaveTextContent("Pony feed");
-  expect(screen.getByText("Riley's recurring orders")).toBeInTheDocument();
+  expect(screen.getByText("Riley's Recurring Orders")).toBeInTheDocument();
   fireEvent.click(screen.getByText("Remove"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/recurring-orders/ro_m/archive", { version: 3 }, { params: { for_user_id: "m1" } }));
 });
@@ -102,7 +102,7 @@ test("a minor reads recommendations and orders without answering or changing the
   render(<RecurringOrdersCard />);
   expect(await screen.findByTestId("supply-rec-crec_1")).toBeInTheDocument();
   expect(screen.getByTestId("recurring-order-ro_1")).toBeInTheDocument();
-  expect(screen.queryByText("I bought it")).toBeNull();
+  expect(screen.queryByText("I Bought It")).toBeNull();
   expect(screen.queryByText("Remove")).toBeNull();
   expect(screen.queryByTestId("recurring-order-add")).toBeNull();
 });
@@ -141,10 +141,10 @@ test("staff confirm a delivery, and a barn lead confirms a medication someone el
   api.post.mockResolvedValue({ data: { care: { state: "active" } } });
   render(<StaffSuppliesCard horseId="h1" />);
   expect(await screen.findByTestId("staff-supply-rec-crec_h")).toHaveTextContent("Awaiting barn confirmation");
-  fireEvent.click(screen.getByText("Confirm medication arrived"));
+  fireEvent.click(screen.getByText("Confirm Medication Arrived"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/consumable-recommendations/crec_h/delivered"));
-  await waitFor(() => expect(screen.getByText("Confirm delivered")).toBeEnabled());
-  fireEvent.click(screen.getByText("Confirm delivered"));
+  await waitFor(() => expect(screen.getByText("Confirm Delivered")).toBeEnabled());
+  fireEvent.click(screen.getByText("Confirm Delivered"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/consumable-recommendations/crec_b/delivered"));
 });
 
@@ -156,7 +156,7 @@ test("a staff member who is not a barn lead is not offered the medication confir
     : url.endsWith("/owners") ? OWNERS : config?.params?.horse_id ? [HELD] : [] }));
   render(<StaffSuppliesCard horseId="h1" />);
   expect(await screen.findByTestId("staff-supply-rec-crec_h")).toHaveTextContent("Awaiting barn confirmation");
-  expect(screen.queryByText("Confirm medication arrived")).toBeNull();
+  expect(screen.queryByText("Confirm Medication Arrived")).toBeNull();
 });
 
 test("the owner sees the care instructions and says a bought item has arrived", async () => {
@@ -170,8 +170,8 @@ test("the owner sees the care instructions and says a bought item has arrived", 
   const row = await screen.findByTestId("supply-rec-crec_b");
   expect(row).toHaveTextContent("Care instructions: One scoop in the evening feed.");
   expect(row).toHaveTextContent("Instructions pending delivery");
-  expect(screen.queryByText("I bought it")).toBeNull();
-  fireEvent.click(screen.getByText("It has arrived"));
+  expect(screen.queryByText("I Bought It")).toBeNull();
+  fireEvent.click(screen.getByText("It Has Arrived"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/consumable-recommendations/crec_b/delivered"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("In the care plan"));
 });
@@ -183,5 +183,5 @@ test("an owner still sees a medication they reported, waiting for the barn to co
     : url === "/recurring-orders" ? [] : [HELD] }));
   render(<RecurringOrdersCard />);
   expect(await screen.findByTestId("supply-rec-crec_h")).toHaveTextContent("Awaiting barn confirmation");
-  expect(screen.queryByText("It has arrived")).toBeNull();
+  expect(screen.queryByText("It Has Arrived")).toBeNull();
 });

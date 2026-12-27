@@ -165,7 +165,7 @@ def test_a_facility_is_set_up_as_a_barn_owner_with_a_free_barn_plan_and_a_link_t
         assert ("The EquineSync team has set up an account for you, with a free Starter Barn plan until "
                 "Mar 1, 2027, 5:00 PM UTC. Choose a password to sign in.") in html
         assert "This link is valid for <strong" in html and "7 days" in html
-        assert 'If it expires, choose "Forgot your password?" on the sign-in page to get a new one.' in html
+        assert 'If it expires, choose "Forgot Your Password?" on the sign-in page to get a new one.' in html
         assert "If you weren't expecting this, you can ignore this email; nothing is charged." in html
         [token] = await reset_tokens(db, person["id"])
         lifetime = datetime.fromisoformat(token["expires_at"]) - datetime.fromisoformat(token["created_at"])
@@ -410,7 +410,7 @@ def test_no_link_is_sent_once_a_password_is_set_or_to_an_account_not_set_up_here
 @pytest.mark.parametrize("how", ["ended", "past_its_end"])
 def test_no_link_is_sent_for_a_free_period_not_in_force_whose_end_the_email_would_name(on_mongo, how):
     # The email says the plan is free until the free period's end, so it is not sent once that is not so. The holder
-    # still has "Forgot your password?" on the sign-in page.
+    # still has "Forgot Your Password?" on the sign-in page.
     async def scenario(db, api):
         first = (await api.post(SET_UP, json=FACILITY)).json()
         row_id = first["free_period"]["id"]
@@ -421,7 +421,7 @@ def test_no_link_is_sent_for_a_free_period_not_in_force_whose_end_the_email_woul
             api.clock.at = END + timedelta(minutes=1)
         answer = await api.post(link_route(row_id))
         assert answer.status_code == 409 and code(answer) == "free_period_set_up_link_not_in_force", answer.text
-        assert "Forgot your password?" in answer.json()["detail"]["message"]
+        assert "Forgot Your Password?" in answer.json()["detail"]["message"]
         assert len(api.mail) == 1
         assert [t["used"] for t in await reset_tokens(db, first["account"]["id"])] == [False]
     on_mongo(scenario)

@@ -16,6 +16,6 @@ test("entry states read as the barn's own marks, never as a submission EquineSyn
   expect(screen.getByText(/EquineSync does not send entries to a show office/)).toBeInTheDocument();
   expect(screen.getAllByText("Marked submitted").length).toBeGreaterThan(0);
   expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
-  expect(screen.getAllByRole("button", { name: "Mark submitted" })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Mark Submitted" })).toHaveLength(1);
   expect(screen.getAllByText(/Result notes \(unverified\)/).length).toBeGreaterThan(0);
 });

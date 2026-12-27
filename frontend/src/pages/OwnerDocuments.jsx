@@ -230,7 +230,7 @@ export default function OwnerDocuments() {
       ) : documents.length === 0 ? (
         <Empty>
           <FileText strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No documents shared yet</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No documents shared yet</div>
           <div className="text-sm text-equine-inkMuted">Document requests and local acknowledgements will appear here when the barn shares them.</div>
         </Empty>
       ) : groups ? (

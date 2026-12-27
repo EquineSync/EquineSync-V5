@@ -94,7 +94,7 @@ export default function HealthReminders() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="health-reminders-add">
-              <Plus className="w-4 h-4" /> Add reminder
+              <Plus className="w-4 h-4" /> Add Reminder
             </button>
           </div>
         }
@@ -116,7 +116,7 @@ export default function HealthReminders() {
           <div className="font-display text-2xl text-equine-ink mb-1">No reminders yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add a vaccine or Coggins due date to start tracking.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="health-reminders-empty-add">
-            <Plus className="w-4 h-4" /> Add first reminder
+            <Plus className="w-4 h-4" /> Add First Reminder
           </button>
         </Empty>
       ) : (
@@ -147,7 +147,7 @@ export default function HealthReminders() {
                       <div className="hairline mt-3 pt-3 flex items-center justify-between gap-2">
                         {status !== "complete" ? (
                           <button type="button" onClick={() => setStatus(record, "complete")} className="text-sm text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1" data-testid={`health-reminder-complete-${record.id}`}>
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Mark complete
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Mark Complete
                           </button>
                         ) : (
                           <button type="button" onClick={() => setStatus(record, "scheduled")} className="text-sm text-equine-navy hover:text-equine-deepIce">
@@ -170,13 +170,13 @@ export default function HealthReminders() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add health reminder"
+        title="Add Health Reminder"
         eyebrow="Health"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/health-reminders/records"
         initialValues={{ reminder_type: "vaccine", status: "scheduled" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save reminder"
+        submitLabel="Save Reminder"
         testidPrefix="health-reminders-add"
         onCreated={load}
       />

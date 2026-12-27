@@ -206,7 +206,7 @@ async def _send_notice(db, user: Dict[str, Any], rec: Dict[str, Any], scope: Dic
             lines.append(rec["note"])
         if rec.get("purchase_url"):
             lines.append(f"Outside site ({rec['purchase_site']}): {rec['purchase_url']}")
-        lines.append("Mark it bought or not needed in My tack. Nothing has been ordered.")
+        lines.append("Mark it bought or not needed in My Tack. Nothing has been ordered.")
     if subject is None:
         subject = f"Tack recommendation for {scope['horse'].get('name') or 'your horse'}"
     body = {"horse_id": rec["horse_id"], "selected_recipient_ids": [rec["owner_user_id"]],

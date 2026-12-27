@@ -467,7 +467,7 @@ if (typeof window !== "undefined") {
 
 // A command this device's queue already finished with: synced and then purged, or dismissed. Its marker keeps no
 // outcome, so whether it was recorded is the server's to say (the daily check's held-save exit, #1700). Unreadable
-// storage answers false here; Record check then meets the queue's own refusal of that storage.
+// storage answers false here; Record Check then meets the queue's own refusal of that storage.
 export const SUBMISSION_RETIRED = "submission_retired";
 export const retired = (id) => {
   try { return Boolean(id) && records().some((r) => r.id === id && r.type === "dismiss"); } catch { return false; }
