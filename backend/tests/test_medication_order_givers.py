@@ -492,13 +492,27 @@ def test_a_voided_dose_held_from_one_removed_person_closes_no_slot_to_another(cl
     voided = client.post(f"/api/medication-logs/{first.json()['id']}/void", headers=_headers("manager", "barn_manager"),
                          json={"reason": "Wrong horse"})
     assert voided.status_code == 200, voided.text
-    barn.horses.update_one({"id": "h_adult"}, {"$addToSet": {"removed_custodian_user_ids": "groom"}})
-    _removal(barn, target_user_id="groom", target_role="groom")
-    other = _dose(client, order["id"], "groom", "groom", client_write_id="cw-other-removed", queued_at=BEFORE)
+    barn.horses.update_one({"id": "h_adult"}, {"$addToSet": {"removed_custodian_user_ids": "coach"}})
+    _removal(barn, target_user_id="coach", target_role="trainer")   # h_adult's trainer, removed by the owner too
+    other = _dose(client, order["id"], "coach", "trainer", client_write_id="cw-other-removed", queued_at=BEFORE)
     assert other.status_code == 200, other.text   # recorded and held: the void was someone else's
     assert barn.medication_logs.find_one({"id": other.json()["id"]})["giver_check"] == givers.HELD
     again = _from_removed(client, order["id"], client_write_id="cw-voided-two", queued_at=BEFORE)
     _fenced(again)   # their own voided dose: never recorded again, as main refuses it
+
+
+def test_a_voided_dose_of_theirs_still_closes_the_slot_once_their_access_is_back(client, barn):
+    order = _order(client).json()
+    _removal(barn)
+    first = _from_removed(client, order["id"], client_write_id="cw-voided-mine", queued_at=BEFORE)
+    voided = client.post(f"/api/medication-logs/{first.json()['id']}/void", headers=_headers("manager", "barn_manager"),
+                         json={"reason": "Wrong horse"})
+    assert voided.status_code == 200, voided.text
+    barn[hlg.REMOVAL_COLLECTION].update_many({"target_user_id": "removed_manager"}, {"$set": {
+        "status": hlg.REMOVAL_UNDONE, "undone_at": "2026-12-26T13:00:00+00:00"}})   # the owner undoes the removal
+    barn.horses.update_one({"id": "h_adult"}, {"$set": {"removed_custodian_user_ids": []}})
+    again = _from_removed(client, order["id"], **_queued())
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "medication_log_slot_voided", again.text
 
 
 def test_an_accepted_overlap_notes_the_held_dose_too(client, barn):

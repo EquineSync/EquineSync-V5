@@ -865,12 +865,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # A queued dose that lands after the slot was voided is refused, not replayed.
             # A void gives up the key, so the voided slot is found by its instant, however either time was written.
             instant = _med_instant(body.scheduled_time)
-            # A voided dose held from a person whose access ended never held the slot, so its void closes nothing.
+            # A voided dose held from a person whose access ended never held the slot, so its void closes it to no one
+            # else; it still closes it to that person's later sends, as any void does.
             voided = next((row for row in await db.medication_logs.find(
                 barn_filter(user, {"medication_id": body.medication_id, "status": "voided"}),
-                {"_id": 0, "id": 1, "scheduled_time": 1, "giver_hold": 1}).to_list(500)
+                {"_id": 0, "id": 1, "scheduled_time": 1, "giver_hold": 1, "completed_by": 1}).to_list(500)
                 if _med_instant(row.get("scheduled_time")) == instant
-                and not medication_givers.held_after_access_ended(row)), None)
+                and (not medication_givers.held_after_access_ended(row) or row.get("completed_by") == user["id"])), None)
             if voided:
                 raise HTTPException(409, {"code": "medication_log_slot_voided", "voided_log_id": voided["id"],
                                           "message": "This dose was voided after your note was queued; it was not recorded again."})
