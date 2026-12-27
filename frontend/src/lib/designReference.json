@@ -4,13 +4,23 @@
   "toRead": "Variables and type rules are listed by where they apply: the CSS layer, any media query, then the selector. A colour written { hex, look } is one a look can change: hex is drawn where no look is on, and look names the setting each look gives its own value under looks.colours. The --look- settings are shown here as hex; index.css writes them as three channels (184 174 207), and a hex there would not draw.",
   "toChange": "Edit the app and this file in the same pull request, and only for an approved change. The test names each value that differs.",
   "sources": {
+    "tailwind": "frontend/src/index.css and frontend/tailwind.config.js",
     "colours": "frontend/tailwind.config.js",
     "variables": "frontend/src/index.css",
     "looks": "frontend/src/lib/looks.js and frontend/src/index.css",
-    "typography": "frontend/tailwind.config.js and frontend/src/index.css",
+    "typography": "frontend/tailwind.config.js, frontend/src/index.css and the other stylesheets",
     "fonts": "frontend/public/index.html and frontend/public/fonts/typography"
   },
-  "notHeld": "Spacing, corner sizes, motion, focus and control states and how screens fit narrow widths, except where index.css sets one as a variable, such as --radius. Colours written straight into a CSS rule. Letter spacing, line height and case set in a stylesheet other than index.css. Colours and type written straight into a screen.",
+  "notHeld": "Spacing, corner sizes, motion, focus and control states and how screens fit narrow widths, except where index.css sets one as a variable, such as --radius. Colours written straight into a CSS rule. Colours and type written straight into a screen.",
+  "notSettled": [
+    ".font-display is held at weight 500, which is what index.css sets (unchanged since 19 Oct 2026). docs/TYPOGRAPHY.md says 600, written on 1 Nov 2026 with the Bodoni decision (FD-2026-10-31-01). Which is right is still to be decided.",
+    "Two navies are held. #2E3448 is the one the colour names use (navy, action, chosen, slate and others); #2E3550 is --es-slate in index.css. Making them one would change the look.",
+    "design_guidelines.json, at the top of the repository, is an older brief for a dark theme. The app does not use it, and nothing here comes from it."
+  ],
+  "tailwind": {
+    "layers": ["base", "components", "utilities"],
+    "plugins": ["tailwindcss-animate"]
+  },
   "colours": {
     "equine": {
       "black": { "hex": "#F7F5FA", "look": "--look-black" },
@@ -668,6 +678,13 @@
       "@layer components .status-label": {
         "@apply": "es-label",
         "text-transform": "none"
+      }
+    },
+    "otherStylesheets": {
+      "src/components/stead/stead.css": {
+        ".stead-badge": {
+          "line-height": "0"
+        }
       }
     }
   },
