@@ -451,17 +451,20 @@ def test_a_dose_for_a_slot_another_dose_holds_is_recorded_with_the_overlap_noted
     assert barn.medication_logs.count_documents({"medication_id": order["id"]}) == 2
 
 
-@pytest.mark.parametrize("status", ["given", "missed", "skipped"])
+@pytest.mark.parametrize("status,caregiver", [
+    ("given", "given"), ("given", "missed"), ("given", "skipped"),
+    ("missed", "given"), ("skipped", "given"),   # from the removed person these store nothing: nothing to block
+], ids=["given_then_given", "given_then_missed", "given_then_skipped", "missed_then_given", "skipped_then_given"])
 @pytest.mark.parametrize("queued", [False, True], ids=["live", "queued"])
-def test_a_dose_from_the_removed_person_never_blocks_the_caregivers_dose(client, barn, status, queued):
+def test_a_dose_from_the_removed_person_never_blocks_the_caregivers_dose(client, barn, status, caregiver, queued):
     order = _order(client).json()
     _removal(barn)
     first = _from_removed(client, order["id"], client_write_id=f"cw-{status}", queued_at=BEFORE, status=status)
     assert first.status_code == (200 if status == "given" else 404), first.text
-    answer = _dose(client, order["id"], "manager", "barn_manager", **(_queued() if queued else {}))
+    answer = _dose(client, order["id"], "manager", "barn_manager", status=caregiver, **(_queued() if queued else {}))
     assert answer.status_code == 200, answer.text   # never a review prompt, never held in sync conflicts
     row = barn.medication_logs.find_one({"id": answer.json()["id"]})
-    assert row["occurrence_key"]   # the caregiver's dose holds the slot
+    assert (row["status"], bool(row["occurrence_key"])) == (caregiver, True)   # the caregiver's dose holds the slot
     if status == "given":
         assert "occurrence_key" not in barn.medication_logs.find_one({"id": first.json()["id"]})
         assert row["schedule_conflict_state"] == "review_required"   # noted, as the held dose notes it
@@ -469,6 +472,29 @@ def test_a_dose_from_the_removed_person_never_blocks_the_caregivers_dose(client,
     else:
         assert "schedule_conflict_state" not in row
     assert barn.medication_logs.count_documents({"medication_id": order["id"]}) == (2 if status == "given" else 1)
+
+
+def test_a_voided_dose_from_the_removed_person_closes_no_slot(client, barn):
+    order = _order(client).json()
+    _removal(barn)
+    first = _from_removed(client, order["id"], client_write_id="cw-voided-held", queued_at=BEFORE)
+    voided = client.post(f"/api/medication-logs/{first.json()['id']}/void", headers=_headers("manager", "barn_manager"),
+                         json={"reason": "Wrong horse"})
+    assert voided.status_code == 200, voided.text
+    answer = _dose(client, order["id"], "manager", "barn_manager", **_queued())   # an offline dose syncing later
+    assert answer.status_code == 200, answer.text
+
+
+def test_an_accepted_overlap_notes_the_held_dose_too(client, barn):
+    order = _order(client).json()
+    other = _log(barn, _dose(client, order["id"], "manager", "barn_manager"))
+    _removal(barn)
+    held = _from_removed(client, order["id"], client_write_id="cw-accepted", queued_at=BEFORE)
+    answer = _dose(client, order["id"], "manager", "barn_manager", allow_schedule_conflict=True)
+    assert answer.status_code == 200, answer.text
+    row = barn.medication_logs.find_one({"id": answer.json()["id"]})
+    assert row["schedule_conflict_state"] == "override_accepted" and "noted" not in row["schedule_conflict_details"]
+    assert [o["id"] for o in row["schedule_conflict_details"]["overlaps"]] == [other["id"], held.json()["id"]]
 
 
 def test_a_reviewed_dose_from_the_removed_person_still_never_blocks(client, barn):

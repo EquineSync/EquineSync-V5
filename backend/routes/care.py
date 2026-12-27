@@ -413,11 +413,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         }
         if exclude_log_id:
             query["id"] = {"$ne": exclude_log_id}
-        rows = await db.medication_logs.find(query, {"_id": 0}).sort("scheduled_time", 1).to_list(25)
         # C56 with FD-27: a dose held from a person whose access to the horse ended never blocks another dose for its
-        # slot. It is noted on that dose ("noted"), so barn management sees both.
-        held_apart = [_medication_log_conflict_row(row) for row in rows if medication_givers.held_after_access_ended(row)]
-        overlaps = [_medication_log_conflict_row(row) for row in rows if not medication_givers.held_after_access_ended(row)]
+        # slot. It is noted on that dose ("noted"), so barn management sees both. Each is read on its own, so no
+        # number of such doses can crowd out one that does block.
+        apart = "giver_hold." + medication_givers.AFTER_ACCESS_ENDED
+        overlaps = [_medication_log_conflict_row(row) for row in await db.medication_logs.find(
+            {**query, apart: {"$ne": True}}, {"_id": 0}).sort("scheduled_time", 1).to_list(25)]
+        held_apart = [_medication_log_conflict_row(row) for row in await db.medication_logs.find(
+            {**query, apart: True}, {"_id": 0}).sort("scheduled_time", 1).to_list(25)]
         verdict = classify_schedule_conflict(
             overlaps=overlaps,
             allow_override=allow_override,
@@ -431,9 +434,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     def _overlap_on_record(conflict: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """What a dose stored for a slot notes of the other doses there: an overlap that would block it, accepted;
         else the doses held from a person whose access ended; else nothing."""
+        noted = conflict.get("noted")
         if conflict["state"] != "clear":
-            return {k: v for k, v in conflict.items() if k != "noted"}
-        return conflict.get("noted")
+            kept = {k: v for k, v in conflict.items() if k != "noted"}
+            return {**kept, "overlaps": kept["overlaps"] + noted["overlaps"]} if noted else kept
+        return noted
 
     def _provider_medication_log_filter(meds: List[Dict]) -> Dict:
         clauses = [
@@ -857,10 +862,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # A queued dose that lands after the slot was voided is refused, not replayed.
             # A void gives up the key, so the voided slot is found by its instant, however either time was written.
             instant = _med_instant(body.scheduled_time)
+            # A voided dose held from a person whose access ended never held the slot, so its void closes nothing.
             voided = next((row for row in await db.medication_logs.find(
                 barn_filter(user, {"medication_id": body.medication_id, "status": "voided"}),
-                {"_id": 0, "id": 1, "scheduled_time": 1}).to_list(500)
-                if _med_instant(row.get("scheduled_time")) == instant), None)
+                {"_id": 0, "id": 1, "scheduled_time": 1, "giver_hold": 1}).to_list(500)
+                if _med_instant(row.get("scheduled_time")) == instant
+                and not medication_givers.held_after_access_ended(row)), None)
             if voided:
                 raise HTTPException(409, {"code": "medication_log_slot_voided", "voided_log_id": voided["id"],
                                           "message": "This dose was voided after your note was queued; it was not recorded again."})
