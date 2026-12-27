@@ -296,6 +296,11 @@ def test_one_gives_way_to_another_that_came_to_its_very_time_meanwhile():
     there = _replayed([down, theirs], (EARLY, 8, {EIGHT: False}))
     assert there[EIGHT].get("cancel_reason") == change.CANCEL_REASON
     assert "cancel_reason" not in there[eight(27)] and there[eight(27)]["instruction_version_id"] == "old"
+    # One off the plan at that time is in nobody's way, on a day that also has another.
+    off, given = _feeding(8, status="cancelled", cancel_reason=change.CANCEL_REASON), _feeding(9, status="completed")
+    there = _replayed([off, theirs, given], (EARLY, 8, {eight(27): False}), live={given["_id"]: "completed"})
+    assert there[EIGHT]["cancel_reason"] == change.CANCEL_REASON
+    assert "cancel_reason" not in there[eight(27)] and there[eight(27)]["instruction_version_id"] == "v0"
 
 
 def test_the_day_keeps_its_last_when_nothing_can_take_its_place():
@@ -319,6 +324,9 @@ def test_the_day_keeps_its_last_when_nothing_can_take_its_place():
     assert _after([down, theirs], (nine_forty, 8, asked)) == {down["scheduled_at"]: OFF, one: ("v0", eight(27))}
     before = {**theirs, "superseded_by_version_id": "old"}
     assert _after([down, before], (nine_forty, 8, asked)) == {down["scheduled_at"]: ("v0",), one: (*OFF, eight(27))}
+    # One off the plan that the horse refused fed nobody, so the day still needs its last.
+    refused = _feeding(9, status="skipped", cancel_reason=change.CANCEL_REASON)
+    assert _after([refused, down], (nine_forty, 8, asked), live={refused["_id"]: "skipped"})[down["scheduled_at"]] == ("v0",)
     two = [_feeding(12), _feeding(11)]   # in no order, as they are read
     assert _after(two, (nine_forty, 8, {r["_id"]: False for r in two})) == {down["scheduled_at"]: OFF, NOON: ("v0",)}
 
@@ -2272,16 +2280,31 @@ def test_nor_about_another_days_while_today_was_given(client, morning):
 
 
 def test_one_a_change_left_open_is_still_the_only_one_after_the_next(client, morning):
-    """8:00 is given by mistake and open when the hay goes to 11:00, so it stays with its hay once that is withdrawn. The
-    next change, to 10:00, finds it open and plans nothing. Nor does it once 7:00, off the plan, is refused."""
+    """8:00 is given by mistake and open when the hay goes to 11:00 and then to noon, so it stays with its hay once that is
+    withdrawn. The next change, to 10:00, finds it open and plans nothing. Nor does it once 7:00, off the plan, is refused."""
     morning.record(client, morning.eight)
     morning.change_again(minutes=42, local_time="11:00", hay_type="Brome", hay_lbs=2.5)
+    morning.change_again(minutes=44, local_time="12:00", hay_type="Timothy", hay_lbs=2.5)
     morning.withdraw(client, morning.eight)
     morning.change_again(minutes=75, local_time="10:00", hay_type="Clover", hay_lbs=2)
     assert set(morning.today(client)) == {morning.eight} and morning.task(morning.eight)["payload"]["hay_type"] == "Alfalfa"
     morning.record(client, morning.seven, "refused", key="once-more")
     assert {one for one, status in morning.today(client).items() if status != "skipped"} == {morning.eight}
     assert morning.task(morning.eight)["payload"]["hay_type"] == "Alfalfa"
+
+
+def test_a_change_waits_on_while_a_part_of_one_off_the_plan_stands_as_given(client, morning, monkeypatch):
+    """The hay goes to 10:00. 8:00, off the plan, is recorded as given, and corrected to a part once the hay had gone to 8:00
+    and then to 9:00. When that part is withdrawn too, today has what the last change planned: the hay of 9:00."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.change_again(local_time="10:00", hay_type="Orchard", hay_lbs=2.5, window_minutes_before=60)
+    recorded = morning.record(client, morning.eight)["completion"]["id"]
+    morning.change_again(minutes=10, local_time="08:00", hay_type="Orchard", hay_lbs=2.5, window_minutes_before=0)
+    morning.change_again(minutes=13, local_time="09:00", hay_type="Clover", hay_lbs=2, window_minutes_before=0)
+    client.portal.call(_correcting(morning.eight, recorded, "partial"), *_connection(morning))
+    morning.withdraw(client, morning.eight)
+    nine = morning.at("2026-12-26T15:00:00.000000Z")
+    assert set(morning.today(client)) == {nine["id"]} and nine["payload"]["hay_type"] == "Clover"
 
 
 def test_one_an_end_left_open_stays_when_another_mistake_is_withdrawn(client, morning):

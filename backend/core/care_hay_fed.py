@@ -168,7 +168,8 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
         for one, row in there.items():
             said = save["held"].get(row.get("id"))   # as it was then: a person may have moved it since, or written on it
             if one in acting and one in waited and not said:
-                # It was on a day before that save's first, and that save left it there. Any such day will do.
+                # It was on a day before that save's first, and that save left it there. Any such day will do. (Or
+                # it was work again, by a withdrawal that had not got to put its day right: G-142.)
                 before = w1.utc(save["asks"]["effective_from"]) - timedelta(days=2)
                 row = {**row, "scheduled_at": w1.stamp(before)}
             if said:
@@ -178,7 +179,7 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                 by, at = latest.get(one) or (None, None)
                 if by and w1.utc(at) == w1.utc(said["scheduled_at"]):   # one moved in between has the window of that move
                     row["window_start"] = change.terms(by, by["id"], by["plan_digest"], at)["window_start"]
-                if one in live and not said["recorded"]:
+                if not said["recorded"]:
                     later.add(one)
                     row["status"] = "cancelled" if row.get("cancel_reason") in change.OURS else "scheduled"
             elif one not in acting and row.get("status") == "scheduled":
@@ -273,16 +274,16 @@ def _scope(task: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 async def settle_day(db, task: Mapping[str, Any], session) -> None:
-    """Put that feeding's day right in the caller's transaction, for a caller who recorded nothing: the missed-care
-    sweep, which may come before the request that did has got that far, or after it stopped."""
+    """Put each day of that feeding right (``_settle_once``) in the caller's transaction, for a caller who recorded
+    nothing: the missed-care sweep, which may come before the request that did has got that far, or after it stopped."""
     await _settle_once(db, _scope(task), task["id"], None, session)
 
 
 async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) -> Optional[str]:
-    """Put that feeding's day right, then write the event of each withdrawal of its records that has none. Called once
-    one of its records, or its status, is written, and by a request that may be a resend, whose first try stopped on the
-    way. Nothing for any task but a feeding of a hay instruction. The day is left alone when the feeding is on the plan
-    and recorded, and its status is what its records say: most of what is recorded.
+    """Put each day of that feeding right (``_settle_once``), then write the event of each withdrawal of its records that
+    has none. Called once one of its records, or its status, is written, and by a request that may be a resend, whose
+    first try stopped on the way. Nothing for any task but a feeding of a hay instruction. No day is touched when the
+    feeding is on the plan and recorded, and its status is what its records say: most of what is recorded.
 
     The event is the last thing a withdrawal writes, so one without it was never finished. The answer is the id of the
     record such a one took, or None."""
@@ -430,8 +431,7 @@ async def _settle_day_of(db, scope: Dict[str, Any], row: Mapping[str, Any], at: 
     if first and not given:   # while one off the plan stands as given, the day waits on
         # Written also where that leaves a feeding as it is: a person may move it now, and no change has a second say in
         # it. What a record of its own still keeps from a change waits on.
-        done = [day.isoformat(),
-                *(r["id"] for r in rows if r["_id"] in passed or r["_id"] in waited and r["_id"] not in live)]
+        done = [day.isoformat(), *(r["id"] for r in rows if r["_id"] in {*passed, *waited} and r["_id"] not in live)]
         await db.task_templates.update_one({**scope, "id": template["id"]}, {"$set": {
             PUT_RIGHT: {**put_right, **dict.fromkeys(done, saves[-1]["saved"])}}}, session=session)
     horse_id = template["feed_horse_id"]
