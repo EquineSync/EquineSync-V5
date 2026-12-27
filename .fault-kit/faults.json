@@ -1,0 +1,842 @@
+{
+ "head": "ee1af8d35b1fcdb2004328963963ddc393f39179",
+ "controls": [
+  {
+   "id": "C1",
+   "file": "frontend/tailwind.config.js",
+   "old": "navyDeep:    '#22262F'",
+   "new": "navyDeep:    '#22262E'",
+   "test": "names",
+   "what": "control: a colour name is changed",
+   "expect": "caught"
+  },
+  {
+   "id": "C2",
+   "file": "frontend/public/fonts/typography/font-faces.css",
+   "old": "font-family: 'Bodoni Moda';\n  font-style: italic;",
+   "new": "/* the slanted one */\n  font-family: 'Bodoni Moda';\n  font-style: italic;",
+   "test": "fonts",
+   "what": "control, harmless: a comment inside a font face",
+   "expect": "passed"
+  },
+  {
+   "id": "C3",
+   "file": "frontend/src/components/assistant/chat-button.css",
+   "old": ".chat-button--dragging { cursor: grabbing; }",
+   "new": ".new-widget { --gap: 4px; padding: var(--gap); }\n.chat-button--dragging { cursor: grabbing; }",
+   "test": "elsewhere",
+   "what": "control, harmless: a component stylesheet gets its own variable",
+   "expect": "passed"
+  },
+  {
+   "id": "C4",
+   "file": "frontend/public/index.html",
+   "old": "<link rel=\"manifest\"",
+   "new": "<!-- <link rel=\"stylesheet\" href=\"old.css\" /> --><link rel=\"manifest\"",
+   "test": "fonts",
+   "what": "control, harmless: a stylesheet link is commented out",
+   "expect": "passed"
+  },
+  {
+   "id": "C5",
+   "file": "frontend/tailwind.config.js",
+   "old": "      fontFamily: {",
+   "new": "      strokeWidth: { 3: '3' },\n      fontFamily: {",
+   "test": "names",
+   "what": "control, harmless: the theme gets a line width",
+   "expect": "passed"
+  },
+  {
+   "id": "C6",
+   "file": "frontend/src/index.css",
+   "old": "[data-sonner-toast] { pointer-events: auto; }",
+   "new": "[data-sonner-toast] { pointer-events: auto; }\n.new-box { padding: 1rem; color: var(--ink); }",
+   "test": "variables",
+   "what": "control, harmless: a rule with no type and no variable is added",
+   "expect": "passed"
+  },
+  {
+   "id": "C7",
+   "file": "frontend/tailwind.config.js",
+   "old": "taupe:       '#B8BDC9',",
+   "new": "taupe:       '#B8BDC9', /* still brushed */",
+   "test": "names",
+   "what": "control, harmless: a palette comment is added",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "T1",
+   "file": "frontend/src/index.css",
+   "old": "components;\n@tailwind utilities;",
+   "new": "utilities;\n@tailwind components;",
+   "test": "tailwind",
+   "what": "Tailwind's utility classes come before the app's components"
+  },
+  {
+   "id": "T2",
+   "file": "frontend/src/index.css",
+   "old": "@tailwind components;\n",
+   "new": "",
+   "test": "tailwind",
+   "what": "one of Tailwind's three layers goes"
+  },
+  {
+   "id": "T3",
+   "file": "frontend/src/index.css",
+   "old": "@tailwind base;",
+   "new": ":root { --early: 1; }\n@tailwind base;",
+   "test": "tailwind",
+   "what": "a rule comes before Tailwind's layers"
+  },
+  {
+   "id": "T4",
+   "file": "frontend/tailwind.config.js",
+   "old": "plugins: [require(\"tailwindcss-animate\")],",
+   "new": "plugins: [require(\"tailwindcss-animate\"), ({ addBase }) => addBase({ body: { fontSize: \"2rem\" } })],",
+   "test": "tailwind",
+   "what": "a plugin is added that sets the page type size"
+  },
+  {
+   "id": "T5",
+   "file": "frontend/tailwind.config.js",
+   "old": "plugins: [require(\"tailwindcss-animate\")],",
+   "new": "plugins: [],",
+   "test": "tailwind",
+   "what": "the plugin goes"
+  },
+  {
+   "id": "T6",
+   "file": "frontend/tailwind.config.js",
+   "old": "plugins: [require(\"tailwindcss-animate\")],",
+   "new": "plugins: [require(\"tailwindcss-animate\")],\n  presets: [{ theme: { extend: { fontSize: { sm: \"0.8rem\" } } } }],",
+   "test": "tailwind",
+   "what": "a preset is added"
+  },
+  {
+   "id": "T7",
+   "file": "frontend/tailwind.config.js",
+   "old": "plugins: [require(\"tailwindcss-animate\")],",
+   "new": "plugins: [require(\"tailwindcss-animate\")],\n  important: true,",
+   "test": "tailwind",
+   "what": "every class is made important"
+  },
+  {
+   "id": "T8",
+   "file": "frontend/src/lib/designReference.json",
+   "old": "\"layers\": [\"base\", \"components\", \"utilities\"]",
+   "new": "\"layers\": [\"base\", \"utilities\", \"components\"]",
+   "test": "tailwind",
+   "what": "the reference holds the layers in another order"
+  },
+  {
+   "id": "N1",
+   "file": "frontend/tailwind.config.js",
+   "old": "ink:         '#2A2A32'",
+   "new": "ink:         '#2A2A33'",
+   "test": "names",
+   "what": "a colour a look can change is changed"
+  },
+  {
+   "id": "N2",
+   "file": "frontend/tailwind.config.js",
+   "old": "field:       '#828292'",
+   "new": "field:       '#838392'",
+   "test": "names",
+   "what": "a fixed colour is changed"
+  },
+  {
+   "id": "N3",
+   "file": "frontend/tailwind.config.js",
+   "old": "onLilac:  '#232734'",
+   "new": "onLilac:  '#232735'",
+   "test": "names",
+   "what": "an Admin Portal colour is changed"
+  },
+  {
+   "id": "N4",
+   "file": "frontend/tailwind.config.js",
+   "old": "mist:     '#EAE7F2'",
+   "new": "mist:     '#EAE7F3'",
+   "test": "names",
+   "what": "a sign-up colour is changed"
+  },
+  {
+   "id": "N5",
+   "file": "frontend/tailwind.config.js",
+   "old": "taupe:       '#B8BDC9'",
+   "new": "moss:        '#112233',\n          taupe:       '#B8BDC9'",
+   "test": "names",
+   "what": "a colour name is added"
+  },
+  {
+   "id": "N6",
+   "file": "frontend/tailwind.config.js",
+   "old": "          taupe:       '#B8BDC9',  // brushed silver\n",
+   "new": "",
+   "test": "names",
+   "what": "a colour name goes"
+  },
+  {
+   "id": "N7",
+   "file": "frontend/tailwind.config.js",
+   "old": "'card', 'graphite', 'navy',",
+   "new": "'card', 'graphite',",
+   "test": "names",
+   "what": "a look can no longer change a colour"
+  },
+  {
+   "id": "N8",
+   "file": "frontend/tailwind.config.js",
+   "old": "  theme: {\n    extend: {",
+   "new": "  theme: {\n    colors: { red: '#FF0000' },\n    extend: {",
+   "test": "names",
+   "what": "Tailwind's own colours are replaced"
+  },
+  {
+   "id": "N9",
+   "file": "frontend/tailwind.config.js",
+   "old": "      fontFamily: {",
+   "new": "      textColor: { ink: '#000000' },\n      fontFamily: {",
+   "test": "names",
+   "what": "text gets its own colour names"
+  },
+  {
+   "id": "N10",
+   "file": "frontend/src/lib/designReference.json",
+   "old": "\"field\": \"#828292\"",
+   "new": "\"field\": \"#828293\"",
+   "test": "names",
+   "what": "the reference holds another colour"
+  },
+  {
+   "id": "V1",
+   "file": "frontend/src/index.css",
+   "old": "--es-graphite: #232734;",
+   "new": "--es-graphite: #232735;",
+   "test": "variables",
+   "what": "a brand variable is changed"
+  },
+  {
+   "id": "V2",
+   "file": "frontend/src/index.css",
+   "old": "--surface-2:       #30384F;",
+   "new": "--surface-2:       #30384E;",
+   "test": "variables",
+   "what": "a dark value is changed"
+  },
+  {
+   "id": "V3",
+   "file": "frontend/src/index.css",
+   "old": "--status-tint: #9E2B3A;",
+   "new": "--status-tint: #9E2B3B;",
+   "test": "variables",
+   "what": "a status label colour is changed"
+  },
+  {
+   "id": "V4",
+   "file": "frontend/src/index.css",
+   "old": "--font-interface: 'Source Sans 3'",
+   "new": "--font-interface: 'Inter'",
+   "test": "variables",
+   "what": "the body font is changed"
+  },
+  {
+   "id": "V5",
+   "file": "frontend/src/index.css",
+   "old": "    --navy-lift:       #37405E;\n",
+   "new": "",
+   "test": "variables",
+   "what": "a variable goes"
+  },
+  {
+   "id": "V6",
+   "file": "frontend/src/index.css",
+   "old": "--radius: 0.875rem;",
+   "new": "--radius: 0.875rem !important;",
+   "test": "variables",
+   "what": "a variable becomes important"
+  },
+  {
+   "id": "V7",
+   "file": "frontend/src/index.css",
+   "old": "--radius: 0.875rem;",
+   "new": "--radius: 0.875rem;\n    --radius: 1rem;",
+   "test": "variables",
+   "what": "a variable is set twice in one place"
+  },
+  {
+   "id": "V8",
+   "file": "frontend/src/index.css",
+   "old": "[data-sonner-toast] { pointer-events: auto; }",
+   "new": "[data-sonner-toast] { pointer-events: auto; }\nhtml { --ink: #000000; }",
+   "test": "variables",
+   "what": "a variable is set again on another selector"
+  },
+  {
+   "id": "V9",
+   "file": "frontend/src/index.css",
+   "old": "[data-sonner-toast] { pointer-events: auto; }",
+   "new": "[data-sonner-toast] { pointer-events: auto; }\n@media print { :root { --ink: #000000; } }",
+   "test": "variables",
+   "what": "a variable is set again for print"
+  },
+  {
+   "id": "V10",
+   "file": "frontend/src/index.css",
+   "old": "  .es-who-owners { --es-light: #A7C8F0; --es-glow: #3A6788; }\n  .es-who-riders { --es-light: #F0B9CB; --es-glow: #8B5E6B; }\n",
+   "new": "  .es-who-riders { --es-light: #F0B9CB; --es-glow: #8B5E6B; }\n  .es-who-owners { --es-light: #A7C8F0; --es-glow: #3A6788; }\n",
+   "test": "variables",
+   "what": "two variable rules change places"
+  },
+  {
+   "id": "V11",
+   "file": "frontend/src/lib/designReference.json",
+   "old": "      \"--radius\": \"0.875rem\"",
+   "new": "      \"--radius\": \"0.875rem\",\n      \"--extra\": \"1\"",
+   "test": "variables",
+   "what": "the reference holds a variable the app lacks"
+  },
+  {
+   "id": "L1",
+   "file": "frontend/src/index.css",
+   "old": "--look-deepIce: 58 107 108;",
+   "new": "--look-deepIce: 58 107 109;",
+   "test": "looks",
+   "what": "a look's colour is changed"
+  },
+  {
+   "id": "L2",
+   "file": "frontend/src/index.css",
+   "old": "    --look-ice: 206 228 229;\n",
+   "new": "",
+   "test": "looks",
+   "what": "a look loses a colour"
+  },
+  {
+   "id": "L3",
+   "file": "frontend/src/index.css",
+   "old": "--es-lilac: #73B2B4;",
+   "new": "--es-lilac: 115 178 180;",
+   "test": "looks",
+   "what": "a look's page colour is written as channels"
+  },
+  {
+   "id": "L4",
+   "file": "frontend/src/index.css",
+   "old": "--look-deepIce: 58 107 108;",
+   "new": "--look-deepIce: #3A6B6C;",
+   "test": "looks",
+   "what": "a look setting is written as hex"
+  },
+  {
+   "id": "L5",
+   "file": "frontend/src/index.css",
+   "old": "  /* ============ DARK MODE (optional, opt-in via .dark on <html>) ============ */",
+   "new": "  html[data-look=\"night\"] { --look-ink: 1 2 3; }\n  /* ============ DARK MODE (optional, opt-in via .dark on <html>) ============ */",
+   "test": "looks",
+   "what": "a fourth look is styled"
+  },
+  {
+   "id": "L6",
+   "file": "frontend/src/lib/looks.js",
+   "old": "swatch: \"look-swatch-lagoon\" },\n",
+   "new": "swatch: \"look-swatch-lagoon\" },\n  { id: \"night\", name: \"Night\", about: \"Dark\", swatch: \"look-swatch-lilac\" },\n",
+   "test": "looks",
+   "what": "a fourth look is offered"
+  },
+  {
+   "id": "L7",
+   "file": "frontend/src/lib/looks.js",
+   "old": "DEFAULT_LOOK = \"lilac\"",
+   "new": "DEFAULT_LOOK = \"lagoon\"",
+   "test": "looks",
+   "what": "another look is the first one"
+  },
+  {
+   "id": "Y1",
+   "file": "frontend/src/index.css",
+   "old": ".es-label { font-size: 0.875rem;",
+   "new": ".es-label { font-size: 0.8125rem;",
+   "test": "type",
+   "what": "the label size is changed"
+  },
+  {
+   "id": "Y2",
+   "file": "frontend/src/index.css",
+   "old": ".es-body { font-size: 1rem; font-weight: var(--font-weight-regular); line-height: 1.5; }",
+   "new": ".es-body { font-size: 1rem; font-weight: var(--font-weight-regular); line-height: 1.4; }",
+   "test": "type",
+   "what": "the body line height is changed"
+  },
+  {
+   "id": "Y3",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border;",
+   "test": "type",
+   "what": "a pill stops using the label type"
+  },
+  {
+   "id": "Y4",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border es-label uppercase;",
+   "test": "type",
+   "what": "a pill goes to capitals"
+  },
+  {
+   "id": "Y5",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border es-label sm:text-lg;",
+   "test": "type",
+   "what": "a pill gets larger type on wide screens"
+  },
+  {
+   "id": "Y6",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border es-label !text-xl;",
+   "test": "type",
+   "what": "a pill gets forced type"
+  },
+  {
+   "id": "Y7",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border es-label text-[1.1rem];",
+   "test": "type",
+   "what": "a pill gets a one-off size"
+  },
+  {
+   "id": "Y8",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border es-label !important;",
+   "test": "type",
+   "what": "a pill's type becomes important"
+  },
+  {
+   "id": "Y9",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border es-label label-eyebrow;",
+   "test": "type",
+   "what": "a pill borrows the eyebrow type"
+  },
+  {
+   "id": "Y10",
+   "file": "frontend/src/index.css",
+   "old": "w-full rounded-xl px-4 py-3 transition-colors",
+   "new": "w-full rounded-xl px-4 py-3 font-bold transition-colors",
+   "test": "type",
+   "what": "a field gets bold type"
+  },
+  {
+   "id": "Y11",
+   "file": "frontend/src/index.css",
+   "old": "[data-sonner-toast] { pointer-events: auto; }",
+   "new": "[data-sonner-toast] { pointer-events: auto; }\n.sidebar-link { font-size: 0.75rem; }",
+   "test": "type",
+   "what": "a type rule is added"
+  },
+  {
+   "id": "Y12",
+   "file": "frontend/src/index.css",
+   "old": "  .es-page-title { font-size: var(--font-size-page-title); line-height: 1.3; }\n  .es-section-title { font-size: var(--font-size-section-title); line-height: 1.4; }\n",
+   "new": "  .es-section-title { font-size: var(--font-size-section-title); line-height: 1.4; }\n  .es-page-title { font-size: var(--font-size-page-title); line-height: 1.3; }\n",
+   "test": "type",
+   "what": "two type rules change places"
+  },
+  {
+   "id": "Y13",
+   "file": "frontend/src/index.css",
+   "old": "  .font-display {\n    font-family: var(--font-display);\n    font-weight: var(--font-weight-medium);\n    letter-spacing: -0.014em;\n  }\n",
+   "new": "}\n  .font-display {\n    font-family: var(--font-display);\n    font-weight: var(--font-weight-medium);\n    letter-spacing: -0.014em;\n  }\n@layer base {\n",
+   "test": "type",
+   "what": "a type rule leaves its layer"
+  },
+  {
+   "id": "Y14",
+   "file": "frontend/src/index.css",
+   "old": "@tailwind base;",
+   "new": "@import url('https://example.test/x.css');\n@tailwind base;",
+   "test": "type",
+   "what": "the stylesheet imports another"
+  },
+  {
+   "id": "Y15",
+   "file": "frontend/tailwind.config.js",
+   "old": "display: ['var(--font-display)']",
+   "new": "display: ['var(--font-hero)']",
+   "test": "type",
+   "what": "a font class points at another font"
+  },
+  {
+   "id": "Y16",
+   "file": "frontend/tailwind.config.js",
+   "old": "      fontFamily: {",
+   "new": "      fontSize: { sm: '0.8rem' },\n      fontFamily: {",
+   "test": "type",
+   "what": "Tailwind gets new type sizes"
+  },
+  {
+   "id": "Y17",
+   "file": "frontend/src/lib/designReference.json",
+   "old": "\"line-height\": \"1.05\"",
+   "new": "\"line-height\": \"1.06\"",
+   "test": "type",
+   "what": "the reference holds another line height"
+  },
+  {
+   "id": "F1",
+   "file": "frontend/public/fonts/typography/libre-bodoni-italic-v2.005-f798d75dfccb.woff2",
+   "old": "wOF2",
+   "new": "wOF3",
+   "test": "fonts",
+   "what": "one byte of a font file is changed"
+  },
+  {
+   "id": "F2",
+   "file": "frontend/src/lib/designReference.json",
+   "old": "      \"bodoni-moda-italic-v2.005-62755d5579f6.woff2\": \"62755d5579f65068ef031614a3214a56bbe3c95d45fa957f8789a1fa931a8dbe\",\n",
+   "new": "",
+   "test": "fonts",
+   "what": "the reference lacks a font file the app has"
+  },
+  {
+   "id": "F3",
+   "file": "frontend/src/lib/designReference.json",
+   "old": "      \"bodoni-moda-italic-v2.005-62755d5579f6.woff2\": \"62755d5579f65068ef031614a3214a56bbe3c95d45fa957f8789a1fa931a8dbe\",",
+   "new": "      \"another-font.woff2\": \"00\",\n      \"bodoni-moda-italic-v2.005-62755d5579f6.woff2\": \"62755d5579f65068ef031614a3214a56bbe3c95d45fa957f8789a1fa931a8dbe\",",
+   "test": "fonts",
+   "what": "the reference lists a font file the app lacks"
+  },
+  {
+   "id": "F4",
+   "file": "frontend/public/fonts/typography/font-faces.css",
+   "old": "font-style: italic;\n  font-weight: 200 900;",
+   "new": "font-style: italic;\n  font-weight: 200 700;",
+   "test": "fonts",
+   "what": "a font's weight range is changed"
+  },
+  {
+   "id": "F5",
+   "file": "frontend/public/index.html",
+   "old": "<link rel=\"manifest\"",
+   "new": "<link rel=\"stylesheet\" href=\"https://example.test/x.css\" /><link rel=\"manifest\"",
+   "test": "fonts",
+   "what": "a second stylesheet loads"
+  },
+  {
+   "id": "F6",
+   "file": "frontend/public/index.html",
+   "old": "<link rel=\"manifest\"",
+   "new": "<link rel='stylesheet' href='https://example.test/x.css' /><link rel=\"manifest\"",
+   "test": "fonts",
+   "what": "a second stylesheet loads, in single quotes"
+  },
+  {
+   "id": "F7",
+   "file": "frontend/public/index.html",
+   "old": "<link rel=\"manifest\"",
+   "new": "<link rel=\"preload\" as=\"style\" href=\"https://example.test/x.css\" /><link rel=\"manifest\"",
+   "test": "fonts",
+   "what": "a second stylesheet loads late"
+  },
+  {
+   "id": "F8",
+   "file": "frontend/public/fonts/typography/font-faces.css",
+   "old": "provenance in manifest.json. */\n",
+   "new": "provenance in manifest.json. */\nbody { font-family: Georgia !important; }\n",
+   "test": "fonts",
+   "what": "the font stylesheet sets the page font"
+  },
+  {
+   "id": "F9",
+   "file": "frontend/public/fonts/typography/font-faces.css",
+   "old": "provenance in manifest.json. */\n",
+   "new": "provenance in manifest.json. */\n@import url('https://example.test/x.css');\n",
+   "test": "fonts",
+   "what": "the font stylesheet imports another"
+  },
+  {
+   "id": "E1",
+   "file": "frontend/src/components/assistant/chat-button.css",
+   "old": ".chat-button--dragging { cursor: grabbing; }",
+   "new": ":root { --es-lilac: #000000; }\n.chat-button--dragging { cursor: grabbing; }",
+   "test": "elsewhere",
+   "what": "another stylesheet sets one of the app's variables"
+  },
+  {
+   "id": "E2",
+   "file": "frontend/src/components/assistant/chat-button.css",
+   "old": ".chat-button--dragging { cursor: grabbing; }",
+   "new": ".x { font-size: 2rem; }\n.chat-button--dragging { cursor: grabbing; }",
+   "test": "elsewhere",
+   "what": "another stylesheet sets a type size"
+  },
+  {
+   "id": "E3",
+   "file": "frontend/src/components/assistant/chat-button.css",
+   "old": ".chat-button--dragging { cursor: grabbing; }",
+   "new": ".x { letter-spacing: 0.2em; }\n.chat-button--dragging { cursor: grabbing; }",
+   "test": "elsewhere",
+   "what": "another stylesheet sets letter spacing"
+  },
+  {
+   "id": "E4",
+   "file": "frontend/src/components/assistant/chat-button.css",
+   "old": ".chat-button--dragging { cursor: grabbing; }",
+   "new": ".x { text-transform: uppercase; }\n.chat-button--dragging { cursor: grabbing; }",
+   "test": "elsewhere",
+   "what": "another stylesheet sets capitals"
+  },
+  {
+   "id": "E5",
+   "file": "frontend/src/components/stead/stead.css",
+   "old": "  line-height: 0;",
+   "new": "  line-height: 1;",
+   "test": "elsewhere",
+   "what": "the badge's line height is changed"
+  },
+  {
+   "id": "E6",
+   "file": "frontend/src/components/stead/stead.css",
+   "old": "  line-height: 0;\n",
+   "new": "",
+   "test": "elsewhere",
+   "what": "the badge's line height goes"
+  },
+  {
+   "id": "E7",
+   "file": "frontend/public/index.html",
+   "old": "        </style>",
+   "new": "            body { font-family: Georgia; }\n        </style>",
+   "test": "elsewhere",
+   "what": "the page sets a font itself"
+  },
+  {
+   "id": "E8",
+   "file": "frontend/public/index.html",
+   "old": "        </style>",
+   "new": "            :root { --es-lilac: #000000; }\n        </style>",
+   "test": "elsewhere",
+   "what": "the page sets a variable itself"
+  },
+  {
+   "id": "R1",
+   "file": "frontend/src/lib/designReference.test.js",
+   "old": "around.unshift(flat(at.selector || `@${at.name} ${at.params}`));",
+   "new": "if (at.selector) around.unshift(flat(at.selector));",
+   "test": "again",
+   "what": "the reader forgets media queries"
+  },
+  {
+   "id": "R2",
+   "file": "frontend/src/lib/designReference.test.js",
+   "old": "name in place ? `set twice: ${place[name]}, then ${value}` : value",
+   "new": "value",
+   "test": "again",
+   "what": "the reader keeps the later of two values without a word"
+  },
+  {
+   "id": "R3",
+   "file": "frontend/src/lib/designReference.test.js",
+   "old": ".test(name.split(/:(?![^[]*\\])/).pop().replace(/^!/, \"\"))",
+   "new": ".test(name)",
+   "test": "classes",
+   "what": "the reader no longer takes a prefix off a class"
+  },
+  {
+   "id": "G1",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border es-label slashed-zero;",
+   "test": "type",
+   "what": "a pill gets slashed zeros"
+  },
+  {
+   "id": "G2",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border es-label ordinal;",
+   "test": "type",
+   "what": "a pill gets ordinal figures"
+  },
+  {
+   "id": "G3",
+   "file": "frontend/src/index.css",
+   "old": "  .es-who-owners { --es-light: #A7C8F0; --es-glow: #3A6788; }\n  .es-who-riders { --es-light: #F0B9CB; --es-glow: #8B5E6B; }\n",
+   "new": "  .es-who-owners { --es-light: #A7C8F0; }\n  .es-who-riders { --es-light: #F0B9CB; --es-glow: #8B5E6B; }\n  .es-who-owners { --es-glow: #3A6788; }\n",
+   "test": "variables",
+   "what": "a variable moves to a second block for the same selector, after the next rule"
+  },
+  {
+   "id": "G4",
+   "file": "frontend/public/index.html",
+   "old": "<link rel=\"stylesheet\" href=\"%PUBLIC_URL%/fonts/typography/font-faces.css\" />",
+   "new": "<link media=\"print\" rel=\"stylesheet\" href=\"%PUBLIC_URL%/fonts/typography/font-faces.css\" />",
+   "test": "fonts",
+   "what": "the font stylesheet is only for print"
+  },
+  {
+   "id": "G5",
+   "file": "frontend/public/index.html",
+   "old": "<link rel=\"stylesheet\" href=\"%PUBLIC_URL%/fonts/typography/font-faces.css\" />",
+   "new": "<link rel=\"preload\" as=\"style\" href=\"%PUBLIC_URL%/fonts/typography/font-faces.css\" />",
+   "test": "fonts",
+   "what": "the font stylesheet is only preloaded"
+  },
+  {
+   "id": "G6",
+   "file": "frontend/public/fonts/typography/font-faces.css",
+   "old": "font-style: italic;\n  font-weight: 200 900;",
+   "new": "font-style: italic;\n  font-weight: 200 900 !important;",
+   "test": "fonts",
+   "what": "a font face line becomes important"
+  },
+  {
+   "id": "G7",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border es-label diagonal-fractions;",
+   "test": "type",
+   "what": "a pill gets drawn fractions"
+  },
+  {
+   "id": "G8",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border es-label -tracking-wide;",
+   "test": "type",
+   "what": "a pill gets negative letter spacing"
+  },
+  {
+   "id": "G9",
+   "file": "frontend/src/index.css",
+   "old": "  .label-eyebrow {\n    @apply es-label;\n    text-transform: none;\n",
+   "new": "  .label-eyebrow {\n    text-transform: none;\n    @apply es-label;\n",
+   "test": "type",
+   "what": "two type lines inside one rule change places"
+  },
+  {
+   "id": "G10",
+   "file": "frontend/tailwind.config.js",
+   "old": "plugins: [require(\"tailwindcss-animate\")],",
+   "new": "plugins: [require(\"tailwindcss-animate\")],\n  blocklist: [\"text-equine-ink\"],",
+   "test": "tailwind",
+   "what": "a class is blocked in the settings"
+  },
+  {
+   "id": "G11",
+   "file": "frontend/src/index.css",
+   "old": "@tailwind utilities;",
+   "new": "@tailwind utilities;\n@config \"../other.config.js\";",
+   "test": "type",
+   "what": "the stylesheet names other settings for itself"
+  },
+  {
+   "id": "G12",
+   "file": "frontend/src/index.css",
+   "old": "rounded-full border es-label;",
+   "new": "rounded-full border es-label; all: revert;",
+   "test": "type",
+   "what": "a pill's type is reset"
+  },
+  {
+   "id": "G13",
+   "file": "frontend/src/index.css",
+   "old": ".es-label { font-size: 0.875rem;",
+   "new": ".es-label { font-size: 0.875rem; FONT-SIZE: 2rem;",
+   "test": "type",
+   "what": "a type size is set again in capitals"
+  },
+  {
+   "id": "G14",
+   "file": "frontend/public/index.html",
+   "old": "<html lang=\"en\">",
+   "new": "<html lang=\"en\" class=\"dark\">",
+   "test": "looks",
+   "what": "the page opens in the dark colours"
+  },
+  {
+   "id": "G15",
+   "file": "frontend/public/index.html",
+   "old": "<html lang=\"en\">",
+   "new": "<html lang=\"en\" data-look=\"lagoon\">",
+   "test": "looks",
+   "what": "the page opens in another look"
+  },
+  {
+   "id": "G16",
+   "file": "frontend/public/index.html",
+   "old": "<link rel=\"stylesheet\" href=\"%PUBLIC_URL%/fonts/typography/font-faces.css\" />",
+   "new": "<noscript><link rel=\"stylesheet\" href=\"%PUBLIC_URL%/fonts/typography/font-faces.css\" /></noscript>",
+   "test": "fonts",
+   "what": "the font stylesheet loads only without JavaScript"
+  },
+  {
+   "id": "G17",
+   "file": "frontend/src/index.js",
+   "old": "import \"@/index.css\";",
+   "new": "import \"react-day-picker/style.css\";\nimport \"@/index.css\";",
+   "test": "fonts",
+   "what": "the app imports a package's stylesheet"
+  }
+ ],
+ "tests": {
+  "tailwind": {
+   "runner": "jest",
+   "file": "src/lib/designReference.test.js",
+   "name": "Tailwind's layers, in order, and its plugins are the reference's"
+  },
+  "names": {
+   "runner": "jest",
+   "file": "src/lib/designReference.test.js",
+   "name": "the colour names a screen can use are the reference's"
+  },
+  "variables": {
+   "runner": "jest",
+   "file": "src/lib/designReference.test.js",
+   "name": "every variable in the stylesheet is the reference's"
+  },
+  "looks": {
+   "runner": "jest",
+   "file": "src/lib/designReference.test.js",
+   "name": "the looks a person can choose, the one they start with and each one's colours are the reference's"
+  },
+  "type": {
+   "runner": "jest",
+   "file": "src/lib/designReference.test.js",
+   "name": "the type rules are the reference's"
+  },
+  "fonts": {
+   "runner": "jest",
+   "file": "src/lib/designReference.test.js",
+   "name": "the font files are the reference's, byte for byte, and load from one stylesheet"
+  },
+  "elsewhere": {
+   "runner": "jest",
+   "file": "src/lib/designReference.test.js",
+   "name": "no other stylesheet sets one of the reference's variables, and their type rules are the reference's"
+  },
+  "again": {
+   "runner": "jest",
+   "file": "src/lib/designReference.test.js",
+   "name": "a value set again further down is seen, in a media query, in another layer or in the same place"
+  },
+  "classes": {
+   "runner": "jest",
+   "file": "src/lib/designReference.test.js",
+   "name": "a class that sets type is read from an @apply line, whatever comes before it"
+  }
+ },
+ "jest_files": [
+  "src/lib/designReference.test.js"
+ ],
+ "pytest_files": [],
+ "rows_per_job": 12
+}
