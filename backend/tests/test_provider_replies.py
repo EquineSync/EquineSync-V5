@@ -21,7 +21,11 @@ def provider_headers():
     return {"Authorization": "Bearer " + create_token("vet", "veterinarian", "other-barn")}
 
 
-def world(db, owner="owner"):
+# Where a provider's grant for a horse is kept: a barn's provider assignment, or an owner's ledger grant (FD-27).
+GRANTS = {"assignment": ("horse_provider_assignments", "hpa-vet"), "ledger": ("horse_access_grants", "g-vet")}
+
+
+def world(db, owner="owner", grant="assignment"):
     seed(db)
     db.users.insert_one({"id": "vet", "barn_id": "other-barn", "role": "veterinarian", "full_name": "Val Vet",
                          "email": "vet@example.invalid", "email_verified": True, "account_status": "active",
@@ -29,9 +33,18 @@ def world(db, owner="owner"):
                          "subscription_plan_code": "service_provider_premium", "subscription_status": "active"})
     db.horses.insert_one({"id": "h1", "barn_id": BARN, "name": "Comet", "status": "active", "owner_id": owner,
                           "secondary_owner_ids": ["peer"]})
-    db.horse_provider_assignments.insert_one({"id": "hpa-vet", "status": "active", "provider_user_id": "vet",
-                                              "horse_id": "h1", "barn_id": BARN, "category": "vet"})
+    if grant == "assignment":
+        db.horse_provider_assignments.insert_one({"id": "hpa-vet", "status": "active", "provider_user_id": "vet",
+                                                  "horse_id": "h1", "barn_id": BARN, "category": "vet"})
+    else:
+        db.horse_access_grants.insert_one({"id": "g-vet", "grant_type": "ledger_view", "category": "provider",
+                                           "grantee_user_id": "vet", "horse_id": "h1", "barn_id": BARN, "status": "active"})
     return db
+
+
+def end_grant(db, grant="assignment"):
+    collection, identity = GRANTS[grant]
+    db[collection].update_one({"id": identity}, {"$set": {"status": "revoked"}})
 
 
 def from_provider(client, to="owner"):
@@ -72,9 +85,10 @@ def test_switch_off_a_providers_message_stays_read_only(client, isolated_app_dat
     assert stored(db) == 0
 
 
-def test_the_named_owner_replies_in_the_conversation_and_the_provider_reads_it_about_the_horse(client, isolated_app_database, monkeypatch):
+@pytest.mark.parametrize("grant", sorted(GRANTS))
+def test_the_named_owner_replies_in_the_conversation_and_the_provider_reads_it_about_the_horse(client, isolated_app_database, monkeypatch, grant):
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
-    db = world(isolated_app_database)
+    db = world(isolated_app_database, grant=grant)
     root = from_provider(client)
     assert opened(client, root)["capabilities"]["reply"] is True
     _, response = reply(client, root)
@@ -94,8 +108,9 @@ def test_the_named_owner_replies_in_the_conversation_and_the_provider_reads_it_a
     assert root in items and items[child["id"]]["horse_name"] == "Comet"
     assert {m["id"] for m in provider_list(client, horse_id="h1")} == {root, child["id"]}
     # The rows the reply relied on were fenced in its transaction: the provider's account and their grant.
+    collection, identity = GRANTS[grant]
     assert db.users.find_one({"id": "vet"})[replies.SERIAL] == 1
-    assert db.horse_provider_assignments.find_one({"id": "hpa-vet"})[replies.SERIAL] == 1
+    assert db[collection].find_one({"id": identity})[replies.SERIAL] == 1
     # A co-owner the provider didn't write to never reads it, so can't reply.
     assert client.get(url(root), headers=headers("peer", "horse_owner")).status_code == 404
 
@@ -129,7 +144,7 @@ def test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader(cl
     db = world(isolated_app_database)
     root = from_provider(client)
     if change == "grant_ended":
-        db.horse_provider_assignments.update_one({"id": "hpa-vet"}, {"$set": {"status": "revoked"}})
+        end_grant(db)
     elif change == "premium_lapsed":
         db.users.update_one({"id": "vet"}, {"$set": {"subscription_status": "canceled"}})
     elif change == "no_longer_owner":
@@ -143,10 +158,11 @@ def test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader(cl
     assert stored(db) == 0
 
 
-@pytest.mark.parametrize("change", ["grant_ended", "premium_lapsed"])
-def test_a_provider_change_while_the_reply_is_stored_holds_it(client, isolated_app_database, monkeypatch, change):
+@pytest.mark.parametrize("grant,change", [("assignment", "grant_ended"), ("ledger", "grant_ended"), ("assignment", "premium_lapsed")],
+                         ids=["assignment_ended", "ledger_ended", "premium_lapsed"])
+def test_a_provider_change_while_the_reply_is_stored_holds_it(client, isolated_app_database, monkeypatch, grant, change):
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
-    db = world(isolated_app_database)
+    db = world(isolated_app_database, grant=grant)
     root = from_provider(client)
     body = payload(client, OWNER, root, "provider-reply-race")
     original, changed = replies.attachment_rows, []
@@ -156,7 +172,7 @@ def test_a_provider_change_while_the_reply_is_stored_holds_it(client, isolated_a
         if not changed:   # after the transaction's own checks, before its fences
             changed.append(True)
             if change == "grant_ended":
-                db.horse_provider_assignments.update_one({"id": "hpa-vet"}, {"$set": {"status": "revoked"}})
+                end_grant(db, grant)
             else:
                 db.users.update_one({"id": "vet"}, {"$set": {"subscription_status": "canceled"}})
         return result
@@ -164,7 +180,7 @@ def test_a_provider_change_while_the_reply_is_stored_holds_it(client, isolated_a
     response = client.post(url(root) + "/replies", headers=headers(*OWNER), json=body)
     assert changed and response.status_code == 409 and response.json()["detail"] == HELD, response.text
     assert stored(db) == 0
-    assert db.horse_provider_assignments.count_documents({replies.SERIAL: {"$exists": True}}) == 0
+    assert db[GRANTS[grant][0]].count_documents({replies.SERIAL: {"$exists": True}}) == 0
 
 
 def test_a_guardian_the_provider_wrote_to_in_a_minors_place_replies_while_that_rule_holds(client, isolated_app_database, monkeypatch):
