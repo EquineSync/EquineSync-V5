@@ -26,8 +26,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/training-events/capabilities")
     async def capabilities(user=Depends(get_current_user)):
-        return te.capabilities(training_features.enabled(training_features.EVENTS),
-                               results=training_features.enabled(training_features.RESULTS))
+        on = training_features.enabled(training_features.EVENTS)
+        return te.capabilities(on, results=training_features.enabled(training_features.RESULTS),
+                               acts_for=await te.riders_acted_for(db, user) if on else None)
 
     @router.get("/training-event-templates")
     async def list_templates(user=Depends(get_current_user)):

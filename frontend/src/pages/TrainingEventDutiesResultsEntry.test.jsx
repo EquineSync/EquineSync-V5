@@ -54,7 +54,7 @@ test.each([["true", true, false, false], [1, true, false, false], [true, "true",
     api.get.mockResolvedValueOnce({ data: { available, results } });
     render(<Links />);
     await act(async () => {});
-    expect(screen.queryByText(JSON.stringify({ available: hasEvents, results: hasResults }))).not.toBeNull();
+    expect(screen.queryByText(JSON.stringify({ available: hasEvents, results: hasResults, actsFor: [] }))).not.toBeNull();
   });
 
 test.each([undefined, {}, { data: null }])("FF-17 a missing capability response body (%j) is retried on the next read", async first => {

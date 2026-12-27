@@ -385,10 +385,28 @@ test("families are offered only their own horses", async () => {
   expect(screen.queryByText("Their Gelding")).not.toBeInTheDocument();
 });
 
+test.each(["barn_owner", "veterinarian"])("a %s asks to enter only the riders they act for", async (role) => {
+  // The barn's rider list is a barn owner's whole barn and empty for a provider, so neither is what they may ask for.
+  mockUser = { id: "keeper-1", role, barn_id: "barn-b" };
+  serve({ detail: { ...event({ can_manage: false }), entries: undefined, my_entries: [], roster: null } });
+  const others = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url === "/training-events/capabilities"
+    ? Promise.resolve({ data: { available: true, acts_for: [{ id: "r-tia", full_name: "Tia Teen" }] } }) : others(url)));
+  api.post.mockResolvedValue({ data: { ...event({ can_manage: false }), entries: undefined, roster: null, my_entries: [] } });
+  renderAt("/training-events/tev_1");
+  const riders = await screen.findByLabelText("Rider");
+  expect([...riders.options].map((option) => option.textContent)).toEqual(["Choose a rider", "Tia Teen"]);
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/riders");
+  fireEvent.change(riders, { target: { value: "r-tia" } });
+  fireEvent.click(screen.getByText("Send Request"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/training-events/tev_1/entry-requests",
+    expect.objectContaining({ rider_id: "r-tia", horse_id: null, division_id: "div_a" })));
+});
+
 test("a guardian sees no controls on a request that is no longer waiting for them, and no form on a closed event", async () => {
   mockUser = { id: "parent-1", role: "parent", barn_id: "barn-b" };
   serve({ detail: { ...event({ can_manage: false, status: "closed" }), entries: undefined, roster: null,
-    my_entries: [entry({ id: "tee_a", rider_name: "Tia Teen", state: "awaiting_trainer" })] } });
+    my_entries: [entry({ id: "tee_a", rider_name: "Tia Teen", state: "awaiting_trainer", can_review: false })] } });
   renderAt("/training-events/tev_1");
   expect(await screen.findByText(/Tia Teen on Horse 1 — Waiting for trainer/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Approve request/ })).not.toBeInTheDocument();

@@ -5,7 +5,7 @@ import { ArrowLeft } from "lucide-react";
 import { activeBarn, api } from "../lib/api";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { useAuth } from "../context/AuthContext";
-import { useTrainingEventCapabilities, useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
+import { TRAINING_EVENT_ROLES, useTrainingEventCapabilities, useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 import { CancelPanel, ReadinessPanel, RideTimesPanel } from "./TrainingEventPanels";
 
@@ -16,8 +16,8 @@ import { CancelPanel, ReadinessPanel, RideTimesPanel } from "./TrainingEventPane
 
 const HOME = "/training-events";
 // Mirrors the server: training:write (admin, barn manager, trainer) manages;
-// training:read owners and guardians see their own riders. barn_owner has
-// neither capability on the server, so it is not offered the page.
+// training:read owners and guardians see their own riders. So does a guardian
+// whose login's role holds neither, for the riders whose events they decide.
 export const STAFF_ROLES = ["admin", "barn_manager", "trainer"];
 const ATTEMPT_PREFIX = "tev-attempt:";
 
@@ -250,15 +250,18 @@ function EntryRow({ event, entry, onChanged, setError, reload }) {
   );
 }
 
-function RequestEntryForm({ event, onChanged, reload, userId }) {
-  const [riders, setRiders] = useState([]);
+// actsFor: the riders to offer, given for a login whose role's own rider list isn't theirs to ask for (a barn owner's
+// is the whole barn, a provider's is empty).
+function RequestEntryForm({ event, onChanged, reload, userId, actsFor }) {
+  const [listed, setRiders] = useState([]);
+  const riders = actsFor || listed;
   const [horses, setHorses] = useState([]);
   const [form, setForm] = useState({ rider_id: "", horse_id: "", division_id: event.divisions[0]?.id || "" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let live = true;
-    api.get("/riders").then((r) => { if (live) setRiders(Array.isArray(r.data) ? r.data : r.data?.items || []); })
+    if (!actsFor) api.get("/riders").then((r) => { if (live) setRiders(Array.isArray(r.data) ? r.data : r.data?.items || []); })
       .catch(() => { if (live) setError("Your riders could not be loaded."); });
     // A family may name only a horse it owns (the server enforces this too).
     api.get("/horses").then((r) => {
@@ -266,7 +269,7 @@ function RequestEntryForm({ event, onChanged, reload, userId }) {
       if (live) setHorses(rows.filter((h) => userId && h.owner_id === userId));
     }).catch(() => {});
     return () => { live = false; };
-  }, [userId]);
+  }, [userId, actsFor]);
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const submit = async (e) => {
     e.preventDefault(); setError(""); setBusy(true);
@@ -456,7 +459,8 @@ function EventDetailWorkspace({ barn }) {
             </>
           ) : (
             <>
-              {event.status === "open" && (event.divisions || []).length > 0 && <RequestEntryForm event={event} onChanged={changed} reload={load} userId={user?.id} />}
+              {event.status === "open" && (event.divisions || []).length > 0 && <RequestEntryForm event={event} onChanged={changed} reload={load} userId={user?.id}
+                actsFor={TRAINING_EVENT_ROLES.includes(user?.role) ? undefined : switches.actsFor} />}
               <h3 className="font-semibold">Your Entries</h3>
               {(event.my_entries || []).length === 0 ? <p>None of your riders are on this event.</p> : (
                 <ul>{event.my_entries.map((entry) => (

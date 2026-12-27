@@ -175,7 +175,7 @@ async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
     from core import finance_features, training_shared_allocations as allocations
 
     te = _te()
-    te._require_participant_read(user)
+    await te.require_family_read(db, user)
     event = await te._event(db, user, te._id(event_id, "event_id"))
     staff = te.is_staff(user)
     if event["status"] == te.DRAFT and not staff:
@@ -268,7 +268,7 @@ async def set_items(db, user, event_id: str, body: Dict[str, Any]) -> Dict[str, 
 async def set_budget(db, user, event_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     """The adult's private maximum for their rider's party, optionally shared."""
     te = _te()
-    te._require_participant_read(user)
+    await te.require_family_read(db, user)
     rider_id = te._id(body.get("rider_id"), "rider_id")
     if "max_cents" not in body:
         raise HTTPException(422, "Give max_cents, or null to remove the budget.")

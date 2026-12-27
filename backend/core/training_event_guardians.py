@@ -35,7 +35,7 @@ is not fenced. Staff views re-check every entered or waitlisted minor
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from fastapi import HTTPException
 
@@ -227,6 +227,22 @@ async def riders_past_review(db, user, event_id: str, rider_ids: Iterable[str]) 
         except WhoPaysUnreadable:
             continue
     return out
+
+
+async def event_signup_riders(db, user) -> List[Dict[str, Any]]:
+    """The riders at this barn whose events the signed-in person may decide as their guardian now: a current link with
+    event-signup authority for that rider (``still_guarded``), held by a current member of the barn. It asks nothing of
+    their login's role. A link's authority covers every event at the barn; only a consent names one."""
+    from core.facility_maintenance import barn_principals
+    from core.minor_safety import load_verified_guardian_linked_students
+    barn, uid = resolve_barn_id(user), user.get("id")
+    linked = {row["student"]["id"]: row["student"]
+              for row in await load_verified_guardian_linked_students(db, barn_id=barn, guardian_user_id=uid)}
+    if not linked or uid not in await barn_principals(db, barn, [uid]):
+        return []
+    theirs = [sid for sid, student in linked.items() if await still_guarded(db, user, "", student, guardian_user_id=uid)]
+    riders = db.riders.find(barn_filter(user, {"student_profile_id": {"$in": theirs}}), {"_id": 0, "id": 1, "full_name": 1})
+    return [rider async for rider in riders.sort([("full_name", 1), ("id", 1)]) if rider.get("id")]
 
 
 async def still_guarded(db, user, event_id: str, student: Dict[str, Any], *, guardian_user_id: Optional[str] = None) -> bool:
