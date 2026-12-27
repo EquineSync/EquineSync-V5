@@ -12,9 +12,6 @@
  "components/AppShell.jsx": {
   "name": 5
  },
- "components/BackLink.jsx": {
-  "name": 1
- },
  "components/BarnSwitcher.jsx": {
   "white": 1
  },
@@ -24,20 +21,11 @@
  "components/DocuSignSendAction.jsx": {
   "white": 1
  },
- "components/DocumentHandoffsReceived.jsx": {
-  "name": 1
- },
- "components/DocumentReviewQueue.jsx": {
-  "name": 1
- },
  "components/ExpenseArchiveSheet.jsx": {
   "name": 1
  },
  "components/ExpenseCorrectionSheet.jsx": {
   "name": 1
- },
- "components/FamilyGroupLessons.jsx": {
-  "white": 1
  },
  "components/FounderWalkthrough.jsx": {
   "name": 6
@@ -50,21 +38,11 @@
   "hex": 1,
   "name": 3
  },
- "components/HorseSharingCard.jsx": {
-  "name": 3
- },
  "components/LateCancelReturn.jsx": {
   "name": 1
  },
  "components/LeadForm.jsx": {
   "white": 1,
-  "name": 3
- },
- "components/LeaseeGrantsPanel.jsx": {
-  "white": 1,
-  "name": 8
- },
- "components/LifeEventsPanel.jsx": {
   "name": 3
  },
  "components/Logo.jsx": {
@@ -73,9 +51,6 @@
  "components/LookFirstChoice.jsx": {
   "white": 1,
   "name": 1
- },
- "components/LookOptions.jsx": {
-  "white": 1
  },
  "components/MfaCard.jsx": {
   "white": 1
@@ -88,9 +63,6 @@
  },
  "components/OwnerDigestCard.jsx": {
   "white": 1
- },
- "components/OwnerIncidentsPanel.jsx": {
-  "name": 1
  },
  "components/OwnerProviderServices.jsx": {
   "name": 12
@@ -105,8 +77,7 @@
   "name": 1
  },
  "components/QuickAddSheet.jsx": {
-  "white": 1,
-  "name": 4
+  "white": 1
  },
  "components/RemoveCreditsSheet.jsx": {
   "name": 1
@@ -115,44 +86,14 @@
   "white": 1,
   "name": 2
  },
- "components/RiderRideEntriesPanel.jsx": {
-  "name": 1
- },
  "components/SentAgreementText.jsx": {
   "white": 2
- },
- "components/Sidebar.jsx": {
-  "name": 1
- },
- "components/SoftWarning.jsx": {
-  "name": 1
- },
- "components/SyncConflictsCard.jsx": {
-  "name": 3
- },
- "components/TrainerPackagesPanel.jsx": {
-  "name": 9
- },
- "components/dashboard/ActionTile.jsx": {
-  "name": 1
- },
- "components/dashboard/AlertsCard.jsx": {
-  "name": 1
  },
  "components/dashboard/AssignedToYouCard.jsx": {
   "name": 2
  },
- "components/dashboard/EmptyBarnCard.jsx": {
-  "name": 1
- },
  "components/dashboard/SetupConciergeCard.jsx": {
   "name": 5
- },
- "components/dashboard/SmallCards.jsx": {
-  "name": 4
- },
- "components/dashboard/TodaysLessonsCard.jsx": {
-  "name": 2
  },
  "components/landing/DeviceFrame.jsx": {
   "white": 5,
@@ -187,13 +128,7 @@
  "components/onboarding/SetupCompletePanel.jsx": {
   "name": 1
  },
- "context/InputRecoveryContext.jsx": {
-  "white": 1
- },
  "features/dashboards/PersonalDashboard.jsx": {
-  "white": 1
- },
- "features/disputes/DisputeFields.jsx": {
   "white": 1
  },
  "lib/photoPrepare.js": {
@@ -214,9 +149,6 @@
  "pages/Enrollment.jsx": {
   "white": 3,
   "name": 7
- },
- "pages/FeatureWorkspace.jsx": {
-  "name": 1
  },
  "pages/FormsSignatures.jsx": {
   "name": 1
@@ -276,9 +208,6 @@
  "pages/Reports.jsx": {
   "hex": 4
  },
- "pages/ReviewQueue.jsx": {
-  "name": 2
- },
  "pages/RiderHealth.jsx": {
   "hex": 2
  },
@@ -298,14 +227,8 @@
   "white": 1,
   "name": 2
  },
- "pages/SubscriptionBilling.jsx": {
-  "name": 1
- },
  "pages/Today.jsx": {
   "white": 1
- },
- "pages/TrainerPackagePurchase.jsx": {
-  "name": 3
  },
  "pages/Training.jsx": {
   "white": 1

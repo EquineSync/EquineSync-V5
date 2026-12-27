@@ -52,7 +52,7 @@ async function open(props = {}) {
 
 const unamended = signedOn => ({ data: { request_id: "req-1", agreement_id: null, versions: [], pending: null,
   signed_text_version: signedOn, may_propose: true, cannot_propose_because: null, today: "2026-12-15" } });
-const proposeButton = () => screen.getByRole("button", { name: "Propose a change to Boarding agreement" });
+const proposeButton = () => screen.getByRole("button", { name: "Propose a Change to Boarding agreement" });
 
 beforeEach(() => jest.clearAllMocks());
 
@@ -104,7 +104,7 @@ test("an approved change's unsent draft can be voided, and a refusal is said in 
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail:
     "This amendment's draft has been sent for signature, or a send of it may have reached DocuSign, so it isn't voided here. It ends through its envelope." } } });
   await open();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Void the unsent draft of change 1" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Void the Unsent Draft of change 1" })); });
   expect(api.post).toHaveBeenCalledWith("/document-signatures/requests/req-1/amendments/2/void-draft");
   expect(screen.getByRole("alert")).toHaveTextContent("It ends through its envelope.");
 });
@@ -114,12 +114,12 @@ test("a change is proposed on the template's newest stored text, with its date a
   routeGets(() => current);
   api.post.mockImplementation(() => { current = record(v1, { ...proposed, text_version: 3 }); return Promise.resolve({ data: {} }); });
   const { onChanged } = await open();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose a change to Boarding agreement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose a Change to Boarding agreement" })); });
   expect(screen.getByText(/Proposes stored text version 3/)).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Takes effect on"), { target: { value: "2026-12-24" } });
   fireEvent.change(screen.getByLabelText("What changes for the signer"), { target: { value: "  Board moves to the 5th.  " } });
   expect(screen.getByText("27 of 2,000 characters")).toBeInTheDocument();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose Change" })); });
   expect(api.post).toHaveBeenCalledWith(RECORD_URL, { text_version_id: "txt-3", text_sha256: "c".repeat(64),
     effective_from: "2026-12-24", effects: "  Board moves to the 5th.  " });
   await waitFor(() => expect(screen.getByText(/Waiting for the signer's decision/)).toBeInTheDocument());
@@ -130,10 +130,10 @@ test("a proposal the server refuses says why, in its words, and keeps what was t
   routeGets(record(v1));
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "The newest stored text of this agreement is version 4. Propose that one." } } });
   await open();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose a change to Boarding agreement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose a Change to Boarding agreement" })); });
   fireEvent.change(screen.getByLabelText("Takes effect on"), { target: { value: "2026-12-24" } });
   fireEvent.change(screen.getByLabelText("What changes for the signer"), { target: { value: "Board moves." } });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose Change" })); });
   expect(screen.getByRole("alert")).toHaveTextContent("The newest stored text of this agreement is version 4. Propose that one.");
   expect(screen.getByLabelText("What changes for the signer")).toHaveValue("Board moves.");
   // A refusal reads the versions again, so what's shown is what's on record now.
@@ -143,16 +143,16 @@ test("a proposal the server refuses says why, in its words, and keeps what was t
 test("no change is offered while one waits, and none until a newer text is stored", async () => {
   routeGets(record(v1, approved));
   await open();
-  expect(screen.queryByRole("button", { name: "Propose a change to Boarding agreement" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Propose a Change to Boarding agreement" })).not.toBeInTheDocument();
   expect(screen.getByText(/A change can be proposed once this one is signed, or after it lapses/)).toBeInTheDocument();
 });
 
 test("with no stored text newer than the one signed, it says to store one first", async () => {
   routeGets(record(v1), { data: { versions: [{ id: "txt-1", version: 1, sha256: "a".repeat(64), hash_verified: true }], latest_version: 1 } });
   await open();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose a change to Boarding agreement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose a Change to Boarding agreement" })); });
   expect(screen.getByText("Store a newer text of this agreement before proposing a change.")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Propose change" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Propose Change" })).not.toBeInTheDocument();
 });
 
 test("an amendment's own draft says what it is", () => {
@@ -173,7 +173,7 @@ test("before any change, the form names the version the agreement was signed on,
   await open();
   await act(async () => { fireEvent.click(proposeButton()); });
   expect(screen.getByText("Store a newer text of this agreement before proposing a change.")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Propose change" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Propose Change" })).not.toBeInTheDocument();
 });
 
 test("where the server would refuse a proposal, it says why in place of Propose", async () => {
@@ -181,7 +181,7 @@ test("where the server would refuse a proposal, it says why in place of Propose"
   routeGets({ data: { ...unamended(1).data, may_propose: false, cannot_propose_because: why } });
   await open();
   expect(screen.getByText(why)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Propose a change to Boarding agreement" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Propose a Change to Boarding agreement" })).not.toBeInTheDocument();
 });
 
 test("with no usable newer text, the stored texts can be checked again, and what was typed is kept", async () => {
@@ -197,13 +197,13 @@ test("with no usable newer text, the stored texts can be checked again, and what
   texts = { data: { versions: [{ ...TEXTS.data.versions[0], hash_verified: false }], latest_version: 3 } };
   await act(async () => { fireEvent.click(proposeButton()); });
   expect(screen.getByText("The newest stored text doesn't match its recorded hash, so it can't be proposed.")).toBeInTheDocument();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check the stored texts again" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check the Stored Texts Again" })); });
   expect(screen.getByText(/doesn't match its recorded hash/)).toBeInTheDocument();   // still not usable
   texts = { data: { versions: [{ id: "txt-1", version: 1, sha256: "a".repeat(64), hash_verified: true }], latest_version: 1 } };
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check the stored texts again" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check the Stored Texts Again" })); });
   expect(screen.getByText("Store a newer text of this agreement before proposing a change.")).toBeInTheDocument();
   texts = TEXTS;
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check the stored texts again" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check the Stored Texts Again" })); });
   expect(screen.getByText(/Proposes stored text version 3/)).toBeInTheDocument();
   expect(screen.getByLabelText("Takes effect on")).toHaveValue("2026-12-24");
   expect(screen.getByLabelText("What changes for the signer")).toHaveValue("Board moves.");
@@ -217,8 +217,8 @@ test("an open panel reads its versions again when the list is read again; a clos
   current = record(v1, signedChange);
   await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={2} />); });
   expect(screen.getByText(/Signed\. Takes effect Dec 28, 2026/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Void the unsent draft of change 1" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Hide amendments: Boarding agreement" }));
+  expect(screen.queryByRole("button", { name: "Void the Unsent Draft of change 1" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Hide Amendments: Boarding agreement" }));
   const reads = api.get.mock.calls.filter(([url]) => url === RECORD_URL).length;
   await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={3} />); });
   expect(api.get.mock.calls.filter(([url]) => url === RECORD_URL)).toHaveLength(reads);
@@ -304,15 +304,15 @@ test("after a proposal, focus moves to what was done", async () => {
   await open();
   await act(async () => { fireEvent.click(proposeButton()); });
   fireEvent.change(screen.getByLabelText("What changes for the signer"), { target: { value: "Board moves." } });
-  screen.getByRole("button", { name: "Propose change" }).focus();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  screen.getByRole("button", { name: "Propose Change" }).focus();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose Change" })); });
   expect(screen.getByText("Proposed. It waits for the signer's decision.")).toHaveFocus();
 });
 
 test("the open toggle's name carries its visible words", async () => {
   routeGets(record(v1));
   await open();
-  expect(screen.getByRole("button", { name: "Hide amendments: Boarding agreement" })).toHaveTextContent("Hide amendments");
+  expect(screen.getByRole("button", { name: "Hide Amendments: Boarding agreement" })).toHaveTextContent("Hide Amendments");
 });
 
 test("where the stored texts can't be read here, it says so in words", async () => {
@@ -364,11 +364,11 @@ test("a proposal refused for an older text reads the stored texts again, keeping
   fireEvent.change(screen.getByLabelText("What changes for the signer"), { target: { value: "Board moves." } });
   texts = { data: { versions: [{ id: "txt-4", version: 4, sha256: "d".repeat(64), hash_verified: true }, ...TEXTS.data.versions],
     latest_version: 4 } };   // another manager stored version 4 meanwhile
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose Change" })); });
   expect(screen.getByRole("alert")).toHaveTextContent("The newest stored text of this agreement is version 4. Propose that one.");
   expect(screen.getByText(/Proposes stored text version 4/)).toBeInTheDocument();
   expect(screen.getByLabelText("What changes for the signer")).toHaveValue("Board moves.");
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose Change" })); });
   expect(api.post).toHaveBeenLastCalledWith(RECORD_URL, expect.objectContaining({ text_version_id: "txt-4", effective_from: "2026-12-24" }));
 });
 
@@ -387,7 +387,7 @@ test("a refusal not about the text keeps the text proposed and doesn't read the 
   await open();
   await typedForm();
   const before = textsReads();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose Change" })); });
   expect(screen.getByRole("alert")).toHaveTextContent("Choose a day from today on.");
   expect(textsReads()).toBe(before);
   expect(screen.getByText(/Proposes stored text version 3/)).toBeInTheDocument();
@@ -404,7 +404,7 @@ test("a text refusal whose texts can't be read again says both", async () => {
   await open();
   await typedForm();
   textsFail = true;
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose Change" })); });
   const alert = screen.getByRole("alert");
   expect(alert).toHaveTextContent("That is not the text you reviewed. Reload it and propose again.");
   expect(alert).toHaveTextContent("The stored texts couldn't be loaded. Try again.");
@@ -415,7 +415,7 @@ test("reopening the panel clears an earlier failed read", async () => {
   api.get.mockImplementation(url => (url === RECORD_URL ? answer() : Promise.reject(new Error(`unexpected GET ${url}`))));
   await open();
   expect(screen.getByRole("alert")).toHaveTextContent("Amendments couldn't be loaded. Try again.");
-  fireEvent.click(screen.getByRole("button", { name: "Hide amendments: Boarding agreement" }));
+  fireEvent.click(screen.getByRole("button", { name: "Hide Amendments: Boarding agreement" }));
   answer = () => new Promise(() => {});
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Amendments: Boarding agreement" })); });
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -474,7 +474,7 @@ test("the screens number changes from 1, and keep the stored number in paths", a
   routeGets(record(v1, approved));
   api.post.mockResolvedValue({ data: {} });
   await open();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Void the unsent draft of change 1" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Void the Unsent Draft of change 1" })); });
   expect(api.post).toHaveBeenCalledWith("/document-signatures/requests/req-1/amendments/2/void-draft");
   expect(screen.getByText("The unsent draft of change 1 was voided.")).toBeInTheDocument();
 });
@@ -525,7 +525,7 @@ test("a minor's agreement says a change waits for a guardian, and proposing one 
   api.post.mockResolvedValue({ data: {} });
   fireEvent.change(screen.getByLabelText("Takes effect on"), { target: { value: "2026-12-24" } });
   fireEvent.change(screen.getByLabelText("What changes, for the guardians"), { target: { value: "Board moves." } });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose Change" })); });
   expect(screen.getByText("Proposed. It waits for a guardian's decision.")).toBeInTheDocument();
 });
 

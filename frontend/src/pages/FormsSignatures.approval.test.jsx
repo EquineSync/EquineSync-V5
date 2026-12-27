@@ -54,8 +54,8 @@ test("a send refused for want of an approval shows the server's words and sends 
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: {
     code: "approval_profile_needed", dependency: "template_approval_policy", message: SEND_REFUSED } } } });
   await show();
-  fireEvent.click(screen.getByRole("button", { name: "Send for signature: Agreement r1" }));
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send now" })); });
+  fireEvent.click(screen.getByRole("button", { name: "Send for Signature: Agreement r1" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send Now" })); });
   expect(screen.getByRole("alert")).toHaveTextContent(SEND_REFUSED);
   expect(toast.success).not.toHaveBeenCalled();
 });

@@ -495,7 +495,8 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
         "intervals": left + ([] if data.ends else [{"from": since, "until": until, "version_id": version_id}]),
         "updates": [{"collection": c, "id": row["_id"], "was": digest_of(row), "how": how} for c, row, how in rows],
         "counted": [{"task_id": row["id"], "scheduled_at": when} for row, when in out["counted"]],
-        "held": [{"task_id": row["id"], "recorded": recorded, "noted": noted} for row, recorded, noted in out["held"]]}
+        "held": [{"task_id": row["id"], "recorded": recorded, "noted": noted, "scheduled_at": row["scheduled_at"],
+                  "window_start": row.get("window_start")} for row, recorded, noted in out["held"]]}
 
 
 # ---------------------------------------------------------------- the records

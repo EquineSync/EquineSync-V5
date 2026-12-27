@@ -29,7 +29,7 @@ DAY = 26
 
 
 def row(name, status="scheduled", reason=None, hour=13):
-    return {"_id": name, "status": status, "scheduled_at": f"2026-12-26T{hour}:00:00.000000Z",
+    return {"_id": name, "status": status, "scheduled_at": f"2026-12-26T{hour}:00:00.000000Z", "instruction_version_id": "old",
             **({"cancel_reason": reason} if reason else {})}
 
 
@@ -91,47 +91,59 @@ def test_without_one_the_day_is_made_what_it_would_have_been():
     assert _picked([row("eight")], eight={"instruction_version_id": "new"}) == (None, [("renew", "eight")])
     assert _picked([row("eight")], eight=off) == (None, [("replace", "eight")])
     assert _picked([WITHDRAWN], nine=off) == (None, [])   # made by one change, and taken off by the next
+    assert _picked([WITHDRAWN], seven={"cancel_reason": change.END_REASON}) == (None, [])   # off already
     assert _picked([WITHDRAWN, row("eight")], elsewhere={"id": "elsewhere"}) == (None, [])   # there, on another day
 
 
 # ---------------------------------------------------------------- what a record kept from a feeding
 
-def _save(name, *held, recorded=False):
-    return {"saved": name, "held": {one: {"task_id": one, "recorded": recorded, "noted": False} for one in held}}
+def _save(name, *held, recorded=False, on=26, version=None):
+    return {"saved": name, "version": version and {"id": version}, "held": {one: {"task_id": one, "recorded": recorded, "noted": False, "scheduled_at": eight(on)}
+                                    for one in held}}
 
 
-def _held_back(rows, saves, told=(), live=()):
-    return fed.kept_back([{**r, "id": r["_id"]} for r in rows], saves, list(told), live={one: "completed" for one in live},
-                         day="2026-12-26")
+def _held_back(rows, saves, put_right=None, live=()):
+    return fed.kept_back([{**r, "id": r["_id"]} for r in rows], saves, put_right or {},
+                         live={one: "completed" for one in live}, day="2026-12-26", on_day=lambda when: when == EIGHT)
 
 
 def test_the_changes_a_record_kept_from_a_feeding_are_those_whose_proofs_name_it():
     saves = [_save("1", "eight"), _save("2"), _save("3", "eight", "nine")]
-    assert _held_back([WITHDRAWN, STOOD_DOWN], saves) == ({"eight": {"1", "3"}}, "1")
-    assert _held_back([WITHDRAWN, STOOD_DOWN], []) == ({"eight": set()}, None)   # it comes back as it was
-    assert _held_back([row("eight", "due")], saves) == ({"eight": {"1", "3"}}, "1")   # its own record, withdrawn since
-    assert _held_back([row("eight", "due")], [_save("2")]) == ({}, None)
+    assert _held_back([WITHDRAWN, STOOD_DOWN], saves) == ({"eight": {"1", "3"}}, {})
+    assert _held_back([WITHDRAWN, STOOD_DOWN], []) == ({"eight": set()}, {})   # it comes back as it was
+    assert _held_back([row("eight", "due")], saves) == ({"eight": {"1", "3"}}, {})   # its own record, withdrawn since
+    assert _held_back([row("eight", "due")], [_save("2")]) == ({}, {})
+    # One done, or that the barn cancelled, stays as it is.
+    assert _held_back([row("eight", "completed"), row("nine", "cancelled")], saves) == ({}, {})
 
 
-def test_a_change_the_day_was_put_right_for_is_not_asked_again():
-    saves = [_save("1", "seven", "eight"), _save("3", "seven", "eight")]
-    of_it, of_the_day = {"changes_until": "1"}, {"changes_until": "3", "day": "2026-12-26"}
-    assert _held_back([STOOD_DOWN], saves, [("eight", of_it)]) == ({"eight": {"3"}}, "3")
-    assert _held_back([STOOD_DOWN], saves, [("eight", of_it), ("eight", {"changes_until": "3"})]) == ({"eight": set()}, None)
-    assert _held_back([STOOD_DOWN], saves, [("nine", of_the_day)]) == ({"eight": {"1", "3"}}, "1")   # that says it of nine
+def test_a_change_a_feeding_or_the_day_was_put_right_for_is_not_asked_again():
+    saves, today = [_save("1", "seven", "eight"), _save("3", "seven", "eight")], "2026-12-26"
+    assert _held_back([STOOD_DOWN], saves, {"eight": "1"}) == ({"eight": {"3"}}, {})
+    assert _held_back([STOOD_DOWN], saves, {"eight": "3"}) == ({"eight": set()}, {})
+    assert _held_back([STOOD_DOWN], saves, {"nine": "3", today: "3"}) == ({"eight": {"1", "3"}}, {})
     # One given off the plan and withdrawn since: a change planned nothing that day because of it.
-    assert _held_back([WITHDRAWN], saves) == ({}, "1")
-    assert _held_back([WITHDRAWN], saves, [("nine", {"changes_until": "1", "day": "2026-12-26"})]) == ({}, "3")
-    assert _held_back([WITHDRAWN], saves, [("nine", of_the_day)]) == ({}, None)
-    assert _held_back([WITHDRAWN], saves, [("nine", {**of_the_day, "day": "2026-12-27"}), ("seven", {"changes_until": "3"})]) == (
-        {}, "1")   # another day was, or only that feeding
+    assert _held_back([WITHDRAWN], saves) == ({}, {"seven": {"1", "3"}})
+    assert _held_back([{**WITHDRAWN, "cancel_reason": change.END_REASON}], saves, {today: "1"}) == ({}, {"seven": {"3"}})
+    assert _held_back([WITHDRAWN], saves, {today: "3"}) == ({}, {})
+    assert _held_back([WITHDRAWN], saves, {"2026-12-27": "3", "seven": "3"}) == ({}, {"seven": {"1", "3"}})   # not today
+    # That is of the day that change found it on. It is itself put right wherever it is now.
+    there = [_save("1", "seven", "eight"), _save("3", "seven", "eight", on=27)]
+    assert _held_back([WITHDRAWN, STOOD_DOWN], there) == ({"eight": {"1", "3"}}, {"seven": {"1"}})
+
+
+def test_a_change_whose_hay_a_feeding_has_took_it_as_work_and_so_did_each_before_it():
+    saves = [_save("1", "eight"), _save("2", version="hers"), _save("3", "eight", version="his")]
+    assert _held_back([{**row("eight"), "instruction_version_id": "hers"}], saves) == ({"eight": {"3"}}, {})
+    assert _held_back([{**row("eight"), "instruction_version_id": "hers"}], saves, {"eight": "3"}) == ({}, {})
+    assert _held_back([{**row("eight"), "instruction_version_id": "hers"}], saves, {"eight": "0"}) == ({"eight": {"3"}}, {})
 
 
 def test_a_record_that_stands_still_keeps_from_a_feeding_what_it_kept():
     begun = {**STOOD_DOWN, "status": "scheduled"}
     before, after = _save("1", "eight", recorded=True), _save("2", "eight")   # recorded when "1" came, or after "2" did
-    assert _held_back([begun], [before, after], live=["eight"]) == ({"eight": {"2"}}, "2")
-    assert _held_back([begun], [before, after]) == ({"eight": {"1", "2"}}, "1")
+    assert _held_back([begun], [before, after], live=["eight"]) == ({"eight": {"2"}}, {})
+    assert _held_back([begun], [before, after]) == ({"eight": {"1", "2"}}, {})
 
 
 # ---------------------------------------------------------------- the changes, asked again
@@ -155,15 +167,17 @@ def _feeding(hour, day=DAY, *, planned=None, hay="old", status="scheduled", **mo
 def _replayed(rows, *asks, live=(), waited=None, since="2026-12-26T06:00:00.000000Z"):
     """What becomes of the day once each change was asked again. ``asks``: (when it was saved, the hour it plans or None
     for an end, what it left because of a record: {id: noted}, more). ``more``: ``recorded``, whether those of ``live``
-    were by then, and ``until``, the end of its days."""
+    were by then; ``until``, the end of its days; and ``then``, where one it left stood, if elsewhere: {id: feeding}."""
     versions = {"old": _version("old", 8), "new": _version("new", 9)}
     proofs = [{"created_at": EARLY, "result": {"version_id": "old"}}]   # the first: it has no first day of its own
+    now = {r["_id"]: r for r in rows}
     for n, (saved_at, hour, held, *more) in enumerate(asks):
         name, more = None if hour is None else f"v{n}", more[0] if more else {}
         if name:
             versions[name] = _version(name, hour, more.get("until", "2026-12-28T06:00:00.000000Z"))
         proofs.insert(0, {"created_at": saved_at, "result": {"version_id": name, "effective_from": max(saved_at, since)},
-                          "held": [{"task_id": one, "recorded": more.get("recorded", one in live), "noted": noted}
+                          "held": [{"task_id": one, "recorded": more.get("recorded", one in live), "noted": noted,
+                                    **{k: {**now, **more.get("then", {})}[one][k] for k in ("scheduled_at", "window_start")}}
                                    for one, noted in held.items()]})
     saves = fed.changes(proofs, versions, ZoneInfo(ZONE), lambda when: when)
     waited = {r["_id"]: {s["saved"] for s in saves if r["_id"] in s["held"]} for r in rows
@@ -200,6 +214,7 @@ def test_each_change_is_asked_again_as_it_was_saved():
     # The first day's own time, gone by when its first moment came: the feeding of it may have been moved to later.
     late = {**proofs[0], "result": {"version_id": "b", "effective_from": NOON}}
     assert fed.changes([late], {"b": second}, ZoneInfo(ZONE), str)[0]["asks"]["passed"] == {ten(26): ten(26)}
+    assert fed.changes([late], {"a": first}, ZoneInfo(ZONE), str) == []   # it is no end, only one whose hay can't be read
 
 
 def test_a_change_gives_a_feeding_a_record_kept_from_it_what_it_gives_any():
@@ -224,9 +239,10 @@ def test_the_changes_follow_each_other_as_they_were_saved():
     assert _after([down], (EARLY, 10, asked), (later, None, asked)) == {EIGHT: OFF, TEN_O_CLOCK: OVER}
     # A change nothing was kept from, since it found this one as it was, is not asked: this one stands after it.
     assert _after([down], (EARLY, 10, {}), (later, None, asked)) == {EIGHT: OVER}
-    # The one the first made was open when the second came. And once one is asked, so is each that follows.
+    # The one the first made was open when the second came.
     assert _after([down], (EARLY, 10, asked), ("2026-12-26T15:40:00.000000Z", None, asked)) == {EIGHT: OFF, TEN_O_CLOCK: ("v0",)}
-    assert _after([down], (EARLY, 8, asked), (later, 8, {})) == {EIGHT: ("v1",)}
+    # One the second doesn't name was then on a day before its first, and it isn't about that.
+    assert _after([down], (EARLY, 8, asked), (later, 8, {})) == {EIGHT: ("v0",)}
 
 
 def test_one_a_person_moved_and_staff_wrote_on_keeps_its_time_and_its_hay():
@@ -238,6 +254,32 @@ def test_one_a_person_moved_and_staff_wrote_on_keeps_its_time_and_its_hay():
     assert _after([helped], (EARLY, 8, {EIGHT: False})) == {eleven: ("v0", EIGHT)}
     assert _after([helped], (EARLY, 8, {EIGHT: True})) == {eleven: ("old", EIGHT)}
     assert _after([moved], (EARLY, 10, {EIGHT: True})) == {eleven: (*OFF, EIGHT), TEN_O_CLOCK: ("v0",)}
+
+
+def test_a_change_goes_by_where_it_found_one_that_a_person_has_moved_since():
+    now, asked = _feeding(11, planned=EIGHT), {EIGHT: False}
+    eleven, seven_forty = now["scheduled_at"], "2026-12-26T13:40:00.000000Z"
+    then = {"then": {EIGHT: _feeding(8)}}   # and it was open
+    for hour in (8, 10, None):
+        assert _after([now], (seven_forty, hour, asked, then)) == {eleven: ("old", EIGHT)}
+    assert _after([now], (seven_forty, None, asked)) == {eleven: (*OVER, EIGHT)}   # it stood there already, and wasn't
+    here = {"then": {EIGHT: _feeding(11, planned=EIGHT)}}
+    assert _after([_feeding(8)], (seven_forty, None, asked, here)) == {EIGHT: OVER}
+    # It has left that time to another that a person put there, and still has the hay it would have been given.
+    theirs = _feeding(8, planned=eight(27))
+    assert _after([now, theirs], (EARLY, 8, asked, then)) == {eleven: ("v0", EIGHT), EIGHT: ("old", eight(27))}
+
+
+def test_a_change_goes_by_the_window_that_the_one_before_it_gave():
+    """Hay due at 8:00 on the dot goes to one with half an hour before it, and at 7:40 to another time."""
+    down = {**_feeding(8), "window_start": EIGHT}
+    first, seven_forty = (EARLY, 8, {EIGHT: False}), "2026-12-26T13:40:00.000000Z"
+    assert _after([down], first, (seven_forty, 11, {EIGHT: False})) == {EIGHT: ("v0",)}   # it was open by then
+    assert _after([down], (seven_forty, 11, {EIGHT: False})) == {EIGHT: OFF, "2026-12-26T17:00:00.000000Z": ("v0",)}
+    # One a person moved between the two has the window of that move.
+    moved = {**_feeding(9, planned=EIGHT), "window_start": "2026-12-26T15:00:00.000000Z"}   # 9:00, on the dot
+    second = ("2026-12-26T14:40:00.000000Z", 11, {EIGHT: False}, {"then": {EIGHT: moved}})   # at 8:40
+    assert _after([moved], (*first, {"then": {EIGHT: _feeding(8)}}), second)[moved["scheduled_at"]] == (*OFF, EIGHT)
 
 
 def test_beside_one_that_stands_or_that_a_person_moved_here_nothing_is_planned():
@@ -269,7 +311,16 @@ def test_the_day_keeps_its_last_when_nothing_can_take_its_place():
     tomorrows = _feeding(8, 27, status="cancelled", cancel_reason=change.CANCEL_REASON)
     assert _after([down, tomorrows], (nine_forty, 8, asked))[down["scheduled_at"]] == ("v0",)
     assert _after([down], (nine_forty, 8, asked, {"until": TEN_O_CLOCK})) == {down["scheduled_at"]: OFF}
-    two = [_feeding(11), _feeding(12)]
+    # Nor is one there with a note on it, whose time is the new one: it isn't of this day, which still has none.
+    noted = {**_feeding(8, 27, status="cancelled", cancel_reason=change.CANCEL_REASON), "notes": "Soak it"}
+    assert _after([down, noted], (nine_forty, 8, asked))[down["scheduled_at"]] == ("v0",)
+    # One that save took off itself, for no record kept it from that: another day's, moved here. Not an earlier save's.
+    theirs = _feeding(13, planned=eight(27), status="cancelled", cancel_reason=change.CANCEL_REASON, superseded_by_version_id="v0")
+    one = "2026-12-26T19:00:00.000000Z"
+    assert _after([down, theirs], (nine_forty, 8, asked)) == {down["scheduled_at"]: OFF, one: ("v0", eight(27))}
+    before = {**theirs, "superseded_by_version_id": "old"}
+    assert _after([down, before], (nine_forty, 8, asked)) == {down["scheduled_at"]: ("v0",), one: (*OFF, eight(27))}
+    two = [_feeding(12), _feeding(11)]   # in no order, as they are read
     assert _after(two, (nine_forty, 8, {r["_id"]: False for r in two})) == {down["scheduled_at"]: OFF, NOON: ("v0",)}
 
 
@@ -297,6 +348,10 @@ def test_a_record_that_stands_now_and_did_not_then_is_kept_on_what_the_change_wo
     # The same time and other hay: it gets that hay, and stays as its record has it.
     same = _replayed([_feeding(8, status=outcomes.OPEN_STATUS)], (EARLY, 8, {EIGHT: False}, since), live=begun)
     assert (same[EIGHT]["status"], same[EIGHT]["instruction_version_id"]) == (outcomes.OPEN_STATUS, "v0")
+    # One the change before had taken off by then is no work the next one finds.
+    later = ("2026-12-26T14:10:00.000000Z", 11, {EIGHT: False}, since)   # at 8:10, when 10:00 was not open yet
+    assert _after([_feeding(8, status="skipped")], asked, later, live={EIGHT: "skipped"}) == {
+        EIGHT: OFF, ten: OFF, "2026-12-26T17:00:00.000000Z": ("v1",)}
     # Where a person had moved it too: nobody had recorded it by then. And a change saved after the record leaves it.
     moved = _feeding(11, planned=EIGHT, status="skipped")
     assert _after([moved], (EARLY, 8, {EIGHT: False}, since), live={EIGHT: "skipped"}) == {moved["scheduled_at"]: ("v0", EIGHT)}
@@ -307,9 +362,9 @@ def test_a_record_that_stands_now_and_did_not_then_is_kept_on_what_the_change_wo
 @pytest.mark.parametrize("stored,outcomes_standing,says", [
     (("cancelled", change.CANCEL_REASON), ["done"], "completed"), (("scheduled", None), ["done"], "completed"),
     (("scheduled", None), ["refused"], "skipped"), (("scheduled", None), ["skipped", "done"], "completed"),
-    (("completed", None), ["refused"], "skipped"), (("completed", None), [], "due"), (("skipped", None), [], "due"),
+    (("completed", None), ["refused"], "skipped"), (("completed", None), [], "scheduled"), (("skipped", None), [], "scheduled"),
     (("completed", change.CANCEL_REASON), [], "cancelled"), (("skipped", change.FED_REASON), [], "cancelled"),
-    (("in_progress", None), [], "due"), (("overdue", None), [], "overdue"),
+    (("in_progress", None), [], "scheduled"), (("overdue", None), [], "scheduled"),
     (("cancelled", None), ["done"], "cancelled"), (("cancelled", "merged_duplicate"), ["done"], "cancelled")],
     ids=["given_off_the_plan", "given", "refused", "skipped_and_given", "corrected", "withdrawn", "skip_withdrawn",
          "withdrawn_off_the_plan", "skip_withdrawn_when_stood_down", "part_withdrawn", "overdue", "cancelled_by_the_barn", "a_double"])
@@ -474,8 +529,8 @@ def test_the_horse_is_fed_once_when_the_replaced_feeding_is_recorded(client, mor
     assert morning.told() == [{"status": "cancelled", "given_task_id": morning.seven}]
     morning.withdraw(client, morning.seven)
     assert morning.stands() == [REPLACED, TO_DO] and set(morning.today(client)) == {morning.eight}
-    assert morning.told()[1:] == [{"status": "scheduled", "given_task_id": None,
-                                   "changes_until": w1.stamp(BEFORE_SEVEN), "day": "2026-12-26"}]   # that change
+    assert morning.told()[1:] == [{"status": "scheduled", "given_task_id": None}]
+    assert fed.PUT_RIGHT not in morning.db.task_templates.find_one({})   # no change was kept from any of them
     assert {t["id"]: t for t in morning.db.tasks.find({"id": {"$in": list(others)}})} == others   # no other day's
 
 
@@ -511,6 +566,29 @@ def test_a_part_of_it_leaves_the_days_feeding_as_work(client, morning, monkeypat
     monkeypatch.setenv(outcomes.ENV, "true")
     morning.record(client, morning.seven, "partial")
     assert morning.stands() == [REPLACED, TO_DO]
+
+
+@pytest.mark.parametrize("first", ["08:00", "10:00"])
+@pytest.mark.parametrize("then", ["08:00", "10:00"])
+def test_a_change_that_came_before_a_stopped_withdrawal_was_finished_has_had_its_say(client, morning, monkeypatch, first, then):
+    """8:00 is refused by mistake when the hay changes. Its withdrawal stops once 8:00 is work again, so the next change
+    takes it as it does any other. Sending the withdrawal again leaves today as that change made it."""
+    real, stopped = fed._settle_once, []
+
+    async def dies_first(*args):
+        if not stopped:
+            stopped.append(1)
+            raise RuntimeError("the server stopped here")
+        return await real(*args)
+    morning.record(client, morning.eight, "refused")
+    morning.change_again(local_time=first, hay_type="Brome", hay_lbs=2.5)
+    monkeypatch.setattr(fed, "_settle_once", dies_first)
+    with pytest.raises(RuntimeError):
+        morning.withdraw(client, morning.eight)
+    morning.change_again(minutes=10, local_time=then, hay_type="Clover", hay_lbs=2)
+    morning.withdraw(client, morning.eight)
+    today = [morning.task(one) for one in morning.today(client)]
+    assert [(t["scheduled_at"], t["payload"]["hay_type"]) for t in today] == [(EIGHT if then == "08:00" else TEN, "Clover")]
 
 
 def test_a_correction_decides_it_again_both_ways(client, morning, monkeypatch):
@@ -1823,6 +1901,21 @@ def test_the_sweep_plans_what_a_change_did_not_when_the_correction_that_should_h
     assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.db.task_events.count_documents({}) == events
 
 
+def test_the_sweep_says_a_day_is_put_right_also_where_no_feeding_has_to_change(client, morning, monkeypatch):
+    """7:00 and 8:00 are recorded as given when the hay goes to 10:00. 7:00 is corrected to refused by a server that stops
+    before the day is put right. 8:00 was given, so nothing comes of it but that the change has had its say that day."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.record(client, morning.eight, key="at-eight")
+    recorded = morning.record(client, morning.seven)["completion"]["id"]
+    morning.change_again(local_time="10:00", hay_type="Brome", hay_lbs=2.5)
+    _day_not_put_right(monkeypatch, lambda: client.portal.call(
+        _correcting(morning.seven, recorded, "refused"), *_connection(morning)))
+    stood = morning.stands()
+    assert fed.PUT_RIGHT not in morning.db.task_templates.find_one({})
+    assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.stands() == stood
+    assert "2026-12-26" in morning.db.task_templates.find_one({}).get(fed.PUT_RIGHT, {})
+
+
 @pytest.mark.parametrize("stopped", ["a_record", "a_correction_to_given"])
 def test_the_sweep_takes_off_the_feeding_beside_one_given_when_that_stopped(client, morning, monkeypatch, stopped):
     """7:00 is given from the old page, or is corrected to given, and the server stops before 8:00 comes off the plan."""
@@ -2130,9 +2223,10 @@ def test_it_stays_off_when_the_instruction_was_ended_meanwhile(client, morning):
 
 # ---------------------------------------------------------------- each change as it would have found the day
 
-def _moved(morning, task_id, when):
+def _moved(morning, task_id, when, closes=None):
     morning.db.tasks.update_one({"id": task_id}, {"$set": {
-        "scheduled_at": when, "window_start": w1.stamp(w1.utc(when) - timedelta(minutes=30))}})
+        "scheduled_at": when, "window_start": w1.stamp(w1.utc(when) - timedelta(minutes=30)),
+        **({"window_end": closes} if closes else {})}})
 
 
 @pytest.mark.parametrize("minutes", [5, 45], ids=["before_it_opened", "while_it_was_open"])
@@ -2306,18 +2400,432 @@ def test_nothing_is_made_twice_of_a_feeding_a_person_moved_far_away(client, morn
 def test_a_day_is_put_right_once_for_each_change(client, morning):
     """8:00 is open when the hay goes to 10:00, and comes back as it was. A person then moves it to tomorrow. Another
     record of 7:00 doesn't have that change plan today over again."""
+    tomorrows = morning.at(eight(27))["id"]
     morning.record(client, morning.seven)
+    morning.record(client, tomorrows, key="a-day-early")
     morning.change_again(minutes=45, local_time="10:00", hay_type="Brome", hay_lbs=2.5)
     morning.withdraw(client, morning.seven)
+    morning.withdraw(client, tomorrows)
     assert set(morning.today(client)) == {morning.eight}
+    assert morning.db.task_templates.find_one({})[fed.PUT_RIGHT] == dict.fromkeys(
+        ["2026-12-26", morning.seven, morning.eight, "2026-12-27", tomorrows], w1.stamp(BEFORE_SEVEN + timedelta(minutes=45)))
     _moved(morning, morning.eight, "2026-12-27T17:00:00+00:00")
     morning.record(client, morning.seven, "refused", key="once-more")
     assert set(morning.today(client)) - {morning.seven} == set()
     assert morning.db.tasks.count_documents({"scheduled_at": TEN}) == 0
 
 
-@pytest.mark.parametrize("asks", [{"ends": True}, {"local_time": "09:00", "hay_type": "Brome", "hay_lbs": 2.5}],
-                         ids=["an_end", "a_change"])
+ASKS = pytest.mark.parametrize("asks", [{"ends": True}, {"local_time": "09:00", "hay_type": "Brome", "hay_lbs": 2.5}],
+                               ids=["an_end", "a_change"])
+
+
+@pytest.mark.parametrize("then", ["another_is_refused", "the_sweep"])
+@ASKS
+def test_one_a_person_moves_once_the_day_is_put_right_stays_there(client, morning, asks, then):
+    """8:00 is open and recorded by mistake when the hay changes. Withdrawn, it is as that change leaves an open one, and
+    nothing about it has to be written. A person then moves it to noon. That change has no second say in it."""
+    morning.record(client, morning.eight)
+    morning.change_again(minutes=45, **asks)
+    morning.withdraw(client, morning.eight)
+    _moved(morning, morning.eight, "2026-12-26T18:00:00+00:00", "2026-12-26T19:00:00.000000Z")
+    if then == "the_sweep":
+        assert _swept(client, "2026-12-26T21:00:00.000000Z") == [morning.eight]
+    else:
+        morning.record(client, morning.seven, "refused", key="once-more")
+    eight_ = morning.task(morning.eight)
+    assert (eight_["status"], eight_["payload"]["hay_type"], eight_["scheduled_at"][:16]) == (
+        "scheduled", "Alfalfa", "2026-12-26T18:00")
+    assert set(morning.today(client)) - {morning.seven} == {morning.eight}
+
+
+@pytest.mark.parametrize("to", ["2026-12-26T18:00:00+00:00", "2026-12-27T18:00:00+00:00"], ids=["that_day", "the_next"])
+@ASKS
+def test_one_a_person_moves_while_a_mistake_stands_stays_there_too(client, morning, monkeypatch, asks, to):
+    """8:00 is open and a part of it recorded by mistake when the hay changes, and a person moves it before that record
+    is withdrawn. The change found it at 8:00, and open."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.record(client, morning.eight, "partial")
+    morning.change_again(minutes=45, **asks)
+    _moved(morning, morning.eight, to)
+    morning.withdraw(client, morning.eight)
+    eight_ = morning.task(morning.eight)
+    assert (eight_["status"], eight_["payload"]["hay_type"], eight_["scheduled_at"]) == ("scheduled", "Alfalfa", to)
+
+
+def test_a_day_a_feeding_was_planned_for_again_is_not_given_the_one_before(client, morning):
+    """Today's 8:00 is on the 27th, and 7:00 is recorded by mistake while the hay goes to 10:00 and then to 11:00.
+    Withdrawn, today gets 11:00, which a person moves to the 27th. Refusing 7:00 plans no 10:00 instead."""
+    _moved(morning, morning.eight, "2026-12-27T17:00:00+00:00")
+    morning.record(client, morning.seven)
+    morning.change_again(local_time="10:00", hay_type="Brome", hay_lbs=2.5)
+    morning.change_again(minutes=10, local_time="11:00", hay_type="Clover", hay_lbs=2)
+    morning.withdraw(client, morning.seven)
+    eleven = morning.at("2026-12-26T17:00:00.000000Z")["id"]
+    _moved(morning, eleven, "2026-12-27T21:00:00+00:00")
+    morning.record(client, morning.seven, "refused", key="once-more")
+    assert set(morning.today(client)) - {morning.seven} == set() and morning.db.tasks.count_documents({"scheduled_at": TEN}) == 0
+
+
+def test_one_that_is_on_the_plan_again_and_moved_since_keeps_its_hay(client, morning):
+    """7:00 is recorded by mistake, and the hay goes to 7:00 and, once that has gone by, to 8:00. Withdrawn, today has the
+    7:00 of the first. A person moves it to the afternoon, and refusing 8:00 doesn't have the second plan it over."""
+    morning.record(client, morning.seven)
+    morning.change_again(minutes=10, local_time="07:00", hay_type="Brome", hay_lbs=2.5)
+    morning.change_again(minutes=180, local_time="08:00", hay_type="Clover", hay_lbs=2)
+    morning.withdraw(client, morning.seven)
+    assert (morning.task(morning.seven)["status"], morning.task(morning.seven)["payload"]["hay_type"]) == ("scheduled", "Brome")
+    _moved(morning, morning.seven, "2026-12-26T19:00:00+00:00")
+    morning.record(client, morning.eight, "refused", key="once-more")
+    assert (morning.task(morning.seven)["status"], morning.task(morning.seven)["payload"]["hay_type"]) == ("scheduled", "Brome")
+
+
+@pytest.mark.parametrize("mistake,time,minutes,hay", [
+    ("eight", "08:00", 5, "Brome"), ("seven", "07:00", 5, "Brome"), ("eight", "08:00", 42, "Alfalfa")],
+    ids=["on_the_plan", "off_it", "open_already"])
+def test_a_change_that_left_one_put_right_before_it_is_not_asked_about_it_later(client, morning, mistake, time, minutes, hay):
+    """One is recorded by mistake, the hay changes at its time, and the record is withdrawn. The next change finds it
+    open and leaves it, and a person moves it to noon. No record kept that change from it."""
+    its, other = getattr(morning, mistake), {"eight": morning.seven, "seven": morning.eight}[mistake]
+    morning.record(client, its)
+    morning.change_again(minutes=minutes, local_time=time, hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, its)
+    morning.change_again(minutes=45, local_time="10:00", hay_type="Clover", hay_lbs=2)
+    _moved(morning, its, "2026-12-26T18:00:00+00:00")
+    morning.record(client, other, "refused", key="once-more")
+    assert (morning.task(its)["status"], morning.task(its)["payload"]["hay_type"]) == ("scheduled", hay)
+
+
+def test_nor_about_another_days_while_today_was_given(client, morning):
+    """The 27th's 8:00 is at 10:00 today, open and recorded by mistake when the hay changes. 7:00 was given today."""
+    moved = morning.at(eight(27))["id"]
+    _moved(morning, moved, TEN)
+    morning.record(client, morning.seven)
+    morning.record(client, moved, key="at-ten")
+    morning.change_again(minutes=175, local_time="09:00", hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, moved)
+    morning.change_again(minutes=180, local_time="11:00", hay_type="Clover", hay_lbs=2)
+    _moved(morning, moved, "2026-12-26T19:00:00+00:00")
+    morning.record(client, morning.eight, "refused", key="once-more")
+    assert (morning.task(moved)["status"], morning.task(moved)["payload"]["hay_type"]) == ("scheduled", "Alfalfa")
+
+
+def test_one_a_change_left_open_is_still_the_only_one_after_the_next(client, morning):
+    """8:00 is given by mistake and open when the hay goes to 11:00, so it stays with its hay once that is withdrawn. The
+    next change, to 10:00, finds it open and plans nothing. Nor does it once 7:00, off the plan, is refused."""
+    morning.record(client, morning.eight)
+    morning.change_again(minutes=42, local_time="11:00", hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, morning.eight)
+    morning.change_again(minutes=75, local_time="10:00", hay_type="Clover", hay_lbs=2)
+    assert set(morning.today(client)) == {morning.eight} and morning.task(morning.eight)["payload"]["hay_type"] == "Alfalfa"
+    morning.record(client, morning.seven, "refused", key="once-more")
+    assert {one for one, status in morning.today(client).items() if status != "skipped"} == {morning.eight}
+    assert morning.task(morning.eight)["payload"]["hay_type"] == "Alfalfa"
+
+
+def test_one_an_end_left_open_stays_when_another_mistake_is_withdrawn(client, morning):
+    """7:00 is given by mistake. At 6:53 the hay changes to Brome at 7:00, open from 6:30, and at 6:58 the instruction is
+    ended. Without the mistake that end had left the Brome. So it still does once a mistaken 8:00 is withdrawn too."""
+    morning.record(client, morning.seven)
+    morning.change_again(minutes=3, local_time="07:00", hay_type="Brome", hay_lbs=2.5)
+    morning.change_again(minutes=8, ends=True)
+    morning.withdraw(client, morning.seven)
+    assert set(morning.today(client)) == {morning.seven} and morning.task(morning.seven)["payload"]["hay_type"] == "Brome"
+    morning.record(client, morning.eight, key="once-more")
+    morning.withdraw(client, morning.eight)
+    assert set(morning.today(client)) == {morning.seven} and morning.task(morning.seven)["payload"]["hay_type"] == "Brome"
+
+
+def test_a_change_its_own_record_kept_from_one_is_asked_once_no_record_of_it_stands(client, morning, monkeypatch):
+    """7:00 is recorded by mistake, and a part of 8:00 while the hay changes to Brome, which is withdrawn. The next change
+    finds 8:00 open, and it is refused. Without the 7:00 it is still refused. Without that too, it has the Brome."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.record(client, morning.seven)
+    morning.record(client, morning.eight, "partial", key="a-part")
+    morning.change_again(local_time="08:00", hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, morning.eight)
+    morning.change_again(minutes=45, local_time="10:00", hay_type="Clover", hay_lbs=2)
+    morning.record(client, morning.eight, "refused", key="refused-it")
+    morning.withdraw(client, morning.seven)
+    assert morning.task(morning.eight)["status"] == "skipped"
+    morning.withdraw(client, morning.eight)
+    assert (morning.task(morning.eight)["status"], morning.task(morning.eight)["payload"]["hay_type"]) == ("scheduled", "Brome")
+
+
+@ASKS
+def test_one_recorded_by_mistake_while_it_was_open_and_moved_since_is_planned_like_any_other(client, morning, monkeypatch, asks):
+    """8:00 is open, recorded and withdrawn, and a person moves it to noon. The hay changes: noon is still to come, so it
+    is taken off the plan as if nobody had recorded it."""
+    monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=45))
+    morning.record(client, morning.eight)
+    morning.withdraw(client, morning.eight)
+    assert morning.stands()[1] == TO_DO and morning.today(client) == {morning.eight: "due"}
+    _moved(morning, morning.eight, "2026-12-26T18:00:00+00:00")
+    morning.change_again(minutes=50, **asks)
+    assert morning.stands()[1] == (ENDED if "ends" in asks else REPLACED)
+
+
+@pytest.mark.parametrize("seven", [None, "withdrawn_last", "withdrawn_first", "had_stood_it_down"], ids=[
+    "by_itself", "with_seven_given_by_mistake", "with_seven_put_right_before_it", "once_stood_down_by_seven"])
+def test_the_day_a_feeding_was_moved_from_has_what_a_change_would_have_planned_there(client, morning, seven):
+    """8:00 is refused by mistake, the hay goes to 10:00, and a person moves 8:00 to the 27th. That record kept the change
+    from it, and from planning today's 10:00. So did 7:00's, that it was given: nothing is planned while either stands."""
+    if seven == "had_stood_it_down":
+        morning.record(client, morning.seven, key="at-seven")
+    morning.record(client, morning.eight, "refused")
+    if seven in {"withdrawn_last", "withdrawn_first"}:
+        morning.record(client, morning.seven, key="at-seven")
+    morning.change_again(local_time="10:00", hay_type="Brome", hay_lbs=2.5)
+    _moved(morning, morning.eight, "2026-12-27T20:00:00+00:00")
+    if seven in {"withdrawn_first", "had_stood_it_down"}:
+        morning.withdraw(client, morning.seven)
+    assert morning.db.tasks.count_documents({"scheduled_at": TEN}) == 0
+    morning.withdraw(client, morning.eight)
+    assert morning.stands()[1] == REPLACED
+    if seven == "withdrawn_last":
+        assert morning.db.tasks.count_documents({"scheduled_at": TEN}) == 0
+        morning.withdraw(client, morning.seven)
+    ten = morning.at(TEN)
+    assert set(morning.today(client)) == {ten["id"]}
+    assert (ten["status"], ten["payload"]["hay_type"]) == ("scheduled", "Brome") and morning.stands()[1] == REPLACED
+
+
+def test_the_day_that_another_days_feeding_was_moved_from_has_its_hay_however_far_that_one_is_now(client, morning):
+    """A person swaps today's 8:00 and the 27th's. The one that is here now is refused by mistake, the hay goes to 10:00,
+    and a person moves it on to the 30th."""
+    theirs = morning.at(eight(27))["id"]
+    _moved(morning, morning.eight, "2026-12-27T15:00:00+00:00")
+    _moved(morning, theirs, "2026-12-26T15:00:00+00:00")
+    morning.record(client, theirs, "refused")
+    morning.change_again(local_time="10:00", hay_type="Brome", hay_lbs=2.5)
+    _moved(morning, theirs, "2026-12-30T20:00:00+00:00")
+    assert morning.db.tasks.count_documents({"scheduled_at": TEN}) == 0
+    morning.withdraw(client, theirs)
+    assert morning.at(TEN)["status"] == "scheduled" and morning.task(theirs)["cancel_reason"] == change.CANCEL_REASON
+
+
+def test_one_put_right_for_two_changes_at_once_is_asked_nothing_by_the_second_again(client, morning):
+    """8:00 is refused by mistake, and gets new hay, and then goes to 7:20 at 7:25: it is today's last, so today keeps it.
+    A person moves it to the 27th. Another mistake there, withdrawn, takes nothing from where they put it."""
+    morning.record(client, morning.eight, "refused")
+    morning.change_again(local_time="08:00", hay_type="Clover", hay_lbs=2)
+    morning.change_again(minutes=35, local_time="07:20", hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, morning.eight)
+    assert (morning.stands()[1], morning.task(morning.eight)["payload"]["hay_type"]) == (TO_DO, "Brome")
+    _moved(morning, morning.eight, "2026-12-27T20:00:00+00:00")
+    morning.record(client, morning.eight, "refused", key="at-eight-again")
+    morning.withdraw(client, morning.eight)
+    assert (morning.stands()[1], morning.task(morning.eight)["payload"]["hay_type"]) == (TO_DO, "Brome")
+
+
+def test_the_day_a_feeding_was_on_when_the_hay_changed_has_its_own_when_a_person_has_moved_it_here_since(client, morning):
+    """Today's 8:00 is on the 27th, and refused there by mistake, when the hay goes to 7:00 at 7:10. That record kept the
+    27th's 7:00 from being planned. A person has moved the 8:00 back to today, where it is all there is."""
+    _moved(morning, morning.eight, "2026-12-27T15:00:00+00:00")
+    morning.record(client, morning.eight, "refused")
+    morning.change_again(minutes=20, local_time="07:00", hay_type="Brome", hay_lbs=2.5)
+    _moved(morning, morning.eight, "2026-12-26T16:00:00+00:00")
+    seven = {"scheduled_at": "2026-12-27T13:00:00.000000Z", "status": "scheduled"}
+    assert morning.db.tasks.count_documents(seven) == 0
+    morning.withdraw(client, morning.eight)
+    assert morning.db.tasks.count_documents(seven) == 1 and set(morning.today(client)) == {morning.eight}
+
+
+@pytest.mark.parametrize("before", [False, True], ids=["refused_since", "refused_by_mistake_before"])
+def test_one_that_a_later_change_took_off_where_a_person_had_moved_it_stays_off(client, morning, before):
+    """7:00 is given by mistake when the hay of 8:00 changes. That is put right, a person moves 8:00 to the 27th, and the
+    instruction ends at 7:40, when 8:00 would have been open here. The 27th's own is refused after that, or was by mistake
+    before all of it. Neither is about today's 8:00."""
+    theirs = morning.at(eight(27))["id"]
+    if before:
+        morning.record(client, theirs, "refused", key="at-theirs")
+    morning.record(client, morning.seven)
+    morning.change_again(local_time="08:00", hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, morning.seven)
+    assert (morning.stands()[1], morning.task(morning.eight)["payload"]["hay_type"]) == (TO_DO, "Brome")
+    _moved(morning, morning.eight, "2026-12-27T17:00:00+00:00")
+    morning.change_again(minutes=50, ends=True)
+    ended = ("cancelled", change.END_REASON)
+    assert morning.stands()[1] == ended
+    if before:
+        morning.withdraw(client, theirs)
+    else:
+        morning.record(client, theirs, "refused", key="at-theirs")
+    assert morning.stands()[1] == ended
+
+
+def test_a_day_is_asked_nothing_for_one_a_change_found_on_another(client, morning):
+    """7:00 is given by mistake when the hay of 8:00 changes. That is put right, a person moves 8:00 to the 27th, and the hay
+    goes to 10:00, which takes it off there. They move the 27th's 10:00 to the 28th, and what they did stands."""
+    morning.record(client, morning.seven)
+    morning.change_again(local_time="08:00", hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, morning.seven)
+    _moved(morning, morning.eight, "2026-12-27T17:00:00+00:00")
+    morning.change_again(minutes=10, local_time="10:00", hay_type="Clover", hay_lbs=2)
+    assert morning.stands()[1] == REPLACED
+    ten = morning.at("2026-12-27T16:00:00.000000Z")["id"]
+    _moved(morning, ten, "2026-12-28T20:00:00+00:00")
+    tomorrow = {"scheduled_at": {"$gte": "2026-12-27T06", "$lt": "2026-12-28T06"}, "status": "scheduled"}
+    seven = morning.at("2026-12-27T13:00:00.000000Z")["id"]
+    morning.record(client, seven, "refused", key="at-theirs")
+    morning.withdraw(client, seven)
+    assert morning.db.tasks.count_documents(tomorrow) == 0 and morning.task(ten)["status"] == "scheduled"
+
+
+def test_a_day_whose_hay_a_person_moved_away_once_it_was_put_right_gets_none_for_another_mistake(client, morning):
+    """8:00 is refused and 7:00 given, both by mistake, when the hay of 8:00 changes. A person moves 8:00 to the 27th. Once
+    neither stands, it is there with the new hay. That was today's, so today gets no other."""
+    morning.record(client, morning.eight, "refused")
+    morning.record(client, morning.seven, key="at-seven")
+    morning.change_again(local_time="08:00", hay_type="Brome", hay_lbs=2.5)
+    _moved(morning, morning.eight, "2026-12-27T17:00:00+00:00")
+    for one, listed in ((morning.eight, {morning.seven}), (morning.seven, set())):
+        morning.withdraw(client, one)
+        assert (morning.stands()[1], morning.task(morning.eight)["payload"]["hay_type"]) == (TO_DO, "Brome")
+        assert set(morning.today(client)) == listed
+
+
+def test_nor_when_the_hay_they_moved_away_was_another_days_that_the_change_took_as_todays(client, morning):
+    theirs = morning.at(eight(27))["id"]
+    _moved(morning, theirs, "2026-12-26T15:00:00+00:00")
+    morning.record(client, theirs, "refused")
+    morning.record(client, morning.seven, key="at-seven")
+    morning.change_again(local_time="09:00", hay_type="Brome", hay_lbs=2.5)
+    _moved(morning, theirs, "2026-12-28T17:00:00+00:00")
+    for one, listed in ((theirs, {morning.seven}), (morning.seven, set())):
+        morning.withdraw(client, one)
+        assert (morning.task(theirs)["status"], morning.task(theirs)["payload"]["hay_type"]) == ("scheduled", "Brome")
+        assert set(morning.today(client)) == listed and morning.stands()[1] in {FED, REPLACED}
+
+
+def test_a_mistake_on_another_day_asks_no_change_about_this_one(client, morning):
+    """The 27th's 7:00 is recorded ahead by mistake, and the hay goes to 10:00. A person moves today's 10:00 to the 28th. A
+    mistake at today's 7:00 is withdrawn: no record kept that change from today, so what the person did stands."""
+    theirs = morning.at("2026-12-27T13:00:00.000000Z")["id"]
+    morning.record(client, theirs, key="recorded-ahead")
+    morning.change_again(local_time="10:00", hay_type="Brome", hay_lbs=2.5)
+    ten = morning.at(TEN)["id"]
+    _moved(morning, ten, "2026-12-28T20:00:00+00:00")
+    before = list(morning.db.tasks.find({}))
+    morning.record(client, morning.seven, "refused")
+    morning.withdraw(client, morning.seven)
+    assert set(morning.today(client)) == set() and morning.task(ten)["status"] == "scheduled"
+    assert len(list(morning.db.tasks.find({}))) == len(before)
+
+
+def test_only_the_days_that_feeding_was_on_are_put_right(client, morning, monkeypatch):
+    """Two are refused by mistake on two days when the hay changes, and each is withdrawn by itself."""
+    theirs, real, days = morning.at(eight(27))["id"], fed._settle_day_of, []
+
+    async def noted(db, scope, row, at, *rest):
+        days.append((row["id"], w1.stamp(at)))
+        return await real(db, scope, row, at, *rest)
+    morning.record(client, morning.eight, "refused")
+    morning.record(client, theirs, "refused", key="theirs")
+    morning.change_again(local_time="10:00")
+    _moved(morning, theirs, "2026-12-28T20:00:00+00:00")
+    monkeypatch.setattr(fed, "_settle_day_of", noted)
+    morning.withdraw(client, morning.eight)
+    assert set(days) == {(morning.eight, EIGHT)}
+    days.clear()
+    morning.withdraw(client, theirs)
+    assert set(days) == {(theirs, eight(27)), (theirs, "2026-12-28T20:00:00.000000Z")}
+
+
+def test_a_day_a_person_moved_the_hay_from_since_a_change_gets_none_that_change_took_off(client, morning):
+    """The 27th's 8:00 is here at 9:00, and today's is open and refused by mistake when the hay goes to 10:00. That takes
+    the 9:00 off, since today has its 8:00 still. A person moves the 8:00 to the 27th, so today has none: they did that."""
+    theirs = morning.at(eight(27))["id"]
+    _moved(morning, theirs, "2026-12-26T15:00:00+00:00")
+    morning.record(client, morning.eight, "refused")
+    morning.change_again(minutes=45, local_time="10:00", hay_type="Brome", hay_lbs=2.5)
+    _moved(morning, morning.eight, "2026-12-27T20:00:00+00:00")
+    morning.withdraw(client, morning.eight)
+    assert morning.stands()[1] == TO_DO and set(morning.today(client)) == set()
+    assert (morning.task(theirs)["status"], morning.task(theirs)["cancel_reason"]) == REPLACED
+
+
+@pytest.mark.parametrize("note", [None, "Soak it"], ids=["as_it_was", "with_a_note"])
+def test_one_planned_for_again_and_moved_to_another_day_stays_there(client, morning, note):
+    """8:00 is refused by mistake. The hay goes to 9:00 and back to 8:00, and a person moves it to the 27th. The first would
+    have taken it off the plan and the second put it back, so it is there, with the hay of the second."""
+    morning.db.tasks.update_one({"id": morning.eight}, {"$set": {"notes": note}})
+    morning.record(client, morning.eight, "refused")
+    morning.change_again(local_time="09:00", hay_type="Clover", hay_lbs=2)
+    morning.change_again(minutes=10, local_time="08:00", hay_type="Brome", hay_lbs=2.5)
+    _moved(morning, morning.eight, "2026-12-27T20:00:00+00:00")
+    morning.withdraw(client, morning.eight)
+    assert (morning.stands()[1], morning.task(morning.eight)["payload"]["hay_type"]) == (TO_DO, "Brome")
+    assert set(morning.today(client)) == set()
+
+
+def test_a_change_that_starts_later_has_no_say_in_one_that_was_on_a_day_before_it(client, morning):
+    """8:00 is open and refused by mistake when the hay goes to 9:00, and then to 10:00 from the 27th. A person moves it to
+    the 27th after both. Neither took it: the first found it open, and the second found it on the 26th."""
+    morning.record(client, morning.eight, "refused")
+    morning.change_again(minutes=45, local_time="09:00", hay_type="Brome", hay_lbs=2.5)
+    morning.change_again(minutes=50, local_time="10:00", hay_type="Clover", hay_lbs=2,
+                         effective_from="2026-12-27T06:00:00.000000Z")
+    _moved(morning, morning.eight, "2026-12-27T20:00:00+00:00")
+    morning.withdraw(client, morning.eight)
+    assert (morning.stands()[1], morning.task(morning.eight)["payload"]["hay_type"]) == (TO_DO, "Alfalfa")
+
+
+@pytest.mark.parametrize("first, then, theirs_is, tomorrow", [
+    ("08:00", "10:00", ("scheduled", "Brome"), [(16, "Clover")]), ("08:00", "08:00", ("scheduled", "Brome"), []),
+    ("10:00", "08:00", ("cancelled", "Alfalfa"), [(16, "Clover")])], ids=[
+        "to_another_time", "to_the_time_it_was_planned_for", "back_to_the_time_it_was_planned_for"])
+def test_nor_in_one_a_person_had_moved_to_a_day_before_its_first(client, morning, first, then, theirs_is, tomorrow):
+    """The 27th's 8:00 is refused by mistake when the hay changes. A person moves it to today, and then the hay changes from
+    the 27th. If that is to 8:00 it stands for the 27th's here, and there is no second feeding with its id."""
+    theirs = morning.at(eight(27))["id"]
+    morning.record(client, theirs, "refused")
+    morning.change_again(local_time=first, hay_type="Brome", hay_lbs=2.5)
+    _moved(morning, theirs, "2026-12-26T18:00:00+00:00")
+    morning.change_again(minutes=10, local_time=then, hay_type="Clover", hay_lbs=2,
+                         effective_from="2026-12-27T06:00:00.000000Z")
+    morning.withdraw(client, theirs)
+    assert (morning.task(theirs)["status"], morning.task(theirs)["payload"]["hay_type"]) == theirs_is
+    assert [(w1.utc(t["scheduled_at"]).hour, t["payload"]["hay_type"]) for t in morning.db.tasks.find(
+        {"scheduled_at": {"$gte": "2026-12-27T06", "$lt": "2026-12-28T06"}, "status": "scheduled"})] == tomorrow
+
+
+def test_one_refused_after_two_changes_does_not_keep_the_second_from_its_day(client, morning):
+    """7:00 is recorded by mistake while the hay goes to 9:00, and at 7:40 to 2:00 PM. 8:00 was open by then, and the first
+    had taken its place already. It is refused after both, and that keeps neither from the day."""
+    morning.record(client, morning.seven)
+    morning.change_again(local_time="09:00", hay_type="Clover", hay_lbs=2)
+    morning.change_again(minutes=50, local_time="14:00", hay_type="Orchard", hay_lbs=1.5)
+    morning.record(client, morning.eight, "refused", key="at-eight")
+    morning.withdraw(client, morning.seven)
+    two = morning.at("2026-12-26T20:00:00.000000Z")
+    assert set(morning.today(client)) - {morning.eight} == {two["id"]} and two["payload"]["hay_type"] == "Orchard"
+
+
+def test_a_change_goes_by_the_window_a_person_gave_one_they_moved_after_the_change_before(client, morning):
+    """8:00 is refused by mistake. The hay goes to 8:00 with an hour before it, a person moves 8:00 to 9:00, half an hour
+    before it, and at 8:10 the hay changes again. At 9:00 it was not open yet, so it has the hay of that change."""
+    morning.record(client, morning.eight, "refused")
+    morning.change_again(local_time="08:00", hay_type="Brome", hay_lbs=2.5, window_minutes_before=60)
+    _moved(morning, morning.eight, "2026-12-26T15:00:00+00:00")
+    morning.change_again(minutes=80, local_time="08:00", hay_type="Clover", hay_lbs=2)
+    morning.withdraw(client, morning.eight)
+    assert (morning.task(morning.eight)["status"], morning.task(morning.eight)["payload"]["hay_type"]) == ("scheduled", "Clover")
+
+
+def test_a_day_whose_last_a_change_itself_took_off_keeps_it(client, morning):
+    """Today's 8:00 is on the 28th, and the 27th's is here at 3:00 PM. 7:00 is recorded by mistake. The hay goes to 10:00
+    once that has gone by, which takes the 3:00 PM off: with nothing given today, that change would have been refused."""
+    theirs = morning.at(eight(27))["id"]
+    _moved(morning, morning.eight, "2026-12-28T20:00:00+00:00")
+    _moved(morning, theirs, "2026-12-26T21:00:00+00:00")
+    morning.record(client, morning.seven)
+    morning.change_again(minutes=205, local_time="10:00", hay_type="Brome", hay_lbs=2.5)
+    assert (morning.task(theirs)["status"], morning.task(theirs)["cancel_reason"]) == REPLACED
+    morning.withdraw(client, morning.seven)
+    assert set(morning.today(client)) == {theirs} and morning.task(theirs)["payload"]["hay_type"] == "Brome"
+
+
+@ASKS
 def test_another_days_feeding_recorded_through_a_change_is_taken_off_though_the_day_was_given(client, morning, asks):
     """The 27th's 8:00 is at 10:00 today and recorded by mistake, so the change leaves it. 7:00 was given today."""
     moved = morning.at(eight(27))["id"]

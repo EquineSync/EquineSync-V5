@@ -85,7 +85,7 @@ function wire(readReview = async () => ({ data: review })) {
 
 function requestReview(id) {
   fireEvent.change(screen.getByLabelText("Barn member user ID"), { target: { value: id } });
-  fireEvent.click(screen.getByRole("button", { name: "Review paperwork" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review Paperwork" }));
 }
 
 beforeEach(() => {
@@ -219,7 +219,7 @@ test("the absence messages apply to this review and the current template", async
     ...review, items: [], uncertain: ["no_active_templates_in_barn"],
     summary: { required: 0, matched: 0, gaps: 0, unsettled: 0, with_uncertainty: 0 },
   } }));
-  fireEvent.click(screen.getByRole("button", { name: "Review paperwork" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review Paperwork" }));
   expect(await screen.findByText("No active templates were found for this review.")).toBeVisible();
 });
 
