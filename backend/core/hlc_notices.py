@@ -44,12 +44,14 @@ async def routed(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
                  exclude: Iterable[Any] = ()) -> List[tuple]:
     """(person, as_guardian) for everyone a notice reaches once the minor rules
     apply (see above), without anyone in ``exclude`` (the person acting)."""
-    from core.minor_communication import apply_recipient_list_rules, resolve_minor_recipients
+    from core.minor_communication import (apply_recipient_list_rules, guardians_judged_by_the_caller,
+                                          resolve_minor_recipients)
     ids = list(dict.fromkeys(str(u) for u in user_ids if u))
     if not ids:
         return []
-    resolved = [await _standing_guardians_only(db, item)
-                for item in await resolve_minor_recipients(db, barn_id=barn_id or "", user_ids=ids)]
+    with guardians_judged_by_the_caller():   # _standing_guardians_only judges each, with no scope for a notice
+        items = await resolve_minor_recipients(db, barn_id=barn_id or "", user_ids=ids)
+    resolved = [await _standing_guardians_only(db, item) for item in items]
     out, policy = apply_recipient_list_rules(ids, resolved)
     guardians = set(policy.get("guardian_copies_added") or [])
     skip = {str(u) for u in exclude if u}

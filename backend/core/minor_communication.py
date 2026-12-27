@@ -1099,13 +1099,33 @@ async def account_minor_status(db: Any, *, barn_id: str, user_id: str) -> str:
     return normalize_minor_status(found[0].get("minor_status")) if found else MINOR_STATUS_ADULT
 
 
+# The scope a minor's listed guardians' links must grant: COMMUNICATION, unless a caller that judges each listed
+# guardian again with its own scope asks for none (guardians_judged_by_the_caller).
+_LIST_SCOPE: ContextVar[Optional[str]] = ContextVar("minor_guardian_list_scope", default=AUTHORITY_SCOPE_COMMUNICATION)
+
+
+@contextmanager
+def guardians_judged_by_the_caller():
+    """Within this block resolve_minor_recipients lists a minor's guardians whose rows stand with no scope asked,
+    not only those granting COMMUNICATION. For callers that judge every listed guardian again themselves
+    (care_item_instructions.guardian_stands_for_minor, with their own scope or none), so the rule decided for them
+    stays theirs: a notice asks no scope (lead, 1 Nov 2026), an owner's act its own. Message routing never uses it."""
+    token = _LIST_SCOPE.set(None)
+    try:
+        yield
+    finally:
+        _LIST_SCOPE.reset(token)
+
+
 async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[Any]) -> List[Dict[str, Any]]:
     """For every user id that belongs to a minor (or an unknown-age student):
-    the rule that applies and the active guardians who stand in or are
-    copied. Adults and unknown user ids are not listed. The recipient is
-    classified from their own records in any barn (C2, FD-2026-09-20-02/03);
-    ``barn_id`` is the barn asking, as _student_for_user reads it, and a
-    stand-in with no barn of its own takes it."""
+    the rule that applies and the guardians who stand in or are copied: those
+    whose own rows for the student stand with COMMUNICATION asked (none asked
+    inside guardians_judged_by_the_caller). Adults and unknown user ids are not
+    listed. The recipient is classified from their own records in any barn (C2,
+    FD-2026-09-20-02/03); ``barn_id`` is the barn asking, as _student_for_user
+    reads it, and a stand-in with no barn of its own takes it."""
+    scope = _LIST_SCOPE.get()
     out: List[Dict[str, Any]] = []
     for uid in _clean_ids(user_ids):
         student = await _student_for_user(db, barn_id=barn_id, user_id=uid)
@@ -1115,7 +1135,8 @@ async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[
         rule = recipient_rule_for(status)
         if rule == RULE_DIRECT:
             continue
-        out.append(await _guardians_item(db, barn_id=barn_id, user_id=uid, student=student, status=status, rule=rule))
+        out.append(await _guardians_item(db, barn_id=barn_id, user_id=uid, student=student, status=status, rule=rule,
+                                         scope=scope))
     return out
 
 

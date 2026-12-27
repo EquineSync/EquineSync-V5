@@ -348,7 +348,9 @@ async def _minor_owners(db, horse: Dict[str, Any], barn_id: str, *, adults: bool
                            *(rec.get("user_ids") or [])) if isinstance(v, str) and v}
         person_of[rec.get("id")] = own
         people.update(own)
-    minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(people))
+    from core.minor_communication import guardians_judged_by_the_caller
+    with guardians_judged_by_the_caller():   # each caller judges every guardian with its own scope
+        minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(people))
     minor_ids = {m.get("user_id") for m in minors}
     minor_records = {rid for rid, own in person_of.items() if own & minor_ids}
     wards = list(minors)

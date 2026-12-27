@@ -194,8 +194,9 @@ async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, Li
     if not uid:
         return False, True, []
     from core import minor_communication
-    from core.minor_communication import RULE_GUARDIAN_COPY, resolve_minor_recipients
-    resolved = await resolve_minor_recipients(db, barn_id=str(doc.get("barn_id") or "primary"), user_ids=[uid])
+    from core.minor_communication import RULE_GUARDIAN_COPY, guardians_judged_by_the_caller, resolve_minor_recipients
+    with guardians_judged_by_the_caller():   # each guardian is judged below, with no scope, as HLC notices are
+        resolved = await resolve_minor_recipients(db, barn_id=str(doc.get("barn_id") or "primary"), user_ids=[uid])
     if not resolved:
         return False, True, []
     item = resolved[0]

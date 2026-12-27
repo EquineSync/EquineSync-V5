@@ -270,10 +270,12 @@ async def covering_guardian_leases(db, *, barn_id: Optional[str], person_user_id
     if not leases:
         return []
     from core.care_item_instructions import guardian_stands_for_minor
-    from core.minor_communication import resolve_minor_recipients
+    from core.minor_communication import guardians_judged_by_the_caller, resolve_minor_recipients
     holders = {r.get("grantee_user_id") for r in leases} - {None}
     covered: List[Dict[str, Any]] = []
-    for minor in await resolve_minor_recipients(db, barn_id=barn_id or "", user_ids=[person_user_id]):
+    with guardians_judged_by_the_caller():   # each guardian is judged below, with no scope
+        minors = await resolve_minor_recipients(db, barn_id=barn_id or "", user_ids=[person_user_id])
+    for minor in minors:
         for guardian in minor.get("guardian_user_ids") or []:
             if guardian in holders and await guardian_stands_for_minor(db, guardian, minor):
                 covered.extend(r for r in leases if r.get("grantee_user_id") == guardian and r not in covered)

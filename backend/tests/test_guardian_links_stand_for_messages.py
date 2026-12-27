@@ -341,3 +341,44 @@ def test_each_guardian_is_judged_on_all_their_rows_for_a_testimonial_consent(cas
     db.guardian_links.rows.append({**GRAN_LINK, "id": "gl-g2", "authority_scopes": ["MEDIA_RELEASE"], **change})
     row = _requested_consent(db)
     assert (_gran_authorizes(db, row), _gran_revokes(db, row)) == expected, case
+
+
+# ---- callers that judge each listed guardian again with their own scope: the list asks no scope for them
+
+def _gran_counts_for(caller: str, db) -> bool:
+    from core import care_item_instructions, hlc_notices, in_app_notices, lease_terms, provider_dormancy
+    horse = next(h for h in db.horses.rows if h["id"] == "h1")
+    if caller == "hlc_notices":            # a notice reaches them as the minor's guardian
+        return ("gran-1", True) in asyncio.run(hlc_notices.routed(db, barn_id="barn-1", user_ids=["teen-1"]))
+    if caller == "in_app_notices":         # the in-app notice's guardian copy (the harness's upsert keeps no fields)
+        notice = {"id": "n1", "user_id": "teen-1", "barn_id": "barn-1", "title": "A note", "summary": "A note"}
+        _changed, _keep, copies = asyncio.run(in_app_notices._decide(db, notice, "n1"))
+        return any(c.get("user_id") == "gran-1" for c in copies)
+    if caller == "lease_terms":            # their lease covers the minor's riding
+        leases = [{"id": "l1", "grantee_user_id": "gran-1"}]
+        return bool(asyncio.run(lease_terms.covering_guardian_leases(db, barn_id="barn-1", person_user_id="teen-1",
+                                                                     leases=leases)))
+    if caller == "provider_dormancy":      # they decide for the horse, ending a dormant provider's access
+        async def distinct(key, query):     # the harness collection has no distinct; _owner_people asks one
+            wanted = set(query["id"]["$in"])
+            return sorted({row[key] for row in db.users.rows if row.get("id") in wanted})
+        db.users.distinct = distinct
+        return "gran-1" in asyncio.run(provider_dormancy.deciders(db, horse))
+    if caller == "care_item_instructions":   # the owner side reads them as the minor owner's guardian
+        return asyncio.run(care_item_instructions.guardian_of_minor_owner(db, dict(GRAN), horse, "barn-1"))
+    raise AssertionError(caller)
+
+
+CALLERS_WHO_JUDGE = ("care_item_instructions", "hlc_notices", "in_app_notices", "lease_terms", "provider_dormancy")
+NO_COMMUNICATION = {**GRAN_LINK, "authority_scopes": ["RELATIONSHIP_ADMINISTRATION", "BILLING_PAYMENT"]}
+
+
+@pytest.mark.parametrize("caller", CALLERS_WHO_JUDGE)
+def test_a_caller_that_judges_each_guardian_itself_still_counts_one_whose_link_grants_no_communication(caller):
+    assert _gran_counts_for(caller, _world(gran_link=NO_COMMUNICATION)) is True, caller
+
+
+@pytest.mark.parametrize("caller", CALLERS_WHO_JUDGE)
+def test_a_caller_that_judges_each_guardian_itself_still_refuses_an_expired_link(caller):
+    expired = {**NO_COMMUNICATION, "expires_at": "2020-01-01T00:00:00+00:00"}
+    assert _gran_counts_for(caller, _world(gran_link=expired)) is False, caller
