@@ -1,0 +1,527 @@
+{
+ "head": "766ef69c3c157a9dd5419dee4eeb93ea6d028562",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/core/lesson_notices.py",
+   "old": "with in_app_notices.told_already(aware), in_app_notices.excluding_guardians(left_out):",
+   "new": "with in_app_notices.excluding_guardians(left_out):",
+   "test": "teen_on",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment reworded",
+   "file": "backend/core/lesson_notices.py",
+   "old": "        # The rider last: their notice needs to know",
+   "new": "        # The rider goes last: their notice needs to know",
+   "test": "teen_on",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "file": "backend/core/barn_members.py",
+   "old": "\nANY_ROLE = object()  # members(): everyone who holds a role here, whichever it is\n",
+   "new": "\nfrom core import no_such_module_planted  # noqa\nANY_ROLE = object()  # members(): everyone who holds a role here, whichever it is\n",
+   "test": "teen_on",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/barn_members.py",
+   "old": "\nANY_ROLE = object()  # members(): everyone who holds a role here, whichever it is\n",
+   "new": "\nimport re as _kit_unused  # noqa\nANY_ROLE = object()  # members(): everyone who holds a role here, whichever it is\n",
+   "test": "teen_on",
+   "expect": "passed"
+  },
+  {
+   "id": "C5-a-syntax-break",
+   "what": "control: a syntax break at module level, in the same place as C3",
+   "file": "backend/core/barn_members.py",
+   "old": "\nANY_ROLE = object()  # members(): everyone who holds a role here, whichever it is\n",
+   "new": "\n)  # planted\nANY_ROLE = object()  # members(): everyone who holds a role here, whichever it is\n",
+   "test": "teen_on",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-the-copy-comes-back",
+   "what": "the guardians told aren't passed to the inbox as told, only left out of the exclusion, so each gets a copy as well as their own notice",
+   "file": "backend/core/lesson_notices.py",
+   "old": "with in_app_notices.told_already(aware), in_app_notices.excluding_guardians(left_out):",
+   "new": "with in_app_notices.excluding_guardians(left_out):",
+   "test": "teen_on"
+  },
+  {
+   "id": "F2-a-skipped-guardian-gets-a-copy",
+   "what": "guardians the lesson rule skipped aren't excluded, so one of them is copied the rider's notice",
+   "file": "backend/core/lesson_notices.py",
+   "old": "with in_app_notices.told_already(aware), in_app_notices.excluding_guardians(left_out):",
+   "new": "with in_app_notices.told_already(aware):",
+   "test": "second"
+  },
+  {
+   "id": "F3-a-skipped-guardian-gets-a-copy-waitlist",
+   "what": "the same, for a place from the group waitlist",
+   "file": "backend/core/lesson_notices.py",
+   "old": "with in_app_notices.told_already(aware), in_app_notices.excluding_guardians(left_out):",
+   "new": "with in_app_notices.told_already(aware):",
+   "test": "second_wait"
+  },
+  {
+   "id": "F4-the-outcome-is-ignored",
+   "what": "the inbox's answer isn't read, so a notice it held is recorded as sent",
+   "file": "backend/core/lesson_notices.py",
+   "old": "                if in_app_notices.outcome(result) is not None:\n                    skipped[user] = (role, \"recipient_routed_or_held\")\n                    continue\n                sent[user] = role\n",
+   "new": "                sent[user] = role\n",
+   "test": "held"
+  },
+  {
+   "id": "F5-the-actor-gets-a-copy",
+   "what": "a guardian who books, beside another who is told, isn't among those told already, so they get a copy of their own change",
+   "file": "backend/core/lesson_notices.py",
+   "old": "aware, left_out = told | {owed.get(\"by\")}, guardians - told - held",
+   "new": "aware, left_out = told - {owed.get(\"by\")}, guardians - told - held",
+   "test": "books"
+  },
+  {
+   "id": "F6-the-actor-is-not-counted",
+   "what": "a rider's only guardian cancels and isn't counted at all, so the minor's notice of it is held",
+   "file": "backend/core/lesson_notices.py",
+   "old": "told = set(sent) | knows",
+   "new": "told = set(sent)",
+   "test": "cancels"
+  },
+  {
+   "id": "F7-left-out-guardians-count-as-told",
+   "what": "guardians who were left out are passed as told already, so the inbox no longer holds the notice and a minor whose one guardian wasn't told is told alone",
+   "file": "backend/core/lesson_notices.py",
+   "old": "with in_app_notices.told_already(aware), in_app_notices.excluding_guardians(left_out):",
+   "new": "with in_app_notices.told_already(aware | guardians):",
+   "test": "retry_on"
+  },
+  {
+   "id": "F8-a-correction-is-told-to-a-minor-alone",
+   "what": "with the policy off, a correction isn't held, so a minor gets it alone when the guardian told of the completion is withheld by then",
+   "file": "backend/core/lesson_notices.py",
+   "old": "if ((op == \"updated\" or (op == \"booked\" and lesson.get(\"group_waitlist_entry_id\")))\n                            and not guardians & told and not await _adult_rider(db, lesson)):",
+   "new": "if (((op == \"booked\" and lesson.get(\"group_waitlist_entry_id\")))\n                            and not guardians & told and not await _adult_rider(db, lesson)):",
+   "test": "none_left_withheld"
+  },
+  {
+   "id": "F9-a-correction-is-told-to-a-minor-alone-link-ended",
+   "what": "the same, when that guardian's link has ended",
+   "file": "backend/core/lesson_notices.py",
+   "old": "if ((op == \"updated\" or (op == \"booked\" and lesson.get(\"group_waitlist_entry_id\")))\n                            and not guardians & told and not await _adult_rider(db, lesson)):",
+   "new": "if (((op == \"booked\" and lesson.get(\"group_waitlist_entry_id\")))\n                            and not guardians & told and not await _adult_rider(db, lesson)):",
+   "test": "none_left"
+  },
+  {
+   "id": "F10-a-correction-forgets-the-others",
+   "what": "a correction doesn't exclude a guardian who wasn't told of the completion, so one linked after it is copied",
+   "file": "backend/core/lesson_notices.py",
+   "old": "            guardians |= {uid for uid, (its_role, _) in family.items() if its_role == \"guardian\"}\n",
+   "new": "            pass\n",
+   "test": "linked_after"
+  },
+  {
+   "id": "F11-a-correction-forgets-who-completed-it",
+   "what": "the same, for a guardian who completed the lesson themselves",
+   "file": "backend/core/lesson_notices.py",
+   "old": "            guardians |= {uid for uid, (its_role, _) in family.items() if its_role == \"guardian\"}\n",
+   "new": "            pass\n",
+   "test": "completed_it"
+  },
+  {
+   "id": "F12-a-guardian-elsewhere-holds-it",
+   "what": "a guardian only another barn's record names counts as one who should have been told, so the rider's notice is held",
+   "file": "backend/core/lesson_notices.py",
+   "old": "with in_app_notices.told_already(aware), in_app_notices.excluding_guardians(left_out):\n                        result = await _write(db, notice)",
+   "new": "with in_app_notices.told_already(aware), in_app_notices.excluding_guardians(left_out):\n                        result = await _write(db, notice, notified_guardians=told)",
+   "test": "elsewhere"
+  },
+  {
+   "id": "F13-in-the-order-given",
+   "what": "recipients are written in the order their audience came, so a rider listed first is held while their guardian is told",
+   "file": "backend/core/lesson_notices.py",
+   "old": "sorted(audience.items(), key=lambda person: person[1][0] == \"rider\")",
+   "new": "audience.items()",
+   "test": "rider_first"
+  },
+  {
+   "id": "F14-rider-first",
+   "what": "the rider is written first",
+   "file": "backend/core/lesson_notices.py",
+   "old": "sorted(audience.items(), key=lambda person: person[1][0] == \"rider\")",
+   "new": "sorted(audience.items(), key=lambda person: person[1][0] != \"rider\")",
+   "test": "teen_on"
+  },
+  {
+   "id": "F15-every-guardian-is-excluded",
+   "what": "told guardians are excluded too, so the inbox finds none and holds the rider's notice",
+   "file": "backend/core/lesson_notices.py",
+   "old": "aware, left_out = told | {owed.get(\"by\")}, guardians - told - held",
+   "new": "aware, left_out = told | {owed.get(\"by\")}, guardians",
+   "test": "teen_on"
+  },
+  {
+   "id": "F16-guardian-only-counts-as-sent",
+   "what": "only a held notice counts as skipped, so one left to the guardian alone is recorded as sent to the rider",
+   "file": "backend/core/lesson_notices.py",
+   "old": "                if in_app_notices.outcome(result) is not None:\n",
+   "new": "                if in_app_notices.outcome(result) == in_app_notices.HELD:\n",
+   "test": "under_13"
+  },
+  {
+   "id": "F17-told-means-planned",
+   "what": "everyone the lesson rule allows counts as told, written or not, so a failed write leaves the minor told alone",
+   "file": "backend/core/lesson_notices.py",
+   "old": "told = set(sent) | knows",
+   "new": "told = {uid for uid, (_, why) in audience.items() if why is None} | knows",
+   "test": "retry_on"
+  },
+  {
+   "id": "F18-only-the-actor-counts",
+   "what": "only the person who made the change counts as told, so the rider's notice is held whenever that wasn't their guardian",
+   "file": "backend/core/lesson_notices.py",
+   "old": "told = set(sent) | knows",
+   "new": "told = knows",
+   "test": "teen_on"
+  },
+  {
+   "id": "F19-the-actor-is-told",
+   "what": "the guardian who made the change gets a notice of their own action",
+   "file": "backend/core/lesson_notices.py",
+   "old": "    if by in audience:\n",
+   "new": "    if by in audience and audience[by][0] != \"guardian\":\n",
+   "test": "books"
+  },
+  {
+   "id": "F20-the-actor-is-recorded-as-told",
+   "what": "the person who acted is put among those told, so the correction reaches them",
+   "file": "backend/core/lesson_notices.py",
+   "old": "                if in_app_notices.outcome(result) is not None:\n                    skipped[user] = (role, \"recipient_routed_or_held\")\n                    continue\n                sent[user] = role\n",
+   "new": "                if in_app_notices.outcome(result) is not None:\n                    skipped[user] = (role, \"recipient_routed_or_held\")\n                    continue\n                sent[user] = role\n                if role == \"rider\" and owed.get(\"by\"):\n                    sent[owed[\"by\"]] = \"guardian\"\n",
+   "test": "not_recorded"
+  },
+  {
+   "id": "F21-the-riders-rule-for-everyone",
+   "what": "the rider's rule is applied to a minor trainer's notice, which is then not copied to their guardian",
+   "file": "backend/core/lesson_notices.py",
+   "old": "                if role == \"rider\":\n                    told = ",
+   "new": "                if role != \"guardian\":\n                    told = ",
+   "test": "minor_trainer"
+  },
+  {
+   "id": "F22-a-place-is-told-to-a-minor-alone",
+   "what": "with the policy off, a place from the waitlist isn't held, so a minor is told of it when this delivery told no guardian",
+   "file": "backend/core/lesson_notices.py",
+   "old": "if ((op == \"updated\" or (op == \"booked\" and lesson.get(\"group_waitlist_entry_id\")))\n                            and not guardians & told and not await _adult_rider(db, lesson)):",
+   "new": "if (op == \"updated\"\n                            and not guardians & told and not await _adult_rider(db, lesson)):",
+   "test": "place_off"
+  },
+  {
+   "id": "F23-anyone-told-counts-as-a-guardian",
+   "what": "everyone in the audience is taken for a guardian, so a trainer who was told satisfies the hold",
+   "file": "backend/core/lesson_notices.py",
+   "old": "guardians = {uid for uid, (its_role, _) in audience.items() if its_role == \"guardian\"}",
+   "new": "guardians = set(audience)",
+   "test": "place_off"
+  },
+  {
+   "id": "F24-an-adult-waits-for-a-guardian",
+   "what": "an adult's own notice waits for a guardian to be told",
+   "file": "backend/core/lesson_notices.py",
+   "old": "if ((op == \"updated\" or (op == \"booked\" and lesson.get(\"group_waitlist_entry_id\")))\n                            and not guardians & told and not await _adult_rider(db, lesson)):",
+   "new": "if ((op == \"updated\" or (op == \"booked\" and lesson.get(\"group_waitlist_entry_id\")))\n                            and not guardians & told):",
+   "test": "place_adult"
+  },
+  {
+   "id": "F25-the-hold-is-for-every-event",
+   "what": "the hold covers every lesson event, so with the policy off a booking waits for a guardian's notice that failed to write",
+   "file": "backend/core/lesson_notices.py",
+   "old": "if ((op == \"updated\" or (op == \"booked\" and lesson.get(\"group_waitlist_entry_id\")))\n                            and not guardians & told and not await _adult_rider(db, lesson)):",
+   "new": "if (op in OPS\n                            and not guardians & told and not await _adult_rider(db, lesson)):",
+   "test": "retry_off"
+  },
+  {
+   "id": "F26-the-waitlists-old-rule-for-others",
+   "what": "a notice to anyone but the rider names the guardians told, so a minor trainer's is held on the waitlist, as on main",
+   "file": "backend/core/lesson_notices.py",
+   "old": "                else:\n                    result = await _write(db, notice)\n                if in_app_notices.outcome",
+   "new": "                else:\n                    result = await _write(db, notice, notified_guardians=set(sent))\n                if in_app_notices.outcome",
+   "test": "trainer_wait"
+  },
+  {
+   "id": "F27-a-held-guardian-is-left-out",
+   "what": "a guardian the lesson rule allows, whose own notice the inbox held, is excluded like one the rule skipped, so nobody hears",
+   "file": "backend/core/lesson_notices.py",
+   "old": "aware, left_out = told | {owed.get(\"by\")}, guardians - told - held",
+   "new": "aware, left_out = told | {owed.get(\"by\")}, guardians - told",
+   "test": "own_held"
+  },
+  {
+   "id": "F28-every-skipped-guardian-is-kept-in",
+   "what": "every guardian who was skipped is kept in, whatever the reason, so one the lesson rule skipped is copied",
+   "file": "backend/core/lesson_notices.py",
+   "old": "held = {uid for uid, (_, why) in skipped.items() if why == \"recipient_routed_or_held\"}",
+   "new": "held = set(skipped)",
+   "test": "second"
+  },
+  {
+   "id": "F29-a-former-guardian-counts",
+   "what": "whoever undoes a completion counts as a guardian although their link has ended, so a minor is told alone",
+   "file": "backend/core/lesson_notices.py",
+   "old": "            knows &= {uid for uid, (_, why) in family.items() if why is None}\n",
+   "new": "",
+   "test": "undo_ended"
+  },
+  {
+   "id": "F30-a-withheld-guardian-counts",
+   "what": "the same, for a guardian who is withheld",
+   "file": "backend/core/lesson_notices.py",
+   "old": "            knows &= {uid for uid, (_, why) in family.items() if why is None}\n",
+   "new": "            knows &= {uid for uid, (_, why) in family.items()}\n",
+   "test": "undo_withheld"
+  },
+  {
+   "id": "F31-who-undoes-it-never-counts",
+   "what": "a guardian who undoes a completion is never counted, so the rider isn't told of it",
+   "file": "backend/core/lesson_notices.py",
+   "old": "            knows &= {uid for uid, (_, why) in family.items() if why is None}\n",
+   "new": "            knows = set()\n",
+   "test": "undo_still"
+  },
+  {
+   "id": "F32-who-undoes-it-gets-a-copy",
+   "what": "whoever undoes a completion, a guardian only by another barn's record, gets a copy of their own change",
+   "file": "backend/core/lesson_notices.py",
+   "old": "aware, left_out = told | {owed.get(\"by\")}, guardians - told - held",
+   "new": "aware, left_out = told, guardians - told - held",
+   "test": "undo_elsewhere"
+  },
+  {
+   "id": "F33-an-unread-check-loses-the-correction",
+   "what": "a correction isn't kept owed when who is withheld can't be read, so the rider is never told of it",
+   "file": "backend/core/lesson_notices.py",
+   "old": "            uncertain = uncertain or unread\n",
+   "new": "",
+   "test": "undo_unread"
+  },
+  {
+   "id": "F34-adults-are-held",
+   "what": "with the policy on, an adult's own notice is held",
+   "file": "backend/core/in_app_notices.py",
+   "old": "    if not resolved:\n        return False, True, []\n    item = resolved[0]\n",
+   "new": "    if not resolved:\n        return True, False, []\n    item = resolved[0]\n",
+   "test": "adult_on"
+  },
+  {
+   "id": "F35-adults-are-noted",
+   "what": "with the policy on, an adult's notice leaves the policy's audit row",
+   "file": "backend/core/in_app_notices.py",
+   "old": "    if not resolved:\n        return False, True, []\n    item = resolved[0]\n",
+   "new": "    if not resolved:\n        return True, True, []\n    item = resolved[0]\n",
+   "test": "adult_on"
+  },
+  {
+   "id": "F36-guardians-never-stop",
+   "what": "with the policy on, a guardian who pays nothing is still told after the rider takes over the billing",
+   "file": "backend/core/rider_billing.py",
+   "old": "        return not await guardian_stops(db, barn_id, student, guardian_user_id)\n",
+   "new": "        return True\n",
+   "test": "takeover_on"
+  },
+  {
+   "id": "F37-assessment-guardians-never-stop",
+   "what": "the same, for an assessment",
+   "file": "backend/core/rider_billing.py",
+   "old": "        return not await guardian_stops(db, barn_id, student, guardian_user_id)\n",
+   "new": "        return True\n",
+   "test": "assess_on"
+  },
+  {
+   "id": "F38-unread-payer-counts-as-keeping",
+   "what": "with the policy on, a guardian is told of a lesson while who pays can't be read",
+   "file": "backend/core/rider_billing.py",
+   "old": "        raise WhoPaysUnreadable() from None\n",
+   "new": "        return True\n",
+   "test": "unread_on"
+  },
+  {
+   "id": "F39-unread-payer-counts-for-assessments",
+   "what": "the same, for an assessment",
+   "file": "backend/core/rider_billing.py",
+   "old": "        raise WhoPaysUnreadable() from None\n",
+   "new": "        return True\n",
+   "test": "assess_unread_on"
+  }
+ ],
+ "tests": {
+  "teen_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_13_to_17_rider_and_their_guardian_are_each_told_once_of_every_lesson_event[policy-on]"
+  },
+  "adult_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_an_adult_rider_and_their_guardian_are_each_told_once_of_every_lesson_event[policy-on]"
+  },
+  "rider_first": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_correction_whose_record_lists_the_rider_first_tells_the_guardian_once"
+  },
+  "second": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_second_guardian_the_lesson_rule_skips_gets_no_copy_and_the_rider_is_still_told[link-without-lessons]"
+  },
+  "second_wait": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_group_promotion.py",
+   "name": "test_with_the_minors_policy_on_a_skipped_second_guardian_gets_no_copy_and_the_minor_hears_of_their_place[link-without-lessons]"
+  },
+  "elsewhere": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_guardian_only_another_barns_record_names_gets_the_inboxs_copy_and_the_rider_is_told"
+  },
+  "cancels": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_guardian_who_cancels_counts_as_told_so_the_minor_hears_of_it[policy-on]"
+  },
+  "books": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_guardian_who_books_their_childs_lesson_is_told_nothing_and_everyone_else_once[policy-on]"
+  },
+  "not_recorded": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_guardian_who_made_the_change_is_never_recorded_as_told_so_no_correction_reaches_them"
+  },
+  "linked_after": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_correction_reaches_the_rider_and_not_a_guardian_who_was_never_told_of_the_completion[policy-on-linked-after-it]"
+  },
+  "completed_it": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_correction_reaches_the_rider_and_not_a_guardian_who_was_never_told_of_the_completion[policy-on-completed-it]"
+  },
+  "none_left": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_minors_correction_isnt_sent_when_no_guardian_told_of_the_completion_can_be_told_now[policy-off-link-ended]"
+  },
+  "none_left_withheld": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_minors_correction_isnt_sent_when_no_guardian_told_of_the_completion_can_be_told_now[policy-off-withheld]"
+  },
+  "minor_trainer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_minor_trainers_notice_is_still_copied_to_a_guardian_told_of_the_rider"
+  },
+  "retry_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_guardian_whose_own_notice_was_not_written_is_told_by_the_retry[policy-on]"
+  },
+  "retry_off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_guardian_whose_own_notice_was_not_written_is_told_by_the_retry[policy-off]"
+  },
+  "held": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_notice_the_inbox_holds_counts_as_skipped_and_is_never_corrected"
+  },
+  "under_13": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_rider_the_inbox_reads_as_under_13_counts_as_skipped_and_the_correction_goes_to_the_guardian"
+  },
+  "own_held": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_guardian_the_inbox_gives_no_notice_of_their_own_still_gets_the_riders_copy"
+  },
+  "undo_still": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_whoever_undoes_the_completion_counts_as_the_riders_guardian_only_while_they_are_one[policy-off-still-their-guardian]"
+  },
+  "undo_ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_whoever_undoes_the_completion_counts_as_the_riders_guardian_only_while_they_are_one[policy-off-link-ended]"
+  },
+  "undo_withheld": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_whoever_undoes_the_completion_counts_as_the_riders_guardian_only_while_they_are_one[policy-off-withheld]"
+  },
+  "undo_elsewhere": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_whoever_undoes_the_completion_gets_no_copy_when_only_another_barns_record_names_them_a_guardian"
+  },
+  "undo_unread": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_a_correction_stays_owed_when_who_is_withheld_cannot_be_read_for_the_guardian_undoing_it[policy-off]"
+  },
+  "trainer_wait": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_group_promotion.py",
+   "name": "test_with_the_minors_policy_on_a_minor_trainer_hears_of_the_place_and_their_guardian_gets_a_copy"
+  },
+  "place_off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_group_promotion.py",
+   "name": "test_a_minor_is_not_told_of_their_place_when_their_guardian_can_no_longer_open_the_app[policy-off]"
+  },
+  "place_adult": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_group_promotion.py",
+   "name": "test_while_who_pays_cannot_be_read_an_adult_rider_never_loses_the_place[rider_a]"
+  },
+  "takeover_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_an_adult_riders_guardians_are_told_until_the_rider_takes_over_and_the_riders_own_notice_is_unchanged[policy-on]"
+  },
+  "unread_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_lesson_notices.py",
+   "name": "test_when_who_pays_cannot_be_read_the_rider_is_told_at_once_and_the_guardian_by_the_retry[policy-on]"
+  },
+  "assess_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_assessment_family.py",
+   "name": "test_an_adult_riders_guardians_are_told_of_an_assessment_until_the_rider_takes_over_the_billing[policy-on]"
+  },
+  "assess_unread_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_assessment_family.py",
+   "name": "test_when_who_pays_cannot_be_read_an_adults_guardian_is_not_told_and_the_assessment_stands[policy-on]"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_lesson_notices.py",
+  "backend/tests/test_rider_assessment_family.py",
+  "backend/tests/test_lesson_group_promotion.py"
+ ]
+}
