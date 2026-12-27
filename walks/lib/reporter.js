@@ -14,7 +14,7 @@ class WalkReporter {
   }
 
   onTestEnd(test, result) {
-    const row = test.title;
+    const row = test.title; // the run id, <row>.<PERSON>
     let data = null;
     try {
       data = JSON.parse(fs.readFileSync(path.join(RESULTS, row, 'result.json'), 'utf8'));

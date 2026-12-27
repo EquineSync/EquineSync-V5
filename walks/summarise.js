@@ -1,30 +1,32 @@
 // node summarise.js <downloaded-artifacts-dir> <summary.json>
 //
-// Reads every walk-row-<row>/result.json the walk jobs uploaded, writes one
+// Reads every walk-row-<run id>/result.json the walk jobs uploaded, writes one
 // summary file for the run, and prints a Markdown table for the job summary.
-// MATRIX (the plan job's matrix) names the rows that should have a result, so
-// a row whose job died before writing one is listed as missing.
+// MATRIX (the plan job's matrix) names the walks that should have a result,
+// so a walk whose job died before writing one is listed as missing.
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 
 function main(dir, out) {
-  const expected = JSON.parse(process.env.MATRIX || '{"include":[]}').include.map((r) => r.row);
+  const expected = JSON.parse(process.env.MATRIX || '{"include":[]}').include.map((r) => r.run);
   const results = new Map();
   if (fs.existsSync(dir)) {
     for (const name of fs.readdirSync(dir).sort()) {
       const file = path.join(dir, name, 'result.json');
       if (!/^walk-row-/.test(name) || !fs.existsSync(file)) continue;
       const r = JSON.parse(fs.readFileSync(file, 'utf8'));
-      results.set(r.row, r);
+      results.set(r.run, r);
     }
   }
-  const rows = [...new Set([...expected, ...results.keys()])].map((row) => {
-    const r = results.get(row);
-    if (!r) return { row, outcome: 'missing', steps_passed: 0, steps_total: 0, failure: null };
+  const rows = [...new Set([...expected, ...results.keys()])].map((run) => {
+    const r = results.get(run);
+    if (!r) return { run, row: run.split('.')[0], outcome: 'missing', steps_passed: 0, steps_total: 0, failure: null };
     return {
-      row,
+      run,
+      row: r.row,
+      leg: r.leg,
       person: r.person,
       evidence: r.evidence,
       outcome: r.outcome,
@@ -51,16 +53,16 @@ function main(dir, out) {
   fs.writeFileSync(out, JSON.stringify(summary, null, 2) + '\n');
 
   const lines = [
-    `### Staging walks: ${summary.passed} of ${summary.total} rows passed`,
+    `### Staging walks: ${summary.passed} of ${summary.total} walks passed`,
     '',
-    '| Row | Outcome | Steps | Failed step | Staging API commit |',
-    '| --- | --- | --- | --- | --- |',
+    '| Row | Person | Outcome | Steps | Failed step | Staging API commit |',
+    '| --- | --- | --- | --- | --- | --- |',
   ];
   for (const r of rows) {
     const failed = r.failure ? `${r.failure.step || '—'} (${r.failure.kind})` : '—';
     const commit = r.staging_api_commit ? r.staging_api_commit.slice(0, 12) : '—';
     const changed = r.staging_changed_during_walk ? ' (staging changed during the walk)' : '';
-    lines.push(`| ${r.row} | ${r.outcome} | ${r.steps_passed}/${r.steps_total} | ${failed} | ${commit}${changed} |`);
+    lines.push(`| ${r.row} | ${r.person || r.run.split('.')[1] || '—'} | ${r.outcome} | ${r.steps_passed}/${r.steps_total} | ${failed} | ${commit}${changed} |`);
   }
   process.stdout.write(lines.join('\n') + '\n');
 }

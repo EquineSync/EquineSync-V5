@@ -8,7 +8,7 @@ safe, so a later edit that breaks one fails here first:
 - a dispatch input never becomes part of a shell command;
 - the target is the staging pair, never a production host;
 - only result.json and the sealed evidence are uploaded;
-- every row in walks/rows.json has one spec file naming the same row and person.
+- every walk in walks/rows.json has one spec file naming the same row and person.
 """
 import json
 import re
@@ -90,10 +90,10 @@ def test_uploads_only_the_result_and_the_sealed_evidence():
     upload = next(s for s in _steps("walk") if s.get("uses", "").startswith("actions/upload-artifact"))
     paths = [p.strip() for p in upload["with"]["path"].splitlines() if p.strip()]
     assert paths == [
-        "walks/results/${{ matrix.row }}/result.json",
-        "walks/results/${{ matrix.row }}/evidence.sealed",
+        "walks/results/${{ matrix.run }}/result.json",
+        "walks/results/${{ matrix.run }}/evidence.sealed",
     ]
-    assert upload["with"]["name"] == "walk-row-${{ matrix.row }}"
+    assert upload["with"]["name"] == "walk-row-${{ matrix.run }}"
 
 
 def test_targets_the_staging_pair_and_never_production():
@@ -108,11 +108,14 @@ def test_targets_the_staging_pair_and_never_production():
         assert not (host == "equine-sync.com" or host.endswith(".equine-sync.com")), host
 
 
-def test_every_row_has_one_spec_naming_the_same_row_and_person():
+def test_every_walk_has_one_spec_naming_the_same_row_and_person():
     rows = json.loads((WALKS / "rows.json").read_text(encoding="utf-8"))["rows"]
     specs = {p.name[: -len(".spec.js")]: p for p in (WALKS / "rows").glob("*.spec.js")}
-    assert sorted(specs) == sorted(r["row"] for r in rows)
+    runs = [f"{r['row']}.{r['person']}" for r in rows]
+    assert len(runs) == len(set(runs))
+    assert sorted(specs) == sorted(runs)
     for row in rows:
-        text = specs[row["row"]].read_text(encoding="utf-8")
-        assert f"walk({{ row: '{row['row']}', person: '{row['person']}' }}" in text, row["row"]
-        assert "WALK_PASSWORD" not in text and "WALK_EMAIL" not in text, row["row"]
+        run = f"{row['row']}.{row['person']}"
+        text = specs[run].read_text(encoding="utf-8")
+        assert f"walk({{ row: '{row['row']}', person: '{row['person']}' }}" in text, run
+        assert "WALK_PASSWORD" not in text and "WALK_EMAIL" not in text, run

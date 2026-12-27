@@ -1,7 +1,7 @@
 # Scripted staging walks
 
-Playwright replays of walk-pack rows on staging, one run per row, each signed
-in with an account made only for these scripts (route decision D2,
+Playwright replays of walk-pack rows on staging, one run per row and person,
+each signed in with an account made only for these scripts (route decision D2,
 27 Dec 2026). A checked row can then be checked again after every promotion
 and every day, without anyone at a keyboard.
 
@@ -9,9 +9,17 @@ The workflow is `.github/workflows/staging-walks.yml`. It runs only from
 `main`, by hand (Actions, Staging walks, Run workflow) or daily at 06:41 UTC.
 It never runs from a pull request.
 
+## Walks and run ids
+
+A walk is one row walked by one person. A row whose clauses need several
+people (a walk pack's "leg 1 of 3") has one walk per person. Its run id is
+`<row>.<PERSON>`, for example `FF-16-R001.TRAINER`; its spec is
+`rows/<run id>.spec.js` and its artifact `walk-row-<run id>`. To run by hand,
+give row ids (every person's walk of that row), run ids, or `all`.
+
 ## What a run leaves
 
-One artifact per row, `walk-row-<row>`, with:
+One artifact per walk, `walk-row-<row>.<PERSON>`, with:
 
 - `result.json`: the row, its person, each step (id, title, route, pass or
   fail, screenshot name and sha256), the failure kind if any, the commit the
@@ -22,7 +30,7 @@ One artifact per row, `walk-row-<row>`, with:
   with `WALK_EVIDENCE_KEY`. Logs and artifacts of a public repository are
   public, so nothing a page showed is uploaded in the clear.
 
-And `walk-summary` with `summary.json`: every row's outcome in one file. The
+And `walk-summary` with `summary.json`: every walk's outcome in one file. The
 run's summary page shows the same as a table.
 
 To open a sealed file, pass the key in the environment straight from the
@@ -47,9 +55,10 @@ WALK_EVIDENCE_KEY="$(op read 'op://<vault>/<item>/password')" node walks/open-ev
 
 ## Adding a row
 
-1. Add the row to `rows.json`: `row` (the Build Plan id), `person`, `title`,
-   and `evidence` (true for a Build Plan row).
-2. Add `rows/<row>.spec.js`:
+1. Add the walk to `rows.json`: `row` (the Build Plan id), `person`, `leg`
+   when the row has several people (`"1 of 3"`), `title`, and `evidence`
+   (true for a Build Plan row).
+2. Add `rows/<row>.<PERSON>.spec.js`:
 
    ```js
    const { walk } = require('../lib/walk');
@@ -76,7 +85,7 @@ Signed-out rows need no secrets:
 cd walks
 npm ci --ignore-scripts
 npx playwright install --only-shell chromium
-npx playwright test --config playwright.config.js rows/SELFTEST-SIGN-IN-PAGE.spec.js
+npx playwright test --config playwright.config.js rows/SELFTEST-SIGN-IN-PAGE.SIGNED_OUT.spec.js
 ```
 
 A signed-in row reads `WALK_PERSON`, `WALK_EMAIL` and `WALK_PASSWORD` from the

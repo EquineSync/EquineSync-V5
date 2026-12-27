@@ -84,7 +84,7 @@ function workflowContext() {
 
 class Recorder {
   constructor(entry) {
-    this.dir = path.join(RESULTS, entry.row);
+    this.dir = path.join(RESULTS, entry.run);
     fs.rmSync(this.dir, { recursive: true, force: true });
     fs.mkdirSync(path.join(this.dir, 'screenshots'), { recursive: true });
     fs.mkdirSync(path.join(this.dir, 'private'), { recursive: true });
@@ -92,8 +92,10 @@ class Recorder {
     this.blocked = new Set();
     this.result = {
       schema: SCHEMA,
+      run: entry.run,
       row: entry.row,
       person: entry.person,
+      leg: entry.leg || null,
       title: entry.title,
       evidence: entry.evidence,
       outcome: 'running',
@@ -128,7 +130,7 @@ class Recorder {
 
   async screenshot(entry) {
     if (!this.page || this.page.isClosed()) return;
-    const name = `${this.result.row}__${String(entry.n).padStart(2, '0')}__${entry.id}.png`;
+    const name = `${this.result.run}__${String(entry.n).padStart(2, '0')}__${entry.id}.png`;
     const file = path.join(this.dir, 'screenshots', name);
     try {
       await this.page.screenshot({ path: file, fullPage: true, timeout: 15_000 });
@@ -143,7 +145,7 @@ class Recorder {
   // depend on it, and a row passes only when every step it ran passed.
   async step(id, title, fn) {
     if (!STEP_ID.test(id)) throw new Error(`step id ${JSON.stringify(id)} must be short letters, digits, dots or dashes`);
-    if (this.result.steps.some((s) => s.id === id)) throw new Error(`step id ${id} is used twice in ${this.result.row}`);
+    if (this.result.steps.some((s) => s.id === id)) throw new Error(`step id ${id} is used twice in ${this.result.run}`);
     const entry = {
       n: this.result.steps.length + 1, id, title, outcome: 'running',
       started_at: new Date().toISOString(), duration_ms: null, path: null,
@@ -240,16 +242,14 @@ async function signIn(page, person, recorder) {
 
 // walk({ row, person }, async ({ page, step, expect }) => { ... })
 //
-// The row and person must match rows.json. A signed-in row signs in first, as
-// its own step; the body then runs its checks with step(id, title, fn).
+// The row and person must be an entry in rows.json. A signed-in walk signs in
+// first, as its own step; the body then runs its checks with
+// step(id, title, fn).
 function walk(meta, body) {
-  const entry = registryEntry(meta.row);
-  if (entry.person !== meta.person) {
-    throw new Error(`${meta.row}: rows.json says ${entry.person}, the spec says ${meta.person}`);
-  }
+  const entry = registryEntry(meta.row, meta.person);
   let recorder = null;
 
-  test(entry.row, async ({ page, context, request }) => {
+  test(entry.run, async ({ page, context, request }) => {
     recorder = new Recorder(entry);
     recorder.page = page;
     await guardContext(context, (host) => recorder.onBlocked(host));
