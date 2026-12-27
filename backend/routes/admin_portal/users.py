@@ -558,6 +558,15 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
                 )
             except Exception:
                 logger.exception("admin.user.suspend: refresh-token revoke failed")
+            # FF-39-R012: and every device's push, as sign out everywhere does. Phone dispatch already skips an
+            # account that is not current, so while suspended nothing is sent either way; this keeps the tokens
+            # from receiving again after a reactivation until someone signs in on that device, which registers it
+            # again. Best-effort like the refresh tokens: a failure is logged and does not fail the suspension.
+            try:
+                from core.lost_device import end_push
+                await end_push(db, user_id, "account_suspended")
+            except Exception:
+                logger.exception("admin.user.suspend: device push tokens not turned off")
 
         # P01-E (D-08): a critical user-state action, fail-closed.
         return await _status_change(user_id=user_id, action="suspend", actor=user, request=request,
