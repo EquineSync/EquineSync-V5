@@ -9,7 +9,9 @@
 
 export const STEAD_FLAG = "REACT_APP_ENABLE_STEAD";
 
-export const STEAD_SURFACES = Object.freeze(["onboarding_completion", "dashboard_empty_state"]);
+// "chat_button": the face on the in-app AI assistant's chat button (components/assistant/ChatButton.jsx), where
+// the button carries the label and the action and the face stays decorative; refused, the button shows its label.
+export const STEAD_SURFACES = Object.freeze(["onboarding_completion", "dashboard_empty_state", "chat_button"]);
 
 // Route prefixes Stead may never render on (the hard constraints: medication,
 // injury or incident, safeguarding or minor or guardian, payment approval,

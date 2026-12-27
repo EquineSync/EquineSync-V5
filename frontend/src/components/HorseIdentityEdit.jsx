@@ -170,7 +170,7 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
   return (
     <section className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-4" data-testid="horse-identity-edit">
       <div>
-        <h2 className="font-display text-2xl">Horse details</h2>
+        <h2 className="font-display text-2xl">Horse Details</h2>
         {data.acting === "management_for_no_owner"
           ? <p className="text-sm text-equine-inkMuted" data-testid="identity-acting-note">No owner is on file, so the barn can change these until one is set. The horse's history says so.</p>
           : canEdit ? <p className="text-sm text-equine-inkMuted">Your changes save straight away and stay in the horse's history.</p>
@@ -178,7 +178,7 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
         {data.decides_for_owner && <p className="text-sm text-equine-inkMuted" data-testid="identity-decides-for-owner">The owner on file can't be reached in EquineSync, so you decide others' requests about this horse until they can.</p>}
       </div>
       {data.requests?.length > 0 && <div className="space-y-2" data-testid="identity-requests">
-        <h3 className="font-medium">{canEdit || data.decides_for_owner ? "Waiting for you" : "Waiting for a decision"}</h3>
+        <h3 className="font-medium">{canEdit || data.decides_for_owner ? "Waiting for You" : "Waiting for a Decision"}</h3>
         <ul className="space-y-3 text-sm">
           {data.requests.map((row) => (
             <li key={row.id} className="border border-equine-hairline rounded-lg p-3" data-testid={`identity-request-${row.id}`}>
@@ -189,7 +189,7 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
                 <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act(row, "decline")} data-testid={`identity-decline-${row.id}`}>Decline</button>
               </div>}
               {row.last_reminded_at && <p className="text-equine-inkMuted" data-testid={`identity-reminded-${row.id}`}>The owner was reminded {fmtDate(row.last_reminded_at)}.</p>}
-              {row.can_remind && <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={() => remind(row)} data-testid={`identity-remind-${row.id}`}>Remind the owner</button>}
+              {row.can_remind && <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={() => remind(row)} data-testid={`identity-remind-${row.id}`}>Remind the Owner</button>}
               {row.requester_user_id === user?.id && <NotNotified row={row} onRetry={retry} busy={busy} />}
               {!canEdit && row.requester_user_id === user?.id && <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={() => act(row, "withdraw")} data-testid={`identity-withdraw-${row.id}`}>Withdraw</button>}
             </li>
@@ -197,7 +197,7 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
         </ul>
       </div>}
       {(data.closed_requests?.length > 0 || canAsk) && <div className="space-y-2" data-testid="identity-change-requests">
-        <h3 className="font-medium">Change requests</h3>
+        <h3 className="font-medium">Change Requests</h3>
         {data.closed_requests?.length > 0
           ? <ul className="space-y-3">{data.closed_requests.map((row) => <IdentityRequestReceipt key={row.id} row={row}>
             {/* FF-06-R007: apart from the decision, whether the person who asked was told it, for whoever may try again. */}
@@ -205,11 +205,11 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
               <p>{row.requester_name || "The person who asked"} {row.outcome_notice?.state === "sending" ? "may not have been told" : "hasn't been told"} how this ended.{" "}
                 {OUTCOME_NOT_TOLD[row.outcome_notice?.state === "sending" ? "sending" : row.outcome_notice?.reason] || OUTCOME_NOT_TOLD.delivery_failed}</p>
               <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => tellAgain(row)}
-                data-testid={`identity-outcome-retry-${row.id}`}>Tell them again</button>
+                data-testid={`identity-outcome-retry-${row.id}`}>Tell Them Again</button>
             </div>}
           </IdentityRequestReceipt>)}</ul>
           : <p className="text-sm text-equine-inkMuted">No decided requests yet.</p>}
-        {canAsk && <a href="/my-requests" className="text-sm underline" data-testid="identity-my-requests-link">All my requests</a>}
+        {canAsk && <a href="/my-requests" className="text-sm underline" data-testid="identity-my-requests-link">All My Requests</a>}
       </div>}
       <form onSubmit={save} onChange={() => { editing.current = true; operation.current = null; }} className="space-y-3">
         <div className="grid sm:grid-cols-2 gap-3">
@@ -253,10 +253,10 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
           </ul>
           <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={takeTheirs} data-testid="identity-use-theirs">Use Theirs</button>
         </div>}
-        <button type="submit" className="btn-secondary min-h-11" disabled={!dirty || busy} data-testid="identity-save">{busy ? "Saving…" : canEdit ? "Save Changes" : "Send to the owner"}</button>
+        <button type="submit" className="btn-secondary min-h-11" disabled={!dirty || busy} data-testid="identity-save">{busy ? "Saving…" : canEdit ? "Save Changes" : "Send to the Owner"}</button>
       </form>
       {data.acting === "owner" && data.notes?.length > 0 && <div data-testid="identity-notes">
-        <h3 className="font-medium">Passport notes</h3>
+        <h3 className="font-medium">Passport Notes</h3>
         <ul className="space-y-2 text-sm">
           {data.notes.map((row) => <li key={row.id}>{fmtDate(row.created_at)}: {row.note}</li>)}
         </ul>

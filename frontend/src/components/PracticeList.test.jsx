@@ -317,7 +317,7 @@ test("a photo report refused with 404 says where an outstanding photo consent ca
     fireEvent.click(screen.getByRole("checkbox", { name: /share this photo with Dana/ }));
     save();
     expect(await screen.findByText(/Private review is unavailable/))
-      .toHaveTextContent("reopen My Lessons or Settings → Your data");
+      .toHaveTextContent("reopen My Lessons or Settings → Your Data");
     expect(api.delete).not.toHaveBeenCalled();
   } finally {
     if (descriptor) Object.defineProperty(globalThis, "crypto", descriptor);

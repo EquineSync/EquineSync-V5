@@ -979,6 +979,16 @@ class TaskEngine:
         if not task:
             raise HTTPException(404, "Task not found")
 
+        from core import care_hay_fed   # FF-08-R003: one feeding a day, when one off the plan is recorded all the same
+
+        async def _put_right(row):
+            # The feeding as it is stored once its day is right, whoever put it so: this request, its first try or
+            # another person's meanwhile. Any other task is answered as it is here.
+            if not care_hay_fed.change.follows(row):
+                return row
+            await care_hay_fed.settle(self, row, actor_id=user["id"])
+            return await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
+                                                {"_id": 0}) or row
         # Idempotency: same (task_id, client_completion_id) — return existing.
         existing = await self.db.task_completions.find_one(
             {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
@@ -995,7 +1005,7 @@ class TaskEngine:
             task = await self._finish_resent_completion(task, existing, tenant_id, barn_id)
             from core import care_dose_outcomes  # C58: a replay tells whoever its first attempt missed
             await care_dose_outcomes.after_record(self.db, task, existing, user)
-            return {"task": task, "completion": existing, "deduped": True}
+            return {"task": await _put_right(task), "completion": existing, "deduped": True}
 
         self._require_finite_cost(task, body)
 
@@ -1034,7 +1044,7 @@ class TaskEngine:
             finished = await self._finish_resent_completion(task, existing, tenant_id, barn_id)
             # C58: as a resend found by the lookup does, it tells whoever its first attempt missed, and no one twice.
             await care_dose_outcomes.after_record(self.db, task, existing, user)
-            return {"task": finished, "completion": existing, "deduped": True}
+            return {"task": await _put_right(finished), "completion": existing, "deduped": True}
 
         async def _as_duplicate(canonical_row):
             # G-134: the record this one duplicates may have stopped before its status or event. Finish them first,
@@ -1055,7 +1065,7 @@ class TaskEngine:
             completion.pop("_id", None)
             await self._append_duplicate_note(canonical_row, body, user)
             await care_dose_outcomes.after_record(self.db, task, completion, user)   # a second dose is still an error
-            return {"task": task, "completion": canonical_row, "deduped": False,
+            return {"task": await _put_right(task), "completion": canonical_row, "deduped": False,
                     "duplicate_note_appended": True}
 
         # Concurrency: a different completion already canonicalized this task.
@@ -1134,6 +1144,7 @@ class TaskEngine:
                 {"$set": {f"payload_snapshot.{key}": value for key, value in side_effects.items()}})
         if not stays_open:  # C58: a medication error tells management, the owner side and a vet with a grant
             await care_dose_outcomes.after_record(self.db, task, completion, user)
+        task = await _put_right(task)
         try:
             res = self._track(f"task.{body.outcome}", {"task_id": task_id, "category": task.get("category")}, user["id"])
             # _track may be sync or async depending on how the engine was wired.
@@ -1158,7 +1169,8 @@ class TaskEngine:
     async def void_completion(self, task_id: str, reason: str, user: dict,
                               tenant_id: str = DEFAULT_TENANT_ID, *, client_void_id=None, expected_completion_id=None) -> dict:
         barn_id = resolve_barn_id(user)
-        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"category": 1})
+        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {
+            "category": 1, "id": 1, "barn_id": 1, "care_instruction_binding_id": 1})
         if (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import void
             return await void(self, task_id, reason or "voided", user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
@@ -1181,11 +1193,16 @@ class TaskEngine:
         canonical = await self.db.task_completions.find_one(
             {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0},
         )
+        from core import care_hay_fed   # FF-08-R003: what a record off the plan stood down is work again without it
         if not canonical:
             # Nothing closed the task; a partial recorded by mistake can still be voided.
             canonical = await self.db.task_completions.find_one(
                 {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0},
             )
+            # Unless a first try withdrew a hay feeding's record and stopped on the way: that one is finished here.
+            finished = await care_hay_fed.settle(self, category_row or {}, actor_id=user["id"])
+            if finished and expected in (None, finished):   # G-102: only the record this one names
+                return {"ok": True, "voided_completion_id": finished}
         if not canonical:
             raise HTTPException(404, "No active completion to void")
         if expected and expected != canonical["id"]:
@@ -1227,28 +1244,55 @@ class TaskEngine:
 
     async def _settle_after_void(self, task_id: str, withdrawn_id: str, reason: str, user: dict, tenant_id: str,
                                  barn_id: str, *, resend: bool = False) -> None:
-        """After a void, the task's status from what still stands, then the void's event, written once (G-102)."""
-        from core import care_task_outcomes
+        """After a void, the task's status from what still stands, then the void's event, written once (G-102).
+
+        A task that still carries its plan's deletion stamp (G-092), and that this would give a live status, is
+        cancelled under that stamp instead, as the deletion cancels one a void reopened before it, and the missed-care
+        sweep owes it only if its window had closed by the stamp's moment (G-129). A hay feeding's (FF-08-R003) is
+        finished by core/care_hay_fed.settle: its status and its day's other feedings, then the event."""
+        from core import care_hay_fed, care_task_outcomes
+        from core.care_hay_change import as_read, settled
+        from core.care_lifecycle import PLAN_DELETED_FIELD
         live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
         task = await self.db.tasks.find_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
         if not task:
             return
         # revert task status to overdue/due based on time. A resend never reopens a task closed again since, nor one
-        # its plan's deletion cancelled since (G-092): the first attempt left it as it was before the void, or reopened.
+        # its plan's deletion cancelled since (G-092): the first attempt left it as it was before the void, reopened it,
+        # or cancelled it, under its plan's deletion stamp (G-129) or as a hay feeding off the plan
+        # (care_hay_change.settled).
         if not (resend and await self.db.task_completions.find_one(
                 {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0, "id": 1})):
             new_status = self._derive_status({**task, "status": "scheduled"})
             if await self.db.task_completions.find_one(
                     {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
                 new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
-            moved = await self.db.tasks.update_one(
-                {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
-                 **({"status": {"$ne": "cancelled"}} if resend else {})},
-                {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
-            )
-            if moved.matched_count:
-                task["status"] = new_status
+            new_status = settled(task, new_status)   # a hay feeding taken off the plan is off it again
+            scope = {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id, **as_read(task)}
+            # Both writes miss when a revival of the plan clears the stamp between them; on a resend once the task is
+            # cancelled with no stamp, which nothing here changes; and when a hay feeding is no longer on or off the
+            # plan as it was read (care_hay_fed.settle below goes by what is stored). When both miss, they run once
+            # more, in order: in the first case the task then reopens, or is cancelled if a deletion has stamped it
+            # since, so it is not left closed with its record withdrawn. Two such changes inside one void are not
+            # covered (G-132).
+            for _round in range(2):
+                moved = await self.db.tasks.update_one(
+                    {**scope, PLAN_DELETED_FIELD: {"$exists": False},
+                     **({"status": {"$ne": "cancelled"}} if resend else {})},
+                    {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
+                )
+                if moved.matched_count:
+                    task["status"] = new_status
+                    break
+                if (await self.db.tasks.update_one(   # its plan was deleted before this write, or while it ran
+                        {**scope, PLAN_DELETED_FIELD: {"$exists": True}},
+                        {"$set": {"status": "cancelled", "updated_at": iso(now_utc())}})).matched_count:
+                    task["status"] = "cancelled"
+                    break
+        if care_hay_fed.change.follows(task):
+            await care_hay_fed.settle(self, task, actor_id=user["id"])
+            return
         await self._emit_once(
             tenant_id=tenant_id,
             event_type="task.voided",
@@ -1404,6 +1448,11 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             if not now_row:
                 raise HTTPException(404, "Template not found")
             raise _ended_double(now_row.get("duplicate_of"))
+        if body.active:
+            # G-129: this edit leaves the plan running, so every instance not cancelled loses its delete stamp, even when
+            # the plan read as running above and a deletion landed between that read and the write.
+            from core.care_lifecycle import clear_plan_deleted_stamp
+            await clear_plan_deleted_stamp(db, tenant_id=DEFAULT_TENANT_ID, barn_id=barn_id, template_id=tpl_id)
         # Re-materialize future, untouched occurrences.
         # Delete future scheduled (not yet started) tasks; preserve any that
         # are in_progress/completed/skipped/cancelled or have a completion.
@@ -1448,8 +1497,23 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # sweep checks it at the same window end plus grace as a live one, and records it as missed only if no closing
         # record has landed (core.care_lifecycle._owed). A turnout one is never checked, since turnout refuses a
         # record on a cancelled task.
+        # G-129: first, every instance not cancelled and not yet stamped takes the stamp, with its status unchanged. A
+        # closed one stays closed, so a void of its record later ends it as this ends a live one
+        # (TaskEngine._settle_after_void), unless the plan is brought back first. Not yet a turnout one, whose void
+        # reopens it (core.turnout_recording.void); and a correction of a record to partial, where
+        # core.care_task_outcomes.correct allows one, can reopen the task too (_settle_status there): G-130. One a
+        # record closes between these two writes is stamped already. A repeated delete moves no closed one's stamp; the
+        # cancel below stamps each live one with its own moment. Only the stamp is written: a closed task's updated_at
+        # reads as the day it was recorded (core.care_instruction_reviews._worked). One already cancelled is not stamped
+        # here, so the sweep's rule for a cancelled task matches it only if an earlier deletion of this plan stamped it
+        # (core.care_lifecycle._owed).
         from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
         stamp = iso(now_utc())
+        await db.tasks.update_many(
+            {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
+             "status": {"$ne": "cancelled"}, PLAN_DELETED_FIELD: {"$exists": False}},
+            {"$set": {PLAN_DELETED_FIELD: stamp}},
+        )
         await db.tasks.update_many(
             {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
              "status": {"$in": LIVE_TASK_STATUSES}},

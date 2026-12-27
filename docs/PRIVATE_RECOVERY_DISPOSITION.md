@@ -19,7 +19,7 @@ Founder-only `/admin/retention/recovery/rewrap` can preview or apply compare-and
 
 ## Author review, restoration and reconnect receipts
 
-Account → Private drafts exposes a paginated catalogue for the current author and facility. Every row is reauthorized; unavailable contexts are withheld. An explicit per-draft export decrypts only that author's currently permitted input and includes no recovery keys. This is not the separate post-account-closure export path.
+Account → Private Drafts exposes a paginated catalogue for the current author and facility. Every row is reauthorized; unavailable contexts are withheld. An explicit per-draft export decrypts only that author's currently permitted input and includes no recovery keys. This is not the separate post-account-closure export path.
 
 Explicitly discarded drafts can be restored within the existing 30-day window after fresh review. Restoration uses the exact discarded revision, retains its ciphertext and wrapped key, and cannot overwrite a newer active draft for that editor. A successful restoration is private input only; it does not send, approve, charge, accept terms, or apply an AI suggestion. Expired drafts remain retained pending coordinated disposition.
 

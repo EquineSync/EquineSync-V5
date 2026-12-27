@@ -77,7 +77,7 @@ export default function PayrollRulesCard() {
 
   return (
     <Card hover={false} className="mb-6" data-testid="payroll-rules">
-      <div className="label-eyebrow-muted mb-3">Pay rules and overtime</div>
+      <div className="label-eyebrow-muted mb-3">Pay Rules and Overtime</div>
       <div className="flex flex-wrap gap-2 items-end mb-3">
         {/* The date first: choosing it shows the rules in force then, which the fields that follow change. */}
         {caps.can_set && <>

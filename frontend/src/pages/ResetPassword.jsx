@@ -66,7 +66,7 @@ export default function ResetPassword() {
           {status === "success" ? (
             <div className="text-center" data-testid="reset-success">
               <CheckCircle2 className="mx-auto mb-4 text-equine-ink" size={40} />
-              <h1 className="es-page-title text-equine-ink mb-3">Password updated</h1>
+              <h1 className="es-page-title text-equine-ink mb-3">Password Updated</h1>
               <p className="text-[15px] mb-8 text-equine-inkMuted">
                 Your password has been changed and all existing sessions were signed out. You can now sign in with your new password.
               </p>
@@ -75,13 +75,13 @@ export default function ResetPassword() {
                 data-testid="reset-goto-login"
                 className={`${BUTTON_PRIMARY} w-full py-3 text-[15px] disabled:opacity-60`}
               >
-                Go to sign in
+                Go to Sign In
               </button>
             </div>
           ) : (
             <>
-              <div className="label-eyebrow mb-3">Password reset</div>
-              <h1 className="es-page-title text-equine-ink mb-2">Set a new password</h1>
+              <div className="label-eyebrow mb-3">Password Reset</div>
+              <h1 className="es-page-title text-equine-ink mb-2">Set a New Password</h1>
               <p className="text-[15px] mb-7 text-equine-inkMuted">Choose a strong password for your EquineSync account.</p>
 
               <form onSubmit={submit} className="space-y-5" data-testid="reset-form">
@@ -114,7 +114,7 @@ export default function ResetPassword() {
                   type="submit" disabled={submitting || status === "unknown"} data-testid="reset-submit"
                   className={`${BUTTON_PRIMARY} w-full py-3 text-[15px] disabled:opacity-60`}
                 >
-                  <ShieldCheck size={16} /> {submitting ? "Updating…" : "Update password"}
+                  <ShieldCheck size={16} /> {submitting ? "Updating…" : "Update Password"}
                 </button>
               </form>
 
@@ -123,7 +123,7 @@ export default function ResetPassword() {
                 data-testid="reset-back-login"
                 className="mt-6 w-full text-center text-[15px] text-equine-ink hover:underline underline-offset-4"
               >
-                Back to sign in
+                Back to Sign In
               </button>
             </>
           )}
