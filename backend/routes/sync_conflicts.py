@@ -109,6 +109,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "schedule_conflict_state": "override_accepted",
             "written_from_sync_conflict_id": conflict["id"],
         }
+        # C56, checked again now the dose is recorded: for the person who queued it (core/medication_givers).
+        from core import medication_givers
+        giver_check = await medication_givers.check_at_recording(
+            db, {"id": inc.get("medication_id"), "barn_id": conflict["barn_id"], "horse_id": doc["horse_id"]},
+            doc["completed_by"])
+        if giver_check:
+            doc["giver_check"] = giver_check
         await db.medication_logs.insert_one(doc)
         return log_id
 

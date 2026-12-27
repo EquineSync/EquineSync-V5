@@ -8,7 +8,8 @@ import { Card } from "./Primitives";
 // Founder C54 (3 Nov 2026): a medication order is quick to enter (medicine, dose, how often, route, times) and nothing
 // is filled in for the person: route and times stay empty unless typed. Offered only where the server says this person
 // may enter an order for this horse (GET /care/order-entry, decided as the write decides it; 404 while
-// CARE_ORDER_QUICK_ENTRY_ENABLED is off, and then nothing shows). Who may give the medicine comes with C56.
+// CARE_ORDER_QUICK_ENTRY_ENABLED is off, and then nothing shows). Who may give the medicine (C56; the probe lists the
+// people who may be named while CARE_ORDER_GIVERS_ENABLED is on) is chosen by the person: nobody is ticked for them.
 export const ORDER_ENTRY = "/care/order-entry";
 // FF-10-R010 PR 1 (CARE_ORDER_OPERATIONS_ENABLED; the probe answers operations: true): every save carries a request id,
 // kept in this form's private draft before it is sent, so a retry or a reload sends the same order again and the server
@@ -33,6 +34,8 @@ const ACCOUNT_NOT_UPDATED = "Your account couldn't be updated, so another device
 // What the account keeps of a save that is let go: an empty form, so no device restores the order as new input whose
 // Save would make a second order if the first was made (the independent review of the follow-up).
 const LET_GO = { form: { name: "", dosage: "", frequency: "", route: "", times: [] }, submission: null };
+// A person on the list whose account has no name (core/medication_givers.offered).
+const NO_NAME = "No name on file";
 // A save's outcome stands when this device couldn't clear its draft: the draft may open again, and sending its save
 // again answers with the order already made (CodeRabbit on #2056).
 const NOT_CLEARED = "Its private draft couldn't be cleared on this device, so it may open again; saving it again won't make a second order.";
@@ -53,6 +56,8 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
   const [frequency, setFrequency] = useState("");
   const [route, setRoute] = useState("");
   const [times, setTimes] = useState([]);
+  const offered = Array.isArray(answer.givers) ? answer.givers.filter((p) => typeof p?.id === "string") : [];
+  const [givers, setGivers] = useState([]);   // C56: who may give it, as ids; none until the person ticks someone
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState(null);
   const [touched, setTouched] = useState(false);   // what is missing is said once the person has started, not on open
@@ -75,7 +80,8 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     else if (refocus.current) { refocus.current = false; stopButton.current?.focus(); }
   }, [stopping]);
   const gate = useRef(false);   // one save at a time, from the first press: keeping the draft is awaited before sending
-  const form = { name, dosage, frequency, route, times };
+  // Who may give it is kept only where people are offered: elsewhere the draft is as it was.
+  const form = { name, dosage, frequency, route, times, ...(offered.length ? { givers } : {}) };
   const recovery = useProtectedDraft({ adapter: ORDER_DRAFT, subjectId: horseId, enabled: operations,
     value: lettingGo ? LET_GO : { form, submission }, label: "Medication order",
     onRestore: (value) => {
@@ -83,6 +89,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       const text = (field) => (typeof field === "string" ? field : "");   // a value that isn't text opens empty
       setName(text(kept.name)); setDosage(text(kept.dosage)); setFrequency(text(kept.frequency)); setRoute(text(kept.route));
       setTimes(Array.isArray(kept.times) ? kept.times.filter((t) => typeof t === "string") : []);
+      setGivers(Array.isArray(kept.givers) ? kept.givers.filter((g) => typeof g === "string") : []);
       hold(value?.submission || null);   // another copy of the draft: its own save, and no choice made for another
       setStopping(false);
       setRefused(null);
@@ -90,7 +97,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     },
     onSubmit: () => send(),
     onDiscard: () => {
-      setName(""); setDosage(""); setFrequency(""); setRoute(""); setTimes([]); hold(null);
+      setName(""); setDosage(""); setFrequency(""); setRoute(""); setTimes([]); setGivers([]); hold(null);
       setStopping(false);
     } });
   const matcher = amountMatcher(answer.dosage_pattern);
@@ -99,7 +106,10 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     : !frequency.trim() ? "Say how often it is given."
     : times.some((t) => !t) ? "Enter each time, or remove it."
     : null;
-  const order = () => ({ name: name.trim(), dosage: dosage.trim(), frequency: frequency.trim(), route: route.trim() || null, times });
+  // Only the people still offered are sent: a draft kept from before may name someone no longer on the list.
+  const chosen = givers.filter((id) => offered.some((p) => p.id === id));
+  const order = () => ({ name: name.trim(), dosage: dosage.trim(), frequency: frequency.trim(), route: route.trim() || null, times,
+    ...(chosen.length ? { givers: chosen } : {}) });
   const waiting = operations && submission;   // an unconfirmed save is sent again exactly as it was
   // The move's choices answer one request: an answer that lands after another copy of the draft was chosen offers none.
   const movedNow = waiting && moved && moved.requestId === submission.request_id ? moved : null;
@@ -222,6 +232,19 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
         <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy || Boolean(waiting)}
           onClick={() => { setTouched(true); setTimes((all) => [...all, ""]); }}>Add a time</button>
       </fieldset>
+      {offered.length > 0 && (
+        <fieldset className="space-y-1.5" data-testid="med-order-givers">
+          <legend className="text-sm text-equine-ink">Who may give it (optional)</legend>
+          {offered.map((person) => (
+            <label key={person.id} className="flex items-center gap-2 text-sm text-equine-ink min-h-11">
+              <input type="checkbox" checked={givers.includes(person.id)} disabled={busy || Boolean(waiting)}
+                onChange={(e) => setGivers((all) => (e.target.checked ? [...all.filter((id) => id !== person.id), person.id]
+                  : all.filter((id) => id !== person.id)))} />
+              <span>{person.name || NO_NAME}{person.role ? `, ${person.role}` : ""}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
       {/* Always in the page, so a screen reader announces each change of what is missing. */}
       <p role="status" className="text-sm text-equine-clay">{touched && problem && !waiting ? problem : ""}</p>
       {refused && <p role="alert" className="text-sm text-equine-clay">{refused}</p>}

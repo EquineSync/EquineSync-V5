@@ -32,6 +32,7 @@ from core.authorship import authors_for_the_owner_side
 from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
 from core import clinical_correction_requests, clinical_corrections, dose_corrections, medication_orders, vet_records
 from core.medication_orders import MedicationIn  # moved to the one order path; kept importable here
+from core import medication_givers
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, care_task_outcomes, health_module_fence, rider_access
 from core.care_task_outcomes import MED_OCCURRENCE_FIELD
@@ -667,10 +668,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.post("/medications")
     async def create_med(body: medication_orders.MedicationOrderIn, user=Depends(get_current_user)):
         # The one order path (core/medication_orders.py); an accepted provider recommendation uses it too (20b).
-        # request_id: FF-10-R010's retry, read there only while CARE_ORDER_OPERATIONS_ENABLED is on.
+        # request_id: FF-10-R010's retry, read there only while CARE_ORDER_OPERATIONS_ENABLED is on; givers: C56's, read
+        # there only while CARE_ORDER_GIVERS_ENABLED is on.
         return await medication_orders.create_medication_order(
-            db, user, horse={"id": body.horse_id}, fields=body.model_dump(exclude={"horse_id", "request_id"}),
-            request_id=body.request_id)
+            db, user, horse={"id": body.horse_id}, fields=body.model_dump(exclude={"horse_id", "request_id", "givers"}),
+            request_id=body.request_id, givers=body.givers)
 
     @router.get("/care/order-entry")
     async def order_entry(horse_id: str, user=Depends(get_current_user)):
@@ -782,6 +784,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["status"] = _validate_med_log_status(doc.get("status"))
         doc.update({"id": new_id(), "horse_id": med.get("horse_id"), "completed_by": user["id"],
                     "completed_at": _iso(_now_utc())})
+        # C56, checked again as the dose is recorded (core/medication_givers; CARE_ORDER_GIVERS_ENABLED).
+        giver_check = await medication_givers.check_at_recording(db, med, user["id"])
+        if giver_check:
+            doc["giver_check"] = giver_check
         if not is_provider_user(user):
             stamp_barn(user, doc)
         if conflict["state"] != "clear":
