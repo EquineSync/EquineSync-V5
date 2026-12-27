@@ -15,12 +15,16 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { privilegedSessionCode, signInAgainText } from "../lib/privilegedSession";
+import { NOT_SENT_OFFLINE, sentOffline, useOnline } from "../lib/onlineRequired";
+import OnlineRequiredNote from "./OnlineRequiredNote";
 
 // What to tell the person when a request failed. A wrong code is only ever a
 // 401 / 422 with the server's own words; no response at all, or a server
 // error, must never be reported as "did not match" (the code may already have
 // been spent on the server side).
 export function failureText(err, wrongCodeFallback) {
+  // FF-03-R008: a press that left with no connection was never sent, so no code was spent.
+  if (sentOffline(err)) return NOT_SENT_OFFLINE;
   if (!err?.response) return "Could not reach the server. If you entered a recovery code it may already have been used; check the recovery-code count before trying another.";
   const status = err.response.status;
   const detail = err.response.data?.detail;
@@ -52,6 +56,8 @@ export default function MfaCard({ className = "", platformRole = false }) {
   const stepUpRun = useRef(0);
   const cancelContinuation = () => { stepUpRun.current += 1; };
   useEffect(() => () => { stepUpRun.current += 1; }, []);
+  // FF-03-R008: every action here needs a connection, so each is turned off, with the reason, while there is none.
+  const online = useOnline();
   // The first load decides whether the card renders at all; a later reload that
   // fails keeps what is on screen (the recovery codes shown once must not vanish).
   const load = useCallback(() => api.get("/auth/mfa").then((r) => setStatus(r.data)).catch(() => {
@@ -159,12 +165,12 @@ export default function MfaCard({ className = "", platformRole = false }) {
           <input value={stepUp.code} onChange={(e) => setStepUp({ ...stepUp, code: e.target.value })} inputMode="numeric" autoComplete="one-time-code"
                  placeholder="Current code or a recovery code" data-testid="mfa-step-up-code" className={input} />
           <div className="flex flex-wrap gap-2">
-            <button type="submit" disabled={!stepUp.code.trim() || busy} data-testid="mfa-step-up-confirm" className="btn-primary disabled:opacity-40">Confirm Code</button>
+            <button type="submit" disabled={!stepUp.code.trim() || busy || !online} data-testid="mfa-step-up-confirm" className="btn-primary disabled:opacity-40">Confirm Code</button>
             <button type="button" onClick={() => { cancelContinuation(); setStepUp(null); }} data-testid="mfa-step-up-cancel" className="btn-secondary">Not Now</button>
           </div>
         </form>
       )}
-      {!status.enabled && !enrol && <button type="button" onClick={() => start("enrol")} disabled={busy} data-testid="mfa-enrol" className="btn-primary mt-4 disabled:opacity-50">Turn On</button>}
+      {!status.enabled && !enrol && <button type="button" onClick={() => start("enrol")} disabled={busy || !online} data-testid="mfa-enrol" className="btn-primary mt-4 disabled:opacity-50">Turn On</button>}
       {enrol && !stepUp && (
         <form onSubmit={confirm} className="mt-4 space-y-3" data-testid="mfa-enrol-form" data-replacing={enrol.replacing ? "true" : "false"}>
           <div className="text-sm text-equine-ink">
@@ -180,21 +186,22 @@ export default function MfaCard({ className = "", platformRole = false }) {
           <div className="font-mono text-[15px] tracking-wider text-equine-ink break-all" data-testid="mfa-secret">{enrol.secret}</div>
           <a href={enrol.otpauth_uri} className="text-sm text-equine-ink underline break-all">Open in an Authenticator App on This Device</a>
           <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" placeholder="6-digit code" data-testid="mfa-confirm-code" className={input} />
-          <div className="flex flex-wrap gap-2"><button type="submit" disabled={code.trim().length < 6 || busy} data-testid="mfa-confirm" className="btn-primary disabled:opacity-40">{enrol.replacing ? "Confirm and Replace" : "Confirm and Turn On"}</button><button type="button" onClick={() => { cancelContinuation(); setEnrol(null); setCode(""); }} data-testid="mfa-enrol-cancel" className="btn-secondary">Cancel</button></div>
+          <div className="flex flex-wrap gap-2"><button type="submit" disabled={code.trim().length < 6 || busy || !online} data-testid="mfa-confirm" className="btn-primary disabled:opacity-40">{enrol.replacing ? "Confirm and Replace" : "Confirm and Turn On"}</button><button type="button" onClick={() => { cancelContinuation(); setEnrol(null); setCode(""); }} data-testid="mfa-enrol-cancel" className="btn-secondary">Cancel</button></div>
         </form>
       )}
       {status.enabled && !enrol && !disabling && !stepUp && (
         <div className="flex flex-wrap gap-2 mt-4">
-          <button type="button" onClick={() => start("replace")} disabled={busy} data-testid="mfa-replace" className="btn-primary disabled:opacity-50">Replace Authenticator</button>
-          <button type="button" onClick={() => { setDisabling(true); setCode(""); setEnded(null); }} data-testid="mfa-disable" className="btn-secondary">Turn Off</button>
+          <button type="button" onClick={() => start("replace")} disabled={busy || !online} data-testid="mfa-replace" className="btn-primary disabled:opacity-50">Replace Authenticator</button>
+          <button type="button" onClick={() => { setDisabling(true); setCode(""); setEnded(null); }} disabled={!online} data-testid="mfa-disable" className="btn-secondary disabled:opacity-50">Turn Off</button>
         </div>
       )}
       {status.enabled && disabling && (
         <form onSubmit={disable} className="mt-4 space-y-3" data-testid="mfa-disable-form">
           <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Current code or a recovery code" data-testid="mfa-disable-code" className={input} />
-          <div className="flex flex-wrap gap-2"><button type="submit" disabled={!code.trim() || busy} data-testid="mfa-disable-confirm" className="btn-primary disabled:opacity-40">Turn Off and End Other Sessions</button><button type="button" onClick={() => setDisabling(false)} className="btn-secondary">Keep It On</button></div>
+          <div className="flex flex-wrap gap-2"><button type="submit" disabled={!code.trim() || busy || !online} data-testid="mfa-disable-confirm" className="btn-primary disabled:opacity-40">Turn Off and End Other Sessions</button><button type="button" onClick={() => setDisabling(false)} className="btn-secondary">Keep It On</button></div>
         </form>
       )}
+      {!online && <OnlineRequiredNote testId="mfa-online-required" className="mt-4" />}
     </Card>
   );
 }

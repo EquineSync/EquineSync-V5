@@ -5,7 +5,9 @@ import { Download, Trash2 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { api, tokens } from "../lib/api";
 import { isNativeShell } from "../lib/nativeShell";
+import { offlineAware, useOnline } from "../lib/onlineRequired";
 import { Card, PageHeader } from "../components/Primitives";
+import OnlineRequiredNote from "../components/OnlineRequiredNote";
 import PracticePhotoConsents from "../components/PracticePhotoConsents";
 import SessionsCard from "../components/SessionsCard";
 
@@ -94,6 +96,8 @@ function DeleteCard() {
   // found), kept above the page's blocked message after the check is read again.
   const [notice, setNotice] = useState(null);
   const busy = useRef(false);
+  // FF-03-R008: deleting needs a connection, so it is turned off, with the reason, while there is none.
+  const online = useOnline();
 
   const load = useCallback(async () => {
     setCheckFailed(false);
@@ -118,7 +122,7 @@ function DeleteCard() {
 
   const remove = async (event) => {
     event.preventDefault();
-    if (busy.current || !ready) return;
+    if (busy.current || !ready || !online) return;
     busy.current = true; setDeleting(true); setError(null);
     try {
       await api.post("/account/delete", { confirm: true, acknowledge_store_subscription: stores.length > 0 && acknowledged });
@@ -133,7 +137,8 @@ function DeleteCard() {
         load();
         return;
       }
-      setError({ code: detailOf(err)?.code, message: messageOf(err, "Your account could not be deleted. Please try again or contact support.") });
+      setError({ code: detailOf(err)?.code,
+                 message: offlineAware(err, messageOf(err, "Your account could not be deleted. Please try again or contact support.")) });
       return;
     }
     // The account is gone and its sessions are revoked: sign out on this device, and clear it here even if the
@@ -190,10 +195,11 @@ function DeleteCard() {
         <input id="your-data-confirm" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off"
           autoCapitalize="characters" autoCorrect="off" spellCheck={false} disabled={deleting}
           data-testid="your-data-confirm" className={`${input} mt-2 max-w-xs`} />
-        <button type="submit" disabled={deleting || !ready} aria-busy={deleting} data-testid="your-data-delete"
+        <button type="submit" disabled={deleting || !ready || !online} aria-busy={deleting} data-testid="your-data-delete"
           className="btn-secondary inline-flex items-center gap-2 mt-4 text-equine-clay border-equine-clay/60 disabled:opacity-50">
           <Trash2 className="w-4 h-4" aria-hidden="true" /> {deleting ? "Deleting…" : "Delete My Account"}
         </button>
+        {!online && <OnlineRequiredNote testId="your-data-delete-online-required" className="mt-3 max-w-xl" />}
       </form>
       {error && (
         <p role="alert" className="mt-4 text-sm text-equine-clay" data-testid="your-data-delete-error">
