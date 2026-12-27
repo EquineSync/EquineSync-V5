@@ -488,27 +488,55 @@ async def _feed_context(db, user, rows, settings) -> ImportContext:
     return ctx
 
 
+# FF-05-R002-A (words approved 27 Dec, card Q28 A4 and A5): a named feed with a blank amount imports with its amount
+# not set, never as 0, and the preview says so; an amount given must be more than 0.
+FEED_AMOUNTS = (("hay", "Hay"), ("grain", "Grain"))
+
+
+def _feed_amounts(row: Dict[str, str]) -> Tuple[Dict[str, Optional[float]], List[str], List[str]]:
+    """Each amount as stored (None when blank), the refusals and the notes for the preview. A cell that is not a
+    number above 0 is refused, an unreadable one too: "more than 0, or blank" is what it must be."""
+    from core.feed_schedule import set_amount
+
+    amounts: Dict[str, Optional[float]] = {}
+    refusals: List[str] = []
+    notes: List[str] = []
+    for kind, label in FEED_AMOUNTS:
+        cell = str(row.get(f"{kind}_lbs") or "").strip()
+        amount = set_amount(_maybe_float(cell)) if cell else None
+        if cell and amount is None:
+            refusals.append(f"{label} amount must be more than 0, or blank if not known.")
+        elif not cell and (row.get(f"{kind}_type") or "").strip():
+            notes.append(f"{label} type is given but its amount is blank. "
+                         "The meal will say “amount not set” until a barn manager adds it.")
+        amounts[f"{kind}_lbs"] = amount
+    return amounts, refusals, notes
+
+
 def _build_feed_template(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     meal = (row.get("meal") or "").lower()
     if not meal:
         return RowResult(STATUS_ERROR, [MISSING_IDENTITY])
     if meal not in FEED_MEALS:
         return RowResult(STATUS_ERROR, [f"Meal {meal!r} must be one of: {', '.join(FEED_MEALS)}."])
+    amounts, refusals, notes = _feed_amounts(row)
+    if refusals:
+        return RowResult(STATUS_ERROR, refusals)
     doc = {
         "id": ctx.settings["new_id"](),
         "barn_id": ctx.barn_id,
         "meal": meal,
         "hay_type": row.get("hay_type") or None,
-        "hay_lbs": _maybe_float(row.get("hay_lbs")) or 0,
+        "hay_lbs": amounts["hay_lbs"],
         "grain_type": row.get("grain_type") or None,
-        "grain_lbs": _maybe_float(row.get("grain_lbs")) or 0,
+        "grain_lbs": amounts["grain_lbs"],
         "supplements": row.get("supplements") or None,
         "med_timing": row.get("med_timing") or None,
         "instructions": row.get("instructions") or None,
         "created_at": _now_iso(),
     }
     key = _key(meal, doc["hay_type"] or "", doc["grain_type"] or "")
-    return _result(STATUS_READY, doc, [], key, f"{meal} template", ctx)
+    return _result(STATUS_READY, doc, notes, key, f"{meal} template", ctx)
 
 
 # ---------------------------------------------------------------- inventory and supplies
