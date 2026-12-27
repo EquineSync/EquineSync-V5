@@ -301,12 +301,12 @@ def horse_words(horse_name):
 # by the marker) keeps its finding, without the highlight. So does a span that names nothing but what the server sent
 # (a selected source, a field recorded on that source, whole-number offsets) and only points at the wrong place
 # (G-171): a source the finding does not cite, a field that is not text, or offsets that are empty, backwards, outside
-# the text or longer than SPAN_LONGEST. A span that names anything else (a string or other value that is not a
-# selected source's id or a field recorded on the source it names, offsets that are not whole numbers) or has the
-# wrong shape still drops its finding. Each drop has a
-# rule's name (answer_keys, item_ids, finding_kind, span_bounds and the rest, below), and each run logs one line with
-# how many were dropped and by which rule, each highlight dropped from a kept finding counted under its rule too, and
-# no text from the answer (lead, #1700, 28 Nov 17:40Z). The screen labels a span's field from its own table.
+# the text or longer than SPAN_LONGEST. A span that names anything else still drops its finding: a source_id that is
+# not a selected source's id, a field of any type not recorded on the source it names, or offsets that are not whole
+# numbers; so does a span of the wrong shape. Each drop has a rule's name (answer_keys, item_ids, finding_kind,
+# span_bounds and the rest, below), and each run logs one line with how many were dropped and by which rule, each
+# highlight dropped from a kept finding counted under its rule too, and no text from the answer (lead, #1700, 28 Nov
+# 17:40Z). The screen labels a span's field from its own table.
 KINDS = ('conflict', 'unclear', 'missing_detail')
 _IDS_FOR_KIND = {'conflict': 2, 'unclear': 1, 'missing_detail': 1}
 _ANSWER_KEYS = frozenset({'items', 'findings'})
