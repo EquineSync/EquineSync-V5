@@ -1,0 +1,437 @@
+{
+ "head": "d4c31ff18403f844da19cd903d11ab900199dab9",
+ "tests": {
+  "t01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_a_void_after_its_plans_deletion_cancels_the_closed_task_under_its_stamp[done]"
+  },
+  "t02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_a_void_after_its_plans_deletion_cancels_the_closed_task_under_its_stamp[skipped]"
+  },
+  "t03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_a_void_read_before_the_plans_deletion_and_written_after_it_cancels_the_task"
+  },
+  "t04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_a_void_landing_inside_the_plans_deletion_cancels_the_task"
+  },
+  "t05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_a_void_before_the_plans_deletion_leaves_the_task_cancelled_under_its_stamp"
+  },
+  "t06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_a_partial_voided_after_its_plans_deletion_leaves_the_task_cancelled"
+  },
+  "t07": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_a_void_resent_after_its_plans_deletion_cancels_the_task"
+  },
+  "t08": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_a_void_resent_after_its_plans_deletion_leaves_a_task_closed_again_since_closed"
+  },
+  "t09": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_the_missed_care_sweep_never_counts_a_task_voided_after_its_plans_deletion_inside_its_window"
+  },
+  "t10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_the_missed_care_sweep_still_counts_a_task_voided_after_its_plans_deletion_past_its_window"
+  },
+  "t11": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_the_missed_care_sweep_never_counts_a_task_a_horse_merge_cancelled_before_its_plans_deletion"
+  },
+  "t12": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_a_void_on_a_plan_still_running_reopens_the_task"
+  },
+  "t13": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_a_plans_deletion_still_cancels_its_live_tasks_and_leaves_its_closed_ones_closed"
+  },
+  "t14": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_a_record_landing_between_the_deletions_writes_is_cancelled_by_a_later_void"
+  },
+  "t15": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_a_second_deletion_of_the_plan_keeps_the_first_stamp_so_the_sweep_owes_nothing_inside_its_window"
+  },
+  "t16": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_a_plans_deletion_stamps_no_task_of_another_plan_or_barn"
+  },
+  "t17": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_a_plans_deletion_leaves_its_old_closed_tasks_out_of_the_horses_recent_work"
+  },
+  "t18": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_a_void_on_a_plan_an_edit_brought_back_after_its_deletion_reopens_the_task[done]"
+  },
+  "t19": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_a_void_on_a_plan_an_edit_brought_back_after_its_deletion_reopens_the_task[skipped]"
+  },
+  "t20": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_a_void_after_an_edit_that_keeps_a_deleted_plan_deleted_still_cancels_the_task"
+  },
+  "t21": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_an_edit_bringing_a_deleted_plan_back_leaves_its_cancelled_tasks_cancelled_under_the_stamp"
+  },
+  "t22": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_an_edit_bringing_a_deleted_plan_back_leaves_its_old_closed_tasks_out_of_the_horses_recent_work"
+  },
+  "t23": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_an_edit_bringing_a_deleted_plan_back_clears_no_stamp_of_another_plan_or_barn"
+  },
+  "t24": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_a_void_whose_two_writes_straddle_an_edit_bringing_the_plan_back_reopens_the_task"
+  },
+  "t25": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_a_meal_switched_back_on_after_its_plan_was_deleted_lets_a_void_reopen_the_task"
+  },
+  "t26": {
+   "runner": "pytest",
+   "file": "backend/tests/test_void_after_plan_delete.py",
+   "name": "test_guard_an_edit_read_before_the_plans_deletion_and_written_after_it_lets_a_void_reopen_the_task"
+  },
+  "t27": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_fed.py",
+   "name": "test_two_withdrawals_at_once_put_it_back_on_the_plan"
+  },
+  "t28": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_hay_off_the_plan.py",
+   "name": "test_one_recorded_all_the_same_keeps_its_record_and_withdrawn_it_is_off_the_plan_again[done]"
+  }
+ },
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/task_engine.py",
+   "old": "             \"status\": {\"$in\": LIVE_TASK_STATUSES}},\n            {\"$set\": {\"status\": \"cancelled\", PLAN_DELETED_FIELD",
+   "new": "             \"status\": {\"$in\": []}},\n            {\"$set\": {\"status\": \"cancelled\", PLAN_DELETED_FIELD",
+   "test": "t13",
+   "expect": "caught",
+   "what": "a real fault: a plan's deletion cancels no live task"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/task_engine.py",
+   "old": "TERMINAL_TASK_STATUSES = {\"completed\", \"skipped\", \"cancelled\"}\n",
+   "new": "TERMINAL_TASK_STATUSES = {\"completed\", \"skipped\", \"cancelled\"}  # a comment and nothing else\n",
+   "test": "t13",
+   "expect": "passed",
+   "what": "a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/task_engine.py",
+   "old": "import math\n",
+   "new": "import math\nimport string  # unused\n",
+   "test": "t13",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/task_engine.py",
+   "old": "import math\n",
+   "new": "import math\nimport _equinesync_no_such_module\n",
+   "test": "t13",
+   "expect": "not run",
+   "what": "an import that does not exist, in a module the test file imports"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/task_engine.py",
+   "old": "def completion_event_id(completion_id: str) -> str:\n",
+   "new": "def completion_event_id(completion_id: str) -> str:\n    return (\n",
+   "test": "t13",
+   "expect": "not run",
+   "what": "a syntax break in a module the test file imports"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1",
+   "file": "backend/task_engine.py",
+   "old": "        await db.tasks.update_many(\n            {\"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": barn_id, \"template_id\": tpl_id,\n             \"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": False}},\n            {\"$set\": {PLAN_DELETED_FIELD: stamp}},\n        )\n",
+   "new": "",
+   "test": "t01",
+   "what": "the deletion stamps no closed task, so a void after it reopens the task"
+  },
+  {
+   "id": "F2",
+   "file": "backend/task_engine.py",
+   "old": "        await db.tasks.update_many(\n            {\"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": barn_id, \"template_id\": tpl_id,\n             \"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": False}},\n            {\"$set\": {PLAN_DELETED_FIELD: stamp}},\n        )\n        await db.tasks.update_many(\n            {\"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": barn_id, \"template_id\": tpl_id,\n             \"status\": {\"$in\": LIVE_TASK_STATUSES}},\n            {\"$set\": {\"status\": \"cancelled\", PLAN_DELETED_FIELD: stamp, \"updated_at\": stamp}},\n        )\n",
+   "new": "        await db.tasks.update_many(\n            {\"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": barn_id, \"template_id\": tpl_id,\n             \"status\": {\"$in\": LIVE_TASK_STATUSES}},\n            {\"$set\": {\"status\": \"cancelled\", PLAN_DELETED_FIELD: stamp, \"updated_at\": stamp}},\n        )\n        await db.tasks.update_many(\n            {\"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": barn_id, \"template_id\": tpl_id,\n             \"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": False}},\n            {\"$set\": {PLAN_DELETED_FIELD: stamp}},\n        )\n",
+   "test": "t04",
+   "what": "the deletion cancels its live tasks before it stamps its closed ones"
+  },
+  {
+   "id": "F3",
+   "file": "backend/task_engine.py",
+   "old": "\"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": False}",
+   "new": "PLAN_DELETED_FIELD: {\"$exists\": False}",
+   "test": "t11",
+   "what": "the deletion stamps a task cancelled otherwise too"
+  },
+  {
+   "id": "F4",
+   "file": "backend/task_engine.py",
+   "old": "\"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": False}",
+   "new": "\"status\": {\"$nin\": [\"cancelled\", \"skipped\"]}, PLAN_DELETED_FIELD: {\"$exists\": False}",
+   "test": "t02",
+   "what": "the deletion stamps completed tasks only, not skipped ones"
+  },
+  {
+   "id": "F5",
+   "file": "backend/task_engine.py",
+   "old": "                    {**scope, PLAN_DELETED_FIELD: {\"$exists\": False},\n",
+   "new": "                    {**scope,\n",
+   "test": "t06",
+   "what": "the void's write reopens a stamped task"
+  },
+  {
+   "id": "F6",
+   "file": "backend/task_engine.py",
+   "old": "                if (await self.db.tasks.update_one(   # its plan was deleted before this write, or while it ran\n",
+   "new": "                if False and (await self.db.tasks.update_one(   # its plan was deleted before this write, or while it ran\n",
+   "test": "t10",
+   "what": "a void after the deletion leaves the task completed, its only record withdrawn"
+  },
+  {
+   "id": "F7",
+   "file": "backend/task_engine.py",
+   "old": "                if (await self.db.tasks.update_one(   # its plan was deleted before this write, or while it ran\n",
+   "new": "                if not resend and (await self.db.tasks.update_one(   # its plan was deleted before this write, or while it ran\n",
+   "test": "t07",
+   "what": "a resent void never cancels a stamped task"
+  },
+  {
+   "id": "F8",
+   "file": "backend/task_engine.py",
+   "old": "                    {**scope, PLAN_DELETED_FIELD: {\"$exists\": False},\n",
+   "new": "                    {**scope, **({\"id\": None} if task.get(PLAN_DELETED_FIELD) else {}),\n",
+   "test": "t03",
+   "what": "the void checks the stamp it read, not the one standing when it writes"
+  },
+  {
+   "id": "F9",
+   "file": "backend/task_engine.py",
+   "old": "                        {\"$set\": {\"status\": \"cancelled\", \"updated_at\": iso(now_utc())}})).matched_count:\n",
+   "new": "                        {\"$set\": {\"status\": new_status, \"updated_at\": iso(now_utc())}})).matched_count:\n",
+   "test": "t09",
+   "what": "a void after the deletion reopens the stamped task"
+  },
+  {
+   "id": "F10",
+   "file": "backend/task_engine.py",
+   "old": "        await db.tasks.update_many(\n            {\"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": barn_id, \"template_id\": tpl_id,\n             \"status\": {\"$in\": LIVE_TASK_STATUSES}},\n            {\"$set\": {\"status\": \"cancelled\", PLAN_DELETED_FIELD: stamp, \"updated_at\": stamp}},\n        )\n",
+   "new": "",
+   "test": "t05",
+   "what": "the deletion no longer cancels a task a void reopened first"
+  },
+  {
+   "id": "F11",
+   "file": "backend/task_engine.py",
+   "old": "            {\"$set\": {PLAN_DELETED_FIELD: stamp}},\n",
+   "new": "            {\"$set\": {\"status\": \"cancelled\", PLAN_DELETED_FIELD: stamp, \"updated_at\": stamp}},\n",
+   "test": "t13",
+   "what": "the deletion cancels its closed tasks too"
+  },
+  {
+   "id": "F12",
+   "file": "backend/task_engine.py",
+   "old": "        if not (resend and await self.db.task_completions.find_one(\n",
+   "new": "        if not (False and await self.db.task_completions.find_one(\n",
+   "test": "t08",
+   "what": "a resent void cancels a task another record closed since"
+  },
+  {
+   "id": "F13",
+   "file": "backend/task_engine.py",
+   "old": "                    {**scope, PLAN_DELETED_FIELD: {\"$exists\": False},\n",
+   "new": "                    {**scope, PLAN_DELETED_FIELD: {\"$exists\": True},\n",
+   "test": "t12",
+   "what": "a void on a running plan never reopens the task"
+  },
+  {
+   "id": "F14",
+   "file": "backend/task_engine.py",
+   "old": "\"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": False}",
+   "new": "\"status\": {\"$in\": [\"completed\", \"skipped\"]}, PLAN_DELETED_FIELD: {\"$exists\": False}",
+   "test": "t14",
+   "what": "the deletion stamps only the tasks closed when it starts, not one a record closes while it runs"
+  },
+  {
+   "id": "F15",
+   "file": "backend/task_engine.py",
+   "old": "\"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": False}},",
+   "new": "\"status\": {\"$ne\": \"cancelled\"}},",
+   "test": "t15",
+   "what": "a repeated deletion moves the stamp to its own moment"
+  },
+  {
+   "id": "F16",
+   "file": "backend/task_engine.py",
+   "old": "            {\"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": barn_id, \"template_id\": tpl_id,\n             \"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": False}},\n",
+   "new": "            {\"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": barn_id,\n             \"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": False}},\n",
+   "test": "t16",
+   "what": "the deletion stamps every task of the barn not cancelled, whatever its plan"
+  },
+  {
+   "id": "F17",
+   "file": "backend/task_engine.py",
+   "old": "            {\"$set\": {PLAN_DELETED_FIELD: stamp}},\n",
+   "new": "            {\"$set\": {PLAN_DELETED_FIELD: stamp, \"updated_at\": stamp}},\n",
+   "test": "t17",
+   "what": "the stamp write moves a closed task's updated_at, so its people count as working the horse"
+  },
+  {
+   "id": "F18",
+   "file": "backend/task_engine.py",
+   "old": "        if body.active:\n            # G-129: this edit leaves the plan running, so every instance not cancelled loses its delete stamp, even when\n",
+   "new": "        if False:\n            # G-129: this edit leaves the plan running, so every instance not cancelled loses its delete stamp, even when\n",
+   "test": "t18",
+   "what": "a revived plan's closed tasks keep the deletion's stamp"
+  },
+  {
+   "id": "F19",
+   "file": "backend/task_engine.py",
+   "old": "        if body.active:\n            # G-129: this edit leaves the plan running, so every instance not cancelled loses its delete stamp, even when\n",
+   "new": "        if True:\n            # G-129: this edit leaves the plan running, so every instance not cancelled loses its delete stamp, even when\n",
+   "test": "t20",
+   "what": "every edit of a deleted plan clears the stamp, one that keeps it deleted too"
+  },
+  {
+   "id": "F20",
+   "file": "backend/task_engine.py",
+   "old": "        if body.active:\n            # G-129: this edit leaves the plan running, so every instance not cancelled loses its delete stamp, even when\n",
+   "new": "        if existing.get(\"active\") is False and body.active:\n            # G-129: this edit leaves the plan running, so every instance not cancelled loses its delete stamp, even when\n",
+   "test": "t26",
+   "what": "the edit clears only when it read the plan deleted, so a deletion between its read and its write leaves the stamp"
+  },
+  {
+   "id": "F21",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "        {\"tenant_id\": tenant_id, \"barn_id\": barn_id, \"template_id\": template_id,\n         \"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": True}},\n",
+   "new": "        {\"tenant_id\": tenant_id, \"barn_id\": barn_id, \"template_id\": template_id,\n         \"status\": \"completed\", PLAN_DELETED_FIELD: {\"$exists\": True}},\n",
+   "test": "t19",
+   "what": "the revival clears the stamp on given doses only, so a skipped one stays stamped"
+  },
+  {
+   "id": "F22",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "        {\"tenant_id\": tenant_id, \"barn_id\": barn_id, \"template_id\": template_id,\n         \"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": True}},\n",
+   "new": "        {\"tenant_id\": tenant_id, \"barn_id\": barn_id, \"template_id\": template_id,\n         PLAN_DELETED_FIELD: {\"$exists\": True}},\n",
+   "test": "t21",
+   "what": "the revival clears the stamp on a cancelled task too"
+  },
+  {
+   "id": "F23",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "        {\"$unset\": {PLAN_DELETED_FIELD: \"\"}},\n",
+   "new": "        {\"$unset\": {PLAN_DELETED_FIELD: \"\"}, \"$set\": {\"updated_at\": _iso(_now())}},\n",
+   "test": "t22",
+   "what": "the revival's clear moves a closed task's updated_at, so its people count as working the horse"
+  },
+  {
+   "id": "F24",
+   "file": "backend/core/care_lifecycle.py",
+   "old": "        {\"tenant_id\": tenant_id, \"barn_id\": barn_id, \"template_id\": template_id,\n         \"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": True}},\n",
+   "new": "        {\"tenant_id\": tenant_id, \"barn_id\": barn_id,\n         \"status\": {\"$ne\": \"cancelled\"}, PLAN_DELETED_FIELD: {\"$exists\": True}},\n",
+   "test": "t23",
+   "what": "the revival clears the stamp on every task of the barn, whatever its plan"
+  },
+  {
+   "id": "F25",
+   "file": "backend/task_engine.py",
+   "old": "            for _round in range(2):\n",
+   "new": "            for _round in range(1):\n",
+   "test": "t24",
+   "what": "the void tries its two writes once, so a revival between them leaves the task closed, its record withdrawn"
+  },
+  {
+   "id": "F26",
+   "file": "backend/core/feed_schedule.py",
+   "old": "            await clear_plan_deleted_stamp(db, tenant_id=DEFAULT_TENANT_ID, barn_id=barn_id, template_id=existing[\"id\"])\n",
+   "new": "",
+   "test": "t25",
+   "what": "a meal switched back on brings its deleted feed plan back with the stamp still on its closed tasks"
+  },
+  {
+   "id": "F27",
+   "file": "backend/task_engine.py",
+   "old": "            scope = {\"id\": task_id, \"tenant_id\": tenant_id, \"barn_id\": barn_id, **as_read(task)}\n",
+   "new": "            scope = {\"id\": task_id, \"tenant_id\": tenant_id, \"barn_id\": barn_id}\n",
+   "test": "t27",
+   "what": "after a void, the status writes ignore whether a hay feeding is still on or off the plan as it was read"
+  },
+  {
+   "id": "F28",
+   "file": "backend/task_engine.py",
+   "old": "            new_status = settled(task, new_status)   # a hay feeding taken off the plan is off it again\n",
+   "new": "",
+   "test": "t28",
+   "what": "a void reopens a hay feeding taken off the plan"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_void_after_plan_delete.py",
+  "backend/tests/test_care_hay_fed.py",
+  "backend/tests/test_care_hay_off_the_plan.py",
+  "backend/tests/test_care_resends_finish_once.py",
+  "backend/tests/test_care_task_outcomes.py",
+  "backend/tests/test_task_dose_corrections.py",
+  "backend/tests/test_care_dose_outcomes.py",
+  "backend/tests/test_care_task_corrections.py",
+  "backend/tests/test_community_help.py",
+  "backend/tests/test_community_help_v2.py",
+  "backend/tests/test_template_delete_records_miss.py",
+  "backend/tests/test_cancelled_task_is_no_work.py",
+  "backend/tests/test_missed_care_sweep_recovers.py",
+  "backend/tests/test_role_scoping_audit_batch3.py",
+  "backend/tests/test_care_views.py",
+  "backend/tests/test_care_assignment_integration.py"
+ ],
+ "jest_files": []
+}
