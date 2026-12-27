@@ -87,6 +87,15 @@ def test_a_feeding_left_as_it_is_at_one_of_the_new_times_is_named_with_that_time
     assert counted(out) == {"t-25-13": at(25, 13), "t-28-13": at(26, 14)}
 
 
+def test_each_other_feeding_left_as_it_is_is_named_with_where_it_stands():
+    """From the first day on, one before its first moment too. Not one on a day before, at a new time, or recorded."""
+    open_already = {"opens": "2026-12-24T14:00:00.000000Z"}
+    out = plan([task(23, 16), task(24, 16), task(25, 13, **open_already), task(26, 13), task(27, 13, status="completed"),
+                task(28, 15, **open_already)], [at(day, 15) for day in range(25, 30)])
+    assert ids(out["keep"]) == ["t-23-16", "t-24-16", "t-25-13", "t-27-13", "t-28-15"]
+    assert {row["_id"]: when for row, when in out["left"]} == {"t-24-16": at(24, 16), "t-25-13": at(25, 13)}
+
+
 def test_a_moved_feeding_with_a_note_is_named_where_it_stands():
     """The new version has the time it was planned for, so this is where that feeding is now."""
     moved = {**task(26, 16), "_id": "t-26-13", "notes": "Soak it"}

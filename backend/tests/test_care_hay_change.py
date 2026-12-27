@@ -416,6 +416,16 @@ def test_the_proof_says_what_a_record_kept_from_it_and_where_that_stood(ends):
 
 
 @pytest.mark.parametrize("ends", [False, True], ids=["changed", "ended"])
+def test_the_proof_says_where_each_feeding_stood_that_a_change_left_open(ends):
+    state = saved()
+    opened = next(t for t in state["tasks"] if t["scheduled_at"] == seven(26))
+    opened["window_start"] = w1.stamp(NOW)
+    _, _, records = made(state, asked(state, **({"ends": True} if ends else {"local_time": "10:00"})))
+    [proof] = rows_of(records, policies.PROOFS)
+    assert proof["left"] == [{"task_id": opened["id"], "scheduled_at": seven(26)}]
+
+
+@pytest.mark.parametrize("ends", [False, True], ids=["changed", "ended"])
 def test_the_proof_says_how_a_change_found_each_other_feeding_off_the_plan(ends):
     """The 25th is before its first day, and the 27th's was called off by the barn itself: neither is listed."""
     state = saved()
