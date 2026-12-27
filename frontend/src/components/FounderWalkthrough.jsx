@@ -120,7 +120,7 @@ const STEPS = [
     renderStat: () => (
       <div className="text-sm text-equine-inkMuted leading-relaxed col-span-full">
         Each owner can preview their own digest from the Owner Portal. As a barn manager,
-        you can trigger a same-day digest pass from <span className="text-equine-ivory">Settings → Notifications</span>.
+        you can trigger a same-day digest pass from <span className="text-equine-ink">Settings → Notifications</span>.
       </div>
     ),
   },
@@ -146,8 +146,8 @@ const Stat = ({ label, value, accent }) => {
     lilac:   "text-equine-ink",
     amber:   "text-equine-clay",
     clay:    "text-equine-clay",
-    neutral: "text-equine-ivory",
-  }[accent] || "text-equine-ivory";
+    neutral: "text-equine-ink",
+  }[accent] || "text-equine-ink";
   return (
     <div className="rounded-xl bg-equine-soft border border-equine-graphite/40 px-4 py-3">
       <div className="label-eyebrow">{label}</div>
@@ -211,7 +211,7 @@ export default function FounderWalkthrough({ open, onClose }) {
             </div>
             <div>
               <div className="label-eyebrow">{step.eyebrow}</div>
-              <h3 className="font-display text-2xl text-equine-ivory mt-0.5 leading-tight">
+              <h3 className="font-display text-2xl text-equine-ink mt-0.5 leading-tight">
                 {step.title}
               </h3>
             </div>
@@ -219,7 +219,7 @@ export default function FounderWalkthrough({ open, onClose }) {
           <button
             onClick={onClose}
             data-testid="walkthrough-close"
-            className="text-equine-inkMuted hover:text-equine-ivory p-1.5 -m-1.5"
+            className="text-equine-inkMuted hover:text-equine-ink p-1.5 -m-1.5"
             aria-label="Close walkthrough"
           >
             <X className="w-5 h-5" />
