@@ -918,8 +918,10 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
         if named else None
     checks = await capped("daily_checks", db.horse_daily_check_logs.find(
         # A grant recipient reads the recorded check, never the AI review behind it (staff working material).
-        here, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0,
-                                 "notes_review": 0}).sort("checked_at", -1), 20)  # the barn's note review is staff-side
+        # It never reads the bookkeeping that orders late changes either (FF-39-R006 D5).
+        here, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0, "amended_by_user_id": 0,
+               "last_amend_made_at": 0, "last_amend_reviewed": 0, "amend_made_at_by": 0,
+               "notes_review": 0}).sort("checked_at", -1), 20)  # the barn's note review is staff-side
     checks = without_account_ids(checks)
     alerts = without_account_ids(await capped("alerts", db.horse_ledger_alerts.find(
         {**here, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50))

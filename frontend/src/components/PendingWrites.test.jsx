@@ -27,6 +27,20 @@ test("unrelated held conflicts retain their existing review acknowledgement", ()
   expect(screen.queryByRole("button", { name: "Check saved outcome" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "OK" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
 });
+test("a daily-check change held after a newer edit says so, and is not called a matching record", () => {
+  // FF-39-R006 D5: the queue keeps the server's kind on a held item.
+  subscribe.mockImplementation(fn => { fn([row({ kind: "daily_check_amend", body: {}, result: { kind: "daily_check_amend", differences: ["notes"] } })]); return () => {}; });
+  render(<PendingWrites />);
+  expect(screen.getByText(/the check was edited after you made this change; staff will review/)).toBeInTheDocument();
+  expect(screen.queryByText(/a matching record exists/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "OK" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
+});
+test("a held duplicate daily check is still called a matching record", () => {
+  subscribe.mockImplementation(fn => { fn([row({ kind: "daily_check", body: {}, result: { kind: "daily_check", differences: [] } })]); return () => {}; });
+  render(<PendingWrites />);
+  expect(screen.getByText(/a matching record exists; staff will review/)).toBeInTheDocument();
+  expect(screen.queryByText(/the check was edited after you made this change/)).not.toBeInTheDocument();
+});
 test("a refusal by current access offers dismissal only and never a retry", () => {
   subscribe.mockImplementation(fn => { fn([row({ kind: "daily_check", state: "failed", body: {}, errorStatus: 403, authorityDenied: true, error: "Insufficient role" })]); return () => {}; }); render(<PendingWrites />);
   expect(screen.getByText("Needs attention")).toBeInTheDocument();

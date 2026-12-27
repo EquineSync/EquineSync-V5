@@ -16,11 +16,12 @@ Three server-side properties the joined routes share:
    names of the fields that differ (never the values), for staff review.
 3. **A late change is held, not written over a newer edit.** FF-39-R006 D5
    replaces G1's "last write wins" for the daily check: a queued amendment
-   made before the record's newer edit (it was queued before the record last
-   changed, or the base it was made from is not the record's current one) is
-   held as a ``daily_check_amend`` row for staff review and changes nothing.
-   A person's own changes, sent in the order they were made, still apply; one
-   that lands over a newer server stamp adds an audit row
+   made before the record's newer edit (the base it was made from, null for a
+   record never amended, is not the record's current one; a client that sends
+   no base is judged by its queued-at time) is held as a ``daily_check_amend``
+   row for staff review and changes nothing. A person's own changes, sent in
+   the order they were made, still apply, unless a reviewer applied the
+   earlier one; one that lands over a newer server stamp adds an audit row
    ``<record>.late_write`` with the client id, the queued-at time and the
    field names that changed, never the values.
 

@@ -69,6 +69,35 @@ test("a held duplicate still offers Both Were Real, and no Apply This Change", a
   expect(within(row).queryByRole("button", { name: "Apply This Change" })).toBeNull();
 });
 
+test("a list of held changes is not described as duplicates", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } });
+  render(<SyncConflictsCard />);
+  expect(await screen.findByTestId("sync-conflicts-change-intro")).toHaveTextContent(
+    "These daily check changes arrived after a newer edit to the same check. They were not applied; choose what to keep.");
+  expect(screen.queryByText(/arrived while a matching record already existed/)).toBeNull();
+});
+
+test("a list with duplicates and changes describes both", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [held, heldChange], count: 2 } });
+  render(<SyncConflictsCard />);
+  expect(await screen.findByTestId("sync-conflicts-change-intro")).toBeInTheDocument();
+  expect(screen.getByText(/arrived while a matching record already existed/)).toBeInTheDocument();
+});
+
+test("a held change the server will not apply keeps its row and shows why", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } });
+  const why = "A later change by the same person is already on this check, so this older change cannot be applied. Choose Keep Existing.";
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: why } } });
+  render(<SyncConflictsCard />);
+  const row = await screen.findByTestId("sync-conflict-sc_2");
+  fireEvent.click(within(row).getByRole("button", { name: "Apply This Change" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(why);
+  expect(screen.getByTestId("sync-conflict-sc_2")).toBeInTheDocument();
+});
+
 test("a groom sees a held change but cannot apply it", async () => {
   useAuth.mockReturnValue({ user: { role: "groom" } });
   api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } });

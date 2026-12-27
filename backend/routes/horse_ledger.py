@@ -231,7 +231,7 @@ def _project_owner_safe(section: str,
 # Daily-check reads leave out the replay bookkeeping (up to 50 client ids) and the record of whose change was last
 # applied and when it was made, which orders a late change (FF-39-R006 D5).
 _CHECK_READ_PROJECTION = {"_id": 0, "applied_amend_client_write_ids": 0, "amended_by_user_id": 0,
-                          "last_amend_made_at": 0}
+                          "last_amend_made_at": 0, "last_amend_reviewed": 0, "amend_made_at_by": 0}
 # The owner reads the recorded check, not the AI review behind it (lead, 1 Nov 2026): that record is staff working
 # material and its actual_snapshot can quote a transcript with other people's words or minors' names.
 _OWNER_CHECK_READ_PROJECTION = {**_CHECK_READ_PROJECTION, "ai_care_review": 0, "notes_review": 0}
@@ -2719,15 +2719,17 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
         if not _amendment_updates(existing, body):
             raise HTTPException(422, "No editable fields supplied.")
         # FF-39-R006 D5: a queued change made before the check's newer edit is held for staff review, not written
-        # over it (this replaces WS-D4's last write wins). It is late when it was queued before the check last
-        # changed, or when the base it was made from is not the check's current one. The person's own earlier change
-        # is not a newer edit: their changes, sent in the order they made them, apply.
-        late = _fr.is_queued_write(body) and (
-            _fr.landed_late(body.get("queued_at"), existing.get("amended_at"))
-            or (body.get("base_amended_at") and existing.get("amended_at")
-                and body["base_amended_at"] != existing["amended_at"])
-        )
-        own_earlier = (existing.get("amended_by_user_id") == user.get("id")
+        # over it (this replaces WS-D4's last write wins). Its base is the check's amended_at as the person saw it (null
+        # for a check never amended): the server's own stamp, so it decides when sent. Only a client that sends no
+        # base is judged by the device time it was queued. The person's own earlier change is not a newer edit:
+        # their changes, sent in the order they made them, apply, unless a reviewer applied that one.
+        if not _fr.is_queued_write(body):
+            late = False
+        elif "base_amended_at" in body:
+            late = (body.get("base_amended_at") or None) != (existing.get("amended_at") or None)
+        else:
+            late = _fr.landed_late(body.get("queued_at"), existing.get("amended_at"))
+        own_earlier = (existing.get("amended_by_user_id") == user.get("id") and not existing.get("last_amend_reviewed")
                        and _fr.made_no_later(existing.get("last_amend_made_at"), body.get("queued_at")))
         if late and not own_earlier:
             conflict = await _fr.open_sync_conflict(
@@ -2751,7 +2753,8 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
         return {"ok": True}
 
     # Set with every applied change; never a field a person changed.
-    _AMEND_BOOKKEEPING = ("amended_at", "last_amend_client_write_id", "amended_by_user_id", "last_amend_made_at")
+    _AMEND_BOOKKEEPING = ("amended_at", "last_amend_client_write_id", "amended_by_user_id", "last_amend_made_at",
+                          "last_amend_reviewed", "amend_made_at_by")
 
     def _amendment_updates(existing, body):
         """The check's new field values: status and notes as sent, the payload merged section by section so a partial
@@ -2769,16 +2772,26 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
             updates["payload"] = merged
         return updates
 
-    async def _write_check_amendment(horse, existing, body, user, *, author_id, made_at):
+    async def _write_check_amendment(horse, existing, body, user, *, author_id, made_at, reviewed=False):
         """Apply one change to a daily check: its fields, the ledger audit row and the alert it calls for. ``author_id``
         made the change at ``made_at`` (its queued time; the server time for a change sent at once), which orders the
-        next late change (FF-39-R006 D5). Returns what was set, or None when a concurrent retry applied it first."""
+        next late change (FF-39-R006 D5). ``reviewed`` marks a held change a reviewer applied: the check may hold a
+        newer edit beside it, so it lets none of its author's later changes skip review. Returns what was set, or
+        None when a concurrent retry applied it first."""
         check_id = existing["id"]
         client_write_id = body.get("client_write_id")
         updates = _amendment_updates(existing, body)
         updates["amended_at"] = datetime.now(timezone.utc).isoformat()
         updates["amended_by_user_id"] = author_id
         updates["last_amend_made_at"] = made_at or updates["amended_at"]
+        updates["last_amend_reviewed"] = reviewed
+        # The latest change each person has on the check, by when they made it (never moved back), so an older held
+        # change of theirs is not applied over it whoever edited since.
+        marks = dict(existing.get("amend_made_at_by") or {})
+        if isinstance(author_id, str) and author_id \
+                and not _fr.landed_late(updates["last_amend_made_at"], marks.get(author_id)):
+            marks[author_id] = updates["last_amend_made_at"]
+        updates["amend_made_at_by"] = marks
         if client_write_id:
             updates["last_amend_client_write_id"] = client_write_id
             # Conditional on the id not already applied, so two concurrent
@@ -2825,10 +2838,15 @@ def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRoute
             raise HTTPException(404, "Daily check not found.")
         horse = await _load_horse_or_404(current["horse_id"], user)
         await _refuse_merged(horse, user)
+        # Older than a change of the same person's already on the check: applying it would put back their older values.
+        if _fr.landed_late(conflict.get("queued_at"),
+                           (current.get("amend_made_at_by") or {}).get(conflict.get("queued_by_user_id"))):
+            raise HTTPException(409, "A later change by the same person is already on this check, so this older "
+                                     "change cannot be applied. Choose Keep Existing.")
         incoming = {k: v for k, v in (conflict.get("incoming") or {}).items() if k in _CHECK_PATCH_WRITABLE}
         incoming["client_write_id"] = conflict.get("incoming_client_write_id")
         await _write_check_amendment(horse, current, incoming, user, author_id=conflict.get("queued_by_user_id"),
-                                     made_at=conflict.get("queued_at"))
+                                     made_at=conflict.get("queued_at"), reviewed=True)
         return current["id"]
 
     if held_change_appliers is not None:

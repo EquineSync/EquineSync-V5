@@ -55,9 +55,14 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for Re
         <div className="label-eyebrow">{title}</div>
         {items.length > 0 && <span className="text-sm text-equine-inkMuted" data-testid="sync-conflicts-count">{items.length}</span>}
       </div>
-      {items.length > 0 && (
+      {items.some((c) => !isChange(c)) && (
         <p className="text-sm text-equine-inkMuted mb-3">
           These field notes arrived while a matching record already existed. They were not saved twice; choose what to keep.
+        </p>
+      )}
+      {items.some(isChange) && (
+        <p className="text-sm text-equine-inkMuted mb-3" data-testid="sync-conflicts-change-intro">
+          These daily check changes arrived after a newer edit to the same check. They were not applied; choose what to keep.
         </p>
       )}
       {read.status === "failed" && !read.rows && (
