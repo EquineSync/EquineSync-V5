@@ -211,16 +211,17 @@ def _instant(value: Any, zoned: bool = False) -> Optional[datetime]:
 
 
 async def _access_ended_at(db, horse_id: str, user_id: str) -> Optional[datetime]:
-    """When the server first recorded this person's access to the horse ending: the earliest removal of them from it
-    that took effect, undone or not. A removal can be undone, and a person put back by assignment leaves no time, so
-    only the first end is certain. None when a removal that took effect has no time on record, or there is none (the
-    fence's answer then stands)."""
+    """When the server recorded the removal that fences this person from the horse now taking effect: the latest of
+    their removals from it still in effect (the Care and Safety lead, 27 Dec 2026). One that was undone decides
+    nothing, so a dose queued while they were back on the horse is held, never lost. None when a removal in effect
+    has no time on record, or there is none (the fence's answer then stands)."""
     from core import horse_ledger_grants as hlg
     rows = await db[hlg.REMOVAL_COLLECTION].find(
         {"horse_id": horse_id, "target_user_id": user_id, "status": {"$in": list(hlg.FENCE_DATED)}},
-        {"_id": 0, "effective_at": 1}).to_list(200)
-    times = [_instant(r.get("effective_at")) if r.get("effective_at") else None for r in rows]
-    return min(times) if times and all(times) else None
+        {"_id": 0, "status": 1, "effective_at": 1}).to_list(200)
+    times = [_instant(r.get("effective_at")) if r.get("effective_at") else None
+             for r in rows if r.get("status") != hlg.REMOVAL_UNDONE]
+    return max(times) if times and all(times) else None
 
 
 async def queued_before_access_ended(db, user: Dict[str, Any], sent: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -240,9 +241,9 @@ async def queued_before_access_ended(db, user: Dict[str, Any], sent: Dict[str, A
     if not med or med.get("horse_id") not in await fenced_horse_ids(db, user, med.get("barn_id")):
         return None
     ended = await _access_ended_at(db, med["horse_id"], user["id"])
-    queued, due = _instant(sent.get("queued_at")), _instant(sent.get("scheduled_time"), zoned=True)
+    queued, due = _instant(sent.get("queued_at"), zoned=True), _instant(sent.get("scheduled_time"), zoned=True)
     if not ended or not queued or queued >= ended:
-        return None   # queued after the access ended, or no time to judge by
+        return None   # queued after the access ended, or no time (with its zone) to judge by
     if not due or due > ended:
         return None   # due after the access ended, or a time whose zone can't be known
     return med
