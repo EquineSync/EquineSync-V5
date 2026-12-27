@@ -485,6 +485,22 @@ def test_a_voided_dose_from_the_removed_person_closes_no_slot(client, barn):
     assert answer.status_code == 200, answer.text
 
 
+def test_a_voided_dose_held_from_one_removed_person_closes_no_slot_to_another(client, barn):
+    order = _order(client).json()
+    _removal(barn)
+    first = _from_removed(client, order["id"], client_write_id="cw-voided-one", queued_at=BEFORE)
+    voided = client.post(f"/api/medication-logs/{first.json()['id']}/void", headers=_headers("manager", "barn_manager"),
+                         json={"reason": "Wrong horse"})
+    assert voided.status_code == 200, voided.text
+    barn.horses.update_one({"id": "h_adult"}, {"$addToSet": {"removed_custodian_user_ids": "groom"}})
+    _removal(barn, target_user_id="groom", target_role="groom")
+    other = _dose(client, order["id"], "groom", "groom", client_write_id="cw-other-removed", queued_at=BEFORE)
+    assert other.status_code == 200, other.text   # recorded and held: the void was someone else's
+    assert barn.medication_logs.find_one({"id": other.json()["id"]})["giver_check"] == givers.HELD
+    again = _from_removed(client, order["id"], client_write_id="cw-voided-two", queued_at=BEFORE)
+    _fenced(again)   # their own voided dose: never recorded again, as main refuses it
+
+
 def test_an_accepted_overlap_notes_the_held_dose_too(client, barn):
     order = _order(client).json()
     other = _log(barn, _dose(client, order["id"], "manager", "barn_manager"))

@@ -793,9 +793,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                      client_write_id=body.client_write_id, user=user):
                 raise fence   # an earlier send of it is already held for staff
             instant = _med_instant(body.scheduled_time)
-            if any(_med_instant(row.get("scheduled_time")) == instant for row in await db.medication_logs.find(
-                    barn_filter(user, {"medication_id": body.medication_id, "status": "voided"}),
-                    {"_id": 0, "scheduled_time": 1}).to_list(500)):
+            # Someone else's voided dose held after their access ended never held the slot, so its void closes nothing.
+            if any(_med_instant(row.get("scheduled_time")) == instant
+                   and (not medication_givers.held_after_access_ended(row) or row.get("completed_by") == user["id"])
+                   for row in await db.medication_logs.find(
+                       barn_filter(user, {"medication_id": body.medication_id, "status": "voided"}),
+                       {"_id": 0, "scheduled_time": 1, "giver_hold": 1, "completed_by": 1}).to_list(500)):
                 raise fence   # the slot was voided since: never recorded again
             status = _validate_med_log_status(body.status)
             if status not in _MED_LOG_GIVEN:   # Q16 protects doses given: never a void, a miss or a skip here
