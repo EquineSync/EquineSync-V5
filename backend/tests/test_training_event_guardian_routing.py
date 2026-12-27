@@ -503,11 +503,12 @@ def test_when_who_pays_cannot_be_read_the_guardian_is_refused_and_nothing_is_sav
 
 
 def states(client, event):
-    """The entry's state as the trainer's page, their withdrawal preview, the rider's page and the rider's itinerary read it."""
+    """The state of each entry Tia has, as the trainer's page, their withdrawal preview, her page and her itinerary read it."""
+    page = [e for e in ok(client.get(f"{ROOT}/{event['id']}", headers=h("trainer_gr")))["entries"] if e["rider_id"] == "r_teen"]
     preview = ok(client.get(f"{ROOT}/{event['id']}/withdrawal-preview", headers=h("trainer_gr")))["affected"]
     itinerary = ok(client.get(f"{ROOT}/{event['id']}/itinerary", headers=h("teen_gr")))["personal"]["entries"]
-    return [staff_entry(client, event, "r_teen")["state"]] + [
-        row["state"] for rows in (preview, mine(client, event, "teen_gr"), itinerary) for row in rows]
+    return [state for rows in (page, preview, mine(client, event, "teen_gr"), itinerary)
+            for state in sorted(row["state"] for row in rows)]
 
 
 GUARDIANS_TURN, TRAINERS_TURN = ["requested"] * 4, ["awaiting_trainer"] * 4
@@ -528,6 +529,16 @@ def test_a_waiting_request_is_the_riders_own_once_they_take_over_the_billing(cli
     admitted = admit(client, event, entry, "o18-admit")
     assert admitted.status_code == 200, admitted.text
     assert states(client, event) == ["entered"] * 4
+
+
+def test_only_the_waiting_request_becomes_the_riders_own_and_her_other_entry_reads_as_it_is(client, db, on):
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "s18-req"))
+    turns_18(db)
+    pays(db, "teen_gr")
+    ok(client.post(f"{ROOT}/{event['id']}/entries", headers=h("trainer_gr"), json={
+        "request_id": "s18-enter", "intent": "enter", "rider_id": "r_teen", "horse_id": None, "division_id": div(event, 1)}))
+    assert states(client, event) == ["awaiting_trainer", "entered"] * 4
 
 
 def test_a_waiting_request_goes_on_waiting_for_a_guardian_who_still_pays(client, db, on):
