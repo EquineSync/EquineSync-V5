@@ -47,7 +47,7 @@ test("each request says where its signed copy stands, and one the list says noth
 test("a download asks the staff route for that request's copy", async () => {
   wire([request("r1", { signed_copy_status: "kept", signed_copy_can_open: true, signed_copy_test: false })]);
   await show();
-  await act(async () => { fireEvent.click(within(row("r1")).getByRole("button", { name: "Download the signed agreement (PDF)" })); });
+  await act(async () => { fireEvent.click(within(row("r1")).getByRole("button", { name: "Download the Signed Agreement (PDF)" })); });
   expect(openProtectedFile).toHaveBeenCalledWith("/document-signatures/requests/r1/signed-copy", "signed-agreement-r1.pdf",
     { requestConfig: { params: { part: "document" } } });
 });

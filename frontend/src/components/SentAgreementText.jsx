@@ -137,7 +137,7 @@ export default function SentAgreementText({ doc }) {
       <button type="button" onClick={toggle} aria-controls={regionId} aria-expanded={open}
         className="btn-secondary text-sm py-2 px-4 min-h-11 inline-flex items-center gap-2">
         <FileText className="w-4 h-4" aria-hidden="true" />
-        {open ? "Hide the agreement you were sent" : "Read the agreement you were sent"}
+        {open ? "Hide the Agreement You Were Sent" : "Read the Agreement You Were Sent"}
       </button>
       <div id={regionId} role="region" hidden={!open}
         aria-label={`The agreement you were sent: ${doc.display_name || "Agreement"}`}
@@ -147,7 +147,7 @@ export default function SentAgreementText({ doc }) {
         {copy && (
           <>
             <h3 ref={heading} tabIndex={-1} className="font-medium text-equine-ink text-[15px] focus:outline-none">
-              Version {copy.version}, as sent to you{copy.sent_at ? ` on ${fmtDate(copy.sent_at)}` : ""}
+              Version {copy.version}, as Sent to You{copy.sent_at ? ` on ${fmtDate(copy.sent_at)}` : ""}
             </h3>
             {/* FF-30-R013 PR A (signer_copy_version_notice): in words, whether a newer version has been issued since this copy. */}
             {"newer_version_since_sent" in copy && (
@@ -173,7 +173,7 @@ export default function SentAgreementText({ doc }) {
             </div>
             <button type="button" onClick={download}
               className="btn-secondary text-sm py-2 px-4 min-h-11 inline-flex items-center gap-2">
-              <Download className="w-4 h-4" aria-hidden="true" /> Download a copy (.txt)
+              <Download className="w-4 h-4" aria-hidden="true" /> Download a Copy (.txt)
             </button>
           </>
         )}
