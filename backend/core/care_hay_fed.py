@@ -333,20 +333,14 @@ async def _may_have_stopped(db, tenant_id: str, barn_id: str, feedings: Dict[str
 
     * whose status is not what their records say;
     * recorded as given though a change had taken them off the plan: another may still be on it;
-    * stood down for one that no longer counts as given;
-    * whose record was corrected: a change may have planned nothing that day for what it said before."""
+    * whose record was corrected: one may be stood down for what it said before, or a change have planned nothing."""
     from core import care_task_outcomes as outcomes
     from task_engine import TaskEngine
 
     here = {"tenant_id": tenant_id, "barn_id": barn_id}
-    down = [i for i, f in feedings.items() if f["status"] == "cancelled" and f.get("cancel_reason") == change.FED_REASON]
-    given = {e["task_id"]: e["payload_snapshot"]["given_task_id"] for e in await db.task_events.find(
-        {**here, "event_type": change.EVENT_TYPE, "task_id": {"$in": down}, "payload_snapshot.status": "cancelled"},
-        {"_id": 0, "task_id": 1, "occurred_at": 1, "payload_snapshot": 1}
-    ).sort("occurred_at", 1).to_list(None)} if down else {}   # the last that stood it down
     records: Dict[str, List[Dict[str, Any]]] = {}
     for record in await db.task_completions.find(
-            {**here, "task_id": {"$in": sorted({*feedings, *given.values()} - {None})}},
+            {**here, "task_id": {"$in": sorted(feedings)}},
             {"_id": 0, "id": 1, "task_id": 1, "voided": 1, "voided_by_user_id": 1, "outcome": 1,
              "correction_ids": 1, outcomes.PROGRESS_FIELD: 1}).to_list(None):
         records.setdefault(record["task_id"], []).append(record)
@@ -355,7 +349,7 @@ async def _may_have_stopped(db, tenant_id: str, barn_id: str, feedings: Dict[str
         not r.get(outcomes.PROGRESS_FIELD) and TaskEngine._outcome_to_status(r.get("outcome")) == "completed"
         for r in rows)}
     found: Dict[str, Optional[str]] = {i: None for i, f in feedings.items() if (
-        i in fed and f.get("cancel_reason") in change.OURS or i in given and given[i] not in fed
+        i in fed and f.get("cancel_reason") in change.OURS
         or any(r.get("correction_ids") for r in live.get(i, ()))
         or recorded_status(f, live.get(i, [])) != f["status"])}
     # One kept as a double was voided by nobody, and has no event (settle).

@@ -595,14 +595,14 @@ def test_one_recorded_before_a_change_and_withdrawn_after_it_never_brings_the_ol
     assert list(morning.db.tasks.find({})) == stands
 
 
-def _stored_and_no_more(client, morning, monkeypatch, task_id):
+def _stored_and_no_more(client, morning, monkeypatch, task_id, *outcome):
     """The server stops after storing the record and before marking the feeding done."""
     async def stops(*args):
         raise RuntimeError("the server stopped here")
     with monkeypatch.context() as patched:
         patched.setattr(task_engine.TaskEngine, "_record_task_evidence", stops)
         with pytest.raises(RuntimeError):
-            morning.record(client, task_id)
+            morning.record(client, task_id, *outcome)
 
 
 def _withdrawn_and_no_more(client, morning, monkeypatch, task_id, **more):
@@ -1850,6 +1850,13 @@ def test_the_sweep_gives_a_feeding_the_status_that_its_corrected_record_says(cli
             client.portal.call(_correcting(morning.eight, recorded, "refused"), *_connection(morning))
     assert morning.stands()[1] == ("completed", None)
     assert _swept(client, AFTER_EIGHT) == [] and morning.stands()[1] == ("skipped", None)
+
+
+def test_the_sweep_gives_a_feeding_the_status_that_its_record_says(client, morning, monkeypatch):
+    """The horse refused 8:00. That record is stored, and the server stops before the feeding says so."""
+    _stored_and_no_more(client, morning, monkeypatch, morning.eight, "refused")
+    assert morning.stands()[1] == TO_DO
+    assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.stands()[1] == ("skipped", None)
 
 
 def test_one_barn_that_cannot_be_read_stops_no_other(client, morning, monkeypatch):
