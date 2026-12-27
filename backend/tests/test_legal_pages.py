@@ -3,7 +3,7 @@
 The sign-up consent checkboxes (FD-06) link to public /terms and /privacy
 pages; the version each page shows is the version core/signup_requirements.py
 records on the account at sign-up, so the two are pinned to each other. The
-text is a draft pending legal review and the pages say so.
+pages show no draft notice (since version 2026-12-27).
 """
 from __future__ import annotations
 
@@ -55,11 +55,13 @@ def test_public_routes_and_signup_links_point_at_the_pages():
     assert signup.count('target="_blank" rel="noopener noreferrer"') >= 2
 
 
-def test_pages_show_the_version_and_the_draft_status_and_cover_the_register_windows():
+def test_pages_show_the_version_and_no_draft_notice_and_cover_the_register_windows():
     page = PAGE.read_text(encoding="utf-8")
-    for needle in ("Draft pending legal review", "Version {meta.version}", 'data-testid={`legal-${doc}-version`}',
-                   "TERMS_SECTIONS", "PRIVACY_SECTIONS", "LEGAL_REVIEW_STATUS"):
+    for needle in ("Version {meta.version}", 'data-testid={`legal-${doc}-version`}', "TERMS_SECTIONS", "PRIVACY_SECTIONS"):
         assert needle in page, needle
+    # People agree to this text, so nothing on either page may call it a draft or unfinished.
+    for gone in ("legal review", "draft pending", "draft-notice", "legal_review_status"):
+        assert gone not in page.lower(), gone
     # The privacy text states the decided retention windows (register §2) and
     # the minor communication posture, and never claims things that are not built.
     for needle in ("Download them before you delete your account; afterwards, email support@equine-sync.com",

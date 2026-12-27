@@ -1,7 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { Logo } from "../components/Logo";
-import { LEGAL_DOCS, LEGAL_REVIEW_STATUS } from "../lib/legalVersions";
+import { LEGAL_DOCS } from "../lib/legalVersions";
 
 // Public Terms of Service and Privacy Policy pages, the only copies: the
 // web serves these routes at www.equine-sync.com/terms and /privacy, the
@@ -10,10 +10,8 @@ import { LEGAL_DOCS, LEGAL_REVIEW_STATUS } from "../lib/legalVersions";
 // against the account at sign-up (core/signup_requirements.py). The privacy
 // text is structured to answer the Apple App Privacy label and Google Play
 // Data safety questions and keeps the SMS opt-in language carriers require.
-// The text is a draft pending legal review and says so until the founder
-// records legal approval.
-
-const DRAFT_NOTICE = "Draft pending legal review. This text describes how EquineSync is built to operate today; it becomes the binding version once legal review is recorded and the version below changes.";
+// The version shown is the text people agree to; docs/LEGAL_PAGES.md has the
+// rule for changing it.
 
 const TERMS_SECTIONS = [
   ["1. Who we are and what this covers", [
@@ -55,7 +53,7 @@ const TERMS_SECTIONS = [
 const PRIVACY_SECTIONS = [
   ["1. Who we are and what this policy covers", [
     "EquineSync is a barn, horse, and care operations platform for horse owners, trainers, barn teams, service providers, riders, and guardians. This policy covers the EquineSync web app at www.equine-sync.com, the EquineSync apps for iOS and Android, and the EquineSync API, together \"the service\".",
-    "EquineSync is the data controller for the personal data described here. Contact: support@equine-sync.com. The legal entity name and mailing address are recorded when legal review of this policy is completed.",
+    "EquineSync is the data controller for the personal data described here. Contact: support@equine-sync.com.",
     "This policy is written to answer the questions the Apple App Store privacy labels and the Google Play Data safety form ask: what we collect, why, whether it is linked to you, whether it is shared, whether it is used to track you, how it is protected, how long it is kept, and how you delete it.",
   ]],
   ["2. Information we collect", [
@@ -124,7 +122,7 @@ const PRIVACY_SECTIONS = [
     "When this policy changes, the version stamp on this page changes and you are asked to accept the new version at your next sign-in. Sign-up consent records the version accepted. The current version is always at www.equine-sync.com/privacy.",
   ]],
   ["15. Contact", [
-    "Privacy questions and requests: support@equine-sync.com. Website: www.equine-sync.com. The legal entity name and mailing address are added here when legal review is recorded.",
+    "Privacy questions and requests: support@equine-sync.com. Website: www.equine-sync.com.",
   ]],
 ];
 
@@ -137,7 +135,6 @@ export default function LegalPage({ doc }) {
   const meta = LEGAL_DOCS[doc] || LEGAL_DOCS.terms;
   const sections = doc === "privacy" ? PRIVACY_SECTIONS : TERMS_SECTIONS;
   const other = doc === "privacy" ? LEGAL_DOCS.terms : LEGAL_DOCS.privacy;
-  const isDraft = LEGAL_REVIEW_STATUS !== "approved";
 
   return (
     <div className="min-h-screen w-full bg-equine-black text-equine-ink" data-testid={`legal-${doc}`}>
@@ -155,14 +152,7 @@ export default function LegalPage({ doc }) {
         <h1 className="font-display text-4xl mb-3">{meta.title}</h1>
         <div className="text-sm text-equine-inkMuted mb-8" data-testid={`legal-${doc}-version`}>
           Version {meta.version}
-          {isDraft ? " · Draft pending legal review" : ""}
         </div>
-
-        {isDraft && (
-          <div className="rounded-lg border border-dashed border-equine-lilac bg-equine-soft px-5 py-4 text-sm text-equine-ink mb-10" data-testid={`legal-${doc}-draft-notice`}>
-            {DRAFT_NOTICE}
-          </div>
-        )}
 
         <div className="space-y-8">
           {sections.map(([heading, paragraphs]) => (

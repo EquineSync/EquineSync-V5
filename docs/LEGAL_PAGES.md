@@ -1,6 +1,6 @@
 # Terms of Service and Privacy Policy pages
 
-Status: `DRAFT_PENDING_LEGAL_REVIEW` — the public `/terms` and `/privacy` pages exist, the sign-up consent checkboxes (FD-2026-09-09-06) link to them, and the version each page shows is the version the backend records against the account at sign-up. The text is engineering's draft of what is built and decided; it becomes binding when the founder records legal review and the version changes.
+Status: `DRAFT_PENDING_LEGAL_REVIEW` (recorded here and in `legalVersions.js`; no page shows it since version `2026-12-27`) — the public `/terms` and `/privacy` pages exist, the sign-up consent checkboxes (FD-2026-09-09-06) link to them, and the version each page shows is the version the backend records against the account at sign-up. The text says what is built and decided, and people agree to the version each page shows.
 
 **Public URLs (canonical host from cutover, cutover plan section 4.6):** `https://www.equine-sync.com/privacy` and `https://www.equine-sync.com/terms`. These are the URLs the App Store Connect and Google Play listings cite, and `https://www.equine-sync.com/privacy#deleting-your-account` is the account-deletion resource Google Play asks for. Each page is the **only** copy: the static `frontend/public/privacy` and `frontend/public/terms` files from the SMS opt-in work, and the `vercel.json` rewrites that served them ahead of the React routes, were removed on 14 Sep 2026 (version `2026-09-14`); their carrier-required SMS language now lives in privacy section 6 and terms section 8, so the URLs registered for the SMS program keep answering with that language.
 
@@ -17,7 +17,7 @@ The privacy text is structured so each section answers a question the store form
 | Encryption in transit, secure handling (Play) | 12 |
 | Retention and deletion (Play), in-app account deletion (Apple guideline 5.1.1(v), Play account-deletion policy) | 9 and 10, with the in-app path (Settings, Your Data, Delete Account), the email path, and the acknowledgement target |
 | Children (Play Families and COPPA-style questions) | 8: guardian-created accounts, no accounts for under-13s without a guardian, guardian-only or guardian-copy messaging per FD-2026-09-09-16 and -19; a parent or guardian can ask in the app that a named adult, or the whole barn, stop contacting their child electronically, and EquineSync refuses those messages until the guardian withdraws the request (FD-2026-09-20-02); the same guardian rules apply to any email or text message the platform sends to a child (FD-2026-09-20-03) |
-| Developer identity and contact (Play) | 1 and 15: `support@equine-sync.com`; the legal entity name and mailing address are added at legal review |
+| Developer identity and contact (Play) | 1 and 15: `support@equine-sync.com`; the legal entity name and mailing address are not on the page yet |
 | SMS program disclosures (carrier A2P registration) | 6, and terms section 8 for the program name, frequency, HELP/STOP, and carrier-liability sentences |
 
 ## Where the pieces are
@@ -36,7 +36,7 @@ A new version of either document is exactly three edits: the constant in `legalV
 
 ## Legal review gate
 
-`LEGAL_REVIEW_STATUS` is `draft_pending_legal_review`. Both pages show a draft notice and "Draft pending legal review" next to the version while it stays so. When the founder records legal approval:
+`LEGAL_REVIEW_STATUS` is `draft_pending_legal_review` until the founder records legal approval. The pages no longer show it: version `2026-12-27` of both documents took off the draft notice, the words next to the version, and the two sentences in the Privacy Policy (sections 1 and 15) that put the legal entity name and mailing address off until legal review. Nothing else in either text changed. When the founder records legal approval:
 
 1. Apply legal's text changes to `LegalPage.jsx`.
 2. Set a new version in both constants.

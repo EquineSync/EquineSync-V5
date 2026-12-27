@@ -127,7 +127,7 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
         "versions recorded on the account; the text is a draft pending legal review.",
         STATUS_GATED,
         (T("backend/tests/test_legal_pages.py::test_page_versions_are_the_versions_the_backend_records_on_consent"),
-         T("backend/tests/test_legal_pages.py::test_pages_show_the_version_and_the_draft_status_and_cover_the_register_windows"),
+         T("backend/tests/test_legal_pages.py::test_pages_show_the_version_and_no_draft_notice_and_cover_the_register_windows"),
          D("docs/LEGAL_PAGES.md")),
         ("Founder obtains legal review of the Terms and Privacy drafts.",
          "Apply legal's text to frontend/src/pages/LegalPage.jsx.",
