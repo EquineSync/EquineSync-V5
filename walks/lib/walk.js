@@ -108,6 +108,7 @@ class Recorder {
     this.page = null;
     this.blocked = new Set();
     this.writes = new Set();
+    this.readsFailed = [];
     this.result = {
       schema: SCHEMA,
       run: entry.run,
@@ -152,6 +153,10 @@ class Recorder {
     this.result.blocked_production_hosts = [...this.blocked].sort();
   }
 
+  onReadFailed(method, url, status) {
+    this.readsFailed.push(`${method} ${maskedPath(url)} ${status === null ? 'with no answer' : status}`);
+  }
+
   onWrite(method, url) {
     this.writes.add(`${method} ${maskedPath(url)}`);
     this.result.writes_stopped = [...this.writes].sort();
@@ -193,6 +198,7 @@ class Recorder {
     this.result.steps.push(entry);
     this.write();
     const started = Date.now();
+    const readsBefore = this.readsFailed.length;
     try {
       await fn();
       const stopped = this.guardFailure();
@@ -200,7 +206,14 @@ class Recorder {
       entry.outcome = 'pass';
     } catch (error) {
       entry.outcome = 'fail';
-      entry.failure = { kind: failureKind(error), summary: summarize(error) };
+      // The root cause first: what the guard stopped, then a read that failed
+      // under what looks like missing data, then the error itself.
+      const failedReads = [...new Set(this.readsFailed.slice(readsBefore))];
+      let reason = this.guardFailure() || error;
+      if (reason === error && error instanceof WalkFailure && error.kind === 'data' && failedReads.length) {
+        reason = new WalkFailure(`a read failed in this step, so the empty list may not mean missing data: ${failedReads.join(', ')}`, 'read-failed');
+      }
+      entry.failure = { kind: failureKind(reason), summary: summarize(reason) };
       this.note(`step ${entry.n} ${id}`, error);
     } finally {
       entry.duration_ms = Date.now() - started;
@@ -313,6 +326,7 @@ function walk(meta, body) {
       offsite: () => { recorder.result.requests_stopped.other_hosts += 1; },
       quiet: () => { recorder.result.requests_stopped.app_analytics += 1; },
       write: (method, url) => recorder.onWrite(method, url),
+      readFailed: (method, url, status) => recorder.onReadFailed(method, url, status),
     });
     recorder.result.staging.before = await readStagingRelease(request);
     recorder.write();

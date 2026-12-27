@@ -100,6 +100,7 @@ const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const API_HOST = new URL(STAGING_API).hostname;
 const POLICY = {
   hosts: STAGING_HOSTS,
+  apiHost: API_HOST,
   isProduction: isProductionHost,
   letThrough: [
     { method: 'POST', host: API_HOST, path: '/api/auth/login' },
@@ -111,7 +112,8 @@ const POLICY = {
 const matches = (rules, method, url) =>
   rules.some((rule) => rule.method === method && rule.host === url.hostname && rule.path === url.pathname);
 
-// report: { production(host), offsite(), quiet(), write(method, url) }. A
+// report: { production(host), offsite(), quiet(), write(method, url),
+// readFailed(method, url, status) }. A
 // request goes through the route handler, but a redirect hop and a WebSocket do
 // not, so the request and websocket events are watched too. A hop to production
 // fails the row, and so does a write to staging that the route never saw (a
@@ -129,6 +131,22 @@ async function guardContext(context, report, policy = POLICY) {
     const method = request.method().toUpperCase();
     if (!policy.hosts.includes(url.hostname) || READ_METHODS.has(method)) return;
     if (!matches(policy.letThrough, method, url) && !matches(policy.stopQuietly, method, url)) report.write(method, request.url());
+  });
+  // A read of the staging API that answered an error or nothing. It fails
+  // nothing by itself, since a walk may meet a refusal or go offline on
+  // purpose, but it keeps a step from calling an empty list missing data. A
+  // read the page cancelled (by leaving the page, or aborting it) is no
+  // failure.
+  const readFailed = (request, status) => {
+    let url = null;
+    try { url = new URL(request.url()); } catch (_) { return; }
+    const method = request.method().toUpperCase();
+    if (url.hostname === policy.apiHost && READ_METHODS.has(method)) report.readFailed(method, request.url(), status);
+  };
+  context.on('response', (response) => { if (response.status() >= 400) readFailed(response.request(), response.status()); });
+  context.on('requestfailed', (request) => {
+    const failure = request.failure();
+    if (!failure || !/\bERR_ABORTED\b/.test(failure.errorText)) readFailed(request, null);
   });
   context.pages().forEach(watch);
   context.on('page', watch);

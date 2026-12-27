@@ -16,6 +16,9 @@ safe:
   text a spec puts in result.json (step titles, failure messages) is plain
   text written in the spec, never what a page says (lib/walk.js names any
   other failure in fixed words);
+- a walk never passes on an empty list where its clause needs data: it fails
+  as 'data' and says what is missing (lib/walk.js reports a stopped write or a
+  failed read first, as the root cause);
 - every walk in walks/rows.json has one spec file directly in walks/rows naming
   the same row and person. A spec uses only the names and members listed here,
   declares none of Node's globals, holds none of the walk's own functions,
@@ -136,8 +139,8 @@ RUNNER_DIGESTS = {
     "walks/lib/registry.js": "dd97e31afe917b7bfec864a27671f4bb111ea2fc2e800eebd9b04a61eb729d1a",
     "walks/lib/reporter.js": "7e0d3381dff1b1028dcf3aa6dbd5dd0b1de2cff304e5aa1d68840766e311a71e",
     "walks/lib/sealed.js": "41e63caaee6153f8b85b3275e7ec5ac1d560e00daea0ccf88fb33b6c4dd04e9b",
-    "walks/lib/staging.js": "0d77b71ce1e482e9b1c850afc5aca22af22679e3f8380d98bee7b7463ca9d974",
-    "walks/lib/walk.js": "9faa227d98914e4962e8c4a44f7754c482a1717e34dd8a435008c5f548b53307",
+    "walks/lib/staging.js": "82a94fb9cf1c357a798e90fd676f6195e857c44a88f02ca583596a3d38a40416",
+    "walks/lib/walk.js": "f36770c4a5cb725cff53cdbffe36c6a8df84650bdd8a455f16d6a7111b1acebe",
     "walks/list-rows.js": "be424565b9f7f3db2e60cd054eaa2e71519dfdf07a623d1ac06354861b4252e3",
     "walks/open-evidence.js": "30033ee6b828a849be88ae826759b0ef912c791b0e459017f871deada509908d",
     "walks/package-lock.json": "aea7f99aae3ce7f26f99edae6508182bc9531149a2ec6e7129cded4382a034ee",
@@ -389,10 +392,13 @@ FAILURE_KINDS = {"data", "setup", "check"}
 # The test reads no scopes, so a name a spec declares anywhere is allowed
 # everywhere, where outside its scope it would mean a global of that name. So a
 # spec may declare only a camelCase or ALL_CAPS name that is not one of Node
-# 24's globals (Object.getOwnPropertyNames(globalThis) in a script), CommonJS's
-# own names, a keyword or the walk's own names. PascalCase is refused whole:
-# Function, Proxy, Buffer and any global Node adds later.
+# 24's globals (Object.getOwnPropertyNames along globalThis and its prototype
+# chain, in a script), CommonJS's own names, a keyword or the walk's own names.
+# PascalCase is refused whole: Function, Proxy, Buffer and any global Node adds
+# later.
 _NODE_LOWERCASE = {
+    "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "toString",
+    "valueOf",
     "__dirname", "__filename", "arguments", "atob", "btoa", "clearImmediate", "clearInterval",
     "clearTimeout", "console", "crypto", "decodeURI", "decodeURIComponent", "encodeURI",
     "encodeURIComponent", "escape", "eval", "exports", "fetch", "global", "globalThis", "isFinite",
@@ -619,15 +625,23 @@ def _arguments(tokens, open_at):
     return [arg for arg in args if arg]
 
 
-def _walk_header(tokens):
-    """The positions of the names the walk's header receives:
-    walk({ row: '…', person: '…' }, async ({ page, step, expect }) => …)."""
-    for w, t in enumerate(tokens):
-        if t == ("name", "walk") and tokens[w + 1:w + 3] == [("punct", "("), ("punct", "{")]:
-            at = _closing(tokens, w + 2) + 2
-            if tokens[at:at + 3] == [("name", "async"), ("punct", "("), ("punct", "{")]:
-                return set(range(at + 3, _closing(tokens, at + 2)))
-    return set()
+_HEADER = [("name", "async"), ("punct", "("), ("punct", "{"), ("name", "page"), ("punct", ","), ("name", "step"),
+           ("punct", ","), ("name", "expect"), ("punct", "}"), ("punct", ")"), ("punct", "=>")]
+
+
+def _walk_header(tokens, name):
+    """The positions of page, step and expect in the walk's header, which must
+    read exactly walk({ row: '…', person: '…' }, async ({ page, step, expect }) => …):
+    no renaming, no default and nothing else received."""
+    calls = [w for w, t in enumerate(tokens) if t == ("name", "walk") and tokens[w + 1] == ("punct", "(")]
+    assert len(calls) == 1 and tokens[calls[0] - 1] != ("name", "new"), f"{name} calls walk other than once"
+    w = calls[0]
+    assert tokens[w + 2] == ("punct", "{"), f"{name} gives walk other than its row and person first"
+    at = _closing(tokens, w + 2) + 2
+    assert tokens[at - 1] == ("punct", ",") and tokens[at:at + len(_HEADER)] == _HEADER, (
+        f"{name}: the walk's header is not exactly async ({{ page, step, expect }}) =>"
+    )
+    return {at + 3, at + 5, at + 7}
 
 
 def test_specs_use_only_the_listed_names_and_members():
@@ -647,7 +661,7 @@ def test_specs_use_only_the_listed_names_and_members():
         # The walk's own functions are only called, never held or passed on,
         # except where the require takes walk and the walk's header receives
         # step and expect.
-        received = _walk_header(tokens) | {
+        received = _walk_header(tokens, spec.name) | {
             k + 2 for k in range(len(tokens)) if any(tokens[k:k + len(form)] == form for form in _REQUIRES)
         }
         for k, t in enumerate(tokens):
@@ -817,6 +831,25 @@ def test_every_walk_has_one_spec_naming_the_same_row_and_person():
         text = specs[run].read_text(encoding="utf-8")
         assert f"walk({{ row: '{row['row']}', person: '{row['person']}' }}" in text, run
         assert "WALK_PASSWORD" not in text and "WALK_EMAIL" not in text, run
+
+
+# The walks whose clauses need no data of their own: the notice settings every
+# barn has, and the signed-out self-test. Every other walk names what is missing
+# when its list is empty, with a WalkFailure of kind 'data'.
+NEEDS_NO_DATA = {"FF-21-R007.BARN_MANAGER", "SELFTEST-SIGN-IN-PAGE.SIGNED_OUT"}
+
+
+def test_a_walk_that_needs_data_says_what_is_missing():
+    for spec in _specs():
+        run = spec.name[: -len(".spec.js")]
+        tokens = _js_tokens(spec.read_text(encoding="utf-8"))
+        data = [
+            i for i, t in enumerate(tokens)
+            if t == ("name", "WalkFailure") and tokens[i - 1] == ("name", "new")
+            and tokens[i + 1] == ("punct", "(") and tokens[i + 2][0] == "string"
+            and tokens[i + 3:i + 6] == [("punct", ","), ("string", "data"), ("punct", ")")]
+        ]
+        assert bool(data) != (run in NEEDS_NO_DATA), f"{run}: a walk that needs data fails as 'data' when it has none"
 
 
 def test_the_app_sends_nothing_as_a_page_unloads():

@@ -49,8 +49,10 @@ A spec uses only the names and members listed in
 and reaches no member by a computed name. The tests read no scopes, so a name
 a spec declares is allowed everywhere, and outside its scope it would mean a
 global of that name: a spec may declare only a camelCase or ALL_CAPS name
-that is none of Node 24's globals or CommonJS's own names. `walk`, `step`
-and `expect` are only called, never held or passed on. The same tests keep a
+that is none of Node 24's globals (inherited ones too) or CommonJS's own
+names. A spec calls `walk` once, its header is exactly
+`async ({ page, step, expect }) =>`, and `walk`, `step` and `expect` are
+only called, never held or passed on. The same tests keep a
 spec readable the way the test reads it: `\n` line ends only, no HTML-like
 comments, no line continued inside a string, no division (so every `/`
 starts a regex where Node reads one too) and regexes in a subset that
@@ -154,7 +156,13 @@ WALK_EVIDENCE_KEY="$(<command that prints the stored key>)" node walks/open-evid
    never a value read from the page. Any other failure is summarised in fixed
    words; its own text, an `expect` message included, goes only into the
    sealed notes. A row with no data to check fails with a `data` failure
-   that says what is missing.
+   that says what is missing; the guard tests require one unless the row is
+   in their `NEEDS_NO_DATA`. A step reports the root cause first: a write the
+   guard stopped (`write-stopped`), then a read of the API that failed in
+   that step (an error status or no answer; a read the page cancelled
+   does not count), which turns a `data` failure into `read-failed` naming
+   the read, since an empty list after a failed read may not mean missing
+   data.
 4. A card that can fail to read shows a failed form ("Unavailable", a
    "Checked" time with an alert). Wait for the card's answer, then refuse the
    failed form: a read that failed must never pass.
