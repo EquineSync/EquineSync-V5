@@ -513,6 +513,7 @@ test("Compare Values shows the check beside the held change, with when and by wh
   expect(within(row).getByTestId("sync-conflict-readonly-sc_2")).toBeInTheDocument();   // a groom still decides nothing
   fireEvent.click(within(row).getByRole("button", { name: "Hide Values" }));
   expect(within(row).queryByTestId("sync-conflict-values-sc_2")).toBeNull();
+  expect(api.get).toHaveBeenCalledTimes(2);   // closing reads nothing
 });
 
 test("a decision on a held change names the version its comparison showed", async () => {
