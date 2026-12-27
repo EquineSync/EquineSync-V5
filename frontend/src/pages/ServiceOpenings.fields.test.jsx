@@ -100,6 +100,21 @@ test("without the horse and rider lists there is no picker and no name, and the 
   fireEvent.click(screen.getByRole("button", { name: "Record inquiry" }));
   expect(screen.queryByLabelText("Horse (optional)")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Rider (optional)")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Contact name")).toBeInTheDocument();
+});
+
+test("the dates take only the server's years, and the end can't be set before the start", async () => {
+  serve();
+  await openForm();
+  const start = screen.getByLabelText("Wanted from (optional)");
+  const end = screen.getByLabelText("Wanted until (optional)");
+  for (const input of [start, end]) {
+    expect(input).toHaveAttribute("min", "2000-01-01");
+    expect(input).toHaveAttribute("max", "2099-12-31");
+  }
+  type("Wanted from (optional)", "2030-05-01");
+  expect(end).toHaveAttribute("min", "2030-05-01");
+  expect(end).toHaveAttribute("max", "2099-12-31");
 });
 
 test("an end before the start is stopped on the screen, and nothing is sent", async () => {
@@ -141,6 +156,20 @@ test("a saved inquiry takes its place in the queue's order: a high priority goes
     expect(queueNames()).toEqual([sent.full.contact_name, sent.name_only.contact_name]);
   });
 
+test("a saved normal inquiry goes after the waiting high and normal ones, not at the top", async () => {
+  // The queue holds a high and a normal inquiry; a normal one saved now is recorded after both.
+  serve({ detail: responses.detail });
+  const later = new Date(Date.parse(nameOnlyRow.created_at) + 60000).toISOString();
+  const saved = { ...responses.interest_name_only, id: nameOnlyRow.id + "-later", contact_name: "Synthetic Later Inquiry",
+    created_at: later };
+  api.post.mockResolvedValue({ data: saved });
+  await openForm();
+  type("Contact name", saved.contact_name);
+  fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+  expect(await screen.findByText("Inquiry recorded.")).toBeInTheDocument();
+  expect(queueNames()).toEqual([sent.full.contact_name, sent.name_only.contact_name, saved.contact_name]);
+});
+
 test("an inquiry with only an end date reads Wanted until that day", async () => {
   serve({ detail: { ...responses.detail, queue: [{ ...fullRow, desired_start: null }] } });
   render(<MemoryRouter><ServiceOpenings /></MemoryRouter>);
@@ -153,13 +182,14 @@ test("an inquiry with only an end date reads Wanted until that day", async () =>
 // The barn has one horse and four riders: with the one horse gone its picker goes; the rider picker stays, without it.
 test.each([
   ["missing_horse", "Horse (optional)", sent.full.horse_id, false,
-    "That horse is no longer in this barn. Choose another, or leave it out."],
+    "That horse is no longer in this barn and has been taken off the inquiry."],
   ["missing_rider", "Rider (optional)", sent.full.rider_id, true,
-    "That rider is no longer in this barn. Choose another, or leave it out."],
-])("a save refused as %s keeps the form, takes that one out of its picker and says so",
+    "That rider is no longer in this barn and has been taken off the inquiry."],
+])("a save refused as %s keeps the form, takes that one off the inquiry and its picker, and says so",
   async (answer, label, picked, pickerStays, words) => {
     serve();
-    api.post.mockRejectedValue(refused(responses[answer].status, responses[answer].detail));
+    api.post.mockRejectedValueOnce(refused(responses[answer].status, responses[answer].detail))
+      .mockResolvedValueOnce({ data: responses.interest_name_only });
     await openForm();
     type("Contact name", sent.name_only.contact_name);
     type(label, picked);
@@ -177,4 +207,9 @@ test.each([
       expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
     }
     expect(screen.queryByText("This opening is unavailable.")).not.toBeInTheDocument();
+    // Saving again sends the inquiry without it, and with everything else as typed.
+    fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+    expect(await screen.findByText("Inquiry recorded.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(2);
+    expect(api.post.mock.calls[1][1]).toEqual({ ...sent.name_only, needs: sent.full.needs });
   });

@@ -130,8 +130,9 @@ export default function ServiceOpeningInquiries({ opening, onWritingChange }) {
         });
         setDraft(previous => ({ ...previous, [gone]: "" }));
         setPhase("ready");
-        setAlert(gone === "horse_id" ? "That horse is no longer in this barn. Choose another, or leave it out."
-          : "That rider is no longer in this barn. Choose another, or leave it out.");
+        // True whether or not another choice is left (the picker goes when none is).
+        setAlert(gone === "horse_id" ? "That horse is no longer in this barn and has been taken off the inquiry."
+          : "That rider is no longer in this barn and has been taken off the inquiry.");
       } else if ([401, 403, 404, 409].includes(status)) {
         setContacts([]);
         setDraft(null);
