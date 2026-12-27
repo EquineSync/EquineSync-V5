@@ -42,6 +42,7 @@ test.each([
   [["pwd", "recovery"], "Signed in [T1] with a password and a recovery code."],
   [["google", "device"], "Signed in [T1] with Google, on a remembered device."],
   [[], "Signed in [T1]."],
+  [["otp"], "Signed in [T1]."],
 ])("the methods %p read as words", async (factors, words) => {
   await show([device("d-m", { signed_in_at: "T1", signed_in_with: factors })]);
   expect(details("d-m")).toHaveTextContent(words);
