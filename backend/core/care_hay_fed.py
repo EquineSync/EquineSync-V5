@@ -159,7 +159,7 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                 if one in live and not said["recorded"]:
                     later.add(one)
                     row["status"] = "scheduled"
-            elif one not in acting and row.get("status") == "scheduled" and on_day(row["scheduled_at"]):
+            elif one not in acting and row.get("status") == "scheduled":
                 row = {**row, "status": "due"}   # where a person or that change itself put it: there it stays
             asked.append(row)
         out = change.replan(asked, save["wanted"], now=save["saved"], versions=versions, live=set(live) - later,
@@ -167,8 +167,8 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
         version = save["version"]
         # Nobody can move one to a time another holds, so one there now came while this was off: that save took it.
         held = {w1.utc(r["scheduled_at"]) for one, r in there.items() if one not in acting and not change.fed_nobody(r)}
-        on = [r["_id"] for r in out["update"] if r["_id"] in acting and w1.utc(r["scheduled_at"]) not in held]
-        off = [r["_id"] for r in out["cancel"] + out["update"] if r["_id"] in acting and r["_id"] not in on]
+        on = [r["_id"] for r in out["update"] if w1.utc(r["scheduled_at"]) not in held]
+        off = [r["_id"] for r in out["cancel"] + out["update"] if r["_id"] not in on]
         for one in off:
             there[one] = {**there[one], "cancel_reason": change.CANCEL_REASON if version else change.END_REASON,
                           "status": live[one] if live.get(one) in {"completed", "skipped"} else "cancelled",
@@ -176,7 +176,7 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
         on += [r["_id"] for r in out["reopen"] if on_day(r["scheduled_at"])]
         # A save asks for one off the plan that someone wrote on or recorded to be put right first. This one was saved.
         on += [one for one, r in there.items() if on_day(r["scheduled_at"]) and r.get("cancel_reason") in change.OURS
-               and one not in off and w1.stamp(w1.utc(r["scheduled_at"])) in out["hold"]]
+               and w1.stamp(w1.utc(r["scheduled_at"])) in out["hold"]]
         for when in filter(on_day, out["create"]):
             on.append(save["wanted"][when])
             there[on[-1]] = {"_id": on[-1], "scheduled_at": when, "status": "scheduled"}
@@ -185,7 +185,7 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             # it. A change saved then would have been refused. The day keeps the last it had, with the new hay.
             on = [one for one in off if w1.utc(there[one]["scheduled_at"]) < w1.utc(version["effective_until"])][-1:]
         for one in on:
-            row = {k: v for k, v in there[one].items() if k not in {"cancel_reason", "superseded_by_version_id"}}
+            row = {k: v for k, v in there[one].items() if k != "cancel_reason"}
             there[one] = {**row, **change.terms(version, version["id"], version["plan_digest"], row["scheduled_at"]),
                           "status": live.get(one, "scheduled")}
         acting.update(on)

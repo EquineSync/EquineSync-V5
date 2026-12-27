@@ -126,7 +126,7 @@ def test_a_change_the_day_was_put_right_for_is_not_asked_again():
         {}, "1")   # another day was, or only that feeding
 
 
-def test_a_record_that_stands_still_keeps_from_a_feeding_what_it_held_back():
+def test_a_record_that_stands_still_keeps_from_a_feeding_what_it_kept():
     begun = {**STOOD_DOWN, "status": "scheduled"}
     before, after = _save("1", "eight", recorded=True), _save("2", "eight")   # recorded when "1" came, or after "2" did
     assert _held_back([begun], [before, after], live=["eight"]) == ({"eight": {"2"}}, "2")
@@ -151,17 +151,18 @@ def _feeding(hour, day=DAY, *, planned=None, hay="old", status="scheduled", **mo
             "instruction_version_id": hay, "window_start": f"2026-12-{day}T{hour + 5:02d}:30:00.000000Z", **more}
 
 
-def _replayed(rows, *asks, live=(), waited=None, since="2026-12-26T06:00:00.000000Z", recorded=True):
+def _replayed(rows, *asks, live=(), waited=None, since="2026-12-26T06:00:00.000000Z"):
     """What becomes of the day once each change was asked again. ``asks``: (when it was saved, the hour it plans or None
-    for an end, what it left because of a record: {id: noted}). ``recorded``: whether those of ``live`` were by then."""
+    for an end, what it left because of a record: {id: noted}, more). ``more``: ``recorded``, whether those of ``live``
+    were by then, and ``until``, the end of its days."""
     versions = {"old": _version("old", 8), "new": _version("new", 9)}
     proofs = [{"created_at": EARLY, "result": {"version_id": "old"}}]   # the first: it has no first day of its own
-    for n, (saved_at, hour, held) in enumerate(asks):
-        name = None if hour is None else f"v{n}"
+    for n, (saved_at, hour, held, *more) in enumerate(asks):
+        name, more = None if hour is None else f"v{n}", more[0] if more else {}
         if name:
-            versions[name] = _version(name, hour)
+            versions[name] = _version(name, hour, more.get("until", "2026-12-28T06:00:00.000000Z"))
         proofs.insert(0, {"created_at": saved_at, "result": {"version_id": name, "effective_from": max(saved_at, since)},
-                          "held": [{"task_id": one, "recorded": recorded and one in live, "noted": noted}
+                          "held": [{"task_id": one, "recorded": more.get("recorded", one in live), "noted": noted}
                                    for one, noted in held.items()]})
     saves = fed.changes(proofs, versions, ZoneInfo(ZONE), lambda when: when)
     waited = {r["_id"]: {s["saved"] for s in saves if r["_id"] in s["held"]} for r in rows
@@ -220,7 +221,9 @@ def test_the_changes_follow_each_other_as_they_were_saved():
     assert _after([down], (EARLY, 10, asked), (later, 8, asked)) == {EIGHT: ("v1",), TEN_O_CLOCK: OFF}
     assert _after([down], (EARLY, 10, asked), (later, 10, asked)) == {EIGHT: OFF, TEN_O_CLOCK: ("v1",)}
     assert _after([down], (EARLY, 10, asked), (later, None, asked)) == {EIGHT: OFF, TEN_O_CLOCK: OVER}
-    # The one the first made was open when the second came. And one nothing was kept from by then is left to itself.
+    # A change nothing was kept from, since it found this one as it was, is not asked: this one stands after it.
+    assert _after([down], (EARLY, 10, {}), (later, None, asked)) == {EIGHT: OVER}
+    # The one the first made was open when the second came. And once one is asked, so is each that follows.
     assert _after([down], (EARLY, 10, asked), ("2026-12-26T15:40:00.000000Z", None, asked)) == {EIGHT: OFF, TEN_O_CLOCK: ("v0",)}
     assert _after([down], (EARLY, 8, asked), (later, 8, {})) == {EIGHT: ("v1",)}
 
@@ -230,6 +233,9 @@ def test_one_a_person_moved_and_staff_wrote_on_keeps_its_time_and_its_hay():
     eleven = moved["scheduled_at"]
     assert _after([moved], (EARLY, 8, {EIGHT: True})) == {eleven: ("old", EIGHT)}
     assert _after([moved], (EARLY, 8, {EIGHT: False})) == {eleven: ("v0", EIGHT)}   # it was written since
+    helped = {**_feeding(11, planned=EIGHT), "community_review_state": "pending"}   # and so was this report
+    assert _after([helped], (EARLY, 8, {EIGHT: False})) == {eleven: ("v0", EIGHT)}
+    assert _after([helped], (EARLY, 8, {EIGHT: True})) == {eleven: ("old", EIGHT)}
     assert _after([moved], (EARLY, 10, {EIGHT: True})) == {eleven: (*OFF, EIGHT), TEN_O_CLOCK: ("v0",)}
 
 
@@ -246,7 +252,7 @@ def test_one_gives_way_to_another_that_came_to_its_very_time_meanwhile():
     """A person can only have put it there while this one was off the plan: as that change took it."""
     down, theirs = _feeding(8), _feeding(8, planned=eight(27))
     there = _replayed([down, theirs], (EARLY, 8, {EIGHT: False}))
-    assert there[EIGHT]["cancel_reason"] == change.CANCEL_REASON
+    assert there[EIGHT].get("cancel_reason") == change.CANCEL_REASON
     assert "cancel_reason" not in there[eight(27)] and there[eight(27)]["instruction_version_id"] == "old"
 
 
@@ -258,6 +264,10 @@ def test_the_day_keeps_its_last_when_nothing_can_take_its_place():
     assert _after([down, away], (EARLY, 8, asked)) == {
         down["scheduled_at"]: ("v0",), away["scheduled_at"]: ("old", EIGHT)}
     assert _after([down], (nine_forty, None, asked)) == {down["scheduled_at"]: OVER}
+    # Another day's that comes back is no feeding of this one. And one later than the new days end is off all the same.
+    tomorrows = _feeding(8, 27, status="cancelled", cancel_reason=change.CANCEL_REASON)
+    assert _after([down, tomorrows], (nine_forty, 8, asked))[down["scheduled_at"]] == ("v0",)
+    assert _after([down], (nine_forty, 8, asked, {"until": TEN_O_CLOCK})) == {down["scheduled_at"]: OFF}
     two = [_feeding(11), _feeding(12)]
     assert _after(two, (nine_forty, 8, {r["_id"]: False for r in two})) == {down["scheduled_at"]: OFF, NOON: ("v0",)}
 
@@ -275,16 +285,22 @@ def test_one_taken_off_comes_back_when_its_time_is_planned_again():
 
 def test_a_record_that_stands_now_and_did_not_then_is_kept_on_what_the_change_would_have_made_of_it():
     """A feeding a change at 6:00 would have taken off is refused after it, or a part of it is given."""
-    asked, ten = (EARLY, 10, {EIGHT: False}), TEN_O_CLOCK
-    refused = _replayed([_feeding(8, status="skipped")], asked, live={EIGHT: "skipped"}, recorded=False)
+    since = {"recorded": False}
+    asked, ten = (EARLY, 10, {EIGHT: False}, since), TEN_O_CLOCK
+    refused = _replayed([_feeding(8, status="skipped")], asked, live={EIGHT: "skipped"})
     assert (refused[EIGHT]["status"], refused[EIGHT]["cancel_reason"]) == ("skipped", change.CANCEL_REASON)
     assert refused[ten]["status"] == "scheduled"
     begun = {EIGHT: outcomes.OPEN_STATUS}
-    part = _replayed([_feeding(8, status=outcomes.OPEN_STATUS)], asked, live=begun, recorded=False)
+    part = _replayed([_feeding(8, status=outcomes.OPEN_STATUS)], asked, live=begun)
     assert (part[EIGHT]["status"], part[EIGHT]["cancel_reason"]) == ("cancelled", change.CANCEL_REASON)
     # The same time and other hay: it gets that hay, and stays as its record has it.
-    same = _replayed([_feeding(8, status=outcomes.OPEN_STATUS)], (EARLY, 8, {EIGHT: False}), live=begun, recorded=False)
+    same = _replayed([_feeding(8, status=outcomes.OPEN_STATUS)], (EARLY, 8, {EIGHT: False}, since), live=begun)
     assert (same[EIGHT]["status"], same[EIGHT]["instruction_version_id"]) == (outcomes.OPEN_STATUS, "v0")
+    # Where a person had moved it too: nobody had recorded it by then. And a change saved after the record leaves it.
+    moved = _feeding(11, planned=EIGHT, status="skipped")
+    assert _after([moved], (EARLY, 8, {EIGHT: False}, since), live={EIGHT: "skipped"}) == {moved["scheduled_at"]: ("v0", EIGHT)}
+    assert _after([_feeding(8, status="skipped")], (EARLY, 8, {EIGHT: False}, since), ("2026-12-26T12:30:00.000000Z", 8, {
+        EIGHT: False}), live={EIGHT: "skipped"}, waited={EIGHT: {EARLY}}) == {EIGHT: ("v0",)}
 
 
 @pytest.mark.parametrize("stored,outcomes_standing,says", [
@@ -350,6 +366,12 @@ def morning(isolated_app_database, monkeypatch):
     """6:50 AM: today's 7:00 feeding has just been moved to 8:00 by a change that is in force from now."""
     db = isolated_app_database
     monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN)
+    sweep = care_lifecycle.sweep_missed_care
+
+    async def swept(db_, *, now=None, **more):
+        """The app's own sweep goes by the clock on the wall, which is past this day: it is kept from these feedings."""
+        return await sweep(db_, now=now, **more) if now else 0
+    monkeypatch.setattr(care_lifecycle, "sweep_missed_care", swept)
     before = saved(window_minutes_before=0)
     _, _, records = made(before, asked(before, now=BEFORE_SEVEN, effective_from=w1.stamp(BEFORE_SEVEN), local_time="08:00"),
                          staged_at=w1.stamp(BEFORE_SEVEN))
@@ -2045,6 +2067,17 @@ def test_a_day_two_mistakes_kept_a_change_from_gets_its_feeding_with_the_last(cl
     morning.withdraw(client, morning.eight)
     nine = morning.at("2026-12-26T15:00:00.000000Z")
     assert set(morning.today(client)) == {nine["id"]} and nine["payload"]["hay_type"] == "Brome"
+
+
+def test_nothing_is_made_twice_of_a_feeding_a_person_moved_far_away(client, morning):
+    """Today's 8:00 is on the 31st, where a person moved it. The hay is changed while 7:00 is recorded by mistake: its
+    own feeding is there still, so this day gets no other with its id."""
+    _moved(morning, morning.eight, "2026-12-31T17:00:00+00:00")
+    morning.record(client, morning.seven)
+    morning.change_again(local_time="08:00", hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, morning.seven)
+    assert morning.today(client) == {} and morning.db.tasks.count_documents({"id": morning.eight}) == 1
+    assert morning.task(morning.eight)["scheduled_at"] == "2026-12-31T17:00:00+00:00"
 
 
 def test_a_day_is_put_right_once_for_each_change(client, morning):
