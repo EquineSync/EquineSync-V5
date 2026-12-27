@@ -90,7 +90,7 @@ function signIn(user) {
 async function askForService() {
   render(<OwnerTemporaryRequestHistory horses={owned} />);
   fireEvent.change(screen.getByLabelText("Horse"), { target: { value: "fern" } });
-  const form = await screen.findByRole("form", { name: "Request a temporary service" });
+  const form = await screen.findByRole("form", { name: "Request a Temporary Service" });
   const change = (label, value) => fireEvent.change(within(form).getByLabelText(label), { target: { value } });
   change("Requested service", pending.requested);
   change("Start date", dates.start_date);
@@ -99,19 +99,19 @@ async function askForService() {
   return form;
 }
 
-test("a request refused with a 401: one renewal, nothing sent again, and Submit request sends it once more", async () => {
+test("a request refused with a 401: one renewal, nothing sent again, and Submit Request sends it once more", async () => {
   signIn(owner);
   const refreshing = renewal(renewed);
   serve((config, n) => { if (n === 1) throw unauthorized(config); listed = [pending]; return answer(config, pending, 201); });
   const form = await askForService();
   fireEvent.submit(form);
-  expect(await screen.findByRole("alert")).toHaveTextContent("Your sign-in was renewed and the request was not submitted. Select Submit request again.");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your sign-in was renewed and the request was not submitted. Select Submit Request again.");
   expect(refreshing).toHaveBeenCalledTimes(1);
   expect(writes).toHaveLength(1);
   expect(tokens.getAccess()).toBe("token-2");
-  const button = screen.getByRole("button", { name: "Submit request" });
+  const button = screen.getByRole("button", { name: "Submit Request" });
   await waitFor(() => expect(button).toHaveFocus());
-  fireEvent.submit(screen.getByRole("form", { name: "Request a temporary service" }));
+  fireEvent.submit(screen.getByRole("form", { name: "Request a Temporary Service" }));
   expect(await screen.findByText("Request confirmed in history.")).toBeInTheDocument();
   expect(writes).toHaveLength(2);
   expect(writes[1].data).toBe(writes[0].data);   // what was typed, sent as it was
@@ -187,10 +187,10 @@ test("a decision whose renewal the server refuses ends at sign-in, and is not se
 async function withdrawal() {
   render(<OwnerTemporaryRequestHistory horses={owned} />);
   fireEvent.change(screen.getByLabelText("Horse"), { target: { value: "fern" } });
-  return screen.findByRole("button", { name: "Withdraw request" });
+  return screen.findByRole("button", { name: "Withdraw Request" });
 }
 
-test("a withdrawal refused with a 401: one renewal, nothing sent again, and Withdraw request withdraws it once more", async () => {
+test("a withdrawal refused with a 401: one renewal, nothing sent again, and Withdraw Request withdraws it once more", async () => {
   signIn(owner);
   listed = [pending];
   const refreshing = renewal(renewed);
@@ -198,10 +198,10 @@ test("a withdrawal refused with a 401: one renewal, nothing sent again, and With
   const button = await withdrawal();
   button.focus();
   fireEvent.click(button);   // the button goes while the withdrawal sends, and focus falls to the page
-  expect(await screen.findByText("Your sign-in was renewed and the request was not withdrawn. Select Withdraw request again.")).toBeInTheDocument();
+  expect(await screen.findByText("Your sign-in was renewed and the request was not withdrawn. Select Withdraw Request again.")).toBeInTheDocument();
   expect(refreshing).toHaveBeenCalledTimes(1);
   expect(writes).toHaveLength(1);
-  const again = screen.getByRole("button", { name: "Withdraw request" });
+  const again = screen.getByRole("button", { name: "Withdraw Request" });
   await waitFor(() => expect(again).toHaveFocus());
   fireEvent.click(again);
   expect(await screen.findByText("Withdrawal confirmed in history.")).toBeInTheDocument();

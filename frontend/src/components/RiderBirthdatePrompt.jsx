@@ -51,7 +51,7 @@ export default function RiderBirthdatePrompt() {
           onChange={(e) => setBirthdate(e.target.value)}
           required
           data-testid="rider-birthdate-input"
-          className="bg-white border border-equine-field rounded-xl px-3 py-2 text-equine-ivory focus:outline-none focus:border-equine-lilac"
+          className="bg-white border border-equine-field rounded-xl px-3 py-2 text-equine-ink focus:outline-none focus:border-equine-lilac"
         />
         <button type="submit" disabled={saving || !birthdate} data-testid="rider-birthdate-save" className="btn-primary disabled:opacity-60">
           {saving ? "Saving…" : "Save"}

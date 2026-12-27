@@ -51,7 +51,7 @@ function TestimonialConsentsWorkspace({ className }) {
   const saved = (row) => setItems((before) => (before || []).map((item) => (item.id === row.id ? row : item)));
   return (
     <Card className={className} id={ANCHOR} data-testid="testimonial-consents-card">
-      <h2 className="font-display text-2xl">Testimonial consents</h2>
+      <h2 className="font-display text-2xl">Testimonial Consents</h2>
       <p className="mt-2 text-sm text-equine-inkMuted">
         Each request names the exact words, how and where they may be used, who for, and until when. It is in force
         only once the person it's about has signed it and, for a minor, one guardian has also authorized it. It can be
@@ -129,7 +129,7 @@ function Consent({ item, capture, requestConfig, onSaved, onReload }) {
   return (
     <li className="rounded-lg border border-equine-graphite/40 p-4" data-testid={`testimonial-consent-${item.id}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
-        <h3 className="font-medium break-words">{guardian ? `${child}'s testimonial` : "Your testimonial"}</h3>
+        <h3 className="font-medium break-words">{guardian ? `${child}'s Testimonial` : "Your Testimonial"}</h3>
         <StatusPill tone={TONE[item.status] || "neutral"} data-testid={`testimonial-consent-status-${item.id}`}>
           {STATUS_LABEL[item.status] || item.status}
         </StatusPill>
@@ -196,7 +196,7 @@ function Consent({ item, capture, requestConfig, onSaved, onReload }) {
             <button type="submit" className="btn-primary" disabled={busy} data-testid={`testimonial-consent-confirm-submit-${item.id}`}>
               {busy ? "Saving..." : confirming === "decline" ? "Decline" : "Revoke"}
             </button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setConfirming(null); setReason(""); }}>Keep it</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setConfirming(null); setReason(""); }}>Keep It</button>
           </div>
         </form>
       )}

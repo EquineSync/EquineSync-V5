@@ -158,7 +158,7 @@ function ReviewQueueWorkspace({ user }) {
       {rows !== null && rows.length === 0 && (
         <Card className="text-center py-12" data-testid="review-empty">
           <ClipboardCheck className="w-7 h-7 text-equine-lilac/70 mx-auto mb-3" strokeWidth={1.5} />
-          <div className="text-[15px] text-equine-ivory">Nothing is waiting for review.</div>
+          <div className="text-[15px] text-equine-ink">Nothing is waiting for review.</div>
           <div className="text-sm text-equine-inkMuted mt-1">Submitted updates will appear here for approval.</div>
         </Card>
       )}
@@ -172,7 +172,7 @@ function ReviewQueueWorkspace({ user }) {
               <Card key={u.id} hover={false} data-testid={`review-row-${u.id}`}>
                 <div className="flex items-center gap-2 mb-2 flex-wrap">
                   <StatusPill tone="warning">awaiting review</StatusPill>
-                  <span className="text-sm text-equine-ivory font-medium">{horseName(u.horse_id)}</span>
+                  <span className="text-sm text-equine-ink font-medium">{horseName(u.horse_id)}</span>
                   <span className="text-sm uppercase tracking-[0.06em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted capitalize">{u.kind}</span>
                   <span className="text-sm uppercase tracking-[0.06em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted">{u.visibility.replace("_", " ")}</span>
                   {u.sensitive && <span className="text-sm uppercase tracking-[0.06em] text-equine-ink">sensitive</span>}
