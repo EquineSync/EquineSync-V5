@@ -898,7 +898,6 @@ async def delete_retained(db, user, move_id: str, *, report: Optional[Dict[str, 
             raise HTTPException(409, "This removal requires a bounded review.")
 
     now = _now()
-    archived: Dict[str, int] = {}
     stamp = {"$set": {ra.ARCHIVED_AT: now, ra.ARCHIVED_BY_MOVE: row["id"]}}
     for name, query in to_archive.items():
         if query is None:
@@ -912,8 +911,7 @@ async def delete_retained(db, user, move_id: str, *, report: Optional[Dict[str, 
             if result.modified_count != len(rows):
                 raise HTTPException(409, "A retained record changed. Check the held action.")
         else:
-            result = await db[name].update_many(query, stamp)
-        archived[name] = result.modified_count
+            await db[name].update_many(query, stamp)
     deleted: Dict[str, int] = {}
     for name, query in to_delete.items():
         result = await te.delete_many(db, name, query)
@@ -923,9 +921,14 @@ async def delete_retained(db, user, move_id: str, *, report: Optional[Dict[str, 
     counts = dict(row.get("retained_deleted_counts") or {})
     for name, n in deleted.items():
         counts[name] = counts.get(name, 0) + n
-    archived_counts = dict(row.get("retained_archived_counts") or {})
-    for name, n in archived.items():
-        archived_counts[name] = archived_counts.get(name, 0) + n
+    # Counted by this move's stamp, not by what this run stamped (the lead on #2298, 8115658672): the rows are stamped
+    # before the move row is saved, so after a failed save the retry finds them archived already, and an earlier run
+    # held open counts here too. Each row once. It reads archived rows on purpose: it's the archive's own count.
+    archived_counts: Dict[str, int] = {}
+    for name in ra.COLLECTIONS:
+        n = await db[name].count_documents({ra.ARCHIVED_BY_MOVE: row["id"]})
+        if n:
+            archived_counts[name] = n
     fields: Dict[str, Any] = {"retained_deleted_by_user_id": user.get("id"), "retained_deleted_counts": counts,
                               "retained_archived_counts": archived_counts,
                               "retained_kept_for_other_horse": kept_for_other, "retained_kept_back": kept_back}

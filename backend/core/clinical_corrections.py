@@ -248,8 +248,10 @@ def _evidence(collection: str, row: Dict[str, Any], evidence_url: Any, evidence_
 async def _write(db, collection: str, row: Dict[str, Any], fields: Dict[str, Any], entry: Dict[str, Any],
                  expected: int, now: str) -> Dict[str, Any]:
     scope = {"id": row["id"], "barn_id": row["barn_id"]}
+    # A row archived since it was read is refused as changed, and left as the archive keeps it (the lead on #2298,
+    # 8115658672): every write here carries the clause, as tests/test_clinical_archive_read_guard.py checks.
     written = await db[collection].update_one(
-        {**scope, **_at_version(expected)},
+        not_archived({**scope, **_at_version(expected)}),
         {"$set": {**fields, "correction_version": expected + 1, "updated_at": now}, "$push": {"corrections": entry}})
     if not written.matched_count:   # corrected or marked since it was read: a correction never stacks on one unseen
         raise HTTPException(409, CHANGED)
@@ -388,17 +390,20 @@ async def _write_in_transaction(db, collection: str, row: Dict[str, Any], fields
 
     async def apply(session):
         if target is not None:
-            claimed = await db[collection].update_one(target, claim, session=session)
+            claimed = await db[collection].update_one(not_archived(target), claim, session=session)
             if not claimed.matched_count:
                 raise HTTPException(422, NOT_A_REPLACEMENT)
         if label_copies:
-            await db[collection].update_many(copies, label, session=session)
+            # An archived copy is left as the archive keeps it: it is never read or carried again.
+            await db[collection].update_many(not_archived(copies), label, session=session)
             if row.get("carried_origin_id"):   # a copy: the entry it came from is written too (its version only), so
                 # a move carrying that entry, which writes it as well, never interleaves with this marking
-                await db[collection].update_one({"id": row["carried_origin_id"], "horse_id": row.get("horse_id")},
-                                                [{"$set": {"correction_version": _NEXT_VERSION}}], session=session)
+                # (an archived entry is never carried, so there's nothing to keep apart from: it's left alone)
+                await db[collection].update_one(
+                    not_archived({"id": row["carried_origin_id"], "horse_id": row.get("horse_id")}),
+                    [{"$set": {"correction_version": _NEXT_VERSION}}], session=session)
         written = await db[collection].update_one(
-            _guarded(scope, expected, collection, on_horse),
+            not_archived(_guarded(scope, expected, collection, on_horse)),
             {"$set": {**fields, "correction_version": expected + 1, "updated_at": now}, "$push": {"corrections": entry}},
             session=session)
         if not written.matched_count:
@@ -431,7 +436,8 @@ async def carry_copy(db, collection: str, entry: Dict[str, Any], build: Callable
         fresh = await db[collection].find_one(not_archived(scope), {"_id": 0}, session=session)
         if not fresh:   # marked on the wrong horse since the move read it
             return False
-        await db[collection].update_one(scope, [{"$set": {"correction_version": _NEXT_VERSION}}], session=session)
+        await db[collection].update_one(not_archived(scope), [{"$set": {"correction_version": _NEXT_VERSION}}],
+                                        session=session)
         copy = build(fresh)
         origin = copy.get("carried_origin_id")
         if origin and await db[collection].find_one(

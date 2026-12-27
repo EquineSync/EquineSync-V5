@@ -346,9 +346,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, f"Keep this note under {MED_LOG_NOTE_LIMIT} characters.")
 
     async def _write_med_log_correction(user, existing: Dict, op: Dict) -> None:
-        """Against the version read: two corrections made at once can't each record a stale "before"."""
+        """Against the version read: two corrections made at once can't each record a stale "before". A log archived
+        since it was read is refused as changed, and left as the archive keeps it (the lead on #2298, 8115658672)."""
         done = await db.medication_logs.update_one(
-            barn_filter(user, {"id": existing["id"], "amended_at": existing.get("amended_at")}), op)
+            barn_filter(user, not_archived({"id": existing["id"], "amended_at": existing.get("amended_at")})), op)
         if not done.matched_count:
             raise HTTPException(409, {"code": "medication_log_changed", "message": "This record just changed. Reload it and try again."})
 
