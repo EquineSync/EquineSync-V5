@@ -161,6 +161,14 @@
         }
       ]
     },
+    "missing_horse": {
+      "detail": "Horse not found in this barn",
+      "status": 404
+    },
+    "missing_rider": {
+      "detail": "Rider not found in this barn",
+      "status": 404
+    },
     "riders": [
       {
         "barn_id": "so-barn",

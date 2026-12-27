@@ -9,6 +9,15 @@ import { dayLabel } from "../lib/providerVisits";
 const EMPTY = { contact_name: "", contact_email: "", horse_id: "", rider_id: "", desired_start: "", desired_end: "", needs: "", priority: "normal" };
 const OPTIONAL = ["contact_email", "horse_id", "rider_id", "desired_start", "desired_end", "needs"];
 const PRIORITY = { high: "High", normal: "Normal", low: "Low" };
+// The server's queue order (core/service_openings.opening_view): priority, then first come, then id. A saved inquiry
+// takes its place in it, so a high priority recorded after a normal one goes above it, as a refresh would show.
+const RANK = { high: 0, normal: 1, low: 2 };
+const before = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const inQueueOrder = (a, b) => ((RANK[a.priority] ?? 1) - (RANK[b.priority] ?? 1)) || before(a.createdAt, b.createdAt)
+  || before(a.id, b.id);
+// A save naming a horse or rider that has left this barn since its list was read (core/service_openings.add_interest).
+const GONE = { "Horse not found in this barn": "horse_id", "Rider not found in this barn": "rider_id" };
+const DATES = { min: "2000-01-01", max: "2099-12-31" };   // the server takes 2000 to 2099 (core/service_openings._date)
 const FIELD = "rounded border border-equine-hairline p-2";
 
 function waitingContact(row, openingId) {
@@ -17,7 +26,7 @@ function waitingContact(row, openingId) {
   }
   return { id: row.id, name: row.contact_name, email: row.contact_email || null, horseId: row.horse_id || null,
     riderId: row.rider_id || null, start: row.desired_start || null, end: row.desired_end || null,
-    needs: row.needs || null, priority: row.priority || "normal" };
+    needs: row.needs || null, priority: row.priority || "normal", createdAt: row.created_at || "" };
 }
 
 // The barn's horses or riders by id, or null when the list could not be read (no picker then, and no names).
@@ -25,7 +34,7 @@ const named = (answer, label) => (Array.isArray(answer?.data)
   ? new Map(answer.data.filter((row) => row?.id).map((row) => [row.id, row[label] || "Unnamed"])) : null);
 
 const wanted = (row) => (row.start && row.end ? `Wanted ${dayLabel(row.start)} to ${dayLabel(row.end)}`
-  : row.start ? `Wanted from ${dayLabel(row.start)}` : row.end ? `Wanted by ${dayLabel(row.end)}` : null);
+  : row.start ? `Wanted from ${dayLabel(row.start)}` : row.end ? `Wanted until ${dayLabel(row.end)}` : null);
 
 function details(row, horses, riders) {
   return [row.email, row.horseId && horses?.get(row.horseId) && `Horse: ${horses.get(row.horseId)}`,
@@ -101,16 +110,28 @@ export default function ServiceOpeningInquiries({ opening, onWritingChange }) {
       const { data } = await api.post(path + "/interests", body, requestConfig);
       if (!current()) return;
       const contact = waitingContact(data, opening.id);
-      setContacts(previous => [...previous.filter(row => row.id !== contact.id), contact]);
+      setContacts(previous => [...previous.filter(row => row.id !== contact.id), contact].sort(inQueueOrder));
       setDraft(null);
       setPhase("ready");
       setNotice("Inquiry recorded.");
     } catch (error) {
       if (!current()) return;
       const status = error?.response?.status;
+      const gone = status === 404 ? GONE[error?.response?.data?.detail] : null;
       if (status === 422) {
         setPhase("ready");
         setAlert("Check the inquiry and try again.");
+      } else if (gone && body[gone]) {
+        // The opening still stands: keep what was typed, take that horse or rider out of its picker, and say so.
+        (gone === "horse_id" ? setHorses : setRiders)(previous => {
+          const next = new Map(previous || []);
+          next.delete(body[gone]);
+          return next;
+        });
+        setDraft(previous => ({ ...previous, [gone]: "" }));
+        setPhase("ready");
+        setAlert(gone === "horse_id" ? "That horse is no longer in this barn. Choose another, or leave it out."
+          : "That rider is no longer in this barn. Choose another, or leave it out.");
       } else if ([401, 403, 404, 409].includes(status)) {
         setContacts([]);
         setDraft(null);
@@ -178,12 +199,13 @@ export default function ServiceOpeningInquiries({ opening, onWritingChange }) {
           )}
           <div className="grid gap-2 sm:grid-cols-2">
             <label className="grid gap-1">Wanted from (optional)
-              <input className={FIELD} type="date" value={draft.desired_start} disabled={phase === "saving"}
+              <input className={FIELD} type="date" value={draft.desired_start} {...DATES} disabled={phase === "saving"}
                 onChange={event => setDraft({ ...draft, desired_start: event.target.value })} />
             </label>
             <label className="grid gap-1">Wanted until (optional)
-              <input className={FIELD} type="date" value={draft.desired_end} min={draft.desired_start || undefined}
-                disabled={phase === "saving"} onChange={event => setDraft({ ...draft, desired_end: event.target.value })} />
+              <input className={FIELD} type="date" value={draft.desired_end} {...DATES}
+                min={draft.desired_start || DATES.min} disabled={phase === "saving"}
+                onChange={event => setDraft({ ...draft, desired_end: event.target.value })} />
             </label>
           </div>
           <label className="grid gap-1">Needs (optional)

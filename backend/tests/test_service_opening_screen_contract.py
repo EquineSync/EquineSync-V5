@@ -38,7 +38,7 @@ def test_the_inquiry_fixture_is_what_the_routes_return(client, isolated_app_data
     assert [row["id"] for row in captured["horses"]] == ["so-h1"]
     assert "Synthetic Rider" in [row.get("full_name") for row in captured["riders"]]
 
-    # Everything the form can send, then a name alone, as an older copy of the screen sends it.
+    # Everything the form can send, then a name alone, as the form sends it with nothing else filled in.
     sent["full"] = {"contact_name": "Synthetic Full Inquiry", "contact_email": "inquiry@example.invalid",
                     "horse_id": "so-h1", "rider_id": "so-r-adult", "desired_start": "2030-05-01",
                     "desired_end": "2030-08-01", "needs": "A quiet stall near the arena", "priority": "high"}
@@ -52,6 +52,18 @@ def test_the_inquiry_fixture_is_what_the_routes_return(client, isolated_app_data
     captured["detail"] = _ok(client.get(f"/api/service-openings/{oid}", headers=MGR()))
     assert [row["contact_name"] for row in captured["detail"]["queue"]] == ["Synthetic Full Inquiry",
                                                                             "Synthetic Name Only"]
+
+    # An older copy of the screen sent the name alone, with no priority: the route still takes it, as normal.
+    older = _ok(client.post(f"/api/service-openings/{oid}/interests", headers=MGR(),
+                            json={"contact_name": "Synthetic Older Copy"}), 201)
+    assert (older["contact_name"], older["priority"], older["state"]) == ("Synthetic Older Copy", "normal", "waiting")
+
+    # A horse or rider that has left this barn since the pickers were read: the opening stands, and the form says which.
+    for key, field, record in (("missing_horse", "horse_id", "so-h-far"), ("missing_rider", "rider_id", "so-r-far")):
+        gone = client.post(f"/api/service-openings/{oid}/interests", headers=MGR(),
+                           json={**sent["name_only"], field: record})
+        assert gone.status_code == 404, gone.text
+        captured[key] = {"status": gone.status_code, "detail": gone.json()["detail"]}
 
     # The server's own check on the dates, which the form also makes before it sends.
     late = client.post(f"/api/service-openings/{oid}/interests", headers=MGR(),
@@ -67,5 +79,6 @@ def test_the_inquiry_fixture_is_what_the_routes_return(client, isolated_app_data
     assert set(stored["responses"]) == set(captured)
     for name, response in captured.items():
         assert shape(response) == shape(stored["responses"][name]), name
-    assert stored["responses"]["bad_dates"]["detail"] == captured["bad_dates"]["detail"]
+    for name in ("bad_dates", "missing_horse", "missing_rider"):
+        assert stored["responses"][name] == captured[name], name
     assert stored["sent"] == sent
