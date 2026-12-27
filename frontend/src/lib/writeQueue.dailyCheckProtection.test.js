@@ -187,6 +187,9 @@ test("a check the queue already finished with is named so, with its code, even w
   await check();
   await flush(); await flush();
   wq.dismiss("cw-1");
+  // A fresh context: the key fetched for the first save is not kept in memory, so none can be had.
+  wq.setWriteQueueContext(null);
+  wq.setWriteQueueContext({ id: "groom", barn_id: "barn" });
   openKey.mockClear().mockRejectedValue(new Error("offline"));
   let refused;
   try { await check(); } catch (error) { refused = error; }
@@ -210,4 +213,81 @@ test("medication_log is not taken as a new entry", () => {
   expect(wq.WRITE_KINDS).not.toContain("medication_log");
   expect(() => wq.enqueue("medication_log", { path: "/medication-logs", body: { medication_id: "m1" } }))
     .toThrow("writeQueue: unknown kind medication_log");
+});
+
+// FF-39-R003: what a tab still running an app version from before encrypted checks records for one. It cannot open the
+// check, so it sends it without its route and records the server's 404.
+const olderTabRefusal = (id, order, status = 404) => {
+  const prefix = wq.__queueStorageKeyForTests();
+  store[`${prefix}older-${order}`] = JSON.stringify({ type: "event", id, eventId: `older-${order}`, order,
+    change: { state: "failed", error: `The server returned HTTP ${status}.`, errorStatus: status, attempts: 1 } });
+};
+const lastOrder = () => Math.max(...Object.values(store).map((raw) => JSON.parse(raw).order || 0));
+const legacyCheck = (id) => {
+  const prefix = wq.__queueStorageKeyForTests();
+  store[`${prefix}${id}`] = JSON.stringify({ type: "command", id, eventId: id, order: 1, item: { id, kind: "daily_check",
+    method: "post", path: "/horse-ledger/horse-a/daily-checks", body: { client_write_id: id, ...CHECK },
+    meta: { horse_id: "horse-a", label: "Feed check" }, state: "queued", attempts: 0, nextAttemptAt: 0,
+    enqueuedAt: new Date().toISOString(), error: null } });
+};
+
+test("a refusal an older app version recorded for an encrypted check does not count: the check is still sent", async () => {
+  offline();
+  await check();
+  await flush();
+  olderTabRefusal("cw-1", lastOrder() + 1);
+  expect(wq.load()[0]).toMatchObject({ id: "cw-1", state: "queued" });
+  api.post.mockReset().mockResolvedValue({ data: { id: "dc-1" } });
+  const clock = jest.spyOn(Date, "now").mockReturnValue(Date.now() + 3600000);
+  await wq.processQueue();
+  await flush();
+  expect(api.post).toHaveBeenCalledWith("/horse-ledger/horse-a/daily-checks",
+    expect.objectContaining({ notes: "Left hind warm to touch" }), expect.anything());
+  // Saved: it is not left as a refusal (and, the clock being an hour on, its receipt is already cleared).
+  expect(wq.load().some((entry) => entry.id === "cw-1" && entry.state === "failed")).toBe(false);
+  clock.mockRestore();
+});
+
+test("a check an older app version stored readable keeps the refusal it already had when it is sealed in place", async () => {
+  legacyCheck("old-4");
+  olderTabRefusal("old-4", 2, 422);
+  api.post.mockResolvedValue({ data: { id: "dc-old" } });
+  await wq.processQueue();
+  await flush();
+  expect(stored()).not.toContain("Left hind warm");
+  expect(api.post).not.toHaveBeenCalled();
+  expect(wq.load()[0]).toMatchObject({ id: "old-4", state: "failed", errorStatus: 422 });
+});
+
+test("an entry a newer app version stored encrypted, of a kind this version cannot open, is kept and never sent", async () => {
+  const prefix = wq.__queueStorageKeyForTests();
+  store[`${prefix}newer-1`] = JSON.stringify({ type: "command", id: "inc-1", eventId: "newer-1", order: 1, item: {
+    id: "inc-1", kind: "incident", enqueuedAt: new Date().toISOString(), meta: {},
+    protectedBody: { draft_id: "d-1", revision: 1, nonce_b64: "AAAA", ciphertext_b64: "AAAA" },
+    state: "queued", attempts: 0, nextAttemptAt: 0 } });
+  api.post.mockResolvedValue({ data: { id: "dc-1" } });
+  await check();
+  await flush(); await flush();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith("/horse-ledger/horse-a/daily-checks", expect.anything(), expect.anything());
+  expect(wq.load().find((entry) => entry.id === "inc-1")).toMatchObject({ kind: "incident", state: "queued" });
+  const events = Object.values(store).map((raw) => JSON.parse(raw)).filter((row) => row.type === "event" && row.id === "inc-1");
+  expect(events).toHaveLength(0);
+});
+
+test("an amendment whose stored check id was changed cannot be opened, so it is never sent to another check", async () => {
+  api.patch.mockRejectedValue(new Error("network"));
+  await amend();
+  await flush();
+  const [key, raw] = Object.entries(store).find(([, value]) => JSON.parse(value).type === "command");
+  const record = JSON.parse(raw);
+  record.item.meta.check_id = "check-2";
+  store[key] = JSON.stringify(record);
+  wq.setWriteQueueContext(null);
+  wq.setWriteQueueContext({ id: "groom", barn_id: "barn" });
+  api.patch.mockReset().mockResolvedValue({ data: { id: "check-2" } });
+  wq.retryItem("cw-2");
+  await flush(); await flush(); await flush();
+  expect(api.patch).not.toHaveBeenCalled();
+  expect(wq.load()[0]).toMatchObject({ id: "cw-2", keyRefused: true });
 });

@@ -119,7 +119,9 @@ test("agreeing makes only the work the hold refused due now", async () => {
 });
 
 // What an installed app or an open tab older than this change stored for the same answer: a refusal, kept until
-// dismissed. The current code knows it by the hold's exact words on a 403 (review H2).
+// dismissed. The current code knows it by the hold's exact words on a 403 (review H2). Shown on an incident, which the
+// queue stores readable: an older app's status counts for it, while one for an encrypted daily check would not.
+const INCIDENT = { path: "/incidents", body: { type: "injury", title: "Cut" }, meta: { horse_id: "h1" } };
 let olderOrder = 4e15;
 const storedByAnOlderBundle = (id, change) => {
   olderOrder += 1e6;
@@ -129,7 +131,7 @@ const storedByAnOlderBundle = (id, change) => {
 
 test("work an older app stored as refused by the hold can be retried, and goes when the person agrees", async () => {
   api.post.mockRejectedValueOnce(new Error("network"));
-  const id = await wq.enqueue("daily_check", CHECK);
+  const id = wq.enqueue("incident", INCIDENT);
   await flush();
   storedByAnOlderBundle(id, { state: "failed", error: TERMS_HOLD_REFUSAL, errorStatus: 403, authorityDenied: true });
   expect(item(id).state).toBe("failed");
@@ -143,9 +145,9 @@ test("work an older app stored as refused by the hold can be retried, and goes w
 
 test("a real refusal an older app stored stays a refusal", async () => {
   api.post.mockRejectedValueOnce(new Error("network"));
-  const id = await wq.enqueue("daily_check", CHECK);
+  const id = wq.enqueue("incident", INCIDENT);
   await flush();
-  storedByAnOlderBundle(id, { state: "failed", error: "Insufficient role for daily checks.", errorStatus: 403, authorityDenied: true });
+  storedByAnOlderBundle(id, { state: "failed", error: "Insufficient role for incident reports.", errorStatus: 403, authorityDenied: true });
   expect(wq.isRetryEligible(item(id))).toBe(false);
   wq.resumeAfterTermsHold();
   await flush();

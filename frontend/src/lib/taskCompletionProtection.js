@@ -16,7 +16,8 @@ export const protectedTaskAction = kind => protectedActions.get(kind);
 const checkPath = item => `/horse-ledger/${item.meta.horse_id}/daily-checks`;
 // FF-39-R003: every kind the queue stores encrypted. `subject` names the meta field the key is asked for by, `ids` the
 // meta kept readable beside the ciphertext (identifiers only: what was entered, and the row's label, are inside it),
-// `id` the body field that must equal the queue item's id, and `path` and `method` where it may be sent.
+// `id` the body field that must equal the queue item's id, `path` and `method` where it may be sent, and `bound` the
+// readable ids, other than the key's subject, that name where it goes: they are bound into the ciphertext.
 const protectedKinds = new Map([
   ...[...protectedActions].map(([kind, action]) => [kind, {adapter: ADAPTER, purpose: action.purpose, subject: "task_id",
     ids: ["task_id"], id: "client_completion_id", method: "post", path: item => `/tasks/${item.meta.task_id}/${action.path}`,
@@ -24,8 +25,8 @@ const protectedKinds = new Map([
   ["daily_check", {adapter: DAILY_CHECK_ADAPTER, purpose: "queued_daily_check", subject: "horse_id", ids: ["horse_id"],
     id: "client_write_id", method: "post", path: checkPath, unsaved: UNSAVED_DAILY_CHECK, label: true}],
   ["daily_check_amend", {adapter: DAILY_CHECK_ADAPTER, purpose: "queued_daily_check_amendment", subject: "horse_id",
-    ids: ["horse_id", "check_id"], id: "client_write_id", method: "patch", path: item => `${checkPath(item)}/${item.meta.check_id}`,
-    unsaved: UNSAVED_DAILY_CHECK, label: true}],
+    ids: ["horse_id", "check_id"], bound: ["check_id"], id: "client_write_id", method: "patch",
+    path: item => `${checkPath(item)}/${item.meta.check_id}`, unsaved: UNSAVED_DAILY_CHECK, label: true}],
 ]);
 export const protectedKind = kind => protectedKinds.get(kind);
 export const unsavedFor = kind => protectedKind(kind)?.unsaved || UNSAVED_TASK;
@@ -35,9 +36,11 @@ export const storedDailyCheckIds = item => {
   if (!match || Boolean(match[2]) !== (item.kind === "daily_check_amend")) return null;
   return match[2] ? {horse_id: match[1], check_id: match[2]} : {horse_id: match[1]};
 };
-const commandAAD = (binding, item) => ({
-  ...binding, purpose: protectedKind(item.kind).purpose, command_id: item.id, queued_at: item.enqueuedAt,
-});
+const commandAAD = (binding, item) => {
+  const spec = protectedKind(item.kind);
+  return {...binding, ...Object.fromEntries((spec.bound || []).map(field => [field, item.meta[field]])),
+    purpose: spec.purpose, command_id: item.id, queued_at: item.enqueuedAt};
+};
 // How long one key request may take. A connection that is up but passes nothing
 // would otherwise hold every later save, and the whole queue, until the browser gives up.
 const KEY_REQUEST_LIMIT = 10000;
@@ -211,7 +214,8 @@ export class TaskCompletionProtection {
   }
 
   cacheKey(item) {
-    return JSON.stringify([item.kind, item.id, item.enqueuedAt, item.meta[protectedKind(item.kind).subject], item.protectedBody]);
+    // A kind this version cannot open (a newer one stored it) has no subject here: it is kept, never read.
+    return JSON.stringify([item.kind, item.id, item.enqueuedAt, item.meta?.[protectedKind(item.kind)?.subject], item.protectedBody]);
   }
 
   // What an encrypted outcome says, where it goes and how come from its decrypted

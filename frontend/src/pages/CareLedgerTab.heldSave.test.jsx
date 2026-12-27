@@ -92,3 +92,12 @@ test("the staff view asks for the horse's daily-check key as the page opens", as
   await screen.findByTestId("horse-ledger-section-daily_checks");
   expect(prepareDailyCheckKey).toHaveBeenCalledWith("h1");
 });
+
+test("the staff view asks for the key again when the connection comes back", async () => {
+  const { prepareDailyCheckKey } = require("../lib/writeQueue");
+  show({ held: () => Promise.reject({ response: { status: 404, data: { detail: { code: "recovery_not_found" } } } }) });
+  await screen.findByTestId("horse-ledger-section-daily_checks");
+  prepareDailyCheckKey.mockClear();
+  window.dispatchEvent(new Event("online"));
+  expect(prepareDailyCheckKey).toHaveBeenCalledWith("h1");
+});

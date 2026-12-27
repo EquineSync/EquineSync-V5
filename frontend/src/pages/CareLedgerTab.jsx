@@ -1517,9 +1517,20 @@ export const sharedByLabel = (words) => {
   return `Shared by ${words?.acting_for_minor ? "the owner's guardian" : "the owner"}`;
 };
 
+// FF-39-R003: while a horse's daily checks are open, ask for its key, and again whenever the connection comes back, so a
+// check recorded after the connection drops can still be stored encrypted. One that gets no key is asked for by the save.
+function useDailyCheckKey(horseId) {
+  useEffect(() => {
+    const ask = () => { prepareDailyCheckKey(horseId); };
+    ask();
+    window.addEventListener("online", ask);
+    return () => window.removeEventListener("online", ask);
+  }, [horseId]);
+}
+
 function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExperience, callerExperience, onAddCheck, onAmend }) {
   // FF-39-R003: asked for while the page is open online, so a check recorded after the signal drops is still saved.
-  useEffect(() => { prepareDailyCheckKey(horseId); }, [horseId]);
+  useDailyCheckKey(horseId);
   const canAmend = (c) => MANAGEMENT_ROLES.has(role) || c?.checked_by_user_id === currentUserId;
   const EXP_RANK = { novice: 0, intermediate: 1, experienced: 2, advanced: 3 };
   const bypassesGate = MANAGEMENT_ROLES.has(role);
@@ -1695,7 +1706,7 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
   const [heldWorking, setHeldWorking] = useState(false);
   const [recoveryEpoch, setRecoveryEpoch] = useState(0);
   // FF-39-R003: the queue stores this check encrypted under its horse's key, asked for while the drawer is open online.
-  useEffect(() => { prepareDailyCheckKey(horseId); }, [horseId]);
+  useDailyCheckKey(horseId);
   const draftContext = { adapter: "care_daily_check", subject_id: horseId, record_id: isAmend ? check?.id : null,
     source_version: isAmend ? (check?.amended_at || "original") : `check_type:${seedType}` };
   const resetForm = () => {

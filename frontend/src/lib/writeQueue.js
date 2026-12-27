@@ -164,7 +164,16 @@ const canonical = (value) => {
   return value;
 };
 export const isTurnoutCommand = item => Boolean(item.body?.turnout_source_version || item.meta?.turnout);
-const COMMAND_FIELDS = ["id", "kind", "enqueuedAt", "method", "path", "body", "meta", "protectedBody"];
+const COMMAND_FIELDS = ["id", "kind", "enqueuedAt", "method", "path", "body", "meta", "protectedBody", "sealedAfter"];
+// FF-39-R003: an app version from before encrypted daily checks cannot open one. It sends one without its route and
+// records the refusal, or an unanswered try, as the entry's status. So for an encrypted entry of a kind other than a
+// single task (which every version opens), a status counts only if it was recorded before the entry was sealed
+// (`sealedAfter`, when an older version's readable copy was sealed in place) or by a version that opened the entry
+// (`openedCopy`).
+const OPENED_COPY = "openedCopy";
+const openedOnlyStatus = item => Boolean(item?.protectedBody) && !protectedTaskAction(item.kind);
+const countsFor = (item, row) => !openedOnlyStatus(item) || row.change?.[OPENED_COPY] === true
+  || (Number.isFinite(item.sealedAfter) && row.order <= item.sealedAfter);
 const commandSignature = (item) => {
   if (item.protectedBody && !item.body) return JSON.stringify(item.protectedBody);
   const { queued_at: _queued, ...body } = item.body;
@@ -180,7 +189,8 @@ export const load = (context = currentContext) => {
   });
   return [...grouped.entries()].map(([id, commands]) => {
     const item = commands[0];
-    const events = rows.filter((r) => r.type === "event" && r.id === id).sort((a, b) => a.order - b.order || a.eventId.localeCompare(b.eventId));
+    const events = rows.filter((r) => r.type === "event" && r.id === id && countsFor(item, r))
+      .sort((a, b) => a.order - b.order || a.eventId.localeCompare(b.eventId));
     // A known server receipt must never be downgraded by a competing tab's
     // timeout. Held conflicts also stay visible until explicitly dismissed.
     const synced = events.filter((r) => r.change.state === "synced").pop();
@@ -197,6 +207,7 @@ export const load = (context = currentContext) => {
     // cannot change the 14-day check, the route or the content.
     const change = { ...(synced || held || events[events.length - 1])?.change };
     COMMAND_FIELDS.forEach((field) => { delete change[field]; });
+    delete change[OPENED_COPY];
     const result = { ...item, ...change };
     // Nor can anything stored confirm an aged outcome: the person's confirmation is in memory.
     const confirmed = context.confirmed.get(id) === (result.attempts || 0) + 1;
@@ -285,7 +296,7 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
   // A recorded refusal or rejection (perhaps from another tab) is final:
   // only a saved receipt or the person's explicit retry may replace it.
   if (current.state === "failed" && !current.tooOld && item.state !== "synced" && !explicitRetry) return false;
-  const { body: _body, meta: _meta, protectedBody: _cipher, commandCopies: _copies, tooOld: _aged,
+  const { body: _body, meta: _meta, protectedBody: _cipher, commandCopies: _copies, tooOld: _aged, sealedAfter: _sealed,
     keyRefused: _refused, keyWait: _waiting, keyStatus: _keyStatus, keyOverdue: _overdue, ...change } = item;
   if (item.protectedBody) {
     delete change.path;
@@ -294,6 +305,7 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
     if (change.error && change.state !== "held" && !change.termsHold) change.error = change.errorStatus
       ? `The server returned HTTP ${change.errorStatus}.` : "Waiting for a connection.";
     if (change.result?.differences) change.result = {existing_id: change.result.existing_id};
+    if (openedOnlyStatus(item) && protectedKind(item.kind)) change[OPENED_COPY] = true;
   }
   append({ type: "event", id: item.id, change }, context);
   return true;
@@ -324,6 +336,8 @@ async function prepareStoredTask(id, context) {
       }
       const sealed = await context.protection.seal(item);
       if (currentContext !== context || target.getItem(record.key) == null) return;
+      // The statuses its older version already recorded keep counting; later ones count only if this version wrote them.
+      if (openedOnlyStatus(sealed)) sealed.sealedAfter = Math.max(0, ...records(context).map(row => row.order || 0));
       const {key, ...original} = record;
       const serialized = JSON.stringify({...original, item: sealed});
       target.setItem(key, serialized);
@@ -371,6 +385,8 @@ async function openStored(id, context, { explicit = false } = {}) {
 
 const attemptItem = async (item, context) => {
   if (!sameContext(context, currentContext)) return false;
+  // An entry a newer version stored encrypted, of a kind this one cannot open, is left for that version to send.
+  if (item.protectedBody && !protectedKind(item.kind)) return false;
   if (protectedKind(item.kind) && (!item.body || !item.protectedBody || item.commandCopies)) {
     if (!await openStored(item.id, context)) return false;
   }
