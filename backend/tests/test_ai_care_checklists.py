@@ -519,6 +519,17 @@ WRONG_FINDINGS = [
                                                             'start': '0', 'end': 1}}),
     ('a-span-on-a-source-not-cited-with-a-sentence-for-its-field',
      {**GOOD, 'span': {**ON_SCOOPS, 'source_id': 'profile:feeding', 'field': 'Give her 7 mL.'}}),
+    ('a-span-on-a-number-with-its-end-as-text', {**GOOD, 'source_ids': ['profile:feeding'],
+                                                 'span': {'source_id': 'profile:feeding', 'field': 'amount_value',
+                                                          'start': 0, 'end': '1'}}),
+    ('a-span-on-a-source-not-cited-with-its-end-as-true',
+     {**GOOD, 'span': {**ON_SCOOPS, 'source_id': 'profile:feeding', 'field': 'prep_instructions', 'end': True}}),
+    ('a-span-with-a-list-for-its-source', span(source_id=['legacy:feeding'])),
+    ('a-span-with-an-object-for-its-source', span(source_id={'a': 1})),
+    ('a-span-on-a-number-of-a-source-not-cited',
+     {**GOOD, 'span': {'source_id': 'profile:feeding', 'field': 'amount_value', 'start': 0, 'end': 99}}),
+    ('a-span-past-the-end-of-a-source-not-cited',
+     {**GOOD, 'span': {'source_id': 'profile:feeding', 'field': 'prep_instructions', 'start': 0, 'end': 5000}}),
     ('a-span-with-words-of-its-own', {**GOOD, 'span': {**ON_SCOOPS, 'text': 'Give her 7 mL.'}}),
     ('a-span-missing-its-end', {**GOOD, 'span': {key: value for key, value in ON_SCOOPS.items() if key != 'end'}}),
     ('a-span-that-is-a-sentence', {**GOOD, 'span': 'Give her 7 mL.'}),
@@ -529,7 +540,8 @@ WRONG_FINDINGS = [
 ]
 
 
-# The rule each one is dropped by, as the server names it in its log line (lead, #1700, 28 Nov 17:40Z)
+# The rule each one is dropped by, or loses its highlight by, as the server names it in its log line (lead, #1700,
+# 28 Nov 17:40Z)
 RULE_OF = {
     **dict.fromkeys(['a-sentence-beside-it', 'a-question-beside-it', 'a-number-beside-it', 'a-list-of-words-beside-it',
                      'no-kind', 'no-ids', 'a-finding-that-is-a-sentence', 'a-finding-that-is-a-number',
@@ -543,10 +555,14 @@ RULE_OF = {
                      'a-span-that-is-a-list'], 'span_shape'),
     **dict.fromkeys(['a-span-on-a-source-the-finding-does-not-cite', 'a-span-on-a-source-not-selected',
                      'a-span-with-a-sentence-for-its-source',
-                     'a-span-on-a-source-not-cited-with-a-sentence-for-its-field'], 'span_source'),
+                     'a-span-on-a-source-not-cited-with-a-sentence-for-its-field',
+                     'a-span-on-a-source-not-cited-with-its-end-as-true', 'a-span-with-a-list-for-its-source',
+                     'a-span-with-an-object-for-its-source', 'a-span-on-a-number-of-a-source-not-cited',
+                     'a-span-past-the-end-of-a-source-not-cited'], 'span_source'),
     **dict.fromkeys(['a-span-on-a-number', 'a-span-on-a-field-not-recorded', 'a-span-on-a-field-given-as-a-number',
                      'a-span-on-a-field-given-as-a-list', 'a-span-with-a-sentence-for-its-field',
-                     'a-span-on-a-number-with-its-start-as-text'], 'span_field'),
+                     'a-span-on-a-number-with-its-start-as-text', 'a-span-on-a-number-with-its-end-as-text'],
+                    'span_field'),
     **dict.fromkeys(['a-span-start-as-text', 'a-span-end-as-text', 'a-span-start-as-a-fraction', 'a-span-end-as-a-fraction',
                      'a-span-start-as-true', 'a-span-end-as-true',
                      'a-span-with-a-sentence-for-its-start'], 'span_offsets'),
@@ -559,14 +575,15 @@ RULE_OF = {
 # points at the wrong place costs just its highlight. Every other wrong finding is dropped whole.
 HIGHLIGHT_LOST = {'a-span-on-a-number', 'a-span-on-a-source-the-finding-does-not-cite', 'a-span-past-the-end',
                   'a-span-of-length-zero', 'a-span-backwards', 'a-span-before-the-start',
-                  'a-span-over-the-whole-of-a-long-note', 'a-span-one-longer-than-allowed'}
+                  'a-span-over-the-whole-of-a-long-note', 'a-span-one-longer-than-allowed',
+                  'a-span-on-a-number-of-a-source-not-cited', 'a-span-past-the-end-of-a-source-not-cited'}
 HIGHLIGHT_ONLY = [(name, finding) for name, finding in WRONG_FINDINGS if name in HIGHLIGHT_LOST]
 DROPPED_FINDINGS = [(name, finding) for name, finding in WRONG_FINDINGS if name not in HIGHLIGHT_LOST]
 
 
-def test_every_dropped_finding_has_its_rule():
+def test_every_wrong_finding_has_its_rule():
     assert set(RULE_OF) == {name for name, _ in WRONG_FINDINGS} and HIGHLIGHT_LOST <= set(RULE_OF)
-    assert len(HIGHLIGHT_ONLY) == 8 and len(DROPPED_FINDINGS) == 44
+    assert len(HIGHLIGHT_ONLY) == 10 and len(DROPPED_FINDINGS) == 48
 
 
 @pytest.mark.parametrize('name,finding', DROPPED_FINDINGS, ids=[name for name, _ in DROPPED_FINDINGS])

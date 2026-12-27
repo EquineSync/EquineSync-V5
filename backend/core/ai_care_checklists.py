@@ -299,10 +299,11 @@ def horse_words(horse_name):
 # What is kept is built from the server's own values: a selected source's id, a kind from KINDS, whole numbers. A span
 # that checks out against the text sent but not against the text shown (a young rider's name withheld, a note replaced
 # by the marker) keeps its finding, without the highlight. So does a span that names nothing but what the server sent
-# (a selected source, a field recorded on it, whole-number offsets) and only points at the wrong place (G-171): a
-# source the finding does not cite, a field that is not text, or offsets that are empty, backwards, outside the text
-# or longer than SPAN_LONGEST. A span that names anything else (a string that is not a selected source's id or a
-# recorded field, offsets that are not whole numbers) or has the wrong shape still drops its finding. Each drop has a
+# (a selected source, a field recorded on that source, whole-number offsets) and only points at the wrong place
+# (G-171): a source the finding does not cite, a field that is not text, or offsets that are empty, backwards, outside
+# the text or longer than SPAN_LONGEST. A span that names anything else (a string or other value that is not a
+# selected source's id or a field recorded on the source it names, offsets that are not whole numbers) or has the
+# wrong shape still drops its finding. Each drop has a
 # rule's name (answer_keys, item_ids, finding_kind, span_bounds and the rest, below), and each run logs one line with
 # how many were dropped and by which rule, each highlight dropped from a kept finding counted under its rule too, and
 # no text from the answer (lead, #1700, 28 Nov 17:40Z). The screen labels a span's field from its own table.
