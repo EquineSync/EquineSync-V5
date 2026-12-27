@@ -1,0 +1,173 @@
+{
+ "head": "14e7c1a4979520f57cf591ca072c0fd04239477b",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F01's)",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "    if not task or await fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n",
+   "new": "    if not task:\n",
+   "test": "post",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment",
+   "file": "backend/routes/care_task_corrections.py",
+   "old": "        if await outcomes.fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n            return {\"items\": []}   # FD-27: what a task id that isn't here gets (#2282)\n",
+   "new": "        if await outcomes.fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n            return {\"items\": []}   # FD-27: what a task id that isn't here gets (#2282; a comment only)\n",
+   "test": "get",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-an-import-that-exists",
+   "what": "control: an import that exists",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport json as _kit_unused  # noqa: F401\n",
+   "test": "post",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-a-broken-import",
+   "what": "control: an import that does not exist",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport equinesync_no_such_module_for_the_kit  # noqa: F401\n",
+   "test": "post",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-a-syntax-break",
+   "what": "control: a syntax break",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\ndef broken(:\n",
+   "test": "post",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F01-post-unfenced",
+   "what": "the correction route reads the task without the fence",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "    if not task or await fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n",
+   "new": "    if not task:\n",
+   "test": "post"
+  },
+  {
+   "id": "F02-get-unfenced",
+   "what": "the history route reads the ledger without the fence",
+   "file": "backend/routes/care_task_corrections.py",
+   "old": "        if await outcomes.fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n            return {\"items\": []}   # FD-27: what a task id that isn't here gets (#2282)\n",
+   "new": "",
+   "test": "get"
+  },
+  {
+   "id": "F03-fence-never-applies",
+   "what": "the fence never finds a removed reader",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "    if not fence:\n        return False\n",
+   "new": "    if fence or not fence:\n        return False\n",
+   "test": "get"
+  },
+  {
+   "id": "F04-first-horse-only",
+   "what": "the fence reads only the task's first horse",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "    return bool(await db.tasks.find_one(scope, {\"_id\": 0, \"id\": 1})) \\\n        and not await db.tasks.find_one({**scope, **fence}, {\"_id\": 0, \"id\": 1})\n",
+   "new": "    named = await db.tasks.find_one(scope, {\"_id\": 0, \"linked_horse_ids\": 1})\n    return bool(named) and (named.get(\"linked_horse_ids\") or [None])[0] in fence[\"linked_horse_ids\"][\"$nin\"]\n",
+   "test": "post_pair"
+  },
+  {
+   "id": "F05-get-first-horse-only",
+   "what": "the fence reads only the task's first horse (history)",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "    return bool(await db.tasks.find_one(scope, {\"_id\": 0, \"id\": 1})) \\\n        and not await db.tasks.find_one({**scope, **fence}, {\"_id\": 0, \"id\": 1})\n",
+   "new": "    named = await db.tasks.find_one(scope, {\"_id\": 0, \"linked_horse_ids\": 1})\n    return bool(named) and (named.get(\"linked_horse_ids\") or [None])[0] in fence[\"linked_horse_ids\"][\"$nin\"]\n",
+   "test": "get_pair"
+  },
+  {
+   "id": "F06-post-says-removed",
+   "what": "the correction route tells a removed reader something else",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "    if not task or await fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n        raise HTTPException(404, \"Task not found\")",
+   "new": "    if not task or await fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n        raise HTTPException(403, \"Task not found\")",
+   "test": "post"
+  },
+  {
+   "id": "F07-get-says-removed",
+   "what": "the history route answers a removed reader differently",
+   "file": "backend/routes/care_task_corrections.py",
+   "old": "        if await outcomes.fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n            return {\"items\": []}   # FD-27: what a task id that isn't here gets (#2282)\n",
+   "new": "        if await outcomes.fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n            return {\"items\": [], \"fenced\": True}   # FD-27: what a task id that isn't here gets (#2282)\n",
+   "test": "get"
+  },
+  {
+   "id": "F08-fence-everyone",
+   "what": "the fence shuts out a reader whom no owner removed",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "    if not fence:\n        return False\n",
+   "new": "    if not fence:\n        return True\n",
+   "test": "other"
+  },
+  {
+   "id": "F09-fence-every-task",
+   "what": "a removed reader is shut out of tasks on other horses too",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "        and not await db.tasks.find_one({**scope, **fence}, {\"_id\": 0, \"id\": 1})\n",
+   "new": "        and True\n",
+   "test": "other_horse"
+  },
+  {
+   "id": "F10-resend-before-fence",
+   "what": "a resend returns the stored correction before the fence is read",
+   "file": "backend/core/care_task_outcomes.py",
+   "old": "    if not task or await fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n",
+   "new": "    if not task or (await fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user)\n                    and not await db[CORRECTIONS].find_one({\"_id\": correction_key(task_id, barn_id, user[\"id\"], body.client_correction_id)})):\n",
+   "test": "resend"
+  }
+ ],
+ "tests": {
+  "post": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_task_corrections_fence.py",
+   "name": "test_a_removed_reader_correcting_gets_the_unknown_task_answer_and_nothing_changes[bella]"
+  },
+  "post_pair": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_task_corrections_fence.py",
+   "name": "test_a_removed_reader_correcting_gets_the_unknown_task_answer_and_nothing_changes[comet-and-bella]"
+  },
+  "get": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_task_corrections_fence.py",
+   "name": "test_a_removed_reader_reading_the_history_gets_the_unknown_task_answer[bella]"
+  },
+  "get_pair": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_task_corrections_fence.py",
+   "name": "test_a_removed_reader_reading_the_history_gets_the_unknown_task_answer[comet-and-bella]"
+  },
+  "resend": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_task_corrections_fence.py",
+   "name": "test_a_resend_after_the_removal_is_refused_before_the_stored_correction_is_read"
+  },
+  "other": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_task_corrections_fence.py",
+   "name": "test_someone_else_removed_changes_nothing_for_this_reader"
+  },
+  "other_horse": {
+   "runner": "pytest",
+   "file": "backend/tests/test_care_task_corrections_fence.py",
+   "name": "test_a_task_on_a_horse_the_reader_was_not_removed_from_is_corrected_as_before"
+  }
+ },
+ "pytest_files": [
+  "backend/tests/test_care_task_corrections_fence.py"
+ ],
+ "jest_files": []
+}
