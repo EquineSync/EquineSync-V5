@@ -2,9 +2,9 @@
 
 The provider is played from a script on a mock transport (``provider._http_client``): the real SDK builds and sends
 each request and parses each reply, and nothing leaves the process. These tests hold the route to its order (switch,
-facility guard, who may ask, the body's shape, a key, the names, the day's count), the loop to its rules (stop reasons
-read first, every result of a round in one message, the messages only growing, thinking blocks back unchanged, fixed
-sentences), and the provider seam to its settings (an explicit key only, a fixed address, no telemetry, quiet SDK
+facility guard, who may ask, the body's shape, a key, the names, the day's count; the person's permission, which comes
+between the key and the names, is test_assistant_permission.py's), the loop to its rules (stop reasons read first,
+every result of a round in one message, the messages only growing, thinking blocks back unchanged, fixed sentences), and the provider seam to its settings (an explicit key only, a fixed address, no telemetry, quiet SDK
 loggers). No young rider's name reaches the provider, and no chat text reaches a log record.
 """
 from __future__ import annotations
@@ -21,7 +21,7 @@ import anthropic
 import httpx2
 import pytest
 
-from core.assistant import chat, counters, provider, runner, tools
+from core.assistant import chat, counters, permission, provider, runner, tools
 from routes import assistant_chat
 from test_assistant_tool_runner import BARN, DAY, OTHER_BARN, _bearer, _lesson, _person, _rider
 
@@ -31,6 +31,7 @@ NOW = datetime(2026, 12, 20, 17, 0, tzinfo=timezone.utc)   # 10:00 in the barn (
 QUESTION = "What does Hay eat?"
 USAGE = {"input_tokens": 1200, "output_tokens": 300, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200}
 BACKEND = Path(__file__).resolve().parents[1]
+ALLOWED = {"given": True, "version": permission.VERSION, "notice": list(permission.NOTICE)}   # by the model fixture
 
 
 # --- the SDK's loggers, put back after each test -------------------------------------------------------------------
@@ -121,7 +122,10 @@ def failure(status, kind, headers=None):
 
 @pytest.fixture
 def model(monkeypatch):
+    """The scripted provider, with everyone a test makes having allowed their questions to go to it (step 1d-2):
+    test_assistant_permission.py holds the permission itself to its rules."""
     fake = Provider()
+    monkeypatch.setattr(permission, "given", lambda user: True)
     monkeypatch.setenv("AI_FEATURES", "assistant_chat")
     monkeypatch.setenv(provider.KEY_ENV, KEY)
     monkeypatch.setattr(provider, "_http_client",
@@ -365,7 +369,7 @@ def _answered_in_the_workspace(client, db, model, person, headers):
     left = client.get(AVAILABILITY, headers=headers)
     assert left.status_code == 200, left.text
     assert left.json() == {"may_ask": True, "questions_left_today": counters.PERSON_DAILY - 1,
-                           "resets_at": counters.resets_at(NOW)}
+                           "resets_at": counters.resets_at(NOW), "permission": ALLOWED}
     assert {key: doc["questions"] for key, doc in counts(db).items()} == spent
     return True
 
@@ -1030,7 +1034,7 @@ def test_availability_reads_what_is_left_for_the_caller_and_reserves_nothing(cli
     fresh = available(client)
     assert fresh.status_code == 200, fresh.text
     assert fresh.json() == {"may_ask": True, "questions_left_today": counters.PERSON_DAILY,
-                            "resets_at": "2026-12-21T00:00:00+00:00"}
+                            "resets_at": "2026-12-21T00:00:00+00:00", "permission": ALLOWED}
     assert fresh.headers["cache-control"] == "no-store, private"
     assert counts(barn) == {}
     barn.users.insert_one(_person("trainer_peer", "trainer"))
@@ -1052,7 +1056,8 @@ def test_a_full_day_reads_as_may_not_ask_with_the_reset(client, barn, model, who
     barn[counters.COLLECTION].insert_one({"id": key, "questions": cap})
     full = available(client)
     assert full.status_code == 200, full.text
-    assert full.json() == {"may_ask": False, "questions_left_today": 0, "resets_at": "2026-12-21T00:00:00+00:00"}
+    assert full.json() == {"may_ask": False, "questions_left_today": 0, "resets_at": "2026-12-21T00:00:00+00:00",
+                           "permission": ALLOWED}
 
 
 def test_availability_refuses_as_the_chat_route_refuses(client, isolated_app_database, model, monkeypatch):
