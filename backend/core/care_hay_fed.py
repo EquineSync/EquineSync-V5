@@ -21,7 +21,8 @@ and it is written.
   there. So its proof names each feeding a record kept from it (``held``), and here each of those is asked again, in
   order, by its own rule and as it was then (``replayed``): the feeding gets the new hay, or is off for good, or another
   is planned. That is once for each, when no record of its own stands any more. The template says up to which change it
-  is done (``PUT_RIGHT``), also where the feeding stays as it was, for a person may move it after that.
+  is done (``PUT_RIGHT``), also where the feeding stays as it was, for a person may move it after that. A day that one
+  with a record of its own has been moved off since waits on, as long as that record stands.
 * One a person moved to another day since had also kept that change from the day it was on then. Both are put right.
 * So it is for **one recorded before a change, whose record is withdrawn after it**: only that record kept it.
 * One that was open when a change was saved, or that a person had moved and staff had written on, is as that change
@@ -157,13 +158,17 @@ def kept_back(rows: List[Mapping[str, Any]], saves: List[Mapping[str, Any]], put
 
 
 def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Mapping[str, set], *, first: Optional[str],
-             live: Mapping[str, str], versions: set, on_day) -> Dict[str, Dict[str, Any]]:
+             live: Mapping[str, str], versions: set, on_day, then_at: Mapping[tuple, str]) -> Dict[str, Dict[str, Any]]:
     """{id: feeding}, as each would stand had every one of ``saves``, from the ``first`` such on, found as work what a
     record had kept from it. It may name one there is none of yet, which that change would have planned. ``rows``: every
     feeding near that day, those of ``waited`` as they are without the reason that stood them down; ``waited`` and
-    ``live``: as ``kept_back`` has them; ``on_day``: whether a time is on that day."""
+    ``live``: as ``kept_back`` has them; ``on_day``: whether a time is on that day; ``then_at``: {(when a change was
+    saved, id): where that change found it}, of each feeding it altered, or left as it was for one of its own times."""
     there, acting = {r["_id"]: r for r in rows}, set()   # ``acting``: those a save may do something to
     by_version = {save["version"]["id"]: save for save in saves if save["version"]}
+    # {id: (when it was made, its own time)}, of each made with one of ``saves``, or later for it, as here.
+    planned = {key: (there[key]["created_at"], when) for save in saves for when, key in save["wanted"].items()
+               if (there.get(key) or {}).get("created_at", "") >= save["saved"]}
     for save in [s for s in saves if first and s["saved"] >= first]:
         acting |= {one for one, kept in waited.items() if save["saved"] in kept}
         asked, later = [], set()   # ``later``: those no record stood on yet
@@ -196,12 +201,14 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                 row.update(status="cancelled", cancel_reason=change.CANCEL_REASON, notes=said["noted"],
                            community_review_state=None)
             elif one not in acting:
-                # Where a person or that change itself put it, there it stays: where that change found it, else where the
-                # next one to list it did, else where it is now.
-                row = {**row, "scheduled_at": next((s["found"][row["id"]]["scheduled_at"] for s in saves
-                                                    if s["saved"] >= save["saved"] and row.get("id") in s["found"]),
-                                                   row["scheduled_at"]),
-                       "status": "due" if row.get("status") == "scheduled" else row.get("status")}
+                # Where a person or that change itself put it, there it stays. Of one it does not list, its own records say
+                # where it stood then. Nothing does of one it left as it was, open already: that one is where it is now.
+                if one in planned and planned[one][0] >= save["saved"]:   # no person had moved it, nor had a change taken it
+                    row = {**row, "scheduled_at": planned[one][1], "status": "scheduled", "cancel_reason": None}
+                else:
+                    row = {**row, "scheduled_at": then_at.get((save["saved"], row.get("id")), row["scheduled_at"])}
+                if row.get("status") == "scheduled":
+                    row["status"] = "due"
             asked.append(row)
         found = {row["_id"]: row["scheduled_at"] for row in asked}
         out = change.replan(asked, save["wanted"], now=save["saved"], versions=versions, live=set(live) - later,
@@ -432,6 +439,7 @@ async def _settle_day_of(db, scope: Dict[str, Any], row: Mapping[str, Any], at: 
              for said in [e["payload_snapshot"]] if said.get("scheduled_at")]
     found += [(p["created_at"], c["task_id"], p["result"].get("version_id"), c["scheduled_at"])
               for p in proofs for c in p.get("counted") or () if c["task_id"] in ids]
+    then_at = {(w1.stamp(w1.utc(saved)), one): when for saved, one, _, when in found}
     found = [said for said in found if said[2] not in starts or w1.utc(starts[said[2]]) <= stands[said[1]]]
     stood: Dict[str, tuple] = {}   # each one's last: (the time it was found at, whether as the day's own there)
     for _, one, version_id, when in sorted(found, key=lambda f: w1.utc(f[0])):
@@ -445,7 +453,7 @@ async def _settle_day_of(db, scope: Dict[str, Any], row: Mapping[str, Any], at: 
     there = replayed([
         {**{k: v for k, v in r.items() if k != "cancel_reason"}, "status": live.get(r["_id"], "scheduled")}
         if r["_id"] in waited else r for r in read], saves, waited, first=first, live=live, versions=set(versions),
-        on_day=on_day)
+        on_day=on_day, then_at=then_at)
     given, steps = decide(rows, own, there)
     if first and not given:   # while one off the plan stands as given, the day waits on
         # Written also where that leaves a feeding as it is: a person may move it now, and no change has a second say in
