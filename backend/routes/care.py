@@ -769,11 +769,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
         key = barn_filter(user, {"client_log_id": body.client_log_id})
         try:
-            existing = await db.medication_logs.find_one(key, {"_id": 0})
-            if existing:
-                _fr.require_replay_author(existing, "completed_by", user)
-                await medication_givers.after_write(db, existing)
-                return receipt(existing, True)
+            sent_before = await db.medication_logs.find_one(key, {"_id": 0})
+            if sent_before:
+                _fr.require_replay_author(sent_before, "completed_by", user)
+                await medication_givers.after_write(db, sent_before)   # whoever the first send missed
+                return receipt(sent_before, True)
             if await _fr.held_repeat(db, kind="medication_log", barn_id=med["barn_id"],
                                      client_write_id=body.client_write_id, user=user):
                 raise fence   # an earlier send of it is already held for staff
@@ -783,6 +783,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     {"_id": 0, "scheduled_time": 1}).to_list(500)):
                 raise fence   # the slot was voided since: never recorded again
             status = _validate_med_log_status(body.status)
+            if status not in _MED_LOG_GIVEN:   # only a dose given is held: never a void, a miss or a skip
+                raise fence
             await _meet_the_dose_hold(user, med["barn_id"], [med.get("horse_id")], status,
                                       queued_at=body.queued_at, scheduled_time=body.scheduled_time)
             doc = {**sent, "status": status, "id": new_id(), "horse_id": med.get("horse_id"),
@@ -797,7 +799,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 doc.pop(MED_OCCURRENCE_FIELD, None)
                 if conflict["state"] != "clear":
                     doc.update(schedule_conflict_state=conflict["state"], schedule_conflict_details=conflict)
-                elif status != "voided" and await care_task_outcomes.ensure_med_occurrence_index(db):
+                elif await care_task_outcomes.ensure_med_occurrence_index(db):
                     doc[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], body.medication_id, body.scheduled_time)
                 try:
                     await db.medication_logs.update_one(key, {"$setOnInsert": doc}, upsert=True)

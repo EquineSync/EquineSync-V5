@@ -198,12 +198,16 @@ def mark(doc: Dict[str, Any], verdict: Optional[str]) -> None:
         doc["giver_hold"] = {"state": OPEN, "held_at": _now()}
 
 
-def _instant(value: Any) -> Optional[datetime]:
+def _instant(value: Any, zoned: bool = False) -> Optional[datetime]:
+    """An ISO time, a time with no zone read as UTC; with ``zoned`` such a time can't be read (a dose's own time keeps
+    the zone it was written in: routes/care.py _med_instant)."""
     try:
         moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except (TypeError, ValueError):
         return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    if moment.tzinfo:
+        return moment
+    return None if zoned else moment.replace(tzinfo=timezone.utc)
 
 
 async def _access_ended_at(db, horse_id: str, user_id: str) -> Optional[datetime]:
@@ -221,10 +225,11 @@ async def _access_ended_at(db, horse_id: str, user_id: str) -> Optional[datetime
 
 async def queued_before_access_ended(db, user: Dict[str, Any], sent: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """C56 with FD-27 and Q16 (the main lead and the Care and Safety lead, 27 Dec 2026): a dose queued before the
-    person's access to the horse ended is recorded and held, never lost. Only a queued write
-    (field_reliability.is_queued_write) counts, and only when its queued time is before the time the server recorded
-    for that access ending; otherwise, with no such time on record, or with the switch off, the fence's 404 stands.
-    Returns the order (id, horse_id, barn_id) to record it against, or None."""
+    person's access to the horse ended is recorded and held. Only a queued write (field_reliability.is_queued_write)
+    counts, only when its queued time is before the time the server recorded for that access ending
+    (``_access_ended_at``), and only for a dose due by then: a queued time is the device's word, and a dose for a later
+    time was not given while they could reach the horse. Otherwise, with no such time on record, or with the switch
+    off, the fence's 404 stands. Returns the order (id, horse_id, barn_id) to record it against, or None."""
     from core import field_reliability as fr
     from core.horse_scope import fenced_horse_ids
     from core.tenancy import barn_filter
@@ -234,8 +239,13 @@ async def queued_before_access_ended(db, user: Dict[str, Any], sent: Dict[str, A
                                         {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1})
     if not med or med.get("horse_id") not in await fenced_horse_ids(db, user, med.get("barn_id")):
         return None
-    ended, queued = await _access_ended_at(db, med["horse_id"], user["id"]), _instant(sent.get("queued_at"))
-    return med if ended and queued and queued < ended else None
+    ended = await _access_ended_at(db, med["horse_id"], user["id"])
+    queued, due = _instant(sent.get("queued_at")), _instant(sent.get("scheduled_time"), zoned=True)
+    if not ended or not queued or queued >= ended:
+        return None   # queued after the access ended, or no time to judge by
+    if not due or due > ended:
+        return None   # due after the access ended, or a time whose zone can't be known
+    return med
 
 
 def for_reader(row: Dict[str, Any]) -> Dict[str, Any]:
