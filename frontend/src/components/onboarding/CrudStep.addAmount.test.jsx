@@ -1,0 +1,123 @@
+// FF-05-R002-A2, words approved 27 Dec (card Q29 A8 to A11): Add Amount on a saved meal whose named feed has no
+// amount opens a form with only the missing amounts; a saved amount is announced, and a refusal shows its words.
+import React from "react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { toast } from "sonner";
+import { api } from "../../lib/api";
+import useProtectedDraft from "../../hooks/useProtectedDraft";
+import CrudStep from "./CrudStep";
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true, preserve: jest.fn().mockResolvedValue(true), restore: jest.fn(), error: "", busy: false }) }));
+jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "manager", barn_id: "barn" } }) }));
+jest.mock("../../lib/api", () => ({ ...jest.requireActual("../../lib/api"), activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() }, track: jest.fn() }));
+jest.mock("../../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
+jest.mock("../../lib/useSubscriptionUsage", () => ({ useSubscriptionUsage: () => ({ usage: null, refresh: jest.fn() }) }));
+jest.mock("./FormPrimitives", () => ({ Field: ({ label, value, onChange, testid, type }) => <label>{label}<input data-testid={testid} type={type} value={value ?? ""} onChange={e => onChange(e.target.value)} /></label>, Select: ({ label, value, onChange, options, testid }) => <label>{label}<select data-testid={testid} value={value} onChange={e => onChange(e.target.value)}><option value="" />{options.map(o => <option key={o.v} value={o.v}>{o.l}</option>)}</select></label> }));
+
+const SAVED = "Amount saved. It shows on this meal's feed tasks from the next feeding.";
+const A11 = "A care instruction manages this meal for at least one horse, so its amount is changed there.";
+const MISSING_BOTH = { id: "f1", meal: "morning", hay_type: "Timothy", hay_lbs: null, grain_type: "sweet feed", grain_lbs: 0 };
+const form = () => within(screen.getByTestId("feed_templates-amount-form-f1"));
+const change = (id, value) => fireEvent.change(screen.getByTestId(id), { target: { value } });
+let rows;
+beforeEach(() => {
+  const recovery = { status: "account", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) };
+  useProtectedDraft.mockImplementation(() => recovery);
+  api.get.mockReset(); api.post.mockReset(); api.put.mockReset(); api.delete.mockReset(); toast.success.mockReset();
+  rows = [];
+  api.get.mockImplementation(path => Promise.resolve({ data: path === "/feed-templates" ? rows : [] }));
+});
+
+test("only a meal with a named feed whose amount is not set offers Add Amount", async () => {
+  rows = [MISSING_BOTH,
+    { id: "f2", meal: "midday", hay_type: "Orchard", hay_lbs: 4, grain_type: null, grain_lbs: null },
+    { id: "f3", meal: "evening", hay_type: null, hay_lbs: null, grain_type: null, grain_lbs: null }];
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  expect(await screen.findByTestId("feed_templates-add-amount-f1")).toHaveTextContent("Add Amount");
+  expect(screen.queryByTestId("feed_templates-add-amount-f2")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("feed_templates-add-amount-f3")).not.toBeInTheDocument();
+});
+
+test("the form shows only the missing amounts, sends only the ones filled in, and says when they show", async () => {
+  rows = [{ ...MISSING_BOTH, grain_lbs: 3 }];
+  api.put.mockImplementation(() => { rows = [{ ...MISSING_BOTH, hay_lbs: 5, grain_lbs: 3 }]; return Promise.resolve({ data: { id: "f1" } }); });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  expect(form().getByText("Hay (lbs)")).toBeInTheDocument();
+  expect(form().queryByText("Grain (lbs)")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("feed_templates-amount-grain_lbs")).not.toBeInTheDocument();
+  expect(screen.getByTestId("feed_templates-save-amount")).toHaveTextContent("Save Amount");
+  expect(screen.getByTestId("feed_templates-cancel-amount")).toHaveTextContent("Cancel");
+  expect(screen.getByTestId("feed_templates-save-amount")).toBeDisabled();   // nothing typed yet
+  change("feed_templates-amount-hay_lbs", " 5 ");
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(SAVED));
+  expect(api.put).toHaveBeenCalledTimes(1);
+  expect(api.put.mock.calls[0][0]).toBe("/feed-templates/f1/amounts");
+  expect(api.put.mock.calls[0][1]).toEqual({ hay_lbs: 5 });
+  expect(await screen.findByText("morning · 5 lb Timothy · 3 lb sweet feed")).toBeInTheDocument();
+  expect(screen.queryByTestId("feed_templates-amount-form-f1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("feed_templates-add-amount-f1")).not.toBeInTheDocument();
+});
+
+test("a field left blank is not sent, so that amount stays not set", async () => {
+  rows = [MISSING_BOTH];
+  api.put.mockResolvedValue({ data: { id: "f1" } });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  expect(form().getByText("Hay (lbs)")).toBeInTheDocument();
+  expect(form().getByText("Grain (lbs)")).toBeInTheDocument();
+  change("feed_templates-amount-grain_lbs", "2.5");
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+  expect(api.put.mock.calls[0][1]).toEqual({ grain_lbs: 2.5 });
+});
+
+test.each([["0", "Hay (lbs) must be more than 0. Leave it blank if you don't know the amount yet."],
+           ["-2", "Hay (lbs) must be more than 0. Leave it blank if you don't know the amount yet."],
+           ["lots", "Hay (lbs) must be a number"]])(
+  "an amount of %s is refused before anything is sent", async (value, words) => {
+    rows = [MISSING_BOTH];
+    render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+    fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+    change("feed_templates-amount-hay_lbs", value);
+    fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+test("a refusal shows the server's words and keeps the form, so the same amount can be saved again", async () => {
+  rows = [MISSING_BOTH];
+  api.put.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "care_assignment_held", message: A11 } } } });
+  api.put.mockRejectedValueOnce(new Error(""));
+  api.put.mockResolvedValueOnce({ data: { id: "f1" } });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  change("feed_templates-amount-hay_lbs", "5");
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(A11);
+  expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveValue("5");
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("That could not be saved. Try again."));
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(SAVED));
+  expect(api.put.mock.calls.map(call => call[1])).toEqual([{ hay_lbs: 5 }, { hay_lbs: 5 }, { hay_lbs: 5 }]);
+});
+
+test("Cancel closes the form without sending anything", async () => {
+  rows = [MISSING_BOTH];
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  change("feed_templates-amount-hay_lbs", "5");
+  fireEvent.click(screen.getByTestId("feed_templates-cancel-amount"));
+  expect(screen.queryByTestId("feed_templates-amount-form-f1")).not.toBeInTheDocument();
+  expect(screen.getByTestId("feed_templates-add-amount-f1")).toBeInTheDocument();
+  expect(api.put).not.toHaveBeenCalled();
+});
+
+test("other setup lists offer no Add Amount", async () => {
+  api.get.mockImplementation(() => Promise.resolve({ data: [{ id: "l1", type: "stall", name: "Stall 1" }] }));
+  render(<CrudStep kind="locations" onAnyChange={jest.fn()} />);
+  await screen.findByText("stall · Stall 1");
+  expect(screen.queryByText("Add Amount")).not.toBeInTheDocument();
+});
