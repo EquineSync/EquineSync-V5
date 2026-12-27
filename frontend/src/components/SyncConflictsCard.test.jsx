@@ -43,7 +43,7 @@ test("a groom sees the held note but no decision buttons", async () => {
 // FF-39-R006 D5: a daily-check change that arrived after a newer edit is held, not applied. It is one record's change,
 // so the decisions are to keep the check as it is or to apply the change; "both were real" is not one of them.
 const heldChange = { id: "sc_2", kind: "daily_check_amend", item_label: "water", differences: ["notes", "status"],
-  queued_at: "2026-12-27T07:00:00Z", incoming_written_id: null };
+  queued_at: "2026-12-27T07:00:00Z", incoming_written_id: null, existing_amended_at: "2026-12-27T08:00:00Z" };
 
 test("a held daily-check change is named as one, and a barn manager can apply it", async () => {
   useAuth.mockReturnValue({ user: { role: "barn_manager" } });
@@ -56,7 +56,8 @@ test("a held daily-check change is named as one, and a barn manager can apply it
   expect(within(row).getByTestId("sync-conflict-keep-sc_2")).toHaveTextContent("Keep Existing");
   expect(within(row).queryByTestId("sync-conflict-both-sc_2")).toBeNull();
   fireEvent.click(within(row).getByRole("button", { name: "Apply This Change" }));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/sync-conflicts/sc_2/resolve", { decision: "write_incoming" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/sync-conflicts/sc_2/resolve",
+    { decision: "write_incoming", existing_amended_at: "2026-12-27T08:00:00Z" }));
   await waitFor(() => expect(screen.queryByTestId("sync-conflicts-card")).toBeNull());
 });
 
@@ -480,4 +481,97 @@ test.each([403, 404])("after an older read's 401, a newer read that is refused (
   await act(async () => { newer.fail({ response: { status } }); });
 
   expect(view.container).toBeEmptyDOMElement();
+});
+
+// FF-39-R006 D4: the list names the fields that differ; a held write's values are read one at a time, beside its record's,
+// and a decision on a held change names the check version the screen showed.
+const comparison = {
+  id: "sc_2", kind: "daily_check_amend", item_label: "water", held_at: "2026-12-27T07:00:00Z", held_by_name: "Pat Groom",
+  record_at: "2026-12-27T08:00:00Z", existing_amended_at: "2026-12-27T08:00:00Z", edited_since_hold: false,
+  fields: [
+    { field: "notes", current: "topped up", proposed: "bucket cracked", differs: true },
+    { field: "payload", current: {}, proposed: { water: { bucket_ok: false } }, differs: true },
+    { field: "status", current: "ok", proposed: null, differs: true },
+  ],
+};
+
+test("Compare Values shows the check beside the held change, with when and by whom it was made", async () => {
+  useAuth.mockReturnValue({ user: { role: "groom" } });
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } }).mockResolvedValueOnce({ data: comparison });
+  render(<SyncConflictsCard />);
+  const row = await screen.findByTestId("sync-conflict-sc_2");
+  expect(row).not.toHaveTextContent("bucket cracked");
+  fireEvent.click(within(row).getByRole("button", { name: "Compare Values" }));
+  const values = await within(row).findByTestId("sync-conflict-values-sc_2");
+  expect(api.get).toHaveBeenLastCalledWith("/sync-conflicts/sc_2/comparison");
+  expect(within(values).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Field", "On Record", "Held Change"]);
+  expect(within(values).getByTestId("sync-conflict-value-sc_2-notes")).toHaveTextContent("notestopped upbucket cracked");
+  expect(within(values).getByTestId("sync-conflict-value-sc_2-payload")).toHaveTextContent("payloadNot setwater: bucket_ok: No");
+  expect(within(values).getByTestId("sync-conflict-value-sc_2-status")).toHaveTextContent("statusokNot set");
+  expect(values).toHaveTextContent(
+    "Held change made 2026-12-27T07:00:00Z by Pat Groom. On record since 2026-12-27T08:00:00Z.");
+  expect(within(row).getByTestId("sync-conflict-readonly-sc_2")).toBeInTheDocument();   // a groom still decides nothing
+  fireEvent.click(within(row).getByRole("button", { name: "Hide Values" }));
+  expect(within(row).queryByTestId("sync-conflict-values-sc_2")).toBeNull();
+});
+
+test("a decision on a held change names the version its comparison showed", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } })
+    .mockResolvedValueOnce({ data: { ...comparison, existing_amended_at: "2026-12-27T09:00:00Z" } })
+    .mockResolvedValueOnce({ data: { items: [], count: 0 } });
+  api.post.mockResolvedValueOnce({ data: { status: "resolved" } });
+  render(<SyncConflictsCard />);
+  const row = await screen.findByTestId("sync-conflict-sc_2");
+  fireEvent.click(within(row).getByRole("button", { name: "Compare Values" }));
+  await within(row).findByTestId("sync-conflict-values-sc_2");
+  fireEvent.click(within(row).getByRole("button", { name: "Apply This Change" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/sync-conflicts/sc_2/resolve",
+    { decision: "write_incoming", existing_amended_at: "2026-12-27T09:00:00Z" }));
+});
+
+test("a change another review moved on closes its values and reads the list again", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  const moved = { ...heldChange, existing_amended_at: "2026-12-27T09:30:00Z", differences: ["status"] };
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } }).mockResolvedValueOnce({ data: comparison })
+    .mockResolvedValueOnce({ data: { items: [moved], count: 1 } });
+  const why = "This check changed after you opened this list. Look at this change again before you choose.";
+  api.post.mockRejectedValueOnce({ response: { status: 409,
+    data: { detail: { code: "sync_conflict_version_changed", message: why } } } });
+  render(<SyncConflictsCard />);
+  const row = await screen.findByTestId("sync-conflict-sc_2");
+  fireEvent.click(within(row).getByRole("button", { name: "Compare Values" }));
+  await within(row).findByTestId("sync-conflict-values-sc_2");
+  fireEvent.click(within(row).getByRole("button", { name: "Keep Existing" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(why);
+  await waitFor(() => expect(screen.getByTestId("sync-conflict-sc_2")).toHaveTextContent("Differs in: status."));
+  expect(api.get).toHaveBeenCalledTimes(3);
+  expect(screen.queryByTestId("sync-conflict-values-sc_2")).toBeNull();
+});
+
+test("a comparison of a check edited since the hold says so and offers Keep Existing only", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } })
+    .mockResolvedValueOnce({ data: { ...comparison, edited_since_hold: true } });
+  render(<SyncConflictsCard />);
+  const row = await screen.findByTestId("sync-conflict-sc_2");
+  fireEvent.click(within(row).getByRole("button", { name: "Compare Values" }));
+  expect(await within(row).findByTestId("sync-conflict-edited-sc_2")).toHaveTextContent(
+    "This check was edited after this change was held, so it cannot be applied. Choose Keep Existing.");
+  expect(within(row).queryByRole("button", { name: "Apply This Change" })).toBeNull();
+  expect(within(row).getByRole("button", { name: "Keep Existing" })).toBeInTheDocument();
+});
+
+test("a comparison that could not be read says so, and Compare Values tries again", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } })
+    .mockRejectedValueOnce({ response: { status: 500 } }).mockResolvedValueOnce({ data: comparison });
+  render(<SyncConflictsCard />);
+  const row = await screen.findByTestId("sync-conflict-sc_2");
+  fireEvent.click(within(row).getByRole("button", { name: "Compare Values" }));
+  expect(await within(row).findByTestId("sync-conflict-values-failed-sc_2")).toHaveTextContent(
+    "These values could not be loaded. Choose Compare Values to try again.");
+  fireEvent.click(within(row).getByRole("button", { name: "Compare Values" }));
+  expect(await within(row).findByTestId("sync-conflict-values-sc_2")).toBeInTheDocument();
+  expect(within(row).queryByTestId("sync-conflict-values-failed-sc_2")).toBeNull();
 });
