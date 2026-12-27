@@ -195,8 +195,11 @@ def test_a_dose_reusing_an_archived_log_s_submission_id_is_refused_and_writes_no
     world.medication_logs.update_one({"id": "log-1"}, {"$set": {"client_log_id": "cl-archived"}})
     body = {"medication_id": "med-stays", "scheduled_time": "2026-12-27T08:00:00+00:00", "status": "given",
             "client_log_id": "cl-archived"}
-    refused = client.post("/api/medication-logs", json=body, headers=_headers())
-    assert refused.status_code == 409, refused.text
+    try:
+        refused = client.post("/api/medication-logs", json=body, headers=_headers())
+    except Exception as raised:   # the client re-raises a server error: it fails on this test's assert instead
+        refused = raised
+    assert getattr(refused, "status_code", None) == 409, repr(refused)
     assert refused.json()["detail"]["code"] == "client_write_id_in_use"
     assert world.medication_logs.count_documents({"client_log_id": "cl-archived"}) == 1
     assert world.medication_logs.count_documents({"medication_id": "med-stays"}) == 0
