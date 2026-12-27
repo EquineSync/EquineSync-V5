@@ -156,22 +156,193 @@ def test_an_adult_riders_guardians_are_told_until_the_rider_takes_over_and_the_r
     assert _routed(db) == (0, 0)
 
 
-def test_an_adult_rider_and_their_guardian_are_each_told_once_of_every_lesson_event(client, db, minors_policy):
-    _past_18(db, "guardian_br")
-    both = ["guardian_br", "rider_br"]
-    done, off, stopped = _book(client), _book(client), _book(client)
+OPS = ("booked", "completed", "updated", "cancelled", "stopped")
+
+
+def _told_of_every_event(client, db, rider):
+    """The trainer books, completes, undoes, cancels and stops this rider's lessons: who was told, by event."""
+    done, off, stopped = _book(client, rider=rider), _book(client, rider=rider), _book(client, rider=rider)
     ok(client.post(f"/api/lessons/{done['id']}/complete", headers=h("trainer_br"), json={}))
     ok(client.post(f"/api/lessons/{done['id']}/reopen", headers=h("trainer_br"), json={}))
     ok(client.post(f"/api/lessons/{off['id']}/cancel", headers=h("trainer_br"), json={"reason": "Weather"}))
     ok(client.post(f"/api/lessons/{stopped['id']}/safety-stop", headers=h("trainer_br"),
                    json={"subject": "rider", "reason": "Dizzy"}))
-    assert {op: _told(db, lesson["id"], op) for lesson, op in (
-        (done, "booked"), (done, "completed"), (done, "updated"), (off, "cancelled"), (stopped, "stopped"))} == {
-            op: both for op in ("booked", "completed", "updated", "cancelled", "stopped")}
-    summary = {n["user_id"]: n["summary"].split(" on ")[0]
-               for n in db.notifications.find({"event_id": off["id"], "event_type": "lesson.cancelled"})}
-    assert summary == {"rider_br": "Your lesson", "guardian_br": "Ada's lesson"}
+    lessons = {"booked": done, "completed": done, "updated": done, "cancelled": off, "stopped": stopped}
+    return {op: _told(db, lessons[op]["id"], op) for op in OPS}
+
+
+def _whose_lesson(db):
+    """How the notices name the lesson, by reader. A manager's safety follow-up of a stop is not one of them."""
+    events = [f"lesson.{op}" for op in OPS]
+    return sorted({(n["user_id"], n["summary"].split(" on ")[0]) for n in db.notifications.find({"event_type": {"$in": events}})})
+
+
+def test_an_adult_rider_and_their_guardian_are_each_told_once_of_every_lesson_event(client, db, minors_policy):
+    _past_18(db, "guardian_br")
+    assert _told_of_every_event(client, db, "r_a") == dict.fromkeys(OPS, ["guardian_br", "rider_br"])
+    assert _whose_lesson(db) == [("guardian_br", "Ada's lesson"), ("rider_br", "Your lesson")]
     assert _routed(db) == (0, 0)
+
+
+def test_a_13_to_17_rider_and_their_guardian_are_each_told_once_of_every_lesson_event(client, db, minors_policy):
+    """The guardian has their own notice, so the inbox's policy sends them no copy of the rider's as well."""
+    _consent(db)
+    assert _told_of_every_event(client, db, "r_m") == dict.fromkeys(OPS, ["guardian_br", "minor_br"])
+    assert _whose_lesson(db) == [("guardian_br", "Tia's lesson"), ("minor_br", "Your lesson")]
+
+
+def _policy_on(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+def _copies(db):
+    """The rows the inbox's policy copied to a guardian: (guardian, whose notice it is, how it names the lesson)."""
+    return sorted((n["user_id"], n["guardian_copy_for"], n["summary"].split(" on ")[0])
+                  for n in db.notifications.find({"guardian_copy_for": {"$exists": True}}))
+
+
+def test_a_correction_whose_record_lists_the_rider_first_tells_the_guardian_once(client, db, monkeypatch):
+    _policy_on(monkeypatch)
+    _consent(db)
+    lesson = _book(client, rider="r_m")
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("trainer_br"), json={}))
+    # MongoDB keeps the names one update adds in name order, so the ids decide which of the two comes first.
+    record = f"{lesson['id']}:completed:{db.lessons.find_one({'id': lesson['id']})['completion_notice_ref']}"
+    db.lesson_notice_deliveries.update_one({"_id": record}, {"$set": {"sent": {"minor_br": "rider", "guardian_br": "guardian"}}})
+    assert list(db.lesson_notice_deliveries.find_one({"_id": record})["sent"]) == ["minor_br", "guardian_br"]
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("trainer_br"), json={}))
+    assert _told(db, lesson["id"], "updated") == ["guardian_br", "minor_br"] and _copies(db) == []
+
+
+def _report(db, about="guardian_br"):
+    db.safeguarding_reports.insert_one({"id": "sg_ln", "barn_id": BARN, "student_profile_id": "s_m", "status": "open",
+                                        "guardian_notice_exception": True, "about_user_id": about})
+
+
+def _guardian_too(db, uid, *scopes):
+    """Another guardian of Tia's, whose link stands for these scopes."""
+    db.guardian_links.insert_one({
+        "id": f"gl_{uid}", "barn_id": BARN, "guardian_user_id": uid, "student_profile_id": "s_m", "status": "active",
+        "consent_status": "granted", "authority_scopes": list(scopes or ("LESSON_PARTICIPATION",))})
+
+
+@pytest.mark.parametrize("why", ["link-without-lessons", "withheld"])
+def test_a_second_guardian_the_lesson_rule_skips_gets_no_copy_and_the_rider_is_still_told(client, db, monkeypatch, why):
+    """The lesson rule decides which guardians hear of a lesson, and the inbox's policy follows it."""
+    _policy_on(monkeypatch)
+    _consent(db)
+    if why == "withheld":
+        _guardian_too(db, "stranger_br")
+        _report(db, "stranger_br")
+    else:
+        _guardian_too(db, "stranger_br", "COMMUNICATION")
+    lesson = _book(client, rider="r_m")
+    assert _told(db, lesson["id"], "booked") == ["guardian_br", "minor_br"] and _copies(db) == []
+    record = _record(db, lesson["id"], "booked")
+    assert (record["sent"], record["skipped"]) == ({"guardian_br": "guardian", "minor_br": "rider"}, 2)  # and the trainer
+
+
+def test_a_guardian_only_another_barns_record_names_gets_the_inboxs_copy_and_the_rider_is_told(client, db, monkeypatch):
+    """Ada is an adult by this barn's records and 13 to 17 by another's. The lesson rule never weighed the guardian who
+    is only on the other barn's record, so the inbox's policy copies them the notice, a completion and its correction
+    alike. The guardian told here, who is on both, gets no copy."""
+    _policy_on(monkeypatch)
+    _past_18(db, "guardian_br")
+    db.student_profiles.insert_one({"id": "s_away", "barn_id": "barn_away", "minor_status": "minor_13_to_17",
+                                    "linked_user_id": "rider_br"})
+    db.guardian_links.insert_many([{
+        "id": f"gl_away_{uid}", "barn_id": "barn_away", "guardian_user_id": uid, "student_profile_id": "s_away",
+        "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]}
+        for uid in ("guardian_br", "stranger_br")])
+    lesson = _book(client)
+    for number, op in enumerate(("booked", "completed", "updated"), 1):
+        if op != "booked":
+            route = "complete" if op == "completed" else "reopen"
+            ok(client.post(f"/api/lessons/{lesson['id']}/{route}", headers=h("trainer_br"), json={}))
+        assert _told(db, lesson["id"], op) == ["guardian_br", "rider_br", "stranger_br"]
+        assert _copies(db) == [("stranger_br", "rider_br", "Your lesson")] * number
+    assert _record(db, lesson["id"], "booked")["sent"] == {"guardian_br": "guardian", "rider_br": "rider"}
+
+
+@pytest.mark.parametrize("why", ["link-without-lessons", "withheld"])
+def test_when_the_only_guardian_is_skipped_nobody_gets_a_copy_and_the_minor_is_not_told_alone(client, db, monkeypatch, why):
+    _policy_on(monkeypatch)
+    _consent(db)
+    lesson = _book(client, rider="r_m")
+    if why == "withheld":
+        _report(db)
+    else:
+        db.guardian_links.update_one({"id": "gl"}, {"$set": {"authority_scopes": ["COMMUNICATION"]}})
+    ok(client.post(f"/api/lessons/{lesson['id']}/cancel", headers=h("trainer_br"), json={"reason": "Weather"}))
+    assert _told(db, lesson["id"], "cancelled") == [] and _copies(db) == []
+    assert "sent" not in _record(db, lesson["id"], "cancelled")
+
+
+def test_a_minor_trainers_notice_is_still_copied_to_a_guardian_told_of_the_rider(client, db, monkeypatch):
+    """What the guardian was told about their rider says nothing of the notice their other minor gets as the trainer."""
+    _policy_on(monkeypatch)
+    _consent(db)
+    db.users.update_one({"id": "trainer_br"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    db.student_profiles.insert_one({"id": "s_t", "barn_id": BARN, "minor_status": "minor_13_to_17", "linked_user_id": "trainer_br"})
+    db.guardian_links.insert_one({
+        "id": "gl_t", "barn_id": BARN, "guardian_user_id": "guardian_br", "student_profile_id": "s_t", "status": "active",
+        "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    lesson = _book(client, rider="r_m", user="manager_br")
+    assert _told(db, lesson["id"], "booked") == ["guardian_br", "guardian_br", "minor_br", "trainer_br"]
+    assert _copies(db) == [("guardian_br", "trainer_br", "The lesson with Tia")]
+
+
+def test_a_guardian_whose_own_notice_was_not_written_is_told_by_the_retry(client, db, monkeypatch, minors_policy):
+    """With the policy on, the minor isn't told alone: they too are told only by the retry."""
+    from core import lesson_notices
+    _consent(db)
+    real = lesson_notices._write
+
+    async def guardians_fail(db_, notice):
+        if notice["user_id"] == "guardian_br":
+            raise RuntimeError("inbox down")
+        return await real(db_, notice)
+    monkeypatch.setattr(lesson_notices, "_write", guardians_fail)
+    lesson = _book(client, rider="r_m")
+    at_once = {} if minors_policy == "policy-on" else {"minor_br": "rider"}
+    assert _told(db, lesson["id"], "booked") == list(at_once) and _outbox(db, lesson["id"]) == ["booked"]
+    assert _record(db, lesson["id"], "booked").get("sent", {}) == at_once
+    monkeypatch.setattr(lesson_notices, "_write", real)
+    _sweep(db)
+    assert _told(db, lesson["id"], "booked") == ["guardian_br", "minor_br"] and _outbox(db, lesson["id"]) == []
+    assert _record(db, lesson["id"], "booked")["sent"] == {"guardian_br": "guardian", "minor_br": "rider"}
+    assert _copies(db) == []
+
+
+def test_a_notice_the_inbox_holds_counts_as_skipped_and_is_never_corrected(client, db, monkeypatch):
+    """An adult by this barn's records whom another barn's record says is a minor, with no guardian to copy: the inbox
+    holds the rider's notice, so nobody was told of the completion and undoing it corrects no one."""
+    _policy_on(monkeypatch)
+    db.riders.insert_one({"id": "r_elsewhere", "barn_id": "barn_elsewhere", "full_name": "Ada", "user_id": "rider_br",
+                          "minor_status": "minor_13_to_17"})
+    lesson = _book(client)
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("trainer_br"), json={}))
+    ref = db.lessons.find_one({"id": lesson["id"]})["completion_notice_ref"]
+    for record in (_record(db, lesson["id"], "booked"), _record(db, lesson["id"], "completed", ref)):
+        assert (record.get("sent"), record["skipped"], record["done"]) == (None, 2, True)  # the rider, and the actor
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("trainer_br"), json={}))
+    assert _record(db, lesson["id"], "updated", ref) == {} and _outbox(db, lesson["id"]) == []
+    assert db.notifications.count_documents({}) == 0
+
+
+def test_a_rider_the_inbox_reads_as_under_13_counts_as_skipped_and_the_correction_goes_to_the_guardian(client, db, monkeypatch):
+    """13 to 17 by this barn's records and under 13 by their own login: the inbox leaves the notice to the guardian, who
+    has their own."""
+    _policy_on(monkeypatch)
+    _consent(db)
+    db.users.update_one({"id": "minor_br"}, {"$set": {"minor_status": "under_13"}})
+    lesson = _book(client, rider="r_m")
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("trainer_br"), json={}))
+    ref = db.lessons.find_one({"id": lesson["id"]})["completion_notice_ref"]
+    assert _record(db, lesson["id"], "completed", ref)["sent"] == {"guardian_br": "guardian"}
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("trainer_br"), json={}))
+    assert [_told(db, lesson["id"], op) for op in ("booked", "completed", "updated")] == [["guardian_br"]] * 3
+    assert _copies(db) == []
 
 
 def test_the_rule_for_an_adult_rider_is_still_their_own_notice_and_the_audience_adds_the_guardians(db):
@@ -262,11 +433,6 @@ def test_an_under_13_rider_is_not_told_and_their_guardian_is(client, db):
     db.riders.update_one({"id": "r_m"}, {"$set": {"minor_status": "under_13"}})
     lesson = _book(client, rider="r_m")
     assert _told(db, lesson["id"], "booked") == ["guardian_br"]
-
-
-def _report(db):
-    db.safeguarding_reports.insert_one({"id": "sg_ln", "barn_id": BARN, "student_profile_id": "s_m", "status": "open",
-                                        "guardian_notice_exception": True, "about_user_id": "guardian_br"})
 
 
 def test_a_withheld_guardian_is_skipped_unseen_by_staff_and_the_minor_is_not_told_alone(client, db):
