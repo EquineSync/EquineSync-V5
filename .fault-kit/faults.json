@@ -1,0 +1,143 @@
+{
+ "head": "ecf98715ca487c8c3b1c0fbc43ac13b58135ee12",
+ "controls": [
+  {
+   "id": "C1-screen-real",
+   "file": "frontend/src/components/ReadProblem.jsx",
+   "old": "kind === \"unshown\" ? `${what} could not be shown. Try again.`",
+   "new": "kind === \"unshown\" ? ``",
+   "test": "wb_unshown",
+   "what": "control: a real screen fault (the box says nothing)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-screen-comment",
+   "file": "frontend/src/components/ReadProblem.jsx",
+   "old": "// `unshown` is a widget that broke while drawing",
+   "new": "// `unshown` (unchanged) is a widget that broke while drawing",
+   "test": "wb_unshown",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1",
+   "file": "frontend/src/components/WidgetBoundary.jsx",
+   "old": "kind=\"unshown\" what={this.props.what} testid={this.props.testid} onRetry={this.retry}",
+   "new": "kind=\"failed\" what={this.props.what} testid={this.props.testid} onRetry={this.retry}",
+   "test": "wb_unshown",
+   "what": "the boundary draws the failed-read line again (check your connection)"
+  },
+  {
+   "id": "F1-today",
+   "file": "frontend/src/components/WidgetBoundary.jsx",
+   "old": "kind=\"unshown\" what={this.props.what} testid={this.props.testid} onRetry={this.retry}",
+   "new": "kind=\"failed\" what={this.props.what} testid={this.props.testid} onRetry={this.retry}",
+   "test": "today_list",
+   "what": "the same, seen on Today's task list"
+  },
+  {
+   "id": "F1-card",
+   "file": "frontend/src/components/WidgetBoundary.jsx",
+   "old": "kind=\"unshown\" what={this.props.what} testid={this.props.testid} onRetry={this.retry}",
+   "new": "kind=\"failed\" what={this.props.what} testid={this.props.testid} onRetry={this.retry}",
+   "test": "today_sync",
+   "what": "the same, seen on a Today card (Held writes)"
+  },
+  {
+   "id": "F2",
+   "file": "frontend/src/components/ReadProblem.jsx",
+   "old": "kind === \"unshown\" ? `${what} could not be shown. Try again.`",
+   "new": "kind === \"unshown\" ? `${what} could not be shown.`",
+   "test": "wb_unshown",
+   "what": "the line loses its \"Try again.\""
+  },
+  {
+   "id": "F3",
+   "file": "frontend/src/components/ReadProblem.jsx",
+   "old": ": `${what} could not be loaded. Check your connection before assuming there are none.`",
+   "new": ": `${what} could not be shown. Try again.`",
+   "test": "wb_read",
+   "what": "the shared failed-read line is changed instead: a failed read no longer says to check the connection"
+  },
+  {
+   "id": "F3-card",
+   "file": "frontend/src/components/ReadProblem.jsx",
+   "old": ": `${what} could not be loaded. Check your connection before assuming there are none.`",
+   "new": ": `${what} could not be shown. Try again.`",
+   "test": "sync_failed",
+   "what": "the same, seen on a card's own failed read (Held writes)"
+  },
+  {
+   "id": "F4",
+   "file": "frontend/src/components/ReadProblem.jsx",
+   "old": "kind === \"unshown\" ? `${what} could not be shown. Try again.`",
+   "new": "kind !== \"refused\" ? `${what} could not be shown. Try again.`",
+   "test": "wb_read",
+   "what": "every failed read says it could not be shown"
+  },
+  {
+   "id": "F5",
+   "file": "frontend/src/components/WidgetBoundary.jsx",
+   "old": "retrying={Boolean(this.props.retrying)} />",
+   "new": "retrying={false} />",
+   "test": "wb_retrying",
+   "what": "Try again no longer waits or reads \"Trying again…\" while the data is on its way"
+  },
+  {
+   "id": "F6",
+   "file": "frontend/src/components/WidgetBoundary.jsx",
+   "old": "kind=\"unshown\" what={this.props.what} testid={this.props.testid} onRetry={this.retry}",
+   "new": "kind=\"unshown\" what={this.props.what} testid={`${this.props.testid}-drawn`} onRetry={this.retry}",
+   "test": "today_list",
+   "what": "the boundary's testid changes, so a check for its failed state finds nothing"
+  },
+  {
+   "id": "F7",
+   "file": "frontend/src/components/WidgetBoundary.jsx",
+   "old": "kind=\"unshown\" what={this.props.what} testid={this.props.testid} onRetry={this.retry}",
+   "new": "kind=\"unshown\" what={this.props.what} testid={this.props.testid} onRetry={undefined}",
+   "test": "wb_unshown",
+   "what": "the box offers no Try again"
+  }
+ ],
+ "tests": {
+  "wb_unshown": {
+   "runner": "jest",
+   "file": "src/components/WidgetBoundary.test.jsx",
+   "name": "a widget that throws while rendering says it could not be shown, with Try again; the others still render"
+  },
+  "wb_read": {
+   "runner": "jest",
+   "file": "src/components/WidgetBoundary.test.jsx",
+   "name": "a widget whose own read fails, inside the boundary, still asks to check the connection"
+  },
+  "wb_retrying": {
+   "runner": "jest",
+   "file": "src/components/WidgetBoundary.test.jsx",
+   "name": "while the data is on its way again, Try again waits and says so"
+  },
+  "today_list": {
+   "runner": "jest",
+   "file": "src/pages/Today.boundary.test.jsx",
+   "name": "a task list that throws while drawing says so; the cards still render; it is reported"
+  },
+  "today_sync": {
+   "runner": "jest",
+   "file": "src/pages/Today.boundary.test.jsx",
+   "name": "a card that throws while drawing, SyncConflictsCard, says so; the task list and the other cards still render"
+  },
+  "sync_failed": {
+   "runner": "jest",
+   "file": "src/components/SyncConflictsCard.test.jsx",
+   "name": "a failed first read says so with Try again and when it was tried, in barn time"
+  }
+ },
+ "jest_files": [
+  "src/components/SyncConflictsCard.test.jsx",
+  "src/components/WidgetBoundary.test.jsx",
+  "src/pages/Today.boundary.test.jsx"
+ ],
+ "pytest_files": []
+}
