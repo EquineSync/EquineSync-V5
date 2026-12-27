@@ -91,7 +91,7 @@ const REQUEST_TYPES = [
   { value: "other",               label: "Other" },
 ];
 // FF-11-R002 (lead, B12): while Request a change shows, care changes and services are asked for there, so Ask the
-// barn keeps only a question and other. Its route still takes every type; requests already sent stay listed.
+// Barn keeps only a question and other. Its route still takes every type; requests already sent stay listed.
 const ASKED_WITH_CHANGE_REQUESTS = new Set(["care_follow_up", "appointment_request"]);
 // Who the services read may say a reader asks as (FF-11-R002), and the page's state before Request a change answers.
 const ASKERS = new Set(["owner", "lessee"]);
@@ -250,7 +250,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const [canShare, setCanShare] = useState(false);   // FF-07-R009: this person can share (the ledger access panel says)
   const [shareTarget, setShareTarget] = useState(false);   // and there is something for a Share Passport link to land on
   // FF-11-R002: what Request a change's reads said (its list, and who the services read says this reader asks as). Ask
-  // the barn drops the two types Request a change asks for exactly where Request a change shows to this reader.
+  // the Barn drops the two types Request a change asks for exactly where Request a change shows to this reader.
   const [changeRequests, setChangeRequests] = useState(NO_CHANGE_REQUESTS);
   const changeRequestsOn = ASKERS.has(changeRequests.asking);
 
