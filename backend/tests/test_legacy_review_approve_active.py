@@ -15,6 +15,7 @@ import pytest
 
 from core.auth import create_token
 from privileged_session_support import establish_privileged_session
+from routes import admin_review
 
 BARN = "barn-review"
 STAFF, HELD, PORTAL_DONE, NEVER = "rq-staff", "rq-held", "rq-portal", "rq-never"
@@ -45,11 +46,12 @@ def _staff(db):
 
 
 def test_the_legacy_approve_stores_active_as_the_portal_does(client, world):
+    assert "super_admin" in admin_review._REVIEW_ROLES   # the staff here may run it, with the matrix off or on
     approved = client.post(f"/api/admin/review-queue/{HELD}/approve", headers=_staff(world))
     assert approved.status_code == 200, approved.text
     stored = world.users.find_one({"id": HELD})
     assert (approved.json()["role_status"], stored["role_status"]) == ("active", "active")
-    assert (stored["review_decided_by"], bool(stored.get("review_decided_at"))) == (STAFF, True)
+    assert (stored.get("review_decided_by"), bool(stored.get("review_decided_at"))) == (STAFF, True)
     decision = world.review_decisions.find_one({"user_id": HELD}, {"_id": 0, "decision": 1, "decided_by": 1})
     assert decision == {"decision": "approved", "decided_by": STAFF}
 
