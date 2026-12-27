@@ -1025,6 +1025,17 @@ def test_one_a_change_took_gives_way_to_the_next_change_once_its_record_is_withd
     assert (morning.task(moved)["status"], morning.task(moved)["cancel_reason"]) == REPLACED
 
 
+def test_one_a_change_took_and_a_person_moved_to_another_day_is_left_where_they_put_it(client, morning):
+    """It was the 26th's own. On the 28th it is a feeding a person put there, and the 28th's own is the one stood down."""
+    moved = _taken(morning)
+    morning.db.tasks.update_one({"id": moved}, {"$set": {
+        "scheduled_at": "2026-12-28T15:00:00+00:00", "window_start": "2026-12-28T14:30:00+00:00"}})
+    there, own = morning.task(moved), morning.at("2026-12-28T16:00:00.000000Z")["id"]
+    morning.record(client, morning.at(eight(28))["id"])
+    assert morning.task(moved) == there
+    assert (morning.task(own)["status"], morning.task(own)["cancel_reason"]) == FED
+
+
 def test_one_taken_off_at_the_time_planned_now_comes_back_as_that_days(client, morning):
     """The 27th's 8:00, moved to 10:00 today, was replaced when the hay went to 9:00. Today was already given when it
     went to 10:00, so that change made nothing of it; it would have put it back otherwise, and so does this."""
