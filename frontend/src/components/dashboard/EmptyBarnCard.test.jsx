@@ -24,7 +24,7 @@ test("a loaded barn with no horses and nothing pending shows the card with Stead
   mount({ summary: empty });
   expect(screen.getByTestId("dashboard-empty-state")).toBeInTheDocument();
   expect(screen.getByTestId("stead-badge")).toHaveAttribute("data-stead-surface", "dashboard_empty_state");
-  expect(screen.getByTestId("empty-barn-add-horse")).toHaveTextContent("Add a horse");
+  expect(screen.getByTestId("empty-barn-add-horse")).toHaveTextContent("Add a Horse");
 });
 
 test("no card at all while the summary is missing or the barn has horses", () => {
@@ -63,7 +63,7 @@ test("with the flag off the card is unchanged except that Stead is absent", () =
     else process.env.REACT_APP_ENABLE_STEAD = value;
     const off = mount({ summary: empty });
     expect(off.queryByTestId("stead-badge")).toBeNull();
-    expect(off.getByTestId("empty-barn-add-horse")).toHaveTextContent("Add a horse");
+    expect(off.getByTestId("empty-barn-add-horse")).toHaveTextContent("Add a Horse");
     expect(off.container.innerHTML).toBe(withoutBadge);
     off.unmount();
   }

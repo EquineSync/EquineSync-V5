@@ -118,7 +118,7 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
   const locked = kept.busy || kept.unknown;  // what was sent stays as it was sent
   const described = (bad, hint) => [hint, bad && "kyc-review-notice"].filter(Boolean).join(" ") || undefined;
   return (
-    <section className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-kyc-reviews"
+    <section className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-kyc-reviews"
              aria-label={`Reviews of ${name}`}>
       <h2 ref={heading} tabIndex={-1} className="text-[14px] text-equinesync-graphite mb-1">Reviews · {name}</h2>
       {allowed && (

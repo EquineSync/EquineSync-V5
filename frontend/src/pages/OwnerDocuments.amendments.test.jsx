@@ -30,19 +30,19 @@ beforeEach(() => {
 test("only the card with a change waiting offers it, and deciding reads the list again", async () => {
   api.post.mockResolvedValue({ data: { accepted: true } });
   await act(async () => { render(<OwnerDocuments />); });
-  expect(within(card("plain")).queryByRole("button", { name: /Review the proposed change/ })).not.toBeInTheDocument();
+  expect(within(card("plain")).queryByRole("button", { name: /Review the Proposed Change/ })).not.toBeInTheDocument();
   await act(async () => {
-    fireEvent.click(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" }));
+    fireEvent.click(within(card("waiting")).getByRole("button", { name: "Review the Proposed Change: Agreement waiting" }));
   });
   const reads = () => api.get.mock.calls.filter(([url]) => url === "/owner-portal/documents").length;
   const before = reads();
-  await act(async () => { fireEvent.click(within(card("waiting")).getByRole("button", { name: "Approve the change" })); });
+  await act(async () => { fireEvent.click(within(card("waiting")).getByRole("button", { name: "Approve the Change" })); });
   expect(api.post).toHaveBeenCalledWith("/owner-portal/documents/waiting/amendment/2/decision", { accept: true, terms_hash: "h".repeat(64) });
   expect(reads()).toBe(before + 1);
 });
 
 test.each([
-  ["waiting", () => within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" })],
+  ["waiting", () => within(card("waiting")).getByRole("button", { name: "Review the Proposed Change: Agreement waiting" })],
   ["plain", () => card("plain")],
 ])("a notice's link to %s brings its card into view and moves focus there", async (id, target) => {
   window.history.pushState({}, "", `/owner-documents?document=${id}`);
@@ -61,7 +61,7 @@ test("a notice opened while My Documents is showing brings its card into view", 
     render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
   });
   await act(async () => { go("/owner-documents?document=waiting"); });
-  expect(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" })).toHaveFocus();
+  expect(within(card("waiting")).getByRole("button", { name: "Review the Proposed Change: Agreement waiting" })).toHaveFocus();
 });
 
 test("a notice opened while My Documents is showing asks for a document beyond the list by name", async () => {
@@ -147,7 +147,7 @@ test("a linked card with a review moves focus to the review, and the card stays 
   window.history.pushState({}, "", "/owner-documents?document=waiting");
   try {
     await act(async () => { render(<OwnerDocuments />); });
-    expect(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" })).toHaveFocus();
+    expect(within(card("waiting")).getByRole("button", { name: "Review the Proposed Change: Agreement waiting" })).toHaveFocus();
     expect(card("waiting")).not.toHaveAttribute("tabindex");
   } finally {
     window.history.pushState({}, "", "/");
@@ -202,7 +202,7 @@ test("a linked card with a change waiting offers it, and says nothing more", asy
   window.history.pushState({}, "", "/owner-documents?document=waiting");
   try {
     await act(async () => { render(<OwnerDocuments />); });
-    expect(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" })).toHaveFocus();
+    expect(within(card("waiting")).getByRole("button", { name: "Review the Proposed Change: Agreement waiting" })).toHaveFocus();
     expect(screen.queryByText(/No change is waiting/)).not.toBeInTheDocument();
   } finally {
     window.history.pushState({}, "", "/");
@@ -220,7 +220,7 @@ test("the same notice opened twice while My Documents shows brings its card back
   await act(async () => {
     render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
   });
-  const reviewButton = () => within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" });
+  const reviewButton = () => within(card("waiting")).getByRole("button", { name: "Review the Proposed Change: Agreement waiting" });
   await act(async () => { go("/owner-documents?document=waiting"); });
   expect(reviewButton()).toHaveFocus();
   act(() => { reviewButton().blur(); });
@@ -247,7 +247,7 @@ test("a notice opened while My Documents shows reads the list again and waits fo
   await act(async () => {
     reads[reads.length - 1]({ data: { documents: [doc("plain", { amendment_waiting: { number: 2 } })], live_signing_enabled: false } });
   });
-  expect(within(card("plain")).getByRole("button", { name: "Review the proposed change: Agreement plain" })).toHaveFocus();
+  expect(within(card("plain")).getByRole("button", { name: "Review the Proposed Change: Agreement plain" })).toHaveFocus();
 });
 
 test("a second change's notice for the same agreement brings its review into view", async () => {
@@ -266,11 +266,11 @@ test("a second change's notice for the same agreement brings its review into vie
   await act(async () => {
     render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
   });
-  const review = () => within(card("plain")).getByRole("button", { name: "Review the proposed change: Agreement plain" });
+  const review = () => within(card("plain")).getByRole("button", { name: "Review the Proposed Change: Agreement plain" });
   await act(async () => { go("/owner-documents?document=plain"); });
   expect(review()).toHaveFocus();
   await act(async () => { fireEvent.click(review()); });
-  await act(async () => { fireEvent.click(within(card("plain")).getByRole("button", { name: "Decline the change" })); });
+  await act(async () => { fireEvent.click(within(card("plain")).getByRole("button", { name: "Decline the Change" })); });
   act(() => { document.activeElement?.blur(); });
   waiting = { number: 3 };   // a new proposal, and its notice
   await act(async () => { go("/owner-documents?document=plain"); });
@@ -325,9 +325,9 @@ test("after a decision on a linked card, it never says no change is waiting besi
   try {
     await act(async () => { render(<OwnerDocuments />); });
     await act(async () => {
-      fireEvent.click(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" }));
+      fireEvent.click(within(card("waiting")).getByRole("button", { name: "Review the Proposed Change: Agreement waiting" }));
     });
-    await act(async () => { fireEvent.click(within(card("waiting")).getByRole("button", { name: "Approve the change" })); });
+    await act(async () => { fireEvent.click(within(card("waiting")).getByRole("button", { name: "Approve the Change" })); });
     expect(within(card("waiting")).getByText(/You approved this change/)).toBeInTheDocument();
     expect(within(card("waiting")).queryByText(/No change is waiting/)).not.toBeInTheDocument();
   } finally {
@@ -357,9 +357,9 @@ test("a decision on a linked card that wasn't saved, and shows no outcome, still
   try {
     await act(async () => { render(<OwnerDocuments />); });
     await act(async () => {
-      fireEvent.click(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" }));
+      fireEvent.click(within(card("waiting")).getByRole("button", { name: "Review the Proposed Change: Agreement waiting" }));
     });
-    await act(async () => { fireEvent.click(within(card("waiting")).getByRole("button", { name: "Decline the change" })); });
+    await act(async () => { fireEvent.click(within(card("waiting")).getByRole("button", { name: "Decline the Change" })); });
     expect(within(card("waiting")).queryByText(/You declined this change/)).not.toBeInTheDocument();
     expect(within(card("waiting")).getByText(
       "No change is waiting for your decision on this agreement now. It may have been withdrawn or already decided.",
@@ -394,7 +394,7 @@ test("a notice's link whose read fails keeps its target, and says nothing until 
   const refresh = screen.getByRole("button", { name: /Refresh/ });
   act(() => { refresh.focus(); });
   await act(async () => { fireEvent.click(refresh); });
-  expect(within(card("plain")).getByRole("button", { name: "Review the proposed change: Agreement plain" })).toHaveFocus();
+  expect(within(card("plain")).getByRole("button", { name: "Review the Proposed Change: Agreement plain" })).toHaveFocus();
 });
 
 test.each([

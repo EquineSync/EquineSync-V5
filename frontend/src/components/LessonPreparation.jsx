@@ -18,7 +18,7 @@ function TrainerDraft({ ask }) {
       <textarea className="block w-full font-normal" rows={5} readOnly value={ask.draft} />
     </label>
     <p>{ask.note}</p>
-    <button type="button" className="btn-secondary" onClick={copy}>Copy draft</button>
+    <button type="button" className="btn-secondary" onClick={copy}>Copy Draft</button>
     {copyStatus && <p role="status">{copyStatus}</p>}
   </div>;
 }
@@ -91,8 +91,8 @@ export default function LessonPreparation({ lessonId, zone }) {
   if (locked) return <p role="status" className="mt-3">Lesson preparation is unavailable. Reopen your lesson workspace to check your current access.</p>;
   return <section aria-label="Lesson preparation" className="mt-3 border-t border-equine-cloud pt-3">
     <div className="flex gap-3">
-      <button type="button" className="btn-secondary" disabled={selected?.loading} onClick={open}>Prepare for lesson</button>
-      {selected && <button type="button" className="underline" onClick={close}>Close preparation</button>}
+      <button type="button" className="btn-secondary" disabled={selected?.loading} onClick={open}>Prepare for Lesson</button>
+      {selected && <button type="button" className="underline" onClick={close}>Close Preparation</button>}
     </div>
     {selected?.loading && <p role="status">Reading the current lesson…</p>}
     {selected?.error && <p role="alert">{selected.error}</p>}

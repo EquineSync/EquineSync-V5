@@ -77,13 +77,13 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for Re
                 <button type="button" disabled={busy === c.id} onClick={() => resolve(c.id, "keep_existing")}
                         data-testid={`sync-conflict-keep-${c.id}`}
                         className="min-h-9 text-sm tracking-[0.06em] uppercase border border-equine-silver/25 px-3 py-1.5 rounded">
-                  {c.incoming_written_id ? "Noted, keep both" : "Keep existing"}
+                  {c.incoming_written_id ? "Noted, Keep Both" : "Keep Existing"}
                 </button>
                 {!c.incoming_written_id && (
                   <button type="button" disabled={busy === c.id} onClick={() => resolve(c.id, "both_distinct")}
                           data-testid={`sync-conflict-both-${c.id}`}
                           className="min-h-9 text-sm tracking-[0.06em] uppercase border border-equine-lilac/40 text-equine-ink px-3 py-1.5 rounded">
-                    Both were real, save it
+                    Both Were Real, Save It
                   </button>
                 )}
               </div>

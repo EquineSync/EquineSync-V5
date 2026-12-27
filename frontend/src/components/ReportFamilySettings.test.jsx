@@ -46,7 +46,7 @@ test("switch off: no settings controls, no saved-settings read, and downloads se
   render(<ReportFamilyDownloads />);
   await userEvent.click(await screen.findByRole("button", { name: "Download Finance PDF" }));
   expect(screen.queryByText("Report settings")).toBeNull();
-  expect(screen.queryByText("Saved report settings")).toBeNull();
+  expect(screen.queryByText("Saved Report Settings")).toBeNull();
   expect(api.get.mock.calls.map(([url]) => url)).toEqual(["/reports/families"]);
   expect(api.post.mock.calls[0][1]).toEqual({ format: "pdf" });
 });
@@ -115,7 +115,7 @@ test("saving keeps the choices and filters under a name, then lists it", async (
   expect(api.post.mock.calls[0]).toEqual(["/reports/settings", { name: "Open invoices", family: "finance",
     filters: { status: "open" }, period: { kind: "last_30_days" } }, expect.anything()]);
   expect(await screen.findByText('Saved "Open invoices" to your report settings.')).toBeInTheDocument();
-  expect(within(screen.getByLabelText("Saved report settings")).getByText("Open invoices")).toBeInTheDocument();
+  expect(within(screen.getByLabelText("Saved Report Settings")).getByText("Open invoices")).toBeInTheDocument();
 });
 
 test("using a saved setting loads its choices and filters; deleting asks once more", async () => {
@@ -129,7 +129,7 @@ test("using a saved setting loads its choices and filters; deleting asks once mo
     group_by: "status", period: { kind: "this_month" } });
   await userEvent.click(screen.getByRole("button", { name: "Delete report setting Paid this month" }));
   expect(api.delete).not.toHaveBeenCalled();
-  await userEvent.click(screen.getByRole("button", { name: "Confirm delete Paid this month" }));
+  await userEvent.click(screen.getByRole("button", { name: "Confirm Delete Paid this month" }));
   expect(api.delete.mock.calls[0][0]).toBe("/reports/settings/rset_1");
   expect(await screen.findByText('Deleted "Paid this month".')).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Use report setting Paid this month" })).toBeNull();
@@ -141,14 +141,14 @@ test("switched off after the page loaded: each control answers as its route does
   mockGets({ saved: SAVED });
   render(<ReportFamilyDownloads />);
   await openSettings();
-  const off = "Report settings are not available right now. Refresh report downloads.";
+  const off = "Report settings are not available right now. Refresh Report Downloads.";
   await userEvent.click(screen.getByRole("button", { name: "Preview Finance report" }));
   expect(await screen.findByText(off)).toBeInTheDocument();
   await userEvent.type(screen.getByLabelText(/Setting name/), "Anything");
   await userEvent.click(screen.getByRole("button", { name: "Save Finance report setting" }));
   expect(await screen.findByText(off)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Delete report setting Paid this month" }));
-  await userEvent.click(screen.getByRole("button", { name: "Confirm delete Paid this month" }));
+  await userEvent.click(screen.getByRole("button", { name: "Confirm Delete Paid this month" }));
   expect(await screen.findByText(off)).toBeInTheDocument();
   expect(click).not.toHaveBeenCalled();
 });
@@ -222,7 +222,7 @@ test("a failed settings list says so and never claims there are none", async () 
   api.get.mockImplementation((url) => (url === "/reports/families" ? Promise.resolve({ data: catalogue() })
     : Promise.reject(new Error("offline"))));
   render(<ReportFamilyDownloads />);
-  expect(await screen.findByText("Saved report settings could not be loaded. Refresh report downloads.")).toBeInTheDocument();
+  expect(await screen.findByText("Saved report settings could not be loaded. Refresh Report Downloads.")).toBeInTheDocument();
   expect(screen.queryByText("No saved settings yet.")).toBeNull();
 });
 
@@ -234,9 +234,9 @@ test("deleting a setting already deleted elsewhere says so; Keep cancels a delet
   await userEvent.click(screen.getByRole("button", { name: "Keep report setting Paid this month" }));
   expect(api.delete).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Delete report setting Paid this month" }));
-  await userEvent.click(screen.getByRole("button", { name: "Confirm delete Paid this month" }));
+  await userEvent.click(screen.getByRole("button", { name: "Confirm Delete Paid this month" }));
   expect(await screen.findByText('"Paid this month" was already deleted.')).toBeInTheDocument();
-  expect(screen.queryByText("Report settings are not available right now. Refresh report downloads.")).toBeNull();
+  expect(screen.queryByText("Report settings are not available right now. Refresh Report Downloads.")).toBeNull();
   expect(screen.queryByRole("button", { name: "Use report setting Paid this month" })).toBeNull();
 });
 
@@ -267,7 +267,7 @@ test("save waits for the saved-settings list, so a late list cannot replace a ne
   await act(async () => { release(); });
   await userEvent.click(screen.getByRole("button", { name: "Save Finance report setting" }));
   expect(await screen.findByText('Saved "Fresh" to your report settings.')).toBeInTheDocument();
-  expect(within(screen.getByLabelText("Saved report settings")).getByText("Fresh")).toBeInTheDocument();
+  expect(within(screen.getByLabelText("Saved Report Settings")).getByText("Fresh")).toBeInTheDocument();
 });
 
 test("a column selection is sent unless it is exactly the permitted set, member for member", () => {

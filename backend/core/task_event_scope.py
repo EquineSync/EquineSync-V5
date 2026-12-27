@@ -18,7 +18,8 @@ horse page's own check is not used: it admits every member of the barn, with a s
 
 The same reader never gets the event's note or reason either: they were typed once for every horse on the task and can
 be about another horse, its owner or its vet. Where the owner side would have read them (the horse timeline and the
-medication-given list) it is told that there is a note, never what it says (care_note_release.SHARED_TASK).
+medication-given list) it is told that there is a note, never what it says (care_note_release.SHARED_TASK). A turnout
+is not held on the timeline: each owner side reads its note and every horse on it, as before (task_engine).
 """
 from __future__ import annotations
 
@@ -197,6 +198,35 @@ def readable_ids(item: Dict[str, Any], may: Set[str], *, horse_field: str) -> Li
     """The item's horses this reader may read, in its order: the list an owner-side reader is given, so no other
     family's horse is named to them, by id either."""
     return [h for h in _ids(item.get(horse_field)) if h in may]
+
+
+async def part_people(db, items: List[Dict[str, Any]], held: Set[Any], *, barn_id: str, reader_id: Optional[str],
+                      kinds: Iterable[str]) -> List[Dict[str, Any]]:
+    """The owner timeline's items, where those in ``held`` (ids of items naming a horse this reader may not read) name
+    only barn staff and the reader as who did it and who recorded it (core/history_people). Either can be the other
+    horse's family: a member's accepted report, or a save of their own. Anyone else is left off the item, as someone
+    the history cannot name is; ``kinds``: the categories the history names people on (none: nobody is named). A held
+    item never carries its account id. Every other item is returned as it was."""
+    from core import barn_members, barn_scope, history_people
+    from core.care_dose_list import _reporters
+    kinds = set(kinds)
+    records = [i for i in items if i.get("id") in held and i.get("category") in kinds]
+    completions = sorted({c for c in ((i.get("payload_snapshot") or {}).get("completion_id") for i in records
+                                      if i.get("event_type") in history_people.REPORTED_WORK) if isinstance(c, str) and c})
+    reporters = await _reporters(db, barn_id, completions) if records else {}
+    ids = {p for i in records for p in history_people.performer_and_recorder(i, reporters) if p}
+    allowed = set(await barn_members.members(db, barn_id, barn_scope.BARN_STAFF_ROLES, only=ids)) if ids else set()
+    allowed |= {reader_id} & ids
+    names = await history_people._names(db, allowed)
+    out = []
+    for item in items:
+        if item.get("id") not in held:
+            out.append(item)
+            continue
+        kept = {k: v for k, v in item.items() if k not in ("people", "actor_user_id")}
+        people = history_people.people_for(item, reporters, names) if item.get("category") in kinds else None
+        out.append({**kept, "people": people} if people else kept)
+    return out
 
 
 async def strip_unreadable(db, user_id: str, barn_id: Optional[str], items: List[Dict[str, Any]], *,

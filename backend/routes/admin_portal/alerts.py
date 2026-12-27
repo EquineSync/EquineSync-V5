@@ -71,6 +71,8 @@ _BILLING_ADMIN_ALERT_KEYS = {
     "two_paid_plans_in_force",
     # A barn's plan in force whose buyer's account is deleted (routes/subscriptions.barn_plans_whose_buyer_is_deleted).
     "barn_plan_buyer_deleted",
+    # A payee with a failed payout newer than its last paid one (core/payout_failure_notice.py; FF-33-R007 PR 2).
+    "provider_payout_failed",
 }
 
 
@@ -399,6 +401,23 @@ def register(router, ctx) -> None:
                     "count": 1,
                     "oldest_at": found["since"], "newest_at": found["since"],
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", found["row_id"])},
+                })
+
+        # 5i) provider_payout_failed (FF-33-R007 PR 2, Q13 on #1670; FINANCE_FEATURES=payout_failure_notice): a
+        # provider, practice or barn whose payout failed after its last paid one. The payee was told in the app
+        # (core/payout_failure_notice.py). Read from the payout rows as they are, so it ends by itself once a later
+        # payout is paid. A row per payee account; its payouts name it, so another failure later is a new alert.
+        from core import payout_failure_notice as _payouts_failing
+        if ((not scoped) or _payouts_failing.ALERT_KEY in _BILLING_ADMIN_ALERT_KEYS) and _payouts_failing.switched_on():
+            for found in await _payouts_failing.failing_payees(db):
+                alerts.append({
+                    "alert_ref": _alert_ref(_payouts_failing.ALERT_KEY, found["payout_ids"]),
+                    "key": _payouts_failing.ALERT_KEY,
+                    "severity": "warning",
+                    "facility_name": None,
+                    **_payouts_failing.alert_place(found),
+                    "count": found["count"],
+                    "oldest_at": found["oldest_at"], "newest_at": found["newest_at"],
                 })
 
         # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings

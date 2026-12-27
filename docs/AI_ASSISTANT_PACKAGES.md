@@ -67,7 +67,7 @@ Every summary kind runs on the shared cited-summary module (`core/ai_cited_summa
 **T3 notes:**
 - Only a trainer who may author owner updates (`owner_update:create`), for a horse they may read, may ask. Sources are their own and covered sessions for that horse (the T1 rule), marked owner-visible, from the last seven barn-local days up to today, with only the fields the owner already sees on the shared ledger (`owner_training_summary`: date, discipline, exercises, homework, trainer). Private notes, ratings, safety stops and suitability are never read.
 - Lessons carry no owner-visible mark, so none are read (the package's "nothing not marked owner-visible" rule). A young rider's name becomes "the rider".
-- Nothing is written by the summary. "Use as the update text" puts the cited points in the composer; the trainer edits and saves a draft with the existing button. Sensitive updates still need a second approver, unchanged.
+- Nothing is written by the summary. "Use as the Update Text" puts the cited points in the composer; the trainer edits and saves a draft with the existing button. Sensitive updates still need a second approver, unchanged.
 
 **T4 notes:**
 - It builds on the reviewed schedule proposal (FF-15-R009): the model's schedule candidate is evidence, and the trainer's reviewed date, time, length, arena and reason are what is held.

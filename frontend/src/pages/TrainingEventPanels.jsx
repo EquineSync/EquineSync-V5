@@ -49,12 +49,12 @@ export function CancelPanel({ event, onChanged, allocationScope }) {
   };
   if (event.status === "cancelled") return null;
   if (!preview) return <>
-    <button type="button" disabled={busy} onClick={review}>Cancel event</button>
+    <button type="button" disabled={busy} onClick={review}>Cancel Event</button>
     {error && <p role="alert">{error}</p>}
   </>;
   const receiptLabels = allocationReceiptLabels(preview.shared_allocations || []);
   return (
-    <section aria-label="Cancel event" className="border rounded p-3 space-y-2">
+    <section aria-label="Cancel Event" className="border rounded p-3 space-y-2">
       <h3 className="font-semibold">Before You Cancel</h3>
       <p>{preview.affected.length} entr{preview.affected.length === 1 ? "y" : "ies"} will be withdrawn ({preview.families} famil{preview.families === 1 ? "y" : "ies"}).
         {preview.show_office_to_contact > 0 && ` Tell the show office about ${preview.show_office_to_contact} confirmed entr${preview.show_office_to_contact === 1 ? "y" : "ies"}.`}</p>
@@ -71,8 +71,8 @@ export function CancelPanel({ event, onChanged, allocationScope }) {
       ))}</ul>
       <label className="block">Reason<input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} /></label>
       {error && <p role="alert">{error}</p>}
-      <button type="button" disabled={busy || !reason.trim()} onClick={confirm}>Cancel and withdraw these entries</button>
-      <button type="button" onClick={() => { setError(""); setPreview(null); }}>Keep the event</button>
+      <button type="button" disabled={busy || !reason.trim()} onClick={confirm}>Cancel and Withdraw These Entries</button>
+      <button type="button" onClick={() => { setError(""); setPreview(null); }}>Keep the Event</button>
     </section>
   );
 }
@@ -186,7 +186,7 @@ export function RideTimesPanel({ event, onApplied }) {
           <label className="block">Source<input value={source.source_name} onChange={(e) => setSource((s) => ({ ...s, source_name: e.target.value }))} maxLength={200} /></label>
           <label className="block">Source version<input value={source.source_version} onChange={(e) => setSource((s) => ({ ...s, source_version: e.target.value }))} maxLength={200} /></label>
           <label className="block">Rows (rider, horse, division, YYYY-MM-DDTHH:MM, ring)<textarea value={text} onChange={(e) => setText(e.target.value)} /></label>
-          <button type="button" disabled={!text.trim() || !source.source_name.trim() || !source.source_version.trim()} onClick={review}>Review rows</button>
+          <button type="button" disabled={!text.trim() || !source.source_name.trim() || !source.source_version.trim()} onClick={review}>Review Rows</button>
         </>
       ) : (
         <>
@@ -204,8 +204,8 @@ export function RideTimesPanel({ event, onApplied }) {
               </li>
             );
           })}</ul>
-          {view.status !== "applied" && <button type="button" disabled={!selected.length} onClick={apply}>Apply selected rows</button>}
-          <button type="button" onClick={restart}>Start a new import</button>
+          {view.status !== "applied" && <button type="button" disabled={!selected.length} onClick={apply}>Apply Selected Rows</button>}
+          <button type="button" onClick={restart}>Start a New Import</button>
         </>
       )}
       {error && <p role="alert">{error}</p>}

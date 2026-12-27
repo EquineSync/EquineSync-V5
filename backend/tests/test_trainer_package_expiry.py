@@ -185,6 +185,13 @@ def test_a_credit_returned_after_expiry_follows_the_terms():
     # Every credit was used before expiry: a lesson undone afterwards still returns an expired credit.
     late = X.returned_credit(_applied(remaining=0, expiry_outcome=X.NOTHING_LEFT), lesson_id="l3", at=at)
     assert late["$inc"] == {"forfeited_credits": 1}
+    # Each entry says why the credit came back: a lesson reopened, unless the caller says otherwise.
+    assert (forfeited["$push"]["credit_forfeits"]["actor"], due["$push"]["refund_due"]["reason"]) == ("lesson_reopened",) * 2
+    returned = {"at_expiry": "refund", "refund_form": "cash", "expiry_outcome": X.REFUND_DUE}
+    assert X.returned_credit(_applied(**returned), lesson_id="l2", at=at, reason="late_cancel_returned")[
+        "$push"]["refund_due"]["reason"] == "late_cancel_returned"
+    assert X.returned_credit(_applied(expiry_outcome=X.FORFEITED), lesson_id="l1", at=at, reason="late_cancel_returned")[
+        "$push"]["credit_forfeits"]["actor"] == "late_cancel_returned"
     assert X.returned_credit(_applied(expiry_outcome=X.UNREADABLE), lesson_id="l4", at=at) is None
     # Tied to this expiry: an outcome recorded under another key is not this expiry.
     stale = _purchase(expiry_outcome=X.FORFEITED, expiry_applied_key="1:2026-01-01T00:00:00+00:00")

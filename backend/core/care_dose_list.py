@@ -194,6 +194,22 @@ async def _givers(db, barn_id: str, user_ids: List[str]) -> Dict[str, Dict[str, 
     return out
 
 
+async def _held_givers_named(db, barn_id: str, events: List[Dict[str, Any]], may, completions: Dict[str, Any],
+                             reporters: Dict[str, str], reader: Optional[Dict[str, Any]]) -> set:
+    """Who may be named as the giver on a dose naming a horse this reader may not read (task_event_scope.in_part):
+    the barn's current staff and the reader, as on the owner timeline (task_event_scope.part_people). Anyone else
+    can be the other horse's family."""
+    from core import barn_members, barn_scope, task_event_scope as scope
+    ids = set()
+    for event in events:
+        completion = completions.get((event.get("payload_snapshot") or {}).get("completion_id"))
+        if completion is not None and scope.in_part(event, may, horse_field="subject_horse_ids"):
+            ids.add(giver_id(completion, reporters))
+    ids.discard(None)
+    named = set(await barn_members.members(db, barn_id, barn_scope.BARN_STAFF_ROLES, only=ids)) if ids else set()
+    return named | ({(reader or {}).get("id")} & ids)
+
+
 READ_LIMIT = MAX_LIMIT * 4
 
 
@@ -232,6 +248,7 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, reader: Opt
             may.update(await barn_scope.own_horse_ids(db, reader, barn_id))
         may = await scope.may_read(db, (reader or {}).get("id"), barn_id, events, own=may,
                                    horse_field="subject_horse_ids")
+    named = await _held_givers_named(db, barn_id, events, may, completions, reporters, reader) if not staff else set()
     rows, seen = [], set()
     for event in timeline_order(events):
         completion_id = (event.get("payload_snapshot") or {}).get("completion_id")
@@ -274,7 +291,10 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, reader: Opt
         row["given_at"] = event.get("happened_at")
         row["recorded_at"] = event.get("entered_at")
         row["time_known"] = event.get("time_known")
-        giver = givers.get(giver_id(completion, reporters)) or {}
+        who = giver_id(completion, reporters)
+        giver = givers.get(who) or {}
+        if in_part and who not in named:
+            giver = {}   # who gave a shared dose can be the other horse's family: shown as one the list cannot name
         row["given_by"] = {"name": giver.get("name"), "profile_type": giver.get("profile_type")}
         row.update(staff_text(event, completion) if staff else owner_text(event, in_part=in_part))
         rows.append(row)

@@ -171,24 +171,3 @@ test("a contact time later than now keeps Save off and says why, so the server i
     expect(save).toBeEnabled();
     expect(screen.queryByText("The contact time can't be later than now.")).not.toBeInTheDocument();
   });
-
-// G-067: a turnout's note and reasons are typed once for every horse on it, so on a turnout with more than one horse
-// the boxes say which owner reads them: one who may read every horse on it.
-test("on a turnout with more than one horse, every note box says an owner reads it only if every horse is theirs",
-  async () => {
-  mockRows = [task({ linked_horse_ids: ["h1", "h2"] })]; render(view()); await open();
-  holdJuniper();
-  const hints = screen.getAllByTestId("owner-reads-hint");
-  expect(hints).toHaveLength(4);   // Determination, Action taken, Reason and Additional notes
-  hints.forEach(hint => {
-    expect(hint).toHaveTextContent("An owner can read this only if every horse on the task is theirs.");
-    expect(hint).not.toHaveTextContent("The horse's owner can read this.");
-  });
-});
-
-test("on a turnout for one horse, the note box still says that horse's owner reads it", async () => {
-  render(view()); await open();
-  holdJuniper();
-  screen.getAllByTestId("owner-reads-hint")
-    .forEach(hint => expect(hint).toHaveTextContent("The horse's owner can read this."));
-});

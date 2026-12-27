@@ -33,7 +33,7 @@ test("a pending invitation says the day it expires", async () => {
 });
 
 // Nothing marks an unanswered invitation expired until its link is opened (routes/invites.py verify and accept), so a
-// row past its deadline can still read pending. It says the link expired, and Send again (which sets a new deadline) is
+// row past its deadline can still read pending. It says the link expired, and Send Again (which sets a new deadline) is
 // still offered.
 test("a pending invitation past its deadline says it expired, not that it expires", async () => {
   const expired = inDays(-2);

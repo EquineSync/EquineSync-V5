@@ -40,7 +40,7 @@ test("the owner sees the declined reason, can correct with a reason, and revoke"
   api.post.mockImplementation(async (path,body)=>({data:{state:"completed",request_id:body.request_id,adapter:path.split("/")[2],action:path.split("/")[3],result:{id:"record"}}}));
   render(<HorseDocumentsSection horseId="h1" />);
   expect(await screen.findByTestId("horse-documents-decline-reason-d1")).toHaveTextContent("Declined by Max: Illegible scan");
-  expect(screen.getByTestId("horse-documents-requests")).toHaveTextContent("The barn asked for");
+  expect(screen.getByTestId("horse-documents-requests")).toHaveTextContent("The Barn Asked For");
   fireEvent.click(screen.getByTestId("horse-documents-correct-d1"));
   expect(screen.getByTestId("horse-documents-correcting")).toHaveTextContent("Correcting Coggins 2026");
   expect(screen.getByTestId("horse-documents-kind")).toBeDisabled();

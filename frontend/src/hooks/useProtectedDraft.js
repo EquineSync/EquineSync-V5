@@ -29,7 +29,7 @@ const inputOf = (copy) => (copy && Object.prototype.hasOwnProperty.call(copy, "f
 const NOT_YET_QUEUED = "This draft holds an action that is not yet queued to send. Submit it again (the same details "
   + "are used) or save the draft. It can't be deleted until then.";
 // The same held action where the form says it can't submit it (a daily check its device already sent or dismissed,
-// which its drawer then checks with the server, #1700): Delete draft's refusal doesn't send the person to Submit.
+// which its drawer then checks with the server, #1700): Delete Draft's refusal doesn't send the person to Submit.
 const NOT_SENDABLE = "This draft holds an action that can't be sent again from here. Stay to review it. It can't be "
   + "deleted until then.";
 

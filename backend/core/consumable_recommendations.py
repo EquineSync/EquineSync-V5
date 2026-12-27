@@ -200,7 +200,7 @@ async def recommend(db, user: Dict[str, Any], body: Dict[str, Any], request=None
         lines.append(note)
     if rec["purchase_url"]:
         lines.append(f"Outside site ({rec['purchase_site']}): {rec['purchase_url']}")
-    lines.append("Mark it bought or not needed in Recurring orders. Nothing has been ordered.")
+    lines.append("Mark it bought or not needed in Recurring Orders. Nothing has been ordered.")
     notice = await tr._send_notice(db, user, rec, scope, request, subject=f"Supplies recommendation for {horse_name}", lines=lines)
     audience = await tr._audience(db, notice.get("message_id"), rec) if notice.get("outcome") == "sent" else []
     saved = await db[COLLECTION].find_one_and_update({"id": rec["id"]}, {"$set": {"notice": notice, "audience_user_ids": audience}},

@@ -18,7 +18,7 @@ export default function MigrationManualImport() {
   const user = useAuth()?.user;
   if (!canAccessRole(user, BULK_IMPORT_ROLES)) return null;
   return <p data-testid="migration-manual-import">
-    Prefer to bring in records yourself, without the assistant? Bulk import loads a CSV of horses, owners, riders and other records: choose the record type, preview every row, and correct the CSV and preview again as needed. Your CSV text and file are kept privately so the work can be recovered. Official records are created only when you confirm the selected ready rows.{" "}
-    <Link className="underline" to={BULK_IMPORT_PATH}>Open bulk import</Link>
+    Prefer to bring in records yourself, without the assistant? Bulk Import loads a CSV of horses, owners, riders and other records: choose the record type, preview every row, and correct the CSV and preview again as needed. Your CSV text and file are kept privately so the work can be recovered. Official records are created only when you confirm the selected ready rows.{" "}
+    <Link className="underline" to={BULK_IMPORT_PATH}>Open Bulk Import</Link>
   </p>;
 }

@@ -40,7 +40,7 @@ export default function BlockedPeopleCard({ className = "" }) {
         <UserX className="w-5 h-5 text-equine-lilac" aria-hidden="true" /> Blocked People
       </h3>
       <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">{BLOCK_EXPLAINED}</p>
-      <Link to={BLOCKED_PEOPLE_PATH} className="btn-secondary inline-flex mt-4">See who you've blocked</Link>
+      <Link to={BLOCKED_PEOPLE_PATH} className="btn-secondary inline-flex mt-4">See Who You've Blocked</Link>
     </Card>
   );
 }

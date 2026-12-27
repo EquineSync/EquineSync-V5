@@ -58,10 +58,10 @@ test("no photo shows the horse's initial, named for screen readers", () => {
   expect(screen.getByRole("img", { name: "No photo of Bella" })).toHaveTextContent("B");
 });
 
-test("Add photo opens the file picker; the drawn copy is shown with the statement, which must be confirmed to save", async () => {
+test("Add Photo opens the file picker; the drawn copy is shown with the statement, which must be confirmed to save", async () => {
   const { prepare } = mount({ ...HORSE, photo_url: null, photo: block() });
   const click = jest.spyOn(screen.getByTestId("horse-photo-file"), "click");
-  fireEvent.click(screen.getByRole("button", { name: "Add photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add Photo" }));
   expect(click).toHaveBeenCalledTimes(1);
   await chosen();
   expect(prepare).toHaveBeenCalledTimes(1);
@@ -70,11 +70,11 @@ test("Add photo opens the file picker; the drawn copy is shown with the statemen
   expect(screen.getByTestId("horse-photo-control")).toContainElement(screen.getByTestId("horse-photo-preview"));
   expect(screen.getByRole("img", { name: "No photo of Bella" })).toBeInTheDocument();
   expect(screen.getByText(STATEMENT.text)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Save photo" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Save Photo" })).toBeDisabled();
   fireEvent.click(screen.getByRole("checkbox", { name: STATEMENT.text }));
-  expect(screen.getByRole("button", { name: "Save photo" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Save Photo" })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(screen.getByRole("button", { name: "Add photo" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add Photo" })).toBeInTheDocument();
   expect(screen.queryByText(STATEMENT.text)).not.toBeInTheDocument();
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
   expect(api.post).not.toHaveBeenCalled();
@@ -88,7 +88,7 @@ test("saving asks for links with both copies and the statement, sends each copy,
   mount({ ...HORSE, photo_url: null, photo: block() }, onChanged);
   await chosen();
   fireEvent.click(screen.getByRole("checkbox", { name: STATEMENT.text }));
-  fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Photo" }));
   await waitFor(() => expect(onChanged).toHaveBeenCalledWith("h-1"));
   expect(order).toEqual(["/horses/h-1/photo/upload-intent", "https://store/d", "https://store/t", "/horses/h-1/photo/m-1/confirm", "re-read"]);
   expect(api.post).toHaveBeenNthCalledWith(1, "/horses/h-1/photo/upload-intent", {
@@ -98,7 +98,7 @@ test("saving asks for links with both copies and the statement, sends each copy,
   });
   expect(putToIntent).toHaveBeenNthCalledWith(1, INTENT.uploads.display, DISPLAY.blob);
   expect(putToIntent).toHaveBeenNthCalledWith(2, INTENT.uploads.thumb, THUMB.blob);
-  expect(screen.getByRole("button", { name: "Add photo" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add Photo" })).toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
@@ -109,7 +109,7 @@ test("the thumbnail is sent only once the display copy has been", async () => {
   const { onChanged } = mount({ ...HORSE, photo_url: null, photo: block() });
   await chosen();
   fireEvent.click(screen.getByRole("checkbox", { name: STATEMENT.text }));
-  fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Photo" }));
   await waitFor(() => expect(putToIntent).toHaveBeenCalledTimes(1));
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(putToIntent).toHaveBeenCalledTimes(1);
@@ -126,13 +126,13 @@ test("an upload that fails is never confirmed, says so, keeps the earlier photo 
   await chosen();
   expect(screen.getByRole("img", { name: "Bella" })).toHaveAttribute("src", "https://store/old");
   fireEvent.click(screen.getByRole("checkbox", { name: STATEMENT.text }));
-  fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Photo" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("The photo could not be saved. Try again.");
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(onChanged).not.toHaveBeenCalled();
   expect(screen.getByRole("img", { name: "Bella" })).toHaveAttribute("src", "https://store/old");
   expect(screen.getByRole("img", { name: "New photo of Bella, not saved yet" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Save photo" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Save Photo" })).toBeEnabled();
 });
 
 test.each([
@@ -146,7 +146,7 @@ test.each([
   const { onChanged } = mount({ ...HORSE, photo_url: "https://store/old", photo: block({ source: "uploaded", kind: "image" }) });
   await chosen();
   fireEvent.click(screen.getByRole("checkbox", { name: STATEMENT.text }));
-  fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Photo" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(words);
   expect(onChanged).not.toHaveBeenCalled();
   expect(screen.getByRole("img", { name: "Bella" })).toHaveAttribute("src", "https://store/old");
@@ -165,14 +165,14 @@ test("Cancel after a failed save, or Keep after a failed remove, takes the failu
   mount({ ...HORSE, photo_url: "https://store/old", photo: block({ source: "uploaded", kind: "image" }) });
   await chosen();
   fireEvent.click(screen.getByRole("checkbox", { name: STATEMENT.text }));
-  fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Photo" }));
   await screen.findByRole("alert");
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
-  fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove Photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove Photo" }));
   await screen.findByRole("alert");
-  fireEvent.click(screen.getByRole("button", { name: "Keep the photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep the Photo" }));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
@@ -182,7 +182,7 @@ test("a picture that cannot be prepared says why, shows no copy and sends nothin
   choose();
   expect(await screen.findByRole("alert")).toHaveTextContent("This photo's file is too large to save. Choose another photo.");
   expect(screen.queryByTestId("horse-photo-preview")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Save photo" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Save Photo" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
   expect(putToIntent).not.toHaveBeenCalled();
 });
@@ -190,13 +190,13 @@ test("a picture that cannot be prepared says why, shows no copy and sends nothin
 test("a photo already there offers Replace and Remove; Remove asks first, then removes and reads again", async () => {
   api.delete.mockResolvedValue({ data: { removed: true } });
   const { onChanged } = mount({ ...HORSE, photo_url: "https://store/display", photo: block({ source: "uploaded", kind: "image" }) });
-  expect(screen.getByRole("button", { name: "Replace photo" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+  expect(screen.getByRole("button", { name: "Replace Photo" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Remove Photo" }));
   expect(screen.getByText("Remove this photo from Bella's profile?")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Keep the photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep the Photo" }));
   expect(api.delete).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
-  fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove Photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove Photo" }));
   await waitFor(() => expect(onChanged).toHaveBeenCalledWith("h-1"));
   expect(api.delete).toHaveBeenCalledWith("/horses/h-1/photo");
 });
@@ -204,15 +204,15 @@ test("a photo already there offers Replace and Remove; Remove asks first, then r
 test("a typed address counts as a photo to replace or remove", () => {
   mount({ ...HORSE, photo_url: "https://typed/a.jpg", photo: block({ source: "typed", kind: "image" }) });
   expect(screen.getByTestId("horse-photo")).toHaveAttribute("src", "https://typed/a.jpg");
-  expect(screen.getByRole("button", { name: "Replace photo" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Remove photo" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Replace Photo" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Remove Photo" })).toBeInTheDocument();
 });
 
 test("a failed remove says so and keeps the photo", async () => {
   api.delete.mockRejectedValue(new Error("Network Error"));
   const { onChanged } = mount({ ...HORSE, photo_url: "https://store/display", photo: block({ source: "uploaded", kind: "image" }) });
-  fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
-  fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove Photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove Photo" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("The photo could not be removed. Try again.");
   expect(screen.getByTestId("horse-photo")).toHaveAttribute("src", "https://store/display");
   expect(onChanged).not.toHaveBeenCalled();
@@ -226,9 +226,9 @@ test("every button of the control is at least 44 px high and looks disabled when
   const { container } = render(<HorsePhotoControl horse={{ ...HORSE, photo_url: "https://store/display", photo: block({ source: "uploaded", kind: "image" }) }}
     onChanged={jest.fn()} prepare={jest.fn(async () => COPIES)} />);
   sized();
-  fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove Photo" }));
   sized();
-  fireEvent.click(screen.getByRole("button", { name: "Keep the photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep the Photo" }));
   await chosen();
   sized();
   expect(container.innerHTML).not.toMatch(EXCLUDED);
