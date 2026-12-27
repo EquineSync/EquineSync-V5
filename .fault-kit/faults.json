@@ -1,0 +1,456 @@
+{
+ "head": "845ee352686762aae965e9f4bc8aa35211051016",
+ "controls": [
+  {
+   "id": "C1-a-comment",
+   "file": "backend/core/feed_schedule.py",
+   "old": "import math\n",
+   "new": "import math   # planted\n",
+   "test": "ration-blank",
+   "what": "a comment",
+   "expect": "passed"
+  },
+  {
+   "id": "C2-a-broken-import-at-the-top",
+   "file": "backend/core/feed_schedule.py",
+   "old": "import math\n",
+   "new": "import math_gone\n",
+   "test": "ration-blank",
+   "what": "a broken import",
+   "expect": "not run"
+  },
+  {
+   "id": "C3-real",
+   "file": "backend/core/feed_schedule.py",
+   "old": "parts.append(f\"{name}, amount not set\")",
+   "new": "parts.append(f\"{name}\")",
+   "test": "ration-blank",
+   "what": "real",
+   "expect": "caught"
+  },
+  {
+   "id": "C4-a-jest-comment",
+   "file": "frontend/src/lib/feedTaskPresentation.js",
+   "old": "export const isSetFeedAmount",
+   "new": "// planted\nexport const isSetFeedAmount",
+   "test": "task-zero",
+   "what": "a comment",
+   "expect": "passed"
+  },
+  {
+   "id": "C5-an-import-that-exists",
+   "file": "backend/core/feed_schedule.py",
+   "old": "import math\n",
+   "new": "import math\nimport os\n",
+   "test": "ration-blank",
+   "what": "an import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C6-a-syntax-error-at-module-level",
+   "file": "backend/core/feed_schedule.py",
+   "old": "import math\n",
+   "new": "import math\ndef broken(:\n",
+   "test": "ration-blank",
+   "what": "a syntax error at module level",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "S1-a-0-amount-counts-as-set",
+   "file": "backend/core/feed_schedule.py",
+   "old": "math.isfinite(value) and value > 0 else None",
+   "new": "math.isfinite(value) and value >= 0 else None",
+   "test": "ration-zero",
+   "what": "a stored 0 reads as 0 lb of the named feed"
+  },
+  {
+   "id": "S2-the-ration-line-drops-amount-not-set",
+   "file": "backend/core/feed_schedule.py",
+   "old": "parts.append(f\"{name}, amount not set\")",
+   "new": "parts.append(str(name))",
+   "test": "ration-blank",
+   "what": "the ration line names the feed and says nothing of its amount"
+  },
+  {
+   "id": "S3-true-counts-as-an-amount",
+   "file": "backend/core/feed_schedule.py",
+   "old": "return value if type(value) in (int, float) and",
+   "new": "return value if isinstance(value, (int, float)) and",
+   "test": "set-true",
+   "what": "a true flag counts as an amount of 1"
+  },
+  {
+   "id": "R1-a-blank-amount-is-stored-as-0",
+   "file": "backend/routes/onboarding.py",
+   "old": "hay_lbs: Optional[FiniteFloat] = None   # FF-05-R002-A",
+   "new": "hay_lbs: Optional[FiniteFloat] = 0   # FF-05-R002-A",
+   "test": "blank-default",
+   "what": "a blank hay amount is stored as 0"
+  },
+  {
+   "id": "R2-the-refusal-lets-0-through",
+   "file": "backend/routes/onboarding.py",
+   "old": "if value is not None and value <= 0:",
+   "new": "if value is not None and value < 0:",
+   "test": "route-zero-hay",
+   "what": "an amount of 0 is saved"
+  },
+  {
+   "id": "R3-the-route-does-not-refuse",
+   "file": "backend/routes/onboarding.py",
+   "old": "refusal = feed_amount_refusal(body)\n        if refusal:\n            raise HTTPException(422, refusal)\n        doc = body.model_dump()",
+   "new": "refusal = None\n        if refusal:\n            raise HTTPException(422, refusal)\n        doc = body.model_dump()",
+   "test": "route-zero-hay",
+   "what": "the setup route saves an amount of 0"
+  },
+  {
+   "id": "R4-the-command-claims-before-refusing",
+   "file": "backend/routes/onboarding.py",
+   "old": "refusal = feed_amount_refusal(body)\n        if refusal:   # refused before",
+   "new": "refusal = None\n        if refusal:   # refused before",
+   "test": "command-zero",
+   "what": "the setup command claims a receipt before an amount of 0 is refused"
+  },
+  {
+   "id": "R5-the-command-skips-the-empty-editor-check",
+   "file": "backend/routes/onboarding.py",
+   "old": "if source_version != \"new\":\n            raise HTTPException(409, \"This create requires the current empty editor.\")",
+   "new": "if False:\n            raise HTTPException(409, \"This create requires the current empty editor.\")",
+   "test": "command-editor",
+   "what": "a feed create from a stale editor is saved"
+  },
+  {
+   "id": "I1-an-imported-blank-amount-is-stored-as-0",
+   "file": "backend/core/onboarding_import_kinds.py",
+   "old": "amounts[f\"{kind}_lbs\"] = amount\n",
+   "new": "amounts[f\"{kind}_lbs\"] = amount if cell else 0\n",
+   "test": "import-blank",
+   "what": "an imported blank amount is stored as 0"
+  },
+  {
+   "id": "I2-the-preview-says-nothing-of-a-blank-amount",
+   "file": "backend/core/onboarding_import_kinds.py",
+   "old": "elif not cell and (row.get(f\"{kind}_type\") or \"\").strip():",
+   "new": "elif False:",
+   "test": "import-blank",
+   "what": "the preview does not say a named feed's amount is blank"
+  },
+  {
+   "id": "I3-an-imported-0-is-accepted",
+   "file": "backend/core/onboarding_import_kinds.py",
+   "old": "if amount is not None and amount <= 0:",
+   "new": "if amount is not None and amount < 0:",
+   "test": "import-zero",
+   "what": "an imported amount of 0 is accepted"
+  },
+  {
+   "id": "I4-a-refused-row-says-what-the-meal-will-read",
+   "file": "backend/core/onboarding_import_kinds.py",
+   "old": "return RowResult(STATUS_ERROR, refusals)",
+   "new": "return RowResult(STATUS_ERROR, refusals + notes)",
+   "test": "import-only-refusal",
+   "what": "a row that is not imported says what its meal will read"
+  },
+  {
+   "id": "I5-a-blank-amount-row-reads-as-a-duplicate",
+   "file": "backend/core/onboarding_import_kinds.py",
+   "old": "return _result(STATUS_READY, doc, notes, key, f\"{meal} template\", ctx)",
+   "new": "return _result(STATUS_WARNING if notes else STATUS_READY, doc, notes, key, f\"{meal} template\", ctx)",
+   "test": "import-blank",
+   "what": "a row with a blank amount is marked as a warning, which the screen reads as a duplicate"
+  },
+  {
+   "id": "I6-a-duplicate-row-loses-the-blank-amount-note",
+   "file": "backend/core/onboarding_import_kinds.py",
+   "old": "return _result(STATUS_READY, doc, notes, key, f\"{meal} template\", ctx)",
+   "new": "return _result(STATUS_READY, doc, [], key, f\"{meal} template\", ctx)",
+   "test": "import-duplicate",
+   "what": "a duplicate row does not say its amount is blank"
+  },
+  {
+   "id": "I7-an-unreadable-amount-is-refused",
+   "file": "backend/core/onboarding_import_kinds.py",
+   "old": "if amount is not None and amount <= 0:",
+   "new": "if cell and (amount is None or amount <= 0):",
+   "test": "import-unreadable-text",
+   "what": "an unreadable amount is refused, not read as none given"
+  },
+  {
+   "id": "I8-an-unreadable-amount-is-stored-as-0",
+   "file": "backend/core/onboarding_import_kinds.py",
+   "old": "amounts[f\"{kind}_lbs\"] = amount\n",
+   "new": "amounts[f\"{kind}_lbs\"] = amount if amount is not None or not cell else 0\n",
+   "test": "import-unreadable-inf",
+   "what": "an unreadable amount is stored as 0"
+  },
+  {
+   "id": "V1-the-hay-check-knows-only-an-exact-copy",
+   "file": "backend/core/care_instruction_versions.py",
+   "old": "or _json(_as_saved(meal, original_input)) != _json(content)):",
+   "new": "or _json({k: meal[k] for k in CONTENT_FIELDS}) != _json(content)):",
+   "test": "hay-new",
+   "what": "a hay-only meal saved now can never have a hay instruction"
+  },
+  {
+   "id": "V2-the-hay-check-reads-every-none-as-0",
+   "file": "backend/core/care_instruction_versions.py",
+   "old": "if \"grain_lbs\" not in original_input and saved[\"grain_lbs\"] is None:",
+   "new": "if saved[\"grain_lbs\"] is None:",
+   "test": "hay-sent",
+   "what": "a grain amount the save was sent as none is read as 0, so that save is held"
+  },
+  {
+   "id": "V3-the-hay-check-reads-any-grain-as-0",
+   "file": "backend/core/care_instruction_versions.py",
+   "old": "if \"grain_lbs\" not in original_input and saved[\"grain_lbs\"] is None:",
+   "new": "if \"grain_lbs\" not in original_input:",
+   "test": "hay-edited",
+   "what": "a grain amount changed after a save that left it out is read as that save"
+  },
+  {
+   "id": "V4-the-hay-check-reads-a-0-as-not-set",
+   "file": "backend/core/care_instruction_versions.py",
+   "old": "        saved[\"grain_lbs\"] = 0\n    return saved",
+   "new": "        saved[\"grain_lbs\"] = 0\n    elif \"grain_lbs\" not in original_input and saved[\"grain_lbs\"] == 0:\n        saved[\"grain_lbs\"] = None\n    return saved",
+   "test": "hay-old",
+   "what": "a meal stored before this change with its grain as 0 is held"
+  },
+  {
+   "id": "V5-a-0-lb-hay-source-is-let-through",
+   "file": "backend/core/care_instruction_versions.py",
+   "old": "or type(quantity) not in {int, float} or not math.isfinite(quantity) or quantity <= 0",
+   "new": "or type(quantity) not in {int, float} or not math.isfinite(quantity) or quantity < 0",
+   "test": "hay-left-out-before",
+   "what": "a meal stored before this change with no hay amount becomes a 0 lb hay instruction"
+  },
+  {
+   "id": "J1-a-0-amount-counts-as-set-on-the-task",
+   "file": "frontend/src/lib/feedTaskPresentation.js",
+   "old": "Number.isFinite(value) && value > 0;",
+   "new": "Number.isFinite(value) && value >= 0;",
+   "test": "task-zero",
+   "what": "the feeder is shown 0 lb of the named hay"
+  },
+  {
+   "id": "J2-the-task-drops-the-ask-a-manager-line",
+   "file": "frontend/src/lib/feedTaskPresentation.js",
+   "old": "else if (name) lines.push(`${label}: ${name} · amount not set. Ask a barn manager for the amount before feeding.`);",
+   "new": "else if (name) lines.push(`${label}: ${name}`);",
+   "test": "task-null",
+   "what": "the feeder sees the hay named and nothing of its amount"
+  },
+  {
+   "id": "J3-a-0-with-no-feed-named-is-listed",
+   "file": "frontend/src/lib/feedTaskPresentation.js",
+   "old": "else if (present(value) && !finite) lines.push",
+   "new": "else if (present(value)) lines.push",
+   "test": "task-unnamed",
+   "what": "a 0 for a feed nobody named is listed as hay"
+  },
+  {
+   "id": "J4-the-task-screen-drops-the-ask-a-manager-line",
+   "file": "frontend/src/lib/feedTaskPresentation.js",
+   "old": "else if (name) lines.push(`${label}: ${name} · amount not set. Ask a barn manager for the amount before feeding.`);",
+   "new": "else if (name) lines.push(`${label}: ${name} · amount not set.`);",
+   "test": "task-screen",
+   "what": "the feeder's screen does not say to ask a barn manager"
+  },
+  {
+   "id": "J5-setup-drops-amount-not-set",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "name ? `${name}, amount not set` : null;",
+   "new": "name ? name : null;",
+   "test": "setup-list",
+   "what": "a saved meal names the feed and says nothing of its amount"
+  },
+  {
+   "id": "J6-setup-never-says-what-the-feeder-is-told",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "note: (items) => items.some(feedAmountNotSet) ?",
+   "new": "note: (items) => items.some(() => false) ?",
+   "test": "setup-list",
+   "what": "setup does not say feeders are told to ask"
+  },
+  {
+   "id": "J7-setup-drops-no-hay-or-grain-listed",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "...(feeds.length ? feeds : [\"no hay or grain listed\"])",
+   "new": "...feeds",
+   "test": "setup-list",
+   "what": "a meal with no feed named shows only its name"
+  },
+  {
+   "id": "J8-setup-capitalises-the-words",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "cfg.keepCase ? \"\" : \" capitalize\"",
+   "new": "false ? \"\" : \" capitalize\"",
+   "test": "setup-list",
+   "what": "setup shows Amount Not Set"
+  },
+  {
+   "id": "J9-setup-says-what-the-feeder-is-told-when-all-is-set",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "r[`${kind}_type`] && !isSetFeedAmount(r[`${kind}_lbs`])",
+   "new": "r[`${kind}_type`] || !isSetFeedAmount(r[`${kind}_lbs`])",
+   "test": "setup-no-note",
+   "what": "setup says feeders are told to ask when every amount is set"
+  },
+  {
+   "id": "J10-setup-sends-an-amount-of-0",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "if (f.positive && Number(value) <= 0)",
+   "new": "if (f.positive && Number(value) < 0)",
+   "test": "setup-zero",
+   "what": "setup sends an amount of 0"
+  },
+  {
+   "id": "J11-setup-sends-a-blank-amount-as-0",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "if (value === undefined || value === \"\" || (kind === \"inventory\"",
+   "new": "if (value === undefined || (kind === \"inventory\"",
+   "test": "setup-blank",
+   "what": "setup sends a blank amount as 0, which it then refuses"
+  }
+ ],
+ "tests": {
+  "ration-blank": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_a_named_hay_with_no_amount_reads_amount_not_set[blank]"
+  },
+  "ration-zero": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_a_named_hay_with_no_amount_reads_amount_not_set[zero]"
+  },
+  "set-true": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_only_a_finite_number_above_0_is_a_set_amount[true]"
+  },
+  "blank-default": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_a_blank_amount_is_not_set_rather_than_0"
+  },
+  "route-zero-hay": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_the_route_refuses_an_amount_of_0_or_less_with_the_approved_words[zero-hay]"
+  },
+  "command-zero": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_the_setup_command_refuses_0_before_it_claims_a_receipt_so_an_older_app_shows_the_words"
+  },
+  "command-editor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_the_setup_command_still_needs_the_empty_editor_and_saves_a_blank_amount_as_not_set"
+  },
+  "import-blank": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_a_named_feed_with_a_blank_amount_imports_as_not_set_and_the_preview_says_so"
+  },
+  "import-zero": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_an_amount_that_is_not_more_than_0_is_refused[zero]"
+  },
+  "import-only-refusal": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_a_refused_amount_is_the_only_message_on_its_row"
+  },
+  "import-duplicate": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_a_blank_amount_on_a_duplicate_meal_keeps_both_notes"
+  },
+  "task-zero": {
+   "runner": "jest",
+   "file": "src/components/FeedTaskInstructions.scope.test.jsx",
+   "name": "a named hay whose amount is 0 reads as not set and asks for the amount"
+  },
+  "task-null": {
+   "runner": "jest",
+   "file": "src/components/FeedTaskInstructions.scope.test.jsx",
+   "name": "a named hay whose amount is null reads as not set and asks for the amount"
+  },
+  "task-unnamed": {
+   "runner": "jest",
+   "file": "src/components/FeedTaskInstructions.scope.test.jsx",
+   "name": "a zero or blank amount with no feed named lists no feed; missing unit and malformed values retain truthful planned display without invented defaults"
+  },
+  "task-screen": {
+   "runner": "jest",
+   "file": "src/components/FeedTaskInstructions.scope.test.jsx",
+   "name": "the feeder opening a task whose meal has no hay amount sees the ask-a-manager line"
+  },
+  "setup-list": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.feedAmount.test.jsx",
+   "name": "a saved meal names each feed with its amount or says it is not set, and setup says what the feeder is told"
+  },
+  "setup-no-note": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.feedAmount.test.jsx",
+   "name": "with every named feed's amount set there is no note, and an amount with no type keeps the feed's own word"
+  },
+  "setup-zero": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.feedAmount.test.jsx",
+   "name": "feed_templates-hay_lbs set to 0 is refused before anything is sent"
+  },
+  "setup-blank": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.feedAmount.test.jsx",
+   "name": "a named feed with its amount left blank is sent without an amount, never as 0"
+  },
+  "import-unreadable-text": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_an_unreadable_amount_reads_as_none_given_and_is_stored_as_not_set[text]"
+  },
+  "import-unreadable-inf": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_an_unreadable_amount_reads_as_none_given_and_is_stored_as_not_set[inf]"
+  },
+  "hay-new": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_a_hay_only_meal_saved_with_its_grain_left_out_can_have_a_hay_instruction"
+  },
+  "hay-old": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_a_meal_stored_before_this_change_with_its_grain_as_0_still_can"
+  },
+  "hay-sent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_an_amount_the_save_was_sent_must_still_be_the_one_stored"
+  },
+  "hay-edited": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_a_grain_amount_stored_after_a_save_that_left_it_out_is_not_that_save"
+  },
+  "hay-left-out-before": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_not_set.py",
+   "name": "test_a_meal_saved_with_its_hay_amount_left_out_is_never_a_hay_source[saved_before]"
+  }
+ },
+ "jest_files": [
+  "src/components/FeedTaskInstructions.scope.test.jsx",
+  "src/components/onboarding/CrudStep.feedAmount.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_feed_amount_not_set.py"
+ ]
+}
