@@ -172,6 +172,9 @@ async def decorate(db, user, tasks):
          'turnout_contact': 1}).to_list(length=None) if permitted else []
     from core import turnout_exceptions  # FF-09-R004: the screen offers "held inside" only while the server checks it
     offered = turnout_exceptions.enabled()
+    from core import turnout_written_instructions as written_  # FF-09-R005: each horse's written instructions
+    written = await written_.by_horse(db, (horse_id for task in permitted for horse_id in task.get('linked_horse_ids') or [])) \
+        if written_.enabled() else None
     grouped = {}
     for completion in completions:
         grouped.setdefault(completion['task_id'], []).append(completion)
@@ -190,6 +193,8 @@ async def decorate(db, user, tasks):
             task['turnout_source_version'] = source_version(task)
             if offered:
                 task['turnout_held_offered'] = True
+            if written is not None:
+                task['turnout_written_instructions'] = written_.for_task(task, written)
             matches = grouped.get(task['id'], [])
             exact = applied(task, matches) and event_applied(task, matches[0], event_groups.get(matches[0]['id'], []))
             task['execution'] = matches[0] if exact else None
