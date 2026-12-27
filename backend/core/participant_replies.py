@@ -329,6 +329,11 @@ async def send(db,user,root_id,payload):
         allowed_parents={m['id'] for m in dto['messages']}
         if payload['parent_message_id'] not in allowed_parents:
             inbox.deny()
+        # G-096 (provider_replies): a reply to a provider carries no files. A provider opens a message's files only in
+        # their own barn, so a file here would never reach them (core/provider_replies).
+        from core import provider_replies
+        if payload['attachment_ids'] and provider_replies.provider_of(user,current,people):
+            held()
         attachments=await attachment_rows(store,user,context,root_id,payload)
         # These writes conflict with concurrent current account, membership or
         # facility changes. A transaction retry reruns all authority guards;
@@ -340,6 +345,10 @@ async def send(db,user,root_id,payload):
             seen.add(identity)
             changed=await db[collection].update_one({'_id':row['_id']},{'$inc':{SERIAL:1}},session=session)
             if changed.matched_count!=1:held()
+            if collection in provider_replies.GRANTS:
+                # G-096: the write above is what conflicts with the grant ending meanwhile. The row is put back as it
+                # was in this transaction, so a share of the horse's ledger, which shows it, never changes for a reply.
+                await db[collection].update_one({'_id':row['_id']},{'$unset':{SERIAL:''}},session=session)
         recipient=next((uid for uid in sorted(people) if uid!=user['id']),None)
         if not recipient:held()
         # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a new reply that would reach someone who has blocked
@@ -352,7 +361,6 @@ async def send(db,user,root_id,payload):
         await contact_blocks.refuse_if_blocked(db,barn_id=context['barn_id'],sender_id=user['id'],recipient_ids=people,session=session)
         sender=next(row for collection,row in authority_rows if collection=='users' and row['id']==user['id'])
         # G-096 (provider_replies): a reply to a provider's message names its horse, as the provider's list shows it.
-        from core import provider_replies
         horse={}
         if provider_replies.provider_of(user,current,people):
             horse={'horse_id':current['horse_id'],**({'horse_name':current['horse_name']} if isinstance(current.get('horse_name'),str) else {})}

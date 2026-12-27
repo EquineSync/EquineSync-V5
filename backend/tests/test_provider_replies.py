@@ -10,7 +10,7 @@ from core import participant_replies as replies
 from core import provider_replies
 from core.auth import create_token
 from test_participant_inbox_reads import BARN, guardian_record, headers, seed
-from test_participant_replies import payload, url
+from test_participant_replies import open_draft, payload, private_file, url
 
 SWITCH = "provider_replies"
 OWNER = ("owner", "horse_owner")
@@ -108,10 +108,11 @@ def test_the_named_owner_replies_in_the_conversation_and_the_provider_reads_it_a
     items = {m["id"]: m for m in provider_list(client)}
     assert root in items and items[child["id"]]["horse_name"] == "Comet"
     assert {m["id"] for m in provider_list(client, horse_id="h1")} == {root, child["id"]}
-    # The rows the reply relied on were fenced in its transaction: the provider's account and their grant.
+    # The rows the reply relied on were fenced in its transaction: the provider's account and their grant. The grant
+    # was put back as it was, so what a share of the horse's ledger shows is unchanged.
     collection, identity = GRANTS[grant]
     assert db.users.find_one({"id": "vet"})[replies.SERIAL] == 1
-    assert db[collection].find_one({"id": identity})[replies.SERIAL] == 1
+    assert replies.SERIAL not in db[collection].find_one({"id": identity})
     # A co-owner the provider didn't write to never reads it, so can't reply.
     assert client.get(url(root), headers=headers("peer", "horse_owner")).status_code == 404
 
@@ -208,6 +209,80 @@ def test_a_guardian_the_provider_wrote_to_in_a_minors_place_replies_while_that_r
     _, again = reply(client, root, GUARDIAN, "provider-reply-guardian-2")
     assert again.status_code == 409 and again.json()["detail"] == HELD, again.text
     assert stored(db) == 1
+
+
+def test_a_reply_to_a_provider_with_a_file_is_held_and_the_file_stays_unsent(client, isolated_app_database, monkeypatch):
+    # A provider opens a message's files only in their own barn, so a file on this reply would never reach them.
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database)
+    root = from_provider(client)
+    body = payload(client, OWNER, root, "provider-reply-file")
+    identity, _ = private_file(client, open_draft(client, body, root))
+    response = client.post(url(root) + "/replies", headers=headers(*OWNER), json={**body, "attachment_ids": [identity]})
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0 and db.message_attachments.find_one({"id": identity})["message_id"] is None
+    # The same reply without the file is stored.
+    _, plain = reply(client, root, request_id="provider-reply-no-file")
+    assert plain.status_code == 201, plain.text
+    assert stored(db) == 1
+
+
+@pytest.mark.parametrize("grant", sorted(GRANTS))
+def test_a_grant_with_no_barn_of_its_own_still_lets_the_owner_reply(client, isolated_app_database, monkeypatch, grant):
+    # It reaches the horse wherever the horse is, as every provider read takes it, and this horse is in this barn.
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database, grant=grant)
+    root = from_provider(client)
+    collection, identity = GRANTS[grant]
+    db[collection].update_one({"id": identity}, {"$unset": {"barn_id": ""}})
+    assert opened(client, root)["capabilities"]["reply"] is True
+    _, response = reply(client, root)
+    assert response.status_code == 201, response.text
+    assert stored(db) == 1
+
+
+def test_a_reply_between_a_shares_review_and_its_issue_leaves_the_review_good(client, isolated_app_database, monkeypatch):
+    # FF-07-R003: a share is issued only at the version its issuer reviewed, hashed over the horse's ledger as the
+    # recipient would see it, the provider's assignment row included. A reply in between changes nothing there.
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database)
+    db.users.insert_one({"id": "fay", "barn_id": "other-barn", "role": "farrier", "full_name": "Fay Farrier",
+                         "email": "fay@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    root = from_provider(client)
+    share = {"category": "provider", "purpose": "Second opinion on the front feet", "user_id": "fay"}
+    reviewed = client.post("/api/horses/h1/ledger-access/review", headers=headers(*OWNER), json=share)
+    assert reviewed.status_code == 200, reviewed.text
+    version = reviewed.json()["projection_version"]
+    _, response = reply(client, root)
+    assert response.status_code == 201, response.text
+    again = client.post("/api/horses/h1/ledger-access/review", headers=headers(*OWNER), json=share)
+    assert again.status_code == 200 and again.json()["projection_version"] == version, again.text
+    issued = client.post("/api/horses/h1/ledger-access", headers=headers(*OWNER), json={**share, "projection_version": version})
+    assert issued.status_code == 200, issued.text
+
+
+def test_an_owner_who_blocked_the_provider_may_still_reply_and_the_block_still_stops_the_provider(
+        client, isolated_app_database, monkeypatch):
+    # FF-28-R008 (COMMS_FEATURES=contact_blocks): a block is one way. The owner's block stops the provider's messages
+    # to them, not the owner's own reply, which passes the same block check as every reply.
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},contact_blocks")
+    db = world(isolated_app_database)
+    root = from_provider(client)
+    made = client.post("/api/contact-blocks", headers=headers(*OWNER), json={"conversation_id": root, "message_id": root})
+    assert made.status_code == 200, made.text
+    _, response = reply(client, root)
+    assert response.status_code == 201, response.text
+    assert stored(db) == 1
+    again = client.post("/api/service-provider/messages", headers=provider_headers(),
+                        json={"horse_id": "h1", "to_user_id": "owner", "subject": "Follow-up", "body": "Recheck in two weeks."})
+    assert again.status_code == 422 and again.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT", again.text
+
+
+def test_the_grant_rows_put_back_are_where_every_provider_grant_is_kept():
+    from core import horse_ledger_grants as hlg
+    assert provider_replies.GRANTS == {provider_replies.ASSIGNMENTS, hlg.COLLECTION}
+    assert provider_replies.GRANTS == {collection for collection, _ in GRANTS.values()}
 
 
 # The rule for which message may be answered, on stored shapes, with no database.

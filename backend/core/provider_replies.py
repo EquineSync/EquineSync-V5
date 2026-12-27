@@ -17,8 +17,14 @@ The provider has no membership here. Instead, for the reply to be stored, the pr
   grant for the horse in this barn, and the reader still an owner of it, or a guardian in a minor owner's place.
 
 The grant rows are fenced in the reply's transaction with the other rows it relies on, so a grant ended while the reply
-is stored makes it try again and be held. These reads go to the database itself, not the reply's snapshot: they span
-more than the snapshot's store reads. Anything held answers the reply route's own sentence.
+is stored makes it try again and be held. Each grant row is then put back as it was in the same transaction
+(core/participant_replies.send): the fence's write is what conflicts, and nothing is left on the row. A share of the
+horse's ledger shows these rows, so it reads the same before and after a reply, its reviewed version included. These
+reads go to the database itself, not the reply's snapshot: they span more than the snapshot's store reads.
+
+A reply to a provider carries no files. A provider opens a message's files only in their own barn, so a file on such a
+reply would never reach them; files to providers are a later feature. Anything held answers the reply route's own
+sentence.
 """
 from __future__ import annotations
 
@@ -29,6 +35,9 @@ from fastapi import HTTPException
 from core import comms_features
 
 ASSIGNMENTS = "horse_provider_assignments"
+# Where a provider's grant for a horse is kept (core/provider_access.provider_grants): a barn's provider assignment, or
+# an owner's ledger grant (FD-27, core/horse_ledger_grants.COLLECTION). The reply puts these rows back after fencing.
+GRANTS = frozenset({ASSIGNMENTS, "horse_access_grants"})
 
 
 def enabled() -> bool:
@@ -73,8 +82,10 @@ async def standing(live, db, user: Dict[str, Any], context: Dict[str, Any], root
         held()
     if scope["horse"].get("barn_id") != context["barn_id"] or user["id"] not in scope["recipient_ids"]:
         held()
+    # A grant with no barn of its own reaches the horse wherever it is (core/provider_access.grant_horse_filter); the
+    # horse's barn was checked just above.
     grants = [grant for grant in await provider_grants(live, provider)
-              if grant.get("horse_id") == horse_id and grant.get("barn_id") == context["barn_id"]]
+              if grant.get("horse_id") == horse_id and (not grant.get("barn_id") or grant.get("barn_id") == context["barn_id"])]
     if not grants:
         held()
     rows: List[Tuple[str, Dict[str, Any]]] = []
