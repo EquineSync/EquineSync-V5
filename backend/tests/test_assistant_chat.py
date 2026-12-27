@@ -1155,6 +1155,22 @@ def test_a_member_of_two_barns_asks_in_the_barn_they_named(client, barn, model):
     assert home.status_code == 403 and len(model.requests) == 2
 
 
+def test_a_lesson_with_no_trainer_id_goes_to_the_model_with_no_name_and_the_rule_for_it(client, barn, model):
+    """What the model is sent: the lesson without a trainer_name, and in the tool's description what to say then."""
+    lesson = {k: v for k, v in _lesson("l_no_id", "r_adult", "Ada Adult").items() if k != "trainer_id"}
+    barn.lessons.insert_one(lesson)
+    model.script(reply(call("lessons_on_day", day=DAY), stop="tool_use"), reply(words("I don't know who teaches it.")))
+    answered = ask(client, "Who teaches Ada's lesson?")
+    assert answered.status_code == 200, answered.text
+    for sent in model.requests:
+        [tool] = [t for t in sent.body["tools"] if t["name"] == "lessons_on_day"]
+        assert "If asked who teaches a lesson that has no trainer_name, say you don't know, and never suggest a name." \
+            in tool["description"]
+        assert lesson["trainer_name"] not in json.dumps(sent.body)
+    [row] = results(model.requests[1])[0]["content"]["data"]
+    assert row["id"] == "l_no_id" and "trainer_name" not in row
+
+
 # --- no chat text in a log record -----------------------------------------------------------------------------------
 
 class _Every(logging.Handler):
