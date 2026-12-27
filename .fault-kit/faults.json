@@ -1,0 +1,215 @@
+{
+ "head": "5f66687105c1164edbb0728e64a213ad5dfc369c",
+ "tests": {
+  "t01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_duplicate_record_finishes_first.py",
+   "name": "test_a_second_record_after_the_first_ones_event_failed_writes_that_event[read]"
+  },
+  "t02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_duplicate_record_finishes_first.py",
+   "name": "test_a_second_record_after_the_first_ones_event_failed_writes_that_event[claim]"
+  },
+  "t03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_duplicate_record_finishes_first.py",
+   "name": "test_a_second_record_after_the_first_ones_status_write_failed_closes_the_task[read]"
+  },
+  "t04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_duplicate_record_finishes_first.py",
+   "name": "test_a_second_record_after_the_first_ones_status_write_failed_closes_the_task[claim]"
+  },
+  "t05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_duplicate_record_finishes_first.py",
+   "name": "test_a_dose_a_second_person_records_after_the_first_ones_status_write_failed_is_not_shown_as_due"
+  },
+  "t06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_duplicate_record_finishes_first.py",
+   "name": "test_a_dose_a_second_person_records_after_the_first_ones_event_failed_writes_that_event"
+  },
+  "t07": {
+   "runner": "pytest",
+   "file": "backend/tests/test_duplicate_record_finishes_first.py",
+   "name": "test_a_second_record_whose_own_finish_stopped_is_finished_by_its_resend"
+  },
+  "t08": {
+   "runner": "pytest",
+   "file": "backend/tests/test_duplicate_record_finishes_first.py",
+   "name": "test_guard_a_second_record_and_the_first_ones_resend_write_one_event_between_them"
+  },
+  "t09": {
+   "runner": "pytest",
+   "file": "backend/tests/test_duplicate_record_finishes_first.py",
+   "name": "test_guard_a_second_record_of_a_task_recorded_whole_writes_no_event_and_leaves_it_as_it_was"
+  },
+  "t10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_duplicate_record_finishes_first.py",
+   "name": "test_guard_a_second_record_leaves_a_task_closed_since_as_it_is"
+  },
+  "t11": {
+   "runner": "pytest",
+   "file": "backend/tests/test_duplicate_record_finishes_first.py",
+   "name": "test_guard_a_second_record_writes_no_event_for_a_first_record_whose_event_has_an_older_id"
+  }
+ },
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/task_engine.py",
+   "old": "            completion[\"voided_reason\"] = \"duplicate_concurrent_completion\"\n",
+   "new": "            completion[\"voided_reason\"] = \"duplicate\"\n",
+   "test": "t09",
+   "expect": "caught",
+   "what": "a real fault: the duplicate is stored under another reason"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/task_engine.py",
+   "old": "TERMINAL_TASK_STATUSES = {\"completed\", \"skipped\", \"cancelled\"}\n",
+   "new": "TERMINAL_TASK_STATUSES = {\"completed\", \"skipped\", \"cancelled\"}  # a comment and nothing else\n",
+   "test": "t09",
+   "expect": "passed",
+   "what": "a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/task_engine.py",
+   "old": "import math\n",
+   "new": "import math\nimport string  # unused\n",
+   "test": "t09",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/task_engine.py",
+   "old": "import math\n",
+   "new": "import math\nimport _equinesync_no_such_module\n",
+   "test": "t09",
+   "expect": "not run",
+   "what": "an import that does not exist, in a module the test file imports"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/task_engine.py",
+   "old": "def completion_event_id(completion_id: str) -> str:\n",
+   "new": "def completion_event_id(completion_id: str) -> str:\n    return (\n",
+   "test": "t09",
+   "expect": "not run",
+   "what": "a syntax break in a module the test file imports"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "new": "",
+   "test": "t01",
+   "what": "the duplicate path finishes nothing, as before"
+  },
+  {
+   "id": "F2",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "new": "            task = task if canonical_row is not canonical else await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "test": "t02",
+   "what": "only the closing-record read finishes the first record; the closing-claim path does not"
+  },
+  {
+   "id": "F3",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "new": "            task = await self._finish_resent_completion({**task, \"status\": \"completed\"}, canonical_row, tenant_id, barn_id)\n",
+   "test": "t03",
+   "what": "the finish is given the task as already closed, so it sets no status"
+  },
+  {
+   "id": "F4",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "new": "            task = await self._finish_resent_completion(task if canonical_row is canonical else {**task, \"status\": \"completed\"}, canonical_row, tenant_id, barn_id)\n",
+   "test": "t04",
+   "what": "on the closing-claim path the finish takes the task as closed, so it sets no status"
+  },
+  {
+   "id": "F5",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "new": "            task = await self._finish_resent_completion(task if task.get(\"category\") != \"medication\" else {**task, \"status\": \"completed\"}, canonical_row, tenant_id, barn_id)\n",
+   "test": "t05",
+   "what": "a dose's finish sets no status, so a dose given still shows as due"
+  },
+  {
+   "id": "F6",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "new": "            if task.get(\"category\") != \"medication\":\n                task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "test": "t06",
+   "what": "a dose is not finished, so its record's event stays missing"
+  },
+  {
+   "id": "F7",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n            completion[\"voided\"] = True\n            completion[\"voided_reason\"] = \"duplicate_concurrent_completion\"\n            completion.pop(care_task_outcomes.CLAIM_FIELD, None)\n            completion.pop(\"_id\", None)\n            try:\n                await self.db.task_completions.insert_one(completion)\n            except DuplicateKeyError:\n                replay = await _replay_same_key()\n                if replay is None:\n                    raise\n                return replay\n            completion.pop(\"_id\", None)\n            await self._append_duplicate_note(canonical_row, body, user)\n",
+   "new": "            completion[\"voided\"] = True\n            completion[\"voided_reason\"] = \"duplicate_concurrent_completion\"\n            completion.pop(care_task_outcomes.CLAIM_FIELD, None)\n            completion.pop(\"_id\", None)\n            try:\n                await self.db.task_completions.insert_one(completion)\n            except DuplicateKeyError:\n                replay = await _replay_same_key()\n                if replay is None:\n                    raise\n                return replay\n            completion.pop(\"_id\", None)\n            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n            await self._append_duplicate_note(canonical_row, body, user)\n",
+   "test": "t07",
+   "what": "the duplicate is stored before the first record is finished, so its resend finds only its own row"
+  },
+  {
+   "id": "F8",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "new": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n            await self.emit_event(tenant_id=tenant_id, event_type=\"task.completed\", task=task,\n                                  actor_user_id=canonical_row.get(\"completed_by_user_id\"),\n                                  extra={\"completion_id\": canonical_row[\"id\"]})\n",
+   "test": "t08",
+   "what": "the second record writes the first's event again, under an id of its own"
+  },
+  {
+   "id": "F9",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "new": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n            await self.db.tasks.update_one({\"id\": task[\"id\"], \"tenant_id\": tenant_id, \"barn_id\": barn_id}, {\"$set\": {\"updated_at\": iso(now_utc())}})\n",
+   "test": "t09",
+   "what": "the second record moves the task's time even when the first record was whole"
+  },
+  {
+   "id": "F10",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "new": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n            await self.db.tasks.update_one({\"id\": task[\"id\"], \"tenant_id\": tenant_id, \"barn_id\": barn_id}, {\"$set\": {\n                \"status\": self._outcome_to_status(canonical_row.get(\"outcome\"))}})\n",
+   "test": "t10",
+   "what": "the second record sets the first record's status over one the task took since"
+  },
+  {
+   "id": "F11",
+   "file": "backend/task_engine.py",
+   "old": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n",
+   "new": "            task = await self._finish_resent_completion(task, canonical_row, tenant_id, barn_id)\n            await self._emit_once(tenant_id=tenant_id, event_type=\"task.completed\", task=task,\n                                  actor_user_id=canonical_row.get(\"completed_by_user_id\"),\n                                  event_id=completion_event_id(canonical_row[\"id\"]),\n                                  extra={\"completion_id\": canonical_row[\"id\"]})\n",
+   "test": "t11",
+   "what": "the second record writes the first's event under the record's own id without looking it up by the record, so an event written before events took that id is written again"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_duplicate_record_finishes_first.py",
+  "backend/tests/test_care_resends_finish_once.py",
+  "backend/tests/test_care_task_outcomes.py",
+  "backend/tests/test_task_dose_corrections.py",
+  "backend/tests/test_care_dose_outcomes.py",
+  "backend/tests/test_care_task_corrections.py",
+  "backend/tests/test_community_help.py",
+  "backend/tests/test_community_help_v2.py",
+  "backend/tests/test_care_views.py",
+  "backend/tests/test_care_assignment_integration.py",
+  "backend/tests/test_care_task_reassignment.py",
+  "backend/tests/test_medication_dose_concurrency.py",
+  "backend/tests/test_medication_one_committed_event.py",
+  "backend/tests/test_barn_id_null_and_readiness_gaps.py",
+  "backend/tests/test_role_scoping_audit_batch3.py"
+ ],
+ "jest_files": []
+}
