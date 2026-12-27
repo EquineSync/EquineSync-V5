@@ -46,11 +46,15 @@ would otherwise look for from each file's folder up to the root.
 
 A spec uses only the names and members listed in
 `backend/tests/test_staging_walks_workflow.py`, loads nothing but `lib/walk`,
-and reaches no member by a computed name, so it can't reach Node, the process
-or the browser context's own controls. The same tests keep a spec readable
-the way Node reads it: `\n` line ends only, no HTML-like comments, no division
-(so every `/` starts a regex only where Node reads one too) and regexes that
-JavaScript and the test's own regex reader agree on. Those tests catch
+and reaches no member by a computed name. The tests read no scopes, so a name
+a spec declares is allowed everywhere, and outside its scope it would mean a
+global of that name: a spec may declare only a camelCase or ALL_CAPS name
+that is none of Node 24's globals or CommonJS's own names. `walk`, `step`
+and `expect` are only called, never held or passed on. The same tests keep a
+spec readable the way the test reads it: `\n` line ends only, no HTML-like
+comments, no line continued inside a string, no division (so every `/`
+starts a regex where Node reads one too) and regexes in a subset that
+JavaScript and Python read alike. Those tests catch
 mistakes and plain-sight breaks. They are not a sandbox against someone who can commit to
 main, who could change the tests too; review of every change is that boundary.
 
@@ -74,8 +78,9 @@ give row ids (every person's walk of that row), run ids, or `all`.
 One artifact per walk, `walk-row-<row>.<PERSON>`, with:
 
 - `result.json`: the row, its person, each step (id, title, route, pass or
-  fail, screenshot name and sha256), the failure kind and a short summary if
-  any, the commit the
+  fail, screenshot name and sha256), the failure kind and a summary if any
+  (a `WalkFailure`'s message, or the failed check or call in fixed words,
+  never the error's own text), the commit the
   workflow ran from, and the commits staging's API and site were on before
   and after the walk (`staging.changed_during_walk` says when staging
   redeployed mid-walk).
@@ -139,10 +144,12 @@ WALK_EVIDENCE_KEY="$(<command that prints the stored key>)" node walks/open-evid
    written in the spec.
 3. Keep page text out of the spec: check test ids, headings and button
    labels, not people's names. The spec is public, and so is what it puts in
-   `result.json`. A step's id and title, a `WalkFailure`'s message and kind
-   (`data` or `setup`), and an `expect` message are plain text written in the
-   spec (a template may put in only a name looped over plain text), never a
-   value read from the page.
+   `result.json`. A step's id and title and a `WalkFailure`'s message and
+   kind (`data`, `setup` or `check`) are plain text written in the spec,
+   never a value read from the page. Any other failure is summarised in fixed
+   words; its own text, an `expect` message included, goes only into the
+   sealed notes. A row with no data to check fails with a `data` failure
+   that says what is missing.
 4. A card that can fail to read shows a failed form ("Unavailable", a
    "Checked" time with an alert). Wait for the card's answer, then refuse the
    failed form: a read that failed must never pass.

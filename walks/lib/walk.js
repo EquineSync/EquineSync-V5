@@ -29,28 +29,32 @@ class WalkFailure extends Error {
   }
 }
 
-// The first line of an error, with quoted text, addresses and long ids taken
-// out, so a message never repeats what a page or a secret said. Balanced
-// quotes become […]; from a quote left without its pair (an apostrophe, a
-// curly quote) to the end of the line is cut, since where it ends is unknown.
-const QUOTED = /"[^"\n]*"|`[^`\n]*`|\u201c[^\u201d\n]*\u201d/g;
-const ANY_QUOTE = /["'`\u2018\u2019\u201c\u201d]/;
+// The public line for a failure. A WalkFailure's message is text written in
+// a spec or here. Any other error is named in fixed words only (the check or
+// the call that failed, or the kind of error), never by its text: Playwright
+// puts an expect message, and some of its own errors put a value, on the
+// first line. The sealed notes keep the whole text.
+const MATCHERS = new Set([
+  'toBe', 'toBeEnabled', 'toBeGreaterThan', 'toBeGreaterThanOrEqual', 'toBeLessThan', 'toBeLessThanOrEqual',
+  'toBeVisible', 'toContainText', 'toEqual', 'toHaveAttribute', 'toHaveCount', 'toHaveText', 'toHaveURL',
+  'toHaveValue', 'toMatch',
+]);
+const CALLS = new Set([
+  'boundingBox', 'click', 'count', 'fill', 'getAttribute', 'goBack', 'goto', 'innerText', 'scrollIntoViewIfNeeded',
+  'setOffline', 'waitFor', 'waitForResponse', 'waitForURL',
+]);
+const ERROR_NAMES = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TimeoutError']);
 
 function summarize(error) {
   if (error instanceof WalkFailure) return redact(error.message).slice(0, 300);
-  const first = redact(String((error && error.message) || error || 'unknown error'))
-    .replace(/\u001b\[[0-9;]*m/g, '')
-    .split('\n').map((line) => line.trim()).find(Boolean) || 'unknown error';
-  let text = first
-    .replace(/https?:\/\/\S+/g, '<url>')
-    .replace(/[^\s@<>]+@[^\s@<>]+/g, '<email>')
-    .replace(QUOTED, '[…]');
-  const loose = text.search(ANY_QUOTE);
-  if (loose !== -1) text = `${text.slice(0, loose)}[…]`;
-  return text
-    .replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, ':id')
-    .replace(/\b\d{7,}\b/g, ':n')
-    .slice(0, 200);
+  const text = String((error && error.message) || '');
+  for (const found of text.matchAll(/\bexpect\((locator|page|received)\)\.(not\.)?([A-Za-z]+)\(/g)) {
+    if (MATCHERS.has(found[3])) return `expect(${found[1]}).${found[2] || ''}${found[3]}() failed`;
+  }
+  const timeout = text.match(/\b(locator|page)\.([A-Za-z]+): Timeout \d+ms exceeded/);
+  if (timeout && CALLS.has(timeout[2])) return `${timeout[1]}.${timeout[2]}: Timeout exceeded`;
+  const name = error && ERROR_NAMES.has(error.name) ? error.name : 'Error';
+  return `${name}, its text in the sealed notes`;
 }
 
 function failureKind(error) {
@@ -267,7 +271,8 @@ async function signIn(page, person, recorder) {
   if (String(user.email || '').toLowerCase() !== email.toLowerCase()) {
     throw new WalkFailure('the session is not the account the secrets name', 'sign-in');
   }
-  recorder.result.account = { role: typeof user.role === 'string' ? user.role : null };
+  // A role name, never other text the server sent.
+  recorder.result.account = { role: /^[a-z][a-z_]{0,39}$/.test(String(user.role)) ? user.role : null };
   recorder.write();
   await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 60_000 });
   const termsHeld = await page.getByTestId('terms-gate')

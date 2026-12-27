@@ -6,7 +6,7 @@
 // staging is not known to have, and C3 has no screen; neither is walked.
 'use strict';
 
-const { walk } = require('../lib/walk');
+const { walk, WalkFailure } = require('../lib/walk');
 
 // The groom's own home. "Go to your home" and a refused role home follow
 // resolvePostLoginPath (frontend/src/lib/roleLanding.js), which sends a groom
@@ -19,7 +19,14 @@ walk({ row: 'FF-01-R010', person: 'GROOM' }, async ({ page, step, expect }) => {
   await step('C1', 'A horse that cannot be read says so and offers Try again, which then loads it', async () => {
     await page.goto('/horses');
     const card = page.locator('[data-testid^="horse-card-"]').first();
-    await expect(card).toBeVisible();
+    try {
+      await expect(card).toBeVisible();
+    } catch {
+      if (await page.getByText('No horses yet').count()) {
+        throw new WalkFailure('no horse is listed for this account, so the row has no horse to check', 'data');
+      }
+      throw new WalkFailure('the horse list showed no horse and no empty state', 'check');
+    }
     await page.context().setOffline(true);
     try {
       await card.click();

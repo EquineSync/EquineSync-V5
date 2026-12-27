@@ -4,7 +4,7 @@
 // every amount prints with cents. Opening a row's details is not a save.
 'use strict';
 
-const { walk } = require('../lib/walk');
+const { walk, WalkFailure } = require('../lib/walk');
 
 // A dollar figure without cents ("$3", "$1,200") fails; "$3.00" passes.
 function amountsWithoutCents(text) {
@@ -19,7 +19,14 @@ walk({ row: 'FF-32-R001', person: 'BARN_MANAGER' }, async ({ page, step, expect 
     // Invoices are grouped (by owner by default), and a group shows its rows
     // only once it is opened. Opening one changes only the page.
     const groups = page.locator('[data-testid^="invoice-group-toggle-"]');
-    await expect(groups.first()).toBeVisible();
+    try {
+      await expect(groups.first()).toBeVisible();
+    } catch {
+      if (await page.getByText('No invoices yet.').count()) {
+        throw new WalkFailure('no invoice is listed for this barn, so the row has no total to check', 'data');
+      }
+      throw new WalkFailure('the invoice list showed no invoice and no empty state', 'check');
+    }
     const groupCount = await groups.count();
     for (let i = 0; i < groupCount; i += 1) {
       await groups.nth(i).click();

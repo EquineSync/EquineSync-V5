@@ -5,9 +5,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { redact } = require('./redact');
-
 const RESULTS = path.resolve(__dirname, '..', 'results');
+const WALKS = path.resolve(__dirname, '..');
 
 class WalkReporter {
   onBegin(config, suite) {
@@ -33,10 +32,12 @@ class WalkReporter {
   }
 
   onError(error) {
-    // A load or config error (a spec that does not parse, a missing row). The
-    // first line names the file; the rest can be long, so it is left out.
-    const first = redact(String((error && error.message) || error)).split('\n')[0].slice(0, 300);
-    console.log(`Walk error: ${first}`);
+    // A load or config error (a spec that does not parse, a missing row), or
+    // an error after a test ended. Its text can repeat what a page said, so
+    // only the spec or library file it names is printed, if that file exists.
+    const named = String((error && error.message) || '').match(/\b(rows|lib)\/([\w.-]+\.js)\b/);
+    const file = named && fs.readdirSync(path.join(WALKS, named[1])).includes(named[2]) ? ` in ${named[0]}` : '';
+    console.log(`Walk error${file}; its text is in no public file`);
   }
 
   printsToStdio() {

@@ -6,7 +6,7 @@
 // dropped) has no screen; neither is walked.
 'use strict';
 
-const { walk } = require('../lib/walk');
+const { walk, WalkFailure } = require('../lib/walk');
 
 walk({ row: 'FF-01-R004', person: 'GROOM' }, async ({ page, step, expect }) => {
   const box = page.getByTestId('global-search');
@@ -17,7 +17,14 @@ walk({ row: 'FF-01-R004', person: 'GROOM' }, async ({ page, step, expect }) => {
   await step('C1.1', 'The search box offers only what a groom may search: no owners or riders', async () => {
     await page.goto('/horses');
     const card = page.locator('[data-testid^="horse-card-"]').first();
-    await expect(card).toBeVisible();
+    try {
+      await expect(card).toBeVisible();
+    } catch {
+      if (await page.getByText('No horses yet').count()) {
+        throw new WalkFailure('no horse is listed for this account, so the row has no horse to check', 'data');
+      }
+      throw new WalkFailure('the horse list showed no horse and no empty state', 'check');
+    }
     // The name line at the foot of the card (frontend/src/pages/Horses.jsx);
     // the card's first text is its photo initial or its status pill.
     const nameLine = card.locator('.bottom-3 .font-display').first();

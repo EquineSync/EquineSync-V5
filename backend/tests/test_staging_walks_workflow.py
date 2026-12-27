@@ -13,11 +13,13 @@ safe:
   page unloads, which the guard could not see;
 - only result.json, the sealed evidence and the summary are uploaded, and the
   text a spec puts in result.json (step titles, failure messages) is plain
-  text written in the spec, never what a page says;
+  text written in the spec, never what a page says (lib/walk.js names any
+  other failure in fixed words);
 - every walk in walks/rows.json has one spec file directly in walks/rows naming
   the same row and person. A spec uses only the names and members listed here,
-  so it cannot reach Node or the browser context past the guard, opens only a
-  site path, and names no control that saves, sends or agrees in plain sight.
+  declares none of Node's globals, holds none of the walk's own functions,
+  opens only a site path, and names no control that saves, sends or agrees in
+  plain sight.
 
 Each job checks out walks/ alone, so no file at the repository root (a
 tsconfig.json or jsconfig.json, which Playwright would read) reaches a run.
@@ -119,10 +121,10 @@ RUNNER_DIGESTS = {
     "walks/.gitignore": "ac4b5073208c6e0a8aa9b72cbb9b32c9983ff451747037990f44182978f9ea81",
     "walks/lib/redact.js": "250778d6d1df14d3beb44be664f83e67cb95a8729cb3cad846c6512c078730b4",
     "walks/lib/registry.js": "dd97e31afe917b7bfec864a27671f4bb111ea2fc2e800eebd9b04a61eb729d1a",
-    "walks/lib/reporter.js": "8932ea4e90e87e4801ff67aa627fa2a57e7093040228e190fc08bfb86991ff6d",
+    "walks/lib/reporter.js": "7e0d3381dff1b1028dcf3aa6dbd5dd0b1de2cff304e5aa1d68840766e311a71e",
     "walks/lib/sealed.js": "41e63caaee6153f8b85b3275e7ec5ac1d560e00daea0ccf88fb33b6c4dd04e9b",
     "walks/lib/staging.js": "0d77b71ce1e482e9b1c850afc5aca22af22679e3f8380d98bee7b7463ca9d974",
-    "walks/lib/walk.js": "34991638f50870c47fd74a20a8b909e38efa27355a0e638816b122b44dd59a25",
+    "walks/lib/walk.js": "9faa227d98914e4962e8c4a44f7754c482a1717e34dd8a435008c5f548b53307",
     "walks/list-rows.js": "be424565b9f7f3db2e60cd054eaa2e71519dfdf07a623d1ac06354861b4252e3",
     "walks/open-evidence.js": "30033ee6b828a849be88ae826759b0ef912c791b0e459017f871deada509908d",
     "walks/package-lock.json": "aea7f99aae3ce7f26f99edae6508182bc9531149a2ec6e7129cded4382a034ee",
@@ -367,7 +369,73 @@ _REGEX_FLAGS = set("gim")
 _COMPARE = {"==", "===", "!=", "!==", "<=", ">="}
 STEP_ID = re.compile(r"[A-Z]\d+(?:\.\d+)?")
 SITE_PATH = re.compile(r"/(?![/\\])[\w\-./]*")
-FAILURE_KINDS = {"data", "setup"}
+FAILURE_KINDS = {"data", "setup", "check"}
+# The test reads no scopes, so a name a spec declares anywhere is allowed
+# everywhere, where outside its scope it would mean a global of that name. So a
+# spec may declare only a camelCase or ALL_CAPS name that is not one of Node
+# 24's globals (Object.getOwnPropertyNames(globalThis) in a script), CommonJS's
+# own names, a keyword or the walk's own names. PascalCase is refused whole:
+# Function, Proxy, Buffer and any global Node adds later.
+_NODE_LOWERCASE = {
+    "__dirname", "__filename", "arguments", "atob", "btoa", "clearImmediate", "clearInterval",
+    "clearTimeout", "console", "crypto", "decodeURI", "decodeURIComponent", "encodeURI",
+    "encodeURIComponent", "escape", "eval", "exports", "fetch", "global", "globalThis", "isFinite",
+    "isNaN", "module", "navigator", "parseFloat", "parseInt", "performance", "process",
+    "queueMicrotask", "require", "setImmediate", "setInterval", "setTimeout", "structuredClone",
+    "undefined", "unescape"
+}
+_NODE_ALL_CAPS = {"JSON", "URL"}
+
+
+def _may_declare(name):
+    if name in _NODE_LOWERCASE | _NODE_ALL_CAPS | SPEC_KEYWORDS | SPEC_API:
+        return False
+    return bool(re.fullmatch(r"[a-z][A-Za-z0-9]*|[A-Z][A-Z0-9_]*", name))
+
+
+def _regex_problem(source):
+    """What, if anything, takes a regex outside what JavaScript and Python's
+    re read alike: escapes of d D w W s S b B n r t f v and of punctuation,
+    non-empty classes with no [ inside, groups (, (?:, (?=, (?!, (?<= and (?<!,
+    quantifiers *, +, ?, {n}, {n,} and {n,m}, and no non-ASCII letter."""
+    i, n, in_class = 0, len(source), False
+    while i < n:
+        c = source[i]
+        if not c.isascii() and c.isalpha():
+            return "a non-ASCII letter"
+        if c == "\\":
+            escaped = source[i + 1:i + 2]
+            if not escaped or escaped.isalnum() and escaped not in _REGEX_LETTER_ESCAPES or not escaped.isascii():
+                return f"the escape \\{escaped}"
+            i += 2
+            continue
+        if in_class:
+            if c == "]":
+                in_class = False
+            elif c == "[" or source.startswith(("&&", "--", "~~", "||"), i):
+                return "a [ or a doubled operator inside a class"
+            i += 1
+            continue
+        if c == "[":
+            if source.startswith(("[]", "[^]"), i):
+                return "an empty class"
+            in_class = True
+            i += 2 if source.startswith("[^", i) else 1
+            continue
+        if c == "(" and source.startswith("(?", i) and not re.match(r"\(\?(?::|=|!|<=|<!)", source[i:]):
+            return "a (? group other than (?: or a lookaround"
+        if c == "{":
+            quantifier = re.match(r"\{\d+(?:,\d*)?\}", source[i:])
+            if not quantifier:
+                return "a { that is not a quantifier"
+            i += quantifier.end()
+            continue
+        if c == "}":
+            return "a } that closes no quantifier"
+        i += 1
+    return "an unclosed class" if in_class else None
+
+
 _REQUIRES = (
     [("name", "const"), ("punct", "{"), ("name", "walk"), ("punct", "}"), ("punct", "=")],
     [("name", "const"), ("punct", "{"), ("name", "walk"), ("punct", ","), ("name", "WalkFailure"),
@@ -494,7 +562,7 @@ def _declared(tokens):
                 names.add(tokens[i - 1][1])
             elif tokens[i - 1] == ("punct", ")"):
                 parameters(_opening(tokens, i - 1), i - 1)
-    return names - SPEC_KEYWORDS
+    return names
 
 
 def _uses(tokens):
@@ -535,26 +603,15 @@ def _arguments(tokens, open_at):
     return [arg for arg in args if arg]
 
 
-def _loop_names(tokens):
-    """Names bound by for (const name of ['plain', 'text']): a template that
-    puts in only these says nothing a page said."""
-    names = set()
-    for k in range(len(tokens) - 6):
-        if tokens[k:k + 3] == [("name", "for"), ("punct", "("), ("name", "const")] and tokens[k + 4:k + 6] == [
-            ("name", "of"), ("punct", "[")
-        ]:
-            items = tokens[k + 6:_closing(tokens, k + 5)]
-            if all(t[0] == "string" or t == ("punct", ",") for t in items):
-                names.add(tokens[k + 3][1])
-    return names
-
-
-def _plain_text(arg, loop_names):
-    """Whether an argument is text written in the spec: one string, or a
-    template putting in only names from a loop over plain text."""
-    return len(arg) == 1 and (
-        arg[0][0] == "string" or arg[0][0] == "template" and {n.strip() for n in arg[0][1][1]} <= loop_names
-    )
+def _walk_header(tokens):
+    """The positions of the names the walk's header receives:
+    walk({ row: '…', person: '…' }, async ({ page, step, expect }) => …)."""
+    for w, t in enumerate(tokens):
+        if t == ("name", "walk") and tokens[w + 1:w + 3] == [("punct", "("), ("punct", "{")]:
+            at = _closing(tokens, w + 2) + 2
+            if tokens[at:at + 3] == [("name", "async"), ("punct", "("), ("punct", "{")]:
+                return set(range(at + 3, _closing(tokens, at + 2)))
+    return set()
 
 
 def test_specs_use_only_the_listed_names_and_members():
@@ -567,8 +624,19 @@ def test_specs_use_only_the_listed_names_and_members():
             f"{spec.name} has an HTML-like comment or a #! line"
         )
         tokens = _js_tokens(text)
-        bare_ok = SPEC_KEYWORDS | SPEC_API | _declared(tokens)
-        loop_names = _loop_names(tokens)
+        declared = _declared(tokens)
+        bad = sorted(name for name in declared if not _may_declare(name))
+        assert not bad, f"{spec.name} declares {bad}: a global, a keyword or the walk's own name, or not camelCase"
+        bare_ok = SPEC_KEYWORDS | SPEC_API | declared
+        # The walk's own functions are only called, never held or passed on,
+        # except where the require takes walk and the walk's header receives
+        # step and expect.
+        received = _walk_header(tokens) | {
+            k + 2 for k in range(len(tokens)) if any(tokens[k:k + len(form)] == form for form in _REQUIRES)
+        }
+        for k, t in enumerate(tokens):
+            if t[0] == "name" and t[1] in {"walk", "step", "expect"} and k not in received:
+                assert tokens[k + 1] == ("punct", "("), f"{spec.name} holds or passes {t[1]!r} instead of calling it"
         for name, how in _uses(tokens):
             allowed = {"member": SPEC_MEMBERS, "key": SPEC_KEYS | SPEC_API, "bare": bare_ok}[how]
             assert _JS_NAME.fullmatch(name) and name in allowed, f"{spec.name} uses {how} {name!r}"
@@ -598,17 +666,14 @@ def test_specs_use_only_the_listed_names_and_members():
             # Plain text only: an escape may stand for a quote or a backslash, not a letter.
             texts = [value] if kind == "string" else value[0] if kind == "template" else []
             for text in texts:
-                assert set(re.findall(r"\\(.)", text)) <= {"'", '"', "\\", "`"}, f"{spec.name} escapes {text!r}"
+                # re.S: a backslash before a line end continues the string in Node.
+                assert set(re.findall(r"\\(.)", text, re.S)) <= {"'", '"', "\\", "`"}, f"{spec.name} escapes {text!r}"
                 assert "://" not in text and not text.startswith("//"), f"{spec.name} names an address: {text!r}"
             if kind == "regex":
                 source, flags = value
-                escaped = set(re.findall(r"\\([A-Za-z0-9])", source))
-                assert escaped <= _REGEX_LETTER_ESCAPES, f"{spec.name} escapes {sorted(escaped)} in /{source}/"
                 assert set(flags) <= _REGEX_FLAGS, f"{spec.name} uses flags {flags!r}"
-                # Nothing that JavaScript and Python's re read differently.
-                assert "[]" not in source and "[^]" not in source, f"{spec.name} has an empty class in /{source}/"
-                assert not re.search(r"\(\?(?![:=!]|<[=!])", source), f"{spec.name} uses (? in /{source}/"
-                assert all(c.isascii() or not c.isalpha() for c in source), f"{spec.name} has a non-ASCII letter"
+                problem = _regex_problem(source)
+                assert not problem, f"{spec.name} has {problem} in /{source}/"
             # A page opens by a site path only, never another address or javascript:.
             if (kind, value) == ("name", "goto"):
                 call = tokens[i + 1:i + 4]
@@ -627,16 +692,15 @@ def test_specs_use_only_the_listed_names_and_members():
                 assert tokens[i + 1:i + 4] == [("name", "new"), ("name", "WalkFailure"), ("punct", "(")], (
                     f"{spec.name} throws something other than a WalkFailure"
                 )
+            if (kind, value) == ("name", "expect") and after == ("punct", "("):
+                # Its message, if any, reaches only the sealed notes.
+                assert len(_arguments(tokens, i + 1)) <= 2, f"{spec.name} gives expect more than a value and a message"
             if (kind, value) == ("name", "WalkFailure") and before == ("name", "new"):
                 args = _arguments(tokens, i + 1)
                 assert [len(a) for a in args] == [1, 1] and args[0][0][0] == "string" and args[1][0] in [
                     ("string", k) for k in FAILURE_KINDS
                 ], f"{spec.name} fails with other than plain text"
-            if (kind, value) == ("name", "expect") and after == ("punct", "("):
-                args = _arguments(tokens, i + 1)
-                assert len(args) == 1 or len(args) == 2 and _plain_text(args[1], loop_names), (
-                    f"{spec.name} gives expect a message that is not plain text"
-                )
+
             # A template puts in only a name, never against a letter or another name.
             if kind == "template":
                 parts, names = value
