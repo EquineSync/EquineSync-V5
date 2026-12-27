@@ -60,7 +60,7 @@ async function openFromDashboard() {
       <Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} />
     </Routes>
   </MemoryRouter>);
-  fireEvent.click(screen.getByRole("link", { name: "View my horses" }));
+  fireEvent.click(screen.getByRole("link", { name: "View My Horses" }));
   fireEvent.click(await screen.findByRole("link", { name: "Juniper" }));
   await screen.findByTestId("owner-care-ledger");
 }
@@ -72,7 +72,7 @@ beforeEach(() => {
 test("R002 the ordinary owner reaches the recorded week from My Horses without work authority", async () => {
   serve();
   await openFromDashboard();
-  expect(await screen.findByRole("heading", { name: "Training week" })).toBeVisible();
+  expect(await screen.findByRole("heading", { name: "Training Week" })).toBeVisible();
   expect(screen.getByText(`Week of ${monday} · America/Chicago`)).toBeVisible();
   expect(screen.getByText(/Coach Taylor/)).toBeVisible();
   expect(screen.getByText(/Planned ride · slot 1/)).toBeVisible();
@@ -87,7 +87,7 @@ test.each([403, 404])("R002 an owner week refusal or switched-off answer (%i) of
   serve(status);
   await openFromDashboard();
   await waitFor(() => expect(weekCalls()).toHaveLength(1));
-  expect(screen.queryByRole("heading", { name: "Training week" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Training Week" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /previous week|next week|view work record/i })).not.toBeInTheDocument();
   expect(screen.queryByText(/Private refusal detail|No sessions to show/)).not.toBeInTheDocument();
   expect(screen.getByTestId("owner-care-ledger")).toBeVisible();

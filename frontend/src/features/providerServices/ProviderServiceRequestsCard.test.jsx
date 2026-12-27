@@ -1,5 +1,5 @@
 // FF-46-R002: the service requests a provider has received, against the shapes GET /service-provider/service-requests
-// and POST .../decision return (core.provider_service_menu.provider_view: the request without barn_id or operation_id).
+// and POST .../decision return (core.provider_service_menu.provider_view: no barn_id and none of _NEVER_SHOWN).
 import React from "react";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import ProviderServiceRequestsCard from "./ProviderServiceRequestsCard";
@@ -80,8 +80,9 @@ test("shows waiting requests first, in words, with the service as it was offered
   expect(rows[2]).toHaveTextContent("Declined");
   expect(rows[2]).toHaveTextContent("Your note: Booked out until January.");
   expect(within(rows[2]).queryByTestId("provider-service-request-accept-psr_3")).toBeNull();
-  expect(rows[3]).toHaveTextContent("Withdrawn");
+  expect(rows[3]).toHaveTextContent("No longer open");
   expect(within(rows[3]).queryByTestId("provider-service-request-answer-psr_4")).toBeNull();
+  expect(screen.getByTestId("provider-service-requests")).toHaveTextContent("Requests from horse owners, or a minor owner's guardian, for a service on your menu, or a custom request.");
   expect(screen.getByTestId("provider-service-requests")).toHaveTextContent("Accepting doesn't book a visit or charge anything.");
 });
 
@@ -118,7 +119,24 @@ test("a request decided or withdrawn meanwhile shows the server's words and what
   serve([request({ status: "withdrawn", revision: 2 })]);
   fireEvent.click(accept);
   expect(await screen.findByTestId("provider-service-request-notice-psr_1")).toHaveTextContent("This request has already been decided or withdrawn.");
-  await waitFor(() => expect(screen.getByTestId("provider-service-request-psr_1")).toHaveTextContent("Withdrawn"));
+  await waitFor(() => expect(screen.getByTestId("provider-service-request-psr_1")).toHaveTextContent("No longer open"));
+  expect(screen.queryByTestId("provider-service-request-answer-psr_1")).toBeNull();
+});
+
+test("a request from someone whose account was deleted reads whole: no title, no details and no name of theirs", async () => {
+  // What core.provider_service_menu.forget_person leaves of a custom request that was waiting, and of an answered one.
+  const cleared = { custom_title: null, details: null, requester_name: "Deleted User" };
+  serve([{ ...custom, ...cleared, status: "withdrawn", revision: 2 }, request({ ...cleared, id: "psr_5", ...decided("accepted", "See you then.") })]);
+  render(<ProviderServiceRequestsCard />);
+  const waited = await screen.findByTestId("provider-service-request-psr_2");
+  expect(waited).toHaveTextContent("Service request (custom request)");
+  expect(waited).toHaveTextContent("Bella · from Deleted User · sent date:2026-12-05T09:00:00+00:00");
+  expect(waited).toHaveTextContent("No longer open");
+  expect(screen.queryByTestId("provider-service-request-answer-psr_2")).toBeNull();
+  const answered = screen.getByTestId("provider-service-request-psr_5");
+  expect(answered).toHaveTextContent("Routine trim");
+  expect(answered).toHaveTextContent("Your note: See you then.");
+  for (const row of [waited, answered]) expect(row).not.toHaveTextContent(/undefined|null/);
 });
 
 test("an unclear answer is never sent again on its own: the list reloads and the provider is asked to check", async () => {

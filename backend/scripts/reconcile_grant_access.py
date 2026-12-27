@@ -106,7 +106,8 @@ async def run(db, *, apply: bool, reason: str | None = None, out=print) -> dict:
     revoked += (await end_staff_grants_of_ended_accounts(db, apply=True))["revoked"]
     revoked += (await end_trainer_grants_of_ended_accounts(db, apply=True))["revoked"]
     gmail = await gmail_step(apply=True)
-    await audit.record(action="grant_access.reconciled", user=actor, resource_type="horse_access_grant",
+    # The row goes to the database this run repairs, not through the app's global client (G-055).
+    await audit.record(action="grant_access.reconciled", user=actor, resource_type="horse_access_grant", _db=db,
                        resource_id="reconciliation", metadata={"reason": reason, "lessee_entries_removed": repaired,
                                                                "grants_revoked": revoked,
                                                                "gmail_connections_revoked": gmail["revoked"],
@@ -131,6 +132,10 @@ async def _main():
     url_db = _default_database(client)
     db_name = _SHELL_DB_NAME or (url_db.name if url_db is not None else None) or os.environ.get("DB_NAME") or "equinesync"
     print(f"database: {db_name}")
+    if os.environ.get("DB_NAME"):
+        # core.db, first imported inside run(), names the app client's database from DB_NAME, and each grant's own
+        # revoke writes its audit row through that client: it is the database this run repairs (G-055).
+        os.environ["DB_NAME"] = db_name
     try:
         result = await run(client[db_name], apply=args.apply, reason=args.reason)
     finally:

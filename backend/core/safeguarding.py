@@ -29,6 +29,9 @@ from typing import Any, Dict, List, Optional, Set
 from fastapi import HTTPException
 
 from core.community_help import notify_users
+from core import emergency_vet_record
+from core import emergency_vet_lists as vet_lists
+from core import emergency_procedures as procedures
 
 REPORTS_COLLECTION = "safeguarding_reports"
 LEAD_ROLES = {"admin", "barn_manager"}
@@ -426,14 +429,49 @@ async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> S
     return {r["about_user_id"] for r in rows if r.get("about_user_id")}
 
 
+async def guardian_notice_exception_periods(db, student_profile_id: Optional[str]) -> Dict[str, List[Dict[str, Any]]]:
+    """Every period in which a protected report withheld a guardian from notices about this student, whether it still
+    does or not (FF-30-R009: a signature made while withheld isn't consent, the lead on #2117). A report's exception
+    is set when it is made, in the same write as its ``created_at``, and never later, so each report with it withheld
+    its subject from ``created_at`` until:
+
+    * ``closed_at``, for a report closed with an outcome that lets the guardian back in (unsubstantiated, withdrawn);
+    * ``guardian_restored_at``, for one closed substantiated or referred externally that a lead restored;
+    * no end, while it is open, or closed substantiated or referred externally and not restored.
+
+    {guardian: [{"start", "end", "ended"}]}. A start, or an end that ``ended`` says there is, of None isn't known; a
+    report whose state isn't one of these has an end that isn't known. Read every report, closed and restored ones
+    too: no cap, as guardian_notice_exceptions reads. A failed read raises."""
+    if not student_profile_id:
+        return {}
+    rows = await db[REPORTS_COLLECTION].find(
+        {"student_profile_id": student_profile_id, "guardian_notice_exception": True, "about_user_id": {"$ne": None}},
+        {"_id": 0, "about_user_id": 1, "created_at": 1, "status": 1, "outcome": 1, "closed_at": 1,
+         "guardian_restored_at": 1}).to_list(None)
+    periods: Dict[str, List[Dict[str, Any]]] = {}
+    for row in rows:
+        if row.get("status") == REPORT_OPEN:
+            end, ended = None, False
+        elif row.get("status") == REPORT_CLOSED and row.get("outcome") in WITHHOLDING_CLOSE_OUTCOMES:
+            end = row.get("guardian_restored_at") or None
+            ended = end is not None
+        elif row.get("status") == REPORT_CLOSED:
+            end, ended = row.get("closed_at") or None, True   # it let them back in as it closed
+        else:
+            end, ended = None, True   # not known when, or whether, it stopped withholding
+        if row.get("about_user_id"):
+            periods.setdefault(row["about_user_id"], []).append(
+                {"start": row.get("created_at") or None, "end": end, "ended": ended})
+    return periods
+
+
 # ---- HLF-116 emergency veterinary authorization ----
 
 AUTHORIZATION_FIELDS = ("authorized", "max_amount", "currency", "call_owner_first", "conditions", "preferred_vet", "preferred_vet_phone", "notes")
 
 
 # FF-10-R008 (emergency authority, slice 1): the authorization says who set it and in what capacity (the owner, or a
-# minor owner's verified guardian, the only two ways to write it), and that it was set before the horse's latest change
-# of owner, when it was. What staff may see in an emergency, and whether it lapses on a sale, wait for founder C5.
+# minor owner's verified guardian). The ownership boundary applies with either setting of the provenance switch.
 EMERGENCY_AUTHORITY_ENV = "CARE_EMERGENCY_AUTHORITY_ENABLED"
 SET_AS = ("owner", "guardian")
 
@@ -442,28 +480,46 @@ def emergency_authority_enabled() -> bool:
     return str(os.environ.get(EMERGENCY_AUTHORITY_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _moment(value: Any) -> Optional[datetime]:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+# #1597 paragraph 10: where a horse's barn and its trainer both have an emergency care clause the owner approved, the
+# owner chooses here which applies (clause_applies: "barn" or "trainer"; none chosen, the trainer's), and staff read the
+# choice with the rest of the authorization. Only while CARE_EMERGENCY_CLAUSE_ENABLED is on: off, nothing of it is read
+# or stored. A sale ends it with the rest of the instruction.
+CLAUSE_APPLIES = ("barn", "trainer")
+
+
+def clause_choice_offered() -> bool:
+    from core.emergency_care_clause_records import enabled
+    return enabled()
 
 
 def authorization_view(horse: Dict[str, Any]) -> Dict[str, Any]:
-    row = horse.get("emergency_vet_authorization") or {}
+    row, lapsed = emergency_vet_record.current_record(horse)
     view = {"set": bool(row), **{k: row.get(k) for k in AUTHORIZATION_FIELDS},
             "updated_at": row.get("updated_at"), "updated_by_name": row.get("updated_by_name")}
-    if not emergency_authority_enabled():
+    # #1588: the approved and excluded vets, whenever stored (an earlier owner's row is {} here), whatever the switch
+    # says; with the switch on the owner is offered them, lapsed or not.
+    view.update(vet_lists.stored(row))
+    if vet_lists.enabled():
+        view["vet_lists_offered"] = True
+    # #1588: the emergency procedure approvals, whenever stored (an earlier owner's row is {} here); with the switch on
+    # the owner is offered them.
+    view.update(procedures.stored(row))
+    if procedures.enabled():
+        view["procedures_offered"] = True
+    offered = clause_choice_offered()
+    if offered:
+        view["clause_choice_offered"] = True
+    if lapsed:
+        view["state"] = "lapsed"
+        period = emergency_vet_record.ownership_period(horse)
+        if horse.get(emergency_vet_record.RECORD) is None and period.get("ended_record") is True and period.get("owner_change_confirmed") is True:
+            view.update({"owner_change_confirmed": True, "owner_changed_at": period.get("at")})
         return view
-    view["set_as"] = row.get("set_as") if row.get("set_as") in SET_AS else None   # rows set before slice 1 don't say
-    view["state"] = "set" if row else "not_set"
-    set_at, owner_changed_at = _moment(row.get("updated_at")), _moment(horse.get("ownership_transfer_last_at"))
-    if row and owner_changed_at and (set_at is None or set_at < owner_changed_at):
-        view["state"] = "set_before_owner_change"   # shown as it stands: whether it still holds is founder C5
-        view["owner_changed_at"] = horse.get("ownership_transfer_last_at")
+    if offered:
+        view["clause_applies"] = row.get("clause_applies") if row.get("clause_applies") in CLAUSE_APPLIES else None
+    if emergency_authority_enabled():
+        view["set_as"] = row.get("set_as") if row.get("set_as") in SET_AS else None
+        view["state"] = "set" if row else "not_set"
     return view
 
 
@@ -491,4 +547,29 @@ def validate_authorization(body: Dict[str, Any]) -> Dict[str, Any]:
     out["call_owner_first"] = bool(body.get("call_owner_first", True))
     for k in ("conditions", "preferred_vet", "preferred_vet_phone", "notes"):
         out[k] = (str(body.get(k) or "").strip()[:1000]) or None
+    if vet_lists.enabled():     # #1588: off, the body's lists are not read (the route keeps any stored ones)
+        out.update(vet_lists.validate(body, out["preferred_vet"]))
+    if procedures.enabled():    # #1588: off, the body's procedure approvals are not read (the route keeps stored ones)
+        out.update(procedures.validate(body))
+    if clause_choice_offered():
+        choice = body.get("clause_applies")
+        if choice is not None and choice != "" and not (isinstance(choice, str) and choice in CLAUSE_APPLIES):
+            raise HTTPException(422, "clause_applies is \"barn\", \"trainer\" or left empty")
+        if choice is not None:          # left out or null: the route keeps the stored choice (keep_clause_choice)
+            out["clause_applies"] = choice or None
     return out
+
+
+def keep_clause_choice(clean: Dict[str, Any], row: Any) -> Dict[str, Any]:
+    """The lead on #1588 (8021765743): a save that leaves the clause choice out, or sends null, keeps the current owner's
+    stored choice. An older copy of the app sends none, and the route replaces the whole record, so the choice would be
+    cleared and the trainer's clause would then apply unseen. An empty value clears it. ``row`` is the current record
+    (core/emergency_vet_record.current_record): an earlier owner's choice never carries. As with the procedure items,
+    with CARE_EMERGENCY_CLAUSE_ENABLED off the body's choice isn't read and the stored one stays as it is."""
+    if "clause_applies" not in clean:
+        stored = row.get("clause_applies") if isinstance(row, dict) else None
+        if stored in CLAUSE_APPLIES:
+            clean["clause_applies"] = stored
+        elif clause_choice_offered():
+            clean["clause_applies"] = None      # nothing chosen: the trainer's applies
+    return clean

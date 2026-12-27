@@ -52,7 +52,7 @@ test("shows only this horse's handover, and everything accepting would and would
   expect(shown).toHaveTextContent(`${row.predecessor_name} is handing over to ${row.successor_name}`);
   expect(shown).toHaveTextContent(row.note);
   for (const line of [...row.successor_gets, ...row.successor_does_not_get]) expect(shown).toHaveTextContent(line);
-  expect(shown).toHaveTextContent("This access has no end date. Whoever accepts can end it later under Ledger access on this page.");
+  expect(shown).toHaveTextContent("This access has no end date. Whoever accepts can end it later under Ledger Access on this page.");
   expect(shown).toHaveTextContent("own access is set to end on");
   expect(shown).toHaveTextContent("whether or not this is accepted.");
   expect(shown).toHaveTextContent("This access hides nothing extra.");
@@ -124,7 +124,7 @@ test("declining asks too, and says they can still be granted access", async () =
   api.post.mockResolvedValue({ data: {} });
   show();
   fireEvent.click(await screen.findByTestId(`owner-handover-decline-${row.id}`));
-  expect(screen.getByTestId(`owner-handover-confirm-${row.id}`)).toHaveTextContent("You can still grant them access yourself under Ledger access.");
+  expect(screen.getByTestId(`owner-handover-confirm-${row.id}`)).toHaveTextContent("You can still grant them access yourself under Ledger Access.");
   fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Handover declined."));
   expect(api.post.mock.calls[0][1]).toEqual({ decision: "decline" });
@@ -137,7 +137,7 @@ test("not now closes the question and clears a refusal, with nothing sent", asyn
   fireEvent.click(await screen.findByTestId(`owner-handover-accept-${row.id}`));
   fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
   await screen.findByTestId("owner-handover-notice");
-  fireEvent.click(screen.getByText("Not now"));
+  fireEvent.click(screen.getByText("Not Now"));
   expect(screen.queryByTestId("owner-handover-notice")).toBeNull();
   expect(screen.queryByTestId(`owner-handover-confirm-${row.id}`)).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -303,7 +303,7 @@ test("a failed read says so where a notice's link lands, and can be tried again"
   show(LANDING);
   expect(await screen.findByTestId("owner-handover-failed")).toHaveTextContent("could not be loaded");
   serve();
-  fireEvent.click(screen.getByText("Try again"));
+  fireEvent.click(screen.getByText("Try Again"));
   expect(await screen.findByTestId("owner-handover")).toBeInTheDocument();
   expect(screen.queryByTestId("owner-handover-failed")).toBeNull();
 });
@@ -316,7 +316,7 @@ test("a read that fails after a decision says the page may be out of date", asyn
   api.get.mockRejectedValueOnce(new Error("Network Error"));
   fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
   expect(await screen.findByTestId("owner-handover-stale")).toHaveTextContent("out of date");
-  fireEvent.click(screen.getByText("Try again"));
+  fireEvent.click(screen.getByText("Try Again"));
   await waitFor(() => expect(screen.queryByTestId("owner-handover-stale")).toBeNull());
 });
 
@@ -456,3 +456,17 @@ test("a reader who chose later while naming is held sees that, and nothing to pr
   expect(screen.queryByTestId(`owner-handover-name-${unnamedRow.id}`)).toBeNull();
   expect(screen.queryByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeNull();
 });
+
+// The button gives a missing name capitals; the question above it is a sentence and keeps its own.
+test.each([["no name", "", "This Provider", "this provider"], ["a stored name", "dr. van der Berg", "dr. van der Berg", "dr. van der Berg"]])(
+  "a provider with %s is named on the button", async (_case, name, onButton, inSentence) => {
+    serve(unnamed());
+    render(<MemoryRouter initialEntries={[`/owner/horses/${HORSE}`]}><OwnerHandoverPanel horseId={HORSE} /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId(`owner-handover-name-${unnamedRow.id}`));
+    fireEvent.change(screen.getByLabelText("The provider's email"), { target: { value: "vet@example.invalid" } });
+    api.post.mockResolvedValueOnce({ data: { ...found, name } });
+    fireEvent.click(screen.getByTestId(`owner-handover-find-go-${unnamedRow.id}`));
+    const ask = await screen.findByTestId(`owner-handover-confirm-${unnamedRow.id}`);
+    expect(screen.getByTestId(`owner-handover-name-yes-${unnamedRow.id}`).textContent).toBe(`Yes, Name ${onButton}`);
+    expect(ask).toHaveTextContent(`Name ${inSentence} for ${unnamedRow.horse_name}?`);
+  });

@@ -102,6 +102,26 @@ async def active_delegated_capabilities(db, user: Dict[str, Any], *, strict: boo
     """The capabilities delegated to this user right now, for the session. ``strict`` (may_offer): a store that cannot
     answer raises instead of granting nothing, so neither an offer nor its acceptance is refused as if the delegator
     held nothing by delegation (the independent review of the lead's hold on #1778, 6 Dec)."""
+    out: List[str] = []
+    for r in await _active_rows(db, user, strict=strict):
+        for c in r.get("capabilities") or []:
+            if c in DELEGABLE_CAPABILITIES and c not in out:
+                out.append(c)
+    return out
+
+
+async def delegation_granting(db, user: Dict[str, Any], capability: str) -> Optional[Dict[str, Any]]:
+    """The active delegation that grants ``capability`` to this user right now, as the session reads them
+    (active_delegated_capabilities): the first by id where there are several, so the same one is named each time; None
+    when none does. For a correction record's authority (FF-43-R004 PR 3f). A store that cannot answer raises."""
+    if capability not in DELEGABLE_CAPABILITIES:
+        return None
+    rows = [r for r in await _active_rows(db, user, strict=True) if capability in (r.get("capabilities") or [])]
+    return min(rows, key=lambda r: str(r.get("id") or "")) if rows else None
+
+
+async def _active_rows(db, user: Dict[str, Any], *, strict: bool) -> List[Dict[str, Any]]:
+    """The delegations to this user live right now whose delegator is a current principal at the barn."""
     uid = user.get("id")
     if not uid:
         return []
@@ -110,7 +130,7 @@ async def active_delegated_capabilities(db, user: Dict[str, Any], *, strict: boo
     try:
         rows = await db[COLLECTION].find(
             {"to_user_id": uid, "barn_id": barn_id, "status": "active", "starts_at": {"$lte": now_iso}, "ends_at": {"$gt": now_iso}},
-            {"_id": 0, "capabilities": 1, "from_user_id": 1},
+            {"_id": 0, "id": 1, "capabilities": 1, "from_user_id": 1},
         ).to_list(50)
         # FF-04-R009 (founder decision, 25 Oct 2026): a delegation passes on
         # the delegator's staff authority, so it works only while the
@@ -124,14 +144,7 @@ async def active_delegated_capabilities(db, user: Dict[str, Any], *, strict: boo
         if strict:
             raise
         return []
-    out: List[str] = []
-    for r in rows:
-        if r.get("from_user_id") not in current:
-            continue
-        for c in r.get("capabilities") or []:
-            if c in DELEGABLE_CAPABILITIES and c not in out:
-                out.append(c)
-    return out
+    return [r for r in rows if r.get("from_user_id") in current]
 
 
 async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List[str], starts_at: Optional[str],

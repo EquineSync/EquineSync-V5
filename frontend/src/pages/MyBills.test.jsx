@@ -34,9 +34,33 @@ beforeEach(() => {
     if (url === "/billing/capabilities") return Promise.resolve({ data: { my_bills: true, manage_invoices: true, trainer_invoices: true } });
     if (url === "/billing/my-invoices") return Promise.resolve({ data: [{ id: "personal", status: "open", total: 50, due_date: "2099-01-01" }] });
     if (url.endsWith("payment-options")) return Promise.resolve({ data: { rails: [] } });
+    // Barn credit answers 404 while FINANCE_FEATURES does not name barn_credit, as in production by default.
+    if (url === "/billing/my-barn-credit" || url === "/billing/barn-credit-transfers") return Promise.reject({ response: { status: 404 } });
     return Promise.resolve({ data: [] });
   });
   api.post.mockResolvedValue({ data: {} });
+});
+
+// FF-34-R004 PR 1: the payer's barn credit card. Credit stays with the barn it was paid to, so it shows even when the
+// payer has no current bills there; with the switch off (404) the page shows none.
+test.each([[true], [false]])("My Bills shows the payer's barn credit whether or not they have current bills (my_bills %s)", async (myBills) => {
+  api.get.mockImplementation((url) => {
+    if (url === "/billing/capabilities") return Promise.resolve({ data: { my_bills: myBills } });
+    if (url === "/billing/my-barn-credit") return Promise.resolve({ data: { barn_id: "barn", balance_cents: 1250, entries: [], other_barns: [] } });
+    if (url === "/billing/barn-credit-transfers") return Promise.resolve({ data: { transfers: [] } });
+    if (url.endsWith("payment-options")) return Promise.resolve({ data: { rails: [] } });
+    return Promise.resolve({ data: [] });
+  });
+  render(view());
+  expect(await screen.findByTestId("barn-credit-balance")).toHaveTextContent("Your credit with this barn: $12.50");
+});
+
+test("with barn credit switched off, My Bills shows no barn credit", async () => {
+  render(view());
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/billing/my-barn-credit", expect.anything()));
+  await act(async () => {});
+  expect(screen.queryByTestId("barn-credit")).toBeNull();
+  expect(screen.queryByTestId("barn-credit-error")).toBeNull();
 });
 
 function facilityInvoice(id, state, status, collectionHold, rowFields = {}) {
@@ -94,7 +118,7 @@ test("facility invoice rows distinguish a processing bank transfer from a confir
 test("staff personal page fetches only scoped personal invoice/provider/package endpoints", async () => {
   render(view());
   expect(await screen.findByTestId("owner-invoice-personal")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Manage invoices" })).toHaveAttribute("href", "/billing");
+  expect(screen.getByRole("link", { name: "Manage Invoices" })).toHaveAttribute("href", "/billing");
   const paths = api.get.mock.calls.map(([path]) => path);
   expect(paths).toEqual(expect.arrayContaining(["/billing/my-invoices", "/billing/my-provider-invoices", "/billing/my-package-purchases"]));
   expect(paths).not.toContain("/invoices");
@@ -111,7 +135,7 @@ test("an issuer without current trainer-payer eligibility does not make a doomed
   await act(async () => {});
   expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/billing/trainer-invoices");
   expect(screen.queryByText(/Trainer invoice status is unavailable/)).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Manage invoices" })).toHaveAttribute("href", "/billing");
+  expect(screen.getByRole("link", { name: "Manage Invoices" })).toHaveAttribute("href", "/billing");
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -125,7 +149,7 @@ test("adult acceptance is disabled until the exact responsibility is reviewed an
   });
   api.post.mockImplementation(() => { accepted = true; return Promise.resolve({ data: {} }); });
   render(view());
-  const button = await screen.findByRole("button", { name: "Accept responsibility" });
+  const button = await screen.findByRole("button", { name: "Accept Responsibility" });
   expect(button).toBeDisabled();
   expect(screen.getByText("Monthly lessons at the agreed rate.")).toBeInTheDocument();
   expect(api.get.mock.calls.map(([path]) => path)).not.toContain("/billing/my-invoices");
@@ -157,7 +181,7 @@ test("late previous-account capability response never opens the new account's bi
 test("late old-account responsibility acceptance cannot refresh the new identity",async()=>{
  let resolve;api.post.mockImplementation(()=>new Promise(r=>{resolve=r;}));
  api.get.mockImplementation(url=>Promise.resolve({data:url==="/billing/capabilities"?{my_bills:false,review_responsibility:true}:url==="/billing/my-responsibilities"?[{id:"r1",version:3,status:"pending",reviewed_terms:"Reviewed terms",source_reference:"agreement"}]:[]}));
- const {rerender}=render(view());await screen.findByRole("button",{name:"Accept responsibility"});fireEvent.click(screen.getByRole("checkbox"));fireEvent.click(screen.getByRole("button",{name:"Accept responsibility"}));
+ const {rerender}=render(view());await screen.findByRole("button",{name:"Accept Responsibility"});fireEvent.click(screen.getByRole("checkbox"));fireEvent.click(screen.getByRole("button",{name:"Accept Responsibility"}));
  mockUser={id:"new",role:"rider",minor_status:"adult",barn_id:"other"};rerender(view());
  await act(async()=>resolve({data:{status:"active"}}));expect(mockRefresh).not.toHaveBeenCalled();
 });
@@ -200,12 +224,12 @@ test.each(["confirmation_required", "age_endpoint_failure", "malformed_age_respo
   render(view());
   expect(await screen.findByTestId("owner-invoice-legacy-invoice")).toBeInTheDocument();
   expect(await screen.findByText("Previous lesson package")).toBeInTheDocument();
-  if (state === "confirmation_required") expect(screen.getByRole("heading", { name: "Confirm your billing eligibility" })).toBeInTheDocument();
+  if (state === "confirmation_required") expect(screen.getByRole("heading", { name: "Confirm Your Age" })).toBeInTheDocument();
   else expect(screen.getByText(/Billing eligibility could not be checked/)).toBeInTheDocument();
   const paths = api.get.mock.calls.map(([path]) => path);
   expect(paths).toEqual(expect.arrayContaining(["/billing/my-invoices", "/billing/my-provider-invoices", "/billing/my-package-purchases"]));
   expect(paths).not.toContain("/billing/trainer-invoices"); expect(paths).not.toContain("/billing/my-history");
-  expect(screen.queryByRole("link", { name: "Trainer agreements" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Trainer Agreements" })).not.toBeInTheDocument();
 });
 
 test("an explicit unknown-age owner receives review guidance, without self-confirmation or financial access", async () => {
@@ -214,8 +238,8 @@ test("an explicit unknown-age owner receives review guidance, without self-confi
     ? { ...setupEligibility, status: "review_required", can_confirm: false, reason: "Existing age information requires review." }
     : { my_bills: false, trainer_agreements: false, historical_bills: false } }));
   render(view());
-  expect(await screen.findByText("Billing eligibility needs review")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Confirm billing eligibility" })).not.toBeInTheDocument();
+  expect(await screen.findByText("Eligibility Needs Review")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Confirm Billing Eligibility" })).not.toBeInTheDocument();
   expect(api.get.mock.calls.map(([path]) => path)).toEqual(expect.arrayContaining(["/billing/age-eligibility", "/billing/capabilities"]));
   expect(api.get.mock.calls.some(([path]) => /my-invoices|my-provider-invoices|my-package-purchases|trainer-invoices|my-history/.test(path))).toBe(false);
 });
@@ -236,7 +260,7 @@ test.each(["confirmation_required", "unavailable", "age_endpoint_failure"])("an 
   const paths = api.get.mock.calls.map(([path]) => path);
   expect(paths).not.toContain("/billing/trainer-invoices");
   expect(paths).not.toContain("/billing/my-invoices");
-  expect(screen.queryByRole("link", { name: "Trainer agreements" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Trainer Agreements" })).not.toBeInTheDocument();
 });
 
 test("confirmed billing eligibility opens authorized ordinary billing but does not invent agreement or history grants", async () => {
@@ -246,7 +270,7 @@ test("confirmed billing eligibility opens authorized ordinary billing but does n
     : url === "/billing/capabilities" ? { my_bills: true, trainer_agreements: false, trainer_invoices: true, historical_bills: false } : [] }));
   render(view());
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/billing/trainer-invoices", expect.any(Object)));
-  expect(screen.queryByRole("link", { name: "Trainer agreements" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Trainer Agreements" })).not.toBeInTheDocument();
   expect(api.get.mock.calls.map(([path]) => path)).not.toContain("/billing/my-history");
   expect(mockUser.minor_status).toBeUndefined();
 });
@@ -262,7 +286,7 @@ test("successful billing confirmation announces its scope after refreshing billi
   api.post.mockImplementation(() => { confirmed = true; return Promise.resolve({ data: { state: "completed", request_id: requestId, eligibility: eligible } }); });
   render(view());
   fireEvent.change(await screen.findByLabelText("Your date of birth"), { target: { value: "1990-01-02" } });
-  fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(screen.getByRole("button", { name: "Confirm billing eligibility" }));
+  fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(screen.getByRole("button", { name: "Confirm Billing Eligibility" }));
   await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
   expect(await screen.findByText("Your age declaration is confirmed for billing. Other billing permissions still apply.")).toBeInTheDocument();
   expect(mockUser.minor_status).toBeUndefined();

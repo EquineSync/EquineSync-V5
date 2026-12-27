@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from core.dunning import REINSTATEMENT_FEE_CENTS
+from core.entitlements import plan_by_code
 
 logger = logging.getLogger("equinesync.subscription_emails")
 
@@ -361,6 +362,19 @@ def _money(cents: Optional[int]) -> str:
     return f"${dollars:,.2f}" if has_fraction else f"${int(round(dollars)):,}"
 
 
+def _plan_name(plan_code: Any) -> str:
+    """The plan's name as the screens show it: its name in the catalog (core/billing_provisioning.PLAN_CATALOG, which
+    start-up writes to the plans collection), never its stored code ("starter_barn"). The templates say
+    "EquineSync {plan_name} plan" (the trial reminder: "EquineSync {plan_name} trial"), so a row with no code, or a code
+    the catalog does not know, names no plan and the sentence reads "EquineSync plan" ("EquineSync trial")."""
+    if not isinstance(plan_code, str) or not plan_code.strip():
+        return ""
+    try:
+        return plan_by_code(plan_code).get("name") or ""
+    except ValueError:
+        return ""
+
+
 async def _build_variables(db, sub: dict, event_key: str,
                            base_url: str) -> Dict[str, Any]:
     sub_id = sub.get("stripe_subscription_id") or sub.get("id")
@@ -368,8 +382,7 @@ async def _build_variables(db, sub: dict, event_key: str,
     user = (await db.users.find_one({"id": owner_user_id}, {"_id": 0})) if owner_user_id else None
     full_name = (user or {}).get("full_name") or "there"
 
-    plan_tier = sub.get("plan_tier_code") or "your plan"
-    plan_name = plan_tier.capitalize() if isinstance(plan_tier, str) else "your plan"
+    plan_name = _plan_name(sub.get("plan_tier_code"))
     billing_cycle = sub.get("billing_cycle") or "monthly"
 
     variables: Dict[str, Any] = {

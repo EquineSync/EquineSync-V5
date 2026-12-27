@@ -4,7 +4,7 @@
 import React from "react";
 import { minutesProblem } from "../lib/rehabLimits";
 
-const field = "min-h-[44px] bg-equine-soft border border-equine-hairline rounded-lg px-2.5 text-[12.5px] text-equine-ink outline-none focus:border-equine-navy focus:ring-2 focus:ring-equine-navy/30";
+const field = "min-h-[44px] bg-equine-soft border border-equine-hairline rounded-lg px-2.5 text-sm text-equine-ink outline-none focus:border-equine-navy focus:ring-2 focus:ring-equine-navy/30";
 
 export const emptyObservation = () => ({ minutes: "", surface: "", notes: "" });
 
@@ -30,9 +30,9 @@ export default function RehabObservationForm({ value, onChange, onRecord, onCanc
       <input aria-label="Notes" value={value.notes} placeholder="Notes"
         onChange={(e) => onChange({ ...value, notes: e.target.value })} data-testid={`${testPrefix}-notes-${taskId}`} className={`${field} flex-1 min-w-[8rem]`} />
       <button type="submit" disabled={disabled} data-testid={`${testPrefix}-save-${taskId}`}
-        className="min-h-[44px] px-3 rounded-lg bg-equine-navy text-white text-[12px] disabled:opacity-40">Record</button>
-      <button type="button" onClick={onCancel} className="min-h-[44px] px-2 text-[12px] text-equine-inkMuted">Cancel</button>
-      {shown && problem && <div role="alert" id={`${testPrefix}-problem-${taskId}`} className="w-full text-[12px] text-equine-clay"
+        className="min-h-[44px] px-3 rounded-lg bg-equine-action text-equine-onAction text-sm disabled:opacity-40">Record</button>
+      <button type="button" onClick={onCancel} className="min-h-[44px] px-2 text-sm text-equine-inkMuted">Cancel</button>
+      {shown && problem && <div role="alert" id={`${testPrefix}-problem-${taskId}`} className="w-full text-sm text-equine-clay"
         data-testid={`${testPrefix}-problem-${taskId}`}>{problem}</div>}
     </form>
   );

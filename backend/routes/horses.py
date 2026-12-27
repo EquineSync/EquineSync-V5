@@ -10,8 +10,10 @@ horse-profile CRUD.
 """
 from __future__ import annotations
 
-from core import care_editor_commands
+from core import care_editor_commands, emergency_vet_record
 
+import hashlib
+import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
@@ -109,6 +111,9 @@ class HorseIdentityEditIn(BaseModel):
     version: int
     updates: Dict[str, Any] = Field(default_factory=dict)
     note: Optional[str] = None
+    # FF-06-R010 (b): the sender's operation id. Sent again (a retry after a lost answer), it answers as the saved change
+    # did and never changes the horse twice. Optional: an app copy that sends none is answered as before.
+    operation_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class HorseIdentityRequestIn(BaseModel):
@@ -257,13 +262,36 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         await db.horse_lifecycle_events.insert_one(event, **({"session": session} if session else {}))
         return event
 
+    async def _horse_response(row):
+        if row is None:   # A concurrent removal can leave nothing to return after a profile edit.
+            return None
+        return emergency_vet_record.for_horse_response(await emergency_vet_record.end_by_recorded_changes(db, row))
+
     async def _for_reader(user, rows):
         """FD-2026-10-02-43 item 7: staff and the horse's own people get the
-        record; a fellow barn member gets what its owner chose to share."""
-        if barn_scope.is_barn_staff(user):
+        record (its emergency veterinary authorization only for that record's
+        own readers); a fellow barn member gets what its owner chose to share."""
+        rows = [await _horse_response(row) for row in rows]
+        if not barn_scope.is_barn_staff(user):
+            # Shared first: a fellow member's row (member_view) never holds the record, so the record's rule is asked
+            # only about the rows that still carry it.
+            own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))
+            rows = horse_sharing.apply(rows, full_access=False, own_ids=own)
+        return await _records_for_their_readers(user, rows)
+
+    async def _records_for_their_readers(user, rows):
+        """Every horse answer to a barn reader (GET /horses, GET /horses/{id}, the PATCH answer): a row keeps its
+        emergency veterinary authorization only for a reader the record's own route admits, by that route's rule
+        (core.horse_documents.emergency_record_reader). Anyone else (barn staff without health:read, a rider, a
+        lessee) gets the rest of the row. A provider's rows take provider_horse_view instead."""
+        held = [row for row in rows if row and row.get(emergency_vet_record.RECORD) is not None]
+        if not held:                                  # none, or one that ended: nothing to withhold, so no lookup
             return rows
-        own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))
-        return horse_sharing.apply(rows, full_access=False, own_ids=own)
+        from core.horse_documents import holds_guardian_link, reads_emergency_record
+        linked = await holds_guardian_link(db, user)  # the same for every row, so asked once
+        refused = {id(row) for row in held if not await reads_emergency_record(db, user, row, linked=linked)}
+        return [{k: v for k, v in row.items() if k != emergency_vet_record.RECORD} if id(row) in refused else row
+                for row in rows]
 
     async def _owner_horse_or_404(user, horse_id: str, *, write: bool):
         horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
@@ -338,7 +366,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if is_provider_user(user):
             grants = await provider_grants(db, user)
             rows = await list_collection("horses", {**grant_horse_filter(grants), **live})
-            return [provider_horse_view(h, grants) for h in await horse_photo.apply_list(db, user, rows)]  # FD-27 redactions, no barn access lists
+            return [provider_horse_view(await emergency_vet_record.end_by_recorded_changes(db, h), grants)
+                    for h in await horse_photo.apply_list(db, user, rows)]  # FD-27 redactions, no barn access lists
         # Read scope is the request's active barn (core.account_route_context.active_read_account: a named account
         # that is not it answers 404); writes remain legacy-scoped.
         rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id, extra=dict(live)))
@@ -443,6 +472,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             h = await db.horses.find_one(grant_horse_filter(grants, horse_id), {"_id": 0})
             if not h:
                 raise HTTPException(404, "Horse not found")
+            h = await emergency_vet_record.end_by_recorded_changes(db, h)
             return provider_horse_view(await horse_photo.apply_single(db, user, h), grants)  # FD-27 redactions, no barn access lists
         # Scope is the request's active barn (core.account_route_context.active_read_account: a named account that is not it answers 404).
         h = await db.horses.find_one(await account_horse_read_filter(db, user, account_id=account_id, extra={"id": horse_id}), {"_id": 0})
@@ -501,7 +531,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         await turnout_approvals.send_owner_notices(db)
         from core import care_ledger_turnout  # C72: a changed stall or group clears its "Care Ledger had" note
         await care_ledger_turnout.horse_record_written(db, horse_id, {**existing, **(base or {})}, updates)
-        return await db.horses.find_one(scope, {"_id": 0})
+        updated = await db.horses.find_one(scope, {"_id": 0})
+        return (await _records_for_their_readers(user, [await _horse_response(updated)]))[0]
 
     async def _passport_values_to_owner(user, horse_id: str, passport: Dict[str, Any], now: str) -> Optional[Dict[str, Any]]:
         """Lead's ruling, 4 Nov: management's passport upload records the document as ever, and an identity value on it
@@ -819,13 +850,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                             _active=Depends(enforce_active_facility)):
         """FF-06-R001 (founder C83, C84): the owner changes any identity item, with no approval. A change to breed, age,
         sex or date of birth needs a note, which stays with the passport. With no owner on file, barn management acts
-        as the owner and the history says so."""
+        as the owner and the history says so.
+
+        FF-06-R010 (b): sent with an operation id, the same change sent again (a retry after a lost answer) answers as the
+        saved change did and never changes the horse twice. A change that meets a newer profile version keeps its 409's
+        code and message, and names the identity fields changed since that version, with their values now."""
         from core import horse_identity_authority as authority
         await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
             raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner changes this "
                                                                                 "directly."})
+        asked = _edit_asked(horse_id, body) if body.operation_id else None
+        if body.operation_id:
+            prior = await _edit_replayed(user, horse_id, body.operation_id, asked)
+            if prior:
+                return clean(prior)
         today = _now_utc().date()
         wanted, birth = authority.clean_updates(body.updates, today=today)
         note = authority.clean_note(body.note)
@@ -844,9 +884,58 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             return changes, also
 
         fallback = "Changed by the owner" if acting == authority.OWNER else "Changed by the barn, no owner on file"
-        return clean(await _commit_identity(user, horse_id, reason=note or fallback, updates={},
-                                            prepare=prepare, on_commit=_keeper(note, horse_id, barn_id, user, acting),
-                                            stamped={"source": "identity_edit", "acting": acting}))
+        stamped = {"source": "identity_edit", "acting": acting}
+        if body.operation_id:
+            stamped.update(operation_id=body.operation_id, asked_sha256=asked)
+        try:
+            return clean(await _commit_identity(user, horse_id, reason=note or fallback, updates={},
+                                                prepare=prepare, on_commit=_keeper(note, horse_id, barn_id, user, acting),
+                                                stamped=stamped))
+        except HTTPException as refused:
+            code = refused.detail.get("code") if isinstance(refused.detail, dict) else None
+            if code not in ("horse_changed", "horse_correction_unknown"):
+                raise
+            # The same change sent twice at once: the other send saved it and moved the version. Or the commit's result
+            # was lost: read back, it is the saved change.
+            prior = await _edit_replayed(user, horse_id, body.operation_id, asked) if body.operation_id else None
+            if prior:
+                return clean(prior)
+            if code != "horse_changed":
+                raise
+            raise HTTPException(409, {**refused.detail, **await _identity_changed_since(user, horse_id, body.version)}) from None
+
+    def _edit_asked(horse_id: str, body: HorseIdentityEditIn) -> str:
+        """What an owner's change was sent with, so the same operation id sent again is known as the same change."""
+        sent = json.dumps({"horse_id": horse_id, "version": body.version, "updates": body.updates, "note": body.note},
+                          sort_keys=True, default=str)
+        return hashlib.sha256(sent.encode()).hexdigest()
+
+    async def _edit_replayed(user, horse_id: str, operation_id: str, asked: str) -> Optional[Dict[str, Any]]:
+        """FF-06-R010 (b): this person's change already saved under this operation id, as it was saved; None if there is
+        none. The same id sent with a different change is refused, never read as the first. Read with majority concern,
+        so a save a failover could still roll back is never answered as saved."""
+        from pymongo.read_concern import ReadConcern
+        saved = db.horse_corrections.with_options(read_concern=ReadConcern("majority"))
+        prior = await saved.find_one({"horse_id": horse_id, "created_by_user_id": user.get("id"), "source": "identity_edit",
+                                      "operation_id": operation_id}, {"_id": 0})
+        if prior and prior.get("asked_sha256") != asked:
+            raise HTTPException(409, {"code": "operation_id_reused",
+                                      "message": "This was already sent as a different change. Reload the horse and "
+                                                 "try again."})
+        return prior
+
+    async def _identity_changed_since(user, horse_id: str, version: int) -> Dict[str, Any]:
+        """FF-06-R010 (b): the identity fields changed after the profile version this person read, and their values now,
+        from the history each identity change keeps with the version it made. A profile edit that changed no identity
+        field names none. The person editing reads every identity field (they act as the owner)."""
+        from core import horse_identity_authority as authority
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0}) or {}
+        since = await db.horse_corrections.find(
+            {"horse_id": horse_id, "status": "applied", "version": {"$gt": version}}, {"_id": 0, "updates": 1}).to_list(500)
+        fields = sorted({key for row in since for key in (row.get("updates") or {}) if key in authority.FIELDS})
+        current = {key: authority.stated_birth(horse) if key == "date_of_birth" else authority.as_stored(horse.get(key))
+                   for key in fields}
+        return {"changed_fields": fields, "current": current}
 
     def _keeper(note: str, horse_id: str, barn_id: str, user, acting: str, *, after=None):
         """Keeps the note with the passport, in the change's own transaction."""
@@ -1165,11 +1254,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             from core.horse_owner_needed import merge_fence_marker, stamp_to_carry
             stamp = stamp_to_carry(current_target, current_source or source) if moving else {}
             fence = merge_fence_marker(current_target, current_source or source) if moving else {}
+            care = await emergency_vet_record.merge_updates_for(db, current_target, current_source or source, stamp,
+                                                                owner_added=bool(copied), session=session)
             # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
             # it: one commits, the other retries, reads the target merged and is refused.
             held = await db.horses.update_one(
                 horse_read_filter(user, {"id": target["id"], "lifecycle_state": {"$ne": "merged"}}),
-                {"$set": {"updated_at": now, **copied, **stamp, **fence}}, session=session)
+                {"$set": {"updated_at": now, **copied, **stamp, **fence, **care}}, session=session)
             if not held.matched_count:
                 raise HTTPException(409, "This profile was itself merged into another horse")
             marked = await db.horses.update_one(
@@ -1386,13 +1477,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
         # Each owner field as read (a missing or null one matches a missing or null one: both mean no owner there), and
         # the last transfer that set them.
-        as_read = {field: before.get(field) for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS, "ownership_transfer_last_id")}
+        as_read = {field: before.get(field) for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS, "ownership_transfer_last_id",
+                                                             "ownership_transfer_last_at", emergency_vet_record.RECORD,
+                                                             emergency_vet_record.CHANGE)}
         changed = HTTPException(409, {"code": "horse_ownership_changed",
                                       "message": "The horse's owner changed while this transfer was being recorded. "
                                                  "Check the horse's owner, then record the transfer again if it still applies."})
 
         async def apply(session):
-            written = await db.horses.update_one({"$and": [scope, as_read]}, horse_write, session=session)
+            after = horse_write["$set"]
+            care = await emergency_vet_record.transfer_updates_for(db, before, after, row["id"], row["created_at"], session=session)
+            written = await db.horses.update_one({"$and": [scope, as_read]},
+                                                 {**horse_write, "$set": {**after, **care}}, session=session)
             if written.matched_count != 1:
                 raise changed
             await db.horse_transfers.insert_one(row, session=session)

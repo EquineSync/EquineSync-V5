@@ -17,7 +17,7 @@ beforeEach(() => {
   useProtectedDraft.mockReturnValue(recovery); api.post.mockReset(); api.get.mockReset();
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/billing/responsibility-candidates" ? [{ id: "payer", full_name: "Adult Rider", role: "rider" }] : [] }));
 });
-const load = async () => { render(<MemoryRouter><BillingResponsibilities /></MemoryRouter>); await screen.findByText("New responsibility"); };
+const load = async () => { render(<MemoryRouter><BillingResponsibilities /></MemoryRouter>); await screen.findByText("New Responsibility"); };
 const fill = async () => {
   await userEvent.selectOptions(screen.getByLabelText("Adult payer"), "payer");
   await userEvent.type(screen.getByLabelText("Source agreement or evidence reference"), "agreement-1");
@@ -35,19 +35,19 @@ test("private restoration keeps substantive terms but never restores issuer cons
 test("failure to preserve prevents recording a responsibility and retains editable input", async () => {
   recovery.preserve.mockRejectedValue(new Error("Private storage full"));
   await load(); await fill();
-  await userEvent.click(screen.getByRole("button", { name: "Record for payer review" }));
+  await userEvent.click(screen.getByRole("button", { name: "Record for Payer Review" }));
   await screen.findByText("Private storage full");
   expect(api.post).not.toHaveBeenCalled(); expect(recovery.complete).not.toHaveBeenCalled();
   expect(screen.getByLabelText("Source version")).toBeEnabled();
 });
 test("an unknown response keeps a frozen request and checks its receipt without another POST", async () => {
   api.post.mockRejectedValue(new Error("Response lost")); await load(); await fill();
-  await userEvent.click(screen.getByRole("button", { name: "Record for payer review" }));
-  await screen.findByRole("button", { name: "Check the saved request" });
+  await userEvent.click(screen.getByRole("button", { name: "Record for Payer Review" }));
+  await screen.findByRole("button", { name: "Check the Saved Request" });
   expect(api.post).toHaveBeenCalledTimes(1); expect(screen.getByRole("checkbox")).toBeDisabled();
   const command = api.post.mock.calls[0][1];
   api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("create-receipts") ? { state: "complete", responsibility: { id: "recorded" } } : [] }));
-  await userEvent.click(screen.getByRole("button", { name: "Check the saved request" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check the Saved Request" }));
   await waitFor(() => expect(recovery.complete).toHaveBeenCalledTimes(1));
   expect(api.get).toHaveBeenCalledWith(`/billing/responsibilities/create-receipts/${command.request_id}`,expect.objectContaining({_expectedUser:"manager",_expectedBarn:"barn"}));
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -56,10 +56,10 @@ test("an unknown response keeps a frozen request and checks its receipt without 
 
 test("a late save from the old account cannot clear the new account's private editor",async()=>{
  let resolve;api.post.mockImplementation(()=>new Promise(r=>{resolve=r;}));
- const {rerender}=render(<MemoryRouter><BillingResponsibilities/></MemoryRouter>);await screen.findByText("New responsibility");await fill();
- await userEvent.click(screen.getByRole("button",{name:"Record for payer review"}));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
+ const {rerender}=render(<MemoryRouter><BillingResponsibilities/></MemoryRouter>);await screen.findByText("New Responsibility");await fill();
+ await userEvent.click(screen.getByRole("button",{name:"Record for Payer Review"}));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
  mockUser={id:"different",barn_id:"other",role:"barn_manager"};rerender(<MemoryRouter><BillingResponsibilities/></MemoryRouter>);
- await screen.findByText("New responsibility");fireEvent.change(screen.getByLabelText("Source version"),{target:{value:"new-account-input"}});
+ await screen.findByText("New Responsibility");fireEvent.change(screen.getByLabelText("Source version"),{target:{value:"new-account-input"}});
  await act(async()=>resolve({data:{id:"saved-old"}}));
  expect(recovery.complete).not.toHaveBeenCalled();expect(screen.getByLabelText("Source version")).toHaveValue("new-account-input");
  expect(api.post.mock.calls[0][2]).toEqual(expect.objectContaining({_expectedUser:"manager",_expectedBarn:"barn"}));

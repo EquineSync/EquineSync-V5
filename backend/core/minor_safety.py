@@ -195,6 +195,7 @@ _GUARDIAN_MINOR_AUDIT_KEYS = {
 }
 
 _AUDIT_SAFE_FIELDS = {
+    "replaced_guardian_link_ids",
     "student_profile_id",
     "barn_id",
     "minor_status",
@@ -261,7 +262,10 @@ def minor_status_from_birthdate(birthdate: Any, *, as_of: Optional[date] = None)
 
 
 def normalize_minor_status(value: Any) -> str:
-    status = (value or "").strip().lower()
+    # A band that isn't text (the lead, #1587, 17 Dec: nothing writes one) is unknown, as any other unrecognised value.
+    if not isinstance(value, str):
+        return MINOR_STATUS_UNKNOWN
+    status = value.strip().lower()
     return status if status in MINOR_STATUSES else MINOR_STATUS_UNKNOWN
 
 
@@ -360,29 +364,10 @@ def account_creation_decision(minor_status: Any) -> Dict[str, str]:
 
 
 async def release_adult_guardian_links(db, student: Dict[str, Any]) -> int:
-    """Founder decision, 6 Sep 2026: a minor's account is released from guardian
-    oversight once they turn 18 -- revoke any still-active guardian_links for a
-    student profile whose current age resolves to adult.
-
-    Lazy/idempotent by design (mirrors the existing `resolve_barn_id`
-    "missing => primary" and `email_verified` "missing => verified" patterns
-    in this codebase): safe to call on every read of a student profile rather
-    than needing a scheduled job. Returns the number of links revoked.
-    """
-    from core import adulthood  # local: adulthood imports this module
-    if adulthood.enabled() and await adulthood.case_in_progress(db, student.get("id")):
-        return 0  # FF-04-R013: an open adulthood case ends or continues these links
-    if minor_status_for_student(student) != MINOR_STATUS_ADULT:
-        return 0
-    student_id = student.get("id")
-    if not student_id:
-        return 0
-    now = datetime.now(timezone.utc).isoformat()
-    result = await db[GUARDIAN_LINK_COLLECTION].update_many(
-        {"student_profile_id": student_id, "status": GUARDIAN_LINK_ACTIVE},
-        {"$set": {"status": GUARDIAN_LINK_REVOKED, "revoked_at": now, "revoked_reason": "minor_reached_18"}},
-    )
-    return getattr(result, "modified_count", 0) or 0
+    """Ends no guardian link, and returns 0. Product decision, 21 December 2026 (#1672): turning 18 doesn't end a
+    guardian's access, so the lazy release the founder's 6 Sep 2026 decision put on every read of a student profile
+    no longer revokes anything. Kept so its callers (a profile read, a date-of-birth correction) need no change."""
+    return 0
 
 
 def active_guardian_links(guardian_links: Iterable[Dict[str, Any]]) -> list[Dict[str, Any]]:
@@ -601,6 +586,26 @@ def guardian_link_stands(link: Dict[str, Any], *, student: Dict[str, Any], requi
     except (TypeError, ValueError, AttributeError):  # a malformed link row is refused, not a server error
         return False
     return True
+
+
+def guardian_counts_for_login(link: Dict[str, Any], *, student: Dict[str, Any],
+                              as_of: Optional[datetime] = None) -> bool:
+    """A guardian whose link would let staff issue this student's login (routes/student_guardians.py issue-login, the
+    link checks of guardian_minor_workflow_gate for WORKFLOW_ACCOUNT_CREATION): proven to the student's barn, active,
+    not expired, suspended or disputed, holding ACCOUNT_CREATION and not restricted for it, with a guardian named. An
+    expiry that can't be read refuses it. Unlike issue-login it needs no consent row: it says who may agree to the
+    Terms of Service for the child's login (the lead, #1587, 17 Dec, point 2)."""
+    now = as_of or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    try:
+        if _unreadable_expiry(link):
+            return False
+        return _link_failure_reason(link, student=student, barn_id=str(student.get("barn_id") or ""),
+                                    workflow=WORKFLOW_ACCOUNT_CREATION,
+                                    required_scope=AUTHORITY_SCOPE_ACCOUNT_CREATION, as_of=now) is None
+    except (TypeError, ValueError, AttributeError):  # a malformed link row is refused, not a server error
+        return False
 
 
 def _public_code_for_workflow(workflow: str, internal_reason: str) -> str:

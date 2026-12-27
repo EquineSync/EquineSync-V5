@@ -149,7 +149,7 @@ box-shadow: 0 2px 12px rgba(35,39,52,0.04);
 - Accent: Smoky Lilac bg, Midnight Graphite text — use sparingly for premium actions, onboarding, highlighted workflows.
 
 **Navigation**
-- Sidebar background: Sidebar Gradient `#232734 → #2E3550`.
+- Sidebar background: light, in the colours each person picks (`docs/brand/README.md`, "Colours in the app").
 - Active item: Smoky Lilac glow, subtle transparency, rounded pill background.
 
 **Motion:** smooth, subtle, elegant; fade transitions, soft hover lifts, gentle panel slides. Avoid bouncing, flashy motion, gaming-style interactions.

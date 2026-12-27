@@ -105,6 +105,13 @@ def _emptied(database) -> None:
             database[name].delete_many({})
 
 
+def _looks(database, cast):
+    """Each person who signs in, by key: the look on their account, or None."""
+    by_address = {row.get("email"): row.get("app_look")
+                  for row in database.users.find(tags.TAG_FILTER, {"email": 1, "app_look": 1})}
+    return {person.key: by_address.get(person.email) for person in cast.sign_ins()}
+
+
 @pytest.fixture(scope="module")
 def seeded(app_client, mongo_client):
     """Two seed runs (see the module's words), then the barn left in place."""
@@ -168,6 +175,15 @@ def seeded(app_client, mongo_client):
         after_first.untagged = _untagged(database)
         after_first.rows = teardown.count_tagged(database)
         after_first.barns = sorted(row["id"] for row in database.barns.find(tags.TAG_FILTER, {"id": 1}))
+        # The app's colours: each person's after the first run. Then the barn makers, whose accounts the second run
+        # keeps: the first chooses another look, as a person may in Settings, and the second's choice is cleared, as
+        # for a barn seeded before the seed gave looks.
+        after_first.looks = _looks(database, first_cast)
+        makers = kept.makers(database)
+        first_maker = first_cast.arriving(casting.CREATES_FIRST_BARN)[0]
+        after_first.chosen = next(look for look in casting.LOOKS if look != first_maker.look)
+        database.users.update_one({"id": makers["first"].user_id}, {"$set": {"app_look": after_first.chosen}})
+        database.users.update_one({"id": makers["second"].user_id}, {"$unset": {"app_look": ""}})
 
         # A server that ran against the first barn would have stored rows of its own for it. Three rows stand in
         # for them, with no tag. A task in the first barn, which a refresh keeps: the sweep takes it, and the
@@ -771,6 +787,23 @@ def test_the_run_says_which_of_a_horses_details_it_did_not_record(seeded):
         for row in seeded.database[name].find({}):
             found = words.search(json.dumps(row, default=str))
             assert found is None, f"a detail the seed does not record is in a row of {name}"
+
+
+def test_each_sample_person_has_the_look_the_cast_names(seeded):
+    """Set once each person has signed in (PUT /account/look), so the app's first-sign-in colour choice covers no
+    walk and no screenshot."""
+    assert seeded.after_first.looks == {person.key: person.look for person in seeded.cast.sign_ins()}
+
+
+def test_a_second_run_changes_nobodys_look_and_gives_one_to_an_account_with_none(seeded):
+    """The barn makers' accounts are kept: the one who chose another look between the runs keeps it, and the one
+    whose choice was cleared, as on a barn seeded before the seed gave looks, gets the cast's. Everyone else is made
+    again and gets the cast's, as the first time."""
+    first = seeded.cast.arriving(casting.CREATES_FIRST_BARN)[0]
+    second = seeded.cast.arriving(casting.CREATES_SECOND_BARN)[0]
+    looks = _looks(seeded.database, seeded.cast)
+    assert looks == {**seeded.after_first.looks, first.key: seeded.after_first.chosen}
+    assert looks[second.key] == second.look and seeded.after_first.chosen != first.look
 
 
 def test_a_second_run_removes_the_first_but_the_barn_makers_and_builds_the_barn_again(seeded):

@@ -25,7 +25,7 @@ const show = async rows => {
 
 test("a100 check on an open695 invoice remains100 recorded after a5 credit", async () => {
   await show([fixtures.partial_credit]);
-  expect(screen.getByText("Recorded payments (USD)")).toBeVisible();
+  expect(screen.getByText("Recorded Payments (USD)")).toBeVisible();
   expect(panel()).toHaveTextContent("$100.00");
   expect(panel()).not.toHaveTextContent(/\$0\.00|\$695|\$105/);
   expect(panel()).toHaveTextContent("Credits are excluded");

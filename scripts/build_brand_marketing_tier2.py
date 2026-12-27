@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_brand_kit as kit  # noqa: E402
 import build_brand_logo_set as logo  # noqa: E402
 import build_brand_marketing as mk  # noqa: E402
+import brand_qr  # noqa: E402
 
 ROOT = logo.ROOT
 OUT = logo.DOCS / "marketing" / "tier2"
@@ -46,9 +47,9 @@ URL, PRICING = "www.equine-sync.com", "www.equine-sync.com/#pricing"
 TAGLINE = " ".join(logo.TAGLINE)
 APP = mk.APP
 INK, MUTED, LAVENDER = APP["ink"], APP["inkMuted"], APP["lavender"]
-QR = "[QR code: address to come]"
+QR_TARGET = brand_qr.TARGET  # the address every QR code opens (the founder, 17 Dec 2026)
 # Drawn outside COPY: also checked against the approved copy by the tests.
-ALSO_DRAWN = (TAGLINE, URL, "EquineSync", QR)
+ALSO_DRAWN = (TAGLINE, URL, "EquineSync")
 
 # Every string drawn, word for word from the approved copy.
 COPY = {
@@ -225,14 +226,10 @@ class Tier2:
         return (f'<rect x="{left:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{h / 2:.1f}" fill="{fill}"/>'
                 + logo.path_markup(paths)), (left, y, left + w, y + h)
 
-    def qr_box(self, x, y, q, colour, size):
-        body = (f'<rect x="{x:.1f}" y="{y:.1f}" width="{q:.1f}" height="{q:.1f}" fill="none" stroke="{colour}" '
-                f'stroke-width="{q * 0.012:.1f}" stroke-dasharray="{q * 0.05:.1f} {q * 0.035:.1f}"/>')
-        for j, words in enumerate(("[QR code:", "address", "to come]")):
-            paths, _ = self.k.text(self.k.body, words, size, x + q / 2, y + q / 2 + (j - 1) * 1.25 * size + 0.35 * size,
-                                   colour, "middle")
-            body += logo.path_markup(paths)
-        return body
+    @staticmethod
+    def qr_box(x, y, q):
+        """The QR code that opens QR_TARGET, q wide with its top-left at (x, y), on its own white tile."""
+        return brand_qr.svg(x, y, q, target=QR_TARGET)
 
     def check(self, fg, bgs, where, minimum=4.5):
         for bg in bgs:
@@ -393,7 +390,7 @@ class Tier2:
             paths, _ = self.k.text(self.k.body, URL, 0.13 * DPI, M, foot + 0.97 * DPI, MUTED)
             body += logo.path_markup(paths)
             q = 1.1 * DPI
-            body += self.qr_box(w - M - q, foot + 0.15 * DPI, q, MUTED, 0.075 * DPI)  # ends 0.35 in above the trim
+            body += self.qr_box(w - M - q, foot + 0.15 * DPI, q)  # ends 0.35 in above the trim
             for c in (INK, MUTED, logo.DEEP_ICE):
                 self.check(c, (logo.WHITE,), f"sheet {audience} body")
             svg = self.print_page(w, h, band, body)
@@ -430,7 +427,7 @@ class Tier2:
                 y = bottom + 0.3 * DPI * u
             q = 1.7 * DPI * u
             qy = top_h + 0.65 * DPI * u
-            body += self.qr_box(w - M - q, qy, q, MUTED, 0.11 * DPI * u)
+            body += self.qr_box(w - M - q, qy, q)
             paths, _ = self.k.text(self.k.label, f["cta"], 0.17 * DPI * u, w - M - q / 2, qy + q + 0.35 * DPI * u, INK,
                                    "middle")
             body += logo.path_markup(paths)

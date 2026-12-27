@@ -27,10 +27,10 @@ For a barn reader:
 
 For the guardian flows, that is the whole claim: the minor's id. A barn's own
 managers may still learn from other fields that a horse's owner is a minor and that a guardian acted (the actor fields
-on a guardian's rows, ``acting_for_minor`` on ``provider_visit.words_shared``, the ``asker_no_longer_speaks`` reason
-on a guardian's closed visit request). The barn already holds that: its staff set riders' minor status, and its
-shared-words views show ``acting_for_minor`` by design (the lead, 12 Nov 2026). tests/test_audit_barn_view.py drives
-the guardian flows and pins exactly what a barn reader is served, those known limits included.
+on a guardian's rows and ``acting_for_minor`` on ``provider_visit.words_shared``). The barn already holds that: its
+staff set riders' minor status, and its shared-words views show ``acting_for_minor`` by design (the lead, 12 Nov 2026).
+tests/test_audit_barn_view.py drives the guardian flows and pins exactly what a barn reader is served, those known
+limits included.
 """
 from __future__ import annotations
 
@@ -50,7 +50,74 @@ HIDDEN_BY_ACTION = {"provider_client_request.created": frozenset({"owner_user_id
 # platform; these are the ones already written (audit rows are never rewritten).
 ROWS_HIDDEN_FROM_BARN = (
     {"action": "minor_communication.delivery_resolved", "resource_type": "provider_client_request"},
+    # A request the server closed: for platform readers (the lead, 15 Dec 2026). Covers the rows already written.
+    {"action": "provider_visit_request.closed"},
+    {"action": "provider_service_menu.request_closed"},
 )
+
+# Actions that only a request that passed a platform gate writes (core/permissions.require_platform_role, or a gate
+# that calls core.logging_config.mark_platform_gated), each with no barn named. Such a row is filed with the platform
+# now (core.audit.build_entry); one written before that was filed in the barn of the account that acted, and is left
+# out of a barn reader's query. Exact names only: a name that any other route also writes is not listed. Two are not:
+# testimonial_consent.revoked (written by staff and by the person it names) and notifications.push.proof_send (a barn
+# admin or manager may send the proof to their own device without a platform role).
+_PLATFORM_ONLY_NAMES = frozenset({
+    # Admin portal reads.
+    "admin.portal.me", "admin.platform_roles.listed",
+    *("admin.portal.read." + name for name in (
+        "alerts", "audit_logs", "audit_log_detail", "billing_events", "payments", "dunning", "kpis",
+        "subscription_health", "activity", "facilities", "facility_detail", "horses", "horse_ledger_summary",
+        "integrations", "integration_detail", "reports.usage", "reports.subscriptions", "reports.facilities",
+        "reports.export", "settings", "subscriptions", "subscription_detail", "support", "support_detail", "users",
+        "user_detail", "approvals")),
+    # Assist's reads: core/platform_assist.record_access, called only by routes/admin_portal/assist.py after its gate.
+    *("admin.assist.read." + scope for scope in ("search", "account", "horse", "facility", "features")),
+    # Platform operations.
+    "admin.break_glass.opened", "admin.break_glass.closed", "admin.break_glass.reviewed",
+    *("identity_duplicate." + name for name in (
+        "queue_read", "opened", "viewed", "evidence_added", "keep_separate", "plan_alias", "uphold", "reverse",
+        "challenged", "withdrawn")),
+    *("provider_credential." + name for name in (
+        "verify", "reject", "suspend", "revoke", "reinstate", "restrict", "reopened")),
+    "provider_directory.version_published", "provider_directory.version_rejected", "provider_directory.restricted",
+    "provider_directory.restriction_lifted",
+    "testimonial_consent.requested", "testimonial_consent.withdrawn",
+    "owner_digest.pass", "owner_weekly_recap.pass", "provider_dormancy.pass", "referral.trigger_pass",
+    "provider_succession.handover_pass",
+    "notifications.sms.proof_send",
+    "admin.docusign.sign_in_checked", "admin.pilot_close_scorecard.read",
+    *("admin.user." + name for name in ("approve", "reject", "request_info", "suspend", "reactivate")),
+    # Written behind the platform gates written by hand.
+    *("admin.billing." + name for name in (
+        "refund", "void", "credit", "provider_invoice.refund", "provider_invoice.void", "dunning.tick",
+        "barn_credit.application_given_back", "kyc.reminders.manual_run", "comp.grant", "comp.end",
+        "free_period.grant", "free_period.set_up", "free_period.set_up_link", "free_period.end",
+        "trainer_package_purchase.resync")),
+    "admin.provider_invoices.automation_run", "admin.care_reminders.run",
+    "invoice.dispute_review_read", "invoice.dispute_closed_by_platform",
+    # Names a gate passes to the action-claims runner (core/admin_action_claims.run, whose callers are all platform
+    # gates; it writes the intent, outcome and resolution rows under the caller's name).
+    *("admin.billing." + name for name in (
+        "payouts_backfilled", "resync", "webhook_event_note", "fee_tier.assign", "kyc.review", "kyc.override.hold",
+        "kyc.override.lift", "kyc.resync", "barn_platform_fee.assign")),
+    "admin.facility.updated", "admin.facility.disabled", "admin.facility.reenabled",
+    "admin.portal.support.status_change", "admin.portal.support.assign", "admin.portal.support.add_note",
+    "admin.retention.recovery.rewrap",
+    # Names a gate builds, or a helper writes whose only callers are platform gates.
+    *("admin.billing." + op + ".reconcile" for op in (
+        "refund", "void", "credit", "provider_invoice.void", "provider_invoice.refund")),
+    *("admin.billing." + name for name in (
+        "invoice.checkout_lookup", "invoice.checkout_lookup.receipt_marked", "provider_invoice.checkout_lookup",
+        "invoice.checkout_settle", "provider_invoice.checkout_settle", "invoice.checkout_release",
+        "provider_invoice.checkout_release", "free_period.reopen", "free_period.extend", "free_period.shorten")),
+    "admin.retention.run", "admin.retention.legal_hold.place", "admin.retention.legal_hold.lift",
+    "retention.legal_hold.placed", "retention.legal_hold.lifted",
+    "admin.subscriptions.email_pass", "account.birthdate_corrected", "rider.age_corrected_by_support",
+    "rider.age_corrected_by_support.notice",
+})
+# core.audit.required_action writes an intent row, "<action>.intent", before each outcome row. The intent row has the
+# outcome's writers, so it is left out with it.
+PLATFORM_ONLY_ACTIONS = _PLATFORM_ONLY_NAMES | frozenset(name + ".intent" for name in _PLATFORM_ONLY_NAMES)
 
 
 async def reason_rows_outside_barn_clause(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -76,9 +143,11 @@ async def reason_rows_outside_barn_clause(db, user: Dict[str, Any]) -> List[Dict
 
 
 def hidden_rows_clause(user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The ``$nor`` entries that leave out ROWS_HIDDEN_FROM_BARN for a barn reader; none for a platform reader. In
-    the query, so the total counts only what the reader is served."""
-    return [] if is_platform_admin(user) else [dict(row) for row in ROWS_HIDDEN_FROM_BARN]
+    """The ``$nor`` entries that leave out ROWS_HIDDEN_FROM_BARN and PLATFORM_ONLY_ACTIONS for a barn reader; none for a
+    platform reader. In the query, so the total counts only what the reader is served."""
+    if is_platform_admin(user):
+        return []
+    return [dict(row) for row in ROWS_HIDDEN_FROM_BARN] + [{"action": {"$in": sorted(PLATFORM_ONLY_ACTIONS)}}]
 
 
 def _shown(value: Any) -> Any:
@@ -89,10 +158,21 @@ def _shown(value: Any) -> Any:
     return value
 
 
+# FF-43-R004 (IDENTITY_FEATURES=audit_context): who acted, on what authority, why, and which record changed. A barn
+# reader is shown neither field until the audit drawer decides what it may see (the lead, #1672, 19 Dec 2026).
+# tests/test_audit_context.py pins the exact top-level keys a barn reader receives, so the next new field cannot reach
+# barn readers unnoticed.
+TOP_LEVEL_HIDDEN_FROM_BARN = ("context", "context_invalid")
+
+
 def shown(item: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
-    """An audit row as this reader may see it: whole for a platform reader; for a barn reader, its metadata with the
-    minor-id keys and the action's hidden keys dropped. A copy: the stored row is unchanged."""
-    if is_platform_admin(user) or not isinstance(item.get("metadata"), (dict, list)):
+    """An audit row as this reader may see it: whole for a platform reader; for a barn reader, without
+    ``TOP_LEVEL_HIDDEN_FROM_BARN`` and with its metadata's minor-id keys and the action's hidden keys dropped. A copy:
+    the stored row is unchanged."""
+    if is_platform_admin(user):
+        return item
+    item = {k: v for k, v in item.items() if k not in TOP_LEVEL_HIDDEN_FROM_BARN}
+    if not isinstance(item.get("metadata"), (dict, list)):
         return item
     metadata = _shown(item["metadata"])
     hidden = HIDDEN_BY_ACTION.get(item.get("action"))

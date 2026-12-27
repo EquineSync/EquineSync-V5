@@ -61,7 +61,8 @@ def test_the_owner_updates_read_ends_with_the_lease_not_with_the_expiry_pass(mon
     db = fd08t._db()
     db.owner_updates.rows.append({"id": "ou-1", "barn_id": "barn-1", "horse_id": "h-bella", "body": "Bella",
                                   "status": "published", "visibility": "owner_facing", "kind": "routine",
-                                  "created_at": "2026-09-01T00:00:00+00:00"})
+                                  "created_at": "2026-09-01T00:00:00+00:00",
+                                  "audience_user_ids": [fd08t.LESSEE["id"], fd08t.OWNER["id"]]})   # FF-11-R005, FF11-1
     monkeypatch.setattr("core.leasee_grants.now_utc", lambda: NOW)
     _leased(db, ends_at=NOW + timedelta(days=3))
     reads = fd08t._owner_updates_client(db, fd08t.LESSEE)

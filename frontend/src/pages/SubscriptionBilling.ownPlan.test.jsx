@@ -88,7 +88,7 @@ test.each([
   expect(screen.queryByTestId("subscription-usage-grid")).not.toBeInTheDocument();
   expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
   expect(screen.queryByTestId("addon-catalog")).not.toBeInTheDocument();
-  expect(screen.queryByText("Why this matters")).not.toBeInTheDocument();
+  expect(screen.queryByText("Why This Matters")).not.toBeInTheDocument();
   expect(screen.queryByTestId("subscription-own-plan-card")).not.toBeInTheDocument();
   await act(async () => { fireEvent.click(screen.getByTestId("subscription-manage-stripe-btn")); });
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -133,7 +133,7 @@ test.each([[true], [false]])("a plan chosen at sign-up and not paid for is calle
   expect(card).not.toHaveTextContent("You don't have a plan of your own");
   expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
   // The way to pay for it is on the card (its words and request are tested below, in their own block).
-  expect(screen.getByRole("button", { name: "Continue to monthly payment" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Continue to Monthly Payment" })).toBeInTheDocument();
 });
 
 test("a horse owner reading their own account keeps the page they had, with the plan-in-force note where the plan grid was", async () => {
@@ -227,18 +227,18 @@ test.each(["trainer", "service_provider", "rider"])("when a %s's own account can
     "subscription-manage-stripe-btn"]) {
     expect(screen.queryByTestId(absent)).not.toBeInTheDocument();
   }
-  expect(screen.queryByText("Why this matters")).not.toBeInTheDocument();
+  expect(screen.queryByText("Why This Matters")).not.toBeInTheDocument();
 });
 
 // Inside the app a plan bought in the store may not have reached the server yet: restore stays reachable there.
-test("on the web the no-plan card has no Restore purchases", async () => {
+test("on the web the no-plan card has no Restore Purchases", async () => {
   mockUser = person("trainer");
   serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, in_barn: true } } });
   await show();
   expect(screen.queryByTestId("subscription-store-restore-btn")).not.toBeInTheDocument();
 });
 
-test("inside the app Restore purchases on the no-plan card runs the store restore and reloads", async () => {
+test("inside the app Restore Purchases on the no-plan card runs the store restore and reloads", async () => {
   mockNative = true;
   mockUser = person("trainer");
   restoreStorePurchases.mockResolvedValue({ restored: false });
@@ -490,7 +490,7 @@ describe("a plan chosen at sign-up and never paid for", () => {
     expect(screen.getByTestId("subscription-own-awaiting-payment")).toHaveTextContent("Trainer - No Lesson Program is not active yet");
     expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
       .toBe("14-day free trial, then $29 / mo. You are not charged today.");
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to monthly payment" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to Monthly Payment" })); });
     expect(api.post).toHaveBeenCalledTimes(1);
     // The button sends the trial its words stated, so checkout can refuse if that is no longer so.
     expect(api.post).toHaveBeenCalledWith("/subscriptions/checkout",
@@ -584,7 +584,7 @@ describe("a plan chosen at sign-up and never paid for", () => {
     await show();
     expect(screen.getByTestId("subscription-own-pay-words-annual").textContent)
       .toBe("14-day free trial, then $290 / yr. You are not charged today.");
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to annual payment" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to Annual Payment" })); });
     expect(api.post.mock.calls[0][1]).toMatchObject({ plan_tier_code: "trainer_no_lesson", billing_cycle: "annual" });
   });
 
@@ -731,7 +731,7 @@ describe("a paid Stripe plan in force", () => {
     expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
     expect(screen.queryByTestId("plan-cta-trainer_no_lesson")).not.toBeInTheDocument();
     expect(screen.getByTestId("subscription-plan-in-force-note").textContent).toBe(
-      "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the Subscription page. "
+      "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the My Membership page. "
       + "If that button is not shown, or to change to a different plan, contact support@equine-sync.com.");
   });
 

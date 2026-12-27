@@ -23,7 +23,8 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
         "medications", "injuries", "wellness", "feed_tasks", "horse_daily_check_logs",
         "horse_ledger_alerts", "care_item_instructions", "care_preparations", "care_owner_requests", "care_help_requests",
         "horse_staff_notes", "temporary_requests", "turnout_change_requests", "stall_rest_orders",
-        "clinical_record_authors")},   # 14d: who recorded a carried record, kept for the owner (core/authorship.py)
+        "clinical_record_authors",   # 14d: who recorded a carried record, kept for the owner (core/authorship.py)
+        "medication_order_requests")},   # FF-10-R010: a request's record follows its order (core/medication_orders.py)
     **{c: ("care", ("horse_id", "horse_ids")) for c in ("vet_records", "farrier_history")},   # a visit can name several horses
     "care_misses": ("care", ("horse_ids",)),
     "care_rehab_flags": ("care", ("horse_ids",)),
@@ -54,7 +55,8 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
         "horse_equipment", "horse_equipment_links", "tack_setups", "tack_recommendations", "consumable_recommendations",
         "recurring_orders")},
 }
-# What narrows a move. "only": finished work is evidence and stays (founder C93). "no_barn": the row holds no barn.
+# What narrows a move. "only": finished work is evidence and stays (founder C93). "no_barn": the row moves whichever barn
+# it names: it holds none, or (a medication request's record) names the barn the horse left. The preview counts it too.
 MOVE_SCOPES: Dict[str, Dict] = {
     "tasks": {"only": {"status": {"$nin": ["completed", "skipped", "cancelled"]}}},
     "lessons": {"only": {"completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}},
@@ -70,6 +72,8 @@ MOVE_SCOPES: Dict[str, Dict] = {
     "recurring_orders": {"no_barn": True},
     "private_document_share_links": {"no_barn": True},
     "clinical_record_authors": {"no_barn": True},   # kept for the horse, not a barn: it follows the horse's identity
+    # A request's record outlives its order in the barn the horse left, and still names that barn: it follows the horse.
+    "medication_order_requests": {"no_barn": True},
     # An open recommendation follows the horse so its decision does; a decided or withdrawn one is evidence (lead, 9 Nov 2026).
     "provider_recommendations": {"only": {"status": "open"}},
 }
@@ -101,7 +105,11 @@ CARE_PLAN_UNIT: Tuple[str, ...] = ONE_PER_HORSE_UNITS[0]
 # last edited in); members not named here are this barn's (an instruction history starts again in a new barn).
 HELD_IN_ANY_BARN: Tuple[str, ...] = ("horse_care_profiles",)
 # A versioned care instruction moves whole, with its head.
-FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews")
+# A versioned hay instruction is decided whole with the head and the care plan (the 12 Nov unit): its versions move when
+# the history moves and stay when it stays, and the owner notice a version owes moves with it, so the kept horse's reads
+# try it again (core/care_hay_notices.settle_for_horse). Both carry horse_id and barn_id, which the move reads.
+FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews", "care_instruction_versions",
+                                 "care_hay_owner_notices")
 # collection: the message, the filter that means it's open, and where it isn't the usual barn_id and horse_id.
 HOLDS: Dict[str, Dict] = {
     "horse_access_grants": {"message": "This profile has a lease or access grant", "open": {"status": {"$in": ["active", "pending", "held_for_new_owner_review"]}}},
@@ -174,7 +182,12 @@ STAYS: Tuple[str, ...] = (
     # FU-HLC-01 slice 1: a stored profile photo is keyed by its horse's id (subject_id) and stays with the merged-away
     # profile, which still shows it, for no one to change; the kept horse keeps its own photo. Moving it, or offering
     # it on the kept horse, is later work.
-    "media_attachments", *HOLDS)
+    "media_attachments",
+    # FF-08-R001/R003: a hay instruction's binding and selection stay with the horse they were saved for. The binding is
+    # unique per horse and meal, so it can't follow onto a kept horse with its own; and no reader finds either by
+    # horse: each is read through the binding on the feed task template, which the merge moves unless the kept horse
+    # has its own for that meal (horse_merge_same_work.CARE_BOUND_STAYS).
+    "care_instruction_bindings", "care_instruction_selections", *HOLDS)
 # Shown on the preview as staying: collection, and the field that names the horse.
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
                                  # Evidence that stays (lead, 11 Nov 2026), named so the person merging knows it won't follow:

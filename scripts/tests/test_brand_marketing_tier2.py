@@ -65,8 +65,9 @@ class Tier2CopyTests(unittest.TestCase):
             with self.subTest(s):
                 self.assertNotRegex(s, r"\$\s?\d|\d+\s?(USD|/mo|per month|a month)")
 
-    def test_qr_targets_and_contacts_are_placeholders(self):
-        self.assertEqual(t2.QR, "[QR code: address to come]")
+    def test_qr_code_opens_the_web_address_and_contacts_are_placeholders(self):
+        # The founder gave the QR address on 17 Dec 2026; test_brand_qr.py decodes every drawn code.
+        self.assertEqual(t2.QR_TARGET, "https://www.equine-sync.com")
         for s in strings(t2.COPY):
             with self.subTest(s):
                 self.assertNotRegex(s, r"@[a-z]|\(\d{3}\)|\d{3}[-.]\d{3}[-.]\d{4}")

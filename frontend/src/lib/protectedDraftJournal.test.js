@@ -521,6 +521,29 @@ test("known schema rejection permits a corrected private value without replaying
   await f.session.seal();
 });
 
+test("a save the server refused for what it names (404 recovery_denied) is not sent again with the next value", async () => {
+  // FD-27 (the lead on #1700, 17 Dec): a draft may not newly name a record the person lost. The refusal comes before
+  // anything is stored, so it is a known non-commit, as a schema refusal is: the next value goes as a new write.
+  const f = fixture(); await open(f.session);
+  f.api.put.mockRejectedValueOnce({ response: { status: 404, data: { detail: { code: "recovery_denied", message: "This service request is unavailable." } } } });
+  await f.session.write({ sourceText: "names a fenced request" }); await f.session.mirror();
+  const refused = f.api.put.mock.calls[0][1].write_id;
+  await f.session.write({ sourceText: "names another request" }); await f.session.synchronize();
+  expect(f.api.put.mock.calls[1][1].write_id).not.toBe(refused);
+  expect(f.session.conflicted).toBe(false);
+  expect(await decryptDraft(f.session.key, binding, f.server.snapshot)).toEqual({ sourceText: "names another request" });
+  await f.session.seal();
+});
+
+test("any other 404 on a save stays uncertain, so the same private write is sent again", async () => {
+  const f = fixture(); await open(f.session);
+  f.api.put.mockRejectedValueOnce({ response: { status: 404, data: { detail: "Not Found" } } });
+  await f.session.write({ sourceText: "first" }); await f.session.mirror();
+  await f.session.write({ sourceText: "second" }); await f.session.synchronize();
+  expect(f.api.put.mock.calls[1][1].write_id).toBe(f.api.put.mock.calls[0][1].write_id);
+  await f.session.seal();
+});
+
 test("completion review is opt-in and follows decrypt plus competing-branch checks", async () => {
  const f = fixture(); await open(f.session); await f.session.write({ sourceText: "completed input" }); await f.session.synchronize(); await f.session.complete();
  const explicit = new ProtectedDraftSession({ api: f.api, journal: f.journal }); const result = await explicit.open(descriptor, "user-a", "barn-a", { reviewCompletion: true });

@@ -13,6 +13,11 @@ environment?" without importing the application, so the restore preflight
 environment before anything boots against restored data. It reads switch
 names and boolean values only and never returns another value.
 
+One job can run with its switch off: `attio_barn_sync`, to take back what it
+sent, when ATTIO_API_KEY is set and the database says a barn was sent. An
+environment cannot show that, so it reads off here, startup logs a line of
+its own, and the preflight refuses on the key (PROVIDER_CREDENTIALS).
+
 Accountable roles are the existing ones in docs/STAGING_REHEARSAL_RUNBOOK.md
 section 1. No named person is assigned here.
 """
@@ -83,7 +88,8 @@ JOBS: Tuple[JobSpec, ...] = (
             "Trainer invoice schedules; separate default-off opt-in.", "Finance owner",
             (PAYMENT, OUTBOUND_MESSAGE, DATA_WRITE), "daily after a 35 min warm-up"),
     JobSpec("subscription_email_dispatcher", "_subscription_email_loop", "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER", True,
-            "Sends subscription emails queued by billing webhooks.", "Finance owner", (OUTBOUND_MESSAGE, DATA_WRITE),
+            "Sends subscription emails queued by billing webhooks, and the notice before a free period ends.",
+            "Finance owner", (OUTBOUND_MESSAGE, DATA_WRITE),
             "every SUBSCRIPTION_EMAIL_INTERVAL_SECONDS (default 900)",
             failure_signal="audit.job_pass row per pass; logger.exception on a failed iteration"),
     JobSpec("dunning_tick", "_dunning_loop", "DISABLE_DUNNING_TICK", True,
@@ -105,6 +111,11 @@ JOBS: Tuple[JobSpec, ...] = (
             "held as refund due for the trainer to confirm) only while TRAINING_FEATURES names packages and "
             "credit_expiry; with packages alone it only resends notices still owed; no-op without packages.",
             "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 10 min warm-up"),
+    JobSpec("estimate_expiry", "_estimate_expiry_loop", "DISABLE_ESTIMATE_EXPIRY", True,
+            "Records an event estimate shared for planning and left unanswered for 30 days as expired, and writes "
+            "one in-app notice to each family member who sent it and emails them once; no-op unless TRAINING_FEATURES "
+            "names events and FINANCE_FEATURES names estimate_review.", "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE),
+            "hourly after an 11 min warm-up"),
     JobSpec("calendar_link_expiry", "_calendar_link_expiry_loop", "DISABLE_CALENDAR_LINK_EXPIRY", True,
             "Removes calendar links unused for 12 months and queues an in-app notice for the supplier. "
             "Requires CALENDAR_LINK_RETENTION_ENABLED and continues after public imports are disabled.",
@@ -150,15 +161,23 @@ JOBS: Tuple[JobSpec, ...] = (
             "(FF-48-R005, consent draft 7.3).", "AI owner", (DATA_DELETE, DATA_WRITE), "hourly after a 9 min warm-up"),
     JobSpec("docusign_signed_copy_retry", "_docusign_signed_copy_retry_loop", "DISABLE_DOCUSIGN_SIGNED_COPY_RETRY",
             True,
-            "Checks a completed DocuSign agreement against DocuSign and keeps its signed copy and certificate when the "
-            "first check after completion could not finish; at most 50 a pass, five tries each, then staff are "
-            "flagged (FF-30-R006). No-op unless COMMS_FEATURES names docusign_signed_copies and "
-            "signature_webhook_gate.", "Communications owner", (DATA_WRITE, PROVIDER_CALL),
+            "Two passes. First, checks a completed DocuSign agreement against DocuSign and keeps its signed copy and "
+            "certificate when the first check after completion could not finish; at most 50 a pass, five tries each, "
+            "then staff are flagged (FF-30-R006); that pass is a no-op unless COMMS_FEATURES names "
+            "docusign_signed_copies and signature_webhook_gate. Second, whatever those switches, the guardian copies' "
+            "sweep (FF-30-R009): it finishes a void left unfinished, and checks again a signature or an open copy "
+            "checked while who is withheld couldn't be read, so none waits on another webhook; a no-op with none "
+            "waiting. DISABLE_DOCUSIGN_SIGNED_COPY_RETRY switches off both, the hourly guardian "
+            "sweep included (the sweep after each DocuSign webhook still runs).", "Communications owner",
+            (DATA_WRITE, PROVIDER_CALL),
             "hourly after a 13 min warm-up"),
     JobSpec("deletion_removal_retry", "_deletion_removal_retry_loop", "DISABLE_DELETION_REMOVAL_RETRY", True,
             "Finishes removing a deleted account's tack list, recurring orders and saved report settings, and "
             "revoking its Gmail connection, when the deletion's own step failed (FF-43-R002: the deletion preview "
-            "promises it). It also closes a deleted provider's licence checks the deletion could not (board #1708).",
+            "promises it). It also closes a deleted provider's licence checks the deletion could not (board #1708), "
+            "and clears a deleted person from an interest in a barn's opening linked to them meanwhile, from the "
+            "requests they made to a provider or a barn, withdrawing one still waiting, and their details, with a "
+            "child's, from the profile they filled in for their role.",
             "Identity owner", (DATA_DELETE, DATA_WRITE, PROVIDER_CALL), "hourly after an 11 min warm-up"),
     JobSpec("provider_credential_queue_notices", "_provider_credential_queue_notice_loop",
             "DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES", True,
@@ -192,6 +211,12 @@ JOBS: Tuple[JobSpec, ...] = (
             "Opted-in Gmail recurring checks: rechecks each connection, then lists new matching messages as "
             "candidates (metadata only, never imports); no-op unless HLC_FEATURES names inbox_gmail.",
             "Onboarding and imports owner", (DATA_WRITE, PROVIDER_CALL), "daily after a 40 min warm-up"),
+    JobSpec("attio_barn_sync", "_attio_barn_loop", "ENABLE_ATTIO_BARN_SYNC", False,
+            "Sends customer barns' account facts one way to Attio, the CRM, and takes them back when a barn closes or "
+            "its contact's account is deleted. With the switch off and ATTIO_API_KEY set it still runs if a barn was "
+            "ever sent, only to take back; remove the key to stop it.",
+            "Finance owner", (DATA_WRITE, PROVIDER_CALL), "hourly after a 17 min warm-up",
+            failure_signal="audit.job_pass row per pass with counts; readiness failure count by job name"),
     JobSpec("liveness_db_watchdog", "_liveness_db_watchdog_loop", "ENABLE_LIVENESS_DB_WATCHDOG", False,
             "Pings the database; /api/health/live fails once it has been unreachable for "
             "LIVENESS_DB_STUCK_SECONDS (default 300) so the platform restarts the instance (FF-44-R006).",
@@ -217,11 +242,14 @@ PROVIDER_CREDENTIALS: Tuple[Tuple[str, str], ...] = (
     ("TWILIO_API_KEY_SECRET", OUTBOUND_MESSAGE),
     ("FCM_SERVICE_ACCOUNT_FILE", OUTBOUND_MESSAGE),
     ("OPENAI_API_KEY", PROVIDER_CALL),
+    ("ANTHROPIC_API_KEY", PROVIDER_CALL),   # the in-app AI assistant (core/assistant/provider), with AI_FEATURES
     ("GOOGLE_INBOX_CLIENT_SECRET", PROVIDER_CALL),
+    ("ATTIO_API_KEY", PROVIDER_CALL),
 )
 
 
-# Read so that a job is never reported off when lifespan.py would start it.
+# Read so that a job is never reported off when its switch would start it in
+# lifespan.py (attio_barn_sync can also start without its switch: see above).
 # lifespan.py reads DISABLE_* switches without stripping whitespace (" true"
 # leaves the job on), so an off switch must match exactly; an opt-in or effect
 # switch counts as on when any reader would take it as true.
@@ -239,7 +267,7 @@ def job_enabled(job: JobSpec, env: Mapping[str, str]) -> bool:
 
 
 def effective_states(env: Mapping[str, str]) -> Dict[str, bool]:
-    """Job name (and effect switch name) -> would it be on with this env."""
+    """Job name (and effect switch name) -> would its switch turn it on with this env."""
     states = {job.name: job_enabled(job, env) for job in JOBS}
     states.update({name: _loosely_true(env.get(name)) for name, _ in EFFECT_SWITCHES})
     return states

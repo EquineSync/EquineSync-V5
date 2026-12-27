@@ -31,7 +31,7 @@ const serve = ({ links = true, lessons = [lesson("l1", "2099-01-02T10:00:00Z", {
     return Promise.resolve({ data: { records: blocks } });
   });
 const openSheet = async () => {
-  fireEvent.click((await screen.findAllByRole("button", { name: /Add (first )?block/ }))[0]);
+  fireEvent.click((await screen.findAllByRole("button", { name: /Add (First )?Block/ }))[0]);
   await screen.findByTestId("sheet");
 };
 
@@ -168,7 +168,7 @@ test("while an action is held, the row's status and archive buttons are off and 
     render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
     const archive = await screen.findByRole("button", { name: "Archive" });
     const reserved = screen.getByRole("button", { name: "Reserve" });
-    [archive, reserved, screen.getByRole("button", { name: "Maintenance" }), screen.getByRole("button", { name: /Lesson/ })]
+    [archive, reserved, screen.getByRole("button", { name: "Maintenance" }), screen.getByRole("button", { name: "Lesson" })]
       .forEach((button) => expect(button).toBeDisabled());
     fireEvent.click(archive);
     fireEvent.click(reserved);
@@ -328,4 +328,37 @@ test("a refresh that fails leaves the older board marked not current, with shari
   await waitFor(() => expect(screen.getByTestId("arena-publish")).toBeEnabled());
   expect(screen.getByTestId("arena-pause")).toBeEnabled();
   expect(screen.queryByTestId("arena-not-current")).toBeNull();
+});
+
+test("a manager moves a future linked booking through the row editor, with only its new arena", async () => {
+  serve({ blocks: [{ ...BLOCK, data: { ...BLOCK.data, status: "lesson", lesson_id: "l1", lesson_start: "2099-01-02T10:00:00Z" } }] });
+  mockExecute.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "b1" });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "Move to Another Arena" }));
+  const field = screen.getByLabelText("Destination arena");
+  const move = screen.getByRole("button", { name: "Move Booking" });
+  expect(move).toBeDisabled();
+  fireEvent.change(field, {target: {value: " indoor "}});
+  expect(move).toBeDisabled();
+  fireEvent.change(field, {target: {value: "  South  ring  "}});
+  fireEvent.click(move);
+  await waitFor(() => expect(mockExecute).toHaveBeenCalledWith("update", {target_id:"b1", data:{arena_name:"South ring"}}));
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(field).toBeInTheDocument();
+  fireEvent.click(move);
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Booking moved to South ring"));
+});
+
+test.each([
+  ["horse_owner", true, "2099-01-02T10:00:00Z", "lesson"],
+  ["barn_manager", false, "2099-01-02T10:00:00Z", "lesson"],
+  ["barn_manager", true, "2000-01-02T10:00:00Z", "lesson"],
+  ["barn_manager", true, "2099-01-02T10:00:00Z", "requested"],
+])("relocation eligibility for %s with links %s, start %s and status %s", async (role, links, start, status) => {
+  mockUser.role = role;
+  const data = {...BLOCK.data, lesson_id:"l1", lesson_start:start, status};
+  serve({links, blocks:[{id:"b1", data}], shared:[{id:"b1", ...data}]});
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await screen.findByTestId("arena-row-b1");
+  expect(screen.queryByRole("button", {name:"Move to Another Arena"})).toBeNull();
 });

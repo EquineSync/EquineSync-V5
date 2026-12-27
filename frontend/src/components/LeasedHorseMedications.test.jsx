@@ -76,7 +76,7 @@ test('a failed read says so and can be tried again',async()=>{
     return Promise.reject(err(404));
   });
   show();
-  fireEvent.click(await screen.findByRole('button',{name:'Try loading medications again'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Try Loading Medications Again'}));
   expect(await screen.findByTestId('lessee-medication-m1')).toBeInTheDocument();
 });
 
@@ -103,7 +103,7 @@ test('each horse is a heading over its two lists',async()=>{
   show();
   expect(await screen.findByRole('heading',{level:3,name:'Bella'})).toBeInTheDocument();
   expect(await screen.findByRole('heading',{level:4,name:'Medications'})).toBeInTheDocument();
-  expect(await screen.findByRole('heading',{level:4,name:'Medication and supplements given'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{level:4,name:'Doses Given'})).toBeInTheDocument();
 });
 
 // The lead's B12 ruling: a rider-role lessee asks for a care change from their leased horse's entry, with the same
@@ -122,8 +122,8 @@ test('a rider-role lessee whose lease grants care requests is offered Request a 
   const horse=await screen.findByTestId('leased-horse-h1');
   expect(await within(horse).findByRole('heading',{level:4,name:'Request a change'})).toBeInTheDocument();
   expect(within(horse).getByTestId('owner-change-request-lessee')).toHaveTextContent("You're asking as this horse's lessee.");
-  expect(within(horse).getByRole('heading',{level:4,name:'Change requests'})).toBeInTheDocument();
-  expect(screen.getByRole('heading',{level:2,name:'Medication for horses you lease'})).toBeInTheDocument();
+  expect(within(horse).getByRole('heading',{level:4,name:'Change Requests'})).toBeInTheDocument();
+  expect(screen.getByRole('heading',{level:2,name:'Leased Horse Medication'})).toBeInTheDocument();
   // Every reader here is a lessee: their list holds only their own requests, never a visibility change.
   expect(within(horse).getByTestId('owner-change-request-list-note')).toHaveTextContent('Care changes and services you asked for with Request a change.');
   expect(horse).toHaveAttribute('id','leased-horse-h1');   // where the requester's notices open
@@ -199,6 +199,6 @@ test('two leased horses each get their own Request a change and list, with headi
   lists.forEach((list,i)=>{
     const heading=document.getElementById(ids[i]);
     expect(list.contains(heading)).toBe(true);
-    expect(heading).toHaveTextContent('Change requests');
+    expect(heading).toHaveTextContent('Change Requests');
   });
 });

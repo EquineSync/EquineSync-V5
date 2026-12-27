@@ -36,6 +36,16 @@ EXPENSE_CORRECTIONS = "expense_corrections"  # FF-36-R005: who entered an expens
 # A platform administrator's free period (core/free_periods.py): the five admin routes exist only while it is on. A
 # row that carries an end is read with it whatever this says (the lead's answer on the design, change 1).
 FREE_PERIOD = "free_period"
+# PR G: the three trainer plans' new names ("Trainer", "Trainer Lessons 15", "Trainer Lessons 50"), wherever the app
+# names a plan (core/billing_provisioning.plan_name). Off, every plan is named as before. The Stripe products are
+# renamed by hand before it is switched on; nothing here calls Stripe.
+PLAN_NAMES = "plan_names"
+# FF-33-R007 PR 2 (Q13 on #1670): a failed payout tells the payee in the app and is listed on the admin Alerts tab
+# (core/payout_failure_notice.py). Off, payouts are recorded as before and nobody is told.
+PAYOUT_FAILURE_NOTICE = "payout_failure_notice"
+# FF-33-R004 PR 1 (Q10 on #1670): a provider invoice whose payee account changed since it was issued is refused at
+# checkout until it is reissued, as trainer agreements are (core/provider_payee.account_changed_since_issue).
+PAYEE_CONTINUITY = "payee_continuity"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

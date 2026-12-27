@@ -1,5 +1,5 @@
 // #1618 (lead's ruling, 9 Dec 2026): a provider on their own account with no paid plan can choose the Provider plan on
-// Membership. The locked cards on the provider dashboard and the Invoices page link here. One Provider plan
+// My Membership. The locked cards on the provider dashboard and the Invoices page link here. One Provider plan
 // (FD-2026-09-28-38): the catalog's service_provider_premium, bought through the same Checkout sign-up uses
 // (POST /subscriptions/checkout). The server keeps every billing rule, the trial included: an invited provider has
 // none, and the page is not told which applies, so nothing here promises a trial or a charge today. Stripe's
@@ -14,10 +14,10 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { SERVICE_PROVIDER_ROLES } from "../lib/roleLanding";
 import { isNativeShell, STORE_BILLING_UNAVAILABLE_NOTE } from "../lib/nativeShell";
 import { storeBillingAvailable } from "../native/storeBilling";
-import { checkoutableCycles, formatCents, priceCentsForCycle, CYCLE_SENTENCE, CYCLE_SUFFIX } from "../lib/subscriptionBilling";
+import { checkoutableCycles, formatCents, priceCentsForCycle, CYCLE_BUTTON, CYCLE_SUFFIX } from "../lib/subscriptionBilling";
 
 export const PROVIDER_PLAN = "service_provider_premium";
-// Where a provider chooses the Provider plan (the sidebar's "Membership").
+// Where a provider chooses the Provider plan (the sidebar's "My Membership").
 export const PROVIDER_PLAN_PATH = "/billing/subscription";
 
 // Lead's ruling of 9 Dec 2026: no screen offers a web plan purchase that POST /subscriptions/checkout would refuse
@@ -28,7 +28,7 @@ export const checkoutOpen = (me) => me?.checkout_open === true;
 
 const CheckoutScope = createContext(null);
 
-// Whether Membership has something for a provider's locked card to lead to: the Provider plan's offer (the same rule
+// Whether My Membership has something for a provider's locked card to lead to: the Provider plan's offer (the same rule
 // that page uses) or the payment of a plan chosen at sign-up, which that page shows on its own card.
 export const membershipOffersPlan = (user, me) =>
   Boolean(me?.account?.plan_awaiting_payment) || providerPlanOffered({ user, me, ownOnly: true });
@@ -49,7 +49,7 @@ export function ProviderCheckoutScope({ children }) {
       .catch(() => {});   // unread: it stays closed
   }, [wanted, native, capture, requestConfig]);
   const want = useCallback(() => setWanted(true), []);
-  // Inside the app Membership sells through the store's own sheet, and only in a build that has a store key; a build
+  // Inside the app My Membership sells through the store's own sheet, and only in a build that has a store key; a build
   // without one shows that in-app subscriptions are not available, so no card sends anyone there.
   const open = native ? storeBillingAvailable() : (checkoutOpen(me) && membershipOffersPlan(user, me));
   const value = useMemo(() => ({ open, want }), [open, want]);
@@ -70,7 +70,7 @@ export function ProviderPlanLink({ testid, lead }) {
       {lead ? <span data-testid={`${testid}-lead`}> {lead}</span> : null}
       <div>
         <Link to={PROVIDER_PLAN_PATH} data-testid={testid} className="mt-2 inline-block underline underline-offset-4 text-equine-ink">
-          Choose the Provider plan on Membership
+          Choose the Provider plan on My Membership
         </Link>
       </div>
     </>
@@ -123,20 +123,20 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
     // Checkout refuses an account awaiting review, and the plan list is refused to it, so no button is offered and
     // the unread list is not called a failure.
     body = (
-      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-after-review">
+      <p className="mt-2 text-sm text-equine-inkMuted" data-testid="subscription-provider-plan-after-review">
         You can choose the {name} plan once your account has been approved.
       </p>
     );
   } else if (!plan && plansUnread) {
     body = (
-      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-unread">
+      <p className="mt-2 text-sm text-equine-inkMuted" data-testid="subscription-provider-plan-unread">
         The Provider plan could not be loaded. Refresh to try again.
       </p>
     );
   } else if (nativeShell && !storeBilling) {
     // The app without store billing: the same note the plan grid gives, never a button that can only refuse.
     body = (
-      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-store-unavailable">
+      <p className="mt-2 text-sm text-equine-inkMuted" data-testid="subscription-provider-plan-store-unavailable">
         {STORE_BILLING_UNAVAILABLE_NOTE}
       </p>
     );
@@ -148,7 +148,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
         onClick={() => onPay(PROVIDER_PLAN, "monthly")}
         disabled={Boolean(busyAction)}
         data-testid="subscription-provider-plan-store-btn"
-        className="mt-4 px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+        className="mt-4 px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
       >
         {busyAction === `store:${PROVIDER_PLAN}` ? "Opening…" : `Choose ${name}`} <ArrowRight className="w-3.5 h-3.5" />
       </button>
@@ -156,7 +156,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
   } else if (cycles.length > 0) {
     body = (
       <>
-        <p className="mt-2 text-[13.5px] text-equine-inkMuted leading-relaxed">
+        <p className="mt-2 text-[15px] text-equine-inkMuted leading-relaxed">
           Choosing it starts a Stripe Checkout. Checkout shows what you pay today before you confirm.
         </p>
         <div className="mt-4 space-y-3" data-testid="subscription-provider-plan-cycles">
@@ -170,19 +170,19 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
                   disabled={Boolean(busyAction)}
                   data-testid={`subscription-provider-plan-btn-${cycle}`}
                   aria-describedby={`${describedBy}-price-${cycle} ${describedBy}-terms-${cycle}`}
-                  className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+                  className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
                 >
-                  {busyAction === `checkout:${PROVIDER_PLAN}:${cycle}` ? "Opening…" : `Continue to ${CYCLE_SENTENCE[cycle]} payment`}
+                  {busyAction === `checkout:${PROVIDER_PLAN}:${cycle}` ? "Opening…" : `Continue to ${CYCLE_BUTTON[cycle]} Payment`}
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
                 {price != null && (
-                  <span id={`${describedBy}-price-${cycle}`} className="text-[13px] text-equine-inkMuted" data-testid={`subscription-provider-plan-price-${cycle}`}>
+                  <span id={`${describedBy}-price-${cycle}`} className="text-sm text-equine-inkMuted" data-testid={`subscription-provider-plan-price-${cycle}`}>
                     {formatCents(price)} {CYCLE_SUFFIX[cycle]}
                   </span>
                 )}
                 {/* Terms 4.8 (#1594): beside each button, before it is pressed. */}
                 <PurchaseTerms cycle={cycle} here id={`${describedBy}-terms-${cycle}`} testid={`subscription-provider-plan-terms-${cycle}`}
-                  className="basis-full text-[12.5px] text-equine-inkMuted leading-relaxed" linkClassName="underline text-equine-ink" />
+                  className="basis-full text-sm text-equine-inkMuted leading-relaxed" linkClassName="underline text-equine-ink" />
               </div>
             );
           })}
@@ -191,7 +191,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
     );
   } else {
     body = (
-      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-unavailable">
+      <p className="mt-2 text-sm text-equine-inkMuted" data-testid="subscription-provider-plan-unavailable">
         This plan can&apos;t be paid for online yet. Contact EquineSync support and we&apos;ll set it up.
       </p>
     );

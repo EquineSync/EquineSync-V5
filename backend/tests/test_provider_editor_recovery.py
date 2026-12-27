@@ -40,7 +40,9 @@ def test_provider_document_original_bytes_and_cross_barn_owner_receipt(monkeypat
         assert (await c.delete(path)).status_code==409
         await db.horse_provider_assignments.update_one({'id':'grant'},{'$set':{'status':'revoked'}})
         assert (await c.get('/api/service-provider/documents/'+docid+'/download')).status_code==404
-        assert (await c.get('/api/recovery-drafts/'+opened['draft_id'])).status_code in {403,404}
+        # Add forms PR 4: the revoked horse no longer locks the editor's draft (asked only of a new name); the document
+        # itself stays unreadable to the provider, as above.
+        assert (await c.get('/api/recovery-drafts/'+opened['draft_id'])).status_code==200
         actor.update(id='owner',role='horse_owner',barn_id='horse-barn')
         assert (await c.get('/api/horses/horse/provider-documents/'+docid+'/download')).content==b'%PDF private original file'
     scenario(run)

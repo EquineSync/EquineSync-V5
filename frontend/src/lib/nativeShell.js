@@ -1,6 +1,6 @@
 // FD-2026-09-11-02 — the Capacitor shell is the single shipping app.
 // These helpers let the web app know when it is running inside that shell
-// so it can register push, report native crashes, and sell subscriptions
+// so it can register push, label its error reports, and sell subscriptions
 // through store billing (FD-2026-09-11-03: RevenueCat on both platforms,
 // see native/storeBilling.js). They read the Capacitor bridge the shell
 // injects and are safe in a plain browser.

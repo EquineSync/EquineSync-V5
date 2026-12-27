@@ -9,7 +9,7 @@ import { api } from "../lib/api";
 // arrived after that stays unread, and the list read again below shows it.
 export const MARKED = "Everything in Unread when this list was loaded is now marked as read.";
 export const NOT_MARKED = "Messages couldn't be marked as read. Try again.";
-export const UNAVAILABLE = "Unread messages aren't available now. Open All messages from the menu.";
+export const UNAVAILABLE = "Unread messages aren't available now. Open All Messages from the menu.";
 export const NOT_HERE = "Messages can't be marked as read from this account here.";
 
 // `show`: whether the list has something to mark; the button is drawn only then (and only with `asOf`, when that list was
@@ -58,14 +58,14 @@ export default function MarkAllRead({ request, show, asOf, onMarked, focusAfter,
       {offered && (
         <button type="button" onClick={mark} aria-disabled={state === "busy" ? "true" : undefined}
           onFocus={() => { focused.current = true; }} onBlur={() => { focused.current = false; }}
-          className="btn-secondary min-h-[44px] text-[12px] !py-1.5 !px-3 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed">
+          className="btn-secondary min-h-[44px] text-sm !py-1.5 !px-3 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed">
           {state === "busy" ? "Marking as read…" : "Mark all as read"}
         </button>
       )}
       {/* Always on the page, so what is written into it is announced. */}
-      <p role="status" className="text-[13px] text-equine-ink mt-2 empty:mt-0">{state === "marked" ? MARKED : ""}</p>
+      <p role="status" className="text-sm text-equine-ink mt-2 empty:mt-0">{state === "marked" ? MARKED : ""}</p>
       {["failed", "unavailable", "not_here"].includes(state) && (
-        <p role="alert" className="text-[13px] text-equine-ink mt-2">
+        <p role="alert" className="text-sm text-equine-ink mt-2">
           {{ failed: NOT_MARKED, unavailable: UNAVAILABLE, not_here: NOT_HERE }[state]}
         </p>
       )}

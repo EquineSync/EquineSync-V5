@@ -111,7 +111,7 @@ function Pieces({ data, riderId, base, staff, config, onExpiry }) {
         </li>)}</ul>
       </fieldset>
       <button className="btn-secondary mt-4" type="button" disabled={selected.length !== 2 || submitted !== null}
-        onClick={() => setSubmitted([...selected])}>Compare selected records</button>
+        onClick={() => setSubmitted([...selected])}>Compare Selected Records</button>
     </>}
     {submitted && <RiderEvidenceRead path={base + "/history/compare"} pick={pick} config={compareConfig} onExpiry={onExpiry}
       label="Comparison">{answer => <Comparison data={answer} recordNames={recordNames} />}</RiderEvidenceRead>}
@@ -122,7 +122,7 @@ export default function RiderHistory({ riderId, base, staff, config, onExpiry })
   const pick = useCallback(data => data?.rider_id === riderId && Array.isArray(data.pieces) &&
     data.pieces.every(isPiece) && textList(data.gaps) && isText(data.note) ? data : null, [riderId]);
   return <Card>
-    <h2 className="font-display text-2xl">Recorded history</h2>
+    <h2 className="font-display text-2xl">Recorded History</h2>
     <RiderEvidenceRead path={base + "/history"} pick={pick} config={config} onExpiry={onExpiry} label="Rider history">
       {data => <Pieces {...{ data, riderId, base, staff, config, onExpiry }} />}
     </RiderEvidenceRead>

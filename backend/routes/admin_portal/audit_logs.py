@@ -139,6 +139,9 @@ def register(router, ctx) -> None:
             return {"kind": "barn", "admin_ref": resource_id}
         if resource_type == "user":
             return {"kind": "user", "admin_ref": resource_id}
+        # A payout hold or review names our own record, not the Stripe account; the label says which kind.
+        if resource_type in ("individual_payout_account", "practice_payout_account"):
+            return {"kind": resource_type.replace("_", " "), "admin_ref": None}
         # Unknown / Stripe-sensitive types → don't surface resource_id.
         return None
 

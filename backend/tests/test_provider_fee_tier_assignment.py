@@ -35,6 +35,7 @@ from typing import Any, Dict, List
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from idempotency_test_support import auto_keyed  # noqa: E402
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
@@ -62,7 +63,13 @@ def _acknowledging_audit_store(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
-    return all(doc.get(k) == v for k, v in (query or {}).items())
+    def holds(value, expected):
+        if isinstance(expected, dict) and set(expected) == {"$exists"}:  # the action runner's fenced write
+            return (value is not None) == expected["$exists"]
+        if isinstance(expected, dict) and set(expected) == {"$not"}:  # as MongoDB: a missing field matches
+            return value is None or not value >= expected["$not"]["$gte"]
+        return value == expected
+    return all(holds(doc.get(k), v) for k, v in (query or {}).items())
 
 
 def _project(doc: Dict[str, Any], projection) -> Dict[str, Any]:
@@ -108,7 +115,7 @@ def _client(user: Dict[str, Any], db: _FakeDB):
 
     app = FastAPI()
     app.include_router(build_admin_router(db=db, get_current_user=get_current_user), prefix="/api")
-    return TestClient(app)
+    return auto_keyed(TestClient(app))
 
 
 def _billing_admin(**over):

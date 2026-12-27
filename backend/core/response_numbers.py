@@ -8,9 +8,10 @@ holds that.
 
 Ordinary responses aren't walked: the normal encode runs first, and only the out-of-range error falls back. The number
 reads as null, as a missing value does, so a screen shows a money field the way it shows one that was never set: blank, or
-$0 where lib/api.js money() formats it. One warning names the route, never a value, so the row can be found. Any other
-encoding failure, such as a circular reference, still fails as it did. Strict encoders of their own (editor_commands
-version) aren't covered: they compare stored values, and a value that can't be written can't be versioned.
+$0.00 where lib/api.js money() formats it. One warning names the route, never a value, so the row can be found. Any
+other encoding failure, such as a circular reference, still fails as it did. Strict encoders of their own
+(editor_commands version) aren't covered: they compare stored values, and a value that can't be written can't be
+versioned.
 """
 from __future__ import annotations
 

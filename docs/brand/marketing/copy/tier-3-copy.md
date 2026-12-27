@@ -23,7 +23,7 @@ Nothing here is laid out yet. The builder reads this file once it is approved, a
   - Never "certified", "guarantee", "HIPAA", "secure", "compliant", "verified", "licensed", "vetted" or "qualified".
   - No claims about providers' credentials, no health-data claims, and no founder's-story content.
   - No prices, trial lengths or discounts. Pieces point to www.equine-sync.com, or to /#pricing where pricing is mentioned.
-  - Placeholders, never invented values: `[QR code: address to come]`, `[Class name]`, `[Show name]`, `[Booth number]`, `[Dates]`.
+  - Placeholders, never invented values: `[Class name]`, `[Show name]`, `[Booth number]`, `[Dates]`.
 - **Read at a distance:**
   - **Large pieces** (stand, rail banners, decals) carry few words: the logo, the tagline, the web address and at most one line.
   - **Clothing and gear** carry the logo and the tagline only.
@@ -42,7 +42,7 @@ Web address: **www.equine-sync.com**. Tagline: **Every Horse. Every Task. In Syn
   - One shared record for owners, barns, trainers, vets and farriers
   - Works in the barn aisle, even with no signal
   - The horse's care history goes with it when it moves barns or changes hands
-- **At the foot:** the stacked lockup, www.equine-sync.com and `[QR code: address to come]`
+- **At the foot:** the stacked lockup, www.equine-sync.com and QR code to https://www.equine-sync.com
 - Note (not printed): proof before order.
 
 ### 1b. Table cover (front panel)
@@ -78,13 +78,13 @@ Web address: **www.equine-sync.com**. Tagline: **Every Horse. Every Task. In Syn
   - Works in the barn aisle, even with no signal
   - The horse's care history goes with it when it moves barns or changes hands
 - **Call to action:** See it at www.equine-sync.com
-- **Footer:** the horizontal lockup, the tagline and `[QR code: address to come]`
+- **Footer:** the horizontal lockup, the tagline and QR code to https://www.equine-sync.com
 
 ### 3b. Half page
 - **Headline:** One record for the whole barn.
 - **Line:** Owners, barns, trainers, vets and farriers work from one shared record of what was planned, what was done and what changed.
 - **Call to action:** See it at www.equine-sync.com
-- **Footer:** the horizontal lockup and `[QR code: address to come]`
+- **Footer:** the horizontal lockup and QR code to https://www.equine-sync.com
 
 ### 3c. Quarter page
 - **Headline:** Written once in the barn.

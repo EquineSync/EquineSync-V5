@@ -142,19 +142,31 @@ def test_stead_note_records_supersession_until_an_accession_exists():
     assert "docs/STEAD_DECISION_NOTE.md" in fd04
 
 
-def test_repository_holds_no_stead_component():
-    """Stead lives only where FD-2026-09-20-29 authorizes it: the policy
-    helper, the component directory (accessioned by exact bytes under
-    docs/stead/), the two approved surface cards and the two pages that mount
-    them, their tests, and the records. Any other file naming Stead, in
-    particular any page on a denied surface, fails this test. The denylist
-    tests themselves are frontend/src/lib/steadPolicy.test.js and the
-    component tests beside it."""
+# The in-app AI assistant's own files (FD-2026-12-18-01, 18 Dec 2026): the only
+# new places that may name Stead. A path is the assistant's when it is one of
+# these files or sits under one of these directories; any other file naming
+# Stead must be listed by path, with its reason, in the test below.
+ASSISTANT_STEAD_FILES = frozenset({
+    "backend/routes/assistant_chat.py",
+    "frontend/src/pages/AskStead.jsx", "frontend/src/pages/AskStead.test.jsx",
+})
+ASSISTANT_STEAD_DIRS = ("backend/core/assistant/", "frontend/src/components/assistant/")
+ASSISTANT_STEAD_TESTS = "backend/tests/test_assistant_"
+
+
+def _assistant_file(rel: str) -> bool:
+    if rel in ASSISTANT_STEAD_FILES or rel.startswith(ASSISTANT_STEAD_DIRS):
+        return True
+    return rel.startswith(ASSISTANT_STEAD_TESTS) and rel.endswith(".py") and "/" not in rel[len(ASSISTANT_STEAD_TESTS):]
+
+
+def _files_naming_stead(root: Path) -> list:
+    """Every source or docs file under ``root`` with a line naming Stead."""
     hits = []
     # Source and docs only: CI logs and build outputs in the working tree
     # (collection logs list this test file's own name) are not the product.
-    roots = [ROOT / "backend", ROOT / "frontend" / "src", ROOT / "docs", ROOT / "scripts"]
-    candidates = [p for root in roots if root.exists() for p in root.rglob("*")] + list(ROOT.glob("*.md"))
+    roots = [root / "backend", root / "frontend" / "src", root / "docs", root / "scripts"]
+    candidates = [p for r in roots if r.exists() for p in r.rglob("*")] + list(root.glob("*.md"))
     ordinary = ("instead", "steady", "steadi", "homestead", "steadfast", "bedstead",
                 # references to the note, the script, and this test by name
                 "stead_decision_note", "stead_accession", "register_and_stead", "stead_options_note")
@@ -170,9 +182,44 @@ def test_repository_holds_no_stead_component():
         for line in text.splitlines():
             lowered = line.lower()
             if "stead" in lowered and not any(w in lowered for w in ordinary):
-                hits.append(path.relative_to(ROOT).as_posix())
+                hits.append(path.relative_to(root).as_posix())
                 break
+    return hits
+
+
+def test_stead_scan_admits_only_the_assistants_own_files(tmp_path):
+    """FD-2026-12-18-01 lets the in-app AI assistant's own files name Stead.
+    Every other file that names it, on any surface, still fails the scan:
+    a near-miss directory, the drafts route, the menu list, a payment page."""
+    assistant = ["backend/core/assistant/tools.py", "backend/routes/assistant_chat.py",
+                 "backend/tests/test_assistant_chat.py", "frontend/src/components/assistant/AssistantPanel.jsx",
+                 "frontend/src/pages/AskStead.jsx", "frontend/src/pages/AskStead.test.jsx"]
+    others = ["backend/routes/ai_assistant.py", "backend/tests/test_assistant_chat/helpers.py",
+              "backend/tests/test_assistant_notes.md",
+              "frontend/src/components/assistants/Panel.jsx", "frontend/src/lib/roleNavigation.js",
+              "frontend/src/pages/AskSteadAdmin.jsx", "frontend/src/pages/Billing.jsx"]
+    for rel in assistant + others:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('const label = "Ask Stead";\n', encoding="utf-8")
+    found = _files_naming_stead(tmp_path)
+    assert sorted(found) == sorted(assistant + others)
+    assert sorted(rel for rel in found if not _assistant_file(rel)) == sorted(others)
+
+
+def test_repository_holds_no_stead_component():
+    """Stead lives only where FD-2026-09-20-29 and FD-2026-12-18-01 authorize
+    it: the policy helper, the component directory (accessioned by exact bytes
+    under docs/stead/), the two approved surface cards and the two pages that
+    mount them, the launch wave, the brand marketing scripts, their tests, the
+    records, and the in-app AI assistant's own files (``_assistant_file``).
+    Any other file naming Stead, in particular any page on a denied surface,
+    fails this test. The denylist tests themselves are
+    frontend/src/lib/steadPolicy.test.js and the component tests beside it."""
+    hits = [rel for rel in _files_naming_stead(ROOT) if not _assistant_file(rel)]
     allowed = {"docs/STEAD_DECISION_NOTE.md", "docs/FOUNDER_DECISIONS_2026-09-09.md",
+               # the AI assistant decision (FD-2026-12-18-01)
+               "docs/FOUNDER_DECISIONS_2026-12-18.md",
                "docs/FOUNDER_DECISIONS_2026-09-20.md", "docs/FOUNDER_DIRECTIVE_QUEUE.md",
                "docs/G1_COMPLETION_PLAN.md", "docs/STEAD_OPTIONS_NOTE_2026-09-20.md",
                "docs/GATE_CLOSE_DATES_PROPOSAL_2026-09-20.md",

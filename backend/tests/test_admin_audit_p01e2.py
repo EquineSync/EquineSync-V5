@@ -71,7 +71,7 @@ def _table():
 # ---------------------------------------------------------------------------
 # AE-1: the policy module against the approved table.
 
-def test_ae1_the_approved_reads_and_the_webhook_note_have_their_class_and_no_other_approved_route_has_changed():
+def test_ae1_the_approved_reads_and_the_implemented_actions_have_their_class_and_no_other_approved_route_has_changed():
     table = _table()
     assert len(table) == 77
     reads = {k for k, r in table.items() if r["approved_audit_class"] == "FAIL_CLOSED_READ"}
@@ -103,13 +103,51 @@ def test_ae1_the_approved_reads_and_the_webhook_note_have_their_class_and_no_oth
     assert ap._G1E_ROUTINE_READS == G1E_ROUTINE and ap.ROUTINE_ACCESS_ROWS == routine | G1E_ROUTINE
     for k in routine | G1E_ROUTINE:
         assert ap.classify(*k) == "routine_read", k
-    # Implemented (G2): the first approved action, with the table's own subtype.
-    note = ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note")
-    assert ap._D08A_ACTION_SUBTYPE == {note: table[note]["action_subtype"]}
-    assert ap.classify(*note) == "fail_closed_action:administrative_mutation"
-    # Not implemented yet: the other 28 approved fail-closed actions keep P01-E's class and behaviour.
-    waiting = actions - {note}
-    assert len(waiting) == 28 and waiting <= ap.UNRESOLVED
+    # Implemented, each with the table's own subtype: the webhook-event note (G2), and the three fee
+    # assignments, the two payout-account actions, the payout backfill and the two resyncs (G3),
+    # the three support ticket writes with their editor commands (G4), the facility edit and
+    # re-enable with their editor commands (G5), the user reactivate with its editor command (G6), and the
+    # private-recovery key rewrap (G7).
+    done = {("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"): "administrative_mutation",
+            ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"): "financial_configuration",
+            ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"): "financial_configuration",
+            ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"): "financial_configuration",
+            ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"): "administrative_mutation",
+            ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"): "eligibility_override",
+            ("POST", "/api/admin/billing/payouts/backfill"): "financial_reconciliation",
+            ("POST", "/api/admin/billing/resync"): "financial_reconciliation",
+            ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"): "financial_reconciliation",
+            **{("POST", prefix + name): "administrative_mutation" for name in ("status", "assign", "notes")
+               for prefix in ("/api/admin/portal/support/{ticket_ref}/", "/api/editor-commands/admin_support_editor/")},
+            ("PATCH", "/api/admin/portal/facilities/{barn_id}"): "administrative_mutation",
+            ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"): "access_change",
+            ("POST", "/api/editor-commands/admin_facility_editor/edit"): "administrative_mutation",
+            ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"): "access_change",
+            ("POST", "/api/admin/portal/users/{user_id}/reactivate"): "access_change",
+            ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"): "access_change",
+            ("POST", "/api/admin/retention/recovery/rewrap"): "cryptographic_custody"}
+    # Classed after the table by decision 3 of the 17 Dec 2026 admin plan, with a subtype from the table's own
+    # vocabulary: the table has no row for them, and the matrix records each one's class.
+    decided_later = {("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"): "financial_reconciliation"}
+    assert not (set(decided_later) & set(table))
+    assert set(decided_later.values()) <= {t["action_subtype"] for t in table.values()}
+    assert ap._D08A_ACTION_SUBTYPE == {**done, **decided_later}
+    assert done == {k: table[k]["action_subtype"] for k in done}
+    with (ROOT / "docs" / "admin_portal" / "APG-01_PERMISSION_MATRIX_D02_D05.csv").open(
+            encoding="utf-8-sig", newline="") as fh:
+        cells = {(r["method"], r["path"]): r["d08_audit_class"] for r in csv.DictReader(fh)}
+    for k, subtype in decided_later.items():
+        assert cells[k] == (f"FAIL_CLOSED_ACTION ({subtype}; decision 3, 17 Dec 2026; added after the D-08a table)"), k
+        assert k not in ap.UNRESOLVED, k
+    for k, subtype in {**done, **decided_later}.items():
+        assert ap.classify(*k) == f"fail_closed_action:{subtype}", k
+    # Retired since the table was approved: no handler, so the policy names no class for it.
+    retired = {("POST", "/api/seed")}
+    assert retired <= actions and not (retired & ap.ALL_CLASSIFIED)
+    # Not implemented yet: the other 6 approved fail-closed actions keep P01-E's class and behaviour
+    # (7 until G7 moved the rewrap).
+    waiting = actions - set(done) - retired
+    assert len(waiting) == 6 and waiting <= ap.UNRESOLVED
     for k in waiting:
         assert ap.classify(*k) == "unresolved", k
     # P01-E's own classes are untouched and the sets stay disjoint.

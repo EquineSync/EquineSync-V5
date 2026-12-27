@@ -32,7 +32,7 @@ gate = _load("ci_known_failure_gate", "backend/tests/ci_known_failure_gate.py")
 
 
 # The workflow runs this many shards (.github/workflows/ci.yml); a test below keeps the two in step.
-SHARDS = 6
+SHARDS = 8
 
 
 # ── the split ────────────────────────────────────────────────────────────

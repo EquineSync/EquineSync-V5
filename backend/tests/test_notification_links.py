@@ -27,10 +27,10 @@ def test_community_help_notifications_open_the_community_help_page_for_everyone(
 
 def test_task_and_missed_care_notifications_open_today_for_staff_and_the_horse_for_an_owner():
     feed = _n("task.completed", category="feed", subject_horse_ids=["h-1"])
-    assert link_for(feed, MANAGER) == ("/today", "Open Today")
+    assert link_for(feed, MANAGER) == ("/today", "Open Today's Tasks")
     assert link_for(feed, OWNER) == ("/owner/horses/h-1", "Open horse")
     assert link_for(_n("care.missed", subject_horse_ids=["h-1", "h-2"]), OWNER) == ("/owner-portal", "Open owner portal")
-    assert link_for(_n("care.missed"), MANAGER) == ("/today", "Open Today")
+    assert link_for(_n("care.missed"), MANAGER) == ("/today", "Open Today's Tasks")
 
 
 def test_the_other_event_families_land_on_their_pages_and_unknown_ones_get_no_link():

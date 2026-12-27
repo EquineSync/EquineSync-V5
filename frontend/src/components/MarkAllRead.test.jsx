@@ -69,7 +69,7 @@ test("Unread no longer offered (404) says so, never that it failed", async () =>
   api.post.mockRejectedValue({ response: { status: 404 } });
   render(<Page />);
   fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Unread messages aren't available now. Open All messages from the menu.");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Unread messages aren't available now. Open All Messages from the menu.");
 });
 
 test("with nothing to mark there is no button, but what was said stays on the page", async () => {

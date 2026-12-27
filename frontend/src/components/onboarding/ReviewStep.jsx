@@ -59,13 +59,13 @@ const ReviewStep = ({ requestConfig }) => {
 
   return (
     <div data-testid="step-review">
-      <p className="text-equine-inkMuted text-[14px] mb-5">
+      <p className="text-equine-inkMuted text-[15px] mb-5">
         Final review before launching daily operations. You can continue adding records anytime from each module.
       </p>
       <div className="mb-5">
         <div className="label-eyebrow mb-1">Barn</div>
         <div className="font-display text-2xl text-equine-ivory">{data.barn.name || "Unnamed barn"}</div>
-        <div className="text-[13px] text-equine-inkMuted mt-0.5">
+        <div className="text-sm text-equine-inkMuted mt-0.5">
           {data.barn.facility_type} · {data.barn.address || "—"} · {data.barn.timezone_stored === false ? "Time zone not set" : data.barn.timezone}
         </div>
       </div>
@@ -74,13 +74,13 @@ const ReviewStep = ({ requestConfig }) => {
           <div key={s.label} className="rounded-xl bg-equine-soft border border-equine-graphite/40 p-4">
             <div className="label-eyebrow">{s.label}</div>
             <div className="font-display text-3xl text-equine-ivory mt-1">{s.value}</div>
-            <div className="text-[11.5px] text-equine-inkMuted mt-0.5">{s.hint}</div>
+            <div className="text-sm text-equine-inkMuted mt-0.5">{s.hint}</div>
           </div>
         ))}
       </div>
       <div className="mt-6 p-4 rounded-xl bg-equine-steel/15 border border-equine-steel/40">
-        <div className="text-equine-ivory text-[14px] font-medium mb-1">Review your saved setup.</div>
-        <div className="text-[12.5px] text-equine-inkMuted">
+        <div className="text-equine-ivory text-[15px] font-medium mb-1">Review your saved setup.</div>
+        <div className="text-sm text-equine-inkMuted">
           These counts describe saved records. Private drafts and unresolved actions are not included. Use the setup readiness checks above before launching; saving a draft does not complete setup.
         </div>
       </div>

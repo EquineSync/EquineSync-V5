@@ -92,8 +92,8 @@ test("FF-17-R007 personal duties, approvals and ride time are separate from the 
   answers[base + "/itinerary"] = { ...itinerary, group: { ...itinerary.group, trips: [
     { ...itinerary.group.trips[0], my_horses: [{ horse_name: "Private horse", order: 3 }] }] } };
   open("itinerary", false);
-  const mine = await screen.findByRole("region", { name: "Your itinerary" });
-  const group = screen.getByRole("region", { name: "Group itinerary" });
+  const mine = await screen.findByRole("region", { name: "Your Itinerary" });
+  const group = screen.getByRole("region", { name: "Group Itinerary" });
   expect(within(group).queryByText(/Group bus/)).not.toBeNull();
   expect(within(group).queryByText(/Casey|Put away boots|Drafted by guardian|Private horse/i)).toBeNull();
   expect(within(mine).queryByText(/Put away boots/)).not.toBeNull();
@@ -160,16 +160,16 @@ test("FF-17-R004 a failed trip write keeps the request ID for an explicit retry"
 test("FF-17-R007 an expired sign-in on acknowledgment clears the entire personal and group itinerary", async () => {
   api.post.mockRejectedValue({ response: { status: 401 } });
   open("itinerary", false);
-  const mine = await screen.findByRole("region", { name: "Your itinerary" });
-  const group = screen.getByRole("region", { name: "Group itinerary" });
+  const mine = await screen.findByRole("region", { name: "Your Itinerary" });
+  const group = screen.getByRole("region", { name: "Group Itinerary" });
   expect(within(group).queryByText(/Group bus/)).not.toBeNull();
   for (const pattern of [/Casey/, /Put away boots/, /Drafted by guardian/i, /09:10/, /North/, /Sheet 4/]) {
     expect(within(mine).queryAllByText(pattern).length).toBeGreaterThan(0);
   }
   fireEvent.click(screen.getByRole("button", { name: "Acknowledge itinerary" }));
   await waitFor(() => expect(screen.queryByRole("link", { name: "Sign in again" })?.getAttribute("href")).toBe("/login"));
-  expect(screen.queryByRole("region", { name: "Your itinerary" })).toBeNull();
-  expect(screen.queryByRole("region", { name: "Group itinerary" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Your Itinerary" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Group Itinerary" })).toBeNull();
   expect(screen.queryAllByText(/Casey|Put away boots|Group bus|Harvest Show|09:10|North|Sheet 4|Drafted by guardian/i)).toHaveLength(0);
 });
 
@@ -387,9 +387,9 @@ test("FF-17-R007 planned loading order and current acknowledgment stay within th
     ...itinerary.location_sharing, consented: true, can_consent: true }, personal: { ...itinerary.personal,
     trips: [{ label: "My bus", direction: "to_event", my_horses: [{ horse_name: "Raven", order: 2 }] }] } };
   open("itinerary", false);
-  const personal = await screen.findByRole("region", { name: "Your itinerary" });
+  const personal = await screen.findByRole("region", { name: "Your Itinerary" });
   expect(within(personal).queryByText(/Planned loading order 2.*Raven/)).not.toBeNull();
-  expect(within(screen.getByRole("region", { name: "Group itinerary" })).queryByText(/My bus|Raven/)).toBeNull();
+  expect(within(screen.getByRole("region", { name: "Group Itinerary" })).queryByText(/My bus|Raven/)).toBeNull();
   expect(screen.queryByText(/you have acknowledged this version/i)).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Acknowledge itinerary" })).toBeNull();
   expect(screen.queryByText(/Location consent · Given/i)).not.toBeNull();
@@ -445,9 +445,9 @@ test.each([true, false])("FF-17-R004 empty transport and stabling scope the mess
 
 test("FF-17-R007 the empty personal itinerary only describes the family's horses while the group trip remains visible", async () => {
   open("itinerary", false);
-  const mine = within(await screen.findByRole("region", { name: "Your itinerary" }));
+  const mine = within(await screen.findByRole("region", { name: "Your Itinerary" }));
   expect(mine.queryByText("No trips are planned for your horses.")).not.toBeNull();
-  expect(within(screen.getByRole("region", { name: "Group itinerary" })).queryByText(/Group bus/)).not.toBeNull();
+  expect(within(screen.getByRole("region", { name: "Group Itinerary" })).queryByText(/Group bus/)).not.toBeNull();
 });
 
 test("FF-17-R004 checklist and correction actions wait for the trainer to keep or discard a typed trip edit", async () => {
@@ -469,7 +469,7 @@ test("FF-17-R004 checklist and correction actions wait for the trainer to keep o
   await waitFor(() => expect(screen.queryByRole("button", { name: "Mark Bring feed done" })?.disabled).toBe(false));
 });
 
-test.each([["transport", "First trailer"], ["costs", "Estimate lines"], ["itinerary", "Group itinerary"]])(
+test.each([["transport", "First trailer"], ["costs", "Estimate Lines"], ["itinerary", "Group Itinerary"]])(
   "FF-17 %s explains that the event was cancelled", async (section, ready) => {
     answers[base] = { ...event, status: "cancelled" };
     answers[base + "/itinerary"] = { ...itinerary, personal: null };
@@ -481,7 +481,7 @@ test.each([["transport", "First trailer"], ["costs", "Estimate lines"], ["itiner
 test("FF-17-R007 the newer cancelled group itinerary also announces cancellation", async () => {
   answers[base + "/itinerary"] = { ...itinerary, group: { ...itinerary.group, event: { ...itinerary.group.event, status: "cancelled" } } };
   open("itinerary", false);
-  await screen.findByRole("heading", { name: "Group itinerary" });
+  await screen.findByRole("heading", { name: "Group Itinerary" });
   expect(screen.queryByText("This event is cancelled.")).not.toBeNull();
 });
 
@@ -840,20 +840,20 @@ test("the personal page requires a fresh response to the revised Show estimate a
   expect(screen.queryByText(/\$295\.00/)).not.toBeInTheDocument();
   fireEvent.click(accept);
   fireEvent.click(await screen.findByRole("button", { name: "View estimate" }));
-  await screen.findByRole("heading", { name: /Current estimate.*\$295\.00/ });
+  await screen.findByRole("heading", { name: /Current Estimate.*\$295\.00/ });
   fireEvent.click(await screen.findByRole("button", { name: "Reviewed for planning" }));
   await waitFor(() => expect(document.querySelector('time[datetime="2026-12-04T12:05:00+00:00"]')).toBeInTheDocument());
   page.unmount();
   answers[path + "/review"] = { current: revised, history: [first] };
   render(<EventEstimateReviews />);
   fireEvent.click(await screen.findByRole("button", { name: "View estimate" }));
-  await screen.findByRole("heading", { name: /Current estimate.*\$345\.00/ });
-  const history = screen.getByRole("heading", { name: /Superseded estimate.*\$295\.00/ }).closest("section");
+  await screen.findByRole("heading", { name: /Current Estimate.*\$345\.00/ });
+  const history = screen.getByRole("heading", { name: /Superseded Estimate.*\$295\.00/ }).closest("section");
   expect(within(history).getByText(/Reviewed for planning/)).toBeInTheDocument();
   expect(within(history).queryByRole("button")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Decline estimate" }));
   await waitFor(() => expect(document.querySelector('time[datetime="2026-12-04T13:05:00+00:00"]')).toBeInTheDocument());
-  expect(screen.getByRole("heading", { name: /Superseded estimate.*\$295\.00/ })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: /Superseded Estimate.*\$295\.00/ })).toBeInTheDocument();
   expect(api.post.mock.calls.map(([url, body]) => [url, body])).toEqual([
     [path + "/accept", { version: 2, accept: true, request_id: expect.any(String) }],
     [path + "/review", { decision: "reviewed_for_planning", designation_version: 2, estimate_version: "share-a", request_id: expect.any(String) }],
@@ -938,7 +938,7 @@ test("FF-36-R001 TC Barn / Show / Tia keeps the $295 planning review when the pa
   fireEvent.click(pending.getByRole("button", { name: "Accept planning review" }));
   fireEvent.click(await screen.findByRole("button", { name: "View estimate" }));
 
-  const firstHeading = "Current estimate · $295.00";
+  const firstHeading = "Current Estimate · $295.00";
   await screen.findByRole("heading", { name: firstHeading });
   expectLines(section(firstHeading), "$100.00", 3);
   expect(section(firstHeading).getByText("Awaiting response")).toBeVisible();
@@ -948,8 +948,8 @@ test("FF-36-R001 TC Barn / Show / Tia keeps the $295 planning review when the pa
 
   answers[path + "/review"] = { current: revision, history: [reviewed] };
   fireEvent.click(section(title).getByRole("button", { name: "Refresh estimate" }));
-  const newHeading = "Current estimate · $345.00";
-  const oldHeading = "Superseded estimate · $295.00";
+  const newHeading = "Current Estimate · $345.00";
+  const oldHeading = "Superseded Estimate · $295.00";
   await screen.findByRole("heading", { name: newHeading });
   const fresh = section(newHeading);
   expectLines(fresh, "$150.00", 2);
@@ -999,7 +999,7 @@ test("an accepted payer recovers the current estimate and responds from the same
     return { data: declined };
   });
   function checkHistory() {
-    const history = screen.getByRole("heading", { name: "Superseded estimate · $150.00" }).closest("section");
+    const history = screen.getByRole("heading", { name: "Superseded Estimate · $150.00" }).closest("section");
     expect(within(history).getByText(/^Reviewed for planning/, { selector: "p" })).toBeVisible();
     expect([...history.querySelectorAll("time")].map(time => time.dateTime)).toEqual([original.shared_at, original.responded_at]);
     expect(within(history).queryByRole("button")).toBeNull();
@@ -1007,16 +1007,16 @@ test("an accepted payer recovers the current estimate and responds from the same
 
   render(<EventEstimateReviews />);
   fireEvent.click(await screen.findByRole("button", { name: "View estimate" }));
-  await screen.findByRole("heading", { name: "Superseded estimate · $150.00" });
+  await screen.findByRole("heading", { name: "Superseded Estimate · $150.00" });
   checkHistory();
-  expect(screen.queryByRole("heading", { name: /Current estimate/ })).toBeNull();
+  expect(screen.queryByRole("heading", { name: /Current Estimate/ })).toBeNull();
   expect(screen.queryAllByRole("button", { name: /accept planning review|manage nomination|reviewed for planning|decline estimate/i })).toHaveLength(0);
   expect(api.post).not.toHaveBeenCalled();
   const recovery = screen.queryByRole("button", { name: "Share current estimate" });
   expect(recovery).toBeInTheDocument();
   expect(recovery).toBeEnabled();
   fireEvent.click(recovery);
-  await screen.findByRole("heading", { name: "Current estimate · $175.00" });
+  await screen.findByRole("heading", { name: "Current Estimate · $175.00" });
   expect(screen.getByText("Awaiting response")).toBeVisible();
   checkHistory();
   fireEvent.click(screen.getByRole("button", { name: "Decline estimate" }));

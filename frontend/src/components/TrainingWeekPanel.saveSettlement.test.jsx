@@ -90,7 +90,7 @@ const change = (label, value) => fireEvent.change(screen.getByLabelText(label), 
 const recordLabel = slot => `View work record for ${monday}, slot ${slot}`;
 const weekReads = () => api.get.mock.calls.filter(([path]) => path.endsWith("/training-week"));
 const queueReads = () => api.get.mock.calls.filter(([path]) => path === queuePath);
-const exactWeekRead = [weekPath, { ...scope.requestConfig, params: { week_of: monday } }];
+const exactWeekRead = [weekPath, { ...scope.requestConfig, params: { week_of: monday, rides: "shown" } }];
 const notice = pattern => [...screen.queryAllByRole("status"), ...screen.queryAllByRole("alert")]
   .find(element => pattern.test(element.textContent)) ?? null;
 
@@ -152,8 +152,8 @@ test("R008 a pending slot one 401 clears the still-current week and slot two dra
   await server.reject(401);
 
   expect(screen.queryByRole("link", { name: "Sign in again" })).toBeVisible();
-  expect(screen.queryByRole("heading", { name: "Training week" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Work record" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Training Week" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Work Record" })).not.toBeInTheDocument();
   expect(screen.queryByDisplayValue(draftB)).not.toBeInTheDocument();
   expect(screen.queryByText("Private server response")).not.toBeInTheDocument();
   expect(api.get.mock.calls).toEqual(calls);
@@ -206,7 +206,7 @@ test("R008 an old exception receipt refreshes Monday and preserves a correction 
 
   await server.finish();
   expect(notice(/Exception recorded\./i)).toBeVisible();
-  expect(weekReads()).toEqual([[weekPath, scope.requestConfig], exactWeekRead]);
+  expect(weekReads()).toEqual([[weekPath, { ...scope.requestConfig, params: { rides: "shown" } }], exactWeekRead]);
   expectWeekShowsSettledA();
   expect(screen.queryByLabelText("Corrected exception reason")).toHaveValue(correctionDraft);
   expect(queueReads()).toHaveLength(3);
@@ -221,9 +221,9 @@ test("R008 the originating editor closes when its own confirmed exception settle
 
   await server.finish();
   expect(notice(/Exception recorded\./i)).toHaveFocus();
-  expect(screen.queryByRole("heading", { name: "Work record" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Work Record" })).not.toBeInTheDocument();
   expectWeekShowsSettledA();
-  expect(weekReads()).toEqual([[weekPath, scope.requestConfig], exactWeekRead]);
+  expect(weekReads()).toEqual([[weekPath, { ...scope.requestConfig, params: { rides: "shown" } }], exactWeekRead]);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
@@ -243,7 +243,7 @@ test.each([["originating editor", false], ["slot two draft", true]])(
       expect(queueReads()).toEqual(Array.from({ length: 2 }, () =>
         [queuePath, { ...scope.requestConfig, params: { date: monday } }]));
     }
-    expect(weekReads()).toEqual([[weekPath, scope.requestConfig], exactWeekRead]);
+    expect(weekReads()).toEqual([[weekPath, { ...scope.requestConfig, params: { rides: "shown" } }], exactWeekRead]);
     expectWeekShowsSettledA();
     expect(notice(/another review|work changed/i)).toBeVisible();
     if (switched) {

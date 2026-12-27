@@ -130,7 +130,7 @@ async def current_person(db, user: Dict[str, Any]) -> Dict[str, Any]:
     if minor_status_for_student(row) != MINOR_STATUS_ADULT:
         # Fail closed: unknown age counts as a minor.
         fail("rider_health_guardian_consent_unavailable",
-             "Rider health is only available to adults for now. A guardian consent path is not available yet.", 403)
+             "Rider Health is only available to adults for now. A guardian consent path is not available yet.", 403)
     return row
 
 

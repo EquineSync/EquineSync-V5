@@ -16,8 +16,8 @@ const INSTRUCTION_KINDS = { restriction_start: "Start a restriction", restrictio
 const HANDOFF = { draft: "Draft, not sent", sent: "Sent, not yet acknowledged", acknowledged: "Acknowledged by the authority" };
 const HANDOFF_ORDER = ["draft", "sent", "acknowledged"];
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[13.5px]";
-const label = "grid gap-1 text-[12.5px] text-equine-inkMuted";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px]";
+const label = "grid gap-1 text-sm text-equine-inkMuted";
 const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}`.trim() : "");
 const errorText = (e, fallback) => {
   const detail = e?.response?.data?.detail;
@@ -98,13 +98,13 @@ function Shell({ title, onSubmit, busy, ready, error, onCancel, children, testid
   return (
     <form className="mt-3 grid gap-2 rounded-lg border border-equine-hairline p-3" aria-label={title} data-testid={testid}
       onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
-      <div className="text-[13px] text-equine-ivory">{title}</div>
+      <div className="text-sm text-equine-ink">{title}</div>
       {children}
-      {hint && !ready ? <p className="text-[12px] text-equine-inkMuted" data-testid={`${testid}-hint`}>{hint}</p> : null}
-      {error ? <p role="alert" className="text-[12.5px] text-equine-inkMuted">{error}</p> : null}
+      {hint && !ready ? <p className="text-sm text-equine-inkMuted" data-testid={`${testid}-hint`}>{hint}</p> : null}
+      {error ? <p role="alert" className="text-sm text-equine-inkMuted">{error}</p> : null}
       <div className="flex gap-2">
-        <button type="submit" disabled={busy || !ready} className="btn-primary text-[12px] !py-2 disabled:opacity-40">Save</button>
-        <button type="button" onClick={onCancel} className="btn-secondary text-[12px] !py-2">Cancel</button>
+        <button type="submit" disabled={busy || !ready} className="btn-primary text-sm !py-2 disabled:opacity-40">Save</button>
+        <button type="button" onClick={onCancel} className="btn-secondary text-sm !py-2">Cancel</button>
       </div>
     </form>
   );
@@ -112,7 +112,7 @@ function Shell({ title, onSubmit, busy, ready, error, onCancel, children, testid
 
 function HorsePicks({ ids, names, value, onChange, testid }) {
   return (
-    <fieldset className="grid gap-1 text-[12.5px] text-equine-inkMuted" data-testid={testid}>
+    <fieldset className="grid gap-1 text-sm text-equine-inkMuted" data-testid={testid}>
       <legend>Horses</legend>
       {ids.map((id) => (
         <label key={id} className="flex items-center gap-2">
@@ -131,7 +131,7 @@ function ObservationForm({ report, onSaved, onStale, onClose }) {
     return { observed_at: now.shown, observation: "", opened: { observed_at: now } };
   } });
   return (
-    <Shell title="Add an observation" testid="specialist-observation-form" busy={e.busy} error={e.error} onCancel={onClose}
+    <Shell title="Add an Observation" testid="specialist-observation-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={valid(e.form.observed_at) && e.form.observation.trim()}
       onSubmit={() => e.send({ observed_at: fromField(e.form, "observed_at"), observation: e.form.observation.trim() })}>
       <label className={label}>When you saw it
@@ -152,11 +152,11 @@ function PerformedMoveForm({ report, names, onSaved, onStale, onClose }) {
     } });
   const plans = (report.planned_moves || []).filter((p) => p.horse_id === e.form.horse_id);
   return (
-    <Shell title="Record a move you made yourself" testid="specialist-move-form" busy={e.busy} error={e.error} onCancel={onClose}
+    <Shell title="Record a Move You Made Yourself" testid="specialist-move-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={e.form.horse_id && e.form.from_location.trim() && e.form.to_location.trim() && valid(e.form.performed_at)}
       onSubmit={() => e.send({ horse_id: e.form.horse_id, from_location: e.form.from_location.trim(), to_location: e.form.to_location.trim(),
         performed_at: fromField(e.form, "performed_at"), planned_move_id: e.form.planned_move_id || null })}>
-      <p className="text-[12px] text-equine-inkMuted">You are recorded as the person who moved the horse.</p>
+      <p className="text-sm text-equine-inkMuted">You are recorded as the person who moved the horse.</p>
       <label className={label}>Horse
         <select className={input} value={e.form.horse_id} onChange={(ev) => { e.set("horse_id")(ev); e.set("planned_move_id")(""); }}>
           {ids.map((id) => <option key={id} value={id}>{names[id]}</option>)}
@@ -194,20 +194,20 @@ function InstructionForm({ report, names, onSaved, onStale, onClose }) {
   const horses = e.form.horse_ids.filter((id) => choices.includes(id));
   const needsHorses = kind === "restriction_start" || kind === "restriction_end";
   return (
-    <Shell title="Add an instruction you were given" testid="specialist-instruction-form" busy={e.busy} error={e.error} onCancel={onClose}
+    <Shell title="Add an Instruction You Were Given" testid="specialist-instruction-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={e.form.text.trim() && e.form.issued_by_name.trim() && e.form.issued_by_role.trim() && valid(e.form.issued_at) && (!needsHorses || horses.length)}
       hint={needsHorses && !horses.length ? (choices.length ? "A restriction needs at least one horse chosen below."
         : "No horse you can choose fits this kind any more (see the report above). Cancel, or choose another kind.") : null}
       onSubmit={() => e.send({ kind, text: e.form.text.trim(), issued_by_name: e.form.issued_by_name.trim(),
         issued_by_role: e.form.issued_by_role.trim(), issued_at: fromField(e.form, "issued_at"),
         instruction_ref: e.form.instruction_ref.trim() || null, horse_ids: horses })}>
-      <p className="text-[12px] text-equine-inkMuted">Enter it as the qualified person gave it. It is recorded as entered by you.</p>
+      <p className="text-sm text-equine-inkMuted">Enter it as the qualified person gave it. It is recorded as entered by you.</p>
       <label className={label}>Kind
         <select className={input} value={kind} onChange={(ev) => { e.set("kind")(ev); e.set("horse_ids")([]); }} data-testid="specialist-instruction-kind">
           {kinds.map((k) => <option key={k} value={k}>{INSTRUCTION_KINDS[k]}</option>)}
         </select></label>
       {!affected.length ? (
-        <p className="text-[12px] text-equine-inkMuted" data-testid="specialist-instruction-no-restriction">
+        <p className="text-sm text-equine-inkMuted" data-testid="specialist-instruction-no-restriction">
           A restriction is not offered: it needs a horse from this report that is in your horse list.
         </p>
       ) : null}
@@ -233,11 +233,11 @@ function PlannedMoveForm({ report, names, onSaved, onStale, onClose }) {
         opened: { planned_for: now } };
     } });
   return (
-    <Shell title="Plan a move" testid="specialist-plan-form" busy={e.busy} error={e.error} onCancel={onClose}
+    <Shell title="Plan a Move" testid="specialist-plan-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={e.form.horse_id && e.form.from_location.trim() && e.form.to_location.trim() && valid(e.form.planned_for)}
       onSubmit={() => e.send({ horse_id: e.form.horse_id, from_location: e.form.from_location.trim(), to_location: e.form.to_location.trim(),
         planned_for: fromField(e.form, "planned_for"), instruction_id: e.form.instruction_id || null })}>
-      <p className="text-[12px] text-equine-inkMuted">A plan is not a move. Whoever moves the horse records the move themselves, and can link it to this plan.</p>
+      <p className="text-sm text-equine-inkMuted">A plan is not a move. Whoever moves the horse records the move themselves, and can link it to this plan.</p>
       <label className={label}>Horse
         <select className={input} value={e.form.horse_id} onChange={e.set("horse_id")}>
           {ids.map((id) => <option key={id} value={id}>{names[id]}</option>)}
@@ -294,10 +294,10 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
   // a restart, perhaps this person's own save whose answer was lost) is not offered for saving.
   const same = Boolean(current) && Object.keys(body).every((k) => sameValue(k, body[k], current[k]));
   return (
-    <Shell title="Record the handoff to the authority" testid="specialist-handoff-form" busy={e.busy} error={e.error} onCancel={onClose}
+    <Shell title="Record the Handoff to the Authority" testid="specialist-handoff-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={ready && !same} hint={same ? "This is the handoff as recorded. Change something to record a new entry." : null}
       onSubmit={() => e.send(body)}>
-      <p className="text-[12px] text-equine-inkMuted">Sent means it actually went, with proof of sending; acknowledged means the authority replied. A handoff never goes back a step.</p>
+      <p className="text-sm text-equine-inkMuted">Sent means it actually went, with proof of sending; acknowledged means the authority replied. A handoff never goes back a step.</p>
       <label className={label}>Authority<input className={input} maxLength={200} value={e.form.authority_name} onChange={e.set("authority_name")} /></label>
       <label className={label}>Where it stands
         <select className={input} value={chosen} onChange={e.set("state")} data-testid="specialist-handoff-state">
@@ -387,7 +387,7 @@ function NewReportForm({ incidentId, horseId, horses, operation, onAnswered, onU
     }
   };
   return (
-    <Shell title="Start a specialist report" testid="specialist-new-form" busy={busy} error={error} onCancel={onClose}
+    <Shell title="Start a Specialist Report" testid="specialist-new-form" busy={busy} error={error} onCancel={onClose}
       ready={ready} onSubmit={submit}
       hint={!placesOk ? "Name at most 50 places, each up to 120 characters." : null}>
       <label className={label}>Kind
@@ -401,7 +401,7 @@ function NewReportForm({ incidentId, horseId, horses, operation, onAnswered, onU
       {ids.length ? <HorsePicks ids={ids} names={names} value={form.horse_ids} onChange={set("horse_ids")} testid="specialist-new-horses" /> : null}
       <label className={label}>Affected places, one per line
         <textarea className={input} rows={2} value={form.locations} onChange={set("locations")} data-testid="specialist-new-locations" /></label>
-      <p className="text-[12px] text-equine-inkMuted">Name at least one affected horse or place.</p>
+      <p className="text-sm text-equine-inkMuted">Name at least one affected horse or place.</p>
     </Shell>
   );
 }
@@ -419,15 +419,15 @@ function Report({ report, names, namesKnown, canResolve, onSaved, onStale }) {
   const notThese = ["a filing", report.clinical_clearance_recorded === true ? null : "a clinical clearance",
     report.transport_readiness_recorded === true ? null : "a transport clearance"].filter(Boolean);
   const notText = notThese.length > 1 ? `${notThese.slice(0, -1).join(", ")} or ${notThese[notThese.length - 1]}` : notThese[0];
-  const buttons = [["observation", "Add an observation", true], ["move", "Record a move you made", horses],
-    ["instruction", "Add an instruction", canResolve && namesKnown], ["plan", "Plan a move", canResolve && horses],
-    ["handoff", "Record the handoff", canResolve]];
+  const buttons = [["observation", "Add an Observation", true], ["move", "Record a Move You Made", horses],
+    ["instruction", "Add an Instruction", canResolve && namesKnown], ["plan", "Plan a Move", canResolve && horses],
+    ["handoff", "Record the Handoff", canResolve]];
   return (
-    <li className="rounded-lg border border-equine-hairline p-3 text-[13px]" data-testid={`specialist-report-${report.id}`}>
-      <div className="text-equine-ivory">{KINDS[report.kind] || report.kind} report</div>
+    <li className="rounded-lg border border-equine-hairline p-3 text-sm" data-testid={`specialist-report-${report.id}`}>
+      <div className="text-equine-ink">{KINDS[report.kind] || report.kind} report</div>
       <div className="text-equine-inkMuted">Started by {report.reported_by?.name || "a team member"}, {when(report.created_at)}</div>
       <div className="text-equine-inkMuted" data-testid="specialist-filing">Filing: {report.filing_status}</div>
-      <div className="text-[12px] text-equine-inkMuted" data-testid="specialist-not-clearance">
+      <div className="text-sm text-equine-inkMuted" data-testid="specialist-not-clearance">
         This report is not {notText}.
       </div>
       <div className="mt-2 text-equine-inkMuted">
@@ -436,18 +436,18 @@ function Report({ report, names, namesKnown, canResolve, onSaved, onStale }) {
       {restrictions.length ? (
         <ul className="mt-2" data-testid="specialist-restrictions" aria-label="Restrictions">
           {restrictions.map(([id, r]) => (
-            <li key={id} className="text-equine-ivory">{name(id)}: {r.restricted ? `under restriction since ${when(r.since)}` : `restriction ended ${when(r.since)}`}</li>
+            <li key={id} className="text-equine-ink">{name(id)}: {r.restricted ? `under restriction since ${when(r.since)}` : `restriction ended ${when(r.since)}`}</li>
           ))}
-          <li className="text-[12px] text-equine-inkMuted">Only an entered instruction starts or ends a restriction; time passing changes nothing.</li>
+          <li className="text-sm text-equine-inkMuted">Only an entered instruction starts or ends a restriction; time passing changes nothing.</li>
         </ul>
       ) : null}
       <Entries title="Observations" rows={report.observations} testid="specialist-observations"
         render={(o) => `${when(o.observed_at)}: ${o.observation} (recorded by ${o.recorded_by?.name || "a team member"})`} />
       <Entries title="Instructions" rows={report.instructions} testid="specialist-instructions"
         render={(i) => `${INSTRUCTION_KINDS[i.kind] || i.kind}: ${i.text}. Given by ${i.issued_by_name} (${i.issued_by_role}), ${when(i.issued_at)}${i.instruction_ref ? `, reference ${i.instruction_ref}` : ""}${(i.horse_ids || []).length ? `, for ${i.horse_ids.map(name).join(", ")}` : ""}. Entered by ${i.recorded_by?.name || "a team member"} as given.`} />
-      <Entries title="Planned moves (a plan records no move; moves made are listed apart)" rows={report.planned_moves} testid="specialist-planned"
+      <Entries title="Planned Moves (a plan records no move; moves made are listed apart)" rows={report.planned_moves} testid="specialist-planned"
         render={(p) => `${name(p.horse_id)}: ${p.from_location} to ${p.to_location}, planned for ${when(p.planned_for)} by ${p.recorded_by?.name || "a team member"}${carried.has(p.id) ? ". A move recorded below carried it out" : ". No move recorded for it yet"}`} />
-      <Entries title="Moves made" rows={report.performed_moves} testid="specialist-moved"
+      <Entries title="Moves Made" rows={report.performed_moves} testid="specialist-moved"
         render={(m) => `${name(m.horse_id)}: ${m.from_location} to ${m.to_location}, ${when(m.performed_at)}, moved by ${m.performed_by?.name || "a team member"}${plans[m.planned_move_id] ? `, carrying out the plan for ${when(plans[m.planned_move_id].planned_for)}` : ""}`} />
       {handoff ? (
         <div className="mt-2 text-equine-inkMuted" data-testid="specialist-handoff">
@@ -459,7 +459,7 @@ function Report({ report, names, namesKnown, canResolve, onSaved, onStale }) {
       {open === null ? (
         <div className="mt-3 flex flex-wrap gap-2">
           {buttons.filter(([, , ok]) => ok).map(([key, text]) => (
-            <button key={key} type="button" className="btn-secondary text-[12px] !py-2" onClick={() => setOpen(key)}
+            <button key={key} type="button" className="btn-secondary text-sm !py-2" onClick={() => setOpen(key)}
               data-testid={`specialist-open-${key}`}>{text}</button>
           ))}
         </div>
@@ -477,9 +477,9 @@ function Entries({ title, rows, render, testid }) {
   if (!(rows || []).length) return null;
   return (
     <div className="mt-2">
-      <div className="text-[12px] text-equine-inkMuted">{title}</div>
+      <div className="text-sm text-equine-inkMuted">{title}</div>
       <ul className="grid gap-1" data-testid={testid}>
-        {rows.map((row) => <li key={row.id} className="text-equine-ivory">{render(row)}</li>)}
+        {rows.map((row) => <li key={row.id} className="text-equine-ink">{render(row)}</li>)}
       </ul>
     </div>
   );
@@ -519,21 +519,21 @@ export default function SpecialistReportsPanel({ incidentId, horseId }) {
     ? s.rows.map((r) => (r.id === report.id ? report : r)) : [...s.rows, report] }));
   return (
     <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4 lg:col-span-3" data-testid="specialist-reports">
-      <div className="label-eyebrow mb-2">Specialist reports</div>
-      <p className="text-[12.5px] text-equine-inkMuted">Disease, quarantine, fire, weather and evacuation facts for this incident: what was seen, the instructions given, planned and actual moves, and any handoff to an authority.</p>
+      <div className="label-eyebrow mb-2">Specialist Reports</div>
+      <p className="text-sm text-equine-inkMuted">Disease, quarantine, fire, weather and evacuation facts for this incident: what was seen, the instructions given, planned and actual moves, and any handoff to an authority.</p>
       {state.error ? (
         <div className="mt-2" data-testid="specialist-reports-error">
-          <p role="alert" className="text-[13px] text-equine-inkMuted">{state.error}</p>
-          <button type="button" className="btn-secondary text-[12px] !py-2 mt-1" onClick={load}>Try again</button>
+          <p role="alert" className="text-sm text-equine-inkMuted">{state.error}</p>
+          <button type="button" className="btn-secondary text-sm !py-2 mt-1" onClick={load}>Try Again</button>
         </div>
       ) : null}
       {horses.failed ? (
-        <p role="alert" className="mt-2 text-[13px] text-equine-inkMuted" data-testid="specialist-horses-error">
+        <p role="alert" className="mt-2 text-sm text-equine-inkMuted" data-testid="specialist-horses-error">
           Horse names could not be loaded, so no horse can be chosen: moves, plans and instructions are not offered, and a
           new report can name places only. Reload the page to choose horses.
         </p>
       ) : null}
-      {!state.rows.length ? <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="specialist-reports-empty">No specialist report yet.</p> : (
+      {!state.rows.length ? <p className="mt-2 text-sm text-equine-inkMuted" data-testid="specialist-reports-empty">No specialist report yet.</p> : (
         <ul className="mt-3 grid gap-3">
           {state.rows.map((report) => (
             <Report key={report.id} report={report} names={names} namesKnown={horses.known} canResolve={canResolve} onSaved={replace} onStale={load} />
@@ -547,8 +547,8 @@ export default function SpecialistReportsPanel({ incidentId, horseId }) {
           onSavedEarlier={load}
           onClose={() => setStarting(false)} />
       ) : (
-        <button type="button" className="btn-secondary text-[12px] !py-2 mt-3" onClick={() => setStarting(true)}
-          data-testid="specialist-start">Start a specialist report</button>
+        <button type="button" className="btn-secondary text-sm !py-2 mt-3" onClick={() => setStarting(true)}
+          data-testid="specialist-start">Start a Specialist Report</button>
       )}
     </section>
   );

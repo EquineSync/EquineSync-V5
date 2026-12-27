@@ -160,17 +160,35 @@ def test_a_guardian_name_is_withheld_for_each_of_that_guardians_riders():
     assert "Flip" in names["r-young"] and names["r-sib"] == ["Flip", "Sammy"]
 
 
-def test_another_barns_profile_and_a_revoked_link_add_nothing():
+def test_another_barns_profile_and_another_barns_link_add_nothing():
     db = linked_barn()
     db.riders.rows.append({"id": "r-stray", "barn_id": "b1", "full_name": "Kit Lane", "student_profile_id": "s-other"})
     db.student_profiles.rows.append({"id": "s-other", "barn_id": "b2", "display_name": "Foreign Name"})
     db.guardian_links.rows.append({"guardian_user_id": "g2", "student_profile_id": "s-other", "barn_id": "b2", "status": "active"})
     db.guardian_links.rows.append({"guardian_user_id": "g3", "student_profile_id": "s1", "barn_id": "b2", "status": "active"})
     db.guardian_minor_rider_profiles.rows.append({"guardian_user_id": "g3", "minor_display_name": "Elsewhere"})
-    db.guardian_links.rows[0]["status"] = "revoked"
     names = other_names(db)
     assert names["r-stray"] == []
-    assert "Flip" not in names["r-young"] and "Elsewhere" not in names["r-young"]  # revoked; another barn's link
+    assert "Flip" in names["r-young"] and "Elsewhere" not in names["r-young"]  # this barn's link; another barn's
+
+
+def test_a_link_that_has_ended_still_counts():
+    """A guardian who deletes their account, or whose link a manager ends, typed the name of the same child."""
+    db = linked_barn()
+    db.guardian_links.rows[0]["status"] = "revoked"
+    names = other_names(db)["r-young"]
+    assert names == ["Flip", "Philippa", "Pip", "Pippa Grant"]
+    assert redactor([{"other_names": names}])("Flip rode") == f"{THE_RIDER} rode"
+
+
+def test_the_name_a_deletion_leaves_on_an_account_is_not_taken_as_the_riders():
+    db = linked_barn()
+    db.users.rows[0].update(full_name="Deleted User", nickname="Pepper", account_status="deleted")
+    assert other_names(db)["r-young"] == ["Flip", "Pepper", "Philippa", "Pip"]
+    db.users.rows[0]["full_name"] = "Pippa Grant"           # marked deleted, with the name still on it
+    assert "Pippa Grant" in other_names(db)["r-young"]
+    db.users.rows[0].update(full_name="Deleted User", account_status="active")
+    assert "Deleted User" in other_names(db)["r-young"]     # what a person typed is taken as a name
 
 
 def test_an_account_linked_from_its_own_side_or_an_older_field_is_read_too():

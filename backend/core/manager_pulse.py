@@ -168,7 +168,7 @@ async def _missed_care(db, user: Dict[str, Any], barn_id: str, fenced: List[str]
                       "status": "acknowledged" if acknowledged_by else "missed",
                       "notice": "none" if notice is None else ("read" if notice.get("read_at") else "unread"),
                       "acknowledged": acknowledged_by, "responded": None, "work": work(r)})
-    return _source("missed_care", "Missed care", "/today", items, more)
+    return _source("missed_care", "Missed Care", "/today", items, more)
 
 
 async def _care_alerts(db, barn_id: str, fenced: List[str], here: Dict[str, Any]) -> Dict[str, Any]:
@@ -191,7 +191,7 @@ async def _care_alerts(db, barn_id: str, fenced: List[str], here: Dict[str, Any]
                       "since": r.get("first_seen_at"), "link": _horse_link(r.get("horse_id")),
                       "status": r.get("status"), "notice": "not_sent", "acknowledged": acknowledged, "responded": None,
                       "work": "open"})
-    return {**_source("care_alerts", "Care alerts", None, items, more), "not_in_barn": not_here}
+    return {**_source("care_alerts", "Care Alerts", None, items, more), "not_in_barn": not_here}
 
 
 async def _owner_requests(db, barn_id: str, fenced: List[str], here: Dict[str, Any]) -> Dict[str, Any]:
@@ -215,7 +215,7 @@ async def _owner_requests(db, barn_id: str, fenced: List[str], here: Dict[str, A
                       "horses": [_named(here, r.get("horse_id"), "A horse")], "since": r.get("created_at"),
                       "link": _horse_link(r.get("horse_id")), "status": r.get("status"),
                       "notice": "not_sent", "acknowledged": None, "responded": responded, "work": "open"})
-    return {**_source("owner_requests", "Owner requests", None, items, more), "not_in_barn": not_here}
+    return {**_source("owner_requests", "Owner Requests", None, items, more), "not_in_barn": not_here}
 
 
 async def _need_help(db, barn_id: str) -> Dict[str, Any]:
@@ -225,7 +225,7 @@ async def _need_help(db, barn_id: str) -> Dict[str, Any]:
     on = settings.get("need_help_enabled") is True
     # On, but none of its named recipients can take a request now (care_help.status says the same to coordinators).
     nobody = on and not await care_help.current_recipients(db, barn_id, settings.get("recipient_user_ids") or [])
-    out = _source("need_help", "Need help", "/care/help" if on else None, [], False, state="on" if on else "off")
+    out = _source("need_help", "Need Help", "/care/help" if on else None, [], False, state="on" if on else "off")
     out["reaches_nobody"] = bool(nobody)
     return out
 

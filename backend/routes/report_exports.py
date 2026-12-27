@@ -154,6 +154,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if collection == automation_access.COLLECTION:
             query = automation_access.query(user, query)
         query = await health_fence.scoped(db, user, collection, query, barn_id)
+        query = await rx.horse_fence_scoped(db, user, collection, query, barn_id)   # FD-27: the horse-keyed sources
         async def project(rows):
             if collection == automation_access.COLLECTION:
                 rows = automation_access.project(user, rows)

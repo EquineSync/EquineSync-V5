@@ -91,12 +91,12 @@ export function usePrivateDraft(key, base, baseRev) {
 }
 
 const STAGE_COPY = {
-  pre_arrival: "Before arrival",
+  pre_arrival: "Before Arrival",
   arrival: "Arrival",
   days_1_5: "Days 1 to 5",
-  last_week: "Last week",
-  departure_day: "Departure day",
-  after_departure: "After departure",
+  last_week: "Last Week",
+  departure_day: "Departure Day",
+  after_departure: "After Departure",
 };
 
 const STATUS_COPY = {
@@ -120,18 +120,18 @@ const SETTLED = ["done", "not_applicable", "skipped"];
 
 const ROLE_COPY = { owner: "Owner", management: "Management", care_staff: "Care staff", trainer: "Trainer" };
 
-const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
-const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-[13px] text-equine-inkMuted";
+const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-inkMuted/10 px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-inkMuted/20 p-2 text-sm text-equine-inkMuted";
 
-// Horse → Arrival & departure. Hidden where the feature is off.
+// Horse → Arrival & Departure. Hidden where the feature is off.
 export function ArrivalEntryLink({ horseId }) {
   const available = useArrivalsAvailable();
   const location = useLocation();
   if (!available || !horseId) return null;
   return (
     <Link to={`${HOME}?horse_id=${encodeURIComponent(horseId)}`} state={{ from: `${location.pathname}${location.search}` }}
-      data-testid="horse-arrival-departure-link" className="text-equine-lilac underline underline-offset-4 text-[13px]">
-      Arrival &amp; departure
+      data-testid="horse-arrival-departure-link" className="text-equine-deepIce underline underline-offset-4 text-sm">
+      Arrival &amp; Departure
     </Link>
   );
 }
@@ -143,7 +143,7 @@ function Unavailable({ message }) {
   return (
     <div className="max-w-2xl mx-auto px-4 py-10 space-y-3" data-testid="horse-stays-unavailable">
       <p className="text-equine-inkMuted">{message}</p>
-      <Link to={HOME} className="text-equine-lilac">Arrivals and departures</Link>
+      <Link to={HOME} className="text-equine-deepIce">Arrivals and Departures</Link>
     </div>
   );
 }
@@ -182,26 +182,26 @@ export function HorseStaysList() {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="horse-stays-page">
       {cameFrom ? (
-        <Link to={cameFrom} data-testid="horse-stays-back" className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ivory">
-          <ArrowLeft className="w-4 h-4" /> Back to the horse
+        <Link to={cameFrom} data-testid="horse-stays-back" className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink">
+          <ArrowLeft className="w-4 h-4" /> Back to the Horse
         </Link>
       ) : null}
       <header className="space-y-2">
         <div className="label-eyebrow">Operations</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">
-          <FeatureHomeTitle>Arrivals and departures</FeatureHomeTitle>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-inkMuted">
+          <FeatureHomeTitle>Arrivals and Departures</FeatureHomeTitle>
         </h1>
       </header>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Filter">
-        {[["arrival", "open", "Upcoming arrivals"], ["arrival", "closed", "Past arrivals"],
-          ["departure", "open", "Departures"], ["departure", "closed", "Past departures"]].map(([k, s, label]) => (
+        {[["arrival", "open", "Upcoming Arrivals"], ["arrival", "closed", "Past Arrivals"],
+          ["departure", "open", "Departures"], ["departure", "closed", "Past Departures"]].map(([k, s, label]) => (
           <button key={label} type="button" className={button} aria-pressed={kind === k && status === s}
             data-testid={`horse-stays-filter-${k}-${s}`} onClick={() => setFilter({ kind: k, status: s })}>
             {label}
           </button>
         ))}
         {horseId ? (
-          <button type="button" className={button} onClick={() => setFilter({ horse_id: "" })}>All horses</button>
+          <button type="button" className={button} onClick={() => setFilter({ horse_id: "" })}>All Horses</button>
         ) : null}
       </div>
       {state.loading ? <p className="text-equine-inkMuted">Loading…</p> : null}
@@ -216,9 +216,9 @@ export function HorseStaysList() {
           <li key={stay.id}>
             <Link to={`${HOME}/${stay.id}`} state={{ from: `${location.pathname}${location.search}` }}
               data-testid={`horse-stay-row-${stay.id}`}
-              className="block rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 hover:bg-equine-silver/5">
-              <div className="text-equine-silver font-serif text-lg">{stay.horse_name || stay.horse_id}</div>
-              <div className="text-[12px] text-equine-inkMuted mt-1">
+              className="block rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 hover:bg-equine-inkMuted/5">
+              <div className="text-equine-inkMuted font-serif text-lg">{stay.horse_name || stay.horse_id}</div>
+              <div className="text-sm text-equine-inkMuted mt-1">
                 {stay.kind === "departure"
                   ? (stay.departure ? `Left ${fmtDate(stay.departure.actual_at)}` : `${TYPE_COPY[stay.plan?.departure_type] || "Departure"} · planned ${stay.plan?.planned_date || "—"}`)
                   : stay.arrival ? `Arrived ${fmtDate(stay.arrival.actual_at)}`
@@ -278,27 +278,27 @@ function ItemRow({ stay, item, userId, onSaved }) {
   };
 
   return (
-    <li className="rounded border border-equine-silver/10 p-3 space-y-2" data-testid={`horse-stay-item-${item.key}`}>
+    <li className="rounded border border-equine-inkMuted/10 p-3 space-y-2" data-testid={`horse-stay-item-${item.key}`}>
       <div className="flex justify-between gap-3">
-        <span className="text-equine-inkMuted text-[13px]">{item.title}</span>
-        <span className="text-equine-inkMuted text-[12px]">{STATUS_COPY[item.status] || item.status}</span>
+        <span className="text-equine-inkMuted text-sm">{item.title}</span>
+        <span className="text-equine-inkMuted text-sm">{STATUS_COPY[item.status] || item.status}</span>
       </div>
-      <div className="text-[12px] text-equine-inkMuted">
+      <div className="text-sm text-equine-inkMuted">
         {ROLE_COPY[item.responsible_role]}
         {item.suggested_date ? ` · suggested ${item.suggested_date}` : ""}
         {item.reason ? ` · ${item.reason}` : ""}
       </div>
       {setAside ? (
-        <p className="text-[12px] text-equine-inkMuted" data-testid={`horse-stay-set-aside-${item.key}`}>
+        <p className="text-sm text-equine-inkMuted" data-testid={`horse-stay-set-aside-${item.key}`}>
           This item changed since your unsaved entry, so the entry was set aside. Review the item as it is now.
         </p>
       ) : null}
       {item.flags.map((flag) => (
-        <p key={flag} className="text-[12px] text-equine-inkMuted">{FLAG_COPY[flag] || flag}</p>
+        <p key={flag} className="text-sm text-equine-inkMuted">{FLAG_COPY[flag] || flag}</p>
       ))}
       {item.can_update && item.flags.includes("review_after_correction") ? (
         <button type="button" className={button} disabled={working} data-testid={`horse-stay-confirm-${item.key}`}
-          aria-label={`Still right: ${item.title}`}
+          aria-label={`Still Right: ${item.title}`}
           onClick={async () => {
             setWorking(true);
             setError(null);
@@ -312,7 +312,7 @@ function ItemRow({ stay, item, userId, onSaved }) {
             } finally {
               setWorking(false);
             }
-          }}>Still right</button>
+          }}>Still Right</button>
       ) : null}
       {item.can_update ? (
         <div className="grid gap-2 sm:grid-cols-2">
@@ -342,9 +342,9 @@ function ItemRow({ stay, item, userId, onSaved }) {
           </button>
         </div>
       ) : null}
-      {error ? <p role="alert" className="text-[12px] text-equine-inkMuted">{error}</p> : null}
+      {error ? <p role="alert" className="text-sm text-equine-inkMuted">{error}</p> : null}
       {current ? (
-        <p className="text-[12px] text-equine-inkMuted" data-testid={`horse-stay-current-${item.key}`}>
+        <p className="text-sm text-equine-inkMuted" data-testid={`horse-stay-current-${item.key}`}>
           Now: {STATUS_COPY[current.status] || current.status}{current.note ? ` · ${current.note}` : ""}.
           Reload to review it; your entry is kept.
         </p>
@@ -406,7 +406,7 @@ export function StayCorrections({ stay, userId, onSaved, onReload }) {
   };
 
   return (
-    <section className="space-y-2 text-[13px]" data-testid="horse-stay-corrections">
+    <section className="space-y-2 text-sm" data-testid="horse-stay-corrections">
       {corrections.length ? (
         <ul className="space-y-1 text-equine-inkMuted" data-testid="horse-stay-correction-history">
           {corrections.map((c, i) => (
@@ -418,17 +418,17 @@ export function StayCorrections({ stay, userId, onSaved, onReload }) {
         </ul>
       ) : null}
       {setAside && !opened ? (
-        <p className="text-[12px] text-equine-inkMuted" data-testid="horse-stay-correct-set-aside">
+        <p className="text-sm text-equine-inkMuted" data-testid="horse-stay-correct-set-aside">
           The recorded {noun} changed since your unsaved correction, so it was set aside. Check the record before correcting it again.
         </p>
       ) : null}
       {stay.can_correct && !opened ? (
-        <button type="button" className={button} data-testid="horse-stay-correct-open" onClick={start}>Correct the {noun}</button>
+        <button type="button" className={button} data-testid="horse-stay-correct-open" onClick={start}>Correct the {noun === "departure" ? "Departure" : "Arrival"}</button>
       ) : null}
       {stay.can_correct && opened ? (
-        <fieldset className="rounded border border-equine-silver/20 p-3 space-y-2" data-testid="horse-stay-correct-form">
+        <fieldset className="rounded border border-equine-inkMuted/20 p-3 space-y-2" data-testid="horse-stay-correct-form">
           <legend className="text-equine-ink">Correct the recorded {noun}</legend>
-          <p className="text-[12px] text-equine-inkMuted">The original stays in the record with your reason. The owner, management and care staff are told.</p>
+          <p className="text-sm text-equine-inkMuted">The original stays in the record with your reason. The owner, management and care staff are told.</p>
           <input type="datetime-local" className={input} aria-label={noun === "arrival" ? "Arrived at" : "Left at"} value={draft.actual_at}
             data-testid="horse-stay-correct-at" onChange={(e) => setDraft({ actual_at: e.target.value })} />
           <input className={input} aria-label="Where" maxLength={200} value={draft.location} data-testid="horse-stay-correct-location"
@@ -436,11 +436,11 @@ export function StayCorrections({ stay, userId, onSaved, onReload }) {
           <textarea className={input} rows={2} aria-label="Reason for the correction" placeholder="Why it's being corrected" maxLength={500}
             value={draft.reason} data-testid="horse-stay-correct-reason" onChange={(e) => setDraft({ reason: e.target.value })} />
           <button type="button" className={button} disabled={working || !draft.reason.trim()} data-testid="horse-stay-correct-save" onClick={save}>
-            {working ? "Saving…" : "Save the correction"}
+            {working ? "Saving…" : "Save the Correction"}
           </button>
-          {error ? <p role="alert" className="text-[12px] text-equine-ink">{error}</p> : null}
+          {error ? <p role="alert" className="text-sm text-equine-ink">{error}</p> : null}
           {conflict ? (
-            <button type="button" className={button} onClick={onReload} data-testid="horse-stay-correct-reload">Show the current record</button>
+            <button type="button" className={button} onClick={onReload} data-testid="horse-stay-correct-reload">Show the Current Record</button>
           ) : null}
         </fieldset>
       ) : null}
@@ -485,9 +485,9 @@ function ArrivalForm({ stay, userId, onSaved, onReload }) {
   };
 
   return (
-    <fieldset className="rounded border border-equine-silver/20 p-3 space-y-2" data-testid="horse-stay-arrival-form">
-      <legend className="text-[13px] text-equine-inkMuted">Record the arrival</legend>
-      <p className="text-[12px] text-equine-inkMuted">
+    <fieldset className="rounded border border-equine-inkMuted/20 p-3 space-y-2" data-testid="horse-stay-arrival-form">
+      <legend className="text-sm text-equine-inkMuted">Record the arrival</legend>
+      <p className="text-sm text-equine-inkMuted">
         Record what happened. This does not confirm the horse's health.
         {open.length ? ` ${open.length} item${open.length === 1 ? " is" : "s are"} still open before arrival; they stay open.` : ""}
       </p>
@@ -503,12 +503,12 @@ function ArrivalForm({ stay, userId, onSaved, onReload }) {
         onChange={(e) => setDraft({ belongings_received: e.target.value })} />
       <button type="button" className={button} disabled={working || !draft.actual_at || !draft.location.trim()}
         data-testid="horse-stay-arrival-save" onClick={save}>
-        {working ? "Saving…" : "Record arrival"}
+        {working ? "Saving…" : "Record Arrival"}
       </button>
-      {error ? <p role="alert" className="text-[12px] text-equine-inkMuted">{error}</p> : null}
+      {error ? <p role="alert" className="text-sm text-equine-inkMuted">{error}</p> : null}
       {conflict ? (
         <button type="button" className={button} onClick={onReload} data-testid="horse-stay-arrival-reload">
-          Show the current record
+          Show the Current Record
         </button>
       ) : null}
     </fieldset>
@@ -549,7 +549,7 @@ export function HorseStayDetail() {
     return (
       <div className="p-6 space-y-3">
         <p className="text-equine-inkMuted" role="alert">{error}</p>
-        <button type="button" className={button} onClick={reload}>Try again</button>
+        <button type="button" className={button} onClick={reload}>Try Again</button>
       </div>
     );
   }
@@ -558,24 +558,24 @@ export function HorseStayDetail() {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="horse-stay-page">
       <button type="button" onClick={() => navigate(back)} data-testid="horse-stay-back"
-        className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ivory">
+        className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink">
         <ArrowLeft className="w-4 h-4" /> Back
       </button>
       <header className="space-y-1">
-        <div className="label-eyebrow"><FeatureHomeTitle>Arrivals and departures</FeatureHomeTitle></div>
-        <h1 className="text-3xl font-serif text-equine-silver">{stay.horse_name || stay.horse_id}: {stay.kind === "departure" ? "departure" : "arrival"}</h1>
-        <p className="text-[12px] text-equine-inkMuted">
+        <div className="label-eyebrow"><FeatureHomeTitle>Arrivals and Departures</FeatureHomeTitle></div>
+        <h1 className="text-3xl font-serif text-equine-inkMuted">{stay.horse_name || stay.horse_id}: {stay.kind === "departure" ? "Departure" : "Arrival"}</h1>
+        <p className="text-sm text-equine-inkMuted">
           You see this as {stay.my_roles.map((r) => ROLE_COPY[r]).join(" and ")}.
           {stay.status !== "open" ? ` This ${stay.kind === "departure" ? "departure" : "arrival"} is ${stay.status}.` : ""}
         </p>
       </header>
       {stay.readiness ? (
-        <section className="text-[12px] text-equine-inkMuted" data-testid="horse-stay-readiness">
+        <section className="text-sm text-equine-inkMuted" data-testid="horse-stay-readiness">
           {stay.readiness.settled} of {stay.readiness.total} ready before arrival. {stay.readiness.meaning}
         </section>
       ) : null}
       {stay.arrival ? (
-        <section className="rounded border border-equine-silver/10 p-3 text-[13px] text-equine-inkMuted" data-testid="horse-stay-arrival">
+        <section className="rounded border border-equine-inkMuted/10 p-3 text-sm text-equine-inkMuted" data-testid="horse-stay-arrival">
           Arrived {fmtDate(stay.arrival.actual_at)} ({stay.arrival.local_date}) at {stay.arrival.location}, received by {stay.arrival.received_by_name}.
           {stay.arrival.observations ? <p className="mt-1">Observed: {stay.arrival.observations}</p> : null}
           {stay.arrival.belongings_received ? <p className="mt-1">Belongings: {stay.arrival.belongings_received}</p> : null}
@@ -604,8 +604,8 @@ export function HorseStayDetail() {
         <FinishPanel stay={stay} userId={userId} onSaved={setStay} />
       ) : null}
       {stay.notices?.length ? (
-        <section className="space-y-1 text-[12px] text-equine-inkMuted" data-testid="horse-stay-notices">
-          <h2 className="label-eyebrow">Notices sent in the app</h2>
+        <section className="space-y-1 text-sm text-equine-inkMuted" data-testid="horse-stay-notices">
+          <h2 className="label-eyebrow">App Notices</h2>
           {stay.notices.map((n) => (
             <p key={n.event_key}>{fmtDate(n.at)} · {n.title} · {NOTICE_COPY[n.outcome] || n.outcome}
               {n.recipients ? ` · read by ${n.read} of ${n.recipients}` : ""}</p>
@@ -663,8 +663,8 @@ export function OpenStayPanel({ horseId, userId, role, onOpened }) {
   };
   if (!kinds.length) return null;
   return (
-    <fieldset className="rounded border border-equine-silver/20 p-3 grid gap-2 sm:grid-cols-2" data-testid="horse-stay-open">
-      <legend className="text-[13px] text-equine-inkMuted">Open an arrival or plan a departure</legend>
+    <fieldset className="rounded border border-equine-inkMuted/20 p-3 grid gap-2 sm:grid-cols-2" data-testid="horse-stay-open">
+      <legend className="text-sm text-equine-inkMuted">Open an arrival or plan a departure</legend>
       <select className={input} aria-label="What to open" value={draft.kind} onChange={(e) => setDraft({ kind: e.target.value })}
         data-testid="horse-stay-open-kind">
         {kinds.map((k) => <option key={k} value={k}>{k === "arrival" ? "Arrival" : "Departure"}</option>)}
@@ -688,9 +688,9 @@ export function OpenStayPanel({ horseId, userId, role, onOpened }) {
       )}
       <button type="button" className={button} onClick={submit} data-testid="horse-stay-open-submit"
         disabled={working || (draft.kind === "departure" && !draft.planned_date)}>
-        {working ? "Opening…" : draft.kind === "arrival" ? "Open arrival" : "Plan departure"}
+        {working ? "Opening…" : draft.kind === "arrival" ? "Open Arrival" : "Plan Departure"}
       </button>
-      {error ? <p role="alert" className="text-[12px] text-equine-inkMuted sm:col-span-2">{error}</p> : null}
+      {error ? <p role="alert" className="text-sm text-equine-inkMuted sm:col-span-2">{error}</p> : null}
     </fieldset>
   );
 }
@@ -733,12 +733,12 @@ function DeparturePanel({ stay, userId, onSaved, onReload }) {
   const departure = stay.departure;
   return (
     <section className="space-y-3" data-testid="horse-stay-departure">
-      <p className="text-[13px] text-equine-inkMuted">
+      <p className="text-sm text-equine-inkMuted">
         {TYPE_COPY[plan.departure_type] || plan.departure_type} · planned {plan.planned_date}
         {plan.destination ? ` · to ${plan.destination}` : ""}
         {plan.notice_reference ? ` · notice: ${plan.notice_reference}` : ""}
       </p>
-      {stay.care_continues ? <p className="text-[12px] text-equine-inkMuted" data-testid="horse-stay-care-continues">{stay.care_continues}</p> : null}
+      {stay.care_continues ? <p className="text-sm text-equine-inkMuted" data-testid="horse-stay-care-continues">{stay.care_continues}</p> : null}
       {stay.can_change_plan ? (
         <div className="flex flex-wrap gap-2 items-center">
           <input type="date" className={`${input} max-w-[12rem]`} aria-label="Planned date" value={planDraft.planned_date}
@@ -746,23 +746,23 @@ function DeparturePanel({ stay, userId, onSaved, onReload }) {
           <button type="button" className={button} data-testid="horse-stay-plan-save"
             disabled={planSubmit.working || !planDraft.planned_date || planDraft.planned_date === plan.planned_date}
             onClick={() => planSubmit.submit(`${HOME}/${stay.id}/plan`, { version: stay.version, planned_date: planDraft.planned_date }, discardPlan)}>
-            Move the date
+            Move the Date
           </button>
-          {planSetAside ? <p className="text-[12px] text-equine-inkMuted">The planned date changed since your unsaved entry, so it was set aside.</p> : null}
-          {planSubmit.error ? <p role="alert" className="text-[12px] text-equine-inkMuted">{planSubmit.error}</p> : null}
+          {planSetAside ? <p className="text-sm text-equine-inkMuted">The planned date changed since your unsaved entry, so it was set aside.</p> : null}
+          {planSubmit.error ? <p role="alert" className="text-sm text-equine-inkMuted">{planSubmit.error}</p> : null}
         </div>
       ) : null}
       {departure ? (
-        <div className="rounded border border-equine-silver/10 p-3 text-[13px] text-equine-inkMuted" data-testid="horse-stay-departed">
+        <div className="rounded border border-equine-inkMuted/10 p-3 text-sm text-equine-inkMuted" data-testid="horse-stay-departed">
           Left {fmtDate(departure.actual_at)} ({departure.local_date}){departure.location ? ` from ${departure.location}` : ""}
           {departure.departed_with ? ` with ${departure.departed_with}` : ""}.
           {departure.records_handed ? <p className="mt-1">Records handed over: {departure.records_handed}.</p> : null}
           {departure.belongings_sent ? <p className="mt-1">Belongings: {departure.belongings_sent}</p> : null}
         </div>
       ) : stay.can_record_departure ? (
-        <fieldset className="rounded border border-equine-silver/20 p-3 grid gap-2" data-testid="horse-stay-departure-form">
-          <legend className="text-[13px] text-equine-inkMuted">Record the departure</legend>
-          <p className="text-[12px] text-equine-inkMuted">Record what happened. Work still open becomes follow-up; nothing is settled by recording this.</p>
+        <fieldset className="rounded border border-equine-inkMuted/20 p-3 grid gap-2" data-testid="horse-stay-departure-form">
+          <legend className="text-sm text-equine-inkMuted">Record the departure</legend>
+          <p className="text-sm text-equine-inkMuted">Record what happened. Work still open becomes follow-up; nothing is settled by recording this.</p>
           <input type="datetime-local" className={input} aria-label="Left at" value={draft.actual_at}
             data-testid="horse-stay-departure-at" onChange={(e) => setDraft({ actual_at: e.target.value })} />
           <input className={input} aria-label="From where" placeholder="From where (optional)" maxLength={200}
@@ -788,11 +788,11 @@ function DeparturePanel({ stay, userId, onSaved, onReload }) {
                 belongings_sent: draft.belongings_sent || null, records_handed: draft.records_handed || null,
               }, discard);
             }}>
-            Record departure
+            Record Departure
           </button>
           {factSubmit.error ? (
-            <p role="alert" className="text-[12px] text-equine-inkMuted">{factSubmit.error}
-              {" "}<button type="button" className="underline" onClick={onReload}>Show the current record</button></p>
+            <p role="alert" className="text-sm text-equine-inkMuted">{factSubmit.error}
+              {" "}<button type="button" className="underline" onClick={onReload}>Show the Current Record</button></p>
           ) : null}
         </fieldset>
       ) : null}
@@ -809,12 +809,12 @@ function FollowUp({ stay, userId, onSaved }) {
   const obligations = stay.obligations || [];
   return (
     <div className="space-y-2" data-testid="horse-stay-follow-up">
-      <h3 className="text-[12px] text-equine-inkMuted">Follow-up {stay.open_obligations ? `(${stay.open_obligations} open)` : ""}</h3>
+      <h3 className="text-sm text-equine-inkMuted">Follow-Up {stay.open_obligations ? `(${stay.open_obligations} open)` : ""}</h3>
       {obligations.length ? (
         <ul className="grid gap-2">
           {obligations.map((ob) => <FollowUpRow key={`${ob.id}-${ob.rev}`} stay={stay} ob={ob} userId={userId} onSaved={onSaved} />)}
         </ul>
-      ) : <p className="text-[12px] text-equine-inkMuted">No follow-up recorded.</p>}
+      ) : <p className="text-sm text-equine-inkMuted">No follow-up recorded.</p>}
       {stay.can_add_obligation ? (
         <div className="flex flex-wrap gap-2">
           <select className={`${input} max-w-[10rem]`} aria-label="Kind of follow-up" value={adding.kind}
@@ -827,8 +827,8 @@ function FollowUp({ stay, userId, onSaved }) {
           <button type="button" className={button} disabled={add.working || !adding.description.trim()} data-testid="horse-stay-follow-up-add"
             onClick={() => add.submit(`${HOME}/${stay.id}/obligations`, {
               kind: adding.kind, description: adding.description.trim(), responsible_role: ROLE_FOR_KIND[adding.kind],
-            }, discardAdd)}>Add follow-up</button>
-          {add.error ? <p role="alert" className="text-[12px] text-equine-inkMuted">{add.error}</p> : null}
+            }, discardAdd)}>Add Follow-Up</button>
+          {add.error ? <p role="alert" className="text-sm text-equine-inkMuted">{add.error}</p> : null}
         </div>
       ) : null}
     </div>
@@ -841,7 +841,7 @@ function FollowUpRow({ stay, ob, userId, onSaved }) {
   const save = useSubmit(key, onSaved);
   const needsText = draft.status === "resolved" || draft.status === "waived";
   return (
-    <li className="rounded border border-equine-silver/10 p-2 text-[12px] space-y-1" data-testid={`horse-stay-follow-up-${ob.id}`}>
+    <li className="rounded border border-equine-inkMuted/10 p-2 text-sm space-y-1" data-testid={`horse-stay-follow-up-${ob.id}`}>
       <div className="flex justify-between gap-2">
         <span className="text-equine-inkMuted">{KIND_COPY[ob.kind] || ob.kind}: {ob.description}</span>
         <span className="text-equine-inkMuted">{OB_STATUS[ob.status] || ob.status} · {ROLE_COPY[ob.responsible_role]}</span>
@@ -884,7 +884,7 @@ function FinishPanel({ stay, userId, onSaved }) {
   const happened = Boolean(stay[noun]);
   return (
     <section className="space-y-2" data-testid="horse-stay-finish">
-      <p className="text-[12px] text-equine-inkMuted">
+      <p className="text-sm text-equine-inkMuted">
         {happened ? "Closing keeps anything still open listed and open; it completes and settles nothing."
           : `If this ${noun} is not going to happen, cancel it with a reason.`}
       </p>
@@ -897,9 +897,9 @@ function FinishPanel({ stay, userId, onSaved }) {
         onClick={() => finish.submit(`${HOME}/${stay.id}/finish`, {
           version: stay.version, outcome: happened ? "closed" : "cancelled", ...(happened ? {} : { reason: draft.reason.trim() }),
         }, discard)}>
-        {happened ? `Close this ${noun}` : `Cancel this ${noun}`}
+        {`${happened ? "Close" : "Cancel"} This ${noun === "departure" ? "Departure" : "Arrival"}`}
       </button>
-      {finish.error ? <p role="alert" className="text-[12px] text-equine-inkMuted">{finish.error}</p> : null}
+      {finish.error ? <p role="alert" className="text-sm text-equine-inkMuted">{finish.error}</p> : null}
     </section>
   );
 }

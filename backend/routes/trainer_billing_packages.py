@@ -46,6 +46,7 @@ from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core import platform_authority
 from core import privileged_session
+from core.logging_config import mark_platform_gated
 from core.permissions import has_platform_role
 from core.minor_safety import (
     DECISION_ALLOW,
@@ -299,6 +300,15 @@ class CreditSettingsIn(BaseModel):
     spend_scope: str = Field(..., min_length=1, max_length=40)
 
 
+class RemoveCreditsIn(BaseModel):
+    """FF-14-R007 (b): remove lesson credits no lesson used (core/package_credit_removal). ``remaining_seen`` is the
+    balance the trainer read, so a change since is refused rather than removed against."""
+    request_id: str = Field(..., min_length=8, max_length=128)
+    credits: int = Field(..., gt=0)
+    reason: str = Field(..., min_length=1, max_length=500)
+    remaining_seen: int = Field(..., ge=0)
+
+
 class PurchaseRefundIn(BaseModel):
     """Terms 4.1: the trainer's own cancellation policy decides whether and how
     much of their proceeds go back; Option C decides the fee. `lesson_credits`
@@ -385,6 +395,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
 
         account_id = user.get("stripe_connect_account_id")
+        holder, unused = user, None
         if not account_id:
             try:
                 account = client.v1.accounts.create(params={
@@ -404,23 +415,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(503, "Payout onboarding is not available yet: EquineSync's Stripe Connect platform setup is incomplete. Nothing was changed on your account; contact support.")
             account_obj = account if isinstance(account, dict) else account.to_dict()
             account_id = account_obj.get("id")
-            await db.users.update_one(
-                {"id": user["id"]},
-                {"$set": {
-                    "stripe_connect_account_id": account_id,
-                    "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
-                    "stripe_connect_business_type": body.business_type,
-                    "stripe_connect_created_at": _iso(_now()),
-                    "payout_eligibility": kyc.initial_eligibility(_now()),
-                }},
-            )
+            holder, unused = await kyc.save_new_account(db.users, user["id"], account_id, {
+                "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                "stripe_connect_business_type": body.business_type,
+                "stripe_connect_created_at": _iso(_now()),
+                "payout_eligibility": kyc.initial_eligibility(_now()),
+            })
+            account_id = holder["stripe_connect_account_id"]
 
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         # KYC-1: account_onboarding until Stripe has the details, then
         # account_update for step-up verification (architecture §3.4).
         link = client.v1.account_links.create(params={
             "account": account_id,
-            "type": kyc.onboarding_link_type(user),
+            "type": kyc.onboarding_link_type(holder),
             "refresh_url": f"{base_url}/trainer/connect/refresh",
             "return_url": f"{base_url}/trainer/connect/complete",
         })
@@ -429,7 +437,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(
             action="trainer.connect.onboarding_link_created", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=account_id,
-            metadata={"is_live": is_live},
+            metadata={"is_live": is_live, **({"unused_stripe_account_id": unused} if unused else {})},
         )
         return {"url": link_obj.get("url"), "stripe_connect_account_id": account_id}
 
@@ -540,7 +548,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"trainer_user_id": user["id"]}, {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
         from core.billing_projection import project_package_purchase
-        return [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row)} for row in rows]
+        from core.package_credit_history import with_credit_uses
+        # FF-14-R007 (a): the lesson each credit was used on, on the clock of that purchase's barn.
+        return await with_credit_uses(db, [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row)}
+                                           for row in rows], zones=True)
 
     @router.get("/trainer-package-purchases")
     async def list_own_purchases(user=Depends(get_current_user)):
@@ -552,8 +563,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core.billing_projection import project_package_purchase
         # A package's expiry is a cutoff against lesson times, so a family reads it on the barn's clock.
         zone = getattr(await barn_clock.barn_zone(db, resolve_barn_id(user)), "key", None)
-        return [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row),
-                 "barn_timezone": zone} for row in rows]
+        from core.package_credit_history import with_credit_uses
+        shown = await with_credit_uses(db, [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row),
+                                             "barn_timezone": zone} for row in rows])
+        # FF-14-R007 (b): a buyer reads each removal in credit_removals, never the stored record, which names the
+        # trainer's account and the request id.
+        return [{k: v for k, v in row.items() if k != "credit_corrections"} for row in shown]
 
     # ---------------- Guardian/minor payment guard ----------------
     # Faithful copy of routes/billing.py's subject-resolution + gate closures,
@@ -992,6 +1007,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(length=len(ids) or 1) if ids else []
         names = {r["id"]: r.get("full_name") for r in rows}
         return [{**w, name_key: names.get(w.get(key))} for w in wallets]
+
+    @router.post("/trainer/package-purchases/{purchase_id}/remove-credits")
+    async def remove_credits(purchase_id: str, body: RemoveCreditsIn, request: Request, user=Depends(get_current_user)):
+        """FF-14-R007 (b): the purchase's own trainer removes credits, with a reason the buyer reads. Not refundable after."""
+        _require_trainer(user)
+        from core import package_credit_removal as removal
+        result = await removal.remove(db, user, purchase_id, request_id=body.request_id, credits=body.credits,
+                                      reason=body.reason, remaining_seen=body.remaining_seen)
+        if result.pop("fresh"):
+            await audit.record(
+                action="trainer_package.credits_removed", user=user, request=request,
+                resource_type="trainer_package_purchase", resource_id=purchase_id,
+                metadata={"credits": result["credits_removed"], "remaining_before": result["remaining_before"],
+                          "remaining_after": result["remaining_after"], "correction_id": result["correction_id"]},
+                _db=db,
+            )
+        return result
 
     @router.get("/trainer/credit-wallets")
     async def trainer_credit_wallets(user=Depends(get_current_user)):
@@ -1582,6 +1614,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                          ("super_admin", "platform_admin", "billing_admin"))
         if not has_platform_role(user, *roles):
             raise HTTPException(403, f"Platform billing authority required ({', '.join(roles)}).")
+        mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
         privileged_session.enforce(user)  # P01-D (D-03)
         privileged_session.touch_activity(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): financial repair, step-up
@@ -1731,8 +1764,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # KYC-1: writes the seven-state payout_eligibility object plus the
                 # legacy four-value status, and handles step-up notification.
                 if obj.get("id"):
-                    await kyc.apply_account_update(db, obj, request=request)
-                    outcome, summary, resource_id = ledger.STATUS_OK, f"account_synced {obj.get('id')}", obj.get("id")
+                    elig = await kyc.apply_account_update(db, obj, request=request)
+                    summary = f"account_{'ignored' if elig is None else 'synced'} {obj['id']}"  # ignored: no row is its owner
+                    outcome, resource_id = ledger.STATUS_OK, obj["id"]
 
             elif payouts.is_payout_event(event_type):
                 # F-27-7: a trainer's payouts are recorded like a provider's, so the

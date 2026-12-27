@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import LeadForm from "../components/LeadForm";
 import {
-  LandingDifferences, LandingFeatures, LandingPrinciples, LandingShowcase,
+  LandingDifferences, LandingFeatures, LandingPillars, LandingShowcase,
 } from "../components/landing/LandingSections";
 import { RoleSwitcher } from "../components/landing/RoleShowcase";
 import {
@@ -34,14 +34,15 @@ function JoinBand() {
 export function HowItWorksPage() {
   return (
     <MarketingShell title="How it works" testId="how-it-works-page">
-      <PageIntro eyebrow="How it works" title="One record, shared by everyone who cares for the horse.">
-        See what owners, riders, barns, trainers and care providers each see, everything EquineSync does,
-        and what is ready the day you sign in.
+      <PageIntro eyebrow="How it works" title="The operating system for the life of a horse.">
+        The six promises EquineSync keeps, what owners, riders, barns, trainers and care providers each
+        see, everything it does, and what is ready the day you sign in.
       </PageIntro>
+      {/* The six pillars lead (founder, 20 Dec 2026: they set this page's order). */}
+      <LandingPillars />
       <LandingShowcase />
       <RoleSwitcher />
       <LandingFeatures />
-      <LandingPrinciples />
       <LandingDifferences />
       <CapabilityMatrix />
       <JoinBand />

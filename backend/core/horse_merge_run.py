@@ -258,6 +258,9 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
                 raise _Stays("its date couldn't be read")
             if start <= _now():
                 return
+        # Before any pairing: a template left for a hay instruction is never ended as a double either.
+        if collection == "task_templates" and await same_work.care_bound_meal(db, row_id, target, session):
+            raise _Stays(same_work.CARE_BOUND_STAYS)
         if matching and await _end_if_doubled(db, run, collection, row, zone, taken, entry, session, ended_templates):
             moved[0] = True   # progress for the pass; the journal counts it as ended, not moved
             return
@@ -679,9 +682,11 @@ async def _left_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
 
 
 async def _left_whole_templates(db, run: Dict[str, Any]) -> List[str]:
-    """The ids of templates left on the duplicate because they had too many open tasks to end (CodeRabbit on #1531)."""
+    """The ids of templates left whole on the duplicate, with their tasks: too many open tasks to end (CodeRabbit on
+    #1531), or a feed template that follows a hay instruction meeting the kept horse's own for that meal."""
     row_ids = [e["row_id"] for e in await db[ITEMS].find(
-        {"merge_id": run["merge_id"], "collection": "task_templates", "state": "left", "reason": same_work.TOO_MANY},
+        {"merge_id": run["merge_id"], "collection": "task_templates", "state": "left",
+         "reason": {"$in": list(same_work.LEFT_WITH_TASKS)}},
         {"_id": 0, "row_id": 1}).to_list(None)]
     rows = await db.task_templates.find({"_id": {"$in": row_ids}}, {"_id": 0, "id": 1}).to_list(None) if row_ids else []
     return [row["id"] for row in rows if row.get("id")]
@@ -711,7 +716,8 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: Op
     each way a row was asked, so a row asked for the other way is never read as unmoved, and a row whose ``_id`` is
     its own ``id`` is answered once; a profile is named once per key, at its oldest place. Pass an ``_id`` as it is
     stored (an ObjectId, not its string); a key that can't be hashed (a list, a dict) names no row and is left out. For a collection whose rows carry no barn (horse_merge_registry's no-barn
-    collections), pass ``barn_id=None``, which matches rows with no ``barn_id``.
+    collections), pass ``barn_id=None``, which matches rows with no ``barn_id``. A medication request's record
+    (medication_order_requests) names a barn the horse may have left; nothing asks about it here.
 
     Run rows are never deleted (horse_merge_registry.STAYS; no code removes them), so a journal row whose run is
     missing should not happen; it is logged and left out. Reads only; the index (collection, row_id, state) is made in

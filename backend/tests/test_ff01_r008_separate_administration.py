@@ -39,6 +39,8 @@ SWITCHES = {
     "PROVIDER_FEATURES": "pilot_scorecard,directory,directory_reviews,credentials,testimonial_consents",
     "IDENTITY_FEATURES": "break_glass,duplicate_review",
     "COMMS_FEATURES": "docusign_send",
+    "FINANCE_FEATURES": "free_period",   # the free-period reads check their switch first (the lead, accepting #1981)
+    "AI_FEATURES": "assistant_chat",   # the AI assistant's reported answers (FD-2026-12-18-01 step 1d)
 }
 
 

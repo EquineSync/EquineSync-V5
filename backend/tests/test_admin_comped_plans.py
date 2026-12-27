@@ -40,6 +40,10 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
             db = client["es_comped_plans_test_" + uuid.uuid4().hex]
             monkeypatch.setattr(audit, "db", db)
             try:
+                # barns.id is unique, as startup makes it on the app's database (core/tenancy): this test's own
+                # database gets it here (the lead's fourth point on #2101, 7807824714).
+                from core import tenancy
+                await tenancy.ensure_barn_id_index(db)
                 await db.users.insert_many([dict(OWNER), dict(PROVIDER), dict(MINOR)])
                 await db.barns.insert_one({"id": "facility", "name": "Free Facility", "created_by": "mgr-1",
                                            "created_at": "2026-10-01T00:00:00+00:00"})
@@ -325,26 +329,12 @@ def _moved_to(db, barn_id):
     return move
 
 
-def test_a_grant_that_loses_the_pointer_does_not_take_back_a_comp_that_moved_meanwhile(on_mongo):
-    """The lead's review of #1466, 15 Nov 2026. A grant that loses the pointer put the earlier comp row back by its
-    ``_id`` alone. If that row had moved to a barn in the same instant, the row was pulled back off the barn, with
-    its old id, and the barn was left pointing at a record that no longer existed."""
-    async def scenario(db, api):
-        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
-        before = await db.subscriptions.find_one({"id": "comp_facility"})
-        target = await cp.workspace_for(db, tier="elite_barn", user_id=None, barn_id="facility")
-        row = cp.comp_row(barn_id="facility", owner_user_id=None, tier="elite_barn", snapshot={}, admin=SUPER,
-                          reason=WHY, now="2026-10-28T01:00:00+00:00")
-        assert await cp.apply_grant(_WhileTheGrantRuns(db, barns=_moved_to(db, "barn_created")), target=target, row=row) is False
-        moved = await db.subscriptions.find_one({"id": cp.comp_id("barn_created")})
-        assert moved and moved["barn_id"] == "barn_created"              # the barn still has the record it points at
-        assert await db.subscriptions.count_documents({"id": "comp_facility"}) == 0
-        assert await db.subscriptions.count_documents({}) == 1
-        # KNOWN LIMIT (core/comped_plans.apply_grant): the grant had written its own plan over the row before the row
-        # moved, and that stays. A refused grant has changed the comp the barn holds; closing it needs the grant in
-        # one transaction. Pinned here so the day it is closed this line is the one that changes.
-        assert moved["_id"] == before["_id"] and moved["plan_tier_code"] == "elite_barn"
-    on_mongo(scenario)
+# A barn-plan move between the grant's write of the row and its compare-and-set on the pointer (the KNOWN LIMIT the
+# grant's docstring named, pinned here by test_a_grant_that_loses_the_pointer_does_not_take_back_a_comp_that_moved_-
+# meanwhile until it was closed): the grant now runs in one transaction, so the move conflicts with it and one of the
+# two wins whole. Its test is tests/test_comp_transactions.py's
+# test_a_barn_plan_move_in_the_same_instant_as_a_grant_never_leaves_a_refused_grant_written, with the move in its own
+# transaction as core/barn_plan.py runs it: a move written outside any transaction would wait for the grant's.
 
 
 def test_a_grant_whose_earlier_record_moved_before_it_wrote_leaves_no_record_of_its_own(on_mongo):
@@ -402,4 +392,57 @@ def test_an_unpaid_owner_plan_on_a_private_workspace_without_a_scope_blocks_a_co
                                            "billing_provider": "stripe", "stripe_subscription_id": "sub_unpaid"})
         r = await grant(api, plan_tier_code="individual_owner", user_id="owner-1")
         assert r.status_code == 409 and r.json()["detail"]["code"] == "comp_would_replace_paid_plan"
+    on_mongo(scenario)
+
+
+def test_a_dated_comp_is_over_at_its_utc_end_and_an_open_ended_comp_given_after_it_is_not(on_mongo, monkeypatch):
+    """#1670: a comp that ends on a date (a free period, core/free_periods.py) and an open-ended comp given later on the
+    same record, each written by its own route. The clock is pinned, so the instants are the same whatever day this
+    runs: the gate reads the dated comp as in force one second before its end, and not at it or one second after.
+    The workspace never paid, so once the end has passed it has no paid plan. The open-ended comp given after the
+    free period was ended carries no end: after the old end the gate reads it as in force, and _ever_paid counts it,
+    as it counts every comp that is not a free period."""
+    from datetime import datetime, timedelta, timezone
+
+    from core import free_periods
+    from core import paywall_gate as gate
+
+    given = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    end = datetime(2027, 3, 1, 17, 0, tzinfo=timezone.utc)
+    instants = (end - timedelta(seconds=1), end, end + timedelta(seconds=1))
+    clock = {"at": given}
+    monkeypatch.setattr(free_periods, "now", lambda: clock["at"])
+    monkeypatch.setenv("FINANCE_FEATURES", "free_period")
+
+    async def at_each(read):
+        answers = []
+        for at in instants:
+            clock["at"] = at
+            answers.append(await read())
+        clock["at"] = given
+        return answers
+
+    async def scenario(db, api):
+        r = await api.post("/api/admin/billing/free-periods", json={
+            "plan_tier_code": "starter_barn", "barn_id": "facility", "ends_at": "2027-03-01T17:00:00Z", "reason": WHY})
+        assert r.status_code == 200, r.text
+        dated = await db.subscriptions.find_one({"id": "comp_facility"}, {"_id": 0})
+        assert (dated["billing_provider"], dated["status"]) == ("comped", "active")
+        assert dated[free_periods.FIELD] == "2027-03-01T17:00:00.000000+00:00"   # UTC, to the microsecond
+        assert [free_periods.in_force(dated, at) for at in instants] == [True, False, False]
+        assert await at_each(lambda: gate._in_force_status(db, "facility")) == ["active", None, None]
+        assert await gate._ever_paid(db, "facility") is False
+        assert await at_each(lambda: gate.workspace_has_paid(db, "facility")) == [True, False, False]
+
+        r = await api.post("/api/admin/billing/free-periods/comp_facility/end", json={"reason": WHY})
+        assert r.status_code == 200, r.text
+        r = await grant(api, plan_tier_code="starter_barn", barn_id="facility")
+        assert r.status_code == 200, r.text
+        open_ended = await db.subscriptions.find_one({"id": "comp_facility"}, {"_id": 0})
+        assert open_ended["status"] == "active" and free_periods.FIELD not in open_ended
+        clock["at"] = end + timedelta(seconds=1)
+        assert await gate._in_force_status(db, "facility") == "active"
+        assert await gate.workspace_has_paid(db, "facility") is True
+        assert await gate._ever_paid(db, "facility") is True
+
     on_mongo(scenario)

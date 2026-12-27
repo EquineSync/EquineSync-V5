@@ -11,16 +11,21 @@ import { activeBarn, api, sessionIdentity, subscribeAuthorityChanges, tokens } f
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { activeNavigationItem, mobileNavigationShortcuts } from "../lib/navigationItems";
 import { isNativeShell } from "../lib/nativeShell";
+import { applyLook, clearLook, lookFor, LookContext } from "../lib/looks";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import { keepSearchForReturn, noteSearchLocation, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
-import { ROLE_GROUPS, STAFF_ROLES } from "../lib/permissions";
+import { ROLE_GROUPS, STAFF_ROLES, canAccessRole } from "../lib/permissions";
 import { barnTime } from "../lib/barnTime";
 import { groupName } from "../lib/groupLessonNames";
 import { OPERATIONAL_MESSAGING_ROLES, PARTICIPANT_MESSAGING_ROLES } from "../lib/participantInbox";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
+import PageBoundary from "./PageBoundary";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
 import MissingAgesPrompt from "./MissingAgesPrompt";
+import GuardianTermsPrompt from "./GuardianTermsPrompt";
+import GuardianJoinAsks from "./GuardianJoinAsks";
+import LookFirstChoice, { holdsLookChoice } from "./LookFirstChoice";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
 
 const MIN_SEARCH_LENGTH = 2;
@@ -249,6 +254,12 @@ const categoryNouns = (sources) => {
 };
 
 export default function AppShell() {
+  const account = useAuth().user;
+  const [trying, setTrying] = useState(null);   // the look picked in LookFirstChoice, until the account answers with one
+  useEffect(() => setTrying(null), [account?.app_look]);
+  const look = trying || lookFor(account);
+  // Before paint, so a page never draws in another look first. It goes with the shell, so sign-in keeps its own colours.
+  useLayoutEffect(() => { applyLook(look); return clearLook; }, [look]);
   const [open, setOpen] = useState(false);
   const [drawerFromMore, setDrawerFromMore] = useState(false);
   const moreRef = useRef(null);
@@ -276,7 +287,10 @@ export default function AppShell() {
     if (desktop) return undefined;
     return attachEdgeSwipe(document, {
       isOpen: () => openRef.current,
-      onOpen: () => { setDrawerFromMore(false); setOpen(true); },
+      onOpen: () => {
+        if (document.querySelector('[role="dialog"][data-state="open"]')) return;   // the menu would cover an open dialog
+        setDrawerFromMore(false); setOpen(true);
+      },
       onClose: () => setOpen(false),
     });
   }, [desktop]);
@@ -513,6 +527,7 @@ export default function AppShell() {
 
 
   return (
+    <LookContext.Provider value={look}>
     <Sheet open={open && !desktop} onOpenChange={setOpen}>
     <div className="flex h-screen bg-equine-black text-equine-ivory">
       {desktop ? <Sidebar /> : (
@@ -522,12 +537,12 @@ export default function AppShell() {
             event.preventDefault();
             moreRef.current.focus();
           }}
-          className="flex flex-col gap-0 w-[290px] max-w-[calc(100vw-1rem)] p-0 bg-equine-navy text-equine-lavender">
+          className="flex flex-col gap-0 w-[290px] max-w-[calc(100vw-1rem)] p-0 bg-equine-menu text-equine-ink">
           <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2">
-            <SheetTitle className="text-equine-lavender">{drawerFromMore ? "More" : "Navigation"}</SheetTitle>
+            <SheetTitle className="text-equine-ink">{drawerFromMore ? "More" : "Navigation"}</SheetTitle>
             <SheetClose asChild>
               <button type="button" aria-label="Close menu"
-                className="size-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/[0.04] focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-lavender">
+                className="size-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-equine-menuActive focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy">
                 <X aria-hidden="true" />
               </button>
             </SheetClose>
@@ -537,7 +552,9 @@ export default function AppShell() {
       )}
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="glass sticky top-0 z-20 px-5 lg:px-10 py-4 flex items-center gap-2 sm:gap-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
+        {/* z-40: above a page's own menus and bars (z-20, z-30) so its search and bell panels stay on top, and under a
+            page's drawers (z-50 and above). */}
+        <header className="glass sticky top-0 z-40 px-5 lg:px-10 py-4 flex items-center gap-2 sm:gap-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
           {!desktop && <SheetTrigger asChild><button
             type="button"
             className="size-11 shrink-0 flex items-center justify-center -ml-2 rounded-lg hover:bg-equine-soft"
@@ -564,7 +581,7 @@ export default function AppShell() {
               role="combobox"
               aria-expanded={showSearchPanel}
               aria-controls="global-search-results"
-              className="bg-transparent border-none outline-none text-[14px] text-equine-ivory placeholder:text-equine-inkMuted flex-1 min-w-0 px-0 py-1"
+              className="bg-transparent border-none outline-none text-[15px] text-equine-ivory placeholder:text-equine-inkMuted flex-1 min-w-0 px-0 py-1"
             />
             {showSearchPanel && (
               <div
@@ -573,12 +590,12 @@ export default function AppShell() {
                 className="absolute left-0 right-0 top-full mt-3 rounded-lg border border-equine-graphite/70 bg-equine-black/95 shadow-2xl overflow-hidden z-50"
               >
                 {contextName && (
-                  <div data-testid="global-search-context" className="px-4 pt-3 text-[12px] text-equine-inkMuted">
+                  <div data-testid="global-search-context" className="px-4 pt-3 text-sm text-equine-inkMuted">
                     Searching in {contextName}
                   </div>
                 )}
                 {currentSearchState.error && (
-                  <div data-testid="global-search-unavailable" role="status" className="flex items-start gap-2 px-4 py-3 text-[13px] text-equine-clay">
+                  <div data-testid="global-search-unavailable" role="status" className="flex items-start gap-2 px-4 py-3 text-sm text-equine-clay">
                     <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                     <span>{currentSearchState.failedAll
                       ? `Could not search ${categoryNouns(roleSources)}. Try again.`
@@ -586,12 +603,12 @@ export default function AppShell() {
                   </div>
                 )}
                 {currentSearchState.loading && combinedResults.length === 0 ? (
-                  <div data-testid="global-search-loading" className="flex items-center gap-2 px-4 py-3 text-[13px] text-equine-inkMuted">
+                  <div data-testid="global-search-loading" className="flex items-center gap-2 px-4 py-3 text-sm text-equine-inkMuted">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     Searching…
                   </div>
                 ) : combinedResults.length === 0 ? (!currentSearchState.error && (
-                  <div data-testid="global-search-empty" className="px-4 py-3 text-[13px] text-equine-inkMuted">
+                  <div data-testid="global-search-empty" className="px-4 py-3 text-sm text-equine-inkMuted">
                     No matches for “{searchQuery}”.
                   </div>
                 )) : (
@@ -607,8 +624,8 @@ export default function AppShell() {
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
-                            <div className="text-[14px] text-equine-ivory truncate">{result.title}</div>
-                            <div className="text-[12px] text-equine-inkMuted truncate">{result.subtitle}</div>
+                            <div className="text-[15px] text-equine-ivory truncate">{result.title}</div>
+                            <div className="text-sm text-equine-inkMuted truncate">{result.subtitle}</div>
                           </div>
                           <span className="pill bg-equine-soft text-equine-inkMuted border-equine-graphite/50 shrink-0">
                             {result.label}
@@ -620,13 +637,13 @@ export default function AppShell() {
                 )}
                 {canOpenMessages(user) && (
                   <div className="border-t border-equine-graphite/50 px-4 py-2 flex items-center justify-between gap-3">
-                    <span className="text-[12px] text-equine-inkMuted">Messages are not searched here.</span>
+                    <span className="text-sm text-equine-inkMuted">Messages are not searched here.</span>
                     <button
                       type="button"
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={openMessages}
                       data-testid="global-search-open-messages"
-                      className="text-[13px] text-equine-ivory underline min-h-[44px] px-2 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy"
+                      className="text-sm text-equine-ivory underline min-h-[44px] px-2 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy"
                     >
                       Open Messages
                     </button>
@@ -640,13 +657,22 @@ export default function AppShell() {
           {!desktop && <ProfileMenu compact />}
         </header>
 
-        <MembershipBanners user={user} />
+        <MembershipBanners user={user} pathname={location.pathname} />
         {!user?.birthdate_required && <RiderBirthdatePrompt />}
         {!user?.payment_required && <MissingAgesPrompt />}
+        {/* #1587 PR 4: a guardian agrees to the Terms for each child with a login (IDENTITY_FEATURES=guardian_terms). */}
+        {!user?.payment_required && <GuardianTermsPrompt />}
+        {/* Founder, 24 Dec 2026: a guardian answers a child's request to join another barn (guardian_first_joins).
+            Whatever the guardian's own plan: it is about the child. */}
+        <GuardianJoinAsks />
+        {/* After the required steps: terms and date of birth come before the shell, payment is here. */}
+        {user?.choose_look && !user.payment_required && !holdsLookChoice(location.pathname) && <LookFirstChoice key={user.id} onTry={setTrying} />}
         <ConnectionBanner />
 
-        <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
-          <Outlet />
+        {/* relative: an absolutely placed element inside a page (a screen-reader label, a hidden radio) stays in this
+            scrolled area; the fade leaves no transform behind to hold it (see the fade-in rules in src/index.css). */}
+        <main className="relative flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
+          <PageBoundary><Outlet /></PageBoundary>
         </main>
         {!desktop && (
           <nav aria-label="Mobile navigation"
@@ -672,11 +698,32 @@ export default function AppShell() {
       </div>
     </div>
     </Sheet>
+    </LookContext.Provider>
   );
 }
 
-function MembershipBanners({ user }) {
+// #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): /auth/me says where the person stands on the Terms of Service and Privacy
+// Policy. No agreement on record, or one to an earlier version, gets a reminder to the page where they agree. It holds
+// nobody.
+export const TERMS_BANNER_NONE = "Please read and agree to our Terms of Service and Privacy Policy.";
+export const TERMS_BANNER_OLDER = "We've updated our Terms of Service or Privacy Policy.";
+
+function MembershipBanners({ user, pathname }) {
   const banners = [];
+  const termsState = user?.terms_status?.state;
+  if (termsState === "none" || termsState === "older") {
+    banners.push({
+      key: "terms",
+      testId: "terms-banner",
+      title: termsState === "none" ? TERMS_BANNER_NONE : TERMS_BANNER_OLDER,
+      body: (
+        <>
+          {termsState === "older" ? "Please read and agree to the current versions. " : ""}
+          <a href="/agree" className="underline" data-testid="terms-banner-agree">Read and agree</a>
+        </>
+      ),
+    });
+  }
   if (user?.role_status === "pending_review") {
     const isTrainer = user?.role === "trainer";
     banners.push({
@@ -718,7 +765,7 @@ function MembershipBanners({ user }) {
             : "Activate your membership to keep your tools and connections."}{" "}
           {/* FD-2026-09-11-03: inside the native shell the membership page sells
               through store billing, so the banner leads there. */}
-          <a href={isNativeShell() ? "/billing/subscription" : "/dashboard?upgrade=1"} className="underline text-white" data-testid="trial-banner-upgrade">
+          <a href={isNativeShell() ? "/billing/subscription" : "/dashboard?upgrade=1"} className="underline" data-testid="trial-banner-upgrade">
             Activate membership
           </a>
         </>
@@ -734,7 +781,7 @@ function MembershipBanners({ user }) {
       body: (
         <>
           You&apos;re back on the Free tier. You can resume your paid plan anytime.{" "}
-          <a href={isNativeShell() ? "/billing/subscription" : "/dashboard?upgrade=1"} className="underline text-white" data-testid="cancelled-banner-resume">Resume membership</a>
+          <a href={isNativeShell() ? "/billing/subscription" : "/dashboard?upgrade=1"} className="underline" data-testid="cancelled-banner-resume">Resume membership</a>
         </>
       ),
     });
@@ -793,7 +840,7 @@ function MembershipBanners({ user }) {
         body: (
           <>
             {copy.body}{" "}
-            <a href="/billing/subscription" className="underline text-white" data-testid="dunning-banner-resolve">
+            <a href="/billing/subscription" className="underline" data-testid="dunning-banner-resolve">
               Resolve billing
             </a>
           </>
@@ -802,19 +849,42 @@ function MembershipBanners({ user }) {
     }
   }
 
+  // Free period slice 1b: /auth/me carries free_period_read_only only while FINANCE_FEATURES=free_period is on and the
+  // workspace's free period ended unpaid. Reads still work; a save is refused until a plan is chosen. The plan page is
+  // role-gated (ROLE_GROUPS.subscriptionBilling, the same check as its route), so only someone who can open it is
+  // offered the link; anyone else is asked to have the account owner choose one.
+  // PR F (the lead on #2136, 20 Dec 2026): the plan page says these words itself, with its own Choose a Plan button, so
+  // the banner is left out there and only there; its link would point at the page already open.
+  if (user?.free_period_read_only === true && pathname !== "/billing/subscription") {
+    const canChoose = canAccessRole(user, ROLE_GROUPS.subscriptionBilling);
+    banners.push({
+      key: "free-period",
+      testId: "free-period-read-only-banner",
+      title: "Your free period has ended. This workspace is read-only until you choose a plan.",
+      body: canChoose ? (
+        <>
+          You can still view and export records.{" "}
+          <a href="/billing/subscription" className="underline" data-testid="free-period-choose-plan">
+            Choose a plan
+          </a>
+        </>
+      ) : "You can still view and export records. Ask the account owner to choose a plan.",
+    });
+  }
+
   if (!banners.length) return null;
   return (
     <div className="mx-5 lg:mx-10 mt-4 mb-2 space-y-2">
       {banners.map((b) => (
         <div
           key={b.key}
-          className="bg-brand-slate border-l-4 border-brand-lilac p-4 flex items-start gap-3 text-equine-lavender text-sm tracking-wide rounded-r-md"
+          className="bg-equine-menu border-l-4 border-equine-chosen p-4 flex items-start gap-3 text-equine-ink text-sm tracking-wide rounded-r-md"
           data-testid={b.testId}
         >
-          <span className="inline-block mt-0.5 w-2 h-2 rounded-full bg-brand-lilac" />
+          <span className="inline-block mt-0.5 w-2 h-2 rounded-full bg-equine-chosen" />
           <div>
-            <div className="font-medium text-white mb-0.5">{b.title}</div>
-            <div className="text-equine-lavender text-[13px]">{b.body}</div>
+            <div className="font-medium mb-0.5">{b.title}</div>
+            <div className="text-sm">{b.body}</div>
           </div>
         </div>
       ))}

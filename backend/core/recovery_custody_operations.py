@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 from core.input_recovery import RecoveryStore, configuration, canonical, fail, now, _unwrap
+from core.input_recovery import BARN_SUPPLIED, a_reference_is_lost
 from core.recovery_disposition import active_holds, require_current_policy, _date
 from core.retention import SOFT_DELETE_RECOVERY_DAYS, hold_for
 from core.tenancy import resolve_barn_id
@@ -194,7 +195,11 @@ async def prepare_closure_export(db,user,after=None):
                 count+=1
             # Recheck current author/facility authority after collecting files.
             await exportable_row(db,user,row['draft_id'])
-            frozen.append({'row':row,'access_at_freeze':access,'attachments_paginated':True,'attachment_count':count})
+            # Add forms (the lead on #1700, 18 Dec 2026): a draft whose reference is lost at preparation is read back
+            # with only its person's own fields, as the export page shows it (core/input_recovery.own_input).
+            own_only=row['adapter'] in BARN_SUPPLIED and await a_reference_is_lost(db,user,row,payload)
+            frozen.append({'row':row,'access_at_freeze':access,'attachments_paginated':True,'attachment_count':count,
+                           'own_input_only':own_only})
         await db.private_recovery_closure_exports.update_one({'_id':archive_id,'state':'preparing'},{'$set':{'frozen':frozen,'state':'retained'}})
     except Exception:
         await db.private_recovery_closure_exports.update_one({'_id':archive_id},{'$set':{'state':'failed'}})
@@ -239,6 +244,8 @@ async def read_closure_export(db,token):
     for frozen in row['frozen']:
         source=frozen['row'];key=_unwrap(source,keys)
         value=RecoveryStore(db)._decrypt_snapshot(source,key)
+        withhold=BARN_SUPPLIED.get(source['adapter']) if frozen.get('own_input_only') else None
+        if withhold:value=await withhold(db,source['barn_id'],value)
         files=await closure_attachment_page(db,token,source['draft_id'])
         drafts.append({'draft_id':source['draft_id'],'adapter':source['adapter'],
             'source_version':source.get('source_version'),'official_action':False,

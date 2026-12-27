@@ -10,10 +10,13 @@ export const SETTINGS = "/care-help/settings";
 export const STAFF_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"];
 export const LEAD_ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];
 export const MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
-// The settings read is for barn leads. Other barn staff are refused with this exact reason while the routes are
-// mounted; any other answer (404 when the switch is off, a facility or session refusal) is not "here".
-// routes/care_help.py refuses other barn staff with these exact words; CareNeedHelp.test.jsx reads that file to keep them in step.
+// The settings read is for barn leads. Other barn staff are refused with this reason while the routes are mounted; any
+// other answer (404 when the switch is off, a facility or session refusal) is not "here".
+// Never change these words, a titles sweep included. An older copy of the app, such as a tab left open across a release
+// or a phone build, matches routes/care_help.py's answer to them letter for letter. One server version said "Need Help",
+// so capitals are ignored here.
 export const LEAD_REFUSAL = "Barn management or a trainer reviews Need help";
+const isLeadRefusal = (detail) => typeof detail === "string" && detail.toLowerCase() === LEAD_REFUSAL.toLowerCase();
 
 let probe = null;
 let absent = false;   // the server answered "not here" (404): the routes are not mounted
@@ -33,7 +36,7 @@ export function careHelpAvailable() {
       .catch((e) => {
         const status = e?.response?.status;
         const detail = e?.response?.data?.detail;
-        if (status === 403 && detail === LEAD_REFUSAL) return true;
+        if (status === 403 && isLeadRefusal(detail)) return true;
         refusal = status === 403 && typeof detail === "string" ? detail : null;
         if (status === 404) absent = true;
         else probe = null;

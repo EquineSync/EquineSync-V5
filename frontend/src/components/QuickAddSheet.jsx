@@ -9,6 +9,11 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { quickAddRecoveryAdapter } from "../lib/recoveryAdapters";
+import { browserOffline } from "../lib/saveOutcome";
+
+// A queued save (an incident report) is either sent now or waits on this device for the connection.
+const QUEUED_ONLINE = "Saved. Sending now.";
+const QUEUED_OFFLINE = "Saved on this device. It will be sent when the connection returns.";
 
 /**
  * Shallow-equal for primitive object comparisons — used to gate the
@@ -209,7 +214,8 @@ function QuickAddEditor({
         await recovery.complete();
         if(!current())return false;
         setForm({ ...(initialValues || {}) }); setEdited(false);
-        toast.success("Saved. It will send when you have signal.");
+        // FF-39-R004: the queue starts sending at once when connected (lib/writeQueue.js), so only offline does it wait.
+        toast.success(browserOffline() ? QUEUED_OFFLINE : QUEUED_ONLINE);
         onCreated?.(null, id);
         onClose?.();
         return true;
@@ -298,7 +304,7 @@ function QuickAddEditor({
                 ref={closeRef}
                 onClick={close}
                 data-testid={`${prefix}-close`}
-                className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05] transition-colors tap-44"
+                className="text-equine-inkMuted hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05] transition-colors tap-44"
                 aria-label="Close"
               >
                 <X strokeWidth={1.6} className="w-5 h-5" />
@@ -344,7 +350,7 @@ function QuickAddEditor({
                           placeholder={f.placeholder}
                           onChange={(e) => update(f.key, e.target.value)}
                           data-testid={`${prefix}-${f.key}`}
-                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] transition-colors resize-y"
+                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors resize-y"
                         />
                       </label>
                     );
@@ -362,7 +368,7 @@ function QuickAddEditor({
                           onChange={(e) => update(f.key, e.target.value)}
                           placeholder={f.placeholder}
                           data-testid={`${prefix}-${f.key}`}
-                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] transition-colors min-h-[44px]"
+                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors min-h-[44px]"
                         />
                       </label>
                     </div>
@@ -376,7 +382,7 @@ function QuickAddEditor({
                   <div
                     id={errorId}
                     data-testid={`${prefix}-error`}
-                    className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-amber/10 border border-equine-amber/25 text-equine-ink text-[12.5px] leading-relaxed"
+                    className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-amber/10 border border-equine-amber/25 text-equine-ink text-sm leading-relaxed"
                   >
                     <AlertCircle strokeWidth={1.6} className="w-4 h-4 mt-px shrink-0" />
                     <span>{typeof error === "string" ? error : error.message}</span>

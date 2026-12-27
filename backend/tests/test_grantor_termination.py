@@ -378,6 +378,99 @@ def test_the_operator_script_reports_then_repairs_a_stale_lessee_entry(client, i
     assert db.audit_log.find_one({"action": "grant_access.reconciled"})["metadata"]["lessee_entries_removed"] == 1
 
 
+def test_the_operator_scripts_audit_row_goes_to_the_database_it_repairs(monkeypatch):
+    """G-055: run() repairs through the database it is given, and its grant_access.reconciled row goes there too.
+    Through the app's global client it went to the database DB_NAME names. In the test above that client is bound to
+    another event loop: the await failed (audit.record is fail-open), the insert still ran in Motor's thread pool,
+    and the test could read before the row landed."""
+    import asyncio
+    from types import SimpleNamespace
+    from audit_test_support import FakeAuditColl, fake_audit_store
+    from core import account_lifecycle, leasee_grants
+    from scripts import reconcile_grant_access
+
+    async def nothing_stale(db):
+        return []
+
+    async def no_grants(db, **kwargs):
+        return {"ended_accounts": 0, "open_grants": 0, "revoked": 0}
+
+    async def no_gmail(db, **kwargs):
+        return {"open_connections": 0, "revoked": 0, "failed": 0}
+    monkeypatch.setattr(leasee_grants, "stale_lessee_entries", nothing_stale)
+    for name in ("end_horse_grants_of_ended_accounts", "end_staff_grants_of_ended_accounts",
+                 "end_trainer_grants_of_ended_accounts"):
+        monkeypatch.setattr(account_lifecycle, name, no_grants)
+    monkeypatch.setattr(account_lifecycle, "revoke_gmail_of_deleted_accounts", no_gmail)
+    app_rows, script_rows = fake_audit_store(monkeypatch), FakeAuditColl()
+    asyncio.run(reconcile_grant_access.run(SimpleNamespace(audit_log=script_rows), apply=True, reason="G-055",
+                                           out=lambda line: None))
+    assert [row["action"] for row in script_rows.rows] == ["grant_access.reconciled"]
+    assert app_rows.rows == []
+
+
+@pytest.mark.parametrize("dotenv_db", ["from_dotenv", None], ids=["dotenv_names_one", "none_set"])
+def test_the_operator_scripts_app_client_names_the_database_it_repairs(monkeypatch, dotenv_db):
+    """G-055: with no DB_NAME in the shell, the script repairs the database its connection string names, but core.db
+    named the app client's database from the DB_NAME .env sets, and each grant's own revoke writes its audit row
+    through that client (leasee_grants, horse_ledger_grants). The script now sets DB_NAME to the database it repairs
+    before run() imports core. Where no DB_NAME is set at all, it sets none, as on main."""
+    import asyncio
+    import os
+    import sys
+    from types import SimpleNamespace
+    from scripts import reconcile_grant_access
+    seen = {}
+
+    class Client:
+        def __init__(self, url):
+            pass
+
+        def get_default_database(self):
+            return SimpleNamespace(name="from_the_url")
+
+        def __getitem__(self, name):
+            return SimpleNamespace(name=name)
+
+        def close(self):
+            pass
+
+    async def run(db, *, apply, reason):
+        seen.update(repaired=db.name, app=os.environ.get("DB_NAME"))
+        return {"gmail": {}}
+    monkeypatch.setattr(reconcile_grant_access, "_SHELL_DB_NAME", None)
+    monkeypatch.setattr(reconcile_grant_access, "AsyncIOMotorClient", Client)
+    monkeypatch.setattr(reconcile_grant_access, "run", run)
+    monkeypatch.setenv("MONGO_URL", "mongodb://127.0.0.1:1/from_the_url")
+    if dotenv_db:
+        monkeypatch.setenv("DB_NAME", dotenv_db)
+    else:
+        monkeypatch.delenv("DB_NAME", raising=False)
+    monkeypatch.setattr(sys, "argv", ["reconcile_grant_access.py"])
+    asyncio.run(reconcile_grant_access._main())
+    assert seen == {"repaired": "from_the_url", "app": "from_the_url" if dotenv_db else None}
+
+
+def test_the_operator_script_imports_no_app_code_before_it_names_the_database():
+    """G-055: _main() names the app client's database by setting DB_NAME before run() first imports core, because
+    core.db reads DB_NAME when it is imported. If the script imported core earlier, at its top or while reading its
+    arguments, the app client would take .env's DB_NAME again and each revoke's audit row would go there. A fresh
+    interpreter does what _main() does before it sets DB_NAME, then lists the core modules loaded."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    probe = ("import sys\n"
+             "from motor.motor_asyncio import AsyncIOMotorClient\n"
+             "from scripts import reconcile_grant_access as script\n"
+             "script._parse_args([])\n"
+             "script._default_database(AsyncIOMotorClient('mongodb://127.0.0.1:1/', connect=False))\n"
+             "print(sorted(m for m in sys.modules if m == 'core' or m.startswith('core.')))\n")
+    done = subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parents[1],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
 def test_the_repair_never_removes_a_lessee_with_an_active_lease(client, isolated_app_database):
     from core import leasee_grants
     db = isolated_app_database

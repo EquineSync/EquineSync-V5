@@ -1,3 +1,26 @@
+// A colour a look can change (founder, 17 Dec 2026): the value below is the fallback, used wherever no look is set (the
+// public site, sign-in, the admin portal); src/index.css gives each look's own. The hex stays written in the palette.
+const LOOK_COLOURS = [
+  'black', 'soft', 'tertiary', 'hairline', 'lilac', 'lavender', 'lavenderSoft', 'lavenderDeep',
+  'icy', 'icyLight', 'steel', 'brass', 'brassLight', 'saddle', 'saddleDeep', 'champagne',
+  'ice', 'deepIce', 'action', 'actionHover', 'onAction', 'chosen', 'menu', 'menuEdge',
+  'menuPanel', 'menuActive',
+  // Night look, step 1 (docs/brand/night-look-plan.md): cards, inks and status colours become look settings. Each
+  // look sets them to today's colours, so nothing changes on screen until a Night block sets its own.
+  'surface', 'ink', 'inkMuted', 'sage', 'amber', 'clay', 'card', 'graphite', 'navy',
+];
+const withLooks = (palette) => Object.fromEntries(Object.entries(palette).map(([name, hex]) => {
+  if (!LOOK_COLOURS.includes(name)) return [name, hex];
+  const channels = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ');
+  return [name, `rgb(var(--look-${name}, ${channels}) / <alpha-value>)`];
+}));
+// The Admin Portal's palette: every name is a look setting under its own variable (--look-adminGraphite for graphite),
+// so an admin role never follows the app's setting of the same name, such as action.
+const withAdminLooks = (palette) => Object.fromEntries(Object.entries(palette).map(([name, hex]) => {
+  const channels = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ');
+  return [name, `rgb(var(--look-admin${name[0].toUpperCase()}${name.slice(1)}, ${channels}) / <alpha-value>)`];
+}));
+
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   darkMode: ["class"],
@@ -10,12 +33,13 @@ module.exports = {
         sans: ['var(--font-interface)'],
       },
       colors: {
-        equine: {
+        equine: withLooks({
           /* ============ SURFACES (light) ============ */
           black:       '#F7F5FA',  // primary BG — soft lavender ivory
           soft:        '#EAE7F2',  // secondary surface — lavender mist
           card:        '#FDFBFF',  // elevated card — pearl white
           elevated:    '#FFFFFF',  // top elevation
+          surface:     '#FFFFFF',  // a card or panel: white in every day look; replaces bg-white, area by area
           tertiary:    '#F0EDF5',
           hairline:    '#E0DCEC',
           field:       '#828292',  // form-control border: 3.78:1 on white, 3.10:1 on soft (WCAG 1.4.11)
@@ -65,7 +89,17 @@ module.exports = {
           amber:       '#B5894A',  // muted golden sand (darkened)
           clay:        '#8B5E6B',  // muted mauve
           slate:       '#666674',
-        },
+
+          /* ============ ROLES A LOOK SETS (fallbacks: today's navy, and a light menu) ============ */
+          action:      '#2E3448',  // a button you press
+          actionHover: '#3D445A',
+          onAction:    '#FFFFFF',  // words on action
+          chosen:      '#2E3448',  // switched on or selected, with white words: deep, so on and off differ by 3:1
+          menu:        '#F0EDF5',  // the side menu and banners
+          menuEdge:    '#E0DCEC',
+          menuPanel:   '#FFFFFF',  // an open section's options
+          menuActive:  '#E8E3EF',
+        }),
         // ------------------------------------------------------------------
         // Equine·Sync Admin Portal palette (Brand Guide 22 — Admin-1).
         // Used EXCLUSIVELY for /admin/* surfaces. Do not bleed into the
@@ -89,12 +123,20 @@ module.exports = {
           mist:     '#EAE7F2',
           disabled: '#9A98A8',
         },
-        equinesync: {
-          graphite: '#232734', // Midnight Graphite — primary surface for nav rail
-          slate:    '#2E3448', // Slate Navy — accents, hovers, brand pills
-          frost:    '#F7F8FA', // Frost White — main content bg, ink-on-graphite text
-          lilac:    '#B8AECF', // Smoky Lilac — quiet accents, role pills, dividers
-        },
+        // Each name is a ROLE, not a colour: a Night look will make graphite light and frost dark. Pick a name by the job
+        // it does. lib/adminColourRoles.test.js refuses the wrong one.
+        equinesync: withAdminLooks({
+          graphite: '#232734', // words, borders and faint tints (/5, /10). Never a solid ground
+          slate:    '#2E3448', // accent: status pills, chosen tabs, focus lines, accent words and icons
+          frost:    '#F7F8FA', // page ground and row hovers. Never words
+          lilac:    '#B8AECF', // quiet accent: tints, dots, words on dark and darkLift
+          action:   '#232734', // a button you press, or a chosen option
+          onAction: '#F7F8FA', // words on action or slate
+          dark:     '#232734', // always dark: the menu, sign-in, the no-access page, and the shade behind a drawer
+          darkLift: '#2E3448', // always dark: a raised part of dark, or a dark card
+          onDark:   '#F7F8FA', // words on dark or darkLift
+          onLilac:  '#232734', // words on solid lilac
+        }),
         background: 'hsl(var(--background))',
         foreground: 'hsl(var(--foreground))',
         card: { DEFAULT: 'hsl(var(--card))', foreground: 'hsl(var(--card-foreground))' },
@@ -121,7 +163,7 @@ module.exports = {
       animation: {
         'accordion-down': 'accordion-down 0.2s ease-out',
         'accordion-up': 'accordion-up 0.2s ease-out',
-        'fade-in': 'fade-in 0.5s ease-out both',
+        'fade-in': 'fade-in 0.5s ease-out backwards',   // not 'both': see the fade-in rules in src/index.css
       },
     },
   },

@@ -40,10 +40,10 @@ export default function CompactBillingCard() {
   const current = result?.context === context ? result : null;
   const data = current?.data;
   return (
-    <section className="rounded-2xl border border-equine-hairline bg-white p-6" aria-labelledby="compact-billing-heading" data-testid="compact-billing-card">
+    <section className="rounded-2xl border border-equine-hairline bg-equine-surface p-6" aria-labelledby="compact-billing-heading" data-testid="compact-billing-card">
       <h2 id="compact-billing-heading" className="font-display text-2xl text-equine-ink">Billing</h2>
       {!current && <p className="mt-3 text-sm" role="status">Loading your balance…</p>}
-      {current?.error && <div className="mt-3" role="alert"><p>Your balance is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((n) => n + 1)}>Try again</button></div>}
+      {current?.error && <div className="mt-3" role="alert"><p>Your balance is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((n) => n + 1)}>Try Again</button></div>}
       {data?.status === "review_required" && <div className="mt-3 text-sm"><p>Some bills need review before a balance can be shown. Open Billing for details.</p>{data.reconciliation?.map((r, index) => <p key={`${r.invoice_id}:${index}`} className="mt-2">{r.reason} {r.next_action}</p>)}</div>}
       {data?.status === "ready" && <>
         <p className="mt-2 text-sm text-equine-inkMuted">{data.facility_name}</p>
@@ -51,14 +51,14 @@ export default function CompactBillingCard() {
           <div key={`${group.issuer_kind}:${group.issuer_id || "facility"}`} className="mt-4 border-t border-equine-hairline pt-3">
             <h3 className="text-sm font-medium">{group.issuer_name}</h3>
             <p className="mt-1 text-sm">Amount due <strong className="text-xl">{money(group.amount_due_cents)}</strong></p>
-            <p className="text-xs mt-1 text-equine-inkMuted">Service charges {money(group.service_amount_cents)} plus {money(group.platform_fee_cents)} in platform service fees across {group.invoice_count} {group.invoice_count === 1 ? "bill" : "bills"}. Review available payment options in Billing.</p>
+            <p className="text-sm mt-1 text-equine-inkMuted">Service charges {money(group.service_amount_cents)} plus {money(group.platform_fee_cents)} in platform service fees across {group.invoice_count} {group.invoice_count === 1 ? "bill" : "bills"}. Review available payment options in Billing.</p>
             {group.aging_status === "ready" ? group.overdue_cents > 0 && <p className="text-sm mt-2">Overdue: {money(group.overdue_cents)}</p> : <p className="text-sm mt-2">Overdue status unavailable{group.aging_review_count > 0 ? ` for ${group.aging_review_count} bill(s)` : ""}.</p>}
-            <p className="text-xs mt-2">{agingBasisText(group.aging_bases)}</p>
+            <p className="text-sm mt-2">{agingBasisText(group.aging_bases)}</p>
             <p className="text-sm mt-2">Next due: {fmtDate(group.next_due_date)}</p>
           </div>
         ))}
       </>}
-      <Link to="/my-bills" className="btn-secondary inline-flex mt-4">View bills</Link>
+      <Link to="/my-bills" className="btn-secondary inline-flex mt-4">View Bills</Link>
     </section>
   );
 }

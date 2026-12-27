@@ -19,8 +19,10 @@ const refusal = (err, fallback) => {
 const newId = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 const qty = (v) => (v === null || v === undefined ? "unknown" : Number(v).toLocaleString());
 const PO_NEXT = { awaiting_approval: ["approve", "cancel"], approved: ["order", "cancel"], ordered: ["cancel"], receiving: ["mark_received"] };
-const PO_LABEL = { approve: "Approve", order: "Mark ordered", cancel: "Cancel", mark_received: "Mark received" };
+const PO_LABEL = { approve: "Approve", order: "Mark Ordered", cancel: "Cancel", mark_received: "Mark Received" };
 const EXPIRY_LABEL = { expired: "expired", expiring: "expiring soon" };
+// FF-24-R003: a cancelled order keeps its reason in its history (core/inventory_operations.py, the cancel action).
+const cancelReason = (po) => [...(po.history || [])].reverse().find((h) => h.action === "cancel")?.reason;
 
 // One request id per payload, kept across a retry of the same thing.
 function useAttempt(prefix) {
@@ -74,7 +76,7 @@ function Purchasers() {
   return (
     <div className="mb-4" data-testid="inventory-purchasers">
       <div className="label-eyebrow-muted mb-1">Purchasers</div>
-      <p className="text-[12.5px] text-equine-inkMuted mb-2">The owner and managers can always approve orders. Anyone you tick here can too, on their Purchase orders page.</p>
+      <p className="text-sm text-equine-inkMuted mb-2">The owner and managers can always approve orders. Anyone you tick here can too, on their Purchase Orders page.</p>
       {!(list.people || []).length ? <p className="text-sm text-equine-inkMuted" data-testid="inventory-purchasers-none">There are no trainers or grooms to choose yet.</p>
         : <>
           <ul className="space-y-1 mb-2">{list.people.map((p) => (
@@ -82,8 +84,8 @@ function Purchasers() {
               <input type="checkbox" checked={chosen.includes(p.id)} disabled={busy} onChange={() => toggle(p.id)} data-testid={`inventory-purchaser-${p.id}`} />
               {p.name} ({String(p.role || "").replace(/_/g, " ")})
             </label></li>))}</ul>
-          {away > 0 && <p className="text-[12.5px] text-equine-inkMuted mb-2" data-testid="inventory-purchasers-away">{away === 1 ? "One person on this list isn't" : `${away} people on this list aren't`} current staff here. Saving a change takes them off.</p>}
-          <button type="button" className="btn-secondary text-[12px]" disabled={busy || unchanged} onClick={save} data-testid="inventory-purchasers-save">Save purchasers</button>
+          {away > 0 && <p className="text-sm text-equine-inkMuted mb-2" data-testid="inventory-purchasers-away">{away === 1 ? "One person on this list isn't" : `${away} people on this list aren't`} current staff here. Saving a change takes them off.</p>}
+          <button type="button" className="btn-secondary text-sm" disabled={busy || unchanged} onClick={save} data-testid="inventory-purchasers-save">Save Purchasers</button>
         </>}
     </div>
   );
@@ -130,25 +132,25 @@ function Items({ items, caps, reload }) {
   };
   return (
     <div className="mb-4" data-testid="inventory-items">
-      <div className="text-equine-ink font-medium mb-2">Stock, expiry and use</div>
+      <div className="text-equine-ink font-medium mb-2">Stock, Expiry and Use</div>
       {caps.usage && caps.can_record && (
         <form onSubmit={submit} className="flex flex-wrap gap-2 items-end mb-2">
-          <label className="text-[12px] text-equine-inkMuted">Item
+          <label className="text-sm text-equine-inkMuted">Item
             <select className="input block" required value={form.item_id} onChange={(e) => setForm({ ...form, item_id: e.target.value })}>
               <option value="">Choose…</option>
               {items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
             </select>
           </label>
-          <label className="text-[12px] text-equine-inkMuted">Amount used
+          <label className="text-sm text-equine-inkMuted">Amount used
             <input type="number" min="0" step="any" required className="input block w-24" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
           </label>
-          <label className="text-[12px] text-equine-inkMuted">What it was used for
+          <label className="text-sm text-equine-inkMuted">What it was used for
             <input className="input block" required maxLength={300} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} />
           </label>
-          <button type="submit" className="btn-secondary">Record use</button>
+          <button type="submit" className="btn-secondary">Record Use</button>
         </form>
       )}
-      <div className="space-y-1 text-[13px]">
+      <div className="space-y-1 text-sm">
         {items.map((i) => (
           <div key={i.id} className="flex gap-2 flex-wrap items-center" data-testid={`stock-item-${i.id}`}>
             <span className="text-equine-ink">{i.name}</span>
@@ -158,8 +160,8 @@ function Items({ items, caps, reload }) {
             {caps.usage && <span className="text-equine-inkMuted">· {i.forecast.shown
               ? `about ${i.forecast.average_daily_use} a day${i.forecast.days_of_supply !== null ? `, roughly ${i.forecast.days_of_supply} days left (estimate)` : ""}`
               : i.forecast.note}</span>}
-            {caps.expiry && caps.can_record && <button type="button" className="btn-secondary text-[12px]" onClick={() => setExpiry(i)}>Expiry</button>}
-            {caps.can_hold && <button type="button" className="btn-secondary text-[12px]" onClick={() => hold(i)}>{i.hold ? "Release" : "Hold"}</button>}
+            {caps.expiry && caps.can_record && <button type="button" className="btn-secondary text-sm" onClick={() => setExpiry(i)}>Expiry</button>}
+            {caps.can_hold && <button type="button" className="btn-secondary text-sm" onClick={() => hold(i)}>{i.hold ? "Release" : "Hold"}</button>}
           </div>
         ))}
       </div>
@@ -171,6 +173,7 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
   const [form, setForm] = useState({ vendor_id: "", item_id: "", label: "", quantity: "", unit_price: "" });
   const [vendorName, setVendorName] = useState("");
   const [receiving, setReceiving] = useState(null);
+  const [cancelling, setCancelling] = useState(null);   // { id, reason }: the order whose cancel reason is being typed
   const [got, setGot] = useState({});
   const [final, setFinal] = useState(false);
   const attempt = useAttempt("po");
@@ -195,16 +198,19 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
     catch (err) { toast.error(refusal(err, "The vendor could not be added.")); }
     reload();
   };
-  const act = async (po, action) => {
-    const extra = {};
-    if (action === "cancel") {
-      const reason = (window.prompt("Why is this order cancelled?") || "").trim();
-      if (!reason) return;
-      extra.reason = reason;
-    }
-    try { await api.post(`/inventory-operations/purchase-orders/${po.id}/actions`, { action, version: po.version, ...extra }); }
+  const act = async (po, action, extra = {}) => {
+    let done = false;
+    try { await api.post(`/inventory-operations/purchase-orders/${po.id}/actions`, { action, version: po.version, ...extra }); done = true; }
     catch (err) { toast.error(refusal(err, "That could not be done.")); }
     reload();
+    return done;
+  };
+  // The reason is asked on the page, under the order, and kept there if the cancel is refused.
+  const cancelOrder = async (event, po) => {
+    event.preventDefault();
+    const reason = (cancelling?.reason || "").trim();
+    if (!reason) return;
+    if (await act(po, "cancel", { reason })) setCancelling(null);
   };
   const resolveOne = async (po, d) => {
     const resolution = (window.prompt(`How is "${d.kind} ${d.label}" resolved?`) || "").trim();
@@ -222,7 +228,7 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
     try {
       const { data } = await api.post(`/inventory-operations/purchase-orders/${receiving.id}/receive`,
         { request_id: delivery.id(payload), version: receiving.version, final, lines });
-      if (data.stock_problems?.length) toast.error("Some lines were not added to stock yet. Use Finish adding to stock on the order.");
+      if (data.stock_problems?.length) toast.error("Some lines were not added to stock yet. Use Finish Adding to Stock on the order.");
       delivery.done();
       setReceiving(null); setGot({}); setFinal(false);
     } catch (err) {
@@ -244,63 +250,79 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
   );
   return (
     <div className="mb-4" data-testid="inventory-purchase-orders">
-      <div className="text-equine-ink font-medium mb-2">Purchase orders</div>
+      <div className="text-equine-ink font-medium mb-2">Purchase Orders</div>
       {caps.can_purchase && !approvalsOnly && (
         <form onSubmit={addVendor} className="flex flex-wrap gap-2 items-end mb-2">
-          <label className="text-[12px] text-equine-inkMuted">New vendor
+          <label className="text-sm text-equine-inkMuted">New vendor
             <input className="input block" required maxLength={120} value={vendorName} onChange={(e) => setVendorName(e.target.value)} />
           </label>
-          <button type="submit" className="btn-secondary">Add vendor</button>
+          <button type="submit" className="btn-secondary">Add Vendor</button>
         </form>
       )}
       {caps.can_record && vendors.length > 0 && (
         <form onSubmit={create} className="flex flex-wrap gap-2 items-end mb-2">
-          <label className="text-[12px] text-equine-inkMuted">Vendor
+          <label className="text-sm text-equine-inkMuted">Vendor
             <select className="input block" required value={form.vendor_id} onChange={(e) => setForm({ ...form, vendor_id: e.target.value })}>
               <option value="">Choose…</option>
               {vendors.filter((v) => !v.archived_at).map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
             </select>
           </label>
-          <label className="text-[12px] text-equine-inkMuted">Item
+          <label className="text-sm text-equine-inkMuted">Item
             <select className="input block" value={form.item_id} onChange={(e) => setForm({ ...form, item_id: e.target.value })}>
               <option value="">Not in inventory</option>
               {items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
             </select>
           </label>
           {!form.item_id && (
-            <label className="text-[12px] text-equine-inkMuted">What
+            <label className="text-sm text-equine-inkMuted">What
               <input className="input block" required maxLength={120} value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} />
             </label>
           )}
-          <label className="text-[12px] text-equine-inkMuted">Quantity
+          <label className="text-sm text-equine-inkMuted">Quantity
             <input type="number" min="0" step="any" required className="input block w-24" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
           </label>
-          <label className="text-[12px] text-equine-inkMuted">Unit price (optional)
+          <label className="text-sm text-equine-inkMuted">Unit price (optional)
             <input type="number" min="0" step="any" className="input block w-24" value={form.unit_price} onChange={(e) => setForm({ ...form, unit_price: e.target.value })} />
           </label>
-          <button type="submit" className="btn-secondary">Ask for approval</button>
+          <button type="submit" className="btn-secondary">Ask for Approval</button>
         </form>
       )}
       <div className="space-y-2">
         {orders.map((po) => (
-          <div key={po.id} className="text-[13px]" data-testid={`po-${po.id}`}>
+          <div key={po.id} className="text-sm" data-testid={`po-${po.id}`}>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-equine-ink font-medium">{po.vendor?.name}</span>
               <StatusPill tone={po.status === "receiving" ? "info" : "neutral"}>{po.status.replace(/_/g, " ")}</StatusPill>
               <span className="text-equine-inkMuted">{po.lines.map((l) => `${l.label} ${qty(l.received)}/${qty(l.quantity)}`).join(", ")}</span>
               {po.total !== null && po.total !== undefined && <span className="text-equine-inkMuted">· {po.total} {String(po.currency || "").toUpperCase()}</span>}
               {caps.can_purchase && (PO_NEXT[po.status] || []).map((a) => (
-                <button key={a} type="button" className="btn-secondary text-[12px]" onClick={() => act(po, a)}>{PO_LABEL[a]}</button>
+                <button key={a} type="button" className="btn-secondary text-sm"
+                  onClick={() => (a === "cancel" ? setCancelling({ id: po.id, reason: "" }) : act(po, a))}>{PO_LABEL[a]}</button>
               ))}
               {caps.can_record && ["ordered", "receiving"].includes(po.status) && (
-                <button type="button" className="btn-secondary text-[12px]" onClick={() => setReceiving(po)}>Record delivery</button>
+                <button type="button" className="btn-secondary text-sm" onClick={() => setReceiving(po)}>Record Delivery</button>
               )}
               {caps.can_record && (po.receipts || []).filter((r) => (r.lines || []).some((l) => !l.stock_posted)).map((r) => (
-                <button key={r.request_id} type="button" className="btn-secondary text-[12px]" onClick={() => finish(po, r)}>Finish adding to stock</button>
+                <button key={r.request_id} type="button" className="btn-secondary text-sm" onClick={() => finish(po, r)}>Finish Adding to Stock</button>
               ))}
             </div>
+            {po.status === "cancelled" && cancelReason(po) && (
+              <div className="text-sm text-equine-inkMuted" data-testid={`po-cancel-reason-${po.id}`}>Reason for cancelling: {cancelReason(po)}</div>
+            )}
+            {cancelling?.id === po.id && (PO_NEXT[po.status] || []).includes("cancel") && (
+              <form onSubmit={(event) => cancelOrder(event, po)} className="mt-2 space-y-2" data-testid={`po-cancel-${po.id}`}>
+                <label className="block text-sm text-equine-ink">Why is this order cancelled?
+                  <textarea className="input block w-full mt-1" rows={2} required maxLength={300} value={cancelling.reason}
+                    onChange={(e) => setCancelling({ id: po.id, reason: e.target.value })} />
+                </label>
+                <div className="flex gap-2">
+                  <button type="submit" className="btn-secondary text-sm min-h-[44px]" disabled={!cancelling.reason.trim()}>Cancel Order</button>
+                  <button type="button" className="btn-secondary text-sm min-h-[44px]" onClick={() => setCancelling(null)}>Keep Order</button>
+                </div>
+              </form>
+            )}
             {(po.discrepancies || []).map((d) => (
-              <div key={d.id} className={`text-[12px] ${d.state === "open" ? "text-equine-clay" : "text-equine-inkMuted"}`} data-testid={`po-discrepancy-${d.id}`}>
+              <div key={d.id} className={`text-sm ${d.state === "open" ? "text-equine-clay" : "text-equine-inkMuted"}`} data-testid={`po-discrepancy-${d.id}`}>
                 {d.label}: {d.kind} {qty(d.quantity)} {d.state === "open" ? "· waiting for the purchaser" : `· resolved: ${d.resolution}`}
                 {caps.can_purchase && d.state === "open" && (
                   <button type="button" className="ml-2 underline" onClick={() => resolveOne(po, d)}>Resolve</button>
@@ -312,20 +334,20 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
       </div>
       {receiving && (
         <form onSubmit={receive} className="mt-3 space-y-2" data-testid="po-receive">
-          <div className="text-[13px] text-equine-ink">Delivery from {receiving.vendor?.name}: what arrived on each line</div>
+          <div className="text-sm text-equine-ink">Delivery from {receiving.vendor?.name}: what arrived on each line</div>
           {receiving.lines.map((l) => (
-            <div key={l.id} className="flex flex-wrap gap-2 items-end text-[12px] text-equine-inkMuted">
-              <span className="text-[13px] text-equine-ink w-40">{l.label} (ordered {qty(l.quantity)})</span>
+            <div key={l.id} className="flex flex-wrap gap-2 items-end text-sm text-equine-inkMuted">
+              <span className="text-sm text-equine-ink w-40">{l.label} (ordered {qty(l.quantity)})</span>
               <label>In good order{field(l.id, "quantity")}</label>
               <label>Damaged{field(l.id, "damaged")}</label>
               <label>Wrong item{field(l.id, "wrong")}</label>
             </div>
           ))}
-          <label className="text-[12px] text-equine-inkMuted flex items-center gap-2">
+          <label className="text-sm text-equine-inkMuted flex items-center gap-2">
             <input type="checkbox" checked={final} onChange={(e) => setFinal(e.target.checked)} /> Nothing more is coming for this order
           </label>
           <div className="flex gap-2">
-            <button type="submit" className="btn-primary">Record delivery</button>
+            <button type="submit" className="btn-primary">Record Delivery</button>
             <button type="button" className="btn-secondary" onClick={() => setReceiving(null)}>Cancel</button>
           </div>
         </form>
@@ -373,11 +395,11 @@ export default function InventoryOperationsCard({ items: pageItems = [], onStock
   const items = stock.length ? stock : pageItems.map((i) => ({ id: i.id, name: i.name, unit: i.unit }));
   return (
     <Card hover={false} className="mb-6" data-testid="inventory-operations">
-      <div className="label-eyebrow-muted mb-3">Stock records</div>
+      <div className="label-eyebrow-muted mb-3">Stock Records</div>
       {(caps.usage || caps.expiry) && <Items items={stock} caps={caps} reload={reload} />}
       {caps.purchasing && caps.can_designate && <Purchasers />}
       {caps.purchasing && <PurchaseOrders items={items} caps={caps} orders={orders} vendors={vendors} reload={reload} />}
-      <div className="text-[12px] text-equine-inkMuted">{Object.values(caps.unavailable || {}).join(" ")}</div>
+      <div className="text-sm text-equine-inkMuted">{Object.values(caps.unavailable || {}).join(" ")}</div>
     </Card>
   );
 }

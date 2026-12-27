@@ -151,16 +151,16 @@ export default function LessonRequestsPanel({ riders, onBooked, children }) {
   const waiting = new Set((view?.requests || []).filter((row) => row.status === "pending" && row.opening_id)
     .map((row) => `${row.opening_id}:${row.date}:${row.rider_id}`));
   const askable = (time) => time.for_rider_ids.filter((id) => !waiting.has(`${key(time)}:${id}`));
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Find a lesson time" data-testid="lesson-requests-panel">
+  return <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Find a lesson time" data-testid="lesson-requests-panel">
     <button className="btn-secondary" type="button" aria-expanded={open} onClick={toggle}>Find a lesson time</button>
     {open && <div className="mt-4">
       {children}
-      {failed ? <div role="alert">Lesson times could not be loaded. <button className="underline" type="button" onClick={load}>Try again</button></div>
+      {failed ? <div role="alert">Lesson times could not be loaded. <button className="underline" type="button" onClick={load}>Try Again</button></div>
         : !view ? <p role="status">Loading lesson times…</p>
           : <>
             {notice && <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "mb-3 text-equine-ink" : "mb-3 text-equine-clay"}>{notice.text}</p>}
             {view.note && <p className="text-sm text-equine-inkMuted mb-3">{view.note}</p>}
-            <h3 className="font-semibold mb-3">Open times</h3>
+            <h3 className="font-semibold mb-3">Open Times</h3>
             {view.times.filter((time) => !time.standing_for_rider_id).length === 0
               ? <p>No open lesson times right now. Your trainer publishes these when they have space.</p>
               : <ul className="space-y-3">
@@ -186,20 +186,20 @@ export default function LessonRequestsPanel({ riders, onBooked, children }) {
                     </label>}
                     {choices[choiceKey(time.opening_id, riderFor(time))]?.failed && !heldHorse(time, riderFor(time)) && <p className="text-sm text-equine-inkMuted mt-2">Lesson horses couldn't be loaded, so the trainer will choose one.</p>}
                     <button className="btn-primary mt-3" type="button" disabled={busy} onClick={() => ask(time)}>
-                      {askable(time).length === 1 ? `Ask for this time for ${riderName(askable(time)[0])}` : "Ask for this time"}
+                      {askable(time).length === 1 ? `Ask for This Time for ${riderName(askable(time)[0])}` : "Ask for This Time"}
                     </button>
                   </>}
                 </li>)}
               </ul>}
             {view.times.some((time) => time.standing_for_rider_id) && <>
-              <h3 className="font-semibold mt-6 mb-3">Your standing times</h3>
+              <h3 className="font-semibold mt-6 mb-3">Your Standing Times</h3>
               <ul className="space-y-2">
                 {view.times.filter((time) => time.standing_for_rider_id).map((time) => <li key={key(time)}>
                   {when(time.start_time, view.zone)} · {riderName(time.standing_for_rider_id)}{time.trainer_name ? ` with ${time.trainer_name}` : ""}
                 </li>)}
               </ul>
             </>}
-            <h3 className="font-semibold mt-6 mb-3">Your requests</h3>
+            <h3 className="font-semibold mt-6 mb-3">Your Requests</h3>
             {view.requests.length === 0 ? <p>No lesson requests yet.</p> : <ul className="space-y-3">
               {view.requests.map((request) => <li key={request.id} className="border border-equine-hairline rounded-xl p-4" data-testid={`lesson-request-${request.id}`}>
                 {request.kind === "reschedule" && <p>Move your lesson from {when(request.moving_from, view.zone)} to:</p>}
@@ -215,8 +215,8 @@ export default function LessonRequestsPanel({ riders, onBooked, children }) {
                 {request.horse_name && <p className="text-sm text-equine-inkMuted">Horse asked for: {request.horse_name}</p>}
                 {request.outside_limits && request.status === "pending" && <p className="text-sm text-equine-inkMuted">This is outside the trainer's usual booking window, so it's theirs to decide.</p>}
                 {request.status === "declined" && request.decision_reason && <p className="text-sm text-equine-inkMuted">{request.decision_reason}</p>}
-                {request.status === "approved" && onBooked && <button className="underline text-sm mt-1" type="button" onClick={onBooked}>Show it in my schedule</button>}
-                {request.status === "pending" && <button className="btn-secondary mt-3" type="button" disabled={busy} onClick={() => withdraw(request)}>Withdraw request</button>}
+                {request.status === "approved" && onBooked && <button className="underline text-sm mt-1" type="button" onClick={onBooked}>Show It in My Schedule</button>}
+                {request.status === "pending" && <button className="btn-secondary mt-3" type="button" disabled={busy} onClick={() => withdraw(request)}>Withdraw Request</button>}
               </li>)}
             </ul>}
           </>}

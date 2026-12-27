@@ -113,16 +113,16 @@ function PartRow({ messageId, subject, part, onImported }) {
         ) : (
           <div className="mt-2 text-sm space-y-2">
             <p>{state.already ? `Already imported${state.sourceType ? ` as ${typeLabel(state.sourceType)}` : ""}.` : "Imported as a private AI source."} Nothing is an official record until you review it.</p>
-            {isPdf && <button className={button} disabled={busy} onClick={openPdf} aria-label={`Open the imported PDF ${named}`}>Open the imported PDF</button>}
+            {isPdf && <button className={button} disabled={busy} onClick={openPdf} aria-label={`Open the imported PDF ${named}`}>Open the Imported PDF</button>}
             {state.reviewRequired && !state.confirmed && <ReceiptIntakeReview sourceId={state.sourceId} sourceType={state.sourceType} manualSourceId={state.manualSourceId}
               onManualSelected={id => setState(prev => ({ ...prev, manualSourceId: id }))}
               onConfirmed={result => setState({ ...state, confirmed: result })} />}
             {state.confirmed && !state.priorRequest && !state.removed && <><p>Confirmed for private AI drafts in barn {state.confirmed.barn_id}.</p>
-              <button type="button" disabled={busy} onClick={() => setState({ ...state, confirmed: null })}>Review destination again</button></>}
-            {state.priorRequest && !state.drafted && <button className={button} disabled={busy} onClick={() => runOnce(() => readPriorDraft(state, state.priorRequest))}>Check earlier draft receipt</button>}
+              <button type="button" disabled={busy} onClick={() => setState({ ...state, confirmed: null })}>Review Destination Again</button></>}
+            {state.priorRequest && !state.drafted && <button className={button} disabled={busy} onClick={() => runOnce(() => readPriorDraft(state, state.priorRequest))}>Check Earlier Draft Receipt</button>}
             {state.removed && <p>The earlier draft output was removed.</p>}
-            {!state.drafted && !state.priorRequest && !state.removed && (!state.reviewRequired || state.confirmed) && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI draft</button>}
-            {state.drafted && <p>{state.replayed ? "A draft for this file was already started." : "Draft started."} <Link className="underline" to="/ai-automation">Review it in AI drafts</Link>.</p>}
+            {!state.drafted && !state.priorRequest && !state.removed && (!state.reviewRequired || state.confirmed) && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI Draft</button>}
+            {state.drafted && <p>{state.replayed ? "A draft for this file was already started." : "Draft started."} <Link className="underline" to="/ai-automation">Review it in AI Assistant</Link>.</p>}
           </div>
         )}
       {error && <p role="alert" className="text-sm mt-2">{error}</p>}
@@ -162,7 +162,7 @@ function DailyCheck({ caps, conn, busy, onSave }) {
   const active = conn.status === "active";
   return (
     <Card className="mt-4" hover={false}>
-      <h2 className="font-display text-xl">Daily check (optional)</h2>
+      <h2 className="font-display text-xl">Daily Check (Optional)</h2>
       <p className="text-sm mt-1">Once a day, EquineSync looks for new messages with attachments from these senders and lists them below. It never imports on its own.</p>
       {!caps.recurrence_job_enabled && <p className="text-sm mt-1">The daily check is not running in this environment yet; your choice is saved.</p>}
       <p className="mt-2">Status: {rec.state === "on" ? "On" : rec.state === "paused" ? `Paused because ${PAUSE_REASONS[rec.paused_reason] || "it could not run"}` : "Off"}
@@ -175,8 +175,8 @@ function DailyCheck({ caps, conn, busy, onSave }) {
         </>}
         <div className="flex gap-2">
           {active && <button className="btn-primary" disabled={busy || !parseSenders(senders).length}
-            onClick={() => onSave(true, senders, subject)}>{rec.state === "on" ? "Save daily check" : "Turn on daily check"}</button>}
-          {rec.enabled && <button className={button} disabled={busy} onClick={() => onSave(false, senders, subject)}>Turn off daily check</button>}
+            onClick={() => onSave(true, senders, subject)}>{rec.state === "on" ? "Save Daily Check" : "Turn On Daily Check"}</button>}
+          {rec.enabled && <button className={button} disabled={busy} onClick={() => onSave(false, senders, subject)}>Turn Off Daily Check</button>}
         </div>
       </div>
     </Card>
@@ -253,14 +253,14 @@ export default function InboxGmail() {
     catch (e) { setError(errorText(e, "That message could not be dismissed.")); }
   };
 
-  const header = <PageHeader eyebrow="Imports" title="Import from Gmail" subtitle="Read-only. EquineSync never sends, changes or deletes your mail, and nothing you import becomes an official record until you review it." />;
+  const header = <PageHeader eyebrow="Imports" title="Import From Gmail" subtitle="Read-only. EquineSync never sends, changes or deletes your mail, and nothing you import becomes an official record until you review it." />;
   if (caps === undefined) return <div>{header}<p role="status">Loading…</p></div>;
   const conn = caps?.connection;
   const messages = <>{notice && <p role="status" className="mt-3">{notice}</p>}{error && <p role="alert" className="mt-3">{error}</p>}</>;
   if (!caps || !caps.available) {
     return <div>{header}{messages}<Card className="mt-4" hover={false}>
       <p>{caps?.reason || "Gmail import is unavailable here."}</p>
-      <p className="mt-2">You can still upload a file or paste email text on the <Link className="underline" to="/ai-automation">AI drafts</Link> page.</p>
+      <p className="mt-2">You can still upload a file or paste email text on the <Link className="underline" to="/ai-automation">AI Assistant</Link> page.</p>
       {/* A connection made earlier can always be removed, even while the feature is unavailable. */}
       {conn && <p className="mt-2">Gmail ({conn.account_email}) is still connected.{" "}
         <button className={button} disabled={busy} onClick={disconnect}>Disconnect Gmail</button></p>}
@@ -281,14 +281,14 @@ export default function InboxGmail() {
         ) : (
           <div className="space-y-2 mt-2">
             <p>{conn.account_email} <StatusPill tone={conn.status === "active" ? "success" : "warning"}>{conn.status === "active" ? "Connected" : "Needs reconnecting"}</StatusPill></p>
-            {conn.status !== "active" && <button className="btn-primary" disabled={busy} onClick={connect}>Connect Gmail again</button>}
+            {conn.status !== "active" && <button className="btn-primary" disabled={busy} onClick={connect}>Connect Gmail Again</button>}
             <button className={button} disabled={busy} onClick={disconnect}>Disconnect Gmail</button>
           </div>
         )}
       </Card>
       {conn?.status === "active" && (
         <Card className="mt-4" hover={false}>
-          <h2 className="font-display text-xl">Search your inbox</h2>
+          <h2 className="font-display text-xl">Search Your Inbox</h2>
           <form className="grid gap-2 mt-2" onSubmit={search}>
             <label>Senders (addresses or @domain, comma separated)<input className="block w-full" value={filters.senders} onChange={(e) => setFilters({ ...filters, senders: e.target.value })} /></label>
             <label>From date<input type="date" className="block" value={filters.after} onChange={(e) => setFilters({ ...filters, after: e.target.value })} /></label>
@@ -307,8 +307,8 @@ export default function InboxGmail() {
       )}
       {conn?.status === "active" && (
         <Card className="mt-4" hover={false}>
-          <h2 className="font-display text-xl">Found by the daily check</h2>
-          {/* An imported message stays until the next load, so its "Create AI draft" step stays reachable. */}
+          <h2 className="font-display text-xl">Daily Check Results</h2>
+          {/* An imported message stays until the next load, so its "Create AI Draft" step stays reachable. */}
           <MessageList messages={candidates} emptyText="Nothing waiting." onDismiss={dismiss} />
         </Card>
       )}
@@ -351,7 +351,7 @@ export function InboxGmailCallback() {
   }, [location.pathname, location.search, navigate]);
   return (
     <div>
-      <PageHeader eyebrow="Imports" title="Import from Gmail" />
+      <PageHeader eyebrow="Imports" title="Import From Gmail" />
       <p role="status" className="mt-4">{message}</p>
       {back && <p className="mt-2"><Link className="underline" to={back}>Back to setup</Link></p>}
       <p className="mt-2"><Link className="underline" to={INBOX_HOME}>Back to Gmail import</Link></p>

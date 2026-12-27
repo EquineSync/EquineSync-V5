@@ -19,7 +19,7 @@ export default function TrainerWorkflowPanel({ testid = "trainer-workflow-panel"
         <div>
           <div className="label-eyebrow mb-2">Trainer Workflow</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">Trainer Work Map</h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted max-w-2xl">
+          <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted max-w-2xl">
             Trainer work should stay centered on assigned horses, rider context, lesson timing, and reviewed note boundaries.
           </p>
         </div>
@@ -33,12 +33,12 @@ export default function TrainerWorkflowPanel({ testid = "trainer-workflow-panel"
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="flex items-center gap-2 min-w-0">
                   <Icon className="w-3.5 h-3.5 text-equine-icy flex-shrink-0" strokeWidth={1.7} />
-                  <div className="text-equine-ink text-[14px] truncate">{item.label}</div>
+                  <div className="text-equine-ink text-[15px] break-words">{item.label}</div>
                 </div>
                 <StatusPill tone={TONE[status]}>{RELATIONSHIP_STATUS[status]}</StatusPill>
               </div>
-              <p className="text-[12.5px] leading-relaxed text-equine-inkMuted">{item.proof}</p>
-              <p className="mt-3 text-[12px] leading-relaxed text-equine-inkMuted">{item.nextStep}</p>
+              <p className="text-sm leading-relaxed text-equine-inkMuted">{item.proof}</p>
+              <p className="mt-3 text-sm leading-relaxed text-equine-inkMuted">{item.nextStep}</p>
             </div>
           );
         })}

@@ -25,11 +25,11 @@ WAIT = "Wait for Render production deploy"
 HEALTH = "Verify production health"
 WWW = "Verify www serves this release"
 ROLLBACK_PREFLIGHT = "Verify rollback prerequisites"
-ROLLBACK_SHA = "f4d8c77d6b602695239318834a409fac5d147141"
-ROLLBACK_FRONTEND = "f4d8c77d6b602695239318834a409fac5d147141"
-ROLLBACK_TAG = "refs/tags/rollback/promotion-81-f4d8c77d"
-ROLLBACK_CHOICE = "production-rollback-f4d8c77d"
-VERIFY_CHOICE = "verify-rollback-f4d8c77d"
+ROLLBACK_SHA = "46c59c56a17e63e500a823505e465f787b98ab5c"
+ROLLBACK_FRONTEND = "46c59c56a17e63e500a823505e465f787b98ab5c"
+ROLLBACK_TAG = "refs/tags/rollback/promotion-82-46c59c56"
+ROLLBACK_CHOICE = "production-rollback-46c59c56"
+VERIFY_CHOICE = "verify-rollback-46c59c56"
 
 
 def workflow_job(name):
@@ -88,11 +88,11 @@ elif command == "date":
     else:
         sys.exit(98)
 elif command == "git":
-    tag = "refs/tags/rollback/promotion-81-f4d8c77d"
+    tag = "refs/tags/rollback/promotion-82-46c59c56"
     assert args == ["ls-remote", "--exit-code", "origin", tag]
     if config.get("tag_lookup_error"):
         sys.exit(2)
-    print(config.get("tag_sha", "f4d8c77d6b602695239318834a409fac5d147141") + "\t" + tag)
+    print(config.get("tag_sha", "46c59c56a17e63e500a823505e465f787b98ab5c") + "\t" + tag)
 elif command == "jq":
     try:
         value = json.loads(sys.stdin.read())
@@ -268,7 +268,7 @@ class ProductionReadinessTests(unittest.TestCase):
 
     def test_unusable_backend_or_frontend_sha_stops_before_dispatch(self):
         for key in ("EXPECTED_DEPLOY_SHA", "EXPECTED_FRONTEND_SHA"):
-            for value in (None, "", "f4d8c77d", "z" * 40):
+            for value in (None, "", "46c59c56", "z" * 40):
                 with self.subTest(key=key, value=value):
                     f = self.rollback_fixture(overrides={key: value})
                     result = f.run(TRIGGER)
@@ -291,14 +291,14 @@ class ProductionReadinessTests(unittest.TestCase):
         guard = " ".join(production.split("if:", 1)[1].split("needs:", 1)[0].split())
         self.assertEqual(guard, ">- github.event_name == 'workflow_dispatch' && "
             "github.ref == 'refs/heads/release/production' && "
-            "(inputs.target == 'production' || inputs.target == 'production-rollback-f4d8c77d')")
+            "(inputs.target == 'production' || inputs.target == 'production-rollback-46c59c56')")
         self.assertIn("needs: resolve-production-build", production)
         self.assertIn("environment:\n      name: production", production)
         self.assertIn("EXPECTED_DEPLOY_SHA: ${{ needs.resolve-production-build.outputs.backend_sha }}", production)
         self.assertIn("EXPECTED_FRONTEND_SHA: ${{ needs.resolve-production-build.outputs.frontend_sha }}", production)
-        self.assertIn("inputs.target == 'production-rollback-f4d8c77d' && 'production' || inputs.target", workflow)
+        self.assertIn("inputs.target == 'production-rollback-46c59c56' && 'production' || inputs.target", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
-        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.target == 'verify-rollback-f4d8c77d'", verify)
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.target == 'verify-rollback-46c59c56'", verify)
         self.assertIn("needs: resolve-production-build", verify)
         for job in (resolver, verify):
             self.assertNotIn("secrets.", job)
@@ -312,7 +312,7 @@ class ProductionReadinessTests(unittest.TestCase):
         steps = production_steps()
         self.assertLess(list(steps).index(ROLLBACK_PREFLIGHT), list(steps).index(TRIGGER))
         self.assertLess(list(steps).index("Enforce production branch"), list(steps).index(ROLLBACK_PREFLIGHT))
-        self.assertIn("if: inputs.target == 'production-rollback-f4d8c77d'", steps[ROLLBACK_PREFLIGHT][0])
+        self.assertIn("if: inputs.target == 'production-rollback-46c59c56'", steps[ROLLBACK_PREFLIGHT][0])
 
     def test_rollback_workflow_selects_distinct_backend_and_frontend(self):
         # Render's POST acknowledged without an ID. The subsequent GET must match

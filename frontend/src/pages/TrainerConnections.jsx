@@ -6,7 +6,7 @@ import TrainerConnectionsCard from "../components/TrainerConnectionsCard";
 export default function TrainerConnections() {
   return (
     <div data-testid="trainer-connections-page">
-      <PageHeader eyebrow="Trainers" title="Trainer connections" subtitle="Trainers you look after horses for, or who look after yours." />
+      <PageHeader eyebrow="Trainers" title="Trainer Connections" subtitle="Trainers you look after horses for, or who look after yours." />
       <TrainerConnectionsCard />
     </div>
   );

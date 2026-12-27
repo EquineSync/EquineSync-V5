@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -166,17 +166,65 @@ async def find_task_template(db, *, barn_id: str, horse_id: str, feed_template_i
     )
 
 
+async def versioned_instructions(db, *, barn_id: str, links: List[Dict[str, Any]],
+                                 now: datetime) -> Dict[str, Dict[str, Any]]:
+    """What each held meal's versioned instruction says now, by binding id. One whose records are missing or
+    unreadable is left out: the meal still shows as held, and no hay or time is guessed for it. Found by the binding
+    on this horse's own template and not by horse: a merge moves the template to the kept horse, and the versions keep
+    the horse they were set for."""
+    from core import care_instruction_versions as w1
+    marked = {l["care_instruction_binding_id"]: l for l in links
+              if isinstance(l.get("care_instruction_binding_id"), str)}
+    if not marked:
+        return {}
+    scope = {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, w1.MARKER: {"$in": sorted(marked)}}
+    selections = await db.care_instruction_selections.find(scope, {"_id": 0}).to_list(None)
+    versions = {v.get("id"): v for v in await db.care_instruction_versions.find(scope, {"_id": 0}).to_list(None)}
+    out = {}
+    for selection in selections:
+        binding = selection[w1.MARKER]
+        state, interval = w1.instruction_in_force(selection.get("intervals") or [], now)
+        if state == w1.UNREADABLE:
+            continue
+        try:
+            says = w1.version_says(versions.get(interval["version_id"]), binding)
+        except (w1.CareAssignmentHeld, KeyError, TypeError):
+            continue
+        # Tasks stop at the planned horizon even where the instruction itself runs on.
+        planned = min(w1.utc(interval["until"]), _horizon(marked[binding]) or w1.utc(interval["until"]))
+        out[binding] = {"says": says, "planned": now < planned, "shown": {
+            "state": state, "version_id": interval["version_id"], "effective_from": interval["from"],
+            "effective_until": interval["until"], "planned_until": w1.stamp(planned), "zone": says["zone"]}}
+    return out
+
+
+def _horizon(link: Dict[str, Any]) -> Optional[datetime]:
+    """When a versioned instruction's planned feedings stop, or None when its template does not say."""
+    from core import care_instruction_versions as w1
+    try:
+        return w1.utc(link.get("materialized_until"))
+    except w1.CareAssignmentHeld:
+        return None
+
+
+def meal_order(meal: Dict[str, Any]) -> Tuple[int, str]:
+    """The order of the day, then the order the barn described them in."""
+    return ({"morning": 0, "midday": 1, "evening": 2}.get((meal.get("meal") or "").lower(), 9),
+            str(meal.get("created_at") or ""))
+
+
 async def horse_feed_view(db, *, barn_id: str, horse: Dict[str, Any]) -> Dict[str, Any]:
     """Every meal the barn describes, with whether this horse is on it."""
     meals = await db.feed_templates.find({"barn_id": barn_id}, {"_id": 0}).to_list(200)
-    order = {"morning": 0, "midday": 1, "evening": 2}
-    meals.sort(key=lambda m: (order.get((m.get("meal") or "").lower(), 9), str(m.get("created_at") or "")))
+    meals.sort(key=meal_order)
     links = await db.task_templates.find(
         {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "category": "feed", "feed_horse_id": horse["id"]},
         {"_id": 0, "id": 1, "feed_template_id": 1, "active": 1, "dtstart": 1,
-         "care_instruction_binding_id": 1},
+         "care_instruction_binding_id": 1, "materialized_until": 1},
     ).to_list(200)
     by_meal = {l.get("feed_template_id"): l for l in links}
+    now = now_utc()
+    versioned = await versioned_instructions(db, barn_id=barn_id, links=links, now=now)
     out = []
     for m in meals:
         link = by_meal.get(m["id"])
@@ -194,6 +242,16 @@ async def horse_feed_view(db, *, barn_id: str, horse: Dict[str, Any]) -> Dict[st
         }
         if held:
             row["care_assignment_held"] = True
+            found = versioned.get(link["care_instruction_binding_id"])
+            # Feeding follows the version, never the meal's usual time: with no readable version, no time is shown.
+            row["time"] = found["says"]["local_time"] if found else None
+            stops = _horizon(link)
+            row["on_schedule"] = row["on_schedule"] and (found["planned"] if found else not stops or now < stops)
+            if found:
+                # Before it starts or once it ends there is no ration to feed, and the state says which.
+                row["care_instruction"] = found["shown"]
+                if found["shown"]["state"] == "current":
+                    row["ration"] = ration_text(found["says"])
         out.append(row)
     return {"horse_id": horse["id"], "feed_plan": horse.get("feed_plan"), "meals": out}
 

@@ -144,51 +144,51 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   return (
     <div ref={pane} className="mt-4 space-y-2" data-testid={`acknowledgement-pane-${doc.id}`}>
       {WORDS[state] && (
-        <p ref={statusLine} tabIndex={-1} role="status" className="text-[12.5px] text-equine-ink focus:outline-none">
+        <p ref={statusLine} tabIndex={-1} role="status" className="text-sm text-equine-ink focus:outline-none">
           {WORDS[state](ack.version)}
         </p>
       )}
       <button type="button" onClick={toggle} aria-controls={regionId} aria-expanded={open}
-        className="btn-secondary text-[12px] py-2 px-4 min-h-11">
+        className="btn-secondary text-sm py-2 px-4 min-h-11">
         {open ? "Hide the acknowledgement" : "Read the acknowledgement"}
       </button>
       <div id={regionId} role="region" hidden={!open} aria-label={`Acknowledgement: ${doc.display_name || "Acknowledgement"}`}
         className="rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-3">
-        {loading && <div className="text-[13px] text-equine-ink">Loading the acknowledgement…</div>}
-        {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}
+        {loading && <div className="text-sm text-equine-ink">Loading the acknowledgement…</div>}
+        {error && <div role="alert" className="text-sm text-equine-clay">{error}</div>}
         {text && (
           <>
-            <h3 className="font-medium text-equine-ink text-[14px]">Version {text.version}</h3>
+            <h3 className="font-medium text-equine-ink text-[15px]">Version {text.version}</h3>
             <div tabIndex={0} aria-label="Acknowledgement text"
-              className="whitespace-pre-wrap break-words max-h-96 overflow-y-auto rounded-md border border-equine-hairline bg-white p-3 text-[13.5px] leading-relaxed text-equine-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
+              className="whitespace-pre-wrap break-words max-h-96 overflow-y-auto rounded-md border border-equine-hairline bg-white p-3 text-[15px] leading-relaxed text-equine-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
               {text.text}
             </div>
-            <div className="text-[12px] text-equine-ink">
+            <div className="text-sm text-equine-ink">
               Fingerprint (SHA-256): <span className="font-mono break-all">{text.sha256}</span>
             </div>
             {undecided && (
               <div className="space-y-2">
-                <p className="text-[12.5px] text-equine-ink">
+                <p className="text-sm text-equine-ink">
                   Accepting records that you read and accept this version. It isn't a legal signature.
                 </p>
                 {!refusing ? (
                   <div className="flex flex-wrap gap-2">
                     <button type="button" onClick={() => respond("accept")} disabled={busy}
-                      className="btn-primary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">I accept this acknowledgement</button>
+                      className="btn-primary text-sm py-2 px-4 min-h-11 disabled:opacity-50">I accept this acknowledgement</button>
                     <button type="button" ref={refuseButton} onClick={() => { setRefusing(true); setFocusOn("confirm"); }}
-                      disabled={busy} className="btn-secondary text-[12px] py-2 px-4 min-h-11">Refuse</button>
+                      disabled={busy} className="btn-secondary text-sm py-2 px-4 min-h-11">Refuse</button>
                   </div>
                 ) : (
                   <div className="space-y-2">
                     {/* No reason is asked for (lead's review of #1950): the row names none, and nobody who would read it. */}
                     {/* Focus lands here, never on the button that refuses (a repeated Enter would refuse at once). */}
                     <p id={`${regionId}-refuse-meaning`} ref={refuseMeaning} tabIndex={-1}
-                      className="text-[12.5px] text-equine-ink focus:outline-none">Refusing records that you don't accept this version.</p>
+                      className="text-sm text-equine-ink focus:outline-none">Refusing records that you don't accept this version.</p>
                     <div className="flex flex-wrap gap-2">
                       <button type="button" aria-describedby={`${regionId}-refuse-meaning`} onClick={() => respond("refuse")} disabled={busy}
-                        className="btn-primary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">Refuse this acknowledgement</button>
+                        className="btn-primary text-sm py-2 px-4 min-h-11 disabled:opacity-50">Refuse this acknowledgement</button>
                       <button type="button" onClick={() => { setRefusing(false); setFocusOn("refuse"); }} disabled={busy}
-                        className="btn-secondary text-[12px] py-2 px-4 min-h-11">Cancel</button>
+                        className="btn-secondary text-sm py-2 px-4 min-h-11">Cancel</button>
                     </div>
                   </div>
                 )}

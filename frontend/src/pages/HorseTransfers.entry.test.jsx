@@ -20,7 +20,7 @@ test("a failed read keeps the heading, a link to the feature's home and the reas
     : Promise.resolve({ data: {} }));
   mount();
   expect(await screen.findByRole("alert")).toHaveTextContent("Transfers could not be read.");
-  expect(screen.getByRole("heading", { name: "Pending transfers" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Pending Transfers" })).toBeInTheDocument();
   expect(screen.getByTestId("feature-home-title")).toHaveAttribute("href", "/horse-transfers");
 });
 
@@ -51,7 +51,7 @@ test("a refused read shows the safe unavailable state with a way home, and nothi
   mount("/horse-transfers?horse_id=h1");
   expect(await screen.findByTestId("horse-transfers-unavailable")).toBeInTheDocument();
   expect(screen.getByTestId("unavailable-home")).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Pending transfers" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Pending Transfers" })).toBeInTheDocument();
   expect(screen.queryByTestId("horse-transfers-error")).toBeNull();
 });
 

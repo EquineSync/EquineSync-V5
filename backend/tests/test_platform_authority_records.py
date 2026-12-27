@@ -189,17 +189,34 @@ def test_a_route_with_a_dry_run_names_what_its_dry_run_loses(rows):
             assert "unchanged" in said, (_key(r), _change(r))
 
 
+def _kept_out(r) -> bool:
+    """The row says the route is refused in production."""
+    return bool(re.search(r"\b(?:403|404|blocked|prohibited) in prod", " ".join(
+        (r["current_allowed"], r["apg00_proposed_target"], r["reconciliation"]))))
+
+
+def _kept_out_unsaid(rows) -> list:
+    """The gated rows refused in production whose target does not say so, where the table reads it."""
+    return [_key(r) for r in rows if _gated(r) and _kept_out(r) and not _expected(r)["non_production_only"]]
+
+
 def test_a_route_the_matrix_keeps_out_of_production_says_so_in_its_target(rows):
     """The table reads "non-production only" from the target, so a route the matrix refuses in production must say
-    so there: today the seed and tenant reset."""
-    kept_out = [_key(r) for r in rows if _gated(r) and re.search(
-        r"\b(?:403|404|blocked|prohibited) in prod", " ".join((r["current_allowed"], r["apg00_proposed_target"],
-                                                               r["reconciliation"])))]
-    assert sorted(kept_out) == ["POST /api/admin/tenant-reset", "POST /api/seed"]
+    so there. No gated route is kept out today: the seed and the tenant reset were, and both are retired. So the check
+    is also run on rows made up from them, as a route kept out of production would be recorded."""
+    assert [_key(r) for r in rows if _gated(r) and _kept_out(r)] == []
+    assert [key for key, a in _table().AUTHORITY.items() if a.non_production_only] == []
     by = {_key(r): r for r in rows}
-    for key in kept_out:
-        assert "non-production only" in by[key]["d02_target_allowed"], (key, by[key]["d02_target_allowed"])
-        assert _table().AUTHORITY[key].non_production_only, key
+    live = {**by["POST /api/admin/tenant-reset"], "p01h_change_from_current": "unchanged roles (enforce server-side)",
+            "apg00_proposed_target": "SA", "reconciliation": "super-admin only"}
+    for words in ("SA (403 in production)", "SA; 404 in prod", "SA; blocked in production",
+                  "SA; prohibited in production"):
+        for column in ("current_allowed", "apg00_proposed_target", "reconciliation"):
+            said = {**live, "current_allowed": "SA", column: words}
+            assert _gated(said) and _kept_out(said), (column, words)
+            assert _kept_out_unsaid([said]) == [], (column, words)  # its target says "non-production only"
+            assert _kept_out_unsaid([{**said, "d02_target_allowed": "SA"}]) == [_key(live)], (column, words)
+    assert not _kept_out({**live, "current_allowed": "SA"})
 
 
 def test_every_entry_is_a_route_the_app_serves_and_a_retired_row_is_served_by_nothing(rows):
@@ -209,7 +226,8 @@ def test_every_entry_is_a_route_the_app_serves_and_a_retired_row_is_served_by_no
     table = _table().AUTHORITY
     assert not sorted(set(table) - served)
     retired = [r for r in rows if _change(r).startswith("none (route retired")]
-    assert [_key(r) for r in retired] == ["POST /api/admin/users/{user_id}/grant-facility-access"]
+    assert [_key(r) for r in retired] == ["POST /api/admin/users/{user_id}/grant-facility-access",
+                                          "POST /api/admin/tenant-reset", "POST /api/seed"]
     for r in retired:
         assert _key(r) not in served, _key(r)
         assert not ROLE.findall(r["current_allowed"]), r["current_allowed"]

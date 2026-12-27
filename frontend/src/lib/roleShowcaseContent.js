@@ -6,14 +6,14 @@
 // the build plan (founder, 11 Nov 2026), but every function named here is a
 // screen that exists in the app: the comment beside each line names the route
 // and page it restates, so a claim can be checked against the code. Captures
-// are real screens of a sample barn (FF-45-R004), and the pages say so.
+// are real screens of a sample barn (FF-45-R004); since 18 Dec 2026 (founder)
+// the pages carry no note or caption saying so.
 //
 // Each role's `signup` is the sign-up link for the first profile type that
 // creates that role, the same links the landing page uses (FD-2026-09-09-30).
 
 export const ROLE_ORDER = ["barns", "trainers", "owners", "riders", "providers"];
 
-export const ROLE_SAMPLE_NOTE = "Every screen here is EquineSync itself, showing a sample barn. The people and horses are not real.";
 
 export const ROLES = {
   barns: {
@@ -38,7 +38,7 @@ export const ROLES = {
       body: "Feeding, turnout, medications and chores for every horse, the stalls and arenas they use, the owners who pay for them and the staff who do the work. Each person sees the part that is theirs, and the barn sees all of it.",
       capture: "barnToday",
       captureFrame: "browser",
-      captureCaption: "Today's board: a bring-in is ticked off as it is done. Sample barn.", // /today: grouped by urgency (task_engine.py /tasks/today)
+      captureCaption: "Today's board: a bring-in is ticked off as it is done.", // /today: grouped by urgency (task_engine.py /tasks/today)
       othersTitle: ["The people your barn works with ", "see their part", " too."],
       rows: [
         {
@@ -116,7 +116,7 @@ export const ROLES = {
             title: "Stalls, arenas and the yard",
             points: [
               "A stall map that shows which horse is where", // /stall-map ("Stalls & Locations")
-              "An arena schedule owners can see", // /arena-schedule: owners' "Barn Schedule" and the Owner Portal arena card (horse_owner); no guardian menu item links it
+              "An arena schedule owners can see", // /arena-schedule: owners' "Barn Calendar" and the Owner Portal arena card (horse_owner); no guardian menu item links it
               "Maintenance issues, equipment and inventory", // /maintenance, /equipment, /inventory
             ],
           },
@@ -133,13 +133,13 @@ export const ROLES = {
             points: [
               "Arrivals and departures as a managed process", // /horse-stays ("Arrivals & Departures")
               "Moving a horse between barns, with its history", // /horse-moves, /horse-transfers
-              "Vet and farrier visits for several horses at once", // /care/group-visits ("Group provider visits")
+              "Vet and farrier visits for several horses at once", // /care/group-visits ("Professional Visits")
             ],
           },
           {
             title: "Money and paperwork",
             points: [
-              "Invoice lines drafted from recorded work, for you to approve", // /billing/drafts ("Invoice drafts")
+              "Invoice lines drafted from recorded work, for you to approve", // /billing/drafts ("Invoice Drafts")
               "Lesson packages clients can buy", // /lesson-packages
               "Documents and signatures on the exact version read", // /forms-signatures
             ],
@@ -148,7 +148,7 @@ export const ROLES = {
             title: "Seeing how it is going",
             points: [
               "Reports where every number says where it came from", // /reports
-              "AI drafts you review before anything is saved", // /ai-automation ("AI Drafts")
+              "AI drafts you review before anything is saved", // /ai-automation ("AI Assistant")
               "Messages that keep their context", // /messaging
             ],
           },
@@ -179,7 +179,7 @@ export const ROLES = {
       body: "Book private and group lessons, log each horse's training and share it with the owner, and keep every rider's work-on list between lessons. The barn sees the schedule, and each family sees what is theirs.", // /lessons, /training, /rider-practice; /my-lessons for riders and guardians
       capture: "trainerLessons",
       captureFrame: "browser",
-      captureCaption: "The lesson program: upcoming lessons, safety stops and riders. Sample barn.",
+      captureCaption: "The lesson program: upcoming lessons, safety stops and riders.",
       othersTitle: ["The riders, owners and barns you work with ", "see their part", " too."],
       rows: [
         {
@@ -251,7 +251,7 @@ export const ROLES = {
             title: "Horses and owners",
             points: [
               "Training notes the owner reads on their phone", // /my-horses/training
-              "Owner updates reviewed before they are sent, and each horse's care record", // /review-queue (trainer menu "Owner Requests": owner updates waiting for a reviewer; owner_update:review includes trainer), /horses
+              "Owner updates reviewed before they are sent, and each horse's care record", // /review-queue (trainer menu "Pending Owner Updates": owner updates waiting for a reviewer; owner_update:review includes trainer), /horses
               "A trainer plan of your own, with lesson billing", // trainer plans (/billing/subscription; pricing "Lesson billing and revenue reports")
             ],
           },
@@ -282,7 +282,7 @@ export const ROLES = {
       body: "The barn records the care and the training as the work is done, and sends its bills here. You read them on your phone, beside the horse they are about, and ask the barn when you need something. Parents see their children's lessons the same way.", // /owner-portal, /my-horses/*, /my-bills, /my-lessons
       capture: "ownerUpdates",
       captureFrame: "phone",
-      captureCaption: "Updates from the barn on the owner's phone. Sample barn.",
+      captureCaption: "Updates from the barn on the owner's phone.",
       othersTitle: ["Everyone who cares for your horse ", "works from the same record", "."],
       rows: [
         {
@@ -385,7 +385,7 @@ export const ROLES = {
       body: "See what is booked, on which horse and with whom, take a place in a group lesson, and keep your trainer's practice list in your pocket.", // /my-lessons
       capture: "riderSchedule",
       captureFrame: "phone",
-      captureCaption: "A rider's lesson schedule. Sample barn.",
+      captureCaption: "A rider's lesson schedule.",
       othersTitle: ["Your trainer and your barn ", "work from the same schedule", "."],
       rows: [
         {
@@ -441,7 +441,7 @@ export const ROLES = {
           {
             title: "Your account",
             points: [
-              "A membership of your own", // RIDER_NAVIGATION "Membership", OWN_PLAN_ROLES includes rider
+              "A membership of your own", // RIDER_NAVIGATION "My Membership", OWN_PLAN_ROLES includes rider
               "One account, even if you also own a horse or teach", // landing FEATURE_GROUPS account
             ],
           },
@@ -472,7 +472,7 @@ export const ROLES = {
       body: "Owners, trainers and barns share the horses you look after. You see their care and health records, recommend changes the owner decides on, and bill for your visits.", // dashboard "What you can see"; /service-provider/recommendations; /service-provider/invoices
       capture: "providerCenter",
       captureFrame: "browser",
-      captureCaption: "A vet's own center, limited to the horses shared with her. Sample barn.",
+      captureCaption: "A vet's own center, limited to the horses shared with her.",
       othersTitle: ["The owners and barns you work for ", "see the same record", "."],
       rows: [
         {

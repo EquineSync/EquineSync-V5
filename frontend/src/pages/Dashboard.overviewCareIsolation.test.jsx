@@ -63,7 +63,8 @@ const expectSummaryGated = () => {
     "summary-proof", "summary-walkthrough", "walkthrough-launch"]) {
     expect(screen.queryByTestId(id)).not.toBeInTheDocument();
   }
-  expect(screen.queryByText(/All on schedule|Stable Command/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/All on schedule/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Home" })).not.toBeInTheDocument();
 };
 const expectClosed = () => {
   expect({

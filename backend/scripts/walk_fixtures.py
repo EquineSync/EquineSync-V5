@@ -199,15 +199,21 @@ class HideInviteQuery(logging.Filter):
         return False
 
 
+# httpx2 logs requests the same way under its own name; starlette's TestClient uses it when it is installed.
+HTTP_LOGGERS = ("httpx", "httpx2")
+
+
 @contextmanager
 def quiet_http():
-    logger = logging.getLogger("httpx")
     suppress = HideInviteQuery()
-    logger.addFilter(suppress)
+    loggers = [logging.getLogger(name) for name in HTTP_LOGGERS]
     try:
+        for logger in loggers:
+            logger.addFilter(suppress)
         yield
     finally:
-        logger.removeFilter(suppress)
+        for logger in loggers:  # removing a filter a logger does not hold does nothing
+            logger.removeFilter(suppress)
 
 
 class Progress:

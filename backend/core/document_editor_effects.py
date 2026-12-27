@@ -11,7 +11,9 @@ from core.editor_commands import version
 
 def effect_id(user,action,request_id):return version([user['id'],action,request_id])
 def field(key):return 'document_editor_effects.'+key
-INTERNAL={'document_editor_effects','document_projection_proofs'}
+# Left out of a step's copy of a row and of the comparison with it. The requester's name is no part of what an answer
+# depends on: a deleted account's goes (horse_documents.forget_person), and no copy made here keeps it.
+INTERNAL={'document_editor_effects','document_projection_proofs','requested_by_name'}
 def source_row(row):return {k:v for k,v in row.items() if k not in INTERNAL}
 def source_filter(row):
     visible={'$arrayToObject':{'$filter':{'input':{'$objectToArray':'$$ROOT'},'as':'item','cond':{'$not':[{'$in':['$$item.k',sorted(INTERNAL)]}]}}}}

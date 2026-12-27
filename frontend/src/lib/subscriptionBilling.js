@@ -3,7 +3,7 @@
 // (see backend/routes/subscriptions.py::list_plans).
 
 // Display order — mirrors backend PLAN_CATALOG in core/billing_provisioning.py.
-// "free" is the invited owner portal/local finalize tier; public paid tiers
+// "free" is the Invited Client/local finalize tier; public paid tiers
 // use Stripe Checkout; custom-contract plans route to Contact Sales.
 export const PLAN_ORDER = [
   "free",
@@ -61,11 +61,13 @@ export const formatCents = (cents) => {
 export const BILLING_CYCLES = ["monthly", "six_month", "annual"];
 export const CYCLE_MONTHS = { monthly: 1, six_month: 6, annual: 12 };
 export const CYCLE_LABEL = { monthly: "Monthly", six_month: "6 months", annual: "Annual" };
-// Sentence-start form: "Six-month cycle", "Annual unavailable".
+// Sentence-start form: "Six-month cycle", "Annual cycle".
 export const CYCLE_TITLE = { monthly: "Monthly", six_month: "Six-month", annual: "Annual" };
 // Short suffix after a price: "$149.99 / mo", "$749.99 / 6 mo", "$1,499 / yr".
 export const CYCLE_SUFFIX = { monthly: "/ mo", six_month: "/ 6 mo", annual: "/ yr" };
 export const CYCLE_SENTENCE = { monthly: "monthly", six_month: "six-month", annual: "annual" };
+// In a button's label: "Switch to Six-Month", "Continue to Monthly Payment".
+export const CYCLE_BUTTON = { monthly: "Monthly", six_month: "Six-Month", annual: "Annual" };
 
 export const priceCentsForCycle = (plan, cycle) => {
   const v = plan?.[`${cycle}_price_cents`];
@@ -145,9 +147,9 @@ export const STATUS_TONE = {
 // equal, so it is changed in both or the suite fails. It says only what is true of today's code (lead, 14 Nov 2026):
 // whether Stripe's portal offers a change of plan is a Dashboard setting nobody has confirmed, so a change of plan
 // goes to support. When that setting is confirmed, this sentence and the server's change together.
-// It names this page by its title (Subscription; "the Billing page" is /billing), and stays true where no Manage in
+// It names this page by its title (My Membership; "the Billing page" is /billing), and stays true where no Manage in
 // Stripe button is shown (the native app; an account that lost its pointer to the plan).
-export const PLAN_IN_FORCE_NOTE = "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the Subscription page. If that button is not shown, or to change to a different plan, contact support@equine-sync.com.";
+export const PLAN_IN_FORCE_NOTE = "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the My Membership page. If that button is not shown, or to change to a different plan, contact support@equine-sync.com.";
 // What the page calls a plan with no name to show: the plan list was not read, or no longer lists the plan. A plan
 // is shown by its name in the catalog and never by its stored code ("starter_barn"), which is not for a customer to
 // read (promotion 78 rehearsal, R-1 and R-1b, 16 Nov 2026).
@@ -159,6 +161,8 @@ export const FREE_PLAN_NAME = "Free";
 export const NO_PLAN_YET = "No plan yet";
 // The address in it, so the page can make it a link without a second copy of the sentence.
 export const SUPPORT_EMAIL = "support@equine-sync.com";
+// Custom plans are asked for at the same address.
+export const CONTACT_SALES_MAILTO = `mailto:${SUPPORT_EMAIL}?subject=EquineSync%20custom%20plan%20enquiry`;
 // 21g-a (lead's words, 15 Nov 2026): said to a barn's management when the person who bought the barn's plan has
 // deleted their account. True whatever the Stripe portal allows: it changes to the Manage in Stripe wording only
 // once the lead has confirmed the portal's setting with the founder. The one constant for it.
@@ -187,7 +191,7 @@ export const daysUntil = (iso) => {
 // Stripe Price ID for the cycle on the backend. When false, `/api/subscriptions/
 // checkout` raises HTTP 500 ("missing a Stripe Price for cycle=…"). The UI
 // must disable any CTA that would otherwise hit that 500 and surface a
-// "Billing setup pending" message instead. Contact-sales plans
+// "Billing Setup Pending" message instead. Contact-sales plans
 // are always considered un-checkoutable here — those use mailto. With no
 // cycle given: whether any cycle is checkoutable.
 export const isPlanCheckoutable = (plan, cycle) => {

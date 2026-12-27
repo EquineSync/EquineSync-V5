@@ -53,6 +53,16 @@ test("when the catalog cannot be read the page says the person is subscribed, an
   expect(screen.getByTestId("subscription-success-page").textContent.toLowerCase()).not.toContain("starter_barn");
 });
 
+// The line under the heading says only what My Membership's plan-in-force note says is true (PLAN_IN_FORCE_NOTE):
+// cancel through Manage in Stripe there. It promised a change of cycle, which nobody has confirmed Stripe's portal offers.
+test("once the plan is read, the page says how to cancel it and promises no change of cycle or payment method", async () => {
+  api.get.mockImplementation(answers({ tier: "starter_barn", plans: PLANS }));
+  render(view());
+  expect(await heading()).toBe("You're on the Starter Barn plan");
+  expect(screen.getByText("Your plan is active. To cancel it, use Manage in Stripe on the My Membership page.")).toBeInTheDocument();
+  expect(screen.getByTestId("subscription-success-page").textContent).not.toMatch(/cycle|payment method/i);
+});
+
 test("a plan the catalog does not list is not named by its code either", async () => {
   api.get.mockImplementation(answers({ tier: "legacy_plan_x", plans: PLANS }));
   render(view());

@@ -91,6 +91,22 @@ async def client_horse_ids(db, barn_id: str, client_id: str) -> Set[str]:
     return set(await ta._owned(db, barn_id, client_id)) | guarded
 
 
+async def relation_counts(db, barn_id: str, trainer_id: str, client_id: str) -> bool:
+    """Whether a trainer and a client still stand in a trainer's relation at this barn: the trainer a current member here
+    with the trainer role, the client a current member here who is not a minor's own account. The rule
+    attached_horse_ids applies to an active link; core/emergency_care_clause_records applies it to an active link and to
+    a trainer named on a client's horse there, so a trainer who left, or closed their account, asks nobody."""
+    if not (barn_id and trainer_id and client_id) or trainer_id == client_id:
+        return False
+    trainer = await _member(db, barn_id, trainer_id)
+    if not trainer or trainer.get("role") != "trainer":
+        return False
+    from core.facility_maintenance import barn_principals
+    if client_id not in await barn_principals(db, barn_id, [client_id]):
+        return False
+    return not await _is_minor(db, barn_id, client_id)
+
+
 async def attached_horse_ids(db, barn_id: str, trainer_id: str) -> Set[str]:
     """G2 for trainer_authority.roster: horses of clients with an active link, while both are current members here
     and the client is not a minor's own account."""

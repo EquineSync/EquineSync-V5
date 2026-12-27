@@ -142,13 +142,13 @@ def test_need_help_row_follows_the_barn_setting_and_the_environment():
     # Barn says on, environment says off: not live, and the row says why.
     off = _rows(_config(db))["staff_need_help"]
     assert off["enabled"] is False
-    assert off["missing_configuration"] == ["Turned on for the barn, but Need help is not enabled in this environment"]
+    assert off["missing_configuration"] == ["Turned on for the barn, but Need Help is not enabled in this environment"]
     # The only named recipient left the barn: on, but it reaches nobody.
     gone = _db(managers=0)
     gone.seed("care_help_settings", [{"barn_id": BARN, "need_help_enabled": True,
                                       "recipient_user_ids": ["manager-0"]}])
     assert _rows(_config(gone, on))["staff_need_help"]["missing_configuration"][0].startswith(
-        "Need help is on but none of its named recipients")
+        "Need Help is on but none of its named recipients")
 
 
 def _client(user, db):

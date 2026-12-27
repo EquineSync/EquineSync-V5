@@ -187,3 +187,55 @@ def test_the_provider_who_wrote_them_still_reads_their_own_words(client, isolate
     assert out.status_code == 200, out.text
     for typed in WORDS.values():
         assert typed in out.text, typed
+
+
+# FF-46-R010: each visit says whether this reader can raise a service complaint about it (core/dispute_cases.py
+# offer_visit_complaints), and the intake answers the same way.
+
+def complain(client, uid, visit_id, horse):
+    return client.post("/api/disputes", headers=h(uid), json={"kind": "service_complaint", "visit_id": visit_id,
+                                                              "horse_id": horse, "summary": "The shoe came loose"})
+
+
+def named_owners(db):
+    """Ace is owned by an adult named on the horse itself, Dot by a minor named on it."""
+    db.horses.insert_many([{"id": "os-h4", "barn_id": BARN, "name": "Dot", "owner_id": KID},
+                           {"id": "os-h5", "barn_id": BARN, "name": "Ace", "owner_id": STRANGER}])
+    db.provider_visits.insert_many([
+        visit("pv-dot", "os-h4", BARN), visit("pv-ace", "os-h5", BARN), visit("pv-ace-away", "os-h5", OTHER),
+        {**visit("pv-ace-own", "os-h5", BARN), "provider_user_id": STRANGER},
+        {**visit("pv-ace-none", "os-h5", BARN), "provider_user_id": None}])
+
+
+def test_each_visit_says_whether_this_reader_can_complain_and_the_intake_agrees(
+        client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,disputes")
+    db = seed(isolated_app_database)
+    named_owners(db)
+    expected = {
+        (STRANGER, "os-h5"): {"pv-ace": True, "pv-ace-away": True, "pv-ace-own": False, "pv-ace-none": False},
+        (KID, "os-h4"): {"pv-dot": False},                                  # a minor
+        (GUARD, "os-h4"): {"pv-dot": False},                                # their guardian: not built yet
+        (REC, "os-h1"): {"pv-here": False, "pv-elsewhere": False},          # an owner only through an owner record
+    }
+    for (uid, horse), visits in expected.items():
+        out = read(client, uid, horse)
+        assert out.status_code == 200, (uid, out.text)
+        assert {v["id"]: v["can_complain"] for v in out.json()["items"]} == visits, uid
+        for visit_id, may in visits.items():
+            sent = complain(client, uid, visit_id, horse)
+            assert (sent.status_code == 201) is may, (uid, visit_id, sent.text)
+
+
+def test_a_visit_says_nothing_about_complaints_while_disputes_are_off_or_off_the_owner_side(
+        client, isolated_app_database, monkeypatch):
+    db = seed(isolated_app_database)
+    named_owners(db)
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits")
+    for uid in (STRANGER, MANAGER):
+        rows = read(client, uid, "os-h5").json()["items"]
+        assert rows and not any("can_complain" in row for row in rows), uid
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,disputes")
+    rows = read(client, MANAGER, "os-h5").json()["items"]                   # barn management reads, and files nothing
+    assert rows and not any("can_complain" in row for row in rows)
+    assert all("can_complain" in row for row in read(client, STRANGER, "os-h5").json()["items"])

@@ -7,7 +7,7 @@ import { presentStorePaywall } from "../native/storeBilling";
 import { toast } from "sonner";
 
 // #1618 (lead's ruling, 9 Dec 2026): a provider on their own account with no paid plan sees the Provider plan on
-// Membership and a button that starts Checkout through POST /subscriptions/checkout, as sign-up does. One Provider plan
+// My Membership and a button that starts Checkout through POST /subscriptions/checkout, as sign-up does. One Provider plan
 // (FD-2026-09-28-38); the server keeps the trial rule (an invited provider has none), so the page promises no trial.
 let mockUser;
 let mockNative;
@@ -115,8 +115,8 @@ describe.each(["veterinarian", "farrier", "service_provider"])("a %s with no pai
     const offer = screen.getByTestId("subscription-provider-plan");
     expect(within(offer).getByTestId("subscription-provider-plan-name").textContent).toBe("Provider");
     expect(offer).toHaveTextContent("Choosing it starts a Stripe Checkout. Checkout shows what you pay today before you confirm.");
-    expect(within(offer).getByRole("button", { name: /Continue to monthly payment/ })).toBeInTheDocument();
-    expect(within(offer).getByRole("button", { name: /Continue to annual payment/ })).toBeInTheDocument();
+    expect(within(offer).getByRole("button", { name: /Continue to Monthly Payment/ })).toBeInTheDocument();
+    expect(within(offer).getByRole("button", { name: /Continue to Annual Payment/ })).toBeInTheDocument();
     expect(within(offer).getByTestId("subscription-provider-plan-price-monthly").textContent).toBe("$15 / mo");
     expect(within(offer).getByTestId("subscription-provider-plan-price-annual").textContent).toBe("$179.99 / yr");
     expect(within(offer).getByTestId("subscription-provider-plan-terms-monthly"))
@@ -252,7 +252,7 @@ describe("on the web while Checkout would refuse (GET /subscriptions/me says it 
     await show();
     expect(screen.getByTestId("subscription-own-no-plan-words").textContent).toBe("You don't have a plan of your own.");
     expect(screen.queryByTestId("subscription-provider-plan")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Continue to (monthly|annual) payment/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Continue to (Monthly|Annual) Payment/ })).not.toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/coming soon|available soon/i);
     expect(api.post).not.toHaveBeenCalled();
   });

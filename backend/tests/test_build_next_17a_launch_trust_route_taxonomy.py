@@ -112,9 +112,9 @@ def test_navigation_uses_dashboard_namespace_and_has_provider_nav():
     src = _read(FRONTEND / "lib" / "roleNavigation.js")
 
     assert 'import { DASHBOARD_PATHS, SERVICE_PROVIDER_ROLES, SETUP_ROUTE } from "./roleLanding";' in src
-    assert 'item(DASHBOARD_PATHS.facility, "Dashboard", "dashboard", { end: true })' in src
-    assert 'item(DASHBOARD_PATHS.manager, "Dashboard", "dashboard", { end: true })' in src
-    assert 'item(DASHBOARD_PATHS.trainer, "Dashboard", "dashboard", { end: true })' in src
+    assert 'item(DASHBOARD_PATHS.facility, "Home", "dashboard", { end: true })' in src
+    assert 'item(DASHBOARD_PATHS.manager, "Home", "dashboard", { end: true })' in src
+    assert 'item(DASHBOARD_PATHS.trainer, "Home", "dashboard", { end: true })' in src
     assert 'export const SERVICE_PROVIDER_NAVIGATION = [' in src
     assert "if (SERVICE_PROVIDER_ROLES.includes(role)) return SERVICE_PROVIDER_NAVIGATION;" in src
 

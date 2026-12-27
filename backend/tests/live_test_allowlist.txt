@@ -11,14 +11,12 @@
 # Live-only modules
 backend/tests/test_admin_portal_admin3.py::*
 backend/tests/test_admin_portal_admin4b.py::*
-backend/tests/test_admin_routes.py::*
 backend/tests/test_analytics_routes.py::*
 backend/tests/test_audit_5b.py::test_login_success_and_failure_are_audited
 backend/tests/test_audit_5b.py::test_login_locked_is_audited
 backend/tests/test_audit_5b.py::test_refresh_and_logout_are_audited
 backend/tests/test_audit_5b.py::test_logout_all_is_audited
-backend/tests/test_audit_5b.py::test_seed_attempt_denied_is_audited
-backend/tests/test_audit_5b.py::test_permission_denied_on_tenant_reset_gate_is_audited
+backend/tests/test_audit_5b.py::test_permission_denied_on_the_admin_gate_is_audited
 backend/tests/test_audit_5b.py::test_barn_created_is_audited
 backend/tests/test_audit_5c.py::*
 backend/tests/test_audit_5d.py::*
@@ -718,8 +716,6 @@ backend/tests/test_owner_trust.py::test_digest_admin_run_now
 backend/tests/test_owner_trust.py::test_service_request_decline
 backend/tests/test_owner_trust.py::test_prefs_include_digest_toggle
 # backend/tests/test_security_patch_2e.py
-backend/tests/test_security_patch_2e.py::test_seed_route_blocked_by_default
-backend/tests/test_security_patch_2e.py::test_seed_not_anonymously_destructive
 backend/tests/test_security_patch_2e.py::test_public_registration_defaults_to_safe_role
 backend/tests/test_security_patch_2e.py::test_public_registration_ignores_privileged_role[admin]
 backend/tests/test_security_patch_2e.py::test_public_registration_ignores_privileged_role[barn_manager]

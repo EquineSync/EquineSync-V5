@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime as dt
+import hashlib
 import json
 import os
 import uuid
@@ -182,6 +183,7 @@ def seeded(app_client, mongo_client):
             manager = next(person for person in cast.sign_ins() if person.role == "barn_manager")
             seen.held = hands.as_(manager.key).get("/owner-updates?status=pending_review")
             seen.notes = _staff_notes(hands, cast, manager, horse_ids, database)
+            seen.published_again = _published_again(hands, cast, manager, horse_ids, database)
             seen.everything = {name: list(database[name].find(tags.TAG_FILTER, {"_id": 0}))
                                for name in database.list_collection_names() if name != STAFF_NOTES}
 
@@ -223,6 +225,25 @@ def _staff_notes(hands, cast, manager, horse_ids, database):
                            stored_after=_tagged(database, STAFF_NOTES),
                            untagged=database[STAFF_NOTES].count_documents({tags.TAG_FIELD: {"$ne": True}}),
                            keeper_id=keeper.user_id)
+
+
+def _published_again(hands, cast, manager, horse_ids, database):
+    """#1888 (the lead's comment 7687755364): one of the seed's publish requests sent again as it was first sent (the
+    update's own request id, and the version, the words and the readers its receipt records), and the stored updates
+    before and after. The update is about a horse that stays in the barn: not the one for sale or the one moving."""
+    keeper = hands.as_(manager.key)
+    stored = _tagged(database, "owner_updates")
+    leaving = {horse_ids[horse.name] for horse in (cast.part_horse(screens.SALE_HORSE), cast.part_horse(screens.TRANSFER_HORSE))
+               if horse is not None}
+    row = next((row for row in stored if row["status"] == "published" and row["horse_id"] not in leaving), None)
+    if row is None:                         # nothing was published: the tests that read this say so
+        return SimpleNamespace(row=None, answer=None, stored=stored, stored_after=stored)
+    receipt = row["publication"]
+    with tags.tagging(database.name):
+        answer = keeper.post(f"/owner-updates/{row['id']}/publish", {
+            "request_id": updates.publish_request_id(row["id"]), "reviewed_version": receipt["reviewed_version"],
+            "body": row["body"], "audience_user_ids": receipt["audience_shown"]})
+    return SimpleNamespace(row=row, answer=answer, stored=stored, stored_after=_tagged(database, "owner_updates"))
 
 
 def _index(cast, name):
@@ -368,6 +389,31 @@ def test_each_owner_who_signs_in_reads_a_full_feed_of_published_updates(seeded):
         assert len(feed) >= screens.FEED_MINIMUM
         assert {row["status"] for row in feed} == {"published"}
         assert not held & {row["id"] for row in feed}, "the held update is not in an owner's feed"
+
+
+def test_each_update_is_published_as_the_publishing_screen_sends_it(seeded):
+    """#1888 (the lead's comments 7687755364 and 7689588588): the seed publishes an update with what the app's
+    publishing screen sends back (components/OwnerUpdatePublication.jsx): the version and the words the barn wrote,
+    and the readers its publication preview shows. The app records them on the update's publication receipt."""
+    published = [row for row in seeded.first.updates if row["status"] == "published"]
+    assert published
+    for row in published:
+        receipt = row["publication"]
+        assert receipt["action"] == "publish" and receipt["published_by"] == row["author_user_id"]
+        assert receipt["reviewed_version"] == row["created_at"]
+        assert receipt["body_sha256"] == hashlib.sha256(row["body"].encode("utf-8")).hexdigest()
+        assert receipt["audience_shown"] == receipt["audience_user_ids"]
+    assert any(row["publication"]["audience_shown"] for row in published), "some update is published to a reader"
+
+
+def test_a_publication_sent_again_is_answered_as_the_first_and_publishes_nothing_more(seeded):
+    """The publish's request id is the update's own (``updates.publish_request_id``): the same publish request sent
+    again gets the stored publication back, and nothing stored changes."""
+    again = seeded.first.published_again
+    assert again.row is not None, "the seed published an update"
+    assert again.answer["id"] == again.row["id"] and again.answer["status"] == "published"
+    assert again.answer["published_at"] == again.row["published_at"]
+    assert again.stored_after == again.stored
 
 
 def test_one_update_is_held_for_review_and_it_is_about_the_parts_horse(seeded):

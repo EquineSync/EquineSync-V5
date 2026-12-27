@@ -13,7 +13,7 @@ import { LOCATION_LABEL, PRICED, PRICE_TYPE_LABEL, priceLabel, unclear } from ".
 const ROUTE = "/service-provider/service-menu";
 const EMPTY = { name: "", description: "", location_type: "barn_visit", price_type: "fixed", price: "", agreement_link: "", terms: "" };
 const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-transparent px-3 py-2 text-sm text-equine-ink";
-const LABEL = "text-[12.5px] text-equine-inkMuted";
+const LABEL = "text-sm text-equine-inkMuted";
 
 const formOf = (row) => ({
   name: row.name || "", description: row.description || "", location_type: row.location_type || "barn_visit",
@@ -175,7 +175,7 @@ export default function ProviderServiceMenuCard() {
           <h2 className="font-display text-2xl text-equine-ink">Your service menu</h2>
         </div>
         {!adding && (
-          <button type="button" className="btn-secondary text-[12px]" disabled={working} onClick={() => { setAdding(true); setNotice(null); }} data-testid="provider-service-add-open">
+          <button type="button" className="btn-secondary text-sm" disabled={working} onClick={() => { setAdding(true); setNotice(null); }} data-testid="provider-service-add-open">
             Add a service
           </button>
         )}
@@ -198,7 +198,7 @@ export default function ProviderServiceMenuCard() {
             <button type="submit" className="btn-primary" disabled={working || !form.name.trim() || !form.terms.trim()} data-testid="provider-service-add-send">
               {busy === "add" ? "Adding..." : "Add to my menu"}
             </button>
-            <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy === "add"} onClick={() => { setAdding(false); setNotice(null); }}>Cancel</button>
+            <button type="button" className="text-sm underline text-equine-inkMuted" disabled={busy === "add"} onClick={() => { setAdding(false); setNotice(null); }}>Cancel</button>
           </div>
         </form>
       )}
@@ -215,30 +215,30 @@ export default function ProviderServiceMenuCard() {
                 <div className="text-sm text-equine-ink break-words min-w-0">{row.name}</div>
                 <StatusPill tone={row.active ? "success" : "neutral"}>{row.active ? "On your menu" : "Retired"}</StatusPill>
               </div>
-              <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">
+              <div className="text-sm text-equine-inkMuted mt-1 break-words">
                 {[LOCATION_LABEL[row.location_type] || row.location_type, priceLabel(row), row.terms_version ? `Terms version ${row.terms_version}` : null].filter(Boolean).join(" · ")}
               </div>
-              {row.description && <p className="text-[12.5px] text-equine-ink mt-1 whitespace-pre-wrap break-words">{row.description}</p>}
+              {row.description && <p className="text-sm text-equine-ink mt-1 whitespace-pre-wrap break-words">{row.description}</p>}
               {row.agreement_link && (
-                <a href={row.agreement_link} target="_blank" rel="noopener noreferrer" className="text-[12.5px] underline text-equine-inkMuted mt-1 inline-block break-all">Agreement</a>
+                <a href={row.agreement_link} target="_blank" rel="noopener noreferrer" className="text-sm underline text-equine-inkMuted mt-1 inline-block break-all">Agreement</a>
               )}
               {!isEditing && retiring !== row.id && row.active && (
                 <div className="flex gap-3 mt-2">
-                  <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={working}
+                  <button type="button" className="text-sm underline text-equine-inkMuted" disabled={working}
                     onClick={() => { setEditing({ id: row.id, revision: row.revision, terms_version: row.terms_version, form: formOf(row) }); setRetiring(null); setNotice(null); }}
                     data-testid={`provider-service-edit-${row.id}`}>Edit</button>
-                  <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={working}
+                  <button type="button" className="text-sm underline text-equine-inkMuted" disabled={working}
                     onClick={() => { setRetiring(row.id); setEditing(null); setNotice(null); }} data-testid={`provider-service-retire-${row.id}`}>Retire</button>
                 </div>
               )}
               {retiring === row.id && row.active && (
                 <div className="mt-2 space-y-2" data-testid={`provider-service-retire-confirm-${row.id}`}>
-                  <p className="text-[12.5px] text-equine-ink">Retire this service? It leaves your menu for good; requests that named it keep it as it was offered.</p>
+                  <p className="text-sm text-equine-ink">Retire this service? It leaves your menu for good; requests that named it keep it as it was offered.</p>
                   <div className="flex gap-3">
-                    <button type="button" className="btn-secondary text-[12px]" disabled={working} onClick={() => retire(row.id)} data-testid={`provider-service-retire-yes-${row.id}`}>
+                    <button type="button" className="btn-secondary text-sm" disabled={working} onClick={() => retire(row.id)} data-testid={`provider-service-retire-yes-${row.id}`}>
                       {busy === row.id ? "Retiring..." : "Yes, retire it"}
                     </button>
-                    <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy === row.id} onClick={() => setRetiring(null)}>Keep it</button>
+                    <button type="button" className="text-sm underline text-equine-inkMuted" disabled={busy === row.id} onClick={() => setRetiring(null)}>Keep it</button>
                   </div>
                 </div>
               )}
@@ -251,7 +251,7 @@ export default function ProviderServiceMenuCard() {
                     <button type="submit" className="btn-primary" disabled={working || !editing.form.name.trim() || !editing.form.terms.trim()} data-testid={`provider-service-save-${row.id}`}>
                       {busy === row.id ? "Saving..." : "Save"}
                     </button>
-                    <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy === row.id} onClick={() => { setEditing(null); setNotice(null); }}>Cancel</button>
+                    <button type="button" className="text-sm underline text-equine-inkMuted" disabled={busy === row.id} onClick={() => { setEditing(null); setNotice(null); }}>Cancel</button>
                   </div>
                 </form>
               )}

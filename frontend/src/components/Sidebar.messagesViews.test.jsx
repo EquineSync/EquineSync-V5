@@ -1,5 +1,5 @@
 // FF-28-R001 PR 1 (COMMS_FEATURES=messages_navigation): with the switch on, the side menu's one Messages item becomes
-// "All messages" and "Message drafts". With it off (the server's 404), or for anyone the server doesn't offer views,
+// "All Messages" and "Message Drafts". With it off (the server's 404), or for anyone the server doesn't offer views,
 // the menu keeps its one Messages item.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -35,12 +35,12 @@ test.each(["barn_manager", "admin", "barn_owner", "groom", "working_student", "t
     serve(ON);
     draw();
     openMenu();
-    const all = await screen.findByRole("link", { name: "All messages" });
+    const all = await screen.findByRole("link", { name: "All Messages" });
     expect(all).toHaveAttribute("href", "/messaging");
-    expect(screen.getByRole("link", { name: "Message drafts" })).toHaveAttribute("href", "/messaging/drafts");
+    expect(screen.getByRole("link", { name: "Message Drafts" })).toHaveAttribute("href", "/messaging/drafts");
     expect(screen.queryByRole("link", { name: "Messages" })).not.toBeInTheDocument();
     // Unread waits for the opened record (opened_state): not offered here, so not shown.
-    expect(screen.queryByRole("link", { name: "Unread messages" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Unread Messages" })).not.toBeInTheDocument();
     expect(links("/messaging")).toHaveLength(1);
     expect(links("/messaging/drafts")).toHaveLength(1);
   });
@@ -51,11 +51,11 @@ test.each(["barn_manager", "horse_owner"])("with Unread offered too, a %s's menu
     serve(() => Promise.resolve({ data: { views: ["all", "unread", "drafts"] } }));
     draw();
     openMenu();
-    const unread = await screen.findByRole("link", { name: "Unread messages" });
+    const unread = await screen.findByRole("link", { name: "Unread Messages" });
     expect(unread).toHaveAttribute("href", "/messaging/unread");
     const order = screen.getAllByRole("link").map((link) => link.textContent.trim())
-      .filter((name) => ["All messages", "Unread messages", "Message drafts"].includes(name));
-    expect(order).toEqual(["All messages", "Unread messages", "Message drafts"]);
+      .filter((name) => ["All Messages", "Unread Messages", "Message Drafts"].includes(name));
+    expect(order).toEqual(["All Messages", "Unread Messages", "Message Drafts"]);
   });
 
 test("with the switch off the menu keeps Messages, and a remount does not ask again", async () => {
@@ -69,7 +69,7 @@ test("with the switch off the menu keeps Messages, and a remount does not ask ag
   openMenu();
   await settle();
   expect(screen.getByRole("link", { name: "Messages" })).toHaveAttribute("href", "/messaging");
-  expect(screen.queryByRole("link", { name: "Message drafts" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Message Drafts" })).not.toBeInTheDocument();
   expect(asked()).toBe(1);
 });
 
@@ -85,7 +85,7 @@ test("a failed ask keeps Messages, and the next page asks again", async () => {
   serve(ON);
   draw();
   openMenu();
-  expect(await screen.findByRole("link", { name: "Message drafts" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Message Drafts" })).toBeInTheDocument();
   expect(asked()).toBe(2);
 });
 
@@ -99,7 +99,7 @@ test("after a failed ask, a check that succeeds elsewhere (the Drafts page's Ret
   expect(screen.getByRole("link", { name: "Messages" })).toBeInTheDocument();
   serve(ON);
   await act(async () => { await messageViews(messageViewsKey(mockActor, "barn")); });
-  expect(await screen.findByRole("link", { name: "Message drafts" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Message Drafts" })).toBeInTheDocument();
   expect(asked()).toBe(2);
 });
 
@@ -112,7 +112,7 @@ test("after a failed ask, the mounted menu asks again when the window is focused
   await settle();
   serve(ON);
   await act(async () => { window.dispatchEvent(new Event("focus")); });
-  expect(await screen.findByRole("link", { name: "Message drafts" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Message Drafts" })).toBeInTheDocument();
   expect(asked()).toBe(2);
 });
 
@@ -133,7 +133,7 @@ test("a 402 is remembered as no views: the menu keeps Messages, and neither a fo
   draw();
   openMenu();
   await settle();
-  expect(screen.queryByRole("link", { name: "Message drafts" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Message Drafts" })).not.toBeInTheDocument();
   expect(asked()).toBe(1);
 });
 
@@ -148,10 +148,10 @@ test.each([[402, "paid in this page load"], [403, "an adult date of birth entere
     openMenu();
     await waitFor(() => expect(asked()).toBe(1));
     await settle();
-    expect(screen.queryByRole("link", { name: "Message drafts" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Message Drafts" })).not.toBeInTheDocument();
     serve(ON);
     await act(async () => { resetMessageViews(); });
-    expect(await screen.findByRole("link", { name: "Message drafts" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Message Drafts" })).toBeInTheDocument();
     expect(asked()).toBe(2);
   });
 
@@ -166,7 +166,7 @@ test("another account in the same page load is asked for afresh", async () => {
   serve(ON);
   draw();
   openMenu();
-  expect(await screen.findByRole("link", { name: "Message drafts" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Message Drafts" })).toBeInTheDocument();
   expect(asked()).toBe(2);
 });
 
@@ -177,17 +177,17 @@ test.each(["service_provider", "veterinarian"])("a %s has no Messages item and i
   openMenu();
   await settle();
   expect(asked()).toBe(0);
-  expect(screen.queryByRole("link", { name: "Message drafts" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Message Drafts" })).not.toBeInTheDocument();
 });
 
-test.each([["/messaging", "All messages"], ["/messaging?conversation=c1", "All messages"], ["/messaging/unread", "Unread messages"], ["/messaging/drafts", "Message drafts"]])(
+test.each([["/messaging", "All Messages"], ["/messaging?conversation=c1", "All Messages"], ["/messaging/unread", "Unread Messages"], ["/messaging/drafts", "Message Drafts"]])(
   "at %s only %s is the current page", async (at, current) => {
     mockActor = { id: "synthetic-owner", role: "horse_owner", barn_id: "barn" };
     serve(() => Promise.resolve({ data: { views: ["all", "unread", "drafts"] } }));
     draw(at);
     openMenu();
-    await screen.findByRole("link", { name: "Message drafts" });
-    for (const name of ["All messages", "Unread messages", "Message drafts"]) {
+    await screen.findByRole("link", { name: "Message Drafts" });
+    for (const name of ["All Messages", "Unread Messages", "Message Drafts"]) {
       const link = screen.getByRole("link", { name });
       if (name === current) expect(link).toHaveAttribute("aria-current", "page");
       else expect(link).not.toHaveAttribute("aria-current");

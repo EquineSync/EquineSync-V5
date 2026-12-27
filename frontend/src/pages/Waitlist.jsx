@@ -9,6 +9,7 @@ import { canManageWaitlist, canReadWaitlist } from "../lib/operationalResources"
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const STATUSES = ["new", "contacted", "offered", "scheduled", "closed"];
+const MOVE_TO = { contacted: "Contacted", offered: "Offered", scheduled: "Scheduled", closed: "Closed" };
 const PRIORITY_TONE = { high: "urgent", normal: "info", low: "neutral" };
 
 const ADD_FIELDS = [
@@ -114,22 +115,22 @@ function WaitlistWorkspace() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             {canManage && <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2 min-h-[44px]" data-testid="waitlist-add">
-              <Plus className="w-4 h-4" /> Add prospect
+              <Plus className="w-4 h-4" /> Add Prospect
             </button>}
           </div>
         }
       />
 
-      {!canManage && <p role="status" className="text-[12px] text-equine-inkMuted mb-4">You have view-only access to this waitlist.</p>}
+      {!canManage && <p role="status" className="text-sm text-equine-inkMuted mb-4">You have view-only access to this waitlist.</p>}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading waitlist…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading waitlist…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Waitlist unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
@@ -137,9 +138,9 @@ function WaitlistWorkspace() {
           <ClipboardList strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No prospects waiting</div>
           {canManage && <>
-            <div className="text-[13px] text-equine-inkMuted mb-4">Add the first inquiry and keep the pipeline visible.</div>
+            <div className="text-sm text-equine-inkMuted mb-4">Add the first inquiry and keep the pipeline visible.</div>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2 min-h-[44px]" data-testid="waitlist-empty-add">
-              <Plus className="w-4 h-4" /> Add first prospect
+              <Plus className="w-4 h-4" /> Add First Prospect
             </button>
           </>}
         </Empty>
@@ -160,30 +161,30 @@ function WaitlistWorkspace() {
                       <div className="flex items-start justify-between gap-2 mb-2">
                         <div className="min-w-0">
                           <div className="font-display text-xl leading-none text-equine-ink truncate">{data.client_name}</div>
-                          <div className="text-[12.5px] text-equine-inkMuted mt-1 truncate">{data.horse_name || "Horse TBD"}</div>
+                          <div className="text-sm text-equine-inkMuted mt-1 truncate">{data.horse_name || "Horse TBD"}</div>
                         </div>
                         <StatusPill tone={data.priority === "high" && status === "closed" ? "critical" : PRIORITY_TONE[data.priority] || "info"}>{data.priority || "normal"}</StatusPill>
                       </div>
-                      <div className="text-[12px] text-equine-inkMuted space-y-1">
+                      <div className="text-sm text-equine-inkMuted space-y-1">
                         <div>{(data.service_type || "board").replace(/_/g, " ")}</div>
                         <div>Target {fmtDate(data.target_date)}</div>
                       </div>
-                      {data.notes && <div className="mt-3 text-[12.5px] text-equine-ink leading-relaxed">{data.notes}</div>}
+                      {data.notes && <div className="mt-3 text-sm text-equine-ink leading-relaxed">{data.notes}</div>}
                       {canManage && <div className="hairline mt-3 pt-3 flex items-center justify-between gap-2">
                         {status !== "closed" ? (
                           <button
                             type="button"
                             onClick={() => changeRecord(record, nextStatus)}
-                            className="text-[12px] text-equine-navy underline inline-flex items-center gap-1 min-h-[44px]"
+                            className="text-sm text-equine-navy underline inline-flex items-center gap-1 min-h-[44px]"
                             data-testid={`waitlist-advance-${record.id}`}
                           >
-                            Move to {nextStatus} <ArrowRight className="w-3 h-3" />
+                            Move to {MOVE_TO[nextStatus]} <ArrowRight className="w-3 h-3" />
                           </button>
-                        ) : <span className="text-[11px] text-equine-inkMuted">Completed pipeline</span>}
+                        ) : <span className="text-sm text-equine-inkMuted">Completed pipeline</span>}
                         <button
                           type="button"
                           onClick={() => changeRecord(record)}
-                          className="text-[12px] text-equine-clay hover:text-equine-ink min-h-[44px]"
+                          className="text-sm text-equine-clay hover:text-equine-ink min-h-[44px]"
                           data-testid={`waitlist-archive-${record.id}`}
                         >
                           Archive
@@ -201,13 +202,13 @@ function WaitlistWorkspace() {
       {canManage && <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add waitlist prospect"
+        title="Add Waitlist Prospect"
         eyebrow="Operations"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/waitlist/records"
         initialValues={{ priority: "normal", status: "new", service_type: "board" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save prospect"
+        submitLabel="Save Prospect"
         testidPrefix="waitlist-add"
         onCreated={load}
       />}

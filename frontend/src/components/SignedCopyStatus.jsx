@@ -66,7 +66,7 @@ export default function SignedCopyStatus({ doc, side = "owner" }) {
               type="button"
               disabled={busy !== ""}
               onClick={() => open(item)}
-              className="btn-secondary text-[12px] py-2 px-4 min-h-11 inline-flex items-center gap-2"
+              className="btn-secondary text-sm py-2 px-4 min-h-11 inline-flex items-center gap-2"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
               {item.label}
@@ -75,7 +75,7 @@ export default function SignedCopyStatus({ doc, side = "owner" }) {
         </div>
       )}
       {failure && (
-        <div role="alert" className="text-[12.5px] text-equine-clay">
+        <div role="alert" className="text-sm text-equine-clay">
           {failure === "refused" ? NOT_AVAILABLE : CANNOT_OPEN}
         </div>
       )}

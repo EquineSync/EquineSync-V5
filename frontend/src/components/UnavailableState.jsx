@@ -15,7 +15,7 @@ export default function UnavailableState({ title = "This isn't available to you"
     <Card hover={false} className="text-center py-12" data-testid={testid}>
       <ShieldAlert className="w-8 h-8 mx-auto mb-4 text-equine-clay" aria-hidden="true" />
       <div className="font-display text-2xl text-equine-ink mb-2">{title}</div>
-      {message && <div className="text-[13px] text-equine-inkMuted mb-4">{message}</div>}
+      {message && <div className="text-sm text-equine-inkMuted mb-4">{message}</div>}
       <Link to={home} className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="unavailable-home">Go to your home</Link>
       {featureHome && <Link to={featureHome.to} className="btn-secondary min-h-[44px] inline-flex items-center ml-3" data-testid="unavailable-feature-home">{featureHome.label}</Link>}
     </Card>

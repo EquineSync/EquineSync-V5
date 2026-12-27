@@ -13,8 +13,8 @@ import { useMessageViews } from "../lib/messageViews";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const KINDS = {
-  message_composer: { title: "New message", open: "Open new message", href: () => "/messaging" },
-  participant_reply: { title: "Reply in a conversation", open: "Open reply", href: (row) => conversationHref(row.subject_id) },
+  message_composer: { title: "New Message", open: "Open new message", href: () => "/messaging" },
+  participant_reply: { title: "Conversation Replies", open: "Open reply", href: (row) => conversationHref(row.subject_id) },
 };
 // The catalogue gives 50 drafts a page, of every kind; reading stops here rather than for ever, and says so.
 const MAX_PAGES = 20;
@@ -24,12 +24,12 @@ export default function MessageDrafts() {
   const { barnId, capture, locked, requestConfig } = useOperationalContext(() => {});
   const { phase, views, retry } = useMessageViews(user, barnId);
   if (locked) {
-    return <p role="status" className="text-[13px] text-equine-ink">Your account changed. Open Messages again to see its drafts.</p>;
+    return <p role="status" className="text-sm text-equine-ink">Your account changed. Open Messages again to see its drafts.</p>;
   }
-  if (phase === "asking") return <p role="status" className="text-[13px] text-equine-inkMuted">Checking…</p>;
+  if (phase === "asking") return <p role="status" className="text-sm text-equine-inkMuted">Checking…</p>;
   if (phase === "failed") {
     return (
-      <div role="alert" className="text-[13px] text-equine-ink">
+      <div role="alert" className="text-sm text-equine-ink">
         Messages couldn't be checked.
         <button type="button" className="ml-2 underline min-h-[44px] min-w-[44px] px-2" onClick={retry}>Retry</button>
       </div>
@@ -67,29 +67,29 @@ function DraftList({ capture, requestConfig }) {
 
   return (
     <div data-testid="message-drafts-page">
-      <PageHeader eyebrow="Messages" title="Message drafts"
+      <PageHeader eyebrow="Messages" title="Message Drafts"
         subtitle="Messages and replies you started and haven't sent. Opening one doesn't send it." />
       <Card className="mt-4">
-        {state.phase === "loading" && <p role="status" className="text-[13px] text-equine-inkMuted">Checking for message drafts…</p>}
+        {state.phase === "loading" && <p role="status" className="text-sm text-equine-inkMuted">Checking for message drafts…</p>}
         {state.phase === "signedOut" && <SignInAgain testid="message-drafts" />}
         {state.phase === "failed" && (
-          <div role="alert" className="text-[13px] text-equine-ink">
+          <div role="alert" className="text-sm text-equine-ink">
             Your message drafts couldn't be loaded.
             <button type="button" className="ml-2 underline min-h-[44px] min-w-[44px] px-2" onClick={load}>Retry</button>
           </div>
         )}
         {state.phase === "tooMany" && (
-          <p role="alert" className="text-[13px] text-equine-ink">You have more private drafts than this page can read.</p>
+          <p role="alert" className="text-sm text-equine-ink">You have more private drafts than this page can read.</p>
         )}
-        {state.phase === "loaded" && !state.rows.length && <p className="text-[13px] text-equine-ink">You have no message drafts.</p>}
+        {state.phase === "loaded" && !state.rows.length && <p className="text-sm text-equine-ink">You have no message drafts.</p>}
         {state.phase === "loaded" && state.rows.length > 0 && (
-          <ul aria-label="Message drafts" className="space-y-3">
+          <ul aria-label="Message Drafts" className="space-y-3">
             {state.rows.map((row) => {
               const kind = KINDS[row.adapter];
               return (
                 <li key={row.draft_id} className="border rounded-xl p-4">
                   <h2 className="font-semibold text-equine-ink">{kind.title}</h2>
-                  <p className="text-[13px] text-equine-inkMuted">
+                  <p className="text-sm text-equine-inkMuted">
                     Last saved {fmtDateTime(row.updated_at, "not yet")}
                   </p>
                   <Link to={kind.href(row)} className="inline-block mt-2 underline min-h-[44px]">{kind.open}</Link>
@@ -98,7 +98,7 @@ function DraftList({ capture, requestConfig }) {
             })}
           </ul>
         )}
-        <p className="mt-4 text-[13px]">
+        <p className="mt-4 text-sm">
           <Link to="/account/private-drafts" className="underline">All your private drafts</Link>
         </p>
       </Card>

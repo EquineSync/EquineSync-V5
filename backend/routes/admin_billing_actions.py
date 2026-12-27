@@ -64,14 +64,14 @@ import asyncio
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Literal, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 import logging
 
 import stripe
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from pymongo.errors import DuplicateKeyError
 
 from core import admin_action_claims as claims
@@ -96,6 +96,7 @@ from core import provider_practices as practices
 from core.dunning import run_dunning_tick
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core import privileged_session
+from core.logging_config import mark_platform_gated
 from core.permissions import has_platform_role, platform_role
 from core.provider_access import PROVIDER_ROLES
 from core.provider_payments import (
@@ -137,6 +138,7 @@ def _require_platform_billing_authority(user: Dict[str, Any],
             "Platform billing authority required "
             f"({', '.join(roles)}).",
         )
+    mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
     # P01-D (D-03): the role alone is not a privileged session.
     privileged_session.enforce(user)
     privileged_session.touch_activity(user)
@@ -192,6 +194,7 @@ def _require_comp_authority(user: Dict[str, Any]) -> None:
     only (APG-01 matrix, financial_policy), with a privileged session."""
     if not has_platform_role(user, "super_admin"):
         raise HTTPException(403, "Comping a plan is super_admin authority.")
+    mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
     privileged_session.enforce(user)
     privileged_session.touch_activity(user)
 
@@ -339,6 +342,17 @@ class FreePeriodGrantBody(BaseModel):
     plan_tier_code: str = Field(..., min_length=1, max_length=40)
     user_id: Optional[str] = Field(None, min_length=1, max_length=120)
     barn_id: Optional[str] = Field(None, min_length=1, max_length=120)
+    ends_at: str = Field(..., min_length=1, max_length=64)
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
+class FreePeriodSetUpBody(BaseModel):
+    """An account set up with a free period (free-period slice 2): a facility as a barn owner on a barn plan, or a
+    trainer on a trainer plan. ``ends_at`` is a UTC instant, as the grant takes it."""
+    full_name: str = Field(..., min_length=1, max_length=120)
+    email: EmailStr
+    kind: Literal["facility", "trainer"]
+    plan_tier_code: str = Field(..., min_length=1, max_length=40)
     ends_at: str = Field(..., min_length=1, max_length=64)
     reason: str = Field(..., min_length=10, max_length=500)
 
@@ -940,31 +954,90 @@ def build_router(*, db, get_current_user) -> APIRouter:
         writes to it; no money moves. Needs Payouts read on the platform key."""
         _require_billing_action(user, "POST /api/admin/billing/payouts/backfill")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
-        if not resolved:
-            raise HTTPException(404, "No provider, trainer, practice or barn carries that Connected Account")
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        try:
-            listing = client.v1.payouts.list(params={"limit": body.limit}, options={"stripe_account": body.account_id})
-        except stripe.StripeError as exc:
-            logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
-            raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
-        recorded = await payouts.record_listed_payouts(db, body.account_id, payouts.payouts_from_listing(listing), request=request)
-        target, owner, _ = resolved
-        await audit.record(
-            action="admin.billing.payouts_backfilled", user=user, request=request,
-            resource_type="stripe_connect_account", resource_id=body.account_id,
-            metadata={"owner_kind": target["kind"], "owner_id": owner.get("id"), "count": len(recorded)},
-        )
-        return {"account_id": body.account_id, "owner_kind": target["kind"], "owner_id": owner.get("id"),
-                "count": len(recorded), "payouts": recorded}
+
+        # D-08a: a financial reconciliation, fail-closed, under a durable identity
+        # (core/admin_action_claims.py). It writes many rows, so no one record proves it:
+        # what was recorded is saved on the action, and every answer is built from that.
+        async def prepare() -> Dict[str, Any]:
+            resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
+            if not resolved:
+                raise HTTPException(404, "No provider, trainer, practice or barn carries that Connected Account")
+            target, owner, _ = resolved
+            return {"intent": {"owner_kind": target["kind"], "owner_id": owner.get("id")}}
+
+        async def effect(attempt) -> Dict[str, Any]:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            try:
+                listing = client.v1.payouts.list(params={"limit": body.limit},
+                                                 options={"stripe_account": body.account_id})
+            except stripe.StripeError as exc:
+                logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
+                raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
+            found = payouts.payouts_from_listing(listing)
+            await attempt.begin()
+            return {"payouts": await payouts.record_listed_payouts(db, body.account_id, found, request=request)}
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            recorded = attempt.result["payouts"]
+            return {"account_id": body.account_id, **attempt.plan["intent"], "count": len(recorded), "payouts": recorded}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            attempt.note(**attempt.plan["intent"], count=answer["count"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.payouts_backfilled",
+            resource_type="stripe_connect_account", resource_id=body.account_id, payload=body.model_dump(),
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
+
+    async def _run_resync(request: Request, user: Dict[str, Any], *, route: str, kind: str, stripe_id: str,
+                          answer_key: str, entry_fields: Dict[str, Any], read: Any) -> Dict[str, Any]:
+        """D-08a: a financial reconciliation, fail-closed, under a durable identity
+        (core/admin_action_claims.py). The webhook's handler can write several records, and can
+        cancel a deleted owner's plan at Stripe, so no one record proves it: once the handler has
+        started, a failure leaves the action held, and a finished resync answers from its saved result."""
+        async def prepare() -> Dict[str, Any]:
+            if kind == "subscription":
+                _refuse_store_managed(await _load_subscription(stripe_id), "resync")
+            return {"intent": {"kind": kind}, "now": _now_iso()}
+
+        async def effect(attempt) -> Dict[str, Any]:
+            return await read(attempt.begin)
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            result = attempt.result
+            return {"ok": True, answer_key: result, "action": {
+                "id": attempt.entry_id("billing_action"), "action": "resync", "tier": "platform",
+                "subscription_id": result.get("subscription_id") or (stripe_id if kind == "subscription" else ""),
+                "performed_by": attempt.actor.get("id"),
+                "performed_by_platform_role": attempt.actor.get("platform_role"),
+                "created_at": attempt.plan["now"], **entry_fields, "result": result,
+                "audit_action_id": attempt.action_id,
+            }}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry = answer["action"]
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            # The subscription's own activity list finds an invoice's or a payment's resync by this.
+            attempt.note(kind=kind, reason=entry["reason"], billing_action_id=entry["id"],
+                         subscription_id=entry["subscription_id"])
+            return answer
+
+        # The two routes answer in different shapes, so a key used on one is refused on the other.
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.resync", resource_type=kind,
+            resource_id=stripe_id, payload={"route": route, "kind": kind, "stripe_id": stripe_id},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
 
     @router.post("/admin/billing/resync")
     async def resync_object(body: ResyncBody, request: Request, user=Depends(get_current_user)):
         """Generic operator resync (FD-2026-09-24-33): a subscription, invoice
         or payment intent re-read from Stripe and rewritten through its
-        webhook handler, bypassing the event dedupe. Reads Stripe, never
-        writes to it; no money moves; no flag."""
+        webhook handler, bypassing the event dedupe. No money moves; no flag.
+        Stripe is only read, with one exception: a subscription whose owner
+        deleted their account is cancelled there, as its webhook does."""
         _require_billing_action(user, "POST /api/admin/billing/resync")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         from routes.subscriptions_webhook_handlers import RESYNC_KINDS, resync_from_stripe
@@ -972,15 +1045,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if kind not in RESYNC_KINDS:
             raise HTTPException(422, f"kind must be one of {', '.join(RESYNC_KINDS)}.")
         stripe_id = (body.stripe_id or "").strip()
-        if kind == "subscription":
-            _refuse_store_managed(await _load_subscription(stripe_id), "resync")
-        result = await resync_from_stripe(db, kind, stripe_id)
-        entry = await _log_action(
-            db, action="resync", user=user, request=request,
-            subscription_id=result.get("subscription_id") or (stripe_id if kind == "subscription" else ""),
-            metadata={"reason": f"operator resync of {kind} from Stripe", "kind": kind, "result": result},
-        )
-        return {"ok": True, "object": result, "action": entry}
+        return await _run_resync(
+            request, user, route="resync", kind=kind, stripe_id=stripe_id, answer_key="object",
+            entry_fields={"reason": f"operator resync of {kind} from Stripe", "kind": kind},
+            read=lambda started: resync_from_stripe(db, kind, stripe_id, started=started))
 
     @router.post("/admin/billing/webhook-events/{admin_ref}/note")
     async def note_webhook_event(admin_ref: str, body: WebhookEventNoteBody, request: Request,
@@ -1039,17 +1107,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         through the webhook's own update handler (Directive 23 finding:
         Stripe's resend of an already-processed event is answered as
         handled, so a row a past handler mapped wrongly never heals on its
-        own). Reads Stripe, never writes to it; no money moves; no flag."""
+        own). No money moves; no flag. Stripe is only read, with one
+        exception: a plan whose owner deleted their account is cancelled
+        there, as its webhook does."""
         _require_billing_action(user, "POST /api/admin/billing/subscriptions/{subscription_id}/resync")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        _refuse_store_managed(await _load_subscription(subscription_id), "resync")
         from routes.subscriptions_webhook_handlers import resync_subscription_from_stripe
-        result = await resync_subscription_from_stripe(db, subscription_id)
-        entry = await _log_action(
-            db, action="resync", user=user, request=request, subscription_id=subscription_id,
-            metadata={"reason": "operator resync from Stripe", "result": result},
-        )
-        return {"ok": True, "subscription": result, "action": entry}
+        return await _run_resync(
+            request, user, route="subscription_resync", kind="subscription", stripe_id=subscription_id,
+            answer_key="subscription", entry_fields={"reason": "operator resync from Stripe"},
+            read=lambda started: resync_subscription_from_stripe(db, subscription_id, started=started))
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/refund")
     async def refund_subscription(subscription_id: str, body: RefundBody,
@@ -1560,87 +1627,110 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_billing_read(user, "GET /api/admin/billing/providers/{user_id}/fee-tier")  # FF-42-R001 H1
         return _assignment_view(await _load_fee_tier_target(user_id))
 
-    async def _assign_fee_tier(target: Dict[str, Any], body: FeeTierBody, *, collection: str, target_id: str,
-                               ledger_ident: Dict[str, Any], user: Dict[str, Any], request: Request
-                               ) -> Dict[str, Any]:
+    _FEE_TERMS = ("tier", "assigned", "override_bps", "effective_bps", "updated_at", "updated_by", "reason")
+
+    async def _assign_fee_tier(body: FeeTierBody, *, collection: str, target_id: str, load,
+                               ledger_ident, user: Dict[str, Any], request: Request) -> Dict[str, Any]:
         """One assignment rule for an individual (users row) and, under
         KYC-3, a practice (provider_practices row): the same two fields,
         the same ledger and audit shape, with the practice id carried
-        where the provider user id would be."""
+        where the provider user id would be.
+
+        D-08a: a financial-configuration change, fail-closed, under a durable
+        identity (core/admin_action_claims.py). The terms replaced and the terms
+        put in force, rate included, are fixed when the action is planned: the
+        ledger row, the answer and every replay state those, whatever was
+        assigned since. The write lands only on the terms it was planned over,
+        so the ledger's previous terms are the ones it really replaced."""
         tier, override_bps = normalize_fee_tier_assignment(body.tier, body.override_bps)
+        rows = getattr(db, collection)
 
-        previous = _assignment_view(target)
-        if (target.get("provider_billing_tier") == tier
-                and target.get("provider_billing_fee_bps_override") == override_bps):
-            return {"ok": True, "noop": True, "previous": previous, "current": previous}
+        def terms(row: Dict[str, Any]) -> Dict[str, Any]:
+            view = _assignment_view(row)
+            return {k: view[k] for k in _FEE_TERMS}
 
-        now = _now_iso()
-        await getattr(db, collection).update_one(
-            {"id": target_id},
-            {"$set": {
+        async def prepare() -> Dict[str, Any]:
+            row = await load(target_id)
+            previous = _assignment_view(row)
+            if (row.get("provider_billing_tier") == tier
+                    and row.get("provider_billing_fee_bps_override") == override_bps):
+                raise claims.NoEffect({"ok": True, "noop": True, "previous": previous, "current": previous})
+            change = {
                 "provider_billing_tier": tier,
                 # Always written, so a non-enterprise assignment CLEARS a
                 # stale negotiated override rather than leaving it to win
                 # silently in effective_fee_bps.
                 "provider_billing_fee_bps_override": override_bps,
-                "provider_billing_tier_updated_at": now,
+                "provider_billing_tier_updated_at": _now_iso(),
                 "provider_billing_tier_updated_by": user.get("id"),
                 "provider_billing_tier_reason": body.reason,
-            }},
-        )
-        current = _assignment_view({
-            **target,
-            "provider_billing_tier": tier,
-            "provider_billing_fee_bps_override": override_bps,
-            "provider_billing_tier_updated_at": now,
-            "provider_billing_tier_updated_by": user.get("id"),
-            "provider_billing_tier_reason": body.reason,
-        })
+            }
+            ident, current = ledger_ident(row), terms({**row, **change})
+            return {
+                "intent": {
+                    "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
+                    "previous_override_bps": previous["override_bps"],
+                    "new_fee_tier": tier, "new_override_bps": override_bps,
+                    "effective_bps": current["effective_bps"], "reason": body.reason,
+                    **({"practice_id": ident["practice_id"]} if ident.get("practice_id") else {}),
+                },
+                "found": {k: row.get(k) for k in ("provider_billing_tier", "provider_billing_fee_bps_override",
+                                                  "provider_billing_tier_updated_at")},
+                "change": change, "ledger": ident, "previous": terms(row), "current": current,
+            }
 
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "fee_tier.assign",
-            "tier": "platform",
-            **ledger_ident,
-            "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
-            "previous_override_bps": previous["override_bps"],
-            "new_fee_tier": tier,
-            "new_override_bps": override_bps,
-            "effective_bps": current["effective_bps"],
-            "reason": body.reason,
-            "performed_by": user.get("id"),
-            "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await audit.record(
-            action="admin.billing.fee_tier.assign",
-            user=user,
-            request=request,
-            resource_type="provider_fee_tier",
-            resource_id=target_id,
-            outcome="success",
-            status_code=200,
-            metadata={
-                "previous_fee_tier": entry["previous_fee_tier"],
-                "new_fee_tier": tier,
-                "new_override_bps": override_bps,
-                "effective_bps": current["effective_bps"],
-                "reason": body.reason,
-                **({"practice_id": ledger_ident["practice_id"]} if ledger_ident.get("practice_id") else {}),
-            },
-        )
-        return {"ok": True, "previous": previous, "current": current, "action": entry}
+        async def effect(attempt) -> Optional[bool]:
+            return claims.matched(await rows.update_one(
+                {"id": target_id, **attempt.plan["found"], **attempt.absent()},
+                attempt.stamp({"$set": attempt.plan["change"]})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            # Only who the target is comes from the record as it stands now; a name is not stored on the claim.
+            who = _assignment_view(await rows.find_one({"id": target_id}, _TIER_PROJECTION) or {"id": target_id})
+            plan, intent = attempt.plan, attempt.plan["intent"]
+            return {
+                "ok": True, "previous": {**who, **plan["previous"]}, "current": {**who, **plan["current"]},
+                "action": {
+                    "id": attempt.entry_id("billing_action"),
+                    "action": "fee_tier.assign",
+                    "tier": "platform",
+                    **plan["ledger"],
+                    "previous_fee_tier": intent["previous_fee_tier"],
+                    "previous_override_bps": intent["previous_override_bps"],
+                    "new_fee_tier": intent["new_fee_tier"],
+                    "new_override_bps": intent["new_override_bps"],
+                    "effective_bps": intent["effective_bps"],
+                    "reason": intent["reason"],
+                    "performed_by": attempt.actor.get("id"),
+                    "performed_by_platform_role": attempt.actor.get("platform_role"),
+                    "audit_action_id": attempt.action_id,
+                    "created_at": plan["current"]["updated_at"],
+                },
+            }
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry = answer["action"]
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            attempt.note(**attempt.plan["intent"], billing_action_id=entry["id"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.fee_tier.assign",
+            resource_type="provider_fee_tier", resource_id=target_id,
+            payload={"collection": collection, "target_id": target_id, **body.model_dump(mode="json")},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.landed_on(rows, {"id": target_id}, attempt))
 
     @router.put("/admin/billing/providers/{user_id}/fee-tier")
     async def assign_provider_fee_tier(user_id: str, body: FeeTierBody,
                                        request: Request, user=Depends(get_current_user)):
         _require_billing_action(user, "PUT /api/admin/billing/providers/{user_id}/fee-tier")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        target = await _load_fee_tier_target(user_id)
         return await _assign_fee_tier(
-            target, body, collection="users", target_id=user_id,
-            ledger_ident={"provider_user_id": user_id, "provider_role": target.get("role"), "practice_id": None},
+            body, collection="users", target_id=user_id, load=_load_fee_tier_target,
+            ledger_ident=lambda row: {"provider_user_id": user_id, "provider_role": row.get("role"),
+                                      "practice_id": None},
             user=user, request=request)
 
     # KYC-3 (§3.5): a practice carries its own fee tier, assigned through the
@@ -1676,10 +1766,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                        request: Request, user=Depends(get_current_user)):
         _require_billing_action(user, "PUT /api/admin/billing/practices/{practice_id}/fee-tier")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        target = await _load_practice_fee_tier_target(practice_id)
+        if not practices.practice_accounts_enabled():
+            raise HTTPException(404, "Not found")  # a replay too: no practice surface answers while the flag is off
         result = await _assign_fee_tier(
-            target, body, collection="provider_practices", target_id=practice_id,
-            ledger_ident={"provider_user_id": None, "provider_role": None, "practice_id": practice_id},
+            body, collection="provider_practices", target_id=practice_id, load=_load_practice_fee_tier_target,
+            ledger_ident=lambda _row: {"provider_user_id": None, "provider_role": None, "practice_id": practice_id},
             user=user, request=request)
         for key in ("previous", "current"):
             result[key] = {"practice_id": practice_id, "kind": "practice",
@@ -1698,6 +1789,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         "stripe_connect_account_id": 1, "stripe_connect_status": 1, "stripe_connect_business_type": 1,
         "stripe_connect_created_at": 1, "stripe_connect_updated_at": 1, "payout_eligibility": 1,
     }
+    _KYC_COLLECTIONS = {"individual": "users", "practice": "provider_practices"}
     _KYC_LEDGER_ACTIONS = ["kyc.review", "kyc.override.hold", "kyc.override.lift", "kyc.resync"]
 
     async def _load_kyc_individual(user_id: str) -> Dict[str, Any]:
@@ -1814,6 +1906,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "resync_enabled": finance_features.enabled(finance_features.CONNECT_RESYNC) and platform_role(user) in
             platform_authority.roles("POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync",
                                      _BILLING_PLATFORM_ROLES),
+            # The same for "Hold on new payments": true only for a reader who passes the override's own gate.
+            "override_enabled": platform_role(user) in platform_authority.roles(
+                "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override", _BILLING_PLATFORM_ROLES),
+            # And for "Record a review": the review's own gate, which more roles pass than the override's.
+            "review_enabled": platform_role(user) in platform_authority.roles(
+                "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review", _BILLING_PLATFORM_ROLES),
         }
         if kind == "practice":
             memberships = await db.provider_practice_memberships.find(
@@ -1831,93 +1929,173 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def review_kyc_account(kind: str, account_id: str, body: KycReviewBody, request: Request,
                                  user=Depends(get_current_user)):
         _require_billing_action(user, "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review")  # FF-42-R001 H3
-        target = await _load_kyc_target(kind, account_id)
-        row = target["row"]
-        now = _now_iso()
-        status = target["view"]["status"]
-        review = {
-            "id": f"kyc_review_{uuid.uuid4().hex[:12]}",
-            **target["review_ident"],
-            "outcome": body.outcome, "note": body.note,
-            "status_at_review": status,
-            "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.provider_kyc_reviews.insert_one(dict(review))  # #1734: a copy, as the ledger row below
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "kyc.review", "tier": "platform",
-            **target["ledger"],
-            "outcome": body.outcome, "status_at_review": status, "review_id": review["id"],
-            "reason": body.note,
-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await db[target["collection"]].update_one(
-            {"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
-        await audit.record(
-            action="admin.billing.kyc.review", user=user, request=request,
-            resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id") or account_id,
-            outcome="success", status_code=200,
-            metadata={**target["audit_ident"], "kind": kind, "outcome": body.outcome, "status_at_review": status,
-                      "review_id": review["id"]},
-        )
-        return {"ok": True, "review": review, "action": entry}
+        _require_kind(kind)
+
+        # D-08a: an administrative mutation, fail-closed, under a durable identity
+        # (core/admin_action_claims.py). The review row is the record of what was filed and its id
+        # is the action's, so a retry finds it instead of filing a second one. The note is kept
+        # there and in the ledger, never on the claim.
+        async def prepare() -> Dict[str, Any]:
+            target = await _load_kyc_target(kind, account_id)
+            row = target["row"]
+            return {
+                "intent": {**target["audit_ident"], "kind": kind, "outcome": body.outcome,
+                           "status_at_review": target["view"]["status"],
+                           "stripe_account_id": row.get("stripe_connect_account_id")},
+                "now": _now_iso(), "ledger": target["ledger"], "review_ident": target["review_ident"],
+                # The account names its last admin action. It moves only from the one it named when this
+                # review was planned, so a hold or lift since then stays named, and so does a review the account names.
+                "previous_action_id": (row.get("payout_eligibility") or {}).get("last_admin_action_id"),
+            }
+
+        async def effect(attempt) -> Optional[bool]:
+            plan, review_id = attempt.plan, attempt.entry_id("kyc_review")
+            return await claims.insert_once(db.provider_kyc_reviews, {
+                "_id": review_id, "id": review_id, **plan["review_ident"],
+                "outcome": body.outcome, "note": body.note,
+                "status_at_review": plan["intent"]["status_at_review"],
+                "reviewed_by": attempt.actor.get("id"),
+                "reviewed_by_platform_role": attempt.actor.get("platform_role"),
+                "created_at": plan["now"],
+            })
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            plan = attempt.plan
+            review = await db.provider_kyc_reviews.find_one({"id": attempt.entry_id("kyc_review")}, {"_id": 0})
+            return {"ok": True, "review": review, "action": {
+                "id": attempt.entry_id("billing_action"),
+                "action": "kyc.review", "tier": "platform",
+                **plan["ledger"],
+                "outcome": review["outcome"], "status_at_review": review["status_at_review"],
+                "review_id": review["id"], "reason": review["note"],
+                "performed_by": attempt.actor.get("id"),
+                "performed_by_platform_role": attempt.actor.get("platform_role"),
+                "audit_action_id": attempt.action_id,
+                "created_at": plan["now"],
+            }}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry, rows = answer["action"], getattr(db, _KYC_COLLECTIONS[kind])
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            previous = attempt.plan["previous_action_id"]
+            # An account with no eligibility yet (an older row: null, or no field) is given none here, so it names no
+            # review: its payee reads "onboarding" only while it has none. The review and its ledger entry are kept.
+            await rows.update_one(
+                {"id": account_id, "payout_eligibility": {"$ne": None},
+                 "payout_eligibility.last_admin_action_id": previous},
+                {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
+            attempt.note(**attempt.plan["intent"], review_id=entry["review_id"], billing_action_id=entry["id"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.kyc.review",
+            resource_type=f"{kind}_payout_account", resource_id=account_id, payload=body.model_dump(),
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.exists(db.provider_kyc_reviews, {"_id": attempt.entry_id("kyc_review")}))
 
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/override")
     async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
                                    user=Depends(get_current_user)):
         _require_billing_action(user, "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        target = await _load_kyc_target(kind, account_id)
-        row = target["row"]
-        if not row.get("stripe_connect_account_id"):
-            raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to hold.")
+        _require_kind(kind)
         expires_at = None
         if body.expires_at:
             parsed = kyc.parse_iso(body.expires_at)
             if not parsed:
                 raise HTTPException(422, "expires_at must be an ISO-8601 timestamp")
-            if parsed <= datetime.now(timezone.utc):
-                raise HTTPException(422, "expires_at must be in the future")
             expires_at = kyc.iso(parsed)
-        now_dt = datetime.now(timezone.utc)
-        elig = row.get("payout_eligibility") or kyc.build_eligibility(
-            {"id": row.get("stripe_connect_account_id"), "details_submitted": False}, now=now_dt)
-        before = kyc.effective_status(elig, now_dt)
-        action_id = f"billing_action_{uuid.uuid4().hex[:12]}"
-        if body.action == kyc.OVERRIDE_HOLD:
-            if before == kyc.ADMIN_HOLD:
-                return {"ok": True, "noop": True, "status": before}
-            updated = kyc.place_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id,
-                                     expires_at=expires_at, now=now_dt)
-        else:
-            if before != kyc.ADMIN_HOLD:
-                return {"ok": True, "noop": True, "status": before}
-            updated = kyc.lift_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id, now=now_dt)
-        await db[target["collection"]].update_one({"id": account_id}, {"$set": {"payout_eligibility": updated}})
-        after = kyc.effective_status(updated, now_dt)
-        entry = {
-            "id": action_id,
-            "action": f"kyc.override.{body.action}", "tier": "platform",
-            **target["ledger"],
-            "previous_status": before, "new_status": after, "stripe_status": updated.get("stripe_status"),
-            "expires_at": expires_at, "reason": body.reason,
-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
-            "created_at": kyc.iso(now_dt),
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await audit.record(
-            action=f"admin.billing.kyc.override.{body.action}", user=user, request=request,
-            resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id"),
-            outcome="success", status_code=200,
-            metadata={**target["audit_ident"], "kind": kind, "previous_status": before, "new_status": after,
-                      "stripe_status": updated.get("stripe_status"), "expires_at": expires_at,
-                      "reason": body.reason},
-        )
-        return {"ok": True, "previous_status": before, "status": after, "action": entry,
-                "eligibility": target["eligibility_view"]({**row, "payout_eligibility": updated}, now=now_dt)}
+
+        # D-08a: an eligibility override, fail-closed, under a durable identity. Only the fields an
+        # override owns are written, so a Stripe update since the read keeps what it wrote. Either
+        # verb lands only while the hold it found is still the account's latest; a lift also only
+        # while Stripe's own status is the one it would restore. Both share one order on the account.
+        async def prepare() -> Dict[str, Any]:
+            # Asked here, so an action that landed is still confirmed after its hold has expired.
+            if expires_at and kyc.parse_iso(expires_at) <= datetime.now(timezone.utc):
+                raise HTTPException(422, "expires_at must be in the future")
+            target = await _load_kyc_target(kind, account_id)
+            row = target["row"]
+            if not row.get("stripe_connect_account_id"):
+                raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to hold.")
+            now_dt = datetime.now(timezone.utc)
+            elig = row.get("payout_eligibility") or kyc.build_eligibility(
+                {"id": row.get("stripe_connect_account_id"), "details_submitted": False}, now=now_dt)
+            before = kyc.effective_status(elig, now_dt)
+            if (before == kyc.ADMIN_HOLD) == (body.action == kyc.OVERRIDE_HOLD):
+                raise claims.NoEffect({"ok": True, "noop": True, "status": before})
+            action_id = f"billing_action_{uuid.uuid4().hex[:12]}"
+            if body.action == kyc.OVERRIDE_HOLD:
+                updated = kyc.place_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id,
+                                         expires_at=expires_at, now=now_dt)
+            else:
+                updated = kyc.lift_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id,
+                                        now=now_dt)
+            hold = elig.get("admin_hold") or {}
+            return {
+                "intent": {**target["audit_ident"], "kind": kind, "previous_status": before,
+                           "new_status": kyc.effective_status(updated, now_dt),
+                           "stripe_status": elig.get("stripe_status"), "expires_at": expires_at,
+                           "reason": body.reason, "stripe_account_id": row.get("stripe_connect_account_id")},
+                "now": kyc.iso(now_dt), "ledger": target["ledger"], "verb": body.action,
+                "found": {"action_id": hold.get("action_id"), "lift_action_id": hold.get("lift_action_id")},
+                "change": kyc.override_change(updated),
+                # The whole object, only for an account that has none yet.
+                "first": None if row.get("payout_eligibility") else updated,
+            }
+
+        async def effect(attempt) -> Optional[bool]:
+            rows, plan = getattr(db, _KYC_COLLECTIONS[kind]), attempt.plan
+            if plan["first"]:
+                landed = claims.matched(await rows.update_one(
+                    {"id": account_id, "payout_eligibility": None, **attempt.absent()},
+                    attempt.stamp({"$set": {"payout_eligibility": plan["first"]}})))
+                if landed is not False:
+                    return landed
+            still = {"payout_eligibility": {"$ne": None},
+                     **{f"payout_eligibility.admin_hold.{k}": v for k, v in plan["found"].items()}}
+            if body.action == kyc.OVERRIDE_LIFT:
+                still["payout_eligibility.stripe_status"] = plan["intent"]["stripe_status"]
+            return claims.matched(await rows.update_one(
+                {"id": account_id, **still, **attempt.absent()},
+                attempt.stamp(kyc.override_update(plan["change"]))))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            plan, intent = attempt.plan, attempt.plan["intent"]
+            # ``eligibility`` is the account as it stands; the rest is what this action did, from its own plan: a
+            # lift can settle a hold whose answer was lost, and a hold a lift.
+            row = await getattr(db, _KYC_COLLECTIONS[kind]).find_one({"id": account_id}, {"_id": 0}) or {}
+            view = kyc.eligibility_view if kind == "individual" else practices.eligibility_view
+            return {
+                "ok": True, "previous_status": intent["previous_status"], "status": intent["new_status"],
+                "action": {
+                    "id": plan["change"]["last_admin_action_id"],
+                    "action": f"kyc.override.{plan['verb']}", "tier": "platform",
+                    **plan["ledger"],
+                    **{k: intent[k] for k in ("previous_status", "new_status", "stripe_status", "expires_at", "reason")},
+                    "performed_by": attempt.actor.get("id"),
+                    "performed_by_platform_role": attempt.actor.get("platform_role"),
+                    "audit_action_id": attempt.action_id,
+                    "created_at": plan["now"],
+                },
+                "eligibility": view(row),
+            }
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry = answer["action"]
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            attempt.note(**attempt.plan["intent"], billing_action_id=entry["id"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action=f"admin.billing.kyc.override.{body.action}",
+            resource_type=f"{kind}_payout_account", resource_id=account_id, payload=body.model_dump(),
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, order_group="payout_hold",
+            settles=tuple(f"admin.billing.kyc.override.{verb}" for verb in (kyc.OVERRIDE_HOLD, kyc.OVERRIDE_LIFT)),
+            landed=lambda attempt: claims.landed_on(
+                getattr(db, _KYC_COLLECTIONS[kind]), {"id": account_id}, attempt))
 
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/resync")
     async def resync_kyc_account(kind: str, account_id: str, body: KycResyncBody, request: Request,
@@ -1933,61 +2111,102 @@ def build_router(*, db, get_current_user) -> APIRouter:
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the other resyncs
         if not finance_features.enabled(finance_features.CONNECT_RESYNC):
             raise HTTPException(404, "Not found")
-        target = await _load_kyc_target(kind, account_id)
-        row = target["row"]
-        acct = row.get("stripe_connect_account_id")
-        if not acct:
-            raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to read.")
-        seen = row.get("stripe_connect_updated_at")
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        try:
-            account = await asyncio.to_thread(client.v1.accounts.retrieve, acct)
-        except stripe.InvalidRequestError as exc:
-            logger.warning("connect resync: Stripe has no such account (%s)", type(exc).__name__)
-            raise HTTPException(409, "Stripe has no account with this id for the platform key; nothing was changed.")
-        except stripe.StripeError as exc:
-            logger.warning("connect resync refused by Stripe: %s", type(exc).__name__)
-            raise HTTPException(502, "Stripe could not be read; nothing was changed. Try again.")
-        snapshot = account.to_dict()
-        if snapshot.get("id") != acct:
-            raise HTTPException(502, "Stripe answered with another account; nothing was changed.")
-        owner = await kyc.resolve_account_target(db, snapshot)
-        if not owner or owner[0]["collection"] != target["collection"] or owner[1].get("id") != row.get("id"):
-            raise HTTPException(409, "Another record carries this Connected Account; nothing was changed.")
-        now_dt = datetime.now(timezone.utc)
-        # The status as it stands now, after Stripe answered (an admin hold may have moved meanwhile).
-        standing = owner[1].get("payout_eligibility") or {}
-        before = kyc.effective_status(standing, now_dt)
-        try:
-            # Written only while the row still carries what it had before Stripe was read, and the admin action
-            # read just now: a webhook since Stripe was read, or a hold, lift or review since this read, wins.
-            elig = await kyc.apply_account_update(db, snapshot, now=now_dt, request=request, source="stripe.resync",
-                                                  expected_updated_at=seen,
-                                                  expected_admin_action_id=standing.get("last_admin_action_id"))
-        except kyc.StaleSnapshot:
-            raise HTTPException(409, "This account changed while Stripe was being read (a Stripe update, or a hold, "
-                                     "lift or review); nothing was changed. Open it again to see the latest.") from None
-        if elig is None:
-            raise HTTPException(409, "Another record carries this Connected Account; nothing was changed.")
-        after = kyc.effective_status(elig, now_dt)
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "kyc.resync", "tier": "platform",
-            **target["ledger"],
-            "previous_status": before, "new_status": after, "stripe_status": elig.get("stripe_status"),
-            "reason": body.reason,
-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
-            "created_at": kyc.iso(now_dt),
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await audit.record(
-            action="admin.billing.kyc.resync", user=user, request=request,
-            resource_type="stripe_connect_account", resource_id=acct, outcome="success", status_code=200,
-            metadata={**target["audit_ident"], "kind": kind, "previous_status": before, "new_status": after,
-                      "stripe_status": elig.get("stripe_status"), "reason": body.reason},
-        )
-        return {"ok": True, "previous_status": before, "status": after, "changed": before != after, "action": entry,
-                "eligibility": target["eligibility_view"]({**row, "payout_eligibility": elig}, now=now_dt)}
+        _require_kind(kind)  # an unknown kind is refused before the runner holds a key for it
+        # D-08a, decision 3 of the 17 Dec 2026 plan: a financial reconciliation, fail-closed, under a durable
+        # identity (core/admin_action_claims.py). It reads Stripe and writes the account through the webhook's own
+        # handler, which may tell the payee and audit a status move, so no one record proves it: once that write
+        # has begun, a failure leaves the action held, and a finished resync answers from its saved result.
+        async def prepare() -> Dict[str, Any]:
+            target = await _load_kyc_target(kind, account_id)
+            if not target["row"].get("stripe_connect_account_id"):
+                raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to read.")
+            return {"intent": {**target["audit_ident"], "kind": kind, "reason": body.reason,
+                               "stripe_account_id": target["row"]["stripe_connect_account_id"]}, "now": _now_iso()}
+
+        async def effect(attempt) -> Any:
+            target = await _load_kyc_target(kind, account_id)
+            row = target["row"]
+            acct = row.get("stripe_connect_account_id")
+            if not acct:
+                raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to read.")
+            if acct != attempt.plan["intent"]["stripe_account_id"]:  # the intent names the account to be read
+                raise HTTPException(409, "This account's Connected Account changed after the action was recorded; "
+                                         "nothing was changed. Send it again as a new action.")
+            seen = row.get("stripe_connect_updated_at")
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            try:
+                account = await asyncio.to_thread(client.v1.accounts.retrieve, acct)
+            except stripe.InvalidRequestError as exc:
+                logger.warning("connect resync: Stripe has no such account (%s)", type(exc).__name__)
+                raise HTTPException(409, "Stripe has no account with this id for the platform key; nothing was changed.")
+            except stripe.StripeError as exc:
+                logger.warning("connect resync refused by Stripe: %s", type(exc).__name__)
+                raise HTTPException(502, "Stripe could not be read; nothing was changed. Try again.")
+            snapshot = account.to_dict()
+            if snapshot.get("id") != acct:
+                raise HTTPException(502, "Stripe answered with another account; nothing was changed.")
+            owner = await kyc.resolve_account_target(db, snapshot)
+            gone = ("No record carries this Connected Account any more; nothing was changed. "
+                    "Open the account again to see the latest.")
+            if not owner:
+                raise HTTPException(409, gone)
+            if owner[0]["collection"] != target["collection"] or owner[1].get("id") != row.get("id"):
+                raise HTTPException(409, "Another record carries this Connected Account; nothing was changed.")
+            now_dt = datetime.now(timezone.utc)
+            # The status as it stands now, after Stripe answered (an admin hold may have moved meanwhile).
+            standing = owner[1].get("payout_eligibility") or {}
+            before = kyc.effective_status(standing, now_dt)
+            await attempt.begin()
+            try:
+                # Written only while the row still carries what it had before Stripe was read, and the admin action
+                # read just now: a webhook since Stripe was read, or a hold, lift or review the account names since
+                # this read, wins.
+                elig = await kyc.apply_account_update(db, snapshot, now=now_dt, request=request, source="stripe.resync",
+                                                      expected_updated_at=seen,
+                                                      expected_admin_action_id=standing.get("last_admin_action_id"))
+            except kyc.StaleSnapshot:  # its one compare-and-set was acknowledged and matched nothing
+                attempt.unapplied = ("This account changed while Stripe was being read (a Stripe update, or a hold, lift "
+                                     "or review); nothing was changed. Open it again to see the latest.")
+                return False
+            if elig is None:  # it found no record with this Connected Account, so it wrote nothing
+                attempt.unapplied = gone
+                return False
+            return {"previous_status": before, "status": kyc.effective_status(elig, now_dt),
+                    "stripe_status": elig.get("stripe_status"), "stripe_account_id": acct, "ledger": target["ledger"],
+                    "eligibility": target["eligibility_view"]({**row, "payout_eligibility": elig}, now=now_dt)}
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            result = attempt.result
+            entry = {
+                "id": attempt.entry_id("billing_action"), "action": "kyc.resync", "tier": "platform",
+                **result["ledger"],
+                "previous_status": result["previous_status"], "new_status": result["status"],
+                "stripe_status": result["stripe_status"], "reason": body.reason,
+                "performed_by": attempt.actor.get("id"),
+                "performed_by_platform_role": attempt.actor.get("platform_role"),
+                "created_at": attempt.plan["now"], "audit_action_id": attempt.action_id,
+            }
+            return {"ok": True, "previous_status": result["previous_status"], "status": result["status"],
+                    "changed": result["previous_status"] != result["status"], "action": entry,
+                    "eligibility": result["eligibility"]}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry = answer["action"]
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            attempt.note(**attempt.plan["intent"], previous_status=entry["previous_status"],  # reason, account
+                         new_status=entry["new_status"], stripe_status=entry["stripe_status"],
+                         billing_action_id=entry["id"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.kyc.resync",
+            resource_type=f"{kind}_payout_account", resource_id=account_id, payload=body.model_dump(),
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None,
+            words=claims.Words(
+                blocked="The account's status wasn't refreshed from Stripe, because we couldn't record the action. "
+                        "Nothing was changed.",
+                done="The account's status was refreshed from Stripe."))
 
     @router.post("/admin/billing/invoices/{invoice_id}/checkout-lookup")
     async def look_up_lost_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
@@ -3156,81 +3375,111 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                        request: Request, user=Depends(get_current_user)):
         _require_billing_action(user, "PUT /api/admin/billing/barns/{barn_id}/platform-fee")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        barn = await _load_barn_for_fee(barn_id)
         assignment = barn_fee.normalize_barn_fee_policy_assignment(
             body.mode, body.bps, body.cap_cents, body.effective_from)
 
-        previous_view = _barn_fee_view(barn)
-        stored = barn.get(barn_fee.POLICY_FIELD) or {}
-        stored_mode = stored.get("mode") or barn_fee.MODE_DEFAULT
-        same_terms = (
-            stored_mode == assignment["mode"]
-            and (stored.get("bps") if stored else None) == assignment["bps"]
-            and (stored.get("cap_cents") if stored else None) == assignment["cap_cents"]
-        )
-        if same_terms and previous_view["effective"]["pending"] is None and body.effective_from is None:
-            return {"ok": True, "noop": True, "previous": previous_view, "current": previous_view}
+        # D-08a: a financial-configuration change, fail-closed, under a durable identity
+        # (core/admin_action_claims.py). The policy replaced, the new one and the terms each put in
+        # force (the platform default included) are fixed when the action is planned: the ledger row,
+        # the answer and every replay state those, and never read the configuration or the clock
+        # again. The write lands only on the policy it was planned over.
 
-        now = _now_iso()
-        new_policy = {
-            **assignment,
-            "reason": body.reason,
-            "set_at": now,
-            "set_by": user.get("id"),
-            "set_by_platform_role": user.get("platform_role"),
-        }
-        history_entry = {
-            "previous": stored or None,
-            "new": new_policy,
-            "changed_at": now,
-            "changed_by": user.get("id"),
-        }
-        await db.barns.update_one(
-            {"id": barn_id},
-            {"$set": {barn_fee.POLICY_FIELD: new_policy},
-             "$push": {barn_fee.HISTORY_FIELD: history_entry}},
-        )
-        current_view = _barn_fee_view({
-            **barn,
-            barn_fee.POLICY_FIELD: new_policy,
-            barn_fee.HISTORY_FIELD: list(barn.get(barn_fee.HISTORY_FIELD) or []) + [history_entry],
-        })
-
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "barn_platform_fee.assign",
-            "tier": "platform",
-            "barn_id": barn_id,
-            "previous_policy": stored or None,
-            "new_policy": new_policy,
-            "effective_bps": current_view["effective"]["bps"],
-            "effective_cap_cents": current_view["effective"]["cap_cents"],
-            "effective_mode": current_view["effective"]["mode"],
-            "scheduled": current_view["effective"]["pending"] is not None,
-            "reason": body.reason,
-            "performed_by": user.get("id"),
-            "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await audit.record(
-            action="admin.billing.barn_platform_fee.assign",
-            user=user,
-            request=request,
-            resource_type="barn_platform_fee",
-            resource_id=barn_id,
-            outcome="success",
-            status_code=200,
-            metadata={
-                "previous_mode": stored_mode if stored else None,
-                "new_mode": assignment["mode"],
-                "new_bps": assignment["bps"],
-                "new_cap_cents": assignment["cap_cents"],
-                "effective_from": assignment["effective_from"],
+        async def prepare() -> Dict[str, Any]:
+            barn = await _load_barn_for_fee(barn_id)
+            previous_view = _barn_fee_view(barn)
+            stored = barn.get(barn_fee.POLICY_FIELD) or {}
+            stored_mode = stored.get("mode") or barn_fee.MODE_DEFAULT
+            same_terms = (
+                stored_mode == assignment["mode"]
+                and (stored.get("bps") if stored else None) == assignment["bps"]
+                and (stored.get("cap_cents") if stored else None) == assignment["cap_cents"]
+            )
+            if same_terms and previous_view["effective"]["pending"] is None and body.effective_from is None:
+                raise claims.NoEffect({"ok": True, "noop": True, "previous": previous_view, "current": previous_view})
+            now = _now_iso()
+            new_policy = {
+                **assignment,
                 "reason": body.reason,
-            },
-        )
-        return {"ok": True, "previous": previous_view, "current": current_view, "action": entry}
+                "set_at": now,
+                "set_by": user.get("id"),
+                "set_by_platform_role": user.get("platform_role"),
+            }
+            return {
+                "intent": {
+                    "previous_mode": stored_mode if stored else None,
+                    "new_mode": assignment["mode"],
+                    "new_bps": assignment["bps"],
+                    "new_cap_cents": assignment["cap_cents"],
+                    "effective_from": assignment["effective_from"],
+                    "reason": body.reason,
+                },
+                "found": {k: stored.get(k) for k in ("mode", "bps", "cap_cents", "set_at")},
+                "stored": stored or None, "new_policy": new_policy,
+                "previous_effective": previous_view["effective"],
+                "effective": _barn_fee_view({barn_fee.POLICY_FIELD: new_policy})["effective"],
+            }
+
+        async def effect(attempt) -> Optional[bool]:
+            plan = attempt.plan
+            return claims.matched(await db.barns.update_one(
+                {"id": barn_id, **{f"{barn_fee.POLICY_FIELD}.{k}": v for k, v in plan["found"].items()},
+                 **attempt.absent()},
+                attempt.stamp({
+                    "$set": {barn_fee.POLICY_FIELD: plan["new_policy"]},
+                    "$push": {barn_fee.HISTORY_FIELD: {
+                        "previous": plan["stored"], "new": plan["new_policy"],
+                        "changed_at": plan["new_policy"]["set_at"], "changed_by": attempt.actor.get("id"),
+                        "action_id": attempt.action_id}}})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            plan = attempt.plan
+            barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1, barn_fee.HISTORY_FIELD: 1}) or {}
+            # The history only grows, so the list as this action left it ends at its own entry.
+            history = list(barn.get(barn_fee.HISTORY_FIELD) or [])
+            own = next((i for i, row in enumerate(history) if row.get("action_id") == attempt.action_id), len(history))
+
+            def view(stored, effective, rows) -> Dict[str, Any]:
+                return {"barn_id": barn_id, "barn_name": barn.get("name"), "stored": stored, "effective": effective,
+                        "preview": [barn_fee.fee_preview(amount, effective)
+                                    for amount in _BARN_FEE_PREVIEW_AMOUNTS_CENTS],
+                        "history": rows[-20:]}
+
+            return {
+                "ok": True,
+                "previous": view(plan["stored"], plan["previous_effective"], history[:own]),
+                "current": view(plan["new_policy"], plan["effective"], history[:own + 1]),
+                "action": {
+                    "id": attempt.entry_id("billing_action"),
+                    "action": "barn_platform_fee.assign",
+                    "tier": "platform",
+                    "barn_id": barn_id,
+                    "previous_policy": plan["stored"],
+                    "new_policy": plan["new_policy"],
+                    "effective_bps": plan["effective"]["bps"],
+                    "effective_cap_cents": plan["effective"]["cap_cents"],
+                    "effective_mode": plan["effective"]["mode"],
+                    "scheduled": plan["effective"]["pending"] is not None,
+                    "reason": plan["new_policy"]["reason"],
+                    "performed_by": attempt.actor.get("id"),
+                    "performed_by_platform_role": attempt.actor.get("platform_role"),
+                    "audit_action_id": attempt.action_id,
+                    "created_at": plan["new_policy"]["set_at"],
+                },
+            }
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry = answer["action"]
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            attempt.note(**attempt.plan["intent"], billing_action_id=entry["id"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.barn_platform_fee.assign",
+            resource_type="barn_platform_fee", resource_id=barn_id,
+            payload={"barn_id": barn_id, **body.model_dump(mode="json")},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
 
     def _comp_view(row: Dict[str, Any]) -> Dict[str, Any]:
         return {k: row.get(k) for k in ("id", "barn_id", "owner_user_id", "plan_tier_code", "status", "billing_provider",
@@ -3291,14 +3540,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "reason": body.reason},
         ) as act:
             act.effect_started()  # R-420-02: the writes below are the effect
-            if not await comped_plans.apply_grant(db, target=target, row=row):
-                # The barn's plan changed between the check and the write (a checkout landed):
-                # nothing was pointed or written; refused, not uncertain.
-                act.outcome_override, act.status_override = "refused", 409
-                act.note(reason_code="comp_pointer_moved")
-                return JSONResponse(status_code=409, content={"detail": {
-                    "code": "comp_pointer_moved",
-                    "message": "This workspace's plan changed while the comp was being granted; check it and try again."}})
             entry = {
                 "id": f"billing_action_{uuid.uuid4().hex[:12]}", "action": "comp.grant", "tier": "platform",
                 "subscription_id": row["id"], "barn_id": target["barn_id"], "owner_user_id": target["owner_user_id"],
@@ -3306,7 +3547,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "reason": body.reason, "audit_action_id": act.action_id,
                 "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
             }
-            await db.billing_actions.insert_one(dict(entry))
+
+            async def grant_and_record(session):
+                # One transaction (PR D): the row, the pointer, the account records and the ledger row, or none.
+                await comped_plans.apply_grant(db, target=target, row=row, session=session, expected=current)
+                await db.billing_actions.insert_one(dict(entry), session=session)
+
+            try:
+                await comped_plans.run_recorded(db, grant_and_record, ledger_id=entry["id"], act=act)
+            except comped_plans.WriteUnconfirmed:
+                raise comped_plans.unconfirmed_answer()
+            except comped_plans.PointerMoved:
+                # The barn's plan or this record changed between the checks and the write (a checkout landed, the
+                # plan moved to the barn its holder created, or the record was ended and given another plan): nothing
+                # was pointed or written; refused, not uncertain.
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="comp_pointer_moved")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "comp_pointer_moved",
+                    "message": "This workspace's plan changed while the comp was being granted; check it and try again."}})
             act.note(plan_tier_code=tier, barn_id=target["barn_id"])
         return {"ok": True, "comp": _comp_view(row), "action": entry, **act.summary()}
 
@@ -3327,24 +3586,48 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"plan_tier_code": row.get("plan_tier_code"), "barn_id": row.get("barn_id"), "reason": body.reason},
         ) as act:
             act.effect_started()
-            ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now)
             entry = {
                 "id": f"billing_action_{uuid.uuid4().hex[:12]}", "action": "comp.end", "tier": "platform",
                 "subscription_id": subscription_id, "barn_id": row.get("barn_id"), "plan_tier_code": row.get("plan_tier_code"),
                 "reason": body.reason, "audit_action_id": act.action_id,
                 "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
             }
-            await db.billing_actions.insert_one(dict(entry))
+
+            async def end_and_record(session):
+                # One transaction (PR D): the cancel, the release, the account records and the ledger row, or none.
+                # Only the plan that was read is ended: a new grant on the same record (its id is the workspace's)
+                # landed meanwhile keeps its plan and its pointer.
+                ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now,
+                                                     only_if_unchanged=True, session=session)
+                if ended is not None:
+                    await db.billing_actions.insert_one(dict(entry), session=session)
+                return ended
+
+            try:
+                ended = await comped_plans.run_recorded(db, end_and_record, ledger_id=entry["id"], act=act,
+                                                        wrote_nothing=lambda result: result is None)
+            except comped_plans.WriteUnconfirmed:
+                raise comped_plans.unconfirmed_answer()
+            if ended is None:
+                # As the free period's end (slice 1): ended, moved, or ended and followed by another plan, between the
+                # read and the write: nothing was written. Read again, an ended comp is answered noop.
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="comp_changed")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "comp_changed",
+                    "message": "This comp changed while it was being ended; read it again and retry."}})
         return {"ok": True, "comp": _comp_view(ended), "action": entry, **act.summary()}
 
     # ---- a free period: a comp with an end (core/free_periods.py), behind FINANCE_FEATURES=free_period -------------
-    # Each route checks its authority, then (a write) the step-up, then the switch, as the other switched routes do.
-    # The switch decides only whether the routes exist; the gate reads a row's end whatever it says.
+    # Each route checks the switch first, so while it is off every caller gets the same 404 (the lead, accepting
+    # #1981); then its authority and (a write) the step-up. The switch decides only whether the routes exist; the gate
+    # reads a row's end whatever it says.
 
     _FREE_PERIOD_ACTIONS = ("free_period.grant", "free_period.extend", "free_period.shorten", "free_period.reopen",
-                            "free_period.end")
+                            "free_period.end", "free_period.set_up", "free_period.set_up_link")
     # POST /comps/{id}/end ends any comp row, a free period's included, and records comp.end: its history shows it.
     _FREE_PERIOD_HISTORY = _FREE_PERIOD_ACTIONS + ("comp.end",)
+    _FREE_PERIOD_HISTORY_SHOWN = 500
 
     def _free_period_switch() -> None:
         if not finance_features.enabled(finance_features.FREE_PERIOD):
@@ -3359,6 +3642,38 @@ def build_router(*, db, get_current_user) -> APIRouter:
         view.update({k: row.get(k) for k in ("comped_by", "comped_at", "comp_reason", "canceled_at", "comp_ended_by",
                                              "comp_end_reason")})
         return view
+
+    _COVERAGE_UNREAD = object()
+
+    async def _free_period_answer(row: Dict[str, Any], at: datetime, covers: Any = _COVERAGE_UNREAD) -> Dict[str, Any]:
+        """The view, and whether the payment gate covers the workspace (slice 1b, the lead, 15 Dec 2026): a workspace
+        it does not cover, or one money was once collected for, is not made read-only when its free period ends, so the
+        admin is told nothing will change. ``covers`` is given when the list has read it for its whole page."""
+        from core import paywall_gate
+        view = _free_period_view(row, at)
+        if covers is _COVERAGE_UNREAD:
+            try:
+                covers = await paywall_gate.workspace_covered(db, row.get("barn_id"), row.get("owner_user_id"))
+            except Exception:
+                # The read can follow a change already made (a grant, a new end, an end): a failed read must not answer
+                # 500 for it (the retry would be refused as a free period that exists). Unknown, and logged.
+                logger.exception("free period %s: whether the payment gate covers it could not be read", row.get("id"))
+                covers = None
+        view.update({"payment_gate_covers": covers,
+                     "payment_gate_note": paywall_gate.NOT_COVERED_NOTE if covers is False else None})
+        return view
+
+    async def _free_period_answers(rows: Sequence[Dict[str, Any]], at: datetime) -> list:
+        """The list's page: the coverage of all its rows read together (paywall_gate.workspaces_covered), each row's by
+        its own workspace and holder, so the list answers as one free period's read does."""
+        from core import paywall_gate
+        items = [paywall_gate.coverage_item(r.get("barn_id"), r.get("owner_user_id")) for r in rows]
+        try:
+            covered = await paywall_gate.workspaces_covered(db, items)
+        except Exception:
+            logger.exception("free periods: whether the payment gate covers them could not be read")
+            covered = {}
+        return [await _free_period_answer(r, at, covered.get(item)) for r, item in zip(rows, items)]
 
     def _checked_end(text: str, at: datetime) -> datetime:
         """The end a request asks for: an instant after ``at``, and at most 36 months after it."""
@@ -3388,10 +3703,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 _refuse(422, "free_period_target",
                         "barn_id names a person's own account, not a barn. A barn plan goes to a person only by "
                         "user_id, while they are a barn owner with no barn yet.")
-            from core.paywall_gate import checkout_refuses_tier
+            from core.paywall_gate import ROLE_PLANS, checkout_refuses_tier
+            role = ((target.get("person") or {}).get("role") or "").strip().lower()
+            if tier in free_periods.TRAINER_PLANS and target.get("person") and tier not in ROLE_PLANS.get(role, ()):
+                # The lead, accepting #1981: a free period is for a facility or a trainer of any type, so a trainer
+                # plan goes only to a trainer, by the paywall gate's own families (paywall_gate.ROLE_PLANS), whether
+                # or not PAYWALL_GATE_ROLES names the role.
+                _refuse(422, "free_period_target",
+                        f"A trainer plan goes to a trainer's own account. This account's role is {role or 'not set'}, "
+                        "so it is not given one.")
             if target.get("person") and checkout_refuses_tier(target["person"], tier):
                 # As Checkout refuses it: an account the paywall gate covers is sold only its own family's plans, and
-                # any paid plan in force counts as paid there.
+                # any paid plan in force counts as paid there. The lead's second condition, kept as a backstop: today
+                # a trainer's own Checkout always sells a trainer plan, so the role check above decides first.
                 _refuse(422, "free_period_target",
                         "A trainer plan goes to an account whose own Checkout would sell it. The paywall gate covers "
                         "this account on its own family's plans, so a trainer plan would count as paid for it.")
@@ -3443,9 +3767,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """Give a workspace a barn plan or a trainer plan free of charge until an instant (core/free_periods.py).
         Never over a plan someone pays for, an open-ended comp, or a free period not ended. Behind
         FINANCE_FEATURES=free_period."""
+        _free_period_switch()
         _require_comp_authority(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        _free_period_switch()
         at = free_periods.now()
         tier = body.plan_tier_code.strip().lower()
         if tier not in free_periods.PLANS:
@@ -3465,6 +3789,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     "be given here without taking that account's plan. Nothing was changed. Report this to "
                     "engineering with the workspace's id.")
         if current and current.get("status") == "active":
+            if (free_periods.is_free_period(current) and current.get("plan_tier_code") == tier
+                    and current.get(free_periods.FIELD) == free_periods.stored(end)
+                    and (target["barn"] or {}).get("subscription_id") == current["id"]):
+                # The same free period, given: a grant whose answer was lost, sent again, is answered so, as the comp
+                # grant answers the same plan (the independent review of PR D).
+                return {"ok": True, "noop": True, "free_period": await _free_period_answer(current, at)}
             if free_periods.is_free_period(current):
                 _refuse(409, "free_period_exists",
                         f"This workspace already has a free period, ending {current.get(free_periods.FIELD)}. Move "
@@ -3492,27 +3822,204 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "ends_at": ends_at, "reason": body.reason},
         ) as act:
             act.effect_started()  # R-420-02: the writes below are the effect
-            if not await comped_plans.apply_grant(db, target=target, row=row):
+            entry = _ledger("free_period.grant", row, previous=None, ends_at=ends_at, reason=body.reason, act=act,
+                            user=user, now=now)
+
+            async def grant_and_record(session):
+                # One transaction (PR D): the row, the pointer, the account records and the ledger row, or none.
+                await comped_plans.apply_grant(db, target=target, row=row, session=session, expected=current)
+                await db.billing_actions.insert_one(dict(entry), session=session)
+
+            try:
+                await comped_plans.run_recorded(db, grant_and_record, ledger_id=entry["id"], act=act)
+            except comped_plans.WriteUnconfirmed:
+                raise comped_plans.unconfirmed_answer()
+            except comped_plans.PointerMoved:
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(reason_code="comp_pointer_moved")
                 return JSONResponse(status_code=409, content={"detail": {
                     "code": "comp_pointer_moved",
                     "message": "This workspace's plan changed while the free period was being given; check it and "
                                "try again."}})
-            entry = _ledger("free_period.grant", row, previous=None, ends_at=ends_at, reason=body.reason, act=act,
-                            user=user, now=now)
-            await db.billing_actions.insert_one(dict(entry))
             act.note(plan_tier_code=tier, barn_id=target["barn_id"], ends_at=ends_at)
-        return {"ok": True, "free_period": _free_period_view(row, at), "action": entry, **act.summary()}
+        return {"ok": True, "free_period": await _free_period_answer(row, at), "action": entry, **act.summary()}
+
+    class _AddressTaken(Exception):
+        """Raised inside the set-up's transaction: an account with the address was made meanwhile."""
+
+    def _address_taken() -> None:
+        _refuse(409, "free_period_set_up_account_exists",
+                "An account already uses this address. Give it a free period with POST "
+                "/api/admin/billing/free-periods instead.")
+
+    @router.post("/admin/billing/free-periods/set-up")
+    async def set_up_free_period(body: FreePeriodSetUpBody, request: Request, user=Depends(get_current_user)):
+        """Set up an account with a free period (free-period slice 2; the design on #1928 and the lead's answers):
+        a facility as a barn owner on a barn plan, a trainer on a trainer plan, with no usable password, recorded as
+        a sign-up the paywall gate reads (``signup_source: "admin_setup"``). The free period goes on the account's own
+        workspace, and a link to set its password is mailed to it (core/admin_setup.py). Behind
+        FINANCE_FEATURES=free_period."""
+        _free_period_switch()
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        from core import admin_setup, outbound_invites
+        from core.barn_joining import signup_workspace_fields
+        from core.entitlements import plan_by_code
+        at = free_periods.now()
+        tier = body.plan_tier_code.strip().lower()
+        if tier not in free_periods.PLANS:
+            _refuse(422, "free_period_plan",
+                    "A free period is a barn plan (" + ", ".join(sorted(free_periods.BARN_PLANS)) + ") or a trainer "
+                    "plan (" + ", ".join(sorted(free_periods.TRAINER_PLANS)) + ").")
+        family = free_periods.BARN_PLANS if body.kind == "facility" else free_periods.TRAINER_PLANS
+        if tier not in family:
+            _refuse(422, "free_period_set_up_plan",
+                    f"A {body.kind} is set up on a {'barn' if body.kind == 'facility' else 'trainer'} plan ("
+                    + ", ".join(sorted(family)) + ").")
+        end = _checked_end(body.ends_at, at)
+        email = body.email.strip().lower()
+        if await db.users.find_one({"email": email}, {"_id": 0, "id": 1}):
+            _address_taken()
+        now = _now_iso()
+        person = {
+            "id": str(uuid.uuid4()), "email": email, "full_name": body.full_name.strip(),
+            "role": "barn_owner" if body.kind == "facility" else "trainer", "role_status": "active",
+            # No usable password: the hash itself says so (core/admin_setup.py).
+            "password_hash": admin_setup.marker_hash(), "email_verified": False,
+            "membership_tier": tier, "subscription_plan_code": tier,
+            "subscription_customer_type": body.kind, "subscription_status": "pending_payment",
+            "trial_used": False, "signup_source": admin_setup.SIGNUP_SOURCE, "created_at": now,
+            "set_up_by": user.get("id"),
+        }
+        person.update(signup_workspace_fields(person))   # its own workspace, as sign-up gives
+        target = {"barn_id": person["barn_id"], "barn": None, "person": {k: v for k, v in person.items()
+                                                                          if k != "password_hash"},
+                  "owner_user_id": person["id"]}
+        ends_at = free_periods.stored(end)
+        row = comped_plans.comp_row(barn_id=target["barn_id"], owner_user_id=person["id"], tier=tier,
+                                    snapshot=await comped_plans._plan_snapshot(db, tier), admin=user,
+                                    reason=body.reason, now=now)
+        row.update({free_periods.FIELD: ends_at, "current_period_end": ends_at})
+        await admin_setup.ensure_address_keys(db)
+        # Before anything is written, and after every read that can fail, so the budget's claim is given back in the
+        # finally below: a refused send writes and sends nothing (the lead, point 6).
+        claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=email,
+                                             kind=admin_setup.INVITE_KIND)
+        link_sent = False
+        try:
+            async with audit.required_action(
+                action="admin.billing.free_period.set_up", user=user, request=request, resource_type="subscription",
+                resource_id=row["id"],
+                metadata={"plan_tier_code": tier, "kind": body.kind, "barn_id": target["barn_id"],
+                          "owner_user_id": person["id"], "ends_at": ends_at, "reason": body.reason},
+            ) as act:
+                act.effect_started()  # R-420-02: the writes below are the effect
+                entry = _ledger("free_period.set_up", row, previous=None, ends_at=ends_at, reason=body.reason,
+                                act=act, user=user, now=now)
+
+                async def set_up_and_record(session):
+                    # One transaction: the account, its free period, the account records and the ledger row, or none.
+                    # The address's key first: a set-up for it at the same moment conflicts here and is tried again,
+                    # and then finds this account.
+                    try:
+                        await admin_setup.claim_address(db, email, person["id"], now, session=session)
+                    except DuplicateKeyError:
+                        raise _AddressTaken() from None
+                    if await db.users.find_one({"email": email}, {"_id": 1}, session=session):
+                        raise _AddressTaken()
+                    await db.users.insert_one(dict(person), session=session)
+                    await comped_plans.apply_grant(db, target=target, row=row, session=session, expected=None)
+                    await db.billing_actions.insert_one(dict(entry), session=session)
+
+                try:
+                    await comped_plans.run_recorded(db, set_up_and_record, ledger_id=entry["id"], act=act)
+                except comped_plans.WriteUnconfirmed:
+                    raise comped_plans.unconfirmed_answer()
+                except _AddressTaken:
+                    act.outcome_override, act.status_override = "refused", 409
+                    act.note(reason_code="free_period_set_up_account_exists")
+                    _address_taken()
+                except comped_plans.PointerMoved:
+                    act.outcome_override, act.status_override = "refused", 409
+                    act.note(reason_code="comp_pointer_moved")
+                    return JSONResponse(status_code=409, content={"detail": {
+                        "code": "comp_pointer_moved",
+                        "message": "The new account's workspace changed while it was being set up; check it and "
+                                   "try again."}})
+                link_sent = await admin_setup.send_link(
+                    db, person, plan_name=plan_by_code(tier)["name"], ends_at=end) is not None
+                act.note(plan_tier_code=tier, owner_user_id=person["id"], ends_at=ends_at, link_sent=link_sent)
+        finally:
+            if not link_sent:
+                await outbound_invites.release(db, claim)   # nothing was mailed: a failure never counts
+        return {"ok": True, "free_period": await _free_period_answer(row, at),
+                "account": {"id": person["id"], "email": email, "link_sent": link_sent},
+                "action": entry, **act.summary()}
+
+    @router.post("/admin/billing/free-periods/{subscription_id}/set-up-link")
+    async def send_set_up_link_again(subscription_id: str, request: Request, user=Depends(get_current_user)):
+        """Mail a new set-password link to a free period's holder that was set up here and has not set a password
+        (core/admin_setup.link_pending), while the free period is in force. The older link stops working. Once a
+        password is set, 409: the sign-in page's "Forgot Your Password?" serves them as anyone. Behind
+        FINANCE_FEATURES=free_period."""
+        _free_period_switch()
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        from core import admin_setup, outbound_invites
+        from core.entitlements import plan_by_code
+        row = await _free_period_row(subscription_id)
+        person = await db.users.find_one({"id": row.get("owner_user_id")}, {"_id": 0}) if row.get(
+            "owner_user_id") else None
+        if not admin_setup.link_pending(person):
+            _refuse(409, "free_period_set_up_link_not_needed",
+                    "No set-up link is needed: this free period's holder was not set up here, or has already set a "
+                    "password. They can choose \"Forgot Your Password?\" on the sign-in page.")
+        # The email says the plan is free until this free period's end, so it is sent only while that is so: not once
+        # the free period was ended, or its end has passed.
+        end = free_periods.parse_end(row.get(free_periods.FIELD))
+        if row.get("status") != "active" or end is None or end <= free_periods.now():
+            _refuse(409, "free_period_set_up_link_not_in_force",
+                    "This free period is not in force, and the set-up email names its end, so no link is sent. The "
+                    "holder can choose \"Forgot Your Password?\" on the sign-in page.")
+        now = _now_iso()
+        claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=person["email"],
+                                             kind=admin_setup.INVITE_KIND)
+        link_sent, entry = False, None
+        try:
+            async with audit.required_action(
+                action="admin.billing.free_period.set_up_link", user=user, request=request,
+                resource_type="subscription", resource_id=row["id"],
+                metadata={"owner_user_id": person["id"], "barn_id": row.get("barn_id")},
+            ) as act:
+                act.effect_started()
+                older = await admin_setup.unused_links(db, person["id"])   # read before this send issues its own
+                kept = await admin_setup.send_link(db, person, plan_name=plan_by_code(row["plan_tier_code"])[
+                    "name"], ends_at=end)
+                link_sent = kept is not None
+                act.note(owner_user_id=person["id"], link_sent=link_sent)
+                if link_sent:
+                    # Only now that a new link went out does the older one stop working, and is the step recorded.
+                    await admin_setup.void_links(db, person["id"], tokens=older)
+                    entry = _ledger("free_period.set_up_link", row, previous=row.get(free_periods.FIELD),
+                                    ends_at=row.get(free_periods.FIELD), reason="Set-up link sent again", act=act,
+                                    user=user, now=now)
+                    await db.billing_actions.insert_one(dict(entry))
+                else:
+                    act.outcome_override = "failed"   # nothing reached the holder; the older link still works
+        finally:
+            if not link_sent:
+                await outbound_invites.release(db, claim)
+        return {"ok": True, "account": {"id": person["id"], "email": person["email"], "link_sent": link_sent},
+                "action": entry, **act.summary()}
 
     @router.post("/admin/billing/free-periods/{subscription_id}/end-date")
     async def move_free_period_end(subscription_id: str, body: FreePeriodEndDateBody, request: Request,
                                    user=Depends(get_current_user)):
         """Move a free period's end: later (extend), sooner (shorten), or, once its end has passed, to a new end
         (reopen). One ended with /end is not reopened. Behind FINANCE_FEATURES=free_period."""
+        _free_period_switch()
         _require_comp_authority(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        _free_period_switch()
         at = free_periods.now()
         row = await _free_period_row(subscription_id)
         if row.get("status") != "active":
@@ -3522,9 +4029,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         end = _checked_end(body.ends_at, at)
         previous, ends_at = row[free_periods.FIELD], free_periods.stored(end)
         if ends_at == previous:
-            return {"ok": True, "noop": True, "free_period": _free_period_view(row, at)}
+            return {"ok": True, "noop": True, "free_period": await _free_period_answer(row, at)}
         old_end = free_periods.parse_end(previous)
         change = "reopen" if old_end is None or old_end <= at else "extend" if end > old_end else "shorten"
+        not_the_workspaces_plan = ("This workspace's plan is no longer this free period, so its end is not moved. End "
+                                   f"it with POST /api/admin/billing/free-periods/{row['id']}/end and give a new one.")
         if change != "shorten":
             barn = await db.barns.find_one({"id": row.get("barn_id")}, {"_id": 0})
             paid = await comped_plans.current_paid_source(db, row.get("barn_id"), barn,
@@ -3532,9 +4041,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if paid:
                 _paid_refusal(paid)
             if (barn or {}).get("subscription_id") != row["id"]:
-                _refuse(409, "free_period_not_the_workspaces_plan",
-                        "This workspace's plan is no longer this free period, so its end is not moved. End it with "
-                        f"POST /api/admin/billing/free-periods/{row['id']}/end and give a new one.")
+                _refuse(409, "free_period_not_the_workspaces_plan", not_the_workspaces_plan)
         now = _now_iso()
         async with audit.required_action(
             action=f"admin.billing.free_period.{change}", user=user, request=request, resource_type="subscription",
@@ -3543,12 +4050,44 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "previous_ends_at": previous, "ends_at": ends_at, "reason": body.reason},
         ) as act:
             act.effect_started()
-            moved = await db.subscriptions.update_one(
-                {"id": row["id"], "billing_provider": comped_plans.PROVIDER, "status": "active",
-                 "comped_at": row.get("comped_at"), free_periods.FIELD: previous},
-                {"$set": {free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
-                          "last_event_at": now}})
-            if not moved.matched_count:
+            updated = {**row, free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
+                       "last_event_at": now}
+            entry = _ledger(f"free_period.{change}", row, previous=previous, ends_at=ends_at, reason=body.reason,
+                            act=act, user=user, now=now)
+
+            async def move_and_record(session):
+                # One transaction (PR D): the new end, the account records and the ledger row, or none.
+                from core.subscription_records import sync_account_subscription_records
+                moved = await db.subscriptions.update_one(
+                    {"id": row["id"], "billing_provider": comped_plans.PROVIDER, "status": "active",
+                     "comped_at": row.get("comped_at"), free_periods.FIELD: previous},
+                    {"$set": {free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
+                              "last_event_at": now}}, session=session)
+                if not moved.matched_count:
+                    return False
+                if change != "shorten":
+                    # The check above, kept in the transaction: the workspace's pointer is written only while it names
+                    # this free period, so a checkout that re-points it meanwhile conflicts with the move (the second
+                    # independent review of PR D: a read alone does not conflict).
+                    held = await db.barns.update_one({"id": row.get("barn_id"), "subscription_id": row["id"]},
+                                                     {"$set": {"subscription_updated_at": now}}, session=session)
+                    if not held.matched_count:
+                        raise comped_plans.PointerMoved(row["id"])
+                await sync_account_subscription_records(db, updated, session=session)
+                await db.billing_actions.insert_one(dict(entry), session=session)
+                return True
+
+            try:
+                moved = await comped_plans.run_recorded(db, move_and_record, ledger_id=entry["id"], act=act,
+                                                        wrote_nothing=lambda result: result is False)
+            except comped_plans.WriteUnconfirmed:
+                raise comped_plans.unconfirmed_answer()
+            except comped_plans.PointerMoved:
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="free_period_not_the_workspaces_plan")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "free_period_not_the_workspaces_plan", "message": not_the_workspaces_plan}})
+            if not moved:
                 # Ended, its end moved, or ended and followed by another free period on the same record, between
                 # the read and the write: nothing was written.
                 act.outcome_override, act.status_override = "refused", 409
@@ -3556,15 +4095,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return JSONResponse(status_code=409, content={"detail": {
                     "code": "free_period_changed",
                     "message": "This free period changed while its end was being moved; read it again and retry."}})
-            updated = {**row, free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
-                       "last_event_at": now}
-            from core.subscription_records import sync_account_subscription_records
-            await sync_account_subscription_records(db, updated)
-            entry = _ledger(f"free_period.{change}", row, previous=previous, ends_at=ends_at, reason=body.reason,
-                            act=act, user=user, now=now)
-            await db.billing_actions.insert_one(dict(entry))
             act.note(change=change, ends_at=ends_at)
-        return {"ok": True, "change": change, "free_period": _free_period_view(updated, at), "action": entry,
+        return {"ok": True, "change": change, "free_period": await _free_period_answer(updated, at), "action": entry,
                 **act.summary()}
 
     @router.post("/admin/billing/free-periods/{subscription_id}/end")
@@ -3572,13 +4104,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               user=Depends(get_current_user)):
         """End a free period now, as a comp is ended: the row is cancelled and the workspace drops to free if it still
         points at it. Behind FINANCE_FEATURES=free_period."""
+        _free_period_switch()
         _require_comp_authority(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        _free_period_switch()
         at = free_periods.now()
         row = await _free_period_row(subscription_id)
         if row.get("status") != "active":
-            return {"ok": True, "noop": True, "free_period": _free_period_view(row, at)}
+            return {"ok": True, "noop": True, "free_period": await _free_period_answer(row, at)}
         now = _now_iso()
         async with audit.required_action(
             action="admin.billing.free_period.end", user=user, request=request, resource_type="subscription",
@@ -3587,28 +4119,39 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "ends_at": row.get(free_periods.FIELD), "reason": body.reason},
         ) as act:
             act.effect_started()
-            ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now,
-                                                 only_if_unchanged=True)
+            entry = _ledger("free_period.end", row, previous=row.get(free_periods.FIELD),
+                            ends_at=row.get(free_periods.FIELD), reason=body.reason, act=act, user=user, now=now)
+
+            async def end_and_record(session):
+                # One transaction (PR D): the cancel, the release, the account records and the ledger row, or none.
+                ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now,
+                                                     only_if_unchanged=True, session=session)
+                if ended is not None:
+                    await db.billing_actions.insert_one(dict(entry), session=session)
+                return ended
+
+            try:
+                ended = await comped_plans.run_recorded(db, end_and_record, ledger_id=entry["id"], act=act,
+                                                        wrote_nothing=lambda result: result is None)
+            except comped_plans.WriteUnconfirmed:
+                raise comped_plans.unconfirmed_answer()
             if ended is None:
                 # Ended, moved to its holder's new barn under a new id, or ended and followed by another plan on
-                # the same record, between the read and the write.
+                # the same record, between the read and the write: nothing was written.
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(reason_code="free_period_changed")
                 return JSONResponse(status_code=409, content={"detail": {
                     "code": "free_period_changed",
                     "message": "This free period changed while it was being ended; read it again and retry."}})
-            entry = _ledger("free_period.end", row, previous=row.get(free_periods.FIELD),
-                            ends_at=row.get(free_periods.FIELD), reason=body.reason, act=act, user=user, now=now)
-            await db.billing_actions.insert_one(dict(entry))
-        return {"ok": True, "free_period": _free_period_view(ended, at), "action": entry, **act.summary()}
+        return {"ok": True, "free_period": await _free_period_answer(ended, at), "action": entry, **act.summary()}
 
     @router.get("/admin/billing/free-periods/{subscription_id}")
     async def read_free_period(subscription_id: str, user=Depends(get_current_user)):
         """One free period and its history, oldest first: what was given, each move of its end, and its end. A free
         period that moved to the barn its holder created keeps the history it had under its old id. The history starts
         at its own grant: an earlier comp's or free period's on the same record is not in it."""
-        _require_billing_read(user, "GET /api/admin/billing/free-periods/{subscription_id}")  # FF-42-R001 H1
         _free_period_switch()
+        _require_billing_read(user, "GET /api/admin/billing/free-periods/{subscription_id}")  # FF-42-R001 H1
         at = free_periods.now()
         row = await _free_period_row(subscription_id)
         mine = [{"subscription_id": row["id"]}]
@@ -3618,9 +4161,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         query: Dict[str, Any] = {"action": {"$in": list(_FREE_PERIOD_HISTORY)}, "$or": mine}
         if row.get("comped_at"):
             query["created_at"] = {"$gte": row["comped_at"]}   # its grant's own row is written at comped_at
+        # The first 500, and whether that is all of it: one more is read to tell (CodeRabbit on #1981; its end, the
+        # last action, could otherwise be the one left out without a word).
         history = await db.billing_actions.find(query, {"_id": 0}).sort(
-            [("created_at", 1), ("_id", 1)]).to_list(500)
-        return {"free_period": _free_period_view(row, at), "history": history}
+            [("created_at", 1), ("_id", 1)]).to_list(_FREE_PERIOD_HISTORY_SHOWN + 1)
+        from core import admin_setup
+        holder = await db.users.find_one(
+            {"id": row["owner_user_id"]}, {"_id": 0, "signup_source": 1, "password_hash": 1, "account_status": 1,
+                                           "deleted_at": 1, "disabled": 1}) if row.get("owner_user_id") else None
+        return {"free_period": await _free_period_answer(row, at), "history": history[:_FREE_PERIOD_HISTORY_SHOWN],
+                "history_complete": len(history) <= _FREE_PERIOD_HISTORY_SHOWN,
+                # Whether its holder was set up here and has still to set a password: the screen offers the link
+                # again only then (only the answer is sent, never the hash).
+                "set_up_link_pending": admin_setup.link_pending(holder)}
 
     @router.get("/admin/billing/free-periods")
     async def list_free_periods(state: Optional[str] = None, cursor: Optional[str] = None,
@@ -3628,13 +4181,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """Free periods, newest end first, ``limit`` at a time; ``next_cursor`` names where the next page starts (an
         end and an id). ``state`` keeps those in force (active, end still ahead) or those ended (ended with /end, or
         the end reached)."""
-        _require_billing_read(user, "GET /api/admin/billing/free-periods")  # FF-42-R001 H1
         _free_period_switch()
+        _require_billing_read(user, "GET /api/admin/billing/free-periods")  # FF-42-R001 H1
         if state not in (None, free_periods.IN_FORCE, free_periods.ENDED):
             _refuse(422, "free_period_state", "state is in_force or ended.")
         instant = free_periods.now()
         at = free_periods.stored(instant)
-        clauses: list = [{"billing_provider": comped_plans.PROVIDER, free_periods.FIELD: {"$type": "string"}}]
+        # Only ends of the shape the routes store (free_periods.stored): they compare and sort as text in time order,
+        # which the filter and the cursor rely on. A row changed outside the routes is left out (CodeRabbit on #1981);
+        # it is still read by its id, as ended, and the gate logs it.
+        clauses: list = [{"billing_provider": comped_plans.PROVIDER,
+                          free_periods.FIELD: {"$regex": free_periods.STORED_SHAPE}}]
         if state == free_periods.IN_FORCE:
             clauses.append({"status": "active", free_periods.FIELD: {"$gt": at}})
         elif state == free_periods.ENDED:
@@ -3654,7 +4211,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The end in the cursor is written with Z, not +00:00: a "+" in a query string not encoded reads as a space.
         last = page[-1][free_periods.FIELD] if more else ""
         last = last[:-len("+00:00")] + "Z" if last.endswith("+00:00") else last
-        return {"items": [_free_period_view(r, instant) for r in page],
+        return {"items": await _free_period_answers(page, instant),
                 "next_cursor": f"{last}|{page[-1]['id']}" if more else None}
 
     return router

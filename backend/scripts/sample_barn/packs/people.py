@@ -92,6 +92,15 @@ def _quiet(session) -> None:
     session.put("/notifications/preferences", sends.QUIET_PREFERENCES)
 
 
+def _look(session, person) -> None:
+    """The app's colours on this person's account: the cast's ``look``. Without a choice the app opens on a window
+    asking for one, over every walk and screenshot. Only an account with no choice yet is given one, so a barn seeded
+    before the seed gave looks gets them on its next run, and a person who has since chosen another keeps theirs."""
+    if session.get("/auth/me").get("app_look"):
+        return
+    session.put("/account/look", {"look": person.look})
+
+
 def _sign_in(run, person):
     session = run.driver.sign_in(person.key, person.email, run.password(person.key))
     run.made["people"][person.key] = session.user_id
@@ -189,12 +198,13 @@ def barn_and_owner(run, slot: str, person, barn_name: str, address: str,
 
 
 def _barn(run, slot: str, person, barn_id: str, session):
-    """Record a barn and its owner's session, from ``barn_and_owner``, for the packs, and turn the owner's notices
-    to in-app only."""
+    """Record a barn and its owner's session, from ``barn_and_owner``, for the packs, turn the owner's notices to
+    in-app only, and give their account the cast's look."""
     run.driver.hold(person.key, session)
     run.made["barns"][slot] = barn_id
     run.made["people"][person.key] = session.user_id
     _quiet(session)
+    _look(session, person)
     return session
 
 
@@ -215,7 +225,9 @@ def _invite(run, lead, person) -> None:
         raise StepFailed("POST", "/invites", 200, "the invitation letter carried no link")
     run.driver.call("POST", "/invites/accept", {"token": token, "password": run.password(person.key),
                                                 "full_name": person.display_name})
-    _quiet(_sign_in(run, person))
+    session = _sign_in(run, person)
+    _quiet(session)
+    _look(session, person)
 
 
 def _owner_record(run, keeper, person) -> None:

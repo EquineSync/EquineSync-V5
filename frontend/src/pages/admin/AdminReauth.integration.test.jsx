@@ -5,7 +5,7 @@
 // refused session and bounced back) is what these cases rule out.
 import React from "react";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
-import { MemoryRouter, Routes, Route } from "react-router-dom";
+import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
 
 jest.mock("../../lib/api", () => {
   let access = "existing-access";
@@ -43,15 +43,23 @@ import { api, tokens } from "../../lib/api";
 import { AuthProvider } from "../../context/AuthContext";
 import AdminLayout from "./AdminLayout";
 import AdminLogin from "./AdminLogin";
+import AdminLoginVerify from "./AdminLoginVerify";
 
 const PLATFORM = { id: "u-founder", role: "horse_owner", platform_role: "super_admin", email: "founder@equinesync.test" };
+
+function Where() {
+  const l = useLocation();
+  return <output data-testid="location">{l.pathname}{l.search}{l.hash}</output>;
+}
 
 function mount(entry) {
   return render(
     <AuthProvider>
       <MemoryRouter initialEntries={[entry]}>
+        <Where />
         <Routes>
           <Route path="/admin/portal/login" element={<AdminLogin />} />
+          <Route path="/admin/portal/login/verify" element={<AdminLoginVerify />} />
           <Route path="/admin/portal" element={<AdminLayout />}>
             <Route path="dashboard" element={<p data-testid="dashboard-content">dashboard</p>} />
           </Route>
@@ -76,6 +84,10 @@ function server(initialCode) {
     if (url === "/auth/logout") { state.loggedOut = body; return Promise.resolve({ data: { ok: true } }); }
     if (url === "/auth/login") return Promise.resolve({ data: { mfa_required: true, challenge: "chal-int" } });
     if (url === "/auth/mfa/verify") {
+      if (state.verifyRefusal) {
+        const refusal = state.verifyRefusal; state.verifyRefusal = null;
+        return Promise.reject(Object.assign(new Error(String(refusal.status)), { response: { status: refusal.status, data: { detail: refusal.detail } } }));
+      }
       state.me = { ...PLATFORM, privileged_session: { ok: true, code: null, step_up_at: "2026-10-19T16:00:00+00:00" } };
       return Promise.resolve({ data: { token: "new-access", refresh_token: "new-refresh", user: state.me } });
     }
@@ -108,6 +120,9 @@ test.each(["expired_idle", "expired_absolute", "revoked", "mfa_not_proven", "no_
   expect(tokens.getAccess()).toBeNull();
   signIn();
   expect(await screen.findByTestId("admin-login-mfa")).toBeInTheDocument();
+  // The code step is its own page; its address carries no challenge.
+  expect(screen.getByTestId("location").textContent).toBe("/admin/portal/login/verify");
+  expect(screen.queryByTestId("admin-login-email")).toBeNull();
   fireEvent.change(screen.getByTestId("admin-login-mfa-code"), { target: { value: "123456" } });
   fireEvent.click(screen.getByTestId("admin-login-submit"));
   // The new session (ok verdict from the sign-in response) lands on the page the visit was headed to.
@@ -146,6 +161,31 @@ test("opening the login page directly with a refused session shows the form (no 
   fireEvent.click(screen.getByTestId("admin-login-submit"));
   expect(await screen.findByTestId("dashboard-content")).toBeInTheDocument();
   expect(state.calls.filter((c) => c.startsWith("POST"))).toEqual(["POST /auth/logout", "POST /auth/login", "POST /auth/mfa/verify"]);
+});
+
+test.each([
+  [401, "Sign in again"],
+  [423, "Too many codes tried. Sign in again."],
+])("a %s %s on the code page goes back to the sign-in form with the message, and a fresh sign-in reaches the portal", async (status, detail) => {
+  const state = server("expired_absolute");
+  state.verifyRefusal = { status, detail };
+  mount("/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fdashboard");
+  await screen.findByTestId("admin-login-reauth");
+  signIn();
+  await screen.findByTestId("admin-login-mfa");
+  fireEvent.change(screen.getByTestId("admin-login-mfa-code"), { target: { value: "111111" } });
+  fireEvent.click(screen.getByTestId("admin-login-submit"));
+  expect(await screen.findByTestId("admin-login-error")).toHaveTextContent(detail);
+  expect(screen.getByTestId("admin-login-email")).toBeInTheDocument();
+  // The dashboard is where a sign-in lands by default, so the sign-in page needs no redirect for it.
+  expect(screen.getByTestId("location").textContent).toBe("/admin/portal/login");
+  signIn();
+  await screen.findByTestId("admin-login-mfa");
+  fireEvent.change(screen.getByTestId("admin-login-mfa-code"), { target: { value: "123456" } });
+  fireEvent.click(screen.getByTestId("admin-login-submit"));
+  expect(await screen.findByTestId("dashboard-content")).toBeInTheDocument();
+  expect(state.calls.filter((c) => c.startsWith("POST"))).toEqual(
+    ["POST /auth/logout", "POST /auth/login", "POST /auth/mfa/verify", "POST /auth/login", "POST /auth/mfa/verify"]);
 });
 
 test("an ok session is untouched: the portal renders and nothing is signed out", async () => {

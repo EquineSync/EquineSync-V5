@@ -17,6 +17,7 @@ import { stopWarningText } from "../lib/lessonStopWarning";
 import { RECORD_FLAGS_FAILED, RECORD_FLAGS_NOTE, RECORD_FLAGS_SUPPORT, RECORD_FLAGS_SUPPORT_TAIL, RECORD_FLAGS_TRUNCATED,
   recordFlagLines, stoppedByRecord } from "../lib/recordStopFlags";
 import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
+import LateCancelReturn from "../components/LateCancelReturn";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
@@ -237,7 +238,7 @@ function LessonsWorkspace() {
             <Empty>
               <GraduationCap strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
               <div className="font-display text-2xl text-equine-ivory mb-1">No lessons scheduled</div>
-              <div className="text-[13px] text-equine-inkMuted mb-4">
+              <div className="text-sm text-equine-inkMuted mb-4">
                 {ridersEmpty
                   ? "Add a rider first, then come back to schedule their first lesson."
                   : "Schedule a lesson to get the trainer's day moving."}
@@ -251,6 +252,10 @@ function LessonsWorkspace() {
           ) : (
             lessons.map((l) => {
               const inactive = l.cancelled || l.status === "cancelled";
+              const lateUse = isTrainer && l.allowance_uses?.find((use) => use.kind === "late_cancel" && use.state === "used");
+              // FF-14-R007-b: with no unit, the package credit a late cancel used. The list's state is the server's check that
+              // the purchase holds this lesson's credit, not returned and not held for review.
+              const lateCredit = isTrainer && !lateUse && l.completion_state?.allocation === "used_by_late_cancel";
               // The horse and rider the lesson now has, as a booking's stop check reads them (CodeRabbit on #1576).
               const underStop = l.safety_stop || stoppedSubjects.has(l.substitute_horse_id || l.horse_id)
                 || stoppedSubjects.has(l.substitute_rider_id || l.rider_id);
@@ -261,7 +266,7 @@ function LessonsWorkspace() {
                   <div className="text-equine-ivory truncate">
                     {l.rider_name || "—"}{l.horse_name ? ` on ${l.horse_name}` : ""}
                   </div>
-                  <div className="text-[12.5px] text-equine-inkMuted truncate">
+                  <div className="text-sm text-equine-inkMuted truncate">
                     {[l.focus, l.duration_min ? `${l.duration_min} min` : null, l.trainer_name, l.substitution_state === "substituted" ? "substituted" : null, l.rescheduled_at ? "rescheduled" : null]
                       .filter(Boolean).join(" · ")}
                   </div>
@@ -272,6 +277,11 @@ function LessonsWorkspace() {
                     {" · Agreement "}{use.agreement_id}, version {use.version}
                   </li>)}
                 </ul>}
+                {isTrainer && !l.package_allocation_state && l.package_allocation_reason === "late_cancel_review" &&
+                  <p className="text-sm text-equine-inkMuted basis-full" data-testid={`lesson-late-cancel-no-credit-${l.id}`}>
+                    No package credit was used for this late cancel: the package needed review when the lesson was cancelled.</p>}
+                {lateUse && <LateCancelReturn key={lateUse.id} lesson={l} use={lateUse} scope={scope} refresh={load} />}
+                {lateCredit && <LateCancelReturn key={`credit-${l.package_credit_event_id}`} lesson={l} credit scope={scope} refresh={load} />}
                 {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}
                 <StatusPill tone={inactive ? "critical" : l.completed && !["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? ["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "delivery recorded · package use needs review" : "done" : l.completion_review ? l.completion_review.code === "lesson_coverage_review_required" ? "completion not recorded · coverage review needed" : "completion not recorded · review needed" : "scheduled"}</StatusPill>
                 {prepOffered && !inactive && !l.completed && <LessonPrep lessonId={l.id} />}
@@ -282,7 +292,7 @@ function LessonsWorkspace() {
                     <button
                       type="button"
                       onClick={() => setAction({ type: "reschedule", lesson: l })}
-                      className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
+                      className="btn-secondary text-sm !py-2 !px-3 inline-flex items-center gap-1.5"
                       data-testid={`lesson-reschedule-${l.id}`}
                       title="Move this lesson; allowed any time until it is marked complete"
                     >
@@ -291,7 +301,7 @@ function LessonsWorkspace() {
                     <button
                       type="button"
                       onClick={() => setMenuFor(menuFor === l.id ? null : l.id)}
-                      className="btn-secondary text-[12px] !py-2 !px-2.5 inline-flex items-center"
+                      className="btn-secondary text-sm !py-2 !px-2.5 inline-flex items-center"
                       data-testid={`lesson-more-${l.id}`}
                       aria-label="More actions"
                       aria-expanded={menuFor === l.id}
@@ -303,7 +313,7 @@ function LessonsWorkspace() {
                         <button
                           type="button"
                           onClick={() => { setMenuFor(null); setAction({ type: "substitute", lesson: l }); }}
-                          className="w-full text-left px-3 py-2 text-[12.5px] text-equine-ivory hover:bg-white/[0.05] inline-flex items-center gap-2"
+                          className="w-full text-left px-3 py-2 text-sm text-equine-ivory hover:bg-white/[0.05] inline-flex items-center gap-2"
                           data-testid={`lesson-substitute-${l.id}`}
                         >
                           <RotateCcw className="w-3.5 h-3.5" /> Substitute
@@ -311,7 +321,7 @@ function LessonsWorkspace() {
                         <button
                           type="button"
                           onClick={() => { setMenuFor(null); setAction({ type: "cancel", lesson: l }); }}
-                          className="w-full text-left px-3 py-2 text-[12.5px] text-equine-clay hover:bg-white/[0.05] inline-flex items-center gap-2"
+                          className="w-full text-left px-3 py-2 text-sm text-equine-clay hover:bg-white/[0.05] inline-flex items-center gap-2"
                           data-testid={`lesson-cancel-${l.id}`}
                         >
                           <XCircle className="w-3.5 h-3.5" /> Cancel lesson
@@ -320,7 +330,7 @@ function LessonsWorkspace() {
                           <button
                             type="button"
                             onClick={() => { setMenuFor(null); setAction({ type: "safety-stop", lesson: l }); }}
-                            className="w-full text-left px-3 py-2 text-[12.5px] text-equine-clay hover:bg-white/[0.05] inline-flex items-center gap-2"
+                            className="w-full text-left px-3 py-2 text-sm text-equine-clay hover:bg-white/[0.05] inline-flex items-center gap-2"
                             data-testid={`lesson-safety-stop-${l.id}`}
                             title="Stop this lesson and block the horse or rider until a manager lifts the stop"
                           >
@@ -349,13 +359,13 @@ function LessonsWorkspace() {
         <Card>
           <h2 className="font-display text-2xl mb-4">Riders</h2>
           {riders.length === 0 ? (
-            <div className="text-[13px] text-equine-inkMuted py-2">No riders yet.</div>
+            <div className="text-sm text-equine-inkMuted py-2">No riders yet.</div>
           ) : riders.map((r) => (
             <div key={r.id} className="py-3 hairline">
               <div className="text-equine-ivory">{r.full_name}</div>
               {profileOffered && <Link className="underline" to={riderProfilePath(r.id)}
                 aria-label={`Rider profile for ${r.full_name}`}>Rider profile</Link>}
-              <div className="text-[12.5px] text-equine-inkMuted mt-0.5">{r.skill_level}{r.goals ? ` · ${r.goals}` : ""}</div>
+              <div className="text-sm text-equine-inkMuted mt-0.5">{r.skill_level}{r.goals ? ` · ${r.goals}` : ""}</div>
             </div>
           ))}
         </Card>
@@ -365,7 +375,7 @@ function LessonsWorkspace() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Schedule lesson"
+        title="Schedule Lesson"
         eyebrow="Program"
         fields={fields}
         endpoint="/lessons"
@@ -480,20 +490,20 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
         <fieldset disabled={editor.disabled}>
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className="label-eyebrow mb-1">Lesson workflow</div>
-            <h2 className="font-display text-2xl text-equine-ivory">{isReschedule ? "Reschedule lesson" : isStop ? "Raise a safety stop" : isCancel ? "Cancel lesson" : "Record substitution"}</h2>
+            <div className="label-eyebrow mb-1">Lesson Workflow</div>
+            <h2 className="font-display text-2xl text-equine-ivory">{isReschedule ? "Reschedule Lesson" : isStop ? "Safety Stop" : isCancel ? "Cancel Lesson" : "Record Substitution"}</h2>
           </div>
           <button type="button" onClick={() => editor.guardLeave(onClose)} className="text-equine-inkMuted hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
         </div>
 
         {isStop && (
           <div className="space-y-3">
-            <p className="text-[13px] text-equine-inkMuted">
+            <p className="text-sm text-equine-inkMuted">
               This lesson ends now. The horse or rider you choose is blocked from every later lesson and training entry until an admin or barn manager lifts the stop.
             </p>
             <label className="block">
               <div className="label-eyebrow mb-1.5">Who is stopped</div>
-              <select value={stopSubject} onChange={(e) => setStopSubject(e.target.value)} data-testid="lesson-safety-stop-subject" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]">
+              <select value={stopSubject} onChange={(e) => setStopSubject(e.target.value)} data-testid="lesson-safety-stop-subject" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]">
                 {action.lesson.horse_id && <option value="horse">{action.lesson.horse_name || "The horse"} (horse)</option>}
                 {action.lesson.rider_id && <option value="rider">{action.lesson.rider_name || "The rider"} (rider)</option>}
               </select>
@@ -503,14 +513,14 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
 
         {isReschedule && (
           <div className="space-y-3">
-            <p className="text-[13px] text-equine-inkMuted">A lesson can move at any time until it is marked complete. The rider keeps the credit.</p>
+            <p className="text-sm text-equine-inkMuted">A lesson can move at any time until it is marked complete. The rider keeps the credit.</p>
             <label className="block">
               <div className="label-eyebrow mb-1.5">New start</div>
-              <input type="datetime-local" value={newStart} onChange={(e) => setNewStart(e.target.value)} data-testid="lesson-reschedule-start" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]" />
+              <input type="datetime-local" value={newStart} onChange={(e) => setNewStart(e.target.value)} data-testid="lesson-reschedule-start" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]" />
             </label>
             <label className="block">
               <div className="label-eyebrow mb-1.5">Duration (min)</div>
-              <input type="text" inputMode="numeric" min={1} max={480} value={newDuration} onChange={(e) => setNewDuration(e.target.value)} data-testid="lesson-reschedule-duration" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]" />
+              <input type="text" inputMode="numeric" min={1} max={480} value={newDuration} onChange={(e) => setNewDuration(e.target.value)} data-testid="lesson-reschedule-duration" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]" />
             </label>
           </div>
         )}
@@ -519,21 +529,21 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
           <div className="grid grid-cols-1 gap-4">
             <label className="block">
               <div className="label-eyebrow mb-1.5">Substitute trainer</div>
-              <select value={substituteTrainerId} onChange={(e) => setSubstituteTrainerId(e.target.value)} data-testid="lesson-substitute-trainer-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]">
+              <select value={substituteTrainerId} onChange={(e) => setSubstituteTrainerId(e.target.value)} data-testid="lesson-substitute-trainer-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]">
                 <option value="">No trainer change</option>
                 {trainerOptions.map((trainer) => <option key={trainer.v} value={trainer.v}>{trainer.l}</option>)}
               </select>
             </label>
             <label className="block">
               <div className="label-eyebrow mb-1.5">Substitute rider</div>
-              <select value={substituteRiderId} onChange={(e) => setSubstituteRiderId(e.target.value)} data-testid="lesson-substitute-rider-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]">
+              <select value={substituteRiderId} onChange={(e) => setSubstituteRiderId(e.target.value)} data-testid="lesson-substitute-rider-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]">
                 <option value="">No rider change</option>
                 {riders.map((r) => <option key={r.id} value={r.id}>{r.full_name}</option>)}
               </select>
             </label>
             <label className="block">
               <div className="label-eyebrow mb-1.5">Substitute horse</div>
-              <select value={substituteHorseId || ""} onChange={(e) => setSubstituteHorseId(e.target.value)} data-testid="lesson-substitute-horse-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]">
+              <select value={substituteHorseId || ""} onChange={(e) => setSubstituteHorseId(e.target.value)} data-testid="lesson-substitute-horse-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]">
                 <option value="">No horse change</option>
                 {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
               </select>
@@ -543,7 +553,7 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
 
         <label className="block">
           <div className="label-eyebrow mb-1.5">{isReschedule ? "Reason (optional)" : "Reason"}</div>
-          <textarea rows={4} value={reason} onChange={(e) => setReason(e.target.value)} data-testid={`lesson-${action.type}-reason`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] transition-colors resize-y" />
+          <textarea rows={4} value={reason} onChange={(e) => setReason(e.target.value)} data-testid={`lesson-${action.type}-reason`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] transition-colors resize-y" />
         </label>
         <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
           <button type="button" onClick={() => editor.guardLeave(onClose)} className="btn-secondary tap-44" data-testid={`lesson-${action.type}-close`}>Close</button>
@@ -590,38 +600,38 @@ const SafetyStopsCard = ({ stops, stopsStatus = "loading", recordFlags = { flags
   return (
     <Card data-testid="safety-stops-card">
       {canLift && <FinanceRecovery editor={editor} />}
-      <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety stops</h2>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">A stopped horse or rider cannot be scheduled until a manager lifts the stop.</div>
+      <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety Stops</h2>
+      <div className="text-sm text-equine-inkMuted mb-3">A stopped horse or rider cannot be scheduled until a manager lifts the stop.</div>
       {readsReady && stops.length === 0 && flags.length === 0 && (
-        <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stops-empty">No active safety stops.</div>
+        <div className="text-sm text-equine-inkMuted py-2" data-testid="safety-stops-empty">No active safety stops.</div>
       )}
-      {readsLoading && <div className="text-[13px] text-equine-inkMuted py-2" role="status" data-testid="safety-stops-loading">Loading safety stops…</div>}
+      {readsLoading && <div className="text-sm text-equine-inkMuted py-2" role="status" data-testid="safety-stops-loading">Loading safety stops…</div>}
       {stopsStatus === "error" && (
-        <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stops-failed">
+        <div className="text-sm text-equine-inkMuted py-2" data-testid="safety-stops-failed">
           Safety stops couldn't be loaded.{" "}
           <button type="button" onClick={() => onRetry && onRetry()} className="underline underline-offset-4" data-testid="safety-stops-retry">Try again</button>
         </div>
       )}
       {flagsFailed && (
-        <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stop-record-flags-failed">
+        <div className="text-sm text-equine-inkMuted py-2" data-testid="safety-stop-record-flags-failed">
           {RECORD_FLAGS_FAILED}{" "}
           <button type="button" onClick={() => onRetry && onRetry()} className="underline underline-offset-4" data-testid="safety-stop-record-flags-retry">Try again</button>
         </div>
       )}
       {stops.map((st) => (
         <div key={st.id} className="py-3 hairline" data-testid={`safety-stop-${st.id}`}>
-          <div className="text-equine-ivory">{st.subject_name || st.subject_id} <span className="text-equine-inkMuted text-[12px]">({st.subject_type})</span></div>
-          <div className="text-[12.5px] text-equine-inkMuted mt-0.5">{st.reason}</div>
-          <div className="text-[12px] text-equine-inkMuted mt-0.5">Raised {st.raised_at ? fmtDate(st.raised_at) : ""}{st.raised_by_name ? ` by ${st.raised_by_name}` : ""}</div>
+          <div className="text-equine-ivory">{st.subject_name || st.subject_id} <span className="text-equine-inkMuted text-sm">({st.subject_type})</span></div>
+          <div className="text-sm text-equine-inkMuted mt-0.5">{st.reason}</div>
+          <div className="text-sm text-equine-inkMuted mt-0.5">Raised {st.raised_at ? fmtDate(st.raised_at) : ""}{st.raised_by_name ? ` by ${st.raised_by_name}` : ""}</div>
           {canLift && lifting !== st.id && (
-            <button type="button" onClick={() => { setLifting(st.id); setReason(""); }} data-testid={`safety-stop-lift-${st.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 mt-2">Lift stop</button>
+            <button type="button" onClick={() => { setLifting(st.id); setReason(""); }} data-testid={`safety-stop-lift-${st.id}`} className="btn-secondary text-sm !py-1.5 !px-3 mt-2">Lift stop</button>
           )}
           {canLift && lifting === st.id && (
             <fieldset disabled={editor.disabled} className="mt-2 space-y-2">
-              <textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why it is safe to resume" data-testid={`safety-stop-lift-reason-${st.id}`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13px] resize-y" />
+              <textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why it is safe to resume" data-testid={`safety-stop-lift-reason-${st.id}`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-sm resize-y" />
               <div className="flex gap-2">
-                <button type="button" onClick={() => lift(st)} disabled={!reason.trim() || busy} data-testid={`safety-stop-lift-confirm-${st.id}`} className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-40">{busy ? "Lifting…" : "Confirm lift"}</button>
-                <button type="button" onClick={() => editor.guardLeave(() => setLifting(null))} className="btn-secondary text-[12px] !py-1.5 !px-3">Keep stop</button>
+                <button type="button" onClick={() => lift(st)} disabled={!reason.trim() || busy} data-testid={`safety-stop-lift-confirm-${st.id}`} className="btn-primary text-sm !py-1.5 !px-3 disabled:opacity-40">{busy ? "Lifting…" : "Confirm lift"}</button>
+                <button type="button" onClick={() => editor.guardLeave(() => setLifting(null))} className="btn-secondary text-sm !py-1.5 !px-3">Keep stop</button>
               </div>
             </fieldset>
           )}
@@ -629,19 +639,19 @@ const SafetyStopsCard = ({ stops, stopsStatus = "loading", recordFlags = { flags
       ))}
       {flags.length > 0 && (
         <div className="mt-3" data-testid="safety-stop-record-flags">
-          <h3 className="text-[13px] text-equine-ivory">Marked on the horse's or rider's record</h3>
-          <div className="text-[12.5px] text-equine-inkMuted mb-1" data-testid="safety-stop-record-flags-note">
+          <h3 className="text-sm text-equine-ivory">Marked on Records</h3>
+          <div className="text-sm text-equine-inkMuted mb-1" data-testid="safety-stop-record-flags-note">
             {RECORD_FLAGS_NOTE} <Link to="/support" className="underline underline-offset-4">{RECORD_FLAGS_SUPPORT}</Link> {RECORD_FLAGS_SUPPORT_TAIL}
           </div>
           {flags.map((flag) => (
             <div key={`${flag.subject_type}:${flag.subject_id}`} className="py-3 hairline" data-testid={`safety-stop-record-${flag.subject_id}`}>
-              <div className="text-equine-ivory">{flag.subject_name || flag.subject_id} <span className="text-equine-inkMuted text-[12px]">({flag.subject_type})</span></div>
+              <div className="text-equine-ivory">{flag.subject_name || flag.subject_id} <span className="text-equine-inkMuted text-sm">({flag.subject_type})</span></div>
               {recordFlagLines(flag.reasons).map((line) => (
-                <div key={line} className="text-[12.5px] text-equine-inkMuted mt-0.5">{line}</div>
+                <div key={line} className="text-sm text-equine-inkMuted mt-0.5">{line}</div>
               ))}
             </div>
           ))}
-          {recordFlags?.truncated && <div className="text-[12.5px] text-equine-inkMuted mt-2" data-testid="safety-stop-record-flags-truncated">{RECORD_FLAGS_TRUNCATED}</div>}
+          {recordFlags?.truncated && <div className="text-sm text-equine-inkMuted mt-2" data-testid="safety-stop-record-flags-truncated">{RECORD_FLAGS_TRUNCATED}</div>}
         </div>
       )}
     </Card>
@@ -680,12 +690,12 @@ function LessonDeliveryAction({ lesson, action, refresh, inactive = false }) {
     {editor.pending && <p role="status">Result not confirmed. Refresh status to check the saved action; it will not be submitted again.</p>}
     {!inactive && <button type="button" disabled={editor.disabled || Boolean(review) || allocationHeld || refreshRequired}
       onClick={()=>editor.execute(action,{target_id:lesson.id,payload:{}})}
-      className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
+      className="btn-secondary text-sm !py-2 !px-3 inline-flex items-center gap-1.5"
       data-testid={`lesson-${action === "complete" ? "complete" : "reopen"}-${lesson.id}`}
       title={action === "complete" ? "Record delivery after current coverage checks" : "Undo this completion and restore its exact purchased credit, if any"}>
       {action === "complete" ? <><CheckCircle2 className="w-3.5 h-3.5" /> Mark complete</> : <><Undo2 className="w-3.5 h-3.5" /> Undo</>}
     </button>}
-    {(editor.pending || review || allocationHeld || editor.error || refreshRequired) && <button type="button" className="btn-secondary text-[12px]" disabled={editor.busy || editor.locked} onClick={refreshStatus}>Refresh status</button>}
+    {(editor.pending || review || allocationHeld || editor.error || refreshRequired) && <button type="button" className="btn-secondary text-sm" disabled={editor.busy || editor.locked} onClick={refreshStatus}>Refresh status</button>}
     <FinanceRecovery editor={editor} />
   </div>;
 }

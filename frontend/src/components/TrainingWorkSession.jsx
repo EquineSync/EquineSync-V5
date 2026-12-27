@@ -125,7 +125,7 @@ function AfterCompletion({ row, busy, save, performerLabel, user }) {
   const sameNameDifferentPeople = performer && recorder && actual.recorded_by_user_id &&
     actual.performer_user_id !== actual.recorded_by_user_id && nameKey(performer) === nameKey(recorder);
   return <div className="grid gap-3 mt-3">
-    <h4 className="font-medium">Actual work</h4>
+    <h4 className="font-medium">Actual Work</h4>
     <p>Recorded performer · {performer || "Name unavailable"}</p>
     <p>Recorded by · {recorder || "Name unavailable"}</p>
     {sameNameDifferentPeople && <p>The performer and recorder are different people with the same name.</p>}
@@ -134,7 +134,7 @@ function AfterCompletion({ row, busy, save, performerLabel, user }) {
     </li>)}</ul>
     <StatusPill tone="neutral">{actual.notes_pending ? "Notes pending" : "Notes recorded"}</StatusPill>
     {!actual.notes_pending && actual.notes && <div>
-      <h4 className="font-medium">Session notes</h4>
+      <h4 className="font-medium">Session Notes</h4>
       <p className="whitespace-pre-wrap">{actual.notes}</p>
     </div>}
     {actual.notes_pending && <form onSubmit={event => {

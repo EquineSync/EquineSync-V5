@@ -116,28 +116,28 @@ export default function FeatureWorkspace({ moduleKey, fallbackTitle, icon: Icon 
         <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5" data-testid="feature-placeholder-note">
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
-            <div className="text-[13px] text-equine-inkMuted leading-relaxed">{module.placeholder}</div>
+            <div className="text-sm text-equine-inkMuted leading-relaxed">{module.placeholder}</div>
           </div>
         </Card>
       )}
 
       {loading ? (
         <Card hover={false}>
-          <div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading {title.toLowerCase()}…</div>
+          <div className="py-10 text-center text-equine-inkMuted text-sm">Loading {title.toLowerCase()}…</div>
         </Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">This workspace is not available.</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <Icon strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No records yet</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Create the first record when this workspace is ready to use.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Create the first record when this workspace is ready to use.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="feature-empty-add">
             <Plus className="w-4 h-4" /> Add first record
           </button>
@@ -153,7 +153,7 @@ export default function FeatureWorkspace({ moduleKey, fallbackTitle, icon: Icon 
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div className="min-w-0">
                     <div className="font-display text-2xl text-equine-ink truncate">{heading}</div>
-                    <div className="text-[11.5px] text-equine-inkMuted mt-0.5">
+                    <div className="text-sm text-equine-inkMuted mt-0.5">
                       Updated {fmtDate(record.updated_at)} · Created by {record.created_by || "—"}
                     </div>
                   </div>
@@ -163,16 +163,16 @@ export default function FeatureWorkspace({ moduleKey, fallbackTitle, icon: Icon 
                   {primaryFields.map((field) => (
                     <div key={field.key} className={field.type === "textarea" ? "sm:col-span-2" : ""}>
                       <div className="label-eyebrow-muted mb-1">{field.label}</div>
-                      <div className="text-[13.5px] text-equine-ink leading-relaxed break-words">{valueLabel(data[field.key])}</div>
+                      <div className="text-[15px] text-equine-ink leading-relaxed break-words">{valueLabel(data[field.key])}</div>
                     </div>
                   ))}
                 </div>
                 <div className="hairline mt-4 pt-3 flex items-center justify-between gap-3">
-                  <div className="text-[11px] text-equine-inkMuted truncate">{record.id}</div>
+                  <div className="text-sm text-equine-inkMuted truncate">{record.id}</div>
                   <button
                     type="button"
                     onClick={() => archiveRecord(record)}
-                    className="text-[12px] text-equine-clay hover:text-equine-ink transition-colors"
+                    className="text-sm text-equine-clay hover:text-equine-ink transition-colors"
                     data-testid={`feature-archive-${record.id}`}
                   >
                     Archive
@@ -197,11 +197,11 @@ export default function FeatureWorkspace({ moduleKey, fallbackTitle, icon: Icon 
                   <div className="text-equine-ink capitalize">{item.provider.replace(/_/g, " ")}</div>
                   <StatusPill tone="info">{item.status.replace(/_/g, " ")}</StatusPill>
                 </div>
-                <div className="text-[12px] text-equine-inkMuted mb-3">{item.ready_for.join(" · ")}</div>
+                <div className="text-sm text-equine-inkMuted mb-3">{item.ready_for.join(" · ")}</div>
                 <button
                   type="button"
                   onClick={() => prepareIntegration(item.provider)}
-                  className="btn-secondary text-[12px] py-2 px-4"
+                  className="btn-secondary text-sm py-2 px-4"
                   data-testid={`prepare-${item.provider}`}
                 >
                   Prepare

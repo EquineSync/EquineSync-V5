@@ -98,6 +98,6 @@ test("staff reach the horse's training week from its Training tab", async () => 
   fireEvent.click(screen.getByText("Bella"));
   fireEvent.click(await screen.findByTestId("tab-training"));
   await screen.findByText("No training programs for this horse yet.");
-  expect(await screen.findByRole("heading", { name: "Training week" })).toBeVisible();
+  expect(await screen.findByRole("heading", { name: "Training Week" })).toBeVisible();
   expect(screen.getByTestId("where")).toHaveTextContent("/horses/h-1?tab=training");
 });

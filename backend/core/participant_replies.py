@@ -487,7 +487,8 @@ async def authorize_asset_read(db,user,message,attachment,*,scan_filter=True):
         root=await root_row(db,context,message.get('inbox_root_id'))
         dto=await inbox.project(db,user,context,{k:v for k,v in root.items() if k!='_id'})
     target=next((m for m in dto['messages'] if m['id']==message.get('id')),None)
-    if not target or not any(a.get('id')==attachment.get('id') for a in target['attachments']):
+    # FF-31-R002 PR C: a placeholder names a withheld file, and never opens it.
+    if not target or not any(a.get('id')==attachment.get('id') and not a.get('withheld') for a in target['attachments']):
         inbox.deny()
     await inbox.authorize_row(db,user,context,message)
     current_message=await unique(db,'messages',{'id':message['id'],'barn_id':context['barn_id']})

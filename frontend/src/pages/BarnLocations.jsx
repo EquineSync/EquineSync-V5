@@ -126,7 +126,7 @@ export default function BarnLocations() {
         action={
           <div className="flex items-center gap-3">
             {!notShared && <button onClick={copyLink} className="btn-secondary inline-flex items-center gap-2" data-testid="barn-locations-copy">
-              <Copy className="w-4 h-4" /> Copy link
+              <Copy className="w-4 h-4" /> Copy Link
             </button>}
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="barn-locations-refresh">
               <RefreshCw className="w-4 h-4" /> Refresh
@@ -135,7 +135,7 @@ export default function BarnLocations() {
         }
       />
 
-      {canPublish && <><OperationalRecoveryStatus editor={editor} />{editor.error && !editor.pending && <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={reviewSource}>I reviewed the board; check current sharing settings</button>}</>}
+      {canPublish && <><OperationalRecoveryStatus editor={editor} />{editor.error && !editor.pending && <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={reviewSource}>I Reviewed the Board; Check Current Sharing Settings</button>}</>}
       {canPublish && (
         <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5" data-testid="barn-locations-share-controls">
           <div className="flex flex-col xl:flex-row xl:items-end gap-4">
@@ -147,7 +147,7 @@ export default function BarnLocations() {
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
                 placeholder="Note: Please check this board before turning horses out."
-                className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
+                className="w-full bg-equine-surface border border-equine-hairline rounded-lg px-3 py-2.5 text-sm text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
                 data-testid="barn-locations-note"
               />
             </div>
@@ -168,7 +168,7 @@ export default function BarnLocations() {
                 className="btn-secondary disabled:opacity-60"
                 data-testid="barn-locations-pause"
               >
-                Pause sharing
+                Pause Sharing
               </button>
             </div>
           </div>
@@ -176,26 +176,26 @@ export default function BarnLocations() {
       )}
 
       {loading && !board ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading barn locations...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading barn locations...</div></Card>
       ) : notShared ? (
         <Empty>
           <MapIcon strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1" data-testid="barn-locations-not-shared">Your barn hasn't shared this yet</div>
-          <div className="text-[13px] text-equine-inkMuted">The location board shows here once your barn publishes it.</div>
+          <div className="font-display text-2xl text-equine-ink mb-1" data-testid="barn-locations-not-shared">Your barn hasn't shared this yet</div>
+          <div className="text-sm text-equine-inkMuted">The location board shows here once your barn publishes it.</div>
         </Empty>
       ) : error && !board ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Location board unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : !board ? (
         <Empty>
           <MapIcon strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No location board yet</div>
-          <div className="text-[13px] text-equine-inkMuted">A barn owner can publish the shared location board here.</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No location board yet</div>
+          <div className="text-sm text-equine-inkMuted">A barn owner can publish the shared location board here.</div>
         </Empty>
       ) : (
         <>
@@ -211,23 +211,23 @@ export default function BarnLocations() {
 
           {board.share?.note && (
             <Card hover={false} className="mb-6">
-              <div className="label-eyebrow-muted mb-2">Barn note</div>
-              <div className="text-[14px] text-equine-inkMuted leading-relaxed">{board.share.note}</div>
+              <div className="label-eyebrow-muted mb-2">Barn Note</div>
+              <div className="text-[15px] text-equine-inkMuted leading-relaxed">{board.share.note}</div>
             </Card>
           )}
 
           <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
             <Card hover={false} className="xl:col-span-2" data-testid="barn-location-horse-list">
-              <div className="label-eyebrow mb-2">Horse locations</div>
-              <h2 className="font-display text-3xl text-equine-ink mb-1">Assigned and planned</h2>
-              <p className="text-[12.5px] text-equine-inkMuted mb-5">Stall assignments and turnout plans as recorded. A planned turnout is a plan, not where the horse is now.</p>
+              <div className="label-eyebrow mb-2">Horse Locations</div>
+              <h2 className="font-display text-3xl text-equine-ink mb-1">Assigned and Planned</h2>
+              <p className="text-sm text-equine-inkMuted mb-5">Stall assignments and turnout plans as recorded. A planned turnout is a plan, not where the horse is now.</p>
               <div className="space-y-3">
                 {(board.horse_locations || []).map((row) => (
                   <div key={`${row.horse_id || row.horse_name}-${row.location_type}`} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <div className="font-display text-2xl text-equine-ink">{row.horse_name}</div>
-                        <div className="text-[12.5px] text-equine-inkMuted">
+                        <div className="text-sm text-equine-inkMuted">
                           {row.location_type === "pasture"
                             ? `${row.pasture || "Pasture"} · ${row.group_name || "Group TBD"}`
                             : `${row.stall_id || "Stall TBD"} · ${row.barn_area || "Barn area TBD"}`}
@@ -236,13 +236,13 @@ export default function BarnLocations() {
                       <StatusPill tone={toneFor[row.status] || "info"}>{labelFor(row.status)}</StatusPill>
                     </div>
                     {row.location_type === "pasture" && (
-                      <div className="text-[12px] text-equine-inkMuted mt-2">
+                      <div className="text-sm text-equine-inkMuted mt-2">
                         {row.planned ? "Planned: " : ""}{row.start_time || "—"} to {row.end_time || "—"}
                       </div>
                     )}
                     {row.name_shared && <NameShared name={row.horse_name} testId="barn-location-name-shared" entry />}
                     {row.planned_turnout && (
-                      <div className="text-[12px] text-equine-inkMuted mt-2" data-testid={`barn-location-planned-${row.horse_name}`}>
+                      <div className="text-sm text-equine-inkMuted mt-2" data-testid={`barn-location-planned-${row.horse_name}`}>
                         Planned turnout: {row.planned_turnout.pasture || "Pasture"} · {row.planned_turnout.start_time || "—"} to {row.planned_turnout.end_time || "—"} ({labelFor(row.planned_turnout.status)})
                       </div>
                     )}
@@ -253,19 +253,19 @@ export default function BarnLocations() {
             </Card>
 
             <Card hover={false} className="xl:col-span-3" data-testid="barn-location-stall-list">
-              <div className="label-eyebrow mb-2">Stall list</div>
-              <h2 className="font-display text-3xl text-equine-ink mb-5">Barn layout</h2>
+              <div className="label-eyebrow mb-2">Stall List</div>
+              <h2 className="font-display text-3xl text-equine-ink mb-5">Barn Layout</h2>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                 {(board.stalls || []).map((row) => (
                   <div key={row.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <div className="font-display text-2xl text-equine-ink">{row.stall_id || "Stall TBD"}</div>
-                        <div className="text-[12.5px] text-equine-inkMuted">{row.horse_name || "Open"} · {row.barn_area || "Barn area TBD"}</div>
+                        <div className="text-sm text-equine-inkMuted">{row.horse_name || "Open"} · {row.barn_area || "Barn area TBD"}</div>
                       </div>
                       <StatusPill tone={toneFor[row.status] || "neutral"}>{labelFor(row.status)}</StatusPill>
                     </div>
-                    <div className="text-[12px] text-equine-inkMuted mt-2">Grid R{row.row || "—"} C{row.column || "—"}</div>
+                    <div className="text-sm text-equine-inkMuted mt-2">Grid R{row.row || "—"} C{row.column || "—"}</div>
                     {row.name_shared && <NameShared name={row.horse_name} testId="barn-location-stall-name-shared" />}
                   </div>
                 ))}
@@ -277,8 +277,8 @@ export default function BarnLocations() {
           <Card hover={false} className="mt-6" data-testid="barn-location-pasture-map">
             <div className="flex items-center justify-between gap-4 mb-5">
               <div>
-                <div className="label-eyebrow mb-2">Pasture map</div>
-                <h2 className="font-display text-3xl text-equine-ink">Turnout by pasture</h2>
+                <div className="label-eyebrow mb-2">Pasture Map</div>
+                <h2 className="font-display text-3xl text-equine-ink">Turnout by Pasture</h2>
               </div>
               <Trees className="w-5 h-5 text-equine-lilac" />
             </div>
@@ -288,14 +288,14 @@ export default function BarnLocations() {
                   <div className="font-display text-2xl text-equine-ink mb-3">{pasture}</div>
                   <div className="space-y-3">
                     {rows.map((row) => (
-                      <div key={row.id} className="rounded-lg border border-equine-hairline bg-white/55 p-3">
+                      <div key={row.id} className="rounded-lg border border-equine-hairline bg-equine-surface/55 p-3">
                         <div className="flex items-start justify-between gap-3 mb-1">
-                          <div className="text-[13px] text-equine-ink">{row.group_name || "Group TBD"}</div>
+                          <div className="text-sm text-equine-ink">{row.group_name || "Group TBD"}</div>
                           <StatusPill tone={toneFor[row.status] || "info"}>{labelFor(row.status)}</StatusPill>
                         </div>
-                        <div className="text-[12px] text-equine-inkMuted">{row.start_time || "—"} to {row.end_time || "—"}</div>
-                        <div className="text-[12.5px] text-equine-ink mt-2">{row.horse_names?.join(", ") || "No horses listed"}</div>
-                        {row.weather_rule && <div className="text-[11.5px] text-equine-inkMuted mt-2">{row.weather_rule}</div>}
+                        <div className="text-sm text-equine-inkMuted">{row.start_time || "—"} to {row.end_time || "—"}</div>
+                        <div className="text-sm text-equine-ink mt-2">{row.horse_names?.join(", ") || "No horses listed"}</div>
+                        {row.weather_rule && <div className="text-sm text-equine-inkMuted mt-2">{row.weather_rule}</div>}
                       </div>
                     ))}
                   </div>
@@ -311,7 +311,7 @@ export default function BarnLocations() {
 }
 
 const Metric = ({ label, value, tone }) => (
-  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="flex items-end justify-between gap-3">
       <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
@@ -321,7 +321,7 @@ const Metric = ({ label, value, tone }) => (
 );
 
 const SoftEmpty = ({ text }) => (
-  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-equine-surface/45 py-8 text-center text-sm text-equine-inkMuted">
     {text}
   </div>
 );
@@ -329,7 +329,7 @@ const SoftEmpty = ({ text }) => (
 // FF-18-R003: staff only. A row whose name more than one horse goes by is matched to none of them, and no owner sees
 // it. A horse-list entry gathers a name's rows (the one it shows may be linked), so it speaks of "a row".
 const NameShared = ({ name, testId, entry = false }) => (
-  <div className="text-[12px] text-equine-clay mt-2" data-testid={testId}>
+  <div className="text-sm text-equine-clay mt-2" data-testid={testId}>
     {entry
       ? `More than one horse in this barn is named ${name}, and a row for ${name} isn't linked to any of them, so their owners don't see it.`
       : `More than one horse in this barn is named ${name}, so this row isn't linked to any of them and their owners don't see it.`}

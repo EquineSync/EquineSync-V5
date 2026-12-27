@@ -26,6 +26,7 @@ import PlannedRidesPanel from "../components/PlannedRidesPanel";
 import ShowApprovalsPanel from "../components/ShowApprovalsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import { ArrivalEntryLink } from "./HorseStays";
+import { OWNER_SIDE } from "./HorseProfileEdit";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import HealthReviewGrantToggle from "../components/HealthReviewGrantToggle";
 import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizationCard";
@@ -50,13 +51,15 @@ import LifeEventsPanel from "../components/LifeEventsPanel";
 import HorseWeek from "../components/HorseWeek";
 import OwnerWellnessPulse from "../components/OwnerWellnessPulse";
 import OwnerCareRecords from "../components/OwnerCareRecords";
+import OwnerIncidentsPanel from "../components/OwnerIncidentsPanel";
 import HorsePassportView from "../components/HorsePassportView";
 import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import { ownerRequestBody } from "../lib/ownerRequestBody";
 import { browserZone, zoneOptions } from "../lib/barnZones";
-import CareOwnerRequestDetails, { AFTERWARD_LABELS, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor, newRequestId,
+import CareOwnerRequestDetails, { AFTERWARD_LABELS, CARE_MESSAGE_REMOVED, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor, newRequestId,
   refused, requestPath, serverText, useRequestMessages } from "../components/CareOwnerRequestDetails";
 import useHashLanding from "../hooks/useHashLanding";
+import { ownerRecordLink } from "../lib/historyRecordLinks";
 
 // A server error, a timeout, too many reads at once or no answer at all is a failed read; anything else (a refusal, or
 // an answer for another horse or account) leaves the horse unavailable.
@@ -97,7 +100,7 @@ const NO_CHANGE_REQUESTS = { list: null, asking: null };
 // Off, it keeps today's words.
 const AskTheBarnWords = createContext(null);
 const ASK_THE_BARN_WORDS = {
-  title: "Sent with Ask the barn",
+  title: "Barn Requests",
   note: "Showing up to 10 recent requests sent with Ask the barn for this horse.",
   empty: "No recent requests sent with Ask the barn were returned for this horse.",
 };
@@ -131,7 +134,7 @@ const TRANSFER_BLOCKED_CATEGORIES = [
 const Pill = ({ status }) => (
   <span
     data-testid={`owner-request-row-status-${status}`}
-    className="text-[10px] tracking-[0.16em] uppercase px-2 py-0.5 rounded border border-equine-silver/25 text-equine-inkMuted"
+    className="text-sm tracking-[0.06em] uppercase px-2 py-0.5 rounded border border-equine-silver/25 text-equine-inkMuted"
   >
     {STATUS_LABELS[status] || status}
   </span>
@@ -148,12 +151,12 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
       data-testid="owner-training-summary"
       className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
     >
-      <div className="label-eyebrow mb-3">Training & lessons</div>
+      <div className="label-eyebrow mb-3">Training & Lessons</div>
       <div className="grid gap-3">
         {lessons.map((lesson) => (
           <div key={lesson.id} data-testid={`owner-training-lesson-${lesson.id}`} className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3">
-            <div className="text-[13px] text-equine-silver/85">Lesson scheduled</div>
-            <div className="text-[12px] text-equine-inkMuted mt-1">
+            <div className="text-sm text-equine-silver/85">Lesson scheduled</div>
+            <div className="text-sm text-equine-inkMuted mt-1">
               {[lesson.start_time ? `${fmtDate(lesson.start_time)} ${fmtTime(lesson.start_time)}` : null, lesson.trainer_name, lesson.focus].filter(Boolean).join(" · ")}
             </div>
           </div>
@@ -161,19 +164,19 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
         {training.map((row) => (
           <div key={row.id} data-testid={`owner-training-log-${row.id}`} className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3">
             {row.cancelled === true && (
-              <div className="text-[12px] text-equine-clay mb-1" data-testid={`owner-training-log-cancelled-${row.id}`}>
+              <div className="text-sm text-equine-clay mb-1" data-testid={`owner-training-log-cancelled-${row.id}`}>
                 <span>Cancelled</span>
                 {row.cancelled_at && <> · <time dateTime={row.cancelled_at}>{/^\d{4}-\d{2}-\d{2}$/.test(row.cancelled_at) ? fmtDate(row.cancelled_at) : fmtDateTime(row.cancelled_at)}</time></>}
               </div>
             )}
-            <div className="text-[13px] text-equine-silver/85">
+            <div className="text-sm text-equine-silver/85">
               {[row.discipline || "Training update", row.date].filter(Boolean).join(" · ")}
             </div>
-            <div className="text-[12px] text-equine-inkMuted mt-1">
+            <div className="text-sm text-equine-inkMuted mt-1">
               {[row.exercises, row.homework, row.rating != null && row.rating !== "" ? `Rating ${row.rating}/10` : null].filter(Boolean).join(" · ")}
             </div>
             {row.shared_at && (
-              <div className="text-[11px] text-equine-inkMuted mt-1" data-testid={`owner-training-log-shared-${row.id}`}>
+              <div className="text-sm text-equine-inkMuted mt-1" data-testid={`owner-training-log-shared-${row.id}`}>
                 Shared by your trainer
               </div>
             )}
@@ -181,8 +184,8 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
         ))}
         {plans.map((plan) => (
           <div key={plan.id} data-testid={`owner-training-plan-${plan.id}`} className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3">
-            <div className="text-[13px] text-equine-silver/85">{plan.goal || "Training plan"}</div>
-            <div className="text-[12px] text-equine-inkMuted mt-1">
+            <div className="text-sm text-equine-silver/85">{plan.goal || "Training plan"}</div>
+            <div className="text-sm text-equine-inkMuted mt-1">
               {[plan.status, plan.trainer_name].filter(Boolean).join(" · ")}
             </div>
           </div>
@@ -196,11 +199,11 @@ function RecentOwnerRequests({ requests, showEmpty = false }) {
   const words = useContext(AskTheBarnWords);
   if (!requests?.length && !showEmpty) return null;
   return <section className="rounded-lg border border-equine-hairline bg-equine-card p-4" data-testid="owner-recent-requests">
-    <h2 className="label-eyebrow mb-3">{words?.title || "Recent requests"}</h2>
-    {showEmpty && <p className="text-sm text-equine-inkMuted mb-3">{words?.note || "Showing up to 10 recent care requests for this horse."}</p>}
+    <h2 className="label-eyebrow mb-3">{words?.title || "Recent Requests"}</h2>
+    {(showEmpty || words) && <p className="text-sm text-equine-inkMuted mb-3">{words?.note || "Showing up to 10 recent care requests for this horse."}</p>}
     {requests?.length ? <ul className="space-y-4">{requests.map(request => <li key={request.id} data-testid={`owner-request-row-${request.id}`} className="space-y-2 text-sm">
-      <div className="flex flex-wrap items-start justify-between gap-2"><p className="break-words">{request.message}</p><Pill status={request.status} /></div>
-      {typeof request.staff_note === "string" && request.staff_note.trim() && <div className="border-l-2 border-equine-hairline pl-3"><div className="text-xs text-equine-inkMuted">Barn team note</div><p className="break-words">{request.staff_note}</p></div>}
+      <div className="flex flex-wrap items-start justify-between gap-2">{!request.message && request.sender_deleted_at ? <p className="break-words">{CARE_MESSAGE_REMOVED}</p> : <p className="break-words">{request.message}</p>}<Pill status={request.status} /></div>
+      {typeof request.staff_note === "string" && request.staff_note.trim() && <div className="border-l-2 border-equine-hairline pl-3"><div className="text-sm text-equine-inkMuted">Barn team note</div><p className="break-words">{request.staff_note}</p></div>}
     </li>)}</ul> : <p role="status">{words?.empty || "No recent care requests were returned for this horse."}</p>}
   </section>;
 }
@@ -210,7 +213,8 @@ export default function OwnerCareLedger({ purpose = null }) {
   const { user } = useAuth();
   const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
   const selectedPurpose = ownerHorsePurpose(purpose);
-  return <main className="min-h-screen bg-equine-black text-equine-ink"><ClinicalAskProvider key={JSON.stringify([horseId, user?.id, barn])} horseId={horseId}><OwnerCareLedgerBody key={JSON.stringify([horseId, user?.id, barn, user?.role, selectedPurpose?.key])} horseId={horseId} purpose={selectedPurpose} /></ClinicalAskProvider></main>;
+  // The app shell around this page is its main landmark (AppShell.jsx), so this is a plain box: one main per page.
+  return <div className="min-h-screen bg-equine-black text-equine-ink"><ClinicalAskProvider key={JSON.stringify([horseId, user?.id, barn])} horseId={horseId}><OwnerCareLedgerBody key={JSON.stringify([horseId, user?.id, barn, user?.role, selectedPurpose?.key])} horseId={horseId} purpose={selectedPurpose} /></ClinicalAskProvider></div>;
 }
 
 function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
@@ -237,7 +241,11 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const [refreshing, setRefreshing] = useState(false);
   const readEpoch = useRef(0);
   const [familyRefresh, setFamilyRefresh] = useState(0);
+  const [lifeShown, setLifeShown] = useState(false);   // FF-06-R003: the life events panel shows, so the history may open it
   const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
+  // FF-06-R004: a decision or save in HorseIdentityEdit (which can settle a disputed field) and Refresh care ask
+  // HorsePassportView to read again in place, so its section, its link and a #passport landing don't flicker or jump.
+  const [passportRead, setPassportRead] = useState(0);
   const [canShare, setCanShare] = useState(false);   // FF-07-R009: this person can share (the ledger access panel says)
   const [shareTarget, setShareTarget] = useState(false);   // and there is something for a Share Passport link to land on
   // FF-11-R002: what Request a change's reads said (its list, and who the services read says this reader asks as). Ask
@@ -294,8 +302,14 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   }, [sharingNow, shareTarget, location.key]);
   const shareLanded = sharingNow && shareLandedFor === location.key;
   const shareOpened = sharingNow && shareOpenedFor === location.key;
-  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown) && (!sharingNow || Boolean(shareTarget) || shareLanded),
-                 ["care-history", "passport", "relationships", "ledger-access", "share-passport"]);
+  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown) && (location.hash !== "#life-events" || lifeShown)
+                 && (!sharingNow || Boolean(shareTarget) || shareLanded),
+                 ["care-history", "passport", "relationships", "ledger-access", "share-passport", "incidents", "life-events", "care-health"]);
+  // FF-06-R003 (Q8): a history entry opens where this page shows its record to this reader, only while it is shown
+  // (lib/historyRecordLinks): the Health section's veterinary records, the life events panel or the passport.
+  const vetShown = (data?.visible_sections?.health?.vet_records_recent?.length || 0) > 0;
+  const recordLink = useCallback((ev) => ownerRecordLink(ev, { here: `${location.pathname}${location.search}`, lifeShown,
+    passportShown, vetShown }), [location.pathname, location.search, lifeShown, passportShown, vetShown]);
   // A link that asked for one of these panels hears when it is refused; a failure is said wherever it happens.
   const askedFor = (...ids) => ids.some((id) => location.hash === `#${id}`);
   // As BackLink does: through history when the origin is entries back, so no new entry offers a way "back" here.
@@ -325,11 +339,16 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         className="inline-block underline underline-offset-4 min-h-[44px] py-2" data-testid="owner-care-back">
         {originIsHome ? backLabel : "Back"}</Link>
       <header className="space-y-2">
-        <div className="label-eyebrow">{purpose ? "This horse" : "Care ledger"}</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This horse's care"}</Link></h1>
-      {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={refetch} />}
+        <div className="label-eyebrow">{purpose ? "This Horse" : "Care Ledger"}</div>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This Horse's Care"}</Link></h1>
+      {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={() => { refetch(); setPassportRead((n) => n + 1); }} />}
       {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
       <ArrivalEntryLink horseId={horseId} />
+      {/* FF-06-R010 (a): the owner side edits the profile details on their own page. A manager's preview isn't the owner
+          side (they edit from the horse's page). A person the server won't let save is told so there. */}
+      {!purpose && OWNER_SIDE.includes(user?.role)
+        && <Link to={`/horses/${encodeURIComponent(horseId)}/edit`} data-testid="owner-profile-edit-link"
+          className="block underline underline-offset-4 min-h-[44px] py-2">Edit Profile</Link>}
       {!purpose && <HorseHelp horseId={horseId} />}
       </header>
 
@@ -356,7 +375,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <TrainingEnrollmentsPanel horseId={horseId} />
       </section>
       {!staffPreview && <TrainingWeekPanel horseId={horseId} user={user} scope={scope} ownerView />}
-      <LifeEventsPanel horseId={horseId} />
+      <div id="life-events"><LifeEventsPanel horseId={horseId} onShown={setLifeShown} /></div>
       {/* care_status banner */}
       <section
         data-testid="owner-care-status"
@@ -364,7 +383,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         data-state={data.care_state?.state}
         className="rounded-lg border border-equine-silver/15 bg-equine-black/40 p-5"
       >
-        <div className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted mb-1">
+        <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted mb-1">
           {statusCopy.label}
         </div>
         <div className="text-[15px] text-equine-silver/90">{statusCopy.message}</div>
@@ -379,7 +398,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
             className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
           >
             <div className="label-eyebrow">{c.label}</div>
-            <div className="text-[13px] text-equine-silver/80 mt-2">{c.message}</div>
+            <div className="text-sm text-equine-silver/80 mt-2">{c.message}</div>
           </div>
         ))}
       </section>
@@ -397,11 +416,13 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <OwnerCareDetails sections={data.visible_sections} />
       <OwnerWellnessPulse horseId={horseId} />
       <OwnerCareRecords horseId={horseId} />
+      {/* FF-41-R003 PR 1: the horse's incidents as the owner side reads them; an incident notice lands here. */}
+      <OwnerIncidentsPanel horseId={horseId} />
       <section id="care-history" aria-labelledby="care-history-title" className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-3">
-        <h2 id="care-history-title" className="font-display text-3xl">Recent care activity</h2>
+        <h2 id="care-history-title" className="font-display text-3xl">Recent Care Activity</h2>
         <p>{data.visible_sections?.identity?.name || "Selected horse"}</p>
         <p className="text-sm text-equine-inkMuted">Recent recorded care milestones. Current care instructions are shown separately above.</p>
-        <CuratedTimeline horseId={horseId} ownerView limit={40}/>
+        <CuratedTimeline horseId={horseId} ownerView limit={40} recordLink={recordLink}/>
       </section>
       <HorseWeek horseId={horseId} />
       </>}
@@ -428,13 +449,14 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <button type="button" onClick={() => {
         refetch();
         setFamilyRefresh(version => version + 1);
+        setPassportRead((n) => n + 1);
       }} disabled={refreshing} className="btn-secondary">{refreshing ? "Refreshing…" : purpose ? `Refresh ${purpose.title.toLowerCase()}` : "Refresh care"}</button>
 
       {(!purpose || purpose.key === "requests") && !data.owner_writes_closed && <button
         type="button"
         onClick={() => setDrawerOpen(true)}
         data-testid="owner-request-ask-button"
-        className="min-h-11 w-full sm:w-auto text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-5 py-2.5 rounded"
+        className="min-h-11 w-full sm:w-auto text-sm tracking-[0.06em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-5 py-2.5 rounded"
       >
         Ask the barn
       </button>}
@@ -447,7 +469,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       />
 
       {/* FF-06-R004: the passport as one projection (hidden unless HLC_FEATURES=passport_projection) */}
-      <div id="passport"><HorsePassportView horseId={horseId} purpose="owner_view" onShown={setPassportShown} /></div>
+      <div id="passport"><HorsePassportView horseId={horseId} purpose="owner_view" reread={passportRead} onShown={setPassportShown} /></div>
 
       {/* G1 WS-E: stall rest and care-plan changes, as the owner may see them */}
       <StallRestPanel horseId={horseId} readOnly />
@@ -522,8 +544,8 @@ function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="min-w-0">
-          <div className="label-eyebrow">Horse passport</div>
-          <div className="text-[13px] text-equine-silver/80 mt-2">
+          <div className="label-eyebrow">Horse Passport</div>
+          <div className="text-sm text-equine-silver/80 mt-2">
             Transfer safe passport contents when ownership changes.
           </div>
         </div>
@@ -531,7 +553,7 @@ function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
           <Link
             to={`/horse-transfers?horse_id=${encodeURIComponent(horseId)}`}
             data-testid="horse-passport-transfer-pending-link"
-            className="min-h-11 inline-flex items-center justify-center text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded"
+            className="min-h-11 inline-flex items-center justify-center text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded"
           >
             Pending
           </Link>
@@ -539,7 +561,7 @@ function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
             type="button"
             onClick={onOpenTransfer}
             data-testid="horse-passport-transfer-start"
-            className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded"
+            className="min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded"
           >
             Start Transfer
           </button>}
@@ -561,6 +583,8 @@ function PassportTransferDrawer({ horseId, onClose }) {
   const editor = useCareEditor({ name: "transfer", subjectId: horseId,
     form: { newOwnerUserId, destinationBarnId, categories: Array.from(categories), createdId: created?.id || null },
     setForm: saved => { setNewOwnerUserId(saved.newOwnerUserId || ""); setDestinationBarnId(saved.destinationBarnId || ""); setCategories(new Set(saved.categories || [])); setCreated(saved.createdId ? { id: saved.createdId } : null); setPreview(null); },
+    // The created transfer's id lives only in this copy, and reopening the drawer to cancel it needs that id.
+    retainOnSuccess: (_result, action) => action === "create",
     label: "Horse passport transfer", onSuccess: async (result, action) => {
       if (action === "cancel") { onClose(); return; }
       setCreated(result);
@@ -626,8 +650,8 @@ function PassportTransferDrawer({ horseId, onClose }) {
       <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="label-eyebrow text-equine-inkMuted">Horse passport</div>
-            <div className="text-[18px] font-serif text-equine-silver mt-1">Ownership transfer</div>
+            <div className="label-eyebrow text-equine-inkMuted">Horse Passport</div>
+            <div className="text-[18px] font-serif text-equine-silver mt-1">Ownership Transfer</div>
           </div>
           <button
             type="button"
@@ -644,27 +668,27 @@ function PassportTransferDrawer({ horseId, onClose }) {
           <CareEditorStatus editor={editor} />
           {created?.id && !preview && <button type="button" className="btn-secondary" disabled={editor.locked} onClick={reloadPreview}>Load current transfer preview</button>}
           <label className="block">
-            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">New owner user ID</span>
+            <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted block mb-1">New owner user ID</span>
             <input
               value={newOwnerUserId}
               onChange={(e) => setNewOwnerUserId(e.target.value)}
               disabled={(Boolean(created)) || editor.busy || editor.pending || editor.locked}
               data-testid="horse-passport-transfer-new-owner"
-              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none disabled:opacity-60"
+              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none disabled:opacity-60"
             />
           </label>
           <label className="block">
-            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">Destination barn ID</span>
+            <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted block mb-1">Destination barn ID</span>
             <input
               value={destinationBarnId}
               onChange={(e) => setDestinationBarnId(e.target.value)}
               disabled={(Boolean(created)) || editor.busy || editor.pending || editor.locked}
               data-testid="horse-passport-transfer-destination-barn"
-              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none disabled:opacity-60"
+              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none disabled:opacity-60"
             />
           </label>
           <div>
-            <div className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted mb-2">Transfer contents</div>
+            <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted mb-2">Transfer contents</div>
             <div className="space-y-2">
               {TRANSFER_SAFE_CATEGORIES.map((category) => (
                 <label
@@ -678,19 +702,19 @@ function PassportTransferDrawer({ horseId, onClose }) {
                     disabled={(Boolean(created)) || editor.busy || editor.pending || editor.locked}
                     data-testid={`horse-passport-transfer-category-${category.value}`}
                   />
-                  <span className="text-[13px] text-equine-silver/85">{category.label}</span>
+                  <span className="text-sm text-equine-silver/85">{category.label}</span>
                 </label>
               ))}
             </div>
           </div>
           <div>
-            <div className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted mb-2">Blocked pending policy</div>
+            <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted mb-2">Blocked pending policy</div>
             <div className="flex flex-wrap gap-2">
               {TRANSFER_BLOCKED_CATEGORIES.map((label) => (
                 <span
                   key={label}
                   data-testid={`horse-passport-transfer-blocked-${label.toLowerCase().replaceAll(" ", "-")}`}
-                  className="text-[11px] border border-equine-silver/10 bg-equine-silver/5 text-equine-inkMuted rounded px-2 py-1"
+                  className="text-sm border border-equine-silver/10 bg-equine-silver/5 text-equine-inkMuted rounded px-2 py-1"
                 >
                   {label}
                 </span>
@@ -702,11 +726,11 @@ function PassportTransferDrawer({ horseId, onClose }) {
               data-testid="horse-passport-transfer-preview"
               className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3"
             >
-              <div className="label-eyebrow mb-2">Export preview</div>
-              <div className="text-[12px] text-equine-inkMuted">
+              <div className="label-eyebrow mb-2">Export Preview</div>
+              <div className="text-sm text-equine-inkMuted">
                 {preview.categories?.length || 0} safe categories ready for new-owner acceptance.
               </div>
-              <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap text-[11px] text-equine-inkMuted">
+              <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap text-sm text-equine-inkMuted">
                 {JSON.stringify(preview, null, 2)}
               </pre>
             </section>
@@ -714,7 +738,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
           {error ? (
             <div
               data-testid="horse-passport-transfer-error"
-              className="text-[12.5px] text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
+              className="text-sm text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
             >
               {error}
             </div>
@@ -727,7 +751,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
               onClick={cancelTransfer}
               disabled={saving || editor.disabled}
               data-testid="horse-passport-transfer-cancel"
-              className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink disabled:opacity-40"
+              className="min-h-11 text-sm tracking-[0.06em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink disabled:opacity-40"
             >
               Cancel Request
             </button>
@@ -737,7 +761,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
             onClick={created ? onClose : createTransfer}
             disabled={saving || editor.disabled}
             data-testid="horse-passport-transfer-submit"
-            className="min-h-11 text-[12px] tracking-[0.18em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
+            className="min-h-11 text-sm tracking-[0.06em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
           >
             {saving ? "Working…" : created ? "Done" : "Create Preview"}
           </button>
@@ -820,8 +844,8 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
       <div onKeyDown={(event) => { if (event.key === "Escape") close(); }} className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="label-eyebrow text-equine-inkMuted">Ask the barn</div>
-            <div className="text-[18px] font-serif text-equine-silver mt-1">New request</div>
+            <div className="label-eyebrow text-equine-inkMuted">Ask the Barn</div>
+            <div className="text-[18px] font-serif text-equine-silver mt-1">New Request</div>
           </div>
           <button
             type="button"
@@ -839,29 +863,29 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
           {submission && <div role="alert" className="text-sm text-equine-clay">The request outcome needs confirmation. Check this saved request; it will not send automatically.</div>}
           <fieldset disabled={saving || locked || Boolean(submission)} className="space-y-3">
           <label className="block">
-            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">Type</span>
+            <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted block mb-1">Type</span>
             <select
               value={type}
               onChange={(e) => setType(e.target.value)}
               data-testid="owner-request-drawer-type"
-              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none"
+              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none"
             >
               {typeOptions.map((r) => (
                 <option key={r.value} value={r.value} data-testid={`owner-request-drawer-type-${r.value}`}>{r.label}</option>
               ))}
             </select>
-            {changeRequestsOn && <span className="text-[11px] text-equine-inkMuted block mt-1" data-testid="owner-request-drawer-change-note">
+            {changeRequestsOn && <span className="text-sm text-equine-inkMuted block mt-1" data-testid="owner-request-drawer-change-note">
               To ask for a care change or a service, use Request a change on this page.</span>}
-            {retired && <span role="alert" className="text-[12px] text-equine-ink block mt-1" data-testid="owner-request-drawer-retired">
+            {retired && <span role="alert" className="text-sm text-equine-ink block mt-1" data-testid="owner-request-drawer-retired">
               {REQUEST_TYPES.find((r) => r.value === chosenType)?.label} is now asked with Request a change, so it isn't sent from here. Choose another type to send this here.</span>}
           </label>
           <label className="block">
-            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">Preferred contact</span>
+            <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted block mb-1">Preferred contact</span>
             <select
               value={contact}
               onChange={(e) => setContact(e.target.value)}
               data-testid="owner-request-drawer-contact"
-              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none"
+              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none"
             >
               {CONTACT_OPTIONS.map((c) => (
                 <option key={c.value} value={c.value} data-testid={`owner-request-drawer-contact-${c.value}`}>{c.label}</option>
@@ -869,22 +893,22 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
             </select>
           </label>
           <label className="block">
-            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">Message</span>
+            <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted block mb-1">Message</span>
             <textarea
               rows={5}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               maxLength={1000}
               data-testid="owner-request-drawer-message"
-              className="w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none resize-y"
+              className="w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none resize-y"
             />
-            <div className="text-[11px] text-equine-inkMuted mt-1">{message.length}/1000</div>
+            <div className="text-sm text-equine-inkMuted mt-1">{message.length}/1000</div>
           </label>
           </fieldset>
           {error ? (
             <div
               data-testid="owner-request-error"
-              className="text-[12.5px] text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
+              className="text-sm text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
             >
               {error}
             </div>
@@ -896,7 +920,7 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
             onClick={close}
             disabled={saving || locked || !recovery.ready}
             data-testid="owner-request-cancel"
-            className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink"
+            className="min-h-11 text-sm tracking-[0.06em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink"
           >
             Cancel
           </button>
@@ -905,7 +929,7 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
             onClick={save}
             disabled={saving || locked || !recovery.ready || retired}
             data-testid="owner-request-submit"
-            className="min-h-11 text-[12px] tracking-[0.18em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
+            className="min-h-11 text-sm tracking-[0.06em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
           >
             {saving ? "Working…" : submission ? "Check saved request" : "Send"}
           </button>
@@ -1019,7 +1043,7 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
       <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
     </div>}
     <section aria-labelledby={listTitleId} data-testid="owner-change-request-list" className="rounded-lg border border-equine-hairline bg-equine-card p-4">
-      <Heading id={listTitleId} className="label-eyebrow mb-3">Change requests</Heading>
+      <Heading id={listTitleId} className="label-eyebrow mb-3">Change Requests</Heading>
       <p className="text-sm text-equine-inkMuted mb-3" data-testid="owner-change-request-list-note">
         {{ lessee: "Care changes and services you asked for with Request a change.",
           owner: "Care changes, services and visibility changes asked for with Request a change." }[listOf]

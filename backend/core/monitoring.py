@@ -81,17 +81,41 @@ def _redact_mapping(value: Any) -> Any:
 # A message send's frames (FF-31-R002) hold the message itself (subject, body, recipients), its sender and any
 # database error, whose text can name a host; its error logs carry the stack, so they drop their variables too, and,
 # since they run in the request's scope, its request body (_NO_BODY_LOGGERS).
+# Private input recovery (#1888, the fresh reviews of 21ec116f and 4cb684ee, finding 2 each): its frames hold decrypted
+# drafts (a held care-plan save's owner copy, reviewed version and readers among them) and the recovery keyring. Its
+# file routes (routes.recovery_custody_operations) hold a draft's decrypted file and manifest (the fresh review of
+# d12c6616, finding 1). The modules that read a draft's attachments for an official record (an invoice's, a document's,
+# a provider's) hold the draft's unwrapped key and the file's decrypted manifest (the fresh review of ee51e740, B1).
+# The in-app AI assistant (FD-2026-12-18-01, step 1c): its frames hold the question, the open chat's earlier turns, the
+# provider's answer and the client that holds its key; the provider's SDK (anthropic) and the HTTP library it runs on
+# hold the same request and its headers. That library is httpx2 and httpcore2, which "httpx" and "httpcore" do not
+# cover (a name matches itself or its own submodules only), and h11, which both HTTP/1.1 connections run on and whose
+# frames hold the request as it is written out, its key header and body included. Sentry is set to collect no frame variables
+# (include_local_variables=False, below) and _drop_record_content removes any an event still carries; these names are a
+# layer under both, should either change.
 _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_leads", "routes.public_leads",
+                      "core.attio_barns",
                       "httpx", "httpcore", "core.rider_health", "routes.rider_health",
-                      "core.provider_messaging", "core.communication_commands")
+                      "core.provider_messaging", "core.communication_commands",
+                      "core.input_recovery", "core.recovery_custody", "core.recovery_custody_operations",
+                      "routes.input_recovery", "core.recovery_care_editors", "core.recovery_disposition",
+                      "core.recovery_attachments", "routes.recovery_custody_operations",
+                      "core.invoice_attachments", "core.document_editor_commands", "core.provider_editor_commands",
+                      "httpx2", "httpcore2", "h11", "anthropic", "core.assistant", "routes.assistant_chat")
 # Requests whose body or working data can carry rider-health readings: no request body and no frame variables are
 # sent for them, from any module. The account export carries the person's readings in its working data.
 # A share link's token is a working bearer token (FF-31-R006): the route's frames hold it as a variable, so they
 # send none, like the paths above.
+# A private-draft request's frames, FastAPI's included, hold its draft, its parsed body, an open's key or a draft's
+# decrypted file (#1888).
 # The website's lead form (FF-45-R004) carries a visitor's name, contact details and message, and loading the form
 # retries held leads, so both of its routes are here.
-_NO_DATA_PATHS = ("/api/rider-health", "/api/account/export", "/api/shared-horse-document",
-                  "/api/public/leads", "/api/public/lead-form")
+# The AI assistant's chat (step 1c): its body is the person's question and the open chat's earlier turns; a reported
+# answer's (step 1d, /api/assistant/chat/reports) is the conversation and the answer. Staff read those reports at
+# /api/admin/assistant, whose frames hold them.
+_NO_DATA_PATHS = ("/api/rider-health", "/api/account/export", "/api/shared-horse-document", "/api/recovery-drafts",
+                  "/api/account/private-export", "/api/account/private-closure-export", "/api/recovery-files",
+                  "/api/public/leads", "/api/public/lead-form", "/api/assistant/chat", "/api/admin/assistant")
 
 
 _PRIVATE_OAUTH_PATHS = ("/api/calendar-import/", "/api/calendar-sync/google/", "/api/auth/google/")

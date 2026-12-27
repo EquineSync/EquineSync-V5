@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { prepareTaskCompletions } from "../lib/writeQueue";
 import { api } from "../lib/api";
 import { withMergedHorses } from "../lib/ownerNeeded";
 import {
@@ -235,6 +236,7 @@ export default function Today() {
       // Both are read before either is kept, so tasks are never shown against another read's horses.
       const map = {};
       horseRows.forEach((h) => { map[h.id] = h; });
+      prepareTaskCompletions(Object.values(day.groups || {}).flat());
       setData(day);
       setPulseOn(day?.manager_pulse_enabled === true);
       setHorses(map);
@@ -422,7 +424,7 @@ export default function Today() {
       ids.filter(id => !turnoutIds.has(id)).forEach(id => applyOptimistic(id, "completed"));
       toast.success(`${ids.length} completions ${instructionReviews.unchecked ? UNCHECKED_MANY : "saved for synchronization"}`, { duration: 2200 });
       setSelected(new Set()); setBulkMode(false);
-    } catch { if (current()) toast.error("The selected completions could not be saved. Your selection is still here."); }
+    } catch (failure) { if (current()) toast.error(failure?.partialQueueSave ? failure.message : "The selected completions could not be saved. Your selection is still here."); }
     finally { ids.forEach(id => submissions.current.delete(id)); }
   };
 
@@ -471,7 +473,7 @@ export default function Today() {
     <div data-testid="today-page" className="pb-24 lg:pb-12 max-w-4xl mx-auto">
       <PageHeader
         eyebrow="Today"
-        title="Operational Pulse"
+        title="Today's Tasks"
         subtitle="One clean stream of what the barn needs, ordered by urgency. Swipe right to complete, left to skip, or enter bulk mode."
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
@@ -487,7 +489,7 @@ export default function Today() {
         <Link to="/medications" className="btn-secondary min-h-[44px] inline-flex items-center">Medications</Link>
         <Link to="/turnout" className="btn-secondary min-h-[44px] inline-flex items-center">Turnout &amp; bring-in</Link>
         {/* FF-21-R007: the barn's care notice set-up, for the leads GET /care/notice-configuration answers. */}
-        {lead && <Link to="/care/notices" className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="today-care-notices-link">Care notices</Link>}
+        {lead && <Link to="/care/notices" className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="today-care-notices-link">Care Notices</Link>}
       </nav>
       <OperationalResources user={scope.user} barnId={scope.barnId} locked={scope.locked} />
       <DayPlanCard />
@@ -499,12 +501,12 @@ export default function Today() {
           <button
             data-testid="filter-chip-all"
             onClick={() => setFilter(null)}
-            className={`shrink-0 px-4 py-2.5 min-h-[40px] rounded-full text-[12px] tracking-wide transition-colors border ${
-              !filter ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
+            className={`shrink-0 px-4 py-2.5 min-h-[40px] rounded-full text-sm tracking-wide transition-colors border ${
+              !filter ? "bg-equine-chosen text-white border-equine-chosen" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
             }`}
           >
             {/* FF-01-R006 (R006-1b): no count before the first answer, so never "All 0" for a day that was not read. */}
-            {grouped ? <>All <span className="ml-1 opacity-70">{totalActionable}</span></> : "All: Unavailable"}
+            {grouped ? <>All <span className="ml-1">{totalActionable}</span></> : "All: Unavailable"}
           </button>
           {categoriesPresent.map((cat) => {
             const m = CATEGORY_META[cat] || CATEGORY_META.custom;
@@ -514,8 +516,8 @@ export default function Today() {
                 key={cat}
                 data-testid={`filter-chip-${cat}`}
                 onClick={() => setFilter(filter === cat ? null : cat)}
-                className={`shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[40px] rounded-full text-[12px] tracking-wide transition-colors border ${
-                  filter === cat ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
+                className={`shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[40px] rounded-full text-sm tracking-wide transition-colors border ${
+                  filter === cat ? "bg-equine-chosen text-white border-equine-chosen" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -527,7 +529,7 @@ export default function Today() {
             <button
               data-testid="bulk-mode-toggle"
               onClick={() => { setBulkMode((v) => !v); setSelected(new Set()); }}
-              className={`shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[40px] rounded-full text-[12px] tracking-wide border transition-colors ${
+              className={`shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[40px] rounded-full text-sm tracking-wide border transition-colors ${
                 bulkMode ? "bg-equine-lavender text-equine-navy border-equine-lilac" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
               }`}
             >
@@ -565,7 +567,7 @@ export default function Today() {
               was; Today's refreshes read it no more. The card itself draws only for barn management. It reads again on
               its own when the window regains focus, and when Care below acknowledges a miss (careVersion). */}
           {pulseOn && (
-            <WidgetBoundary name="ManagerPulse" what="Manager pulse" testid="manager-pulse-boundary">
+            <WidgetBoundary name="ManagerPulse" what="Manager Pulse" testid="manager-pulse-boundary">
               <ManagerPulse className="mb-6" timezone={data?.timezone} careVersion={careVersion} />
             </WidgetBoundary>
           )}
@@ -585,7 +587,7 @@ export default function Today() {
       )}
 
       {loading && !data && !readFailed ? (
-        <div className="grid place-items-center py-24 text-equine-inkMuted text-[13px]">
+        <div className="grid place-items-center py-24 text-equine-inkMuted text-sm">
           Composing today…
         </div>
       ) : !data && readFailed === "signedOut" ? (
@@ -613,13 +615,15 @@ export default function Today() {
               onFeedReviewChange={reportFeedReview}
               instructionReviews={instructionReviews.byHorse}
               reassign={reassign}
+              timezone={data?.timezone}
+              localDate={data?.local_date}
             />
           ))}
           {!totalActionable && (
             <Empty>
               <Sparkles className="w-7 h-7 text-equine-lilac mx-auto mb-2.5" />
-              <div className="text-[14px] text-equine-ink mb-1">All caught up.</div>
-              <div className="text-[12.5px] text-equine-inkMuted">Every horse, every task — handled.</div>
+              <div className="text-[15px] text-equine-ink mb-1">All caught up.</div>
+              <div className="text-sm text-equine-inkMuted">Every horse, every task — handled.</div>
             </Empty>
           )}
         </WidgetBoundary>
@@ -629,13 +633,16 @@ export default function Today() {
       {bulkMode && selected.size > 0 && (
         <div
           data-testid="bulk-action-bar"
-          className="fixed left-1/2 -translate-x-1/2 bottom-5 z-30 bg-equine-navy text-white shadow-2xl rounded-full pl-5 pr-2 py-2 flex items-center gap-3 animate-fade-in"
+          className="pointer-events-none fixed inset-x-0 bottom-[calc(5rem_+_env(safe-area-inset-bottom))] lg:bottom-5 z-30 flex justify-center px-4"
         >
-          <span className="text-[13px]">{selected.size} selected</span>
-          {selectedFeedHeld && <span className="text-[12px]">Review selected feed instructions first.</span>}
+          {/* Centred by the row, not a transform, which the fade would replace while it runs; below lg it sits above the
+              shell's mobile navigation. */}
+          <div className="pointer-events-auto bg-equine-chosen text-white shadow-2xl rounded-full pl-5 pr-2 py-2 flex items-center gap-3 animate-fade-in">
+          <span className="text-sm">{selected.size} selected</span>
+          {selectedFeedHeld && <span className="text-sm">Review selected feed instructions first.</span>}
           <button
             onClick={() => setSelected(new Set())}
-            className="text-[12px] text-white/70 hover:text-white px-2"
+            className="text-sm text-white underline underline-offset-2 px-2"
           >
             Clear
           </button>
@@ -647,6 +654,7 @@ export default function Today() {
           >
             <Check className="w-4 h-4 mr-1.5" strokeWidth={2.5} /> Complete all
           </Button>
+          </div>
         </div>
       )}
     </div>

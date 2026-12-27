@@ -186,7 +186,7 @@ const BARN_SERVICES = [
 const PROFILES = {
   rider: {
     eyebrow: "Rider Home",
-    title: "Your riding day",
+    title: "Your Riding Day",
     subtitle: "Lessons, goals, trainer notes, and requests stay centered on your progress.",
     cards: [
       ["Next Lesson", "Trainer, horse, arena, and preparation notes.", CalendarDays],
@@ -197,7 +197,7 @@ const PROFILES = {
   },
   guardian: {
     eyebrow: "Rider Overview",
-    title: "Family riding hub",
+    title: "Family Riding Hub",
     subtitle: "Minor rider progress, schedule, documents, billing, and approvals in one place.",
     cards: [
       ["Next Lesson", "Rider, trainer, horse, time, and location.", CalendarDays],
@@ -208,14 +208,14 @@ const PROFILES = {
   },
   owner: {
     eyebrow: "My Horse",
-    title: "Horse-first owner portal",
+    title: "Horse-First Owner Portal",
     subtitle: "Daily care status, updates, requests, health, training, and documents start here.",
     cards: [
       ["Horse Status Today", "Feed, water, turnout, stall care, medications, and exceptions.", Heart],
       ["Recent Updates", "Care notes, trainer updates, and approved media.", MessageSquare],
       ["Upcoming Care", "Vet, farrier, dental, vaccines, and bodywork.", CalendarDays],
     ],
-    primary: { to: "/owner-portal", label: "Open owner portal" },
+    primary: { to: "/owner-portal", label: "Open Owner Portal" },
   },
   trainer: {
     eyebrow: "Trainer Home",
@@ -498,19 +498,19 @@ function StaffHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="staff-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Staff Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-inkMuted text-[13px] py-10">Loading staff intake...</div>
+            <div className="text-equine-inkMuted text-sm py-10">Loading staff intake...</div>
           ) : err ? (
-            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
+            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-sm">{err}</div>
           ) : (
             <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
@@ -564,7 +564,7 @@ function StaffHome({ user }) {
                         type="button"
                         onClick={() => toggleCareArea(value)}
                         data-testid={`staff-care-area-${value}`}
-                        className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
+                        className={`px-3 py-2 rounded-xl border text-sm transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
                             : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
@@ -646,11 +646,11 @@ function StaffHome({ user }) {
             ["Safety / Training", "Training and safety needs captured here are setup context only.", FileText],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`staff-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
+              <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -742,19 +742,19 @@ function ManagerHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="manager-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Manager Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-inkMuted text-[13px] py-10">Loading manager intake...</div>
+            <div className="text-equine-inkMuted text-sm py-10">Loading manager intake...</div>
           ) : err ? (
-            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
+            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-sm">{err}</div>
           ) : (
             <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
@@ -794,7 +794,7 @@ function ManagerHome({ user }) {
                         type="button"
                         onClick={() => toggleFocus(value)}
                         data-testid={`manager-focus-${value}`}
-                        className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
+                        className={`px-3 py-2 rounded-xl border text-sm transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
                             : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
@@ -910,11 +910,11 @@ function ManagerHome({ user }) {
             ["Messages", "Use Messages or support channels for setup questions.", FileText],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`manager-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
+              <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -1015,10 +1015,10 @@ function TrainerHome({ user }) {
   const isPendingReview = roleStatus === "pending_review";
   const isRejected = roleStatus === "rejected";
   const reviewTitle = isRejected
-    ? "Trainer review needs attention"
+    ? "Trainer Review Needs Attention"
     : isPendingReview
-    ? "Trainer profile under review"
-    : "Trainer profile active";
+    ? "Trainer Profile Under Review"
+    : "Trainer Profile Active";
   const reviewBody = isRejected
     ? "Your trainer account is not approved for expanded workspace access yet. Contact support before adding new assignments."
     : isPendingReview
@@ -1044,14 +1044,14 @@ function TrainerHome({ user }) {
       </header>
 
       <div className="grid lg:grid-cols-[minmax(0,1.2fr)_minmax(320px,0.8fr)] gap-5">
-        <section className="lg:col-span-2 rounded-2xl bg-brand-slate border border-brand-lilac/25 p-5" data-testid="trainer-review-posture">
+        <section className="lg:col-span-2 rounded-2xl bg-equine-menu border border-equine-hairline p-5" data-testid="trainer-review-posture">
           <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
             <div>
-              <div className="label-eyebrow text-brand-lavender">Your trainer account</div>
-              <h2 className="font-display text-3xl text-white mt-1">{reviewTitle}</h2>
-              <p className="mt-2 max-w-3xl text-[13.5px] leading-relaxed text-brand-mist/80">{reviewBody}</p>
+              <div className="label-eyebrow">Your Trainer Account</div>
+              <h2 className="font-display text-3xl text-equine-ink mt-1">{reviewTitle}</h2>
+              <p className="mt-2 max-w-3xl text-[15px] leading-relaxed text-equine-ink">{reviewBody}</p>
             </div>
-            <div className="rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 px-4 py-3 text-[11px] uppercase tracking-[0.22em] text-brand-lavender">
+            <div className="rounded-xl border border-equine-hairline bg-equine-menuPanel px-4 py-3 text-sm uppercase tracking-[0.06em] text-equine-ink">
               {roleStatus || "active"}
             </div>
           </div>
@@ -1066,7 +1066,7 @@ function TrainerHome({ user }) {
             ["Riders", counts.riders || 0],
           ].map(([label, value]) => (
             <div key={label} className="rounded-2xl bg-equine-card border border-equine-hairline p-4">
-              <div className="text-[10.5px] tracking-[0.2em] uppercase text-equine-inkMuted">{label}</div>
+              <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted">{label}</div>
               <div className="mt-2 font-display text-3xl text-equine-ivory">{value}</div>
             </div>
           ))}
@@ -1075,19 +1075,19 @@ function TrainerHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="trainer-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Trainer Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-inkMuted text-[13px] py-10">Loading trainer intake...</div>
+            <div className="text-equine-inkMuted text-sm py-10">Loading trainer intake...</div>
           ) : err ? (
-            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
+            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-sm">{err}</div>
           ) : (
             <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
@@ -1141,7 +1141,7 @@ function TrainerHome({ user }) {
                         type="button"
                         onClick={() => toggleListValue("disciplines", name)}
                         data-testid={`trainer-discipline-${name.toLowerCase().replace(/[^a-z]+/g, "-")}`}
-                        className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
+                        className={`px-3 py-2 rounded-xl border text-sm transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
                             : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
@@ -1165,7 +1165,7 @@ function TrainerHome({ user }) {
                         type="button"
                         onClick={() => toggleListValue("rider_levels_supported", value)}
                         data-testid={`trainer-rider-level-${value}`}
-                        className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
+                        className={`px-3 py-2 rounded-xl border text-sm transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
                             : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
@@ -1293,11 +1293,11 @@ function TrainerHome({ user }) {
             ],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`trainer-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
-                <Icon className="w-5 h-5 text-brand-lilac" strokeWidth={1.5} />
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
+                <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
+              <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -1390,19 +1390,19 @@ function BarnOwnerHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="barn-owner-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Founder Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-inkMuted text-[13px] py-10">Loading facility founder intake...</div>
+            <div className="text-equine-inkMuted text-sm py-10">Loading facility founder intake...</div>
           ) : err ? (
-            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
+            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-sm">{err}</div>
           ) : (
             <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
@@ -1521,7 +1521,7 @@ function BarnOwnerHome({ user }) {
                         type="button"
                         onClick={() => toggleService(name)}
                         data-testid={`barn-owner-service-${name.toLowerCase().replace(/[^a-z]+/g, "-")}`}
-                        className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
+                        className={`px-3 py-2 rounded-xl border text-sm transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
                             : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
@@ -1579,11 +1579,11 @@ function BarnOwnerHome({ user }) {
             ["Support", "Use Messages or support channels for founder setup questions.", MessageSquare],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`barn-owner-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
+              <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -1666,19 +1666,19 @@ function OwnerHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="owner-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Owner Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-inkMuted text-[13px] py-10">Loading owner intake...</div>
+            <div className="text-equine-inkMuted text-sm py-10">Loading owner intake...</div>
           ) : err ? (
-            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
+            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-sm">{err}</div>
           ) : (
             <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
@@ -1807,20 +1807,20 @@ function OwnerHome({ user }) {
 
         <aside className="space-y-5">
           <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="owner-panel-my-horse">
-            <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+            <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
               <Heart className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
             </div>
             <h2 className="font-display text-2xl text-equine-ivory">My Horse</h2>
-            <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">
+            <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">
               {profile.primary_horse_name || "Add your primary horse name to personalize this space."}
             </p>
             {facilityLinked ? (
               <Link to="/owner-portal" className="btn-secondary mt-4 inline-flex items-center gap-2" data-testid="owner-open-owner-portal">
                 <HorseshoeIcon className="w-4 h-4" />
-                Open owner portal
+                Open Owner Portal
               </Link>
             ) : (
-              <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[12.5px] text-equine-inkMuted" data-testid="owner-facility-pending">
+              <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-sm text-equine-inkMuted" data-testid="owner-facility-pending">
                 Facility connection is pending. Setup can continue without an active facility.
               </div>
             )}
@@ -1834,11 +1834,11 @@ function OwnerHome({ user }) {
             ["Messages", "Use Messages for approved conversations.", MessageSquare],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`owner-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
+              <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -1927,19 +1927,19 @@ function RiderHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="rider-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Rider Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-inkMuted text-[13px] py-10">Loading rider profile...</div>
+            <div className="text-equine-inkMuted text-sm py-10">Loading rider profile...</div>
           ) : err ? (
-            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
+            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-sm">{err}</div>
           ) : (
             <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
@@ -1979,7 +1979,7 @@ function RiderHome({ user }) {
                         type="button"
                         onClick={() => toggleDiscipline(name)}
                         data-testid={`rider-discipline-${name.toLowerCase().replace(/[^a-z]+/g, "-")}`}
-                        className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
+                        className={`px-3 py-2 rounded-xl border text-sm transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
                             : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
@@ -2045,7 +2045,7 @@ function RiderHome({ user }) {
                 className="btn-primary inline-flex items-center gap-2"
               >
                 <Sparkles className="w-4 h-4" />
-                {saving ? "Saving..." : "Save rider profile"}
+                {saving ? "Saving..." : "Save Rider Profile"}
               </button>
             </fieldset>
           )}
@@ -2061,11 +2061,11 @@ function RiderHome({ user }) {
             ["Documents", "Waivers, policies, and signed forms will appear here after approved document workflows are connected.", FileText],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`rider-panel-${title.toLowerCase()}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
+              <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -2158,19 +2158,19 @@ function GuardianHome({ user }) {
         <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="guardian-intake-shell">
           <div className="flex items-start justify-between gap-4 mb-5">
             <div>
-              <div className="label-eyebrow">Profile completion</div>
+              <div className="label-eyebrow">Profile Completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Guardian Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-inkMuted text-[13px] py-10">Loading guardian intake...</div>
+            <div className="text-equine-inkMuted text-sm py-10">Loading guardian intake...</div>
           ) : err ? (
-            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
+            <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-sm">{err}</div>
           ) : (
             <fieldset className="space-y-5" disabled={saving || Boolean(editor.pendingSave) || editor.locked}>
               <div className="grid md:grid-cols-2 gap-4">
@@ -2249,7 +2249,7 @@ function GuardianHome({ user }) {
                         type="button"
                         onClick={() => toggleInterest(name)}
                         data-testid={`guardian-interest-${name.toLowerCase().replace(/[^a-z]+/g, "-")}`}
-                        className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
+                        className={`px-3 py-2 rounded-xl border text-sm transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
                             : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
@@ -2318,7 +2318,7 @@ function GuardianHome({ user }) {
                 />
               </label>
 
-              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 text-[13px] text-equine-inkMuted leading-relaxed" data-testid="guardian-consent-status">
+              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 text-sm text-equine-inkMuted leading-relaxed" data-testid="guardian-consent-status">
                 Consent status: <span className="font-medium text-equine-ink">pending formal consent</span>. This intake does not replace signed waivers, legal guardian approval, or barn participation requirements.
               </div>
 
@@ -2347,11 +2347,11 @@ function GuardianHome({ user }) {
             ["Emergency Info", profile.emergency_contact_name || "Add emergency contact details in the intake form.", ShieldCheck],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`guardian-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
+              <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -2398,11 +2398,11 @@ export default function RoleIntake({ forcedProfile }) {
             key={title}
             className="rounded-2xl bg-equine-card border border-equine-hairline p-5"
           >
-            <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+            <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
               <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
             </div>
             <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-            <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">
+            <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">
               {body}
             </p>
           </section>

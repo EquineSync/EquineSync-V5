@@ -28,7 +28,7 @@ const ROLE_LABELS = { admin: "Barn admin", barn_owner: "Barn owner", barn_manage
 // Founder 14d: where nothing reliable was recorded, say so in these words rather than guess from today's staff. The
 // server sends attribution null for such a row (and no attribution at all with the switch off: then nothing is said).
 function RecordedBy({ by }) {
-  const cls = "text-[12.5px] text-equine-inkMuted mt-1";
+  const cls = "text-sm text-equine-inkMuted mt-1";
   if (!by || typeof by !== "object") return <p className={cls} data-testid="owner-care-recorded-by-unknown">Author not recorded</p>;
   const parts = [by.name || "Individual recorder unknown", ROLE_LABELS[by.role], by.org, by.recorded_at && fmtDate(by.recorded_at)].filter(Boolean);
   return <p className={cls} data-testid="owner-care-recorded-by">Recorded by: {parts.join(" · ")}</p>;
@@ -54,12 +54,13 @@ function Rows({ record, fields, collections }) {
   const entries = Object.entries(fields).filter(([key]) => present(record?.[key]));
   return entries.length ? <dl className="space-y-3">{entries.map(([key, label]) => <div key={key} className="grid gap-1 sm:grid-cols-[180px_1fr] text-sm"><dt className="text-equine-inkMuted">{label}</dt><dd className="min-w-0 break-words"><Value value={record[key]} collection={collections?.[key]} /></dd></div>)}</dl> : <p className="text-sm text-equine-inkMuted">No care details are available in this section.</p>;
 }
-function Section({ name, children }) {
-  return <section className="rounded-lg border border-equine-hairline bg-equine-card p-5 space-y-3" data-testid={`owner-care-detail-${name}`}><h3 className="font-display text-2xl">{TITLES[name] || name}</h3>{children}</section>;
+function Section({ name, children, id }) {
+  return <section id={id} className="rounded-lg border border-equine-hairline bg-equine-card p-5 space-y-3" data-testid={`owner-care-detail-${name}`}><h3 className="font-display text-2xl">{TITLES[name] || name}</h3>{children}</section>;
 }
 export function OwnerCareSection({ name, sections }) {
   if (!sections || typeof sections !== "object") return <p role="status">Care details are not available. Ask the barn to review the current instructions.</p>;
-  if (name === "health") return <Section name="Health"><Rows record={sections.health} fields={{ medications: "Recorded medications", vet_records_recent: "Recent veterinary records", injuries_active: "Active injuries", wellness_latest: "Latest wellness record", allergies_legacy: "Allergies" }}
+  // FF-06-R003: the history's vet entries open here (#care-health).
+  if (name === "health") return <Section name="Health" id="care-health"><Rows record={sections.health} fields={{ medications: "Recorded medications", vet_records_recent: "Recent veterinary records", injuries_active: "Active injuries", wellness_latest: "Latest wellness record", allergies_legacy: "Allergies" }}
     collections={CLINICAL_STORES} /></Section>;
   if (!Object.prototype.hasOwnProperty.call(FIELDS, name)) return null;
   return <Section name={name}><Rows record={name === "identity" ? sections[name] : sections[name]?.structured} fields={FIELDS[name]} />
@@ -69,7 +70,7 @@ export function OwnerCareSection({ name, sections }) {
 export default function OwnerCareDetails({ sections }) {
   if (!sections || typeof sections !== "object") return <p role="status">Care details are not available. Ask the barn to review the current instructions.</p>;
   return <section className="space-y-4" aria-labelledby="owner-care-details-title" data-testid="owner-care-details">
-    <div><h2 id="owner-care-details-title" className="font-display text-3xl">Current care instructions</h2><p className="text-sm text-equine-inkMuted mt-1">Care completion is recorded separately. To request a change, use Ask the barn.</p></div>
+    <div><h2 id="owner-care-details-title" className="font-display text-3xl">Current Care Instructions</h2><p className="text-sm text-equine-inkMuted mt-1">Care completion is recorded separately. To request a change, use Ask the barn.</p></div>
     {Object.keys(FIELDS).map(name => <OwnerCareSection key={name} name={name} sections={sections} />)}
     <Section name="Equipment"><Value value={sections.equipment} /></Section>
     <OwnerCareSection name="health" sections={sections} />

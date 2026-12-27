@@ -263,7 +263,17 @@ def test_the_s3_store_reads_size_and_type_and_reports_a_missing_object():
     store = S3CompatibleStorage.__new__(S3CompatibleStorage)
     store.bucket = "b"
     store._client = Client({"ContentLength": 2048, "ContentType": "application/pdf"})
-    assert asyncio.run(store.stat("k")) == {"exists": True, "size": 2048, "content_type": "application/pdf", "etag": None}
+    assert asyncio.run(store.stat("k")) == {"exists": True, "size": 2048, "content_type": "application/pdf", "etag": None,
+                                           "version_id": None, "last_modified": None}
+    # FF-31-R002 PR C (B34): the object's identity too, so a scan verdict is bound to the exact bytes scanned: the
+    # version where the store keeps versions, and when the object was written.
+    from datetime import datetime, timezone
+    written = datetime(2026, 12, 18, 3, 0, tzinfo=timezone.utc)
+    store._client = Client({"ContentLength": 2048, "ContentType": "application/pdf", "ETag": '"e-1"',
+                            "VersionId": "v-1", "LastModified": written})
+    assert asyncio.run(store.stat("k")) == {"exists": True, "size": 2048, "content_type": "application/pdf",
+                                           "etag": '"e-1"', "version_id": "v-1",
+                                           "last_modified": "2026-12-18T03:00:00+00:00"}
     for code in ("404", "NoSuchKey", "NotFound"):
         store._client = Client(ClientError({"Error": {"Code": code}}, "HeadObject"))
         assert asyncio.run(store.stat("k")) == {"exists": False}

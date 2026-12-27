@@ -342,9 +342,10 @@ describe("a read that closes a form with typed text in it says so", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
-  // The words join the notice already there (a step's, here in ink) and turn it to the warning colour; they are said
-  // once, and the next step's own notice takes their place, even though that step raises the version again.
-  test("the words join the notice there, once, and the next step's notice takes their place", async () => {
+  // What was said of a step goes once a read shows the case has moved on from it, so the words stand alone, in the
+  // warning colour (they join a step's own notice below); they are said once, and the next step's own notice takes
+  // their place, even though that step raises the version again.
+  test("the words take the place of what was said of an earlier step, once, and the next step's notice takes theirs", async () => {
     const WITH_EVIDENCE = caseRow({ ...RECEIVED, version: 4, evidence: [{ by: "prov-1", party: "respondent", note: "Visit log", links: [], at: "2026-12-04T09:00:00Z" }] });
     await openCase();
     open("evidence");
@@ -356,7 +357,7 @@ describe("a read that closes a form with typed text in it says so", () => {
     open("response");
     fill("dispute-response-dsp-1-text", "Typed words");
     readList(higher(WITH_EVIDENCE));
-    await waitFor(() => expect(notice().textContent).toBe(`Evidence added. ${CLOSED("response")}`));
+    await waitFor(() => expect(notice().textContent).toBe(CLOSED("response")));
     expect(notice()).toHaveClass("text-equine-clay");
     api.post.mockResolvedValueOnce({ data: caseRow({ ...WITH_EVIDENCE, status: "under_review", version: 6 }) });
     fireEvent.click(screen.getByTestId("dispute-review-dsp-1"));

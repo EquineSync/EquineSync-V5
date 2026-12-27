@@ -54,10 +54,10 @@ def test_rf4_role_navigation_does_not_expose_generic_feature_shells():
 
 
 @pytest.mark.parametrize("path,old,new", [
-    ("frontend/src/lib/roleNavigation.js", '"AI Drafts"', '"AI Assistant"'),
+    ("frontend/src/lib/roleNavigation.js", '"AI Assistant"', '"AI Drafts"'),
     ("frontend/src/lib/roleNavigation.js", 'export const GUARDIAN_NAVIGATION = [',
-     'export const GUARDIAN_NAVIGATION = [item("/ai-automation", "AI Drafts", "sparkles"),'),
-    ("frontend/src/lib/roleNavigation.js", 'item("/ai-automation", "AI Drafts", "sparkles"),', ""),
+     'export const GUARDIAN_NAVIGATION = [item("/ai-automation", "AI Assistant", "sparkles"),'),
+    ("frontend/src/lib/roleNavigation.js", 'item("/ai-automation", "AI Assistant", "sparkles"),', ""),
     ("frontend/src/App.js", 'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student"]',
      'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student", "parent"]'),
     ("frontend/src/App.js", 'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student"]',
@@ -99,7 +99,7 @@ def test_rf4_truth_labels_manifest_delivery_signature_and_mobile_readiness():
     assert "push-preview metadata" in group_messaging
     assert "without sending external push notifications" in group_messaging
     assert "logged locally" in group_messaging
-    assert "Log locally" in group_messaging
+    assert "Log Locally" in group_messaging
     assert "Local communication log" in group_messaging
     assert 'delivery_status": "preview_only"' in backlog
 
@@ -110,7 +110,7 @@ def test_rf4_truth_labels_manifest_delivery_signature_and_mobile_readiness():
     assert "Record acknowledgement" in forms_signatures
 
     assert "Credentials and native app tokens are intentionally not stored here" in integrations
-    assert "Record connected" in integrations
+    assert "Record Connected" in integrations
 
     assert "Limited field-recovery queue shape" in mobile_readiness
     assert "Stall-card identification" in mobile_readiness

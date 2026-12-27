@@ -231,14 +231,14 @@ test("the heading over the four tiles names the four things they count", async (
 
 // The lead (28 Nov 2026): "Let the heading wrap; that is better than a short heading that is not true." A test here has
 // no layout, so this holds only the two classes the wrap rests on: the shared eyebrow keeps its text on one line
-// (whitespace-nowrap), so this heading's own words carry whitespace-normal, and the "Open Today" link beside them
+// (whitespace-nowrap), so this heading's own words carry whitespace-normal, and the "Open Today's Tasks" link beside them
 // keeps its width (shrink-0) so the words wrap, not the link. The widths themselves are checked by eye.
-test("the heading's words may wrap and the Open Today link beside them keeps its width", async () => {
+test("the heading's words may wrap and the Open Today's Tasks link beside them keeps its width", async () => {
   await show();
   const heading = screen.getByText("Today · Feed, Medications, Lessons, Stall Rest");
   expect(heading).toHaveClass("whitespace-normal");
   const row = heading.closest(".section-eyebrow");
-  const link = within(row).getByRole("link", { name: /Open Today/ });
+  const link = within(row).getByRole("link", { name: "Open Today's Tasks" });
   expect(link).toHaveAttribute("href", "/today");
   expect(link).toHaveClass("shrink-0");
 });

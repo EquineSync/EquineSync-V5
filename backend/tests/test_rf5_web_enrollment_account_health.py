@@ -67,7 +67,7 @@ def test_rf5_declares_required_enrollment_paths_without_public_phase_labels():
 
     assert "private land" in enrollment_paths
     assert "family and informal care" in enrollment_paths
-    assert "Setup details" in enrollment_page
+    assert "Setup Details" in enrollment_page
     assert "Depth continues in" not in enrollment_page
     assert "deferredPhase" not in enrollment_page
     assert "deferredPhase" not in enrollment_paths
@@ -103,9 +103,9 @@ def test_rf5_keeps_staff_invite_first_while_riders_and_guardians_enroll_publicly
     assert "facility_or_provider_contact" in signup
     assert 'data-testid="signup-step-limited-trial"' in signup
     assert 'data-testid="signup-finish-limited-trial"' in signup
-    assert "Continue with limited access" in signup
+    assert "Continue With Limited Access" in signup
     limited_branch = signup.split("enrollmentContext?.limitedAccess &&", 1)[1].split("{stepIdx === 2 && !enrollmentContext?.limitedAccess", 1)[0]
-    assert "14-day free trial" not in limited_branch
+    assert "14-day free trial" not in limited_branch.lower()
 
 
 def test_rf5_signup_preselects_and_displays_enrollment_context():
@@ -128,7 +128,7 @@ def test_rf5_records_leasee_invite_caveat_without_public_path():
 
     assert "LEASEE_INVITE_RULE" in enrollment_paths
     assert "horse owner or the horse's assigned trainer" in enrollment_paths
-    assert "Leasee access" in enrollment_page
+    assert "Leasee Access" in enrollment_page
     assert "not opened as a public enrollment path" in enrollment_page
 
 
@@ -144,7 +144,9 @@ def test_rf5_signup_backend_contract_carries_only_the_decided_fields():
     later decided the required fields per path, so the body carries
     country/state, consent, and the enrollment path, and FD-2026-09-09-30
     added the profile type that fixes the role and the path. The route
-    enforces both through core/signup_requirements.py. Nothing else was added."""
+    enforces both through core/signup_requirements.py. #1587 added the Terms
+    of Service and Privacy Policy versions the form showed, which the receipt
+    records. Nothing else was added."""
     auth = _read("backend/routes/auth.py")
 
     assert "class MarketplaceSignupBody(BaseModel)" in auth
@@ -152,8 +154,8 @@ def test_rf5_signup_backend_contract_carries_only_the_decided_fields():
     body = auth.split("class MarketplaceSignupBody(BaseModel)", 1)[1].split("\nclass ", 1)[0].split("\ndef ", 1)[0]
     declared = re.findall(r"^    ([a-z_]+): ", body, flags=re.M)
     assert declared == ["email", "password", "full_name", "role", "phone", "location", "tier", "profile",
-                        "birthdate", "country", "state", "accept_terms", "accept_privacy", "enrollment_path",
-                        "profile_type"]
+                        "birthdate", "country", "state", "accept_terms", "accept_privacy", "terms_version",
+                        "privacy_version", "enrollment_path", "profile_type"]
     assert "signup_rules.validate_marketplace_signup(" in auth
     assert "role, body.model_dump(), body.profile, profile_type=ptype.id if ptype else None)" in auth
 

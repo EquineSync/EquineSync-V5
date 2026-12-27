@@ -125,13 +125,18 @@ async def inventory(db, *, limit=500, after=None):
             "remaining_controls": ["all-device branch disposition", "shared-source ownership", "backup/key retirement evidence"]}
 
 
-async def rewrap_batch(db, *, apply=False, limit=500, after=None):
+KEY_RETIREMENT_REQUIRES = "Full current-row inventory plus retained backup restore evidence"
+
+
+async def rewrap_batch(db, *, apply=False, limit=500, after=None, begin=None):
     """CAS rewrap preserves per-draft key and encrypted content; never retires keys.
 
 No lifecycle eligibility or plaintext authorization is gained by rotation.
 The compare-and-swap includes state/revision/old envelope, so a concurrent
 writer, discard or rotation wins without being overwritten. Applied changes
 carry their content-free operational receipt on the same atomic row update.
+``begin`` (G7: the action runner's ``attempt.begin``) is awaited once, just
+before the first row write; everything before it only reads.
 """
     from core import input_recovery as recovery, retention
     active, keys, policy = recovery.configuration()
@@ -158,6 +163,9 @@ carry their content-free operational receipt on the same atomic row update.
         if not apply:
             counts["would_rewrap"] += 1
             continue
+        if begin is not None:
+            await begin()
+            begin = None
         wrapped = recovery._wrap(key, row, active, keys[active])
         receipt = {"from_key_id": old.get("key_id"), "to_key_id": active, "at": recovery.now(), "policy_id": policy}
         changed = await db.private_input_recovery.update_one(
@@ -166,4 +174,4 @@ carry their content-free operational receipt on the same atomic row update.
         counts["rewrapped" if changed.matched_count == 1 else "changed_during_rotation"] += 1
     return {"mode": "apply" if apply else "dry_run", "counts": dict(counts), "truncated": len(rows) > limit,
             "next_after": rows[limit-1]["draft_id"] if len(rows) > limit else None,
-            "keys_retired": 0, "key_retirement_requires": "Full current-row inventory plus retained backup restore evidence"}
+            "keys_retired": 0, "key_retirement_requires": KEY_RETIREMENT_REQUIRES}

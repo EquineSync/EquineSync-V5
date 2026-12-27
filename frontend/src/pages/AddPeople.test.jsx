@@ -59,7 +59,7 @@ test("a pending invitation can be sent again or withdrawn; an accepted one canno
 });
 
 // Reliability R1 (13 Nov 2026): an address that has had its invitation mail for today says when it can be sent again
-// (the server's instant, shown in the person's own zone) and holds Send again until then; one whose time has passed doesn't.
+// (the server's instant, shown in the person's own zone) and holds Send Again until then; one whose time has passed doesn't.
 test("a pending invitation at its daily mail limit says when it can be sent again", async () => {
   mockUser = { id: "m1", role: "barn_manager", barn_id:"barn" };
   const later = new Date(Date.now() + 2 * 3600 * 1000).toISOString(), earlier = new Date(Date.now() - 60 * 1000).toISOString();
@@ -217,13 +217,13 @@ test("a pending invitation whose send really failed says Not delivered; a saved 
     { id: "a1", email: "c@example.com", role: "horse_owner", status: "accepted", created_at: "2026-11-15T10:00:00Z", sends: [{ status: "error" }] },
   ] }));
   render(<MemoryRouter><AddPeople /></MemoryRouter>);
-  expect(await screen.findByTestId("add-people-not-delivered-f1")).toHaveTextContent("Not delivered. Check the email address, then use Send again.");
+  expect(await screen.findByTestId("add-people-not-delivered-f1")).toHaveTextContent("Not delivered. Check the email address, then use Send Again.");
   expect(screen.queryByTestId("add-people-not-delivered-s1")).not.toBeInTheDocument();
   expect(screen.queryByTestId("add-people-not-delivered-a1")).not.toBeInTheDocument();
 });
 
 test("an older read of the list that answers last never brings back a row a newer read removed", async () => {
-  // The read a few seconds after Send again (lib/inviteSends) is not awaited, so a withdrawal can come while it is out.
+  // The read a few seconds after Send Again (lib/inviteSends) is not awaited, so a withdrawal can come while it is out.
   mockUser = { id: "m1", role: "barn_manager", barn_id: "barn" };
   const pending = { id: "w1", email: "a@example.com", role: "horse_owner", status: "pending", created_at: "2026-11-15T10:00:00Z" };
   let releaseLate;
@@ -241,10 +241,10 @@ test("an older read of the list that answers last never brings back a row a newe
   await waitFor(() => expect(releaseLate).toBeDefined(), { timeout: 7000 });   // read 3, SETTLE_MS later
   await waitFor(() => expect(screen.getByTestId("add-people-revoke-w1")).toBeEnabled());
   await userEvent.click(screen.getByTestId("add-people-revoke-w1"));          // read 4: withdrawn
-  await waitFor(() => expect(screen.getByTestId("add-people-invite-w1")).toHaveTextContent("revoked"));
+  await waitFor(() => expect(screen.getByTestId("add-people-invite-w1")).toHaveTextContent("withdrawn"));
   releaseLate();
   await new Promise(r => setTimeout(r, 20));
-  expect(screen.getByTestId("add-people-invite-w1")).toHaveTextContent("revoked");
+  expect(screen.getByTestId("add-people-invite-w1")).toHaveTextContent("withdrawn");
   expect(screen.queryByTestId("add-people-revoke-w1")).not.toBeInTheDocument();
   window.confirm.mockRestore();
 }, 15000);

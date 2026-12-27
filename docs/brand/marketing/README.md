@@ -91,9 +91,9 @@ Everything stays inside a safe line 0.25 in from the edge; the builder refuses a
 whose logo crosses it (the horse is 0.36 in tall).
 
 **The backs are placeholders.** They read `[Name]`, `[Title]`, `[Phone]`,
-`[Email]` and the web address, with a dashed box where a QR code goes. The
-founder has not yet given the card text or the address the QR code should
-point to, so no card is ready to print.
+`[Email]` and the web address, with the QR code to www.equine-sync.com
+(`scripts/brand_qr.py`). The card text stays out of this public repository,
+so these cards are templates, not print files.
 
 `print/print-colours.json` has **draft** print values for every core, accent and
 extended colour. Both are converted from sRGB:

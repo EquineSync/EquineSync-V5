@@ -1,9 +1,10 @@
 """Launch-safe starter reset.
 
 This module intentionally does not create starter users, horses, invoices, medical
-records, schedules, or other customer-visible records. The guarded `/api/seed`
-route uses this only when explicitly enabled outside production, and the result
-is an empty workspace that sends users through onboarding.
+records, schedules, or other customer-visible records. Only startup uses it
+(`core/lifespan.py`): outside production, when `ALLOW_AUTO_SEED` is on and there
+are no users yet. The result is an empty workspace that sends users through
+onboarding.
 """
 from __future__ import annotations
 

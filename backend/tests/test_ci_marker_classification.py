@@ -52,7 +52,7 @@ def test_explicit_live_module_selector_is_honored():
     selectors = _selectors()
 
     assert is_live_nodeid(
-        "backend/tests/test_admin_routes.py::test_seed_disabled_by_default_returns_404",
+        "backend/tests/test_permissions_wiring.py::test_admin_access_only_message",
         selectors,
     )
 

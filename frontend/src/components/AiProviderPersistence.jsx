@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
 export function AiPersistenceDisclosure() {
-  return <p className="text-[13px] text-equine-inkMuted leading-relaxed mb-4">
+  return <p className="text-sm text-equine-inkMuted leading-relaxed mb-4">
     New AI requests ask OpenAI not to store the response for later API retrieval.
     Provider abuse-monitoring retention may still apply. Temporary provider PDF
     files are tracked separately. Your private EquineSync drafts and source files
@@ -73,7 +73,7 @@ export default function AiProviderPersistence({ job, onUpdated }) {
   };
 
   const visibleCheck = pending || ["cleanup_pending", "cleanup_in_progress", "in_use", "upload_outcome_unknown"].includes(status);
-  return <section className="mb-4 rounded-lg border border-equine-cloud p-3 text-[12.5px]" aria-label="Provider persistence and cleanup">
+  return <section className="mb-4 rounded-lg border border-equine-cloud p-3 text-sm" aria-label="Provider persistence and cleanup">
     {job.provider_persistence_policy !== "responses-store-false-v1" && <p>Response storage policy was not recorded for this earlier job.</p>}
     <p>{messages[status] || "Provider cleanup status is unavailable. No deletion is confirmed."}</p>
     {cleanup.attempt_count > 0 && <p>Cleanup attempts: {cleanup.attempt_count} of {cleanup.attempt_limit}.</p>}

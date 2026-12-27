@@ -7,9 +7,11 @@ import { TrainerTackCard } from "../components/TackRecommendationsCard";
 import { StaffSuppliesCard } from "../components/RecurringSuppliesCard";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ArrivalEntryLink } from "./HorseStays";
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { offersProfileEdit } from "./HorseProfileEdit";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useParams, useSearchParams, Link } from "react-router-dom";
 import useHashLanding from "../hooks/useHashLanding";
+import { staffRecordLink } from "../lib/historyRecordLinks";
 import { api, fmtDate, money, activeBarn } from "../lib/api";
 import { Card, StatusPill } from "../components/Primitives";
 import BackLink from "../components/BackLink";
@@ -40,11 +42,11 @@ import HorseVisitPrepPanel, { mayAnswerVisitPrep } from "../components/HorseVisi
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import RiderRideEntriesPanel from "../components/RiderRideEntriesPanel";
-import MedicationOrderEntry from "../components/MedicationOrderEntry";
+import MedicationOrderEntry, { withOrder } from "../components/MedicationOrderEntry";
 import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "../components/ClinicalCorrection";
 import { RowCorrectionRequests, StaffCorrectionRequestsProvider } from "../components/ClinicalCorrectionRequests";
 
-const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
+const TAB_SLUGS = { "Care Ledger": "care", "Leasee Access": "leasee", "Ledger Access": "ledger" };
 const tabSlug = (t) => TAB_SLUGS[t] || t.toLowerCase();
 const BASE_TABS = ["Overview", "Care Ledger", "Timeline", "Feed", "Training", "Health", "Injuries", "Medications", "Wellness", "Billing", "Owner"];
 
@@ -59,6 +61,8 @@ function HorseProfileBody({id,user}) {
   const scope = useOperationalContext(() => setHorse(null));
   const {capture,requestConfig}=scope;
   const canManage = ["admin", "barn_manager", "trainer"].includes(user?.role);
+  // B12: ordinary owner updates are also a Barn Owner's within the active barn; the other manage tabs are not.
+  const canUpdateOwners = ROLE_GROUPS.ownerUpdates.includes(user?.role);
   // G1 A13: identity records (passport, corrections, reconciliation) are managed by barn management (barn:manage).
   const canManageIdentity = ["admin", "barn_owner", "barn_manager"].includes(user?.role);
   // A trainer asks the owner (founder C83), and has the tab only while the server offers it (identity_authority).
@@ -75,7 +79,7 @@ function HorseProfileBody({id,user}) {
     return () => { live = false; };
   }, [id, user?.role, requestConfig, trainerAttempt]);
   const canAskIdentity = canManageIdentity || trainerAsks;
-  const TABS = [...BASE_TABS, ...(canAskIdentity ? ["Identity"] : []), ...(canManage ? ["Updates", "Leasee access", "Ledger access", "Relationships"] : [])];
+  const TABS = [...BASE_TABS, ...(canAskIdentity ? ["Identity"] : []), ...(canUpdateOwners ? ["Updates"] : []), ...(canManage ? ["Leasee Access", "Ledger Access", "Relationships"] : [])];
   const [horse, setHorse] = useState(null);
   const [unavailable, setUnavailable] = useState(false);  // the horse itself is refused (403/404): say so safely
   const [loadFailed, setLoadFailed] = useState(false);  // any other failure: say so, offer to try again
@@ -90,6 +94,7 @@ function HorseProfileBody({id,user}) {
   const [failedLists, setFailedLists] = useState({});
   const retry = () => setAttempt((n) => n + 1);  // reads only: a retry never repeats a write
   const [tab, setTab] = useState("Overview");
+  const [lifeShown, setLifeShown] = useState(false);   // FF-06-R003: the life events panel shows, so the history may open it
   const [publicationRevision, setPublicationRevision] = useState(0);
   // FF-06-R009: the tab is part of the address, replaced in place so Back still returns to where the page was opened from.
   // The address chooses the tab (the effect below), so a navigation the draft guard holds back changes nothing.
@@ -110,7 +115,11 @@ function HorseProfileBody({id,user}) {
   }, [sharing, shareTarget]);
   const shareLanded = Boolean(sharing) && shareLandedFor === sharing;
   const shareOpened = Boolean(sharing) && shareOpenedFor === sharing;
-  useHashLanding(tab === "Ledger access" && (Boolean(shareTarget) || shareLanded), ["share-passport"]);
+  useHashLanding(tab === "Ledger Access" && (Boolean(shareTarget) || shareLanded), ["share-passport"]);
+  useHashLanding(lifeShown, ["life-events"]);
+  // FF-06-R003 (Q8): a history entry opens where this page shows its record to this reader (lib/historyRecordLinks).
+  const recordLink = useCallback((ev) => staffRecordLink(ev, { horseId: id, lifeShown, manages: canManageIdentity }),
+    [id, lifeShown, canManageIdentity]);
   const chooseTab = (t) => {
     const next = new URLSearchParams(query);
     if (t === "Overview") next.delete("tab"); else next.set("tab", tabSlug(t));
@@ -195,13 +204,18 @@ function HorseProfileBody({id,user}) {
               {/* Founder C66 (b): management sees that this horse still needs an owner. */}
               {seesOwnerNeeded(user) && ownerNeeded(horse)
                 && <span data-testid="horse-owner-needed-pill"><StatusPill tone="warning">owner needed</StatusPill></span>}
-              {/* FF-18-R009: where the horse is lives on the facility board. */}
+              {/* FF-18-R009: where the horse is lives on the Barn Board. */}
               {ROLE_GROUPS.locationBoard.includes(user?.role)
-                ? <Link to="/barn-locations" data-testid="horse-location-link" title="Open the facility board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>
+                ? <Link to="/barn-locations" data-testid="horse-location-link" title="Open the Barn Board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>
                 : <StatusPill tone="neutral">{horse.stall}</StatusPill>}
               {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">Behavior: {String(f).replace(/_/g, " ")}</StatusPill>)}
             </div>
             <div className="mt-3"><ArrivalEntryLink horseId={horse.id || id} /></div>
+            {/* FF-06-R010 (a): the profile details are edited on their own page, offered by the server's own answer. */}
+            {offersProfileEdit(user, horse) && <div className="mt-2">
+              <Link to={`/horses/${encodeURIComponent(horse.id || id)}/edit`} data-testid="horse-profile-edit-link"
+                className="text-equine-deepIce underline underline-offset-4 text-sm">Edit Profile</Link>
+            </div>}
           </div>
         </Card>
 
@@ -227,12 +241,12 @@ function HorseProfileBody({id,user}) {
 
       {horse.id === id && <ContextualAssistantAvailability lane="horse_intelligence" user={user} horseId={id} />}
 
-      {horse.id === id && <div className="mb-6"><LifeEventsPanel horseId={id} /></div>}
+      {horse.id === id && <div className="mb-6" id="life-events"><LifeEventsPanel horseId={id} onShown={setLifeShown} /></div>}
 
       {/* Admin and barn managers may always share a horse at their barn; a trainer only the horses assigned to them,
-          which the Ledger access tab's own Share Passport button knows (core/horse_ledger_grants.grantor_role). */}
+          which the Ledger Access tab's own Share Passport button knows (core/horse_ledger_grants.grantor_role). */}
       {["admin", "barn_manager"].includes(user?.role) && <div className="mb-3">
-        <Link to={`/horses/${encodeURIComponent(id)}?tab=ledger#share-passport`} className="inline-flex items-center min-h-11 underline text-equine-lilac"
+        <Link to={`/horses/${encodeURIComponent(id)}?tab=ledger#share-passport`} className="inline-flex items-center min-h-11 underline text-equine-deepIce"
           data-testid="horse-share-passport-link">Share Passport</Link>
       </div>}
 
@@ -248,7 +262,7 @@ function HorseProfileBody({id,user}) {
                 ref={tab === t ? chosenTab : undefined}
                 onClick={() => chooseTab(t)}
                 data-testid={`tab-${t.toLowerCase()}`}
-                className={`shrink-0 px-4 py-3 rounded-lg text-[13px] tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-inkMuted hover:bg-equine-soft hover:text-equine-ivory"}`}
+                className={`shrink-0 px-4 py-3 rounded-lg text-sm tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-inkMuted hover:bg-equine-soft hover:text-equine-ivory"}`}
               >{t}</button>
             ))}
           </div>
@@ -260,14 +274,14 @@ function HorseProfileBody({id,user}) {
 
       {tabRefused && (
         <Card hover={false} className="mb-4 flex items-center gap-3 flex-wrap" data-testid="horse-tab-unavailable">
-          <div role="status" className="text-[13px] text-equine-inkMuted">That part of this horse's page isn't available to you.</div>
+          <div role="status" className="text-sm text-equine-inkMuted">That part of this horse's page isn't available to you.</div>
           <button type="button" className="btn-secondary min-h-[44px]" onClick={() => chooseTab("Overview")}
             data-testid="horse-tab-unavailable-overview">Show the overview</button>
         </Card>
       )}
       {tabFailed && (
         <Card hover={false} className="mb-4 flex items-center gap-3 flex-wrap" data-testid="horse-tab-failed">
-          <div role="alert" className="text-[13px] text-equine-inkMuted">That part of this horse's page couldn't be loaded.</div>
+          <div role="alert" className="text-sm text-equine-inkMuted">That part of this horse's page couldn't be loaded.</div>
           <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setTrainerAttempt((n) => n + 1)}
             data-testid="horse-tab-failed-retry">Try again</button>
         </Card>
@@ -288,20 +302,20 @@ function HorseProfileBody({id,user}) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* G1 WS-E (ES-FEAT-CARE-007): stall rest with reason, restrictions and review date */}
           <StallRestPanel key={id} horseId={id} canManage={can(user, "stall_rest:manage")} className="md:col-span-2" />
-          <Card><h3 className="font-display text-2xl mb-3">Feed Plan</h3><p className="text-equine-silver/80 text-[14px] leading-relaxed">{horse.feed_plan}</p></Card>
+          <Card><h3 className="font-display text-2xl mb-3">Feed Plan</h3><p className="text-equine-silver/80 text-[15px] leading-relaxed">{horse.feed_plan}</p></Card>
           <Card><h3 className="font-display text-2xl mb-3">Recent Wellness</h3>
             <ListBody items={wellness?.slice(0, 3)} failed={failedLists.wellness} onRetry={retry} render={(w) => (
-              <div className="py-2 hairline flex justify-between text-[14px]"><span>{fmtDate(w.created_at)}</span><StatusPill tone={w.status === "normal" ? "success" : w.status === "watch" ? "warning" : "critical"}>{w.status}</StatusPill></div>
+              <div className="py-2 hairline flex justify-between text-[15px]"><span>{fmtDate(w.created_at)}</span><StatusPill tone={w.status === "normal" ? "success" : w.status === "watch" ? "warning" : "critical"}>{w.status}</StatusPill></div>
             )} />
           </Card>
         </div>
       )}
       {/* C54 quick entry: offered only where the server says this person may order for this horse. */}
       {tab === "Medications" && <MedicationOrderEntry key={id} horseId={horse.id || id} requestConfig={requestConfig}
-        onCreated={(order) => setMeds((m) => [order, ...(m || [])])} />}
+        onCreated={(order) => setMeds((m) => withOrder(m, order))} />}
       {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={[m.dosage, m.frequency, m.route].filter(Boolean).join(" · ")} right={m.prescribing_vet} />} />}
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
-      {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
+      {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} recordLink={recordLink} /></Card>}
       {/* FF-06-R008-A: each entry's label and history, and Correct or Mark where the server allows it. */}
       {tab === "Health" && <StaffCorrectionRequestsProvider><List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => isRemoved(v) ? <Row title={REMOVED_LINE} /> : <Row title={<>{v.title}<CorrectionLabel row={v} /></>} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)}>
         <CorrectionHistory row={v} fields={VET_FIELDS} />
@@ -329,21 +343,21 @@ function HorseProfileBody({id,user}) {
         {user?.id && <TrainingProgramOwnerUpdates horseId={id} refreshVersion={publicationRevision} silentInitialRefusal />}
         <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />
       </>}
-      {tab === "Feed" && <><HorseFeedPanel key={id} horseId={id} canManage={canManage} />
+      {tab === "Feed" && <><HorseFeedPanel key={id} horseId={id} canManage={canManage || user?.role === "barn_owner"} />
         <CarePreparationsPanel key={`prep-${id}`} horseId={id} role={user?.role} merged={horse.lifecycle_state === "merged" || Boolean(horse.merged)} /></>}
-      {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
+      {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-deepIce underline underline-offset-2">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p>
         {["admin", "barn_manager"].includes(user?.role) && (
-          <Link to={`/horse-transfers?horse_id=${encodeURIComponent(id)}`} className="inline-block mt-3 text-equine-lilac underline min-h-[44px] py-2"
+          <Link to={`/horse-transfers?horse_id=${encodeURIComponent(id)}`} className="inline-block mt-3 text-equine-deepIce underline min-h-[44px] py-2"
             data-testid="horse-transfers-link">Transfers for this horse</Link>
         )}</Card>
         {!canAskIdentity && <HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
       {tab === "Identity" && canAskIdentity && <><HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />{canManageIdentity && <HorseIdentityPanel key={id} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
-      {tab === "Updates" && canManage && <HorseOwnerUpdates key={id} horseId={id} />}
-      {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
+      {tab === "Updates" && canUpdateOwners && <HorseOwnerUpdates key={id} horseId={id} />}
+      {tab === "Leasee Access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
         <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
-      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} shareOpened={shareOpened} onShareTarget={setShareTarget} /></Card>}
+      {tab === "Ledger Access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} shareOpened={shareOpened} onShareTarget={setShareTarget} /></Card>}
       {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} showUnavailable /></Card>}
     </div>
   );
@@ -352,7 +366,7 @@ function HorseProfileBody({id,user}) {
 const Mini = ({ label, value, accent, small }) => (
   <div>
     <div className="label-eyebrow">{label}</div>
-    <div className={`mt-2 ${small ? "text-[14px] text-equine-silver" : "font-display text-3xl text-equine-ivory"} ${accent === "sage" ? "text-equine-sage" : ""}`}>{value}</div>
+    <div className={`mt-2 ${small ? "text-[15px] text-equine-silver" : "font-display text-3xl text-equine-ivory"} ${accent === "sage" ? "text-equine-ink" : ""}`}>{value}</div>
   </div>
 );
 
@@ -360,10 +374,10 @@ const Row = ({ title, sub, right, children }) => (
   <div className="py-4 hairline">
     <div className="flex items-center justify-between gap-4">
       <div className="flex-1 min-w-0">
-        <div className="text-equine-ivory text-[14.5px]">{title}</div>
-        <div className="text-equine-inkMuted text-[12.5px] mt-0.5 truncate">{sub}</div>
+        <div className="text-equine-ivory text-[15px]">{title}</div>
+        <div className="text-equine-inkMuted text-sm mt-0.5 truncate">{sub}</div>
       </div>
-      <div className="text-equine-silver/80 text-[13px]">{right}</div>
+      <div className="text-equine-silver/80 text-sm">{right}</div>
     </div>
     {children}
   </div>

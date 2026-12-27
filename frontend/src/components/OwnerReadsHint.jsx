@@ -53,10 +53,10 @@ export default function OwnerReadsHint({ horseId = null }) {
     return () => { live = false; };
   }, [horseId, user?.id, barnId]);
   return (
-    <span className="block text-[11px] text-equine-inkMuted mt-1" data-testid="owner-reads-hint">
+    <span className="block text-sm text-equine-inkMuted mt-1" data-testid="owner-reads-hint">
       The horse's owner can read this.
       {canWriteStaffNote && (
-        <> <a href={`/horses/${encodeURIComponent(horseId)}?tab=care#staff-notes`} className="underline text-equine-lilac"
+        <> <a href={`/horses/${encodeURIComponent(horseId)}?tab=care#staff-notes`} className="underline text-equine-deepIce"
               onClick={(event) => {
                 // A leave that could not seal private input stays here and says so (the dialog shows it when one is open).
                 openStaffNotes(event)?.catch?.((failure) => toast.error(failure?.message || "Could not leave this page."));

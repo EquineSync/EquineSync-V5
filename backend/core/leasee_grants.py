@@ -158,18 +158,22 @@ MINOR_OWNER_NAMED = "A minor can't be a horse's owner on their own. Set their gu
 
 async def may_write_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     """The check for an owner's write: ``is_owner_of``, but never a known minor acting alone, or a minor owner's verified
-    guardian. Reads keep ``is_owner_of``: a minor may read. Who is refused is ``known_minor``."""
+    guardian, or the guardian of an adult owner whose link was kept past 18 (_acts_as_guardian). Reads keep
+    ``is_owner_of``: a minor may read. Who is refused is ``known_minor``."""
     barn_id = horse.get("barn_id") or ""
     if is_owner_of(user, horse) and not await known_minor(db, user["id"], barn_id):
         return True
     return await _acts_as_guardian(db, user, horse, barn_id)
 
 
-async def _acts_as_guardian(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+async def _acts_as_guardian(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str, *,
+                            adults: bool = True) -> bool:
     """A verified guardian of a known minor owner, who acts for them (founder C104), unless they're a known minor too: a
-    link doesn't check its guardian's age, and a minor never acts as an owner (C103). Someone of unknown age may be an adult."""
+    link doesn't check its guardian's age, and a minor never acts as an owner (C103). Someone of unknown age may be an
+    adult. With ``adults`` (the default), also the guardian of an adult owner whose link was kept past 18 (guardian access
+    doesn't end at 18: the owner, 21 Dec 2026; the lead on #1672, 7907057020); the adult acts for themselves too."""
     from core import care_item_instructions as cii
-    return await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True) \
+    return await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True, adults=adults) \
         and not await a_minor_guardian(db, user.get("id"), barn_id)
 
 
@@ -193,10 +197,12 @@ async def refuse_a_minor(db, user: Dict[str, Any], barn_id: Optional[str]) -> No
 
 
 async def stands_for_owner(db, user: Dict[str, Any], owner_id: Optional[str], barn_id: Optional[str]) -> bool:
-    """This person acts for that owner, who may not own the horse yet: an adult for themselves, a guardian for a minor."""
+    """This person acts for that owner, who may not own the horse yet: an adult for themselves, a guardian for a minor.
+    An adult's guardian doesn't accept a transfer for them: the lead keeps today's answer until a product answer (#1672,
+    7907057020), though they read the transfer (routes/horse_transfers._guards_the_horse)."""
     if user.get("id") == owner_id:
         return not await known_minor(db, user["id"], barn_id or "")
-    return await _acts_as_guardian(db, user, {"owner_id": owner_id}, barn_id or "")
+    return await _acts_as_guardian(db, user, {"owner_id": owner_id}, barn_id or "", adults=False)
 
 
 async def names_a_minor(db, owner_id: str, barn_id: Optional[str]) -> bool:
@@ -234,7 +240,8 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
       unchanged); on an owner record only its own people
       (``RECORD_PEOPLE_FIELDS``), never a paying-account link (founder C27,
       2 Nov 2026: "Owners only"); and a guardian only through a link that also
-      grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, and only for a known minor.
+      grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, and only for a known minor or
+      an adult owner whose link was kept past 18 (#1672, 7907057020).
     """
     from core import care_item_instructions as cii
     uid = user.get("id")
@@ -331,17 +338,74 @@ async def _still_live(db, student_profile_id: Optional[str]) -> bool:
 RECORD_PEOPLE_FIELDS = ("user_id", "owner_user_id", "linked_user_id", "user_ids")
 
 
+def record_people(record: Dict[str, Any], *, require_valid=False) -> set:
+    """The owner's own account links; billing contacts and guardians are separate."""
+    people = set()
+    for field in RECORD_PEOPLE_FIELDS:
+        value = record.get(field)
+        if require_valid and value is not None:
+            expected = list if field == "user_ids" else str
+            if not isinstance(value, expected):
+                return set()
+        values = value if isinstance(value, list) else [value]
+        if require_valid and value not in (None, "") and any(not isinstance(v, str) or not v for v in values):
+            return set()
+        people.update(v for v in values if isinstance(v, str) and v)
+    return people
+
+
 async def people_behind(db, owner_ids: List[Any]) -> List[str]:
     """The people these owner ids mean, for telling them: an owner record is its own people, never a payer or account
     linked to it (founder B7-5), and an id with no account behind it reaches nobody."""
     people = {i for i in owner_ids if isinstance(i, str) and i}
     for record in await db.owners.find({"id": {"$in": sorted(people)}}, {"_id": 0, "id": 1, **{f: 1 for f in RECORD_PEOPLE_FIELDS}}).to_list(50):
         people.discard(record.get("id"))
-        for field in RECORD_PEOPLE_FIELDS:
-            value = record.get(field)
-            people.update(v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v)
+        people.update(record_people(record))
     rows = await db.users.find({"id": {"$in": sorted(people)}}, {"_id": 0, "id": 1}).to_list(200)
     return sorted(r["id"] for r in rows)
+
+
+async def people_named_here(db, owner_ids: List[Any], barn_id: Optional[str]) -> List[str]:
+    """#1888 (owner-record recipients): the people a horse's owner ids name in its barn, as every reader of an owner
+    update reads them (the preview, the publication, the lists, the single read, each email and the digest). An id that
+    is an owner record is the people linked to it now (``RECORD_PEOPLE_FIELDS``) who have an account, never the
+    record's own id, and only for a record of ``barn_id``: a record of another barn, or of none, names no one here.
+    Any other id is that person, as before."""
+    named = {i for i in owner_ids if isinstance(i, str) and i}
+    if not named:
+        return []
+    behind: set = set()
+    records = await db.owners.find({"id": {"$in": sorted(named)}},
+                                   {"_id": 0, "id": 1, "barn_id": 1, **{f: 1 for f in RECORD_PEOPLE_FIELDS}}).to_list(None)
+    for record in records:
+        named.discard(record.get("id"))
+        if not barn_id or record.get("barn_id") != barn_id:
+            continue
+        for field in RECORD_PEOPLE_FIELDS:
+            value = record.get(field)
+            behind.update(v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v)
+    if behind:
+        rows = await db.users.find({"id": {"$in": sorted(behind)}}, {"_id": 0, "id": 1}).to_list(None)
+        named.update(r["id"] for r in rows)
+    return sorted(named)
+
+
+async def owner_record_horse_clauses(db, uid: Optional[str], barn_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """#1888: horse query clauses for the owner records linked to ``uid`` now (``people_named_here`` read the other
+    way), on every owner field, each matching only a horse of the record's own barn; ``barn_id`` narrows them to one.
+    Every linked record is read (#1888 item 4: a record past any count is still theirs), before any caller's limit."""
+    if not isinstance(uid, str) or not uid:
+        return []
+    query: Dict[str, Any] = {"$or": [{f: uid} for f in RECORD_PEOPLE_FIELDS]}
+    if barn_id is not None:
+        query["barn_id"] = barn_id
+    by_barn: Dict[str, set] = {}
+    for record in await db.owners.find(query, {"_id": 0, "id": 1, "barn_id": 1}).to_list(None):
+        rid, barn = record.get("id"), record.get("barn_id")
+        if isinstance(rid, str) and rid and isinstance(barn, str) and barn:
+            by_barn.setdefault(barn, set()).add(rid)
+    return [{"barn_id": barn, field: {"$in": sorted(ids)}} for barn, ids in sorted(by_barn.items())
+            for field in OWNER_FIELDS + OWNER_LIST_FIELDS]
 
 
 async def _on_owner_record(db, uid: str, horse: Dict[str, Any]) -> bool:
@@ -383,12 +447,14 @@ async def owner_writes_closed(db, user: Dict[str, Any], horse: Dict[str, Any]) -
         or (on_record and not guards and await known_minor(db, user.get("id"), barn_id))
 
 
-async def asks_from_an_owner_record(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+async def asks_from_an_owner_record(db, user: Dict[str, Any], horse: Dict[str, Any], *,
+                                    refuse_a_minor: bool = True) -> bool:
     """For a request gate that reads the horse's own fields: an adult on an owner record owns it too (FF-07-R001). A minor
-    there is refused here, with the reason, so an editor refuses before it claims a receipt (C103)."""
+    there is refused here, with the reason, so an editor refuses before it claims a receipt (C103). ``refuse_a_minor``
+    False only answers whether they are on one."""
     if not await _on_owner_record(db, user.get("id"), horse):
         return False
-    if await known_minor(db, user.get("id"), horse.get("barn_id") or ""):
+    if refuse_a_minor and await known_minor(db, user.get("id"), horse.get("barn_id") or ""):
         raise HTTPException(403, MINOR_OWNER_MESSAGE)
     return True
 
@@ -563,6 +629,24 @@ def effective_status(grant: Dict[str, Any], now: Optional[datetime] = None) -> s
         if ends and ends <= (now or now_utc()):
             return STATUS_EXPIRED
     return status
+
+
+async def lease_stood(db, uid: str, horse_id: str, moment: datetime) -> bool:
+    """Whether the person had a lease on the horse at ``moment``, whatever their role is. This says whose the horse was
+    and gives no access (provider_lessee_reads.is_active_lessee decides that). One revoked at ``moment`` or later
+    counts, because deleting an account ends its leases, but not one that was held for the horse's new owner to
+    review (core/transfer_grant_review.py) until it was revoked."""
+    for lease in await db[COLLECTION].find(
+            {"horse_id": horse_id, "grant_type": GRANT_TYPE, "grantee_user_id": uid}, {"_id": 0}).to_list(None):
+        ends, revoked = parse_iso(lease.get("ends_at")), parse_iso(lease.get("revoked_at"))
+        if ends and ends <= moment:
+            continue
+        status = lease.get("status")
+        if status in (STATUS_ACTIVE, STATUS_EXPIRED) or (
+                status == STATUS_REVOKED and lease.get("activated_at") and revoked and revoked >= moment
+                and not lease.get("held_at")):
+            return True
+    return False
 
 
 def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -1033,8 +1117,9 @@ async def leased_horse_ids(db, user: Dict[str, Any], now: Optional[datetime] = N
     uid = user.get("id")
     if not uid or not is_lessee_role(user):
         return []
-    # Most accounts lease nothing: only a horse that lists them sends us to the leases.
-    horses = await db.horses.find({HORSE_FIELD: uid}, {"_id": 0, "id": 1, "barn_id": 1}).to_list(500)
+    # Most accounts lease nothing: only a horse that lists them sends us to the leases. Every such horse and lease is
+    # read (#1888 item 4: one past any count is still theirs), before any caller's limit.
+    horses = await db.horses.find({HORSE_FIELD: uid}, {"_id": 0, "id": 1, "barn_id": 1}).to_list(None)
     if not horses:
         return []
     # The same account rule as is_active_lessee: a suspended or ended account reads nothing.
@@ -1051,16 +1136,33 @@ def lessee_ids_clause(horse_ids: List[str]) -> Dict[str, Any]:
     return {"id": {"$in": list(horse_ids)}}
 
 
-async def active_lessee_ids(db, horse: Dict[str, Any], now: Optional[datetime] = None) -> List[str]:
+async def active_lessee_ids(db, horse: Dict[str, Any], now: Optional[datetime] = None, *,
+                            as_of: Optional[datetime] = None) -> List[str]:
     """The lessees of this horse right now, by the same rule as
-    ``leased_horse_ids`` (FF-07-R004): the grantor-side list shows no lapsed lease."""
+    ``leased_horse_ids`` (FF-07-R004): the grantor-side list shows no lapsed lease.
+
+    With ``as_of`` (FF-11-R005, an owner update's publication time, read a moment after it), a lease is judged at that
+    time: one that began after it did not make them a lessee then, and one that ends after it did. A lease begins at its
+    activation (``activated_at``) or, held for a new owner's review, again when that owner keeps it
+    (``kept_by_new_owner_at``, core/transfer_grant_review.confirm): the later of the two counts. One with no activation
+    date was activated before dates were written, and is not shown to be later."""
     rows = await db[COLLECTION].find(
         {"horse_id": horse.get("id"), "barn_id": horse.get("barn_id"), "grant_type": GRANT_TYPE,
-         "status": STATUS_ACTIVE}, {"_id": 0, "grantee_user_id": 1, "status": 1, "ends_at": 1}).to_list(200)
-    current = now or now_utc()
+         "status": STATUS_ACTIVE},
+        {"_id": 0, "grantee_user_id": 1, "status": 1, "ends_at": 1, "activated_at": 1,
+         "kept_by_new_owner_at": 1}).to_list(200)
+    current = as_of if as_of is not None else (now or now_utc())
     listed = set(horse.get(HORSE_FIELD) or [])
+
+    def began_later(row: Dict[str, Any]) -> bool:
+        if as_of is None:
+            return False
+        began = (parse_iso(row.get(field)) for field in ("activated_at", "kept_by_new_owner_at"))
+        return any(at is not None and at > as_of for at in began)
+
     ids = {r["grantee_user_id"] for r in rows
-           if r.get("grantee_user_id") in listed and effective_status(r, current) == STATUS_ACTIVE}
+           if r.get("grantee_user_id") in listed and effective_status(r, current) == STATUS_ACTIVE
+           and not began_later(r)}
     if not ids:
         return []
     # The same account rule as is_active_lessee: a lessee role on a current account.
@@ -1079,6 +1181,6 @@ async def awaiting_grants_for_user(db, user: Dict[str, Any]) -> List[Dict[str, A
 async def active_grants_for_user(db, user: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     rows = await db[COLLECTION].find(
         {"grant_type": GRANT_TYPE, "grantee_user_id": user.get("id"), "status": STATUS_ACTIVE}, {"_id": 0},
-    ).to_list(200)
+    ).to_list(None)   # every active lease (#1888 item 4)
     current = now or now_utc()
     return [row for row in rows if effective_status(row, current) == STATUS_ACTIVE]

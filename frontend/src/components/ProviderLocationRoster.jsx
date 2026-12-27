@@ -34,7 +34,7 @@ export default function ProviderLocationRoster() {
     return (
       <Card hover={false} className="mb-6" data-testid="provider-roster">
         <h2 className="text-equine-ink font-display text-xl">Horses by location</h2>
-        <p role="alert" className="text-[13px] text-equine-inkMuted mt-2" data-testid="provider-roster-too-large">{refusal}</p>
+        <p role="alert" className="text-sm text-equine-inkMuted mt-2" data-testid="provider-roster-too-large">{refusal}</p>
       </Card>
     );
   }
@@ -49,21 +49,21 @@ export default function ProviderLocationRoster() {
   return (
     <Card hover={false} className="mb-6" data-testid="provider-roster">
       <h2 className="text-equine-ink font-display text-xl">Horses by location</h2>
-      <p className="text-[13px] text-equine-inkMuted mt-1">
+      <p className="text-sm text-equine-inkMuted mt-1">
         Every horse currently shared with you, under the barn it is in now (or apart, if it is not at a barn), with what
         you are shared for. A horse that has left the barn its access was granted for is not listed.
       </p>
-      <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid="provider-roster-count">
+      <p className="text-sm text-equine-inkMuted mt-2" data-testid="provider-roster-count">
         {roster.horse_count === 1 ? "1 horse" : `${roster.horse_count} horses`}
         {" at "}{roster.location_count === 1 ? "1 location" : `${roster.location_count} locations`}
       </p>
       {roster.locations.length === 0 ? (
-        <p className="text-[13px] text-equine-inkMuted mt-3" data-testid="provider-roster-empty">No horses are shared with you right now.</p>
+        <p className="text-sm text-equine-inkMuted mt-3" data-testid="provider-roster-empty">No horses are shared with you right now.</p>
       ) : roster.locations.map((location) => (
         <section key={location.barn_id || "none"} className="mt-5" data-testid={`provider-roster-location-${location.barn_id || "none"}`}>
           <h3 className="text-equine-ink text-[15px]">
             {location.barn_id ? (location.barn_name || "A barn") : "Not at a barn"}
-            <span className="text-[12.5px] text-equine-inkMuted"> · {location.horse_count === 1 ? "1 horse" : `${location.horse_count} horses`}</span>
+            <span className="text-sm text-equine-inkMuted"> · {location.horse_count === 1 ? "1 horse" : `${location.horse_count} horses`}</span>
           </h3>
           <ul className="mt-2 grid gap-2">
             {(location.horses || []).map((horse) => {
@@ -74,13 +74,13 @@ export default function ProviderLocationRoster() {
                 <li key={horse.id} className="rounded-lg border border-equine-hairline p-3" data-testid={`provider-roster-horse-${horse.id}`}>
                   <div className="text-equine-ink">{horse.name || "A horse"}</div>
                   {shared ? (
-                    <div className="text-[12px] text-equine-inkMuted" data-testid={`provider-roster-ref-${horse.id}`}>
+                    <div className="text-sm text-equine-inkMuted" data-testid={`provider-roster-ref-${horse.id}`}>
                       Another horse in your roster has this name. This one is record …{String(horse.id).slice(-6)}.
                     </div>
                   ) : null}
-                  {facts ? <div className="text-[12.5px] text-equine-inkMuted mt-1">{facts}</div> : null}
-                  {horse.allergies?.length ? <div className="text-[12.5px] text-equine-ink mt-1">Allergies: {horse.allergies.join(", ")}</div> : null}
-                  <ul className="mt-1 text-[12.5px] text-equine-inkMuted">
+                  {facts ? <div className="text-sm text-equine-inkMuted mt-1">{facts}</div> : null}
+                  {horse.allergies?.length ? <div className="text-sm text-equine-ink mt-1">Allergies: {horse.allergies.join(", ")}</div> : null}
+                  <ul className="mt-1 text-sm text-equine-inkMuted">
                     {(horse.services || []).map((service, i) => (
                       <li key={i} data-testid={`provider-roster-service-${horse.id}`}>
                         {capital(service.category) || "Service"} · {SOURCE[service.source] || "Shared access"}

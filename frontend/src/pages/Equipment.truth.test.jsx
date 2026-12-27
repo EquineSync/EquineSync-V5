@@ -125,7 +125,7 @@ test("a manager sees the current condition selected and the others as choices", 
   await screen.findByTestId("equipment-condition-e2");
   const current = screen.getByRole("button", { name: "good" });
   expect(current).toHaveAttribute("aria-pressed", "true");
-  expect(current.className).toContain("bg-equine-navy");
+  expect(current.className).toContain("bg-equine-chosen");
   expect(current.className).not.toContain("opacity-35");
   expect(screen.getByRole("button", { name: "repair" })).toHaveAttribute("aria-pressed", "false");
   expect(screen.getByRole("button", { name: "repair" })).not.toBeDisabled();

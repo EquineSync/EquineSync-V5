@@ -36,10 +36,13 @@ evidence that someone reported it, not proof of bank settlement.
 """
 from __future__ import annotations
 
+import logging
 from decimal import Decimal
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
+
+logger = logging.getLogger(__name__)
 
 ORIGINAL_FIELDS = ("vendor", "category", "amount", "currency", "spent_at", "receipt_url", "notes")
 MAX_REASON = 500
@@ -90,6 +93,56 @@ REASON_NOT_KEPT = {"code": "reason_not_kept",
 def carries_state(record: Dict[str, Any]) -> bool:
     """True once an expense has an original, corrections or a review status."""
     return any(key in record for key in ("original", "corrections", "review_status"))
+
+
+# --- The correction record (FF-43-R004 PR 3f; core/corrections.py) ---------------------------------------------------
+RECORD_KIND = "expense"
+NOT_SAVED = {"code": "expense_correction_not_saved", "message": "The expense correction wasn't saved. Try again."}
+UNCONFIRMED = {"code": "expense_correction_unconfirmed",
+               "message": "The expense correction may have been saved. Check the expense before you save it again."}
+
+
+def records_on() -> bool:
+    """Whether a correction writes its record: the kind's switch and audit_context both on."""
+    from core import corrections as records
+    return records.kind_enabled(RECORD_KIND)
+
+
+def unsaved_answer(error: Exception):
+    """The answer to a store error from an expense correction's transaction (core.corrections.unsaved_answer)."""
+    from core import corrections as records
+    return records.unsaved_answer(error, not_saved=NOT_SAVED, unconfirmed=UNCONFIRMED, what="expense correction",
+                                  log=logger)
+
+
+async def authority(db, user: Dict[str, Any]) -> Dict[str, str]:
+    """What allowed an expense correction, for its correction record (FF-43-R004 PR 3f; the owner's answer 7 and the
+    lead's, #1672): a role that holds ``financial:write``, by its role; otherwise the active delegation granting it,
+    as the session reads delegations (core/delegation.delegation_granting), the first by id. With none, the correction
+    is refused before anything is written. No delegation can grant financial:write today
+    (core/delegation.DELEGABLE_CAPABILITIES), so for now every correction is by a role."""
+    from core import delegation, permissions
+    role = permissions.user_role(user)
+    if role in permissions.CAPABILITIES["financial:write"]:
+        return {"kind": "barn_role", "ref": role}
+    granted = await delegation.delegation_granting(db, user, "financial:write")
+    if granted is None:
+        raise HTTPException(403, "Only barn owners, managers and admins, or someone they delegated it to, correct an "
+                                 "expense.")
+    return {"kind": "delegation", "ref": granted["id"]}
+
+
+def record_plan(user: Dict[str, Any], existing: Dict[str, Any], entry: Dict[str, Any], authority: Dict[str, str], *,
+                audit_row_id: str) -> Dict[str, Any]:
+    """The correction record of an expense correction (core/corrections.py, kind ``expense``), built and checked
+    before anything is written: the entry this expense's own history keeps (``corrections``), with its fields, their
+    values before and after and its reason, and the backlog audit row that names it (``audit_row_id``). One that can't
+    be completed raises core.corrections.CorrectionRecordInvalid (503), with nothing written."""
+    from core import corrections as records
+    return records.build(kind="expense", target={"resource_type": "expense", "id": existing["id"],
+                                                 "barn_id": existing.get("barn_id")},
+                         fields=list(entry["fields"]), before=dict(entry["before"]), after=dict(entry["after"]),
+                         reason={"text": entry["reason"]}, user=user, authority=authority, audit_action_id=audit_row_id)
 
 
 def new_expense_fields(user: Dict[str, Any]) -> Dict[str, Any]:

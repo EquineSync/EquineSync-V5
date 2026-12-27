@@ -61,7 +61,7 @@ const CRUD_CONFIG = {
   schedules: {
     endpoint: "/recurring-schedules",
     csvKind: "recurring_schedules",
-    desc: "Standing routines: turnout rotations, med rounds, blanketing, lesson blocks. These power the daily Today view.",
+    desc: "Standing routines: turnout rotations, med rounds, blanketing, lesson blocks. These power Today's Tasks.",
     fields: [
       { key: "type", label: "Type", kind: "select",
         opts: ["turnout", "feed", "medication", "blanketing", "lesson_block", "training_ride"], required: true },
@@ -123,7 +123,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
 
   return (
     <div data-testid={`step-${kind}`}>
-      <p className="text-equine-inkMuted text-[14px] mb-5">{cfg.desc}</p>
+      <p className="text-equine-inkMuted text-[15px] mb-5">{cfg.desc}</p>
       {cfg.csvKind && <CsvImportPanel kind={cfg.csvKind} onImported={load} onAnyChange={onAnyChange} />}
       <OperationalRecoveryStatus editor={editor} />
       <form onSubmit={submit} className="mb-6">
@@ -164,7 +164,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
         )}
         {items.map((it) => (
           <div key={it.id} className="flex items-center justify-between py-3 px-4 rounded-lg bg-equine-soft border border-equine-graphite/40">
-            <div className="text-[13.5px] text-equine-silver capitalize">{cfg.display(it)}</div>
+            <div className="text-[15px] text-equine-silver capitalize">{cfg.display(it)}</div>
             <button
               disabled={editor.disabled}
               onClick={() => remove(it.id)}

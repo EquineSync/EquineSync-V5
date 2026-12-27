@@ -1,4 +1,4 @@
-// R006/R007 through the Training Log's existing dated work queue.
+// R006/R007 through Training Sessions' existing dated work queue.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";

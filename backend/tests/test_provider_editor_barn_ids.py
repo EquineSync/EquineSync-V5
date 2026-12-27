@@ -319,8 +319,10 @@ def test_a_receipt_pending_across_the_change_completes_even_after_the_request_id
     scenario(run)
 
 
-def test_a_rejected_receipt_in_another_barn_does_not_hold_the_old_request(monkeypatch):
-    """The one rejected state reachable here: before the change, a client request sent with the same request id under
+@__import__("pytest").mark.parametrize("state, code", [("rejected", "module_action_not_applied"),
+                                                       ("withdrawn", "withdrawn_before_claim")])
+def test_a_rejected_receipt_in_another_barn_does_not_hold_the_old_request(monkeypatch, state, code):
+    """A withdrawn one never arrived, so it wrote nothing. The one rejected state reachable here: before the change, a client request sent with the same request id under
     another barn met barn A's row on the duplicate key and was read as nothing saved (#1476). It wrote nothing, so
     barn A's receipt, left pending across the change, still completes with its old-id row."""
     async def run(c, db, actor):
@@ -334,7 +336,7 @@ def test_a_rejected_receipt_in_another_barn_does_not_hold_the_old_request(monkey
                                                                 "source_version": "everyday-editor:v1",
                                                                 "adapter": adapter},
                                                                 "fingerprint": "x", "base_version": "new",
-                                                                "state": "rejected", "rejection_code": "module_action_not_applied",
+                                                                "state": state, "rejection_code": code,
                                                                 "started_at": "2026-11-14T23:00:00+00:00"})
         checked = await c.get(f"/api/editor-commands/{adapter}/create/old-request")
         assert checked.status_code == 200 and checked.json()["state"] == "completed", checked.text

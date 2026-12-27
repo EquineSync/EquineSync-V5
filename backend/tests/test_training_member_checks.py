@@ -271,7 +271,9 @@ def test_the_trainer_list_for_a_plan_is_who_the_plan_accepts(client, plans):
 @pytest.mark.usefixtures("_require_mongo")
 @pytest.mark.parametrize("person, allowed", [("home_tr", True), ("guest", True), ("left_home_tr", True), ("ended_guest", False), ("elsewhere_tr", False),
                                              ({"$ne": ""}, False), (["home_tr"], False)], ids=str)
-def test_a_plan_draft_recovers_for_a_trainer_here_or_one_who_left(person, allowed):
+def test_a_plan_draft_newly_naming_a_trainer_here_or_one_who_left_saves(person, allowed):
+    """Add forms PR 3: the trainer is asked only of a save that newly names them (here a first save); opening never
+    asks."""
     async def seed(store):
         await store.users.insert_many([{"id": "home_tr", "barn_id": "b1", "role": "trainer"}, {"id": "guest", "barn_id": "b2", "role": "trainer"},
                                        {"id": "left_home_tr", "barn_id": "b1", "role": "trainer", "role_status": "pending_review"},
@@ -279,11 +281,12 @@ def test_a_plan_draft_recovers_for_a_trainer_here_or_one_who_left(person, allowe
         await store.account_memberships.insert_many([membership("guest", "b1"), membership("ended_guest", "b1", membership_status="ended")])
         row = {"barn_id": "b1", "adapter": "quick_add_training_plans"}
         payload = {"form": {"trainer_user_id": person}}
+        await input_recovery.validate_subject_fields(store, ACTOR, row, payload)
         if allowed:
-            await input_recovery.validate_subject_fields(store, ACTOR, row, payload)
+            await input_recovery.refuse_a_new_name(store, ACTOR, row, {}, payload)
         else:
             with pytest.raises(HTTPException) as refused:
-                await input_recovery.validate_subject_fields(store, ACTOR, row, payload)
+                await input_recovery.refuse_a_new_name(store, ACTOR, row, {}, payload)
             assert refused.value.status_code == 404
     _direct(seed)
 

@@ -65,6 +65,23 @@ def assert_cleanup_reserved(client, database, cid, *, calendar_may_exist=False):
     assert not {"grant", "calendar_id", "verifier", "state_hash"}.intersection(row)
 
 
+def test_with_free_periods_on_a_read_only_workspace_is_not_offered_a_connection(client, pilot, monkeypatch):
+    """Free period slice 1b (FINANCE_FEATURES=free_period): the status asks its read-only check after the gate, so it
+    reuses the gate's answer for the request. A workspace read-only after its free period is not offered a connection,
+    one in force is, and the payment gate is read once either way (the fourth review on #2036)."""
+    from core import paywall_gate
+    monkeypatch.setenv("FINANCE_FEATURES", "free_period")
+    asked = []
+    for answer, offered in ((None, True), (paywall_gate.FREE_PERIOD_READ_ONLY, False)):
+        async def refusal(_db, user, answer=answer):
+            asked.append(user["id"])
+            return answer
+        monkeypatch.setattr(paywall_gate, "refusal", refusal)
+        asked.clear()
+        view = client.get(PATH + "/connection", headers=h()).json()
+        assert (view["available"], asked) == (offered, ["trainer_cal"]), (answer, view, asked)
+
+
 def test_off_and_wrong_environment_never_start(client, pilot, monkeypatch):
     for name, value in [("RENDER_SERVICE_ID", "other"), ("RENDER_EXTERNAL_HOSTNAME", "other"),
                         ("DB_NAME", "production"), ("TRAINING_FEATURES", ""), ("GOOGLE_CALENDAR_SYNC_PILOT_JSON", "[]")]:

@@ -11,7 +11,7 @@ import { dayLabel, errorText, useRequestIds } from "../lib/riderAssessments";
 // archive items, and reply to what the family reports. The server decides who may keep which rider's list. A reply
 // goes to the family only when the person ticks the box, each time.
 const TEXT_LIMIT = 1000;
-const input = "block mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-[13px] min-h-[40px]";
+const input = "block mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink text-sm min-h-[40px]";
 const CHANGED = new Set(["item_changed", "response_changed", "no_change"]);
 const UNCONFIRMED = "We couldn't confirm this was saved. Check the list before saving again.";
 const lostAnswer = (err) => !err?.response || err.response.status >= 500;
@@ -62,10 +62,10 @@ export default function RiderPractice() {
   if (locked) return <p role="status">Practice lists are locked. Reopen after signing in.</p>;
   if (unavailable) return <p role="status" data-testid="rider-practice-unavailable">Practice lists are not available.</p>;
   return <div data-testid="rider-practice-page">
-    <PageHeader eyebrow="Program" title="Practice lists" subtitle="Keep a rider's work-on list between lessons, and reply to what the family reports." />
-    {loadError && <p role="alert">{loadError} <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try again</button></p>}
+    <PageHeader eyebrow="Program" title="Practice Lists" subtitle="Keep a rider's work-on list between lessons, and reply to what the family reports." />
+    {loadError && <p role="alert">{loadError} <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try Again</button></p>}
     {!riders ? !loadError && <p role="status">Loading riders…</p> : <>
-      <label className="block text-[12px] text-equine-inkMuted mb-5 max-w-md">Rider
+      <label className="block text-sm text-equine-inkMuted mb-5 max-w-md">Rider
         <select className={input} value={riderId} data-testid="rider-practice-rider" onChange={(e) => { selected.current = e.target.value; setRiderId(e.target.value); load(e.target.value); }}>
           <option value="">Choose a rider</option>
           {riders.map((r) => <option key={r.id} value={r.id}>{r.full_name}</option>)}
@@ -120,23 +120,23 @@ function List({ view, riderId, reload, requestConfig }) {
   return <div className="space-y-5">
     <AddItem riderId={riderId} onSaved={reload} requestConfig={requestConfig} />
     <Card>
-      <h2 className="font-display text-2xl text-equine-ivory">On the list</h2>
-      {notice && <p role="status" className="mt-2 text-[13px]">{notice}</p>}
-      {active.length === 0 && <p className="mt-2 text-[13px]">No practice items are on the list.</p>}
+      <h2 className="font-display text-2xl text-equine-ink">On the List</h2>
+      {notice && <p role="status" className="mt-2 text-sm">{notice}</p>}
+      {active.length === 0 && <p className="mt-2 text-sm">No practice items are on the list.</p>}
       {/* One flat list for both groups: an item archived or restored by someone else keeps an open edit or reply. */}
       <ul className="mt-2 space-y-4">{[
         ...active.map((item, i) => <li key={item.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`practice-item-${item.id}`}>
           <Item media={view.private_media_enabled} item={item} reports={reportsFor(item)} busy={busy} change={change} reload={reload} setNotice={setNotice} requestConfig={requestConfig}>
             <div className="flex flex-wrap gap-2 mt-2">
-              <button type="button" className="btn-secondary" disabled={busy || i === 0} onClick={() => move(i, i - 1)}>Move up</button>
-              <button type="button" className="btn-secondary" disabled={busy || i === active.length - 1} onClick={() => move(i, i + 1)}>Move down</button>
+              <button type="button" className="btn-secondary" disabled={busy || i === 0} onClick={() => move(i, i - 1)}>Move Up</button>
+              <button type="button" className="btn-secondary" disabled={busy || i === active.length - 1} onClick={() => move(i, i + 1)}>Move Down</button>
               <button type="button" className="btn-secondary" disabled={busy} onClick={() => change(item, { status: "archived" }, "Archived. The family's list no longer shows this item.")}>Archive</button>
             </div>
           </Item>
         </li>),
         ...(archived.length > 0 ? [<li key="archived-heading">
-          <h2 className="font-display text-2xl text-equine-ivory">Archived</h2>
-          <p className="mt-1 text-[12px] text-equine-inkMuted">The family's list doesn't show these items. Their earlier reports still show the words they were made against.</p>
+          <h2 className="font-display text-2xl text-equine-ink">Archived</h2>
+          <p className="mt-1 text-sm text-equine-inkMuted">The family's list doesn't show these items. Their earlier reports still show the words they were made against.</p>
         </li>] : []),
         ...archived.map((item) => <li key={item.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`practice-item-${item.id}`}>
           <Item media={view.private_media_enabled} item={item} reports={reportsFor(item)} busy={busy} change={change} reload={reload} setNotice={setNotice} requestConfig={requestConfig}>
@@ -146,12 +146,12 @@ function List({ view, riderId, reload, requestConfig }) {
       ]}</ul>
     </Card>
     {(view.observed_lessons || []).length > 0 && <Card>
-      <h2 className="font-display text-2xl text-equine-ivory">Lessons recorded as completed</h2>
-      <ul className="mt-2 text-[13px] list-disc pl-5">{view.observed_lessons.map((lesson) => <li key={lesson.id}>
+      <h2 className="font-display text-2xl text-equine-ink">Completed Lessons</h2>
+      <ul className="mt-2 text-sm list-disc pl-5">{view.observed_lessons.map((lesson) => <li key={lesson.id}>
         {barnTime(lesson.start_time, view.barn_timezone, LESSON_TIME, "Not recorded")}{lesson.trainer_name ? ` with ${lesson.trainer_name}` : ""}
       </li>)}</ul>
     </Card>}
-    {view.note && <p className="text-[12px] text-equine-inkMuted">{view.note}</p>}
+    {view.note && <p className="text-sm text-equine-inkMuted">{view.note}</p>}
   </div>;
 }
 
@@ -170,23 +170,23 @@ function Item({ media, item, reports, busy, change, reload, setNotice, requestCo
   const save = async () => { if (await change(item, { text: text.trim(), version: read }, done)) setEditing(false); };
   return <>
     {editing ? <div>
-      <label className="text-[12px]">Item<textarea className={input} rows={2} maxLength={TEXT_LIMIT} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
-      {moved && <div className="text-[13px] mt-2" data-testid={`practice-moved-${item.id}`}>
+      <label className="text-sm">Item<textarea className={input} rows={2} maxLength={TEXT_LIMIT} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
+      {moved && <div className="text-sm mt-2" data-testid={`practice-moved-${item.id}`}>
         <p>Someone changed this item. It now reads: {item.text}</p>
-        <button type="button" className="btn-secondary mt-1" disabled={busy} onClick={() => setRead(item.version)}>I've read it, keep my edit</button>
+        <button type="button" className="btn-secondary mt-1" disabled={busy} onClick={() => setRead(item.version)}>I've Read It, Keep My Edit</button>
       </div>}
       <div className="flex gap-2 mt-2">
         <button type="button" className="btn-primary" disabled={busy || moved || !text.trim()} onClick={save}>Save</button>
         <button type="button" className="btn-secondary" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
       </div>
     </div> : <>
-      <p className="text-equine-ivory">{item.text}</p>
-      <button type="button" className="underline text-[12.5px]" disabled={busy} onClick={open}>Edit</button>
+      <p className="text-equine-ink">{item.text}</p>
+      <button type="button" className="underline text-sm" disabled={busy} onClick={open}>Edit</button>
     </>}
-    {item.ai_drafted && <p className="text-[12px] text-equine-inkMuted" data-testid={`practice-ai-${item.id}`}>
+    {item.ai_drafted && <p className="text-sm text-equine-inkMuted" data-testid={`practice-ai-${item.id}`}>
       Drafted with AI and confirmed.{item.ai_sources?.length ? ` From: ${item.ai_sources.map((source) => source.label).join("; ")}` : ""}
     </p>}
-    {item.earlier_versions?.length > 0 && <details className="text-[12px] mt-1">
+    {item.earlier_versions?.length > 0 && <details className="text-sm mt-1">
       <summary>Earlier wording</summary>
       <ul className="list-disc pl-5">{item.earlier_versions.map((old) => <li key={old.text_version}>{old.text}</li>)}</ul>
     </details>}
@@ -230,24 +230,24 @@ function Report({ media, report, reload, setNotice, requestConfig, onForm }) {
       setBusy(false);
     }
   };
-  return <li className="mt-2 border-l-2 border-equine-graphite/60 pl-3 text-[13px]" data-testid={`practice-report-${report.id}`}>
+  return <li className="mt-2 border-l-2 border-equine-graphite/60 pl-3 text-sm" data-testid={`practice-report-${report.id}`}>
     <p>Practised {dayLabel(report.practiced_on)}{report.note ? `: ${report.note}` : ""}</p>
-    <p className="text-[12px] text-equine-inkMuted">{report.label}</p>
+    <p className="text-sm text-equine-inkMuted">{report.label}</p>
     <PracticeReportItemNote report={report} />
     {media && <PrivatePracticeFile reportId={report.id} />}
-    {answered && <p className="mt-1">Reply: {answered.text} <span className="text-[12px] text-equine-inkMuted">({answered.shared ? "the family can see this" : "the family can't see this"})</span></p>}
+    {answered && <p className="mt-1">Reply: {answered.text} <span className="text-sm text-equine-inkMuted">({answered.shared ? "the family can see this" : "the family can't see this"})</span></p>}
     {replying ? <div className="mt-2">
-      <label className="text-[12px]">Reply<textarea className={input} rows={2} maxLength={TEXT_LIMIT} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
-      <label className="text-[12.5px] inline-flex items-center gap-2 mt-2">
+      <label className="text-sm">Reply<textarea className={input} rows={2} maxLength={TEXT_LIMIT} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
+      <label className="text-sm inline-flex items-center gap-2 mt-2">
         <input type="checkbox" checked={shared} disabled={busy} onChange={(e) => setShared(e.target.checked)} /> Share this reply with the family
       </label>
       {message && <p role="alert" className="mt-1">{message}</p>}
-      {moved && <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setRead(answered?.responded_at || null)}>I've read the reply above, replace it</button>}
+      {moved && <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setRead(answered?.responded_at || null)}>I've Read the Reply Above, Replace It</button>}
       <div className="flex gap-2 mt-2">
-        <button type="button" className="btn-primary" disabled={busy || moved || !text.trim()} onClick={send}>{busy ? "Saving…" : "Save reply"}</button>
+        <button type="button" className="btn-primary" disabled={busy || moved || !text.trim()} onClick={send}>{busy ? "Saving…" : "Save Reply"}</button>
         <button type="button" className="btn-secondary" disabled={busy} onClick={() => toggle(false)}>Cancel</button>
       </div>
-    </div> : <button type="button" className="underline text-[12.5px]" onClick={open}>{answered ? "Replace reply" : "Reply"}</button>}
+    </div> : <button type="button" className="underline text-sm" onClick={open}>{answered ? "Replace Reply" : "Reply"}</button>}
   </li>;
 }
 
@@ -274,9 +274,9 @@ function AddItem({ riderId, onSaved, requestConfig }) {
     } finally { setBusy(false); }
   };
   return <Card>
-    <h2 className="font-display text-2xl text-equine-ivory">Add an item</h2>
-    <label className="text-[12px] block mt-2">Item<textarea className={input} rows={2} maxLength={TEXT_LIMIT} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
-    <button type="button" className="btn-primary mt-3" disabled={busy || !text.trim()} onClick={save}>Add to the list</button>
-    {message && <p role="status" className="mt-2 text-[13px]">{message}</p>}
+    <h2 className="font-display text-2xl text-equine-ink">Add an Item</h2>
+    <label className="text-sm block mt-2">Item<textarea className={input} rows={2} maxLength={TEXT_LIMIT} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
+    <button type="button" className="btn-primary mt-3" disabled={busy || !text.trim()} onClick={save}>Add to the List</button>
+    {message && <p role="status" className="mt-2 text-sm">{message}</p>}
   </Card>;
 }

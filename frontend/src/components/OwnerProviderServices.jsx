@@ -9,10 +9,10 @@ import { CLIENT_STATUS, LOCATION_LABEL, WAITING, priceLabel, requestTitle, uncle
 // FF-46-R002: on the owner horse page, beside the horse's provider visits, the owner side opens a provider's service
 // menu, asks for one of its services or makes a custom request (always available), and follows its own requests for
 // this horse. The providers offered are those on the horse's visits (`providers`, from the visits read; an id is
-// never shown). Only a horse's adult owner or co-owner may send one: "Ask for a service" shows only where the
-// eligibility read, which runs the request route's own checks, says so for this horse, and there is a provider to
-// ask. A guardian, lessee, staff member or minor owner sees no form. A person's own requests list, with Withdraw,
-// whether or not there is a provider to ask. A request never books or charges anything. Every route is 404 while
+// never shown). A horse's adult owner or co-owner may send one, or a minor owner's verified guardian: "Request a
+// Service" shows only where the eligibility read, which runs the request route's own checks, says so for this horse,
+// and there is a provider to ask. A lessee, staff member or minor owner sees no form. A person's own requests list,
+// with Withdraw, whether or not there is a provider to ask. A request never books or charges anything. Every route is 404 while
 // PROVIDER_FEATURES omits `service_menu`, so nothing shows until the requester's own list has answered.
 const MINE = "/me/provider-service-requests";
 const ELIGIBILITY = `${MINE}/eligibility`;
@@ -151,14 +151,14 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
       answered();
       if (data?.status && data.status !== WAITING) {
         // The server returned the request this id already made (core.provider_service_menu._replay) and it is no longer
-        // waiting: it was withdrawn or answered since. Nothing new was made; the id is dropped, so sending again makes one.
+        // waiting: it was answered, or it ended, since. Nothing new was made; the id is dropped, so sending again makes one.
         const label = (CLIENT_STATUS[data.status]?.[1] || String(data.status)).toLowerCase();
         if (data.status === "accepted") {
           // Nothing more to send: the form closes, as after a send, so the same work isn't asked for twice.
           setChoice(null); setForm(EMPTY_FORM);
           setFormNotice("That request was already sent, and it is now accepted. See it below.");
         } else {
-          setFormNotice(`That request was already sent, and it is now ${label}. Send it again to make a new request.`);
+          setFormNotice(`That request was already sent, and it is ${data.status === "withdrawn" ? label : `now ${label}`}. Send it again to make a new request.`);
         }
         await loadRequests();
         return;
@@ -214,7 +214,10 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   if (requests === null) return null;
   const mine = requests.filter((row) => row.horse_id === horseId);
   const asking = eligible && providers.length > 0;
-  if (!asking && mine.length === 0 && !failed) return null;
+  // A refused withdrawal of a request the list read after it no longer shows (a guardian's that is no longer theirs):
+  // its words stay, below the list, so the request doesn't go without a word.
+  const gone = rowNotice && !mine.some((row) => row.id === rowNotice.id) ? rowNotice : null;
+  if (!asking && mine.length === 0 && !failed && !gone) return null;
   const busy = sending || withdrawing !== null;
   // Only while a provider is open: a refused send can read a menu after the section was hidden and listed again.
   const shown = open ? menu : null;
@@ -227,9 +230,9 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
     <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4" data-testid="owner-provider-services">
       {asking && (
         <>
-        <div className="label-eyebrow mb-2" data-testid="owner-provider-services-ask">Ask for a service</div>
-        <p className="text-[13px] text-equine-inkMuted">
-          Ask a provider with a visit for this horse for a service on their menu, or describe what you need. A request doesn&apos;t book a visit or charge anything: the provider accepts or declines it, and gives a reason for a decline. Only the horse&apos;s adult owner or co-owner can send one.
+        <div className="label-eyebrow mb-2" data-testid="owner-provider-services-ask">Request a Service</div>
+        <p className="text-sm text-equine-inkMuted">
+          Ask a provider with a visit for this horse for a service on their menu, or describe what you need. A request doesn&apos;t book a visit or charge anything: the provider accepts or declines it, and gives a reason for a decline. The horse&apos;s adult owner or co-owner can send one, and so can a minor owner&apos;s guardian.
         </p>
         {providers.length > 0 && (
           <div className="flex gap-2 flex-wrap mt-2">
@@ -242,36 +245,36 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
           </div>
         )}
 
-        {open && !shown && <p className="mt-2 text-[13px] text-equine-inkMuted" role="status">Loading services...</p>}
+        {open && !shown && <p className="mt-2 text-sm text-equine-inkMuted" role="status">Loading services...</p>}
         {shown?.error && (
-          <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-provider-menu-error">
+          <p className="mt-2 text-sm text-equine-clay break-words" role="status" data-testid="owner-provider-menu-error">
             {shown.error} <button type="button" className="underline" onClick={() => { setMenu(null); loadMenu(open); }}>Try again</button>
           </p>
         )}
         {shown?.data && (
           <div className="mt-3 space-y-3" data-testid="owner-provider-menu">
-            <p className="text-[13px] text-equine-ivory break-words">
+            <p className="text-sm text-equine-ivory break-words">
               Sold and provided by {providerName}, who reviews each request.
             </p>
             {services.length === 0 && (
-              <p className="text-[13px] text-equine-inkMuted" data-testid="owner-provider-menu-empty">No services on this provider&apos;s menu right now. You can still make a custom request.</p>
+              <p className="text-sm text-equine-inkMuted" data-testid="owner-provider-menu-empty">No services on this provider&apos;s menu right now. You can still make a custom request.</p>
             )}
             <ul className="space-y-3">
               {services.map((service) => (
                 <li key={service.id} className="rounded border border-equine-silver/10 p-3" data-testid={`owner-provider-service-${service.id}`}>
                   <div className="text-equine-ivory break-words">{service.name}</div>
-                  <div className="text-[12px] text-equine-inkMuted break-words">
+                  <div className="text-sm text-equine-inkMuted break-words">
                     {[LOCATION_LABEL[service.location_type] || service.location_type, priceLabel(service)].filter(Boolean).join(" · ")}
                   </div>
-                  {service.description && <p className="text-[13px] text-equine-ivory mt-1 whitespace-pre-wrap break-words">{service.description}</p>}
+                  {service.description && <p className="text-sm text-equine-ivory mt-1 whitespace-pre-wrap break-words">{service.description}</p>}
                   {service.terms && (
-                    <div className="mt-1 text-[12px] text-equine-inkMuted">
+                    <div className="mt-1 text-sm text-equine-inkMuted">
                       <div>Terms{service.terms_version ? ` (version ${service.terms_version})` : ""}</div>
                       <p className="whitespace-pre-wrap break-words text-equine-ivory">{service.terms}</p>
                     </div>
                   )}
                   {service.agreement_link && (
-                    <a href={service.agreement_link} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-[12px] underline text-equine-inkMuted break-all">Open the agreement</a>
+                    <a href={service.agreement_link} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-sm underline text-equine-inkMuted break-all">Open the agreement</a>
                   )}
                   {choice !== service.id && (
                     <div><button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => choose(service.id)} data-testid={`owner-provider-service-ask-${service.id}`}>Ask for this service</button></div>
@@ -281,23 +284,23 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
             </ul>
             {choice !== CUSTOM && (
               <div>
-                {shown.data.custom_request?.note && <p className="text-[13px] text-equine-inkMuted">{shown.data.custom_request.note}</p>}
+                {shown.data.custom_request?.note && <p className="text-sm text-equine-inkMuted">{shown.data.custom_request.note}</p>}
                 <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => choose(CUSTOM)} data-testid="owner-provider-custom-open">Make a custom request</button>
               </div>
             )}
             {choice && (choice === CUSTOM || chosen) && (
               <form onSubmit={send} className="space-y-2 rounded border border-equine-silver/10 p-3" data-testid="owner-provider-request-form">
-                <div className="text-[13px] text-equine-ivory break-words">
+                <div className="text-sm text-equine-ivory break-words">
                   {choice === CUSTOM ? `A custom request to ${providerName}` : `Ask ${providerName} for ${chosen.name}`}
                 </div>
                 <fieldset disabled={sending} className="space-y-2">
                   {choice === CUSTOM && (
-                    <label className="block text-[12px] text-equine-inkMuted">What you need
+                    <label className="block text-sm text-equine-inkMuted">What you need
                       <input className="input-luxe w-full" maxLength={200} value={form.custom_title}
                         onChange={(event) => setForm((before) => ({ ...before, custom_title: event.target.value }))} data-testid="owner-provider-request-title" />
                     </label>
                   )}
-                  <label className="block text-[12px] text-equine-inkMuted">{choice === CUSTOM ? "Details" : "Details (optional)"}
+                  <label className="block text-sm text-equine-inkMuted">{choice === CUSTOM ? "Details" : "Details (optional)"}
                     <textarea className="input-luxe w-full" rows={3} maxLength={4000} value={form.details}
                       onChange={(event) => setForm((before) => ({ ...before, details: event.target.value }))} data-testid="owner-provider-request-details" />
                   </label>
@@ -309,7 +312,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
               </form>
             )}
             {/* Outside the form: a refusal stays on screen when the service it was about has left the menu. */}
-            {formNotice && <p className="text-[13px] text-equine-clay break-words" role="status" data-testid="owner-provider-request-notice">{formNotice}</p>}
+            {formNotice && <p className="text-sm text-equine-clay break-words" role="status" data-testid="owner-provider-request-notice">{formNotice}</p>}
           </div>
         )}
         </>
@@ -317,9 +320,9 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
 
       {(mine.length > 0 || failed) && (
         <div className={asking ? "mt-4" : ""} data-testid="owner-provider-requests">
-          <div className="label-eyebrow mb-2">Your service requests for this horse</div>
+          <div className="label-eyebrow mb-2">My Service Requests</div>
           {failed && (
-            <p className="mb-2 text-[13px] text-equine-clay" data-testid="owner-provider-requests-stale">
+            <p className="mb-2 text-sm text-equine-clay" data-testid="owner-provider-requests-stale">
               This may be out of date. <button type="button" className="underline" onClick={() => loadRequests()}>Try again</button>
             </p>
           )}
@@ -331,7 +334,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
                   <div className="flex items-start justify-between gap-3 flex-wrap">
                     <div className="min-w-0">
                       <div className="text-equine-ivory break-words">{requestTitle(row)}{!row.service && " (custom request)"}</div>
-                      <div className="text-[12px] text-equine-inkMuted break-words">
+                      <div className="text-sm text-equine-inkMuted break-words">
                         {[row.provider_name, row.created_at ? `Sent ${fmtDate(row.created_at)}` : null,
                           row.service ? priceLabel(row.service) : null,
                           row.service?.terms_version ? `terms version ${row.service.terms_version}` : null].filter(Boolean).join(" · ")}
@@ -339,9 +342,9 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
                     </div>
                     <StatusPill tone={tone}>{label}</StatusPill>
                   </div>
-                  {row.details && <p className="mt-1 text-[13px] text-equine-ivory whitespace-pre-wrap break-words">{row.details}</p>}
-                  {row.decision?.note && <p className="mt-1 text-[13px] text-equine-ivory break-words">Provider&apos;s note: {row.decision.note}</p>}
-                  {rowNotice?.id === row.id && <p className="mt-1 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-provider-request-row-notice">{rowNotice.text}</p>}
+                  {row.details && <p className="mt-1 text-sm text-equine-ivory whitespace-pre-wrap break-words">{row.details}</p>}
+                  {row.decision?.note && <p className="mt-1 text-sm text-equine-ivory break-words">Provider&apos;s note: {row.decision.note}</p>}
+                  {rowNotice?.id === row.id && <p className="mt-1 text-sm text-equine-clay break-words" role="status" data-testid="owner-provider-request-row-notice">{rowNotice.text}</p>}
                   {row.status === WAITING && (
                     <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => withdraw(row)} data-testid={`owner-provider-request-withdraw-${row.id}`}>
                       {withdrawing === row.id ? "Withdrawing..." : "Withdraw"}
@@ -352,6 +355,11 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
             })}
           </ul>
         </div>
+      )}
+      {gone && (
+        <p className={`${asking || mine.length > 0 || failed ? "mt-4 " : ""}text-sm text-equine-clay break-words`} role="status" data-testid="owner-provider-request-gone-notice">
+          {gone.text} That request is no longer listed here.
+        </p>
       )}
     </section>
   );

@@ -49,8 +49,8 @@ test("switch on: the step takes the place of the page, with sign out its only wa
   expect(screen.getByTestId("birthdate-required-step")).toBeInTheDocument();
   expect(screen.queryByTestId("the-page")).toBeNull();
   const buttons = Array.from(screen.getByTestId("birthdate-required-step").querySelectorAll("button")).map((b) => b.textContent.trim());
-  expect(buttons).toEqual(["Continue", "Sign out"]);
-  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Add your date of birth" }));
+  expect(buttons).toEqual(["Continue", "Sign Out"]);
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Add Your Date of Birth" }));
   fireEvent.click(screen.getByTestId("birthdate-required-sign-out"));
   expect(logout).toHaveBeenCalledTimes(1);
 });
@@ -99,11 +99,11 @@ test("a refused date says why and keeps the step", async () => {
 test("every signed-in route guard renders through the gate: the app shell's guard, setup and the admin portal", () => {
   const app = fs.readFileSync(path.join(__dirname, "..", "App.js"), "utf8");
   const protectedGuard = app.slice(app.indexOf("const Protected ="), app.indexOf("const RoleProtected"));
-  expect(protectedGuard).toContain("return <BirthdateGate>{children}</BirthdateGate>;");
+  expect(protectedGuard).toContain("return <BirthdateGate><TermsGate>{children}</TermsGate></BirthdateGate>;");   // #1587 PR 5b
   const setupGuard = app.slice(app.indexOf("const SetupProtected"), app.indexOf("const permit ="));
   expect(setupGuard).toContain("if (user.birthdate_required) return <BirthdateGate>{null}</BirthdateGate>;");
   const admin = fs.readFileSync(path.join(__dirname, "..", "pages", "admin", "AdminLayout.jsx"), "utf8");
-  expect(admin).toContain("export default function AdminLayout() {\n  return <BirthdateGate><AdminPortalLayout /></BirthdateGate>;");
+  expect(admin).toContain("export default function AdminLayout() {\n  return <BirthdateGate><TermsGate><AdminPortalLayout /></TermsGate></BirthdateGate>;");
 });
 
 test("switch off: main's rider banner shows above the page as before", () => {

@@ -3,9 +3,10 @@ import { Link, Navigate, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "../components/Logo";
 import { Check, ArrowRight } from "lucide-react";
+import { BUTTON_OUTLINE, BUTTON_PRIMARY } from "../lib/siteButtons";
 import HeroLogo from "../components/landing/HeroLogo";
 import {
-  BILLING_CYCLES, CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents,
+  BILLING_CYCLES, CONTACT_SALES_MAILTO, CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents,
   planOffersCycle, priceCentsForCycle, sortPlans,
 } from "../lib/subscriptionBilling";
 import { api } from "../lib/api";
@@ -14,7 +15,7 @@ import { PUBLIC_CAPABILITY_MATRIX } from "../lib/businessWorkflow";
 import { FOUNDER_STORY, HERO_FEATURES, SIGN_IN_PANEL } from "../lib/landingContent";
 import { PhoneFrame } from "../components/landing/DeviceFrame";
 import {
-  EYEBROW, HERO_CAPTURE, LandingDifferences, LandingPrinciples, LandingShowcase,
+  EYEBROW, HERO_CAPTURE, LandingDifferences, LandingPillars, LandingShowcase,
 } from "../components/landing/LandingSections";
 import { RoleSwitcher } from "../components/landing/RoleShowcase";
 import ownerJpg from "../assets/landing/owner.jpg";
@@ -96,7 +97,7 @@ const LANDING_BULLETS_BY_TIER = {
   starter_barn: [
     null,
     "Feed, turnout, owner updates and billing",
-    "Client owner portal accounts included",
+    "Client horse owner accounts included",
   ],
   advanced_barn: [
     null,
@@ -140,7 +141,6 @@ const HIDDEN_LANDING_PRICING_TIERS = new Set([
   "professional",
 ]);
 
-const CONTACT_SALES_MAILTO = "mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry";
 // FD-2026-09-09-30: role links open the first profile type that creates the role.
 const LANDING_ROLE_SIGNUP_PATHS = {
   horse_owner: "/signup?profile_type=horse_owner&role=horse_owner",
@@ -164,7 +164,7 @@ const buildLandingLimitBullet = (plan) => {
       ? `${priced.map((c) => `${formatCents(priceCentsForCycle(plan, c))} ${CYCLE_SUFFIX[c]}`).join(" or ")} (USD)`
       : null;
   }
-  // A plan that adds no horses of its own (the invited owner portal
+  // A plan that adds no horses of its own (the Invited Client plan
   // carries a limit of 0) says nothing here rather than "Up to 0 horses".
   if (limits.horses > 0) {
     parts.push(`Up to ${limits.horses} horse${limits.horses === 1 ? "" : "s"}`);
@@ -209,13 +209,8 @@ const SITE_NAV = [
   { to: "/pricing", label: "Pricing", testId: "nav-pricing" },
 ];
 
-const BUTTON_PRIMARY =
-  "group inline-flex items-center justify-center gap-2 rounded-full bg-equine-lilac text-equine-charcoal hover:bg-equine-lavender transition-colors font-semibold";
-const BUTTON_OUTLINE =
-  "inline-flex items-center justify-center gap-2 rounded-full border-[1.5px] border-equine-charcoal text-equine-charcoal hover:bg-equine-lilacMist transition-colors font-semibold";
-
 const navLinkClass = ({ isActive }) =>
-  `text-[15px] md:text-base text-equine-charcoal hover:underline underline-offset-[6px] decoration-2 ${isActive ? "underline" : ""}`;
+  `text-base text-equine-charcoal hover:underline underline-offset-[6px] decoration-2 ${isActive ? "underline" : ""}`;
 
 export function SiteHeader() {
   return (
@@ -243,7 +238,7 @@ export function SiteHeader() {
           <Link to="/login" className="hidden md:inline text-base text-equine-charcoal hover:underline underline-offset-[6px] decoration-2 whitespace-nowrap" data-testid="nav-signin">
             Sign in
           </Link>
-          <Link to="/join" className={`${BUTTON_PRIMARY} px-4 md:px-5 py-2 md:py-2.5 text-[14px] md:text-[15px] whitespace-nowrap`} data-testid="nav-join-cta">
+          <Link to="/join" className={`${BUTTON_PRIMARY} px-3.5 md:px-5 py-2 md:py-2.5 text-sm md:text-base whitespace-nowrap`} data-testid="nav-join-cta">
             Join EquineSync
           </Link>
         </nav>
@@ -256,7 +251,7 @@ export function SiteHeader() {
             {item.label}
           </NavLink>
         ))}
-        <Link to="/login" className="text-[15px] text-equine-charcoal hover:underline underline-offset-[6px] decoration-2" data-testid="nav-signin-mobile">
+        <Link to="/login" className="text-base text-equine-charcoal hover:underline underline-offset-[6px] decoration-2" data-testid="nav-signin-mobile">
           Sign in
         </Link>
       </nav>
@@ -269,12 +264,13 @@ export function SiteFooter() {
     <footer className="bg-equine-lavender text-equine-charcoal py-12 px-6 md:px-12" data-testid="site-footer">
       <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-8 items-end">
         <Logo variant="stacked" size={110} wordmarkSize={28} taglineSize={16} linkTo={null} />
-        <nav className="flex flex-wrap gap-x-6 gap-y-3 md:justify-end text-[15px]" aria-label="Footer">
+        <nav className="flex flex-wrap gap-x-6 gap-y-3 md:justify-end text-base" aria-label="Footer">
           {SITE_NAV.map((item) => (
             <Link key={item.to} to={item.to} className="hover:underline underline-offset-4">{item.label}</Link>
           ))}
           <Link to="/join" className="hover:underline underline-offset-4" data-testid="footer-join">Join</Link>
           <Link to="/login" className="hover:underline underline-offset-4" data-testid="footer-signin">Sign in</Link>
+          <Link to="/press" className="hover:underline underline-offset-4" data-testid="footer-press">Press</Link>
           <Link to="/terms" className="hover:underline underline-offset-4">Terms</Link>
           <Link to="/privacy" className="hover:underline underline-offset-4">Privacy</Link>
         </nav>
@@ -333,7 +329,7 @@ export function StoryTeaser() {
             <p key={line} className="border-t-2 border-equine-lilac pt-5 text-lg leading-relaxed">{line}</p>
           ))}
         </div>
-        <Link to="/our-story" className={`${BUTTON_OUTLINE} mt-10 px-6 py-3 text-[15px]`} data-testid="story-teaser-link">
+        <Link to="/our-story" className={`${BUTTON_OUTLINE} mt-10 px-6 py-3 text-base`} data-testid="story-teaser-link">
           Read the full story <ArrowRight className="w-4 h-4" aria-hidden="true" />
         </Link>
       </div>
@@ -352,7 +348,7 @@ export function CapabilityMatrix() {
           <h2 className="es-hero text-4xl md:text-5xl text-equine-ink">
             What's there the moment you sign in, and what needs your setup first.
           </h2>
-          <p className="mt-5 text-[15px] md:text-base leading-relaxed text-equine-inkMuted max-w-2xl">
+          <p className="mt-5 text-base leading-relaxed text-equine-inkMuted max-w-2xl">
             Some of it simply needs your horses, your people or your payment provider before it can do its job.
           </p>
         </div>
@@ -362,7 +358,7 @@ export function CapabilityMatrix() {
             <div key={name} className="grid grid-cols-1 md:grid-cols-12 gap-3 border-b border-equine-hairline last:border-b-0 p-5">
               <div className="md:col-span-3 font-display text-xl text-equine-ink">{name}</div>
               <div className="md:col-span-2">
-                <span className={`inline-flex rounded-full px-3 py-1 text-[13px] font-semibold ${status === "Ready to use" ? "bg-equine-iceMist text-equine-deepIce" : "bg-equine-lilacMist text-equine-charcoal"}`}>
+                <span className={`inline-flex rounded-full px-3 py-1 text-sm font-semibold ${status === "Ready to use" ? "bg-equine-iceMist text-equine-deepIce" : "bg-equine-lilacMist text-equine-charcoal"}`}>
                   {status}
                 </span>
               </div>
@@ -414,8 +410,8 @@ export function JoinSection({ showHeading = true }) {
               </picture>
               <div className="p-6 flex flex-col gap-3 flex-1">
                 <div className="font-display text-2xl leading-snug">{card.label}</div>
-                <div className="text-[15px] leading-relaxed">{card.blurb}</div>
-                <div className="mt-auto pt-2 inline-flex items-center gap-1.5 text-[15px] font-semibold">
+                <div className="text-base leading-relaxed">{card.blurb}</div>
+                <div className="mt-auto pt-2 inline-flex items-center gap-1.5 text-base font-semibold">
                   Join as {card.label} <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" aria-hidden="true" />
                 </div>
               </div>
@@ -521,7 +517,7 @@ export function PricingSection({ showHeading = true }) {
               <h2 className="es-hero text-4xl md:text-5xl text-equine-ink">
                 Pricing that respects your time.
               </h2>
-              <p className="mt-4 text-equine-inkMuted text-[15px] leading-relaxed">{MEMBERSHIP_NOTE}</p>
+              <p className="mt-4 text-equine-inkMuted text-base leading-relaxed">{MEMBERSHIP_NOTE}</p>
             </div>
           ) : <div />}
           {/* Monthly / Annual toggle */}
@@ -574,13 +570,13 @@ export function PricingSection({ showHeading = true }) {
             <h3 className="font-display text-3xl text-equine-ink font-medium">
               Pricing is temporarily unavailable.
             </h3>
-            <p className="mt-3 text-equine-inkMuted text-[15px] max-w-md mx-auto">
+            <p className="mt-3 text-equine-inkMuted text-base max-w-md mx-auto">
               We&apos;re refreshing the public catalog. Reach out and our team will walk
               you through the right plan in minutes.
             </p>
             <a
               href={CONTACT_SALES_MAILTO}
-              className={`${BUTTON_PRIMARY} mt-6 px-6 py-3 text-[15px]`}
+              className={`${BUTTON_PRIMARY} mt-6 px-6 py-3 text-base`}
               data-testid="pricing-contact-sales-cta"
             >
               Contact sales <ArrowRight className="w-3.5 h-3.5" />
@@ -609,7 +605,7 @@ export function PricingSection({ showHeading = true }) {
                 data-testid={`pricing-card-${tier.tier_code}`}
               >
                 {popular && (
-                  <span className="absolute top-5 right-5 text-[13px] font-semibold text-equine-charcoal bg-equine-lilacMist px-2.5 py-1 rounded-full">
+                  <span className="absolute top-5 right-5 text-sm font-semibold text-equine-charcoal bg-equine-lilacMist px-2.5 py-1 rounded-full">
                     Most popular
                   </span>
                 )}
@@ -624,13 +620,13 @@ export function PricingSection({ showHeading = true }) {
                 ) : (
                   <div className="font-display text-5xl text-equine-ink font-medium">
                     {formatCents(priceCents)}
-                    <span className="text-[14px] text-equine-inkMuted font-sans tracking-wide ml-2">{cycleLabel}</span>
+                    <span className="text-base text-equine-inkMuted font-sans tracking-wide ml-2">{cycleLabel}</span>
                   </div>
                 )}
 
                 {cardCycle !== "monthly" && savings != null && (
                   <div
-                    className="mt-2 text-[13px] font-semibold text-equine-deepIce"
+                    className="mt-2 text-sm font-semibold text-equine-deepIce"
                     data-testid={`pricing-savings-${tier.tier_code}`}
                   >
                     Save {savings}% vs. monthly
@@ -639,7 +635,7 @@ export function PricingSection({ showHeading = true }) {
 
                 <p className="mt-4 text-base text-equine-inkMuted leading-relaxed">{tier.description}</p>
 
-                <ul className="mt-6 space-y-2.5 text-[15px] text-equine-ink flex-1">
+                <ul className="mt-6 space-y-2.5 text-base text-equine-ink flex-1">
                   {(tier.bullets || []).map((b) => (
                     <li key={b} className="flex items-start gap-2">
                       <Check className="w-3.5 h-3.5 mt-1 text-equine-deepIce flex-shrink-0" />
@@ -651,7 +647,7 @@ export function PricingSection({ showHeading = true }) {
                 {contactSales ? (
                   <a
                     href={CONTACT_SALES_MAILTO}
-                    className={`${BUTTON_OUTLINE} mt-8 w-full py-3 text-[15px]`}
+                    className={`${BUTTON_OUTLINE} mt-8 w-full py-3 text-base`}
                     data-testid={`pricing-cta-${tier.tier_code}`}
                   >
                     Contact sales <ArrowRight className="w-3.5 h-3.5" />
@@ -659,7 +655,7 @@ export function PricingSection({ showHeading = true }) {
                 ) : (
                   <button
                     onClick={() => navigate(signupPathForTier(tier.tier_code))}
-                    className={`mt-8 w-full ${popular ? BUTTON_PRIMARY : BUTTON_OUTLINE} py-3 text-[15px]`}
+                    className={`mt-8 w-full ${popular ? BUTTON_PRIMARY : BUTTON_OUTLINE} py-3 text-base`}
                     data-testid={`pricing-cta-${tier.tier_code}`}
                   >
                     {tier.tier_code === "service_provider_free"
@@ -687,7 +683,7 @@ function PricingTeaser() {
           <div className={EYEBROW}>Pricing</div>
           <h2 className="es-hero text-3xl md:text-4xl text-equine-ink">Plans for owners, barns, trainers, providers and programs.</h2>
         </div>
-        <Link to="/pricing" className={`${BUTTON_OUTLINE} px-6 py-3 text-[15px]`} data-testid="pricing-teaser-link">
+        <Link to="/pricing" className={`${BUTTON_OUTLINE} px-6 py-3 text-base`} data-testid="pricing-teaser-link">
           See pricing <ArrowRight className="w-4 h-4" aria-hidden="true" />
         </Link>
       </div>
@@ -731,6 +727,11 @@ export default function Landing() {
               Everyone who cares for your horse,{" "}
               <span className="inline-block"><em className="es-hero-accent">on the same page</em>.</span>
             </h1>
+            {/* The positioning, approved by the founder on 20 Dec 2026
+                (docs/brand/marketing/copy/positioning-outline.md). */}
+            <p className="mt-5 font-display italic text-2xl md:text-3xl text-equine-charcoal" data-testid="landing-positioning">
+              The operating system for the life of a horse.
+            </p>
             <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
               <Link to="/join" className={`${BUTTON_PRIMARY} px-8 py-4 text-[16px]`} data-testid="hero-join-cta">
                 Join EquineSync
@@ -741,7 +742,7 @@ export default function Landing() {
               </Link>
               <Link
                 to="/login"
-                className="text-[15px] text-equine-charcoal hover:underline underline-offset-4 px-2 py-4"
+                className="text-base text-equine-charcoal hover:underline underline-offset-4 px-2 py-4"
                 data-testid="hero-signin-link"
               >
                 Already a member? Sign in →
@@ -758,11 +759,12 @@ export default function Landing() {
                 {SIGN_IN_PANEL.welcome}
               </p>
               <p className="mt-7 text-lg md:text-xl text-equine-charcoal leading-relaxed max-w-2xl">
-                EquineSync puts the horse first. Owners, riders, boarding barns, trainers, vets, farriers and
-                bodyworkers work from one shared record of what was planned, what was done and what changed,
-                so nobody is left guessing. The horse ledger and horse passport keep that story
-                whole when a horse moves barns or changes hands, and the app keeps working in a
-                barn aisle with no signal.
+                EquineSync puts the horse first. It brings the horse's care, training, health records,
+                barn operations, billing and history into one place, shared by everyone in the horse's
+                circle: owners, riders, boarding barns, trainers, vets, farriers and bodyworkers. Each
+                person sees what they need, the barn's work is recorded once, and the horse ledger and
+                horse passport keep the horse's story whole from barn to barn and owner to owner. It
+                keeps working in a barn aisle with no signal.
               </p>
             </div>
             <figure className="lg:col-span-5">
@@ -770,10 +772,10 @@ export default function Landing() {
                 {...HERO_CAPTURE}
                 label="an owner's view of the day"
                 eager
-                alt="The EquineSync owner portal on a phone, scrolling to today's updates from the barn about two horses, Juniper and Atlas."
+                alt="EquineSync on a horse owner's phone, scrolling to today's updates from the barn about two horses, Juniper and Atlas."
               />
               <figcaption className="mt-4 text-center text-sm text-equine-charcoal">
-                An owner's view of the day. Sample barn.
+                An owner's view of the day.
               </figcaption>
             </figure>
           </div>
@@ -796,7 +798,7 @@ export default function Landing() {
         </div>
       </section>
 
-      <LandingPrinciples />
+      <LandingPillars />
       <LandingShowcase />
       <RoleSwitcher />
       <LandingDifferences />

@@ -54,6 +54,7 @@ from core.billing_access import require_not_minor
 from core import checkout_settle
 from core import platform_authority
 from core import privileged_session
+from core.logging_config import mark_platform_gated
 from core.permissions import has_platform_role
 from core import connect_webhook_ledger as ledger
 from core import finance_features
@@ -480,6 +481,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
 
         account_id = user.get("stripe_connect_account_id")
+        holder, unused = user, None
         if not account_id:
             try:
                 account = client.v1.accounts.create(params={
@@ -497,23 +499,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(503, "Payout onboarding is not available yet: EquineSync's Stripe Connect platform setup is incomplete. Nothing was changed on your account; contact support.")
             account_obj = account if isinstance(account, dict) else account.to_dict()
             account_id = account_obj.get("id")
-            await db.users.update_one(
-                {"id": user["id"]},
-                {"$set": {
-                    "stripe_connect_account_id": account_id,
-                    "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
-                    "stripe_connect_business_type": body.business_type,
-                    "stripe_connect_created_at": _iso(_now()),
-                    "payout_eligibility": kyc.initial_eligibility(_now()),
-                }},
-            )
+            holder, unused = await kyc.save_new_account(db.users, user["id"], account_id, {
+                "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                "stripe_connect_business_type": body.business_type,
+                "stripe_connect_created_at": _iso(_now()),
+                "payout_eligibility": kyc.initial_eligibility(_now()),
+            })
+            account_id = holder["stripe_connect_account_id"]
 
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         # KYC-1: account_onboarding until Stripe has the details, then
         # account_update for step-up verification (architecture §3.4).
         link = client.v1.account_links.create(params={
             "account": account_id,
-            "type": kyc.onboarding_link_type(user),
+            "type": kyc.onboarding_link_type(holder),
             "refresh_url": f"{base_url}/service-provider/connect/refresh",
             "return_url": f"{base_url}/service-provider/connect/complete",
         })
@@ -522,7 +521,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(
             action="provider.connect.onboarding_link_created", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=account_id,
-            metadata={"is_live": is_live},
+            metadata={"is_live": is_live, **({"unused_stripe_account_id": unused} if unused else {})},
         )
         return {"url": link_obj.get("url"), "stripe_connect_account_id": account_id}
 
@@ -1080,6 +1079,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "POST /api/admin/provider-invoices/run",
                 ("super_admin", "platform_admin", "billing_admin", "ops_admin"))):
             raise HTTPException(403, "Platform authority required.")
+        mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
         privileged_session.enforce(user)  # P01-D (D-03)
         privileged_session.touch_activity(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): messaging / materialisation, step-up
@@ -1231,6 +1231,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         blocked = payee_rules.checkout_block_reason(payee_row, payee_kind)
         if blocked:
             raise HTTPException(409, blocked)
+        # FF-33-R004 PR 1 (Q10 on #1670; FINANCE_FEATURES=payee_continuity): the account the invoice was issued to, or
+        # nothing. Refused before anything is held or Stripe is called, so the issue-time account stays recorded.
+        if (finance_features.enabled(finance_features.PAYEE_CONTINUITY)
+                and payee_rules.account_changed_since_issue(invoice, connect_account_id)):
+            raise HTTPException(409, payee_rules.ACCOUNT_CHANGED)
 
         if rail == psf.RAIL_BANK_TRANSFER and not _bank_transfer_available():
             raise HTTPException(409, "Bank transfer is not available yet; pay by card.")
@@ -1277,7 +1282,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             session_params["custom_text"] = {"submit": {"message": psf.ach_authorisation_text("This payment")}}
             session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
         from core import financial_effect_claims as effects
-        effect = await effects.claim(db.provider_invoices, invoice, user=user, kind="checkout")
+        # Before Stripe is called, a hold that can't be saved releases itself (the lead on #1670, 7799748398).
+        effect = await effects.claim(db.provider_invoices, invoice, user=user, kind="checkout", release_on_failure=True)
         session = client.v1.checkout.sessions.create(params=session_params, options={"idempotency_key": "provider-checkout:" + effect["id"]})
         session_obj = session if isinstance(session, dict) else session.to_dict()
 
@@ -1446,8 +1452,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # KYC-1: writes the seven-state payout_eligibility object plus the
                 # legacy four-value status, and handles step-up notification.
                 if obj.get("id"):
-                    await kyc.apply_account_update(db, obj, request=request)
-                    outcome, summary, resource_id = ledger.STATUS_OK, f"account_synced {obj.get('id')}", obj.get("id")
+                    elig = await kyc.apply_account_update(db, obj, request=request)
+                    summary = f"account_{'ignored' if elig is None else 'synced'} {obj['id']}"  # ignored: no row is its owner
+                    outcome, resource_id = ledger.STATUS_OK, obj["id"]
 
             elif payouts.is_payout_event(event_type):
                 # FD-2026-09-19-01 slot (d) and its tripwire: Stripe reports the

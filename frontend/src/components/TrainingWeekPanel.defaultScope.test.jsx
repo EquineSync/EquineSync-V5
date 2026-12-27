@@ -83,7 +83,7 @@ test("R002 retries the failed omitted GET and clears it when the next read ends 
   expectDefault(first, calls[0]);
   expectDefault(first, calls[1]);
   expect(calls[2]).toEqual([weekPath(first),
-    expect.objectContaining({ ...requestConfig(first), params: { week_of: "2026-11-30" } })]);
+    expect.objectContaining({ ...requestConfig(first), params: { week_of: "2026-11-30", rides: "shown" } })]);
 });
 
 test.each(changes)("R002 cannot revive an old initial week after a %s switch", async (_dimension, next) => {
@@ -130,7 +130,7 @@ test.each(changes)("R008–R010 discard outstanding work intake after a %s switc
     }] } });
   });
   expect(screen.queryByText(/Previous work notes/)).not.toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Work record" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Work Record" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Record exception|Edit linked goals|Correct record/ })).not.toBeInTheDocument();
   expect(api.get.mock.calls.filter(([path]) => path === "/training-work/queue")).toHaveLength(1);
   expect(api.post).not.toHaveBeenCalled();

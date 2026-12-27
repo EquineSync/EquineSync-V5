@@ -12,24 +12,24 @@ import { ROLE_CAPTURES } from "./roleCaptures";
 // connectors in the logo's circuit. Decorative only. Built from boxes rather
 // than a stretched SVG, so the rings stay round at any width.
 export function SyncLine({ className = "" }) {
-  const ring = "h-2.5 w-2.5 shrink-0 rounded-full border-[1.5px] border-current";
+  const ring = "h-2.5 w-2.5 shrink-0 rounded-full border-[1.5px] border-equine-lavenderDeep";
   return (
     <span
-      className={`flex w-full items-center text-equine-lavenderSoft/70 ${className}`}
+      className={`flex w-full items-center ${className}`}
       aria-hidden="true"
       data-testid="sync-line"
     >
       <span className={ring} />
-      <span className="h-px flex-1 bg-current" />
+      <span className="h-px flex-1 bg-equine-lavenderDeep" />
       <span className={ring} />
     </span>
   );
 }
 
 // One capture in its frame, with a caption. `frame` is "phone" or "browser".
-// `tone` is the ground it sits on: "dark" for the role pages, "light" for the
-// landing page (Lilac air, 14 Dec 2026).
-export function RoleCapture({ captureKey, frame, caption, eager = false, tone = "dark" }) {
+// Every capture sits on a light ground (Lilac air: the landing page since
+// 14 Dec 2026, the role pages since 20 Dec 2026), so the caption is charcoal.
+export function RoleCapture({ captureKey, frame, caption, eager = false }) {
   const capture = ROLE_CAPTURES[captureKey];
   if (!capture) return null;
   const Frame = frame === "phone" ? PhoneFrame : BrowserFrame;
@@ -37,7 +37,7 @@ export function RoleCapture({ captureKey, frame, caption, eager = false, tone = 
     <figure className="m-0">
       <Frame {...capture} eager={eager} />
       {caption && (
-        <figcaption className={`mt-3 text-center text-sm ${tone === "light" ? "text-equine-charcoal" : "text-white/75"}`}>{caption}</figcaption>
+        <figcaption className="mt-3 text-center text-sm text-equine-charcoal">{caption}</figcaption>
       )}
     </figure>
   );
@@ -86,7 +86,7 @@ export function RoleSwitcher() {
           <h2 className="es-hero text-4xl md:text-5xl text-equine-charcoal">
             Whatever your part in a horse's care, <em className="es-hero-accent">see it working</em>.
           </h2>
-          <p className="mt-5 text-[15px] md:text-base leading-relaxed text-equine-charcoal max-w-2xl">
+          <p className="mt-5 text-base leading-relaxed text-equine-charcoal max-w-2xl">
             Choose who you are to see what EquineSync does for you.
           </p>
         </div>
@@ -112,7 +112,7 @@ export function RoleSwitcher() {
                 data-role={id}
                 onClick={() => setActive(id)}
                 onKeyDown={onKeyDown}
-                className={`tap-44 rounded-full px-5 text-[15px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-deepIce ${
+                className={`tap-44 rounded-full px-5 text-base font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-deepIce ${
                   selected
                     ? "bg-equine-charcoal text-white"
                     : "border border-equine-field bg-white text-equine-charcoal hover:bg-equine-lilacMist"
@@ -151,7 +151,7 @@ function RolePanel({ role, hidden }) {
         <div className={capture ? "lg:col-span-5" : "max-w-3xl"}>
           <div className="text-sm tracking-[0.04em] text-equine-deepIce font-semibold mb-3">For {role.who.toLowerCase()}</div>
           <h3 className="font-display text-3xl md:text-4xl leading-tight text-equine-charcoal">{switcher.title}</h3>
-          <ul className="mt-6 space-y-3 text-[15px] text-equine-charcoal">
+          <ul className="mt-6 space-y-3 text-base text-equine-charcoal">
             {switcher.points.map((point) => (
               <li key={point} className="flex items-start gap-2.5">
                 <Check className="w-4 h-4 mt-1 text-equine-deepIce flex-shrink-0" aria-hidden="true" />
@@ -163,7 +163,7 @@ function RolePanel({ role, hidden }) {
             {role.page && (
               <Link
                 to={role.path}
-                className="group inline-flex items-center gap-2 rounded-full bg-equine-lilac px-6 py-3 text-[15px] font-semibold text-equine-charcoal hover:bg-equine-lavender transition-colors"
+                className="group inline-flex items-center gap-2 rounded-full bg-equine-lilac px-6 py-3 text-base font-semibold text-equine-charcoal hover:bg-equine-lavender transition-colors"
                 data-testid={`role-page-link-${role.id}`}
               >
                 See everything for {role.tab.toLowerCase()}
@@ -172,7 +172,7 @@ function RolePanel({ role, hidden }) {
             )}
             <Link
               to={role.signup}
-              className="rounded-full border-[1.5px] border-equine-charcoal px-6 py-3 text-[15px] font-semibold text-equine-charcoal hover:bg-equine-lilacMist transition-colors"
+              className="rounded-full border-[1.5px] border-equine-charcoal px-6 py-3 text-base font-semibold text-equine-charcoal hover:bg-equine-lilacMist transition-colors"
               data-testid={`role-join-${role.id}`}
             >
               {role.join}
@@ -181,7 +181,7 @@ function RolePanel({ role, hidden }) {
         </div>
         {capture && (
           <div className="lg:col-span-7">
-            <RoleCapture captureKey={switcher.capture} frame={phone ? "phone" : "browser"} caption="Sample barn." tone="light" />
+            <RoleCapture captureKey={switcher.capture} frame={phone ? "phone" : "browser"} />
           </div>
         )}
       </div>
@@ -209,15 +209,15 @@ export function RoleRow({ row }) {
     <div data-testid={`role-row-${row.id}`}>
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-end mb-10">
         <div className="lg:col-span-7">
-          <div className="text-sm tracking-[0.04em] text-equine-lavenderSoft font-medium mb-3">{row.eyebrow}</div>
+          <div className="text-sm tracking-[0.04em] text-equine-deepIce font-semibold mb-3">{row.eyebrow}</div>
           {/* A section of the role page, so a level-2 heading under the page's h1. */}
-          <h2 className="font-display text-3xl md:text-4xl leading-tight text-white">{row.title}</h2>
-          <p className="mt-4 text-[15px] md:text-base leading-relaxed text-white/70">{row.body}</p>
+          <h2 className="font-display text-3xl md:text-4xl leading-tight text-equine-charcoal">{row.title}</h2>
+          <p className="mt-4 text-base leading-relaxed text-equine-charcoal">{row.body}</p>
         </div>
-        <ul className="lg:col-span-5 space-y-2.5 text-[14px] text-white/75">
+        <ul className="lg:col-span-5 space-y-2.5 text-base text-equine-charcoal">
           {row.points.map((point) => (
             <li key={point} className="flex items-start gap-2.5">
-              <Check className="w-4 h-4 mt-0.5 text-equine-lavenderSoft flex-shrink-0" aria-hidden="true" />
+              <Check className="w-4 h-4 mt-0.5 text-equine-deepIce flex-shrink-0" aria-hidden="true" />
               <span>{point}</span>
             </li>
           ))}

@@ -153,7 +153,7 @@ export default function StallMap() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="stall-map-add">
-              <Plus className="w-4 h-4" /> Add stall
+              <Plus className="w-4 h-4" /> Add Stall
             </button>
           </div>
         }
@@ -176,23 +176,23 @@ export default function StallMap() {
 
       {loading ? (
         <Card hover={false}>
-          <div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading stall map…</div>
+          <div className="py-10 text-center text-equine-inkMuted text-sm">Loading stall map…</div>
         </Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Stall map unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <MapIcon strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No stalls mapped yet</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add the first stall, then arrange it on the barn grid.</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No stalls mapped yet</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add the first stall, then arrange it on the barn grid.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="stall-map-empty-add">
-            <Plus className="w-4 h-4" /> Add first stall
+            <Plus className="w-4 h-4" /> Add First Stall
           </button>
         </Empty>
       ) : (
@@ -209,8 +209,8 @@ export default function StallMap() {
                 }`}
               >
                 <div className="flex items-center justify-between mb-2">
-                  <div className="text-[10px] uppercase tracking-[0.2em] text-equine-inkMuted">R{cell.row} C{cell.column}</div>
-                  <div className="text-[10px] text-equine-inkMuted">{cell.items.length || "open"}</div>
+                  <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">R{cell.row} C{cell.column}</div>
+                  <div className="text-sm text-equine-inkMuted">{cell.items.length || "open"}</div>
                 </div>
                 <div className="space-y-2">
                   {cell.items.map((record) => {
@@ -231,24 +231,24 @@ export default function StallMap() {
                           <Grip className="w-3.5 h-3.5 text-equine-inkMuted mt-1 flex-shrink-0" />
                           <div className="min-w-0 flex-1">
                             <div className="font-display text-xl text-equine-ink leading-none truncate">{data.stall_id}</div>
-                            <div className="text-[12.5px] text-equine-inkMuted truncate mt-1">{data.horse_name}</div>
+                            <div className="text-sm text-equine-inkMuted truncate mt-1">{data.horse_name}</div>
                             <div className="flex items-center gap-2 flex-wrap mt-2">
                               <StatusPill tone={statusTone[status] || "neutral"}>{status}</StatusPill>
-                              {data.barn_area && <span className="text-[11px] text-equine-inkMuted">{data.barn_area}</span>}
+                              {data.barn_area && <span className="text-sm text-equine-inkMuted">{data.barn_area}</span>}
                             </div>
                           </div>
                         </div>
                         <div className="mt-3 flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1">
-                            <MoveButton label="Move up" icon={ArrowUp} onClick={() => moveRecord(record, cell.row - 1, cell.column)} disabled={cell.row === 1} />
-                            <MoveButton label="Move left" icon={ArrowLeft} onClick={() => moveRecord(record, cell.row, cell.column - 1)} disabled={cell.column === 1} />
-                            <MoveButton label="Move right" icon={ArrowRight} onClick={() => moveRecord(record, cell.row, cell.column + 1)} disabled={cell.column === GRID_COLS} />
-                            <MoveButton label="Move down" icon={ArrowDown} onClick={() => moveRecord(record, cell.row + 1, cell.column)} disabled={cell.row === GRID_ROWS} />
+                            <MoveButton label="Move Up" icon={ArrowUp} onClick={() => moveRecord(record, cell.row - 1, cell.column)} disabled={cell.row === 1} />
+                            <MoveButton label="Move Left" icon={ArrowLeft} onClick={() => moveRecord(record, cell.row, cell.column - 1)} disabled={cell.column === 1} />
+                            <MoveButton label="Move Right" icon={ArrowRight} onClick={() => moveRecord(record, cell.row, cell.column + 1)} disabled={cell.column === GRID_COLS} />
+                            <MoveButton label="Move Down" icon={ArrowDown} onClick={() => moveRecord(record, cell.row + 1, cell.column)} disabled={cell.row === GRID_ROWS} />
                           </div>
                           <button
                             type="button"
                             onClick={() => archiveRecord(record)}
-                            className="text-[11px] text-equine-clay hover:text-equine-ink"
+                            className="text-sm text-equine-clay hover:text-equine-ink"
                             data-testid={`stall-archive-${record.id}`}
                           >
                             Archive
@@ -267,13 +267,13 @@ export default function StallMap() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add stall"
+        title="Add Stall"
         eyebrow="Operations"
         fields={caps.enabled ? [...ADD_FIELDS, OVERRIDE_FIELD] : ADD_FIELDS}
         endpoint="/feature-modules/stall-map/records"
         initialValues={{ row: 1, column: 1, status: "occupied" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save stall"
+        submitLabel="Save Stall"
         testidPrefix="stall-map-add"
         onCreated={load}
       />

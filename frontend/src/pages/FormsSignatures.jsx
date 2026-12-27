@@ -32,6 +32,8 @@ function isDocumentSetupRefused(error) {
   return managedRead && error.response?.status === 403 && error.response?.data?.detail === "Admin/Manager only";
 }
 
+const EMERGENCY_VET_FORM = "emergency_vet_authorization";
+
 export default function FormsSignatures() {
   const [records, setRecords] = useState([]);
   const [documentTypes, setDocumentTypes] = useState({});
@@ -163,6 +165,25 @@ export default function FormsSignatures() {
   ])), [records]);
   const documentTypeOptions = useMemo(() => Object.keys(documentTypes).sort(), [documentTypes]);
   const templateOptions = useMemo(() => templates.map((template) => template.id), [templates]);
+  // #1588: the emergency veterinary care authorization names the horse it is for (and no other form does). The
+  // barn's current horses are read when the request sheet opens; the server checks that the subject owns the one chosen.
+  const emergencyTemplateIds = useMemo(() => new Set(templates
+    .filter(template => template.document_type === EMERGENCY_VET_FORM).map(template => template.id)), [templates]);
+  const namesHorse = form => emergencyTemplateIds.has(form.template_id);
+  const [horses, setHorses] = useState([]);
+  const offersHorses = requestOpen && emergencyTemplateIds.size > 0;
+  useEffect(() => {
+    setHorses([]);
+    if (!offersHorses) return undefined;
+    let live = true;
+    api.get("/horses")
+      .then(response => {
+        if (live) setHorses((Array.isArray(response?.data) ? response.data : []).filter(h => h?.id && !h.archived_at));
+      })
+      .catch(() => { if (live) setHorses([]); });
+    return () => { live = false; };
+  }, [offersHorses]);
+  const horseOptions = useMemo(() => horses.map(horse => ({ v: horse.id, l: horse.name || horse.id })), [horses]);
   const showsBoardingTerm = form => boardingTermsOn && Boolean(form.subject_user_id) && templates.some(template =>
     template.id === form.template_id && template.document_type === "boarding_facility_services_agreement");
   const hasBoardingDates = form => Boolean(form.boarding_effective_from || form.boarding_effective_through);
@@ -232,11 +253,11 @@ export default function FormsSignatures() {
 
       <PaperworkReviewCard />
 
-      {listsFailed && (templates.length > 0 || requests.length > 0) && <p role="alert" className="mb-4 text-[13px]">These lists couldn't be refreshed, so they may be out of date.</p>}
+      {listsFailed && (templates.length > 0 || requests.length > 0) && <p role="alert" className="mb-4 text-sm">These lists couldn't be refreshed, so they may be out of date.</p>}
       <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5">
         <div className="flex items-start gap-3">
           <FileSignature className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
-          <div className="text-[13px] text-equine-inkMuted leading-relaxed">
+          <div className="text-sm text-equine-inkMuted leading-relaxed">
             Signature providers use a hybrid model: legal signatures route to a third-party provider, while lower-risk acknowledgements stay internal.
             {providerReadiness?.legal_signature_provider && (
               <span className="block mt-2">
@@ -257,7 +278,7 @@ export default function FormsSignatures() {
             <div>
               <div className="label-eyebrow-muted mb-1">Local template registry</div>
               <div className="font-display text-2xl text-equine-ink">Document templates</div>
-              <div className="text-[12.5px] text-equine-inkMuted mt-1">
+              <div className="text-sm text-equine-inkMuted mt-1">
                 {sendingOn
                   ? "A template's stored agreement text is what a request sends for signature. Provider template IDs are kept as a reference only."
                   : "Local setup only. Provider template IDs may be stored, but no envelope is sent."}
@@ -268,7 +289,7 @@ export default function FormsSignatures() {
             </button>
           </div>
           {templates.length === 0 ? (
-            listsCurrent && <div className="text-[13px] text-equine-inkMuted py-4">No document templates registered yet.</div>
+            listsCurrent && <div className="text-sm text-equine-inkMuted py-4">No document templates registered yet.</div>
           ) : (
             <div className="space-y-3">
               {listedTemplates.map((template) => (
@@ -276,12 +297,12 @@ export default function FormsSignatures() {
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="font-medium text-equine-ink truncate">{template.display_name}</div>
-                      <div className="text-[12px] text-equine-inkMuted truncate">{template.document_type} · {template.workflow_kind}</div>
+                      <div className="text-sm text-equine-inkMuted truncate">{template.document_type} · {template.workflow_kind}</div>
                     </div>
                     <StatusPill tone="neutral">{template.status}</StatusPill>
                   </div>
                   {/* FF-30-R001 PR A: whether it may be issued, in words (only with approved_template_issuance on). */}
-                  {template.approval?.message && <p className="mt-2 text-[12.5px] text-equine-ink">{template.approval.message}</p>}
+                  {template.approval?.message && <p className="mt-2 text-sm text-equine-ink">{template.approval.message}</p>}
                   <AgreementTextCard template={template} refreshKey={textsKey} />
                 </div>
               ))}
@@ -297,16 +318,16 @@ export default function FormsSignatures() {
             <div>
               <div className="label-eyebrow-muted mb-1">Soft-warning request tracking</div>
               <div className="font-display text-2xl text-equine-ink">Document requests</div>
-              <div className="text-[12.5px] text-equine-inkMuted mt-1">
+              <div className="text-sm text-equine-inkMuted mt-1">
                 {sendingOn
                   ? "Creates requests and signer-role requirements. An agreement can then be sent for signature: DocuSign emails each signer their own link to sign, and EquineSync never creates one."
                   : "Creates local requests and signer-role requirements only. No signing link is generated."}
               </div>
               {sendMode && !sendingOn && (
-                <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="docusign-send-unavailable">Sending for signature isn't set up here yet.</div>
+                <div className="text-sm text-equine-inkMuted mt-1" data-testid="docusign-send-unavailable">Sending for signature isn't set up here yet.</div>
               )}
               {requestDisabled && (
-                <p id={requestExplanationId} role="status" className="mt-2 text-[12.5px] text-equine-inkMuted">
+                <p id={requestExplanationId} role="status" className="mt-2 text-sm text-equine-inkMuted">
                   {requestExplanation}
                 </p>
               )}
@@ -322,7 +343,7 @@ export default function FormsSignatures() {
             </button>
           </div>
           {requests.length === 0 ? (
-            listsCurrent && <div className="text-[13px] text-equine-inkMuted py-4">No document requests created yet.</div>
+            listsCurrent && <div className="text-sm text-equine-inkMuted py-4">No document requests created yet.</div>
           ) : (
             <div className="space-y-3">
               {(allRequests ? requests : requests.slice(0, 5)).map((request) => {
@@ -331,11 +352,11 @@ export default function FormsSignatures() {
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="font-medium text-equine-ink truncate">{request.display_name}</div>
-                      <div className="text-[12px] text-equine-inkMuted truncate">
+                      <div className="text-sm text-equine-inkMuted truncate">
                         {request.minor_status || "unknown"} · {request.required_signer_count || 0} required signer(s)
                       </div>
-                      {request.purpose && <div className="text-[12px] text-equine-ink break-words">Purpose: {request.purpose}</div>}
-                      {request.due_at && <div className="text-[12px] text-equine-inkMuted">Due {fmtDate(request.due_at)}</div>}
+                      {request.purpose && <div className="text-sm text-equine-ink break-words">Purpose: {request.purpose}</div>}
+                      {request.due_at && <div className="text-sm text-equine-inkMuted">Due {fmtDate(request.due_at)}</div>}
                     </div>
                     <StatusPill tone="warning">{request.status}</StatusPill>
                   </div>
@@ -349,7 +370,7 @@ export default function FormsSignatures() {
                   <AgreementAmendments request={request} enabled={amendmentsOn} onChanged={loadDocumentWorkflow}
                     refreshKey={listVersion} />
                   {copiesNotSent(request) > 0 && (
-                    <div role="status" className="mt-2 text-[12.5px] text-equine-clay">
+                    <div role="status" className="mt-2 text-sm text-equine-clay">
                       {`Sent to ${request.guardian_copies.sent} guardian${request.guardian_copies.sent === 1 ? "" : "s"}. `
                         + `${copiesNotSent(request)} guardian${copiesNotSent(request) === 1 ? "'s copy" : "s' copies"} couldn't be sent.`}
                     </div>
@@ -377,20 +398,20 @@ export default function FormsSignatures() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading forms…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading forms…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Forms unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <PenLine strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No forms tracked</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add a waiver, release, boarding document, or signature request.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add a waiver, release, boarding document, or signature request.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="forms-empty-add">
             <Plus className="w-4 h-4" /> Add first form
           </button>
@@ -406,17 +427,17 @@ export default function FormsSignatures() {
                   <div className="flex flex-col lg:flex-row lg:items-center gap-4">
                     <div className="flex-1 min-w-0">
                       <div className="font-display text-2xl text-equine-ink truncate">{data.form_name}</div>
-                      <div className="text-[12.5px] text-equine-inkMuted">
+                      <div className="text-sm text-equine-inkMuted">
                         {data.recipient_name || "Recipient TBD"} · {(data.signature_provider || "internal").replace(/_/g, " ")}
                       </div>
-                      {data.signed_at && <div className="text-[12px] text-equine-ink mt-1">Signed {fmtDate(data.signed_at)}</div>}
+                      {data.signed_at && <div className="text-sm text-equine-ink mt-1">Signed {fmtDate(data.signed_at)}</div>}
                     </div>
                     <StatusPill tone={STATUS_TONE[status]}>{DISPLAY_LABELS[status] || status}</StatusPill>
                     <div className="flex flex-wrap items-center gap-2">
-                      {status === "draft" && <button type="button" onClick={() => setStatus(record, "sent")} className="btn-secondary text-[12px] py-2 px-4">Mark ready locally</button>}
-                      {status === "sent" && <button type="button" onClick={() => setStatus(record, "signed")} className="btn-primary text-[12px] py-2 px-4">Record acknowledgement</button>}
-                      {status !== "expired" && status !== "signed" && <button type="button" onClick={() => setStatus(record, "expired")} className="btn-secondary text-[12px] py-2 px-4">Expire</button>}
-                      <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink px-2">Archive</button>
+                      {status === "draft" && <button type="button" onClick={() => setStatus(record, "sent")} className="btn-secondary text-sm py-2 px-4">Mark ready locally</button>}
+                      {status === "sent" && <button type="button" onClick={() => setStatus(record, "signed")} className="btn-primary text-sm py-2 px-4">Record acknowledgement</button>}
+                      {status !== "expired" && status !== "signed" && <button type="button" onClick={() => setStatus(record, "expired")} className="btn-secondary text-sm py-2 px-4">Expire</button>}
+                      <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink px-2">Archive</button>
                     </div>
                   </div>
                 </div>
@@ -463,6 +484,7 @@ export default function FormsSignatures() {
         eyebrow="Documents"
         fields={[
           { key: "template_id", label: "Template", kind: "select", opts: templateOptions, required: true, full: true },
+          { key: "authorization_horse_id", label: "Horse", kind: "select", opts: horseOptions, full: true, showWhen: namesHorse },
           { key: "subject_user_id", label: "Subject user ID", placeholder: "Optional when using student profile", full: true },
           { key: "subject_student_profile_id", label: "Student profile ID", placeholder: "Optional when using user ID", full: true },
           { key: "minor_status", label: "Minor status", kind: "select", opts: MINOR_STATUSES },
@@ -481,9 +503,11 @@ export default function FormsSignatures() {
         initialValues={{ minor_status: "unknown" }}
         submissionBlockReason={boardingDraftMessage}
         transform={draft => {
-          const { purpose, due_at, boarding_effective_from, boarding_effective_through, ...form } = draft;
+          const { purpose, due_at, boarding_effective_from, boarding_effective_through, authorization_horse_id,
+            ...form } = draft;
           return {
             ...form,
+            ...(namesHorse(draft) && authorization_horse_id ? { authorization_horse_id } : {}),
             ...(hasBoardingDates(draft) ? {
               boarding_term: { effective_from: boarding_effective_from, effective_through: boarding_effective_through,
                 continuation: "none" },

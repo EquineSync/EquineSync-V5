@@ -89,7 +89,7 @@ async def issue(db, user, body):
         from routes.billing import notify_owner_billing
         await db.invoices.update_one({'_id': invoice_id}, {'$set': {'last_delivery': {'inbox': False, 'email': {'status': 'unknown'}, 'state': 'pending'}}})
         delivery = await notify_owner_billing(db, owner_id=row['owner_id'], title=f"Invoice from {program['name']}",
-            summary=f"{row['currency']} {version['pricing_disclosure']['quote']['buyer_price_cents'] / 100:.2f} including the platform service fee, due {row['due_date']}. Open My bills to review your trainer invoice." if version['pricing_disclosure'].get('quote') else f"Service amount {row['currency']} {row['total']:.2f}; payment pricing requires review. Open My bills.",
+            summary=f"{row['currency']} {version['pricing_disclosure']['quote']['buyer_price_cents'] / 100:.2f} including the platform service fee, due {row['due_date']}. Open My Bills to review your trainer invoice." if version['pricing_disclosure'].get('quote') else f"Service amount {row['currency']} {row['total']:.2f}; payment pricing requires review. Open My Bills.",
             event_type='trainer_invoice.issued', event_id=invoice_id, horse_id=row['beneficiary']['id'] if row['beneficiary']['kind'] == 'horse' else None,
             actor=user, new_id=lambda: 'notice_' + invoice_id, source_kind='trainer_invoice', barn_name=program['name'])
         await db.invoices.update_one({'_id': invoice_id}, {'$set': {'last_delivery': delivery, 'sent_at': tba.now()}})

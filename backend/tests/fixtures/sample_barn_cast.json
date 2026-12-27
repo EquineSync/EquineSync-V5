@@ -41,6 +41,7 @@
       "email": "jess.hale.sample@equine-sync.com",
       "phone": "+1 555 0102",
       "signs_in": true,
+      "look": "lagoon",
       "founder_named": false,
       "shift": "morning"
     },
@@ -82,6 +83,7 @@
       "email": "priya.park.sample@equine-sync.com",
       "phone": "+1 555 0107",
       "signs_in": true,
+      "look": "blue-grey",
       "founder_named": false,
       "note": "horse owner and guardian of Emma Delgado"
     },

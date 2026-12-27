@@ -46,6 +46,8 @@ INDEX_BLOCKS = (
     "minor_safety",         # Build-Next-5A minor-safety / guardian safeguarding indexes
     "barn_id_backfill",     # Phase 4A/4B-7 barn_id stamp on legacy + null documents
     "billing_dedup",        # Phase 9B-2 recurring-invoice partial unique index
+    "notification_ids",     # a notice written once by a fixed id is one row (notifications.id is unique)
+    "barn_ids",             # a barn or person's workspace is one row (barns.id is unique)
     "stripe_id_uniqueness", # Phase 15.B / 15R-C unique indexes on Stripe-keyed collections
     "horse_ledger",         # HorseOps-1A ledger indexes
     "estimate_review",      # FF-36-R001 event estimate review indexes
@@ -67,8 +69,8 @@ JOB_NAMES = (
     "provider_dormancy", "liveness_db_watchdog", "package_credit_expiry", "payment_recovery",
     "facility_authority_notice", "lesson_notice_retry", "group_waitlist_booking", "horse_merge_sweep", "sale_arrival_sweep",
     "rider_health_purge_retry", "handover_notice_retry", "deletion_removal_retry", "docusign_signed_copy_retry",
-    "provider_credential_queue_notices", "safeguarding_decision_retry",
-    "calendar_link_expiry",
+    "provider_credential_queue_notices", "safeguarding_decision_retry", "estimate_expiry",
+    "calendar_link_expiry", "attio_barn_sync",
 )
 
 # Sentinel for a block that was deliberately not run because its feature is

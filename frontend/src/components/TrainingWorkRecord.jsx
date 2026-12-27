@@ -10,8 +10,8 @@ import { CorrectionFields, ExceptionFields, GoalFields, segmentText, words } fro
 function History({ entries, zone }) {
   if (!entries?.length) return <p>No corrections recorded.</p>;
   const display = value => Array.isArray(value) ? segmentText(value) || "No segments" : String(value ?? "No value recorded");
-  return <section aria-label="Correction history">
-    <h4 className="font-medium">Correction history</h4>
+  return <section aria-label="Correction History">
+    <h4 className="font-medium">Correction History</h4>
     <ol className="space-y-3">{entries.map((entry, index) => <li className="rounded border border-equine-hairline p-2" key={index}>
       <p>{words(entry.record)} · {words(entry.field)}</p>
       <dl className="grid grid-cols-[auto,1fr] gap-x-3">
@@ -124,7 +124,7 @@ function Record({ row, scope, user, zone, busy, begin, onSignedOut, onConfirmed,
   const hasPolicy = Number.isInteger(policy?.terms_version) && policy.terms_version > 0 &&
     typeof policy.text === "string" && policy.text.trim().length > 0;
   return <section className="border-t border-equine-hairline pt-4 space-y-3">
-    <h3 className="font-display text-lg">Work record</h3>
+    <h3 className="font-display text-lg">Work Record</h3>
     <p>{row.date} · slot {row.slot} · Planned {words(row.planned_category)}{" "}
       <StatusPill tone="neutral">{row.state}</StatusPill></p>
     {actual && <div><p>Actual work · {segmentText(actual.segments)}</p><p>Performed by {actual.performer_user_id}</p>
@@ -138,7 +138,7 @@ function Record({ row, scope, user, zone, busy, begin, onSignedOut, onConfirmed,
       {exception.fees_changed === false && <p>Fees unchanged by this exception.</p>}
       {exception.commitment_changed === false && <p>Weekly commitment unchanged by this exception.</p>}
     </div>}
-    {actual && <section><h4 className="font-medium">Linked training goals</h4>
+    {actual && <section><h4 className="font-medium">Linked Training Goals</h4>
       {row.goal_links?.length ? <ul>{row.goal_links.map(link => <li key={link.goal_id}>{link.goal || link.goal_id}</li>)}</ul> :
         <p>No training goals linked to this session.</p>}
     </section>}

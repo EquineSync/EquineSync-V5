@@ -6,7 +6,7 @@ import InboxGmail, { InboxGmailCallback } from "./InboxGmail";
 import InboxGmailEntry from "../components/InboxGmailEntry";
 import { api } from "../lib/api";
 import { draftKey, importRequestId, parseSenders } from "../lib/inboxGmail";
-import { redactOAuthUrl } from "../monitoring";
+import { cleanUrl } from "../lib/monitoringContent";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() } }));
 
@@ -41,7 +41,7 @@ test("off or unknown: says why, offers the upload path and makes no other reques
   renderAt(<InboxGmail />);
   expect(await screen.findByText(/not switched on/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /connect gmail/i })).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "AI drafts" })).toHaveAttribute("href", "/ai-automation");
+  expect(screen.getByRole("link", { name: "AI Assistant" })).toHaveAttribute("href", "/ai-automation");
   expect(api.get).toHaveBeenCalledTimes(1); expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -108,9 +108,9 @@ test("the daily check needs a sender and shows why it paused", async () => {
   const senders = screen.getByLabelText("Senders to watch");
   expect(senders).toHaveValue("@hayco.example");
   fireEvent.change(senders, { target: { value: "" } });
-  expect(screen.getByRole("button", { name: "Turn on daily check" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Turn On Daily Check" })).toBeDisabled();
   fireEvent.change(senders, { target: { value: "@hayco.example; vet@clinic.example" } });
-  fireEvent.click(screen.getByRole("button", { name: "Turn on daily check" }));
+  fireEvent.click(screen.getByRole("button", { name: "Turn On Daily Check" }));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/inbox/gmail/recurrence",
     { enabled: true, senders: ["@hayco.example", "vet@clinic.example"], subject_contains: null, has_attachment: true }));
 });
@@ -182,12 +182,12 @@ test("a refused Google sign-in connects nothing and calls no API", async () => {
 test("the AI page entry appears only where the feature is available to this person", async () => {
   serve({ ...CAPS, connection: null });
   const { unmount } = render(<MemoryRouter><InboxGmailEntry /></MemoryRouter>);
-  expect(await screen.findByRole("link", { name: "Import from Gmail" })).toHaveAttribute("href", "/settings/inbox/gmail");
+  expect(await screen.findByRole("link", { name: "Import From Gmail" })).toHaveAttribute("href", "/settings/inbox/gmail");
   unmount();
   serve({ ...CAPS, can_connect: false });
   render(<MemoryRouter><InboxGmailEntry /></MemoryRouter>);
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
-  expect(screen.queryByRole("link", { name: "Import from Gmail" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Import From Gmail" })).not.toBeInTheDocument();
 });
 
 test("helpers keep attempt ids stable and split sender lists", () => {
@@ -278,9 +278,9 @@ test("a daily check on a connection that needs reconnecting can still be turned 
     recurrence: { enabled: true, state: "paused", paused_reason: "needs_reconnect", filters: { senders: ["@hayco.example"] } } } });
   api.put.mockResolvedValue({ data: {} });
   renderAt(<InboxGmail />);
-  fireEvent.click(await screen.findByRole("button", { name: "Turn off daily check" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Turn Off Daily Check" }));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/inbox/gmail/recurrence", expect.objectContaining({ enabled: false })));
-  expect(screen.queryByRole("button", { name: "Turn on daily check" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Turn On Daily Check" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Search Gmail" })).not.toBeInTheDocument();
 });
 
@@ -293,9 +293,9 @@ test("sign-in goes only to Google", async () => {
 });
 
 test("monitoring drops the sign-in code and state from callback addresses", () => {
-  expect(redactOAuthUrl("https://www.equine-sync.com/settings/inbox/gmail/callback?code=abc&state=x")).toBe("https://www.equine-sync.com/settings/inbox/gmail/callback");
-  expect(redactOAuthUrl("/settings/inbox/gmail/callback?code=abc")).toBe("/settings/inbox/gmail/callback");
-  expect(redactOAuthUrl("/billing?session=1")).toBe("/billing?session=1");
+  expect(cleanUrl("https://www.equine-sync.com/settings/inbox/gmail/callback?code=abc&state=x")).toBe("https://www.equine-sync.com/settings/inbox/gmail/callback");
+  expect(cleanUrl("/settings/inbox/gmail/callback?code=abc")).toBe("/settings/inbox/gmail/callback");
+  expect(cleanUrl("/billing?session=1")).toBe("/billing");
 });
 
 // FF-40-R002: the importer opens the exact PDF the import kept, before any draft. The real openProtectedFile runs: one
@@ -412,15 +412,15 @@ test.each(["receipt_review_required", "receipt_budget_exhausted"])("a newly impo
     throw new Error("Unexpected downstream call");
   });
   fireEvent.click(await screen.findByRole("button", { name: "Import invoice.pdf (Invoice 1)" }));
-  fireEvent.click(await screen.findByText("Review receipt destination"));
+  fireEvent.click(await screen.findByText("Review Receipt Destination"));
   expect(await screen.findByText(/identical content/)).toBeVisible();
   expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Confirm receipt destination" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Receipt Destination" }));
   expect(await screen.findByRole("button", { name: /Create AI draft/ })).toBeEnabled();
   expect(api.post.mock.calls.map(([url]) => url)).toEqual(["/inbox/gmail/search", "/inbox/gmail/import", path + "/confirm"]);
   api.post.mockRejectedValueOnce({ response: { data: { detail: { code: errorCode } } } });
   fireEvent.click(screen.getByRole("button", { name: /Create AI draft/ }));
-  expect(await screen.findByText("Review receipt destination")).toBeVisible();
+  expect(await screen.findByText("Review Receipt Destination")).toBeVisible();
   expect(api.post).toHaveBeenLastCalledWith("/ai/draft-jobs", expect.objectContaining({ receipt_review_version: choice.version }));
   expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
 });
@@ -477,8 +477,8 @@ test.each([
     fireEvent.click(screen.getByRole("button", { name: "Search Gmail" }));
     fireEvent.click(await screen.findByRole("button", { name: /Create AI draft/ }));
     if (version) {
-      fireEvent.click(await screen.findByText("Review receipt destination"));
-      fireEvent.click(await screen.findByText("Confirm receipt destination"));
+      fireEvent.click(await screen.findByText("Review Receipt Destination"));
+      fireEvent.click(await screen.findByText("Confirm Receipt Destination"));
       fireEvent.click(await screen.findByRole("button", { name: /Create AI draft/ }));
     }
     return page;
@@ -496,9 +496,9 @@ test.each([
   } else if (outcome === "removed") {
     expect(await screen.findByText("The earlier draft output was removed.")).toBeVisible();
     expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
-    expect(screen.queryByRole("link", { name: /Review it in AI drafts/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Review it in AI Assistant/ })).toBeNull();
   } else {
-    fireEvent.click(await screen.findByText("Check earlier draft receipt"));
+    fireEvent.click(await screen.findByText("Check Earlier Draft Receipt"));
     expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
     await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === read)).toHaveLength(2));
     expect(screen.queryByText(/A draft for this file was already started/)).toBeNull();

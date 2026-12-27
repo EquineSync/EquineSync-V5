@@ -133,7 +133,7 @@ def _bounded_ai_draft_navigation(role_navigation: str, app_routes: str, ai_autom
     }
     menus = re.findall(r"export const (\w+_NAVIGATION) = \[(.*?)^\];", role_navigation, re.M | re.S)
     ai_menus = {name for name, body in menus if '"/ai-automation"' in body}
-    entry = 'item("/ai-automation", "AI Drafts", "sparkles")'
+    entry = 'item("/ai-automation", "AI Assistant", "sparkles")'
     if ai_menus != permitted_menus or role_navigation.count('"/ai-automation"') != len(permitted_menus):
         return False
     if any(body.count(entry) != 1 for name, body in menus if name in permitted_menus):
@@ -220,7 +220,7 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
             and _bounded_ai_draft_navigation(role_navigation, app_routes, ai_automation)
             else "blocked",
             classification="live",
-            evidence="Role navigation suppresses generic feature shells. AI Drafts links only existing route-authorized roles to the concrete, version-bound review workflow; its readiness classification and provider gates are unchanged.",
+            evidence="Role navigation suppresses generic feature shells. AI Assistant links only existing route-authorized roles to the concrete, version-bound review workflow; its readiness classification and provider gates are unchanged.",
             next_action="Retain role and review-boundary tests; other readiness URLs remain subject to RF17 visibility rules. This source check is not deployment or provider-readiness proof.",
         ),
         CertificationRow(
@@ -258,7 +258,7 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
                     "push-preview metadata",
                     "without sending external push notifications",
                     "logged locally",
-                    "Log locally",
+                    "Log Locally",
                     "Local communication log",
                 ],
             )
@@ -313,7 +313,7 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
                 [
                     "Credentials and native app tokens are intentionally not stored here",
                     "readiness state for future provider wiring",
-                    "Record connected",
+                    "Record Connected",
                 ],
             )
             and "Credentials and webhook configuration are required before live sync is enabled." in backlog

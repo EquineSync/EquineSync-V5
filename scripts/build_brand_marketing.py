@@ -17,7 +17,8 @@ Writes, from the repository root, under docs/brand/marketing/:
         Profile pictures and cover banners in the extended palette.
   print/business-card-<design>-{front,back}.svg, print/print-colours.json
         Business cards (3.5 x 2 in with 0.125 in bleed, 300 dpi) with bracketed placeholders
-        for the contact details, and draft print values for every brand colour.
+        for the contact details, the QR code to the web address (scripts/brand_qr.py), and
+        draft print values for every brand colour.
   overview-<set>.png    One overview sheet per style and asset type, with sample text.
   contrast.json         Every SVG with a logo or icon on it, for brand_logo_contrast.py
                         (--manifest), like the logo set and the kit.
@@ -42,6 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import brand_logo_contrast as contrast  # noqa: E402
+import brand_qr  # noqa: E402
 import build_brand_kit as kit  # noqa: E402
 import build_brand_logo_set as logo  # noqa: E402
 
@@ -484,7 +486,7 @@ class Marketing:
             front = self.doc(w, h, fill, defs, body)
             self.save(f"print/business-card-{design}-front.svg", front, gate_on=gate_colours, size=(w, h), inches=CARD_INCHES)
             rows.append((design, "front", front, None, ()))
-            # Back: bracketed placeholders, never real details, and a box where the QR code goes.
+            # Back: bracketed placeholders, never real details, and the QR code to the web address.
             bg, main, secondary = spec["back"]
             fill, defs, _ = fill_of(bg)
             x, top = SAFE + 0.05 * DPI, SAFE + 0.12 * DPI
@@ -496,15 +498,9 @@ class Marketing:
                 baseline += size * (1.0 if i == 0 else 1.55) + (0.06 * DPI if i == 2 else 0)
                 paths, _ = self.k.text(face, line, size, x, baseline, colour)
                 body += logo.path_markup(paths)
-            q = 0.8 * DPI  # the QR box: a dashed outline and its label
+            q = 0.8 * DPI  # the QR code, on its own white tile
             qx, qy = w - SAFE - 0.05 * DPI - q, (h - q) / 2
-            body += (f'<rect x="{qx:.1f}" y="{qy:.1f}" width="{q:.1f}" height="{q:.1f}" fill="none" stroke="{secondary}" '
-                     f'stroke-width="3" stroke-dasharray="12 9"/>')
-            for j, words in enumerate(("[QR code:", "address", "to come]")):
-                baseline = qy + q / 2 + (j - 1) * 0.125 * DPI + 0.035 * DPI
-                paths, _ = self.k.text(self.k.body, words, 0.1 * DPI, qx + q / 2, baseline,
-                                       secondary, "middle")
-                body += logo.path_markup(paths)
+            body += brand_qr.svg(qx, qy, q)
             back = self.doc(w, h, fill, defs, body)
             rel = f"print/business-card-{design}-back.svg"
             self.save(rel, back, size=(w, h), inches=CARD_INCHES)

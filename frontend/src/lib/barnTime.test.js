@@ -1,4 +1,4 @@
-import { barnTime, LESSON_TIME } from "./barnTime";
+import { barnTaskTime, barnTime, DAY_AND_CLOCK_TIME, LESSON_TIME } from "./barnTime";
 
 const instant = "2026-11-09T17:00:00+00:00";
 const viewers = (timeZoneName) => new Date(instant).toLocaleString([], { ...LESSON_TIME, timeZoneName });
@@ -38,4 +38,24 @@ test.each([[null], [""], ["not a time"], ["2026-11-09"], [" 2026-11-09 "]])("%p 
 
 test("a screen can choose its own date parts and the zone is still named", () => {
   expect(barnTime(instant, "America/Denver", { weekday: "short", hour: "numeric", minute: "2-digit" })).toMatch(/^Mon,? 10:00\sAM MT$/);
+});
+
+// 17:00 UTC on Nov 9 is already Nov 10 in Tokyo, so only the barn's own date can say whether the task is today's.
+test.each([
+  ["America/Denver", "2026-11-09", /^10:00\sAM MT$/],
+  ["America/Denver", "2026-11-10", /^Nov 9, 10:00\sAM MT$/],
+  ["Asia/Tokyo", "2026-11-10", /^2:00\sAM\s\S+/],
+  ["Asia/Tokyo", "2026-11-09", /^Nov 10, 2:00\sAM\s\S+/],
+])("a task's time in %s, read on %s, names its date only on another barn day", (zone, localDate, expected) => {
+  expect(barnTaskTime(instant, zone, localDate)).toMatch(expected);
+});
+
+test("a task's time names its date when there is no zone or no barn day to compare", () => {
+  expect(barnTaskTime(instant, "America/Denver", undefined)).toMatch(/^Nov 9, 10:00\sAM MT$/);
+  expect(barnTaskTime(instant, null, "2026-11-09")).toBe(barnTime(instant, null, DAY_AND_CLOCK_TIME));
+});
+
+test("a task with no readable time says nothing, or the words the screen gives", () => {
+  expect(barnTaskTime(null, "America/Denver", "2026-11-09")).toBe("");
+  expect(barnTaskTime("2026-11-09", "America/Denver", "2026-11-09", "No time")).toBe("No time");
 });

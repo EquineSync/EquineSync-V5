@@ -34,7 +34,7 @@ test("FF-17-R009 a family can distinguish two identical duties for one rider and
   render(<MemoryRouter initialEntries={[base + "/duties"]}><Routes>
     <Route path="/training-events/:eventId/duties" element={<TrainingEventDutiesResults section="duties" />} />
   </Routes></MemoryRouter>);
-  await screen.findByRole("heading", { name: "Your duties" });
+  await screen.findByRole("heading", { name: "Your Duties" });
   const actions = screen.queryAllByRole("button", { name: /^Record outcome for Carry water/ });
   expect(actions).toHaveLength(2);
   const labels = actions.map(action => action.textContent.trim().replace(/\s+/g, " "));

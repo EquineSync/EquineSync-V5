@@ -32,7 +32,7 @@ def test_sent_notice_matches_current_fee_inclusive_quote_and_receipt_replay(monk
         assert response.status_code == 200, response.text
         note = await db.notifications.find_one({'event_id': row['id']})
         assert note['summary'].startswith(expected)
-        assert 'Open My bills to review current payment options.' in note['summary']
+        assert 'Open My Bills to review current payment options.' in note['summary']
         assert mail.await_args.kwargs['variables']['summary'] == note['summary']
         assert response.json()['delivery']['email']['status'] == 'disabled'
         assert response.json()['delivery']['emails'] == 0

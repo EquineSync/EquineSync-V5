@@ -244,7 +244,7 @@ export default function DocuSignSendAction({ request, actions, mode, boardingTer
           {actions.map(choice => (
             <button key={choice} type="button" ref={button => { openButtons.current[choice] = button; }}
               onClick={() => open(choice)} disabled={sending || choicesUnavailable} aria-label={`${ACTION_LABELS[choice]}: ${name}`}
-              className="btn-secondary text-[12px] py-2 px-4 min-h-11 inline-flex items-center gap-2">
+              className="btn-secondary text-sm py-2 px-4 min-h-11 inline-flex items-center gap-2">
               <Send className="w-4 h-4" aria-hidden="true" /> {ACTION_LABELS[choice]}
             </button>
           ))}
@@ -252,34 +252,34 @@ export default function DocuSignSendAction({ request, actions, mode, boardingTer
       ) : (
         <div ref={panel} tabIndex={-1} role="group" aria-label={`${ACTION_LABELS[action]}: ${name}`}
           className="rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-2 focus:outline-none">
-          <div className="text-[13px] text-equine-ink">{confirmText(request, checkOnly, boardingTermsOn)}</div>
+          <div className="text-sm text-equine-ink">{confirmText(request, checkOnly, boardingTermsOn)}</div>
           {reviewed && (
-            <div className="text-[12.5px] text-equine-ink" data-testid="docusign-send-text-version">
+            <div className="text-sm text-equine-ink" data-testid="docusign-send-text-version">
               This sends version {reviewed.version} of the stored agreement text.
             </div>
           )}
           {request.boarding_offer && !checkOnly && mode === "live" && (
-            <div className="text-[12.5px] text-equine-inkMuted">For a new send, DocuSign emails each named signer their signing link.</div>
+            <div className="text-sm text-equine-inkMuted">For a new send, DocuSign emails each named signer their signing link.</div>
           )}
           {testMode && !checkOnly && (
-            <div className="text-[12.5px] text-equine-inkMuted">
+            <div className="text-sm text-equine-inkMuted">
               Test mode: DocuSign's emails go to the test inbox, not to the people named.
               {aboutAMinor(request) && " The guardians are still told in EquineSync that it was sent."}
             </div>
           )}
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={send} disabled={sending || choicesUnavailable}
-              className="btn-primary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">
+              className="btn-primary text-sm py-2 px-4 min-h-11 disabled:opacity-50">
               {sending ? progressLabel : confirmLabel}
             </button>
             <button type="button" onClick={cancel} disabled={sending}
-              className="btn-secondary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">
+              className="btn-secondary text-sm py-2 px-4 min-h-11 disabled:opacity-50">
               Cancel
             </button>
           </div>
         </div>
       )}
-      {error && <div role="alert" className="mt-2 text-[12.5px] text-equine-clay">{error}</div>}
+      {error && <div role="alert" className="mt-2 text-sm text-equine-clay">{error}</div>}
     </div>
   );
 }

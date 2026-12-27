@@ -3,6 +3,7 @@
  * Used by Feed.jsx, Medications.jsx, and any future category-specific page.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { prepareTaskCompletions } from "./writeQueue";
 import { api } from "./api";
 import { withMergedHorses } from "./ownerNeeded";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
@@ -92,6 +93,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false, withEar
       if (!current()) return;
       const hr = await api.get("/horses", withMergedHorses(requestConfig));
       if (!current()) return;
+      prepareTaskCompletions(merged);
       setTasks(merged); setError(""); setReadError(false); setEarlierError(earlierFailed);
       setOptimistic(previous => Object.fromEntries(Object.entries(previous).filter(([id, status]) => !merged.some(task => task.id === id && task.status === status))));
       const map = {};

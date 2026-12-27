@@ -294,12 +294,12 @@ def test_the_care_editor_opens_no_stall_rest_source_or_command_for_that_horse(cl
         assert _source(client, name, "h_open", "groom_d").status_code == 200
     base = _source(client, "stall_start", "h_fenced", "mgr_other").json()["source_version"]
     refused = _command(client, "stall_start", "start", "h_fenced", "groom_d", REST, "reach-start-1", base)
-    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED, refused.text
+    assert refused.status_code == 403 and refused.json()["detail"] == {"code": "editor_command_rejected", "message": REFUSED}, refused.text
     assert db.stall_rest_orders.count_documents({}) == 0
     assert start(client, "h_fenced", "mgr_other").status_code == 200
     base = _source(client, "stall_end", "h_fenced", "mgr_other").json()["source_version"]
     refused = _command(client, "stall_end", "end", "h_fenced", "groom_d", END, "reach-end-1", base)
-    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED, refused.text
+    assert refused.status_code == 403 and refused.json()["detail"] == {"code": "editor_command_rejected", "message": REFUSED}, refused.text
     assert open_orders(db, "h_fenced") == 1
 
 
@@ -373,9 +373,11 @@ def test_a_store_that_cannot_answer_refuses_the_route_and_the_editor_with_503_an
     async def unanswering(*args, **kwargs):
         raise RuntimeError("the store cannot answer")
     monkeypatch.setattr(delegation, "holds_for_horse", unanswering)
-    for refused in (start(client, "h_open", "groom_d"),
-                    _command(client, "stall_start", "start", "h_open", "groom_d", REST, "reach-503", base)):
-        assert refused.status_code == 503 and refused.json()["detail"] == delegation.REACH_UNCHECKED, refused.text
+    words = delegation.REACH_UNCHECKED
+    for refused, detail in ((start(client, "h_open", "groom_d"), words),
+                            (_command(client, "stall_start", "start", "h_open", "groom_d", REST, "reach-503", base),
+                             {"code": "editor_command_rejected", "message": words})):
+        assert refused.status_code == 503 and refused.json()["detail"] == detail, refused.text
     assert db.stall_rest_orders.count_documents({}) == 0
 
 

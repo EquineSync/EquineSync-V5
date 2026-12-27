@@ -23,7 +23,7 @@ const refusal = (error, fallback) => {
 function Report({ report, media }) {
   return <li className="mt-2 border-l-2 border-equine-hairline pl-3" data-testid={`practice-report-${report.id}`}>
     <p className="text-sm">Practised {dayText(report.practiced_on)}{report.note ? `: ${report.note}` : ""}</p>
-    <p className="text-[12px] text-equine-inkMuted">{report.label}</p>
+    <p className="text-sm text-equine-inkMuted">{report.label}</p>
     <PracticeReportItemNote report={report} />
     {media && <PrivatePracticeFile reportId={report.id} family />}
     {report.response && <p className="text-sm mt-1">Trainer's reply: {report.response.text}</p>}
@@ -71,7 +71,7 @@ function ReportForm({ item, media, zone, requestConfig, attempts, saving, setSav
       if (!lost) delete attempts.current[item.id];
       if (selection && status === 404) {
         setMessage("Private review is unavailable. Check the file, reviewer and current practice item. "
-          + "To withdraw a photo consent that is still outstanding, reopen My lessons or Settings → Your data.");
+          + "To withdraw a photo consent that is still outstanding, reopen My Lessons or Settings → Your Data.");
         onLost();
         return;
       }
@@ -93,7 +93,7 @@ function ReportForm({ item, media, zone, requestConfig, attempts, saving, setSav
     </label>
     {media && <PracticeFileChoice item={item} requestConfig={requestConfig} disabled={saving} selection={selection} onChange={setSelection} />}
     {message && <p role="alert" className="text-sm">{message}</p>}
-    <button type="submit" className="btn-secondary" disabled={saving || !day}>{saving ? "Saving…" : "Save report"}</button>
+    <button type="submit" className="btn-secondary" disabled={saving || !day}>{saving ? "Saving…" : "Save Report"}</button>
   </form>;
 }
 
@@ -140,11 +140,11 @@ export default function PracticeList({ riderId, zone }) {
   const result = view?.result;
   const current = new Set((result?.items || []).map((item) => item.id));
   const earlier = (result?.self_reports || []).filter((report) => !current.has(report.item_id));
-  return <section aria-label="Practice list" className="mt-6" data-testid={`practice-list-${riderId}`}>
-    <h3 className="font-semibold mb-3">Practice list</h3>
+  return <section aria-label="Practice List" className="mt-6" data-testid={`practice-list-${riderId}`}>
+    <h3 className="font-semibold mb-3">Practice List</h3>
     <div className="flex gap-3">
-      <button type="button" className="btn-secondary" disabled={view?.loading || saving} onClick={read}>{view ? "Refresh practice list" : "Open practice list"}</button>
-      {view && <button type="button" className="underline" disabled={saving} onClick={close}>Close practice list</button>}
+      <button type="button" className="btn-secondary" disabled={view?.loading || saving} onClick={read}>{view ? "Refresh Practice List" : "Open Practice List"}</button>
+      {view && <button type="button" className="underline" disabled={saving} onClick={close}>Close Practice List</button>}
     </div>
     {view?.loading && <p role="status">Reading the practice list…</p>}
     {view?.error && <p role="alert" className="mt-2">{view.error}</p>}
@@ -153,10 +153,10 @@ export default function PracticeList({ riderId, zone }) {
       {result.items.length === 0 ? <p>No practice items are on the list right now.</p> : <ul className="space-y-3">
         {result.items.map((item) => <li key={item.id} className="border border-equine-hairline rounded-xl p-4" data-testid={`practice-item-${item.id}`}>
           <p className="font-medium">{item.text}</p>
-          {item.ai_note && <p className="text-[12px] text-equine-inkMuted" data-testid={`practice-ai-note-${item.id}`}>{item.ai_note}</p>}
+          {item.ai_note && <p className="text-sm text-equine-inkMuted" data-testid={`practice-ai-note-${item.id}`}>{item.ai_note}</p>}
           <button type="button" className="underline text-sm mt-1" aria-expanded={logging === item.id} disabled={saving}
             onClick={() => { setLogging((now) => (now === item.id ? null : item.id)); setMessage(""); }}>
-            {logging === item.id ? "Cancel" : "Log practice"}
+            {logging === item.id ? "Cancel" : "Log Practice"}
           </button>
           {logging === item.id && <ReportForm media={result.private_media_enabled} item={item} zone={zone} requestConfig={requestConfig} attempts={attempts} saving={saving} setSaving={setSaving}
             onDone={() => { setLogging(null); setMessage("Practice logged."); again(); }}
@@ -166,11 +166,11 @@ export default function PracticeList({ riderId, zone }) {
         </li>)}
       </ul>}
       {earlier.length > 0 && <>
-        <h4 className="font-semibold mt-4">Reports on items no longer on the list</h4>
+        <h4 className="font-semibold mt-4">Earlier Practice Logs</h4>
         <ul>{earlier.map((report) => <Report key={report.id} report={report} media={result.private_media_enabled} />)}</ul>
       </>}
       {result.observed_lessons.length > 0 && <>
-        <h4 className="font-semibold mt-4">Lessons the trainer recorded as completed</h4>
+        <h4 className="font-semibold mt-4">Completed Lessons</h4>
         <ul className="list-disc pl-5">{result.observed_lessons.map((lesson) => <li key={lesson.id}>
           {barnTime(lesson.start_time, zone, LESSON_TIME, "Not recorded")}{lesson.trainer_name ? ` with ${lesson.trainer_name}` : ""}
         </li>)}</ul>

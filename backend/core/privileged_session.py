@@ -129,12 +129,10 @@ _STEP_UP_MESSAGING = {
     ("POST", "/api/notifications/drain"),                    # one pass dispatches every barn's queued events
 }
 _STEP_UP_CRITICAL = {
-    ("POST", "/api/admin/tenant-reset"),
     ("POST", "/api/admin/retention/legal-holds"),
     ("POST", "/api/admin/retention/legal-holds/{hold_id}/lift"),
     ("POST", "/api/admin/portal/users/{user_id}/suspend"),
     ("POST", "/api/admin/portal/facilities/{barn_id}/disable"),
-    ("POST", "/api/seed"),
 }
 _STEP_UP_ACCESS_CHANGE = {
     ("POST", "/api/admin/portal/users/{user_id}/approve"),
@@ -163,6 +161,9 @@ _STEP_UP_FINANCIAL_POLICY = {
     ("POST", "/api/admin/billing/free-periods"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end-date"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end"),
+    # An account set up with a free period, and its set-password link sent again (free-period slice 2).
+    ("POST", "/api/admin/billing/free-periods/set-up"),
+    ("POST", "/api/admin/billing/free-periods/{subscription_id}/set-up-link"),
 }
 _STEP_UP_FINANCIAL_REPAIR = {
     ("POST", "/api/admin/billing/resync"),

@@ -33,38 +33,62 @@ export const SIGN_IN_PANEL = {
   eyebrow: "For owners, riders, barns, trainers, vets, farriers, bodyworkers and everyone who cares for a horse",
   welcome: "However you fit into the equine world, there's a place for you on EquineSync.",
   title: ["Everyone who cares for your horse, ", "on the same page", "."],
-  body: "One shared record of what was planned, what was done and what changed. The horse comes first, and the horse's story stays whole when it moves barns or changes hands.",
+  body: "The operating system for the life of a horse: its care, training, barn, billing and history in one place. The horse comes first, and the horse's story stays whole when it moves barns or changes hands.",
 };
 export const BRAND_FOOTLINE = "Built by horse owners for the people who care for horses";
 
-// What the company stands for: the four aims the founder gave. The page leads
-// with the horse; the founder named openness between owner and barn first.
-export const PRINCIPLES = [
+// What the company stands for: the six pillars the founder approved on 20 Dec
+// 2026 (docs/brand/marketing/copy/positioning-outline.md, section 4). They
+// take in the four aims the founder gave on 11 Nov: the horse first, owners
+// and barns reading the same record, the horse's story intact, and real barn
+// life. Every line restates something built, noted beside it.
+export const PILLARS = [
   {
-    id: "horse_first",
-    title: "The horse comes first.",
-    // FF-10, FF-11, FF-38
-    body: "Every decision in EquineSync starts with what is right for the horse. A vet's or farrier's order stays theirs: the barn carries it out and cannot quietly rewrite it. Wellness notes stay observations, never a score and never a diagnosis.",
-  },
-  {
-    id: "same_record",
-    title: "Owners and barns read the same record.",
-    // The owner's view is an owner-safe projection of the horse ledger
-    // (backend/routes/horse_ledger.py), so it is drawn from the barn's entry
-    // without showing every staff field. FF-11, FF-28.
-    body: "One entry, two views. When the barn records what was fed, given, ridden or changed, the owner's view is drawn from that same entry, not from a retelling of it. Questions reach the right person, and a sensitive update is reviewed at the barn before it reaches you.",
-  },
-  {
-    id: "story_intact",
-    title: "The horse's story stays intact.",
+    id: "continuity",
+    name: "Continuity",
+    title: "The horse's story stays whole.",
     // FF-06, FF-07, FF-12, FF-31
     body: "Care history, training, shoeing, feed and documents belong with the horse. When a horse moves barns or changes hands, the horse ledger and horse passport go with it, so the next owner is not starting from a blank page. Where something is not known, the record says so instead of guessing.",
   },
   {
-    id: "barn_life",
+    id: "clarity",
+    name: "Clarity",
+    title: "Everyone knows what matters today.",
+    // FF-08 (care plans staff acknowledge); the day's work is the care and
+    // facility feature groups below.
+    body: "Each person opens EquineSync to their own day: the work that is due, what is late and what is waiting on them. Care plans are structured and dated, and staff acknowledge each change, so whoever steps in finds them written down.",
+  },
+  {
+    id: "trust",
+    name: "Trust",
+    title: "Owners and barns read the same record.",
+    // The owner's view is an owner-safe projection of the horse ledger
+    // (backend/routes/horse_ledger.py), drawn from the barn's entry without
+    // showing every staff field. FF-10, FF-11, FF-28; reports and the full
+    // cost are the comms and money feature groups below.
+    body: "One entry, two views. When the barn records what was fed, given, ridden or changed, the owner's view is drawn from that same entry, not from a retelling of it. A vet's or farrier's order stays in their words, reports say where every number came from, and the full cost is shown before you pay.",
+  },
+  {
+    id: "barn",
+    name: "Built for the Barn",
     title: "Built for real barn life.",
     // FF-39, FF-21, FF-48, and the interruption promise that runs through every family
     body: "Barns have dead spots, full hands and constant interruptions. Record work with no signal and it waits on your phone, marked pending, then syncs once when you are back in range. Get pulled away halfway, or have two people act at once, and what you entered is kept and is not recorded twice.",
+  },
+  {
+    id: "respect",
+    name: "Respect",
+    title: "The horse comes first, and so do the people.",
+    // FF-06, FF-38; provider access and guardians are the providers and
+    // account feature groups below.
+    body: "Vets and farriers see only the horses they have been granted, and that access can be taken back. Guardians are always present for young riders. Wellness notes stay observations, never a score and never a diagnosis, and EquineSync's AI drafts and proposes with the evidence shown while a person decides.",
+  },
+  {
+    id: "growth",
+    name: "Growth",
+    title: "From one horse to a whole business.",
+    // The account, training, money and providers feature groups below.
+    body: "Owners, barns, trainers, vets, farriers and programs work on the same platform, with one account even if you are an owner, a trainer and a parent. Billing, lesson packages and provider profiles that clients can find and book are there as the work grows.",
   },
 ];
 
@@ -80,7 +104,7 @@ export const DIFFERENCES = [
   {
     id: "structured_care",
     usual: "Care instructions live in a group chat, on a whiteboard or in one person's memory, and no one else really knows how the barn runs.",
-    here: "Care plans are structured and dated, so whoever steps in finds them written down. Only authorised people change them, and staff acknowledge each change.", // FF-08
+    here: "Care plans are structured and dated, so whoever steps in finds them written down. Only authorized people change them, and staff acknowledge each change.", // FF-08
   },
   {
     id: "orders_stay",
@@ -120,7 +144,7 @@ export const FEATURE_GROUPS = [
     title: "Day-to-day care",
     points: [
       "Feeding, turnout and care plans staff acknowledge",
-      "Medications given only by the people your barn authorises, each dose recorded once",
+      "Medications given only by the people your barn authorizes, each dose recorded once",
       "Owner requests, wellness notes and incident reports",
     ],
   },
@@ -128,7 +152,7 @@ export const FEATURE_GROUPS = [
     id: "training",
     title: "Training, lessons and shows",
     points: [
-      "Training programmes and a daily work queue",
+      "Training programs and a daily work queue",
       "Lesson booking, packages and credits clients can see",
       "Shows and clinics: entries, ride times, hauling and costs",
     ],
@@ -198,9 +222,8 @@ export const FEATURE_GROUPS = [
   },
 ];
 
-// "See it work". Each item is a real screen of a sample barn, never a mock-up
-// (FF-45-R004: a demonstration says plainly that its data is synthetic).
-export const SHOWCASE_NOTE = "Every screen here is EquineSync itself, showing a sample barn. The people and horses are not real.";
+// "See it work". Each item is a real screen of a sample barn, never a mock-up.
+// Since 18 Dec 2026 (founder) the screens carry no note or caption saying so.
 
 // The founder's story, as the founder approved it on 14 Dec 2026 ("Yes,
 // approve it"). Change no word of it without the founder's approval. Zoe and

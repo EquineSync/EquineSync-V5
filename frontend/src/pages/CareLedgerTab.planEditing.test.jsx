@@ -50,7 +50,9 @@ test("a planner gets Edit on turnout only, and the drawer offers only the plan f
 
 test("without plan authority a trainer edits nothing; a barn manager still gets every field", async () => {
   const { unmount } = show(ledger({ plan_fields_editor: false }));
-  await screen.findByTestId("horse-ledger-edit-feeding").catch(() => null); await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horse-ledger/h1", expect.anything()));
+  // The turnout section is drawn once the ledger has loaded; then neither it nor feeding offers Edit.
+  await screen.findByTestId("horse-ledger-section-turnout"); expect(api.get).toHaveBeenCalledWith("/horse-ledger/h1", expect.anything());
+  expect(screen.queryByTestId("horse-ledger-edit-feeding")).toBeNull();
   expect(screen.queryByTestId("horse-ledger-edit-turnout")).toBeNull();
   unmount();
   mockActor = { id: "mgr-1", barn_id: "barn", role: "barn_manager" };

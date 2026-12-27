@@ -30,7 +30,7 @@ export default function PrivacyNudge({ context = "invite", tone = "dark", classN
     <div
       role="note"
       data-testid={`privacy-nudge-${context}`}
-      className={`rounded-lg border px-3 py-2.5 text-[12.5px] leading-relaxed flex gap-2.5 ${frame} ${className}`}
+      className={`rounded-lg border px-3 py-2.5 text-sm leading-relaxed flex gap-2.5 ${frame} ${className}`}
     >
       <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
       <div>

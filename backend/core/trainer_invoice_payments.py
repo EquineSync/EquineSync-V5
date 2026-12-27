@@ -67,7 +67,7 @@ async def current_payment_projection(db, user, row):
 async def preview(db, user, row):
     row, prog, projection = await current_payment_projection(db, user, row)
     trainer = await tba.br.require_adult(db, user, prog['trainer_user_id'])
-    hold = kyc.checkout_block_reason(trainer)
+    hold = (kyc.checkout_block_reason(trainer) or '').replace('provider', 'trainer') or None  # in checkout's words
     return {'invoice_id': row['id'], 'financial_projection': projection, 'collection_hold': projection['collection_hold'] or hold,
         'payment_options': psf.payment_options(stripe_live_session_enabled('trainer_agreement_ach')),
         'collectable': projection['collectable'] and not hold,
@@ -137,7 +137,8 @@ async def checkout(db, user, row, body, request, *, payment_guard, client=None):
         guarded = {**row, {'horse': 'horse_id', 'rider': 'rider_id', 'student': 'student_profile_id'}[beneficiary['kind']]: beneficiary['id'], 'billing_agreement_id': row['trainer_agreement_id']}
         await payment_guard(user=user, request=request, invoice_doc=guarded, action='invoice.checkout')
         charge = psf.charge_for_rail(projection['quote'], rail)
-        claim = await commands.claim(db, row, actor_id=user['id'], kind='checkout', details={'payer_id':user['id'],
+        # Before Stripe is called, a record that can't be saved releases its own hold (the lead on #1670, 7799748398).
+        claim = await commands.claim(db, row, actor_id=user['id'], kind='checkout', release_on_failure=True, details={'payer_id':user['id'],
             'program_command_id': program_command, 'trainer_program_id': prog['id'], 'agreement_id':row['trainer_agreement_id'], 'agreement_version':row['trainer_agreement_version'],
             'destination_account_id':account,'amount_cents':charge['amount_cents'],'proceeds_cents':projection['remaining_service_amount_cents']})
         base = (os.environ.get('APP_BASE_URL') or 'http://localhost:3000').rstrip('/')

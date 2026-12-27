@@ -50,7 +50,7 @@ function Capture({ still, stillWebp, clip, alt, label, eager, className }) {
           type="button"
           onClick={() => setPaused((value) => !value)}
           aria-label={label ? `${verb} animation: ${label}` : `${verb} this animation`}
-          className="tap-44 absolute bottom-2 right-2 rounded-full border border-white/20 bg-equine-navyDeep px-4 text-[13px] font-medium tracking-wide text-white hover:bg-equine-navy focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navyDeep"
+          className="tap-44 absolute bottom-2 right-2 rounded-full border border-white/20 bg-equine-navyDeep px-4 text-sm font-medium tracking-wide text-white hover:bg-equine-navy focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navyDeep"
           data-testid="landing-capture-toggle"
         >
           {paused ? "Play" : "Pause"}

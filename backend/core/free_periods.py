@@ -42,6 +42,9 @@ IN_FORCE, ENDED = "in_force", "ended"
 # The extended form, a date then hours and minutes at least: Python's fromisoformat also reads the basic form
 # (20270301T170000Z), a week date (2027-W09-1T17:00Z) and an hour alone (2027-03-01T17Z) as instants.
 _SHAPE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}")
+# The shape ``stored`` writes, and the only one the admin list's filter and cursor take: ends of it compare and sort as
+# text in time order. Anything else on a row was written outside the routes.
+STORED_SHAPE = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}\+00:00$"
 
 
 def now() -> datetime:
@@ -72,7 +75,11 @@ def parse_end(text: Any) -> Optional[datetime]:
         return None
     if instant.tzinfo is None or instant.utcoffset() is None:
         return None
-    return instant.astimezone(timezone.utc)
+    try:
+        return instant.astimezone(timezone.utc)
+    except OverflowError:
+        # 0001-01-01T00:00+01:00: a time Python reads, and cannot move to UTC (CodeRabbit on #1981). Not an instant.
+        return None
 
 
 def is_free_period(row: Optional[Mapping[str, Any]]) -> bool:

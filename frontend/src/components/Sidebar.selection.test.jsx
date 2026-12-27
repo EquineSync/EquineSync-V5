@@ -17,7 +17,7 @@ test.each([
   ["rider", "/my-lessons", "Schedule"],
   ["parent", "/my-lessons", "Rider Overview"],
   ["groom", "/today", "Horse Checks"],
-  ["barn_manager", "/billing/responsibilities", "Billing responsibilities"],
+  ["barn_manager", "/billing/responsibilities", "Who Pays"],
 ])("%s has one current sidebar entry at %s", (role, path, label) => {
   mockActor = { id: "synthetic", role, barn_id: "barn", billing_capabilities: { manage_responsibilities: true } };
   render(<MemoryRouter initialEntries={[path]}><Sidebar /></MemoryRouter>);

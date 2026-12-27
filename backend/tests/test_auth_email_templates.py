@@ -20,7 +20,7 @@ def test_verify_email_renders_live_cta_fallback_and_linked_logo(monkeypatch):
     assert 'href="https://www.equine-sync.com/verify-email?token=test-token"' in html
     assert html.count('href="https://www.equine-sync.com/verify-email?token=test-token"') == 2
     assert 'href="https://equine-sync.com"' in html
-    assert 'src="https://www.equine-sync.com/icon-192.png"' in html
+    assert 'src="https://www.equine-sync.com/brand/email/signature-lockup-512.png"' in html
     assert 'alt="EquineSync"' in html
 
 
@@ -42,4 +42,4 @@ def test_email_verified_followup_renders_app_download_cta(monkeypatch):
     assert "Download the EquineSync app" in html
     assert html.count('href="https://www.equine-sync.com/download"') == 2
     assert 'href="https://equine-sync.com"' in html
-    assert 'src="https://www.equine-sync.com/icon-192.png"' in html
+    assert 'src="https://www.equine-sync.com/brand/email/signature-lockup-512.png"' in html

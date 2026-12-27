@@ -161,7 +161,7 @@ def analyze_plans(plans: Iterable[Mapping[str, Any]]) -> tuple[list[dict[str, An
                     collection="plans",
                     record_id=record_id,
                     message=(
-                        "Invited Horse Owner Portal must remain free/manual; "
+                        "Invited Client must remain free/manual; "
                         f"unexpected Stripe fields present: {', '.join(forbidden)}."
                     ),
                 ))

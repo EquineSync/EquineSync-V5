@@ -25,12 +25,17 @@ from core import runtime_state
 from core import horse_ledger_grants
 from core import identity_duplicates
 from core import agreement_texts
+from core import guardian_terms
+from core import guardian_first_joins
+from core import corrections
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
+from core.lost_device import ensure_lost_device_indexes
 from notifications import (
     start_dispatcher as start_notification_dispatcher,
     ensure_indexes as ensure_notification_indexes,
+    ensure_notification_id_index,
 )
 from core.auth_tokens import ensure_auth_token_indexes
 from core.privileged_session import ensure_indexes as ensure_privileged_session_indexes  # P01-D
@@ -178,6 +183,80 @@ async def _backfill_barn_id(db) -> int:
 MESSAGE_DRAIN_SECONDS = 10
 
 
+async def ensure_notification_ids(db) -> None:
+    """The unique index on notifications.id, reported as the "notification_ids" startup block."""
+    try:
+        await ensure_notification_id_index(db)
+    except Exception:
+        logger.exception("Could not build the unique index on notifications.id; rows may already share an id")
+        runtime_state.mark_index_block("notification_ids", False)
+        return
+    runtime_state.mark_index_block("notification_ids", True)
+
+
+async def ensure_barn_ids(db) -> None:
+    """The unique index on barns.id, reported as the "barn_ids" startup block (core/tenancy.ensure_barn_id_index).
+    Rows that already share an id fail it: logged, reported as a failed block (so /api/health/ready answers 503), and
+    nothing else stops; scripts/barn_id_duplicate_inventory.py lists them, read-only."""
+    from core import tenancy
+    try:
+        await tenancy.ensure_barn_id_index(db)
+    except Exception as error:
+        # Rows sharing an id (code 11000), or an index on barns.id under another name or with other options (85, 86):
+        # the inventory lists both (the second independent review of this change).
+        logger.exception("Could not build the unique index on barns.id (code %s): rows may already share an id, or "
+                         "another index on barns.id conflicts with it; scripts/barn_id_duplicate_inventory.py lists "
+                         "both", getattr(error, "code", None))
+        runtime_state.mark_index_block("barn_ids", False)
+        return
+    runtime_state.mark_index_block("barn_ids", True)
+
+
+async def ensure_comp_collections(db) -> None:
+    """PR D (the lead, 7693571225 on #1981): every collection a comp's or a free period's transaction writes exists
+    before the first one runs. Skipped when the billing block before it ("stripe_id_uniqueness", which writes two of
+    the same collections) failed: the database was not reached, and a second wait for it would only lengthen a start
+    that cannot reach it either. A failure here is logged, and each transaction makes them first in any case
+    (core.comped_plans.ensure_collections)."""
+    if "stripe_id_uniqueness" in runtime_state.failed_index_blocks():
+        return
+    try:
+        from core import comped_plans
+        await comped_plans.ensure_collections(db)
+    except Exception:
+        logger.exception("comp transaction collections could not be ensured at startup; each transaction tries")
+
+
+async def _docusign_signed_copy_retry_pass(db) -> None:
+    """One hourly pass of the docusign_signed_copy_retry job: the signed-copy retry (FF-30-R006), then the guardian
+    copies' sweep, each in its own try, so a failure of either is logged and marks the job, never stopping the other or
+    the loop (FF-30-R009: the sweep also runs here, not only after a DocuSign webhook, so a void left unfinished, or a
+    signature or open copy checked while who is withheld couldn't be read, never waits on another envelope's event; the
+    independent reviews of #2117)."""
+    try:
+        from core import docusign_signed_copies
+        counts = await docusign_signed_copies.retry_due(db)
+        if counts.get("selected"):
+            logger.info("DocuSign signed copy retry: %s", counts)
+        if docusign_signed_copies.pass_failed(counts):  # a result or a follow-up that did not land
+            runtime_state.mark_job_failure("docusign_signed_copy_retry")
+    except Exception:
+        logger.exception("DocuSign signed copy retry failed")
+        runtime_state.mark_job_failure("docusign_signed_copy_retry")
+    try:
+        from core import guardian_envelopes
+        from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+        failed: list = []
+        swept = await guardian_envelopes.sweep_pending_voids(db, collection=DOCUMENT_REQUESTS_COLLECTION, failed=failed)
+        if swept:
+            logger.info("Guardian copy sweep: %s settled again", swept)
+        if failed:   # a copy whose settle failed is a failure of this run (the independent review of round 6, finding 8)
+            runtime_state.mark_job_failure("docusign_signed_copy_retry")
+    except Exception:
+        logger.exception("Guardian copy sweep failed")
+        runtime_state.mark_job_failure("docusign_signed_copy_retry")
+
+
 def register_lifecycle(app, *, send_nudges, operations_router=None):
     """Attach startup/shutdown handlers (with background loops) to ``app``.
 
@@ -212,6 +291,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             engine = TaskEngine(db, _track)
             await engine.ensure_indexes()
             await ensure_refresh_indexes(db)
+            await ensure_lost_device_indexes(db)   # FF-39-R009, beside the sign-in indexes it reads
             await ensure_notification_indexes(db)
             await ensure_auth_token_indexes(db)
             await ensure_privileged_session_indexes(db)
@@ -303,6 +383,25 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")
                 runtime_state.mark_index_block("minor_safety", False)
+            # #1587 PR 4: one agreement per guardian, child and pair of versions, so a double press writes one. Its own
+            # step: the store is only written with IDENTITY_FEATURES=guardian_terms on, so a failure here is logged and
+            # neither skips the safeguarding indexes above nor fails a block readiness reads.
+            try:
+                await guardian_terms.ensure_indexes(db)
+            except Exception:
+                logger.exception("guardian_terms indexes failed; a double press can write a second agreement row")
+            # Founder, 24 Dec 2026: one open wait per invitation (core/guardian_first_joins.py). Its own step, like the
+            # one above: the store is only written with IDENTITY_FEATURES=guardian_first_joins on.
+            try:
+                await guardian_first_joins.ensure_indexes(db)
+            except Exception:
+                logger.exception("guardian_first_joins indexes failed; a double press can open a second wait")
+            # FF-43-R004 PR 2: a retried correction writes one record (core/corrections.py). Its own step, like the one
+            # above: nothing writes the store yet, so a failure here is logged and skips nothing else.
+            try:
+                await corrections.ensure_indexes(db)
+            except Exception:
+                logger.exception("correction_records indexes failed; a retried correction can write a second record")
             # Retained compatibility hook; production no longer creates templates automatically.
             admin_user = await db.users.find_one({"role": "admin"}, {"_id": 0, "id": 1})
             admin_id = admin_user.get("id") if admin_user else None
@@ -332,6 +431,14 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             # misreport the index block as failed.
             if not task_engine_indexed:
                 runtime_state.mark_index_block("task_engine", False)
+
+        # notifications.id is unique (FF-30-R009 follow-up, lead 7736942171). A block of its own: rows already
+        # sharing an id fail this build, which is reported as a failed block and stops no other index or the app.
+        await ensure_notification_ids(db)
+
+        # barns.id is unique (approved on #1670, 7807512970). A block of its own, as notifications.id's: rows already
+        # sharing an id fail this build, reported as a failed block, and stop no other index or the app.
+        await ensure_barn_ids(db)
 
         # Phase 9B-2 — partial unique index preventing duplicate recurring
         # invoices. Isolated from the Task Engine bootstrap above (matching
@@ -387,6 +494,11 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     partialFilterExpression={"unresolved": {"$gt": ""}})
             except Exception:
                 logger.exception("admin action claims index creation failed; the runner stays correct, only slower")
+            # An admin editor command finds its action by its receipt's id (core/admin_editor_commands). As above.
+            try:
+                await db[ADMIN_ACTION_CLAIMS].create_index("proof_key", name="proof_key_1")
+            except Exception:
+                logger.exception("admin action claims proof index creation failed; receipts stay correct, only slower")
             # FF-01-R010: one open pending purchase per buyer, package and rider, so
             # two clicks that race reuse one row and one Checkout Session.
             await db.trainer_package_purchases.create_index(
@@ -413,15 +525,25 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             except Exception:
                 logger.exception("plan-history index creation failed; Checkout stays correct, only slower")
             # FF-31-R009 (F5a-1): an owner's reads walk the horse's recorded changes of hands (core/ownership_period:
-            # by horse_id) and find the last one by id. Each index its own step: a failure costs only speed.
+            # by horse_id) and find the last one by id. The emergency vet record's walk (core/emergency_vet_record)
+            # also reads the profiles merged into a horse, by merged_into_horse_id. Each index its own step: a
+            # failure costs only speed.
             for coll, keys in ((db.horse_transfer_requests, [("horse_id", 1), ("status", 1)]),
                                (db.horse_transfer_requests, [("id", 1)]),
                                (db.horse_transfers, [("horse_id", 1), ("status", 1)]),
-                               (db.horse_transfers, [("id", 1)])):
+                               (db.horse_transfers, [("id", 1)]),
+                               (db.horses, [("merged_into_horse_id", 1)])):
                 try:
                     await _ensure_index_on_keys(coll, keys)
                 except Exception:
                     logger.exception("transfer-history index creation failed; owner reads stay correct, only slower")
+            # #1597: a barn's or trainer's emergency care clause versions and their approvals
+            # (core/emergency_care_clause_records.ensure_indexes).
+            try:
+                from core import emergency_care_clause_records as care_clause
+                await care_clause.ensure_indexes(db)
+            except Exception:
+                logger.exception("emergency care clause index creation failed")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt
@@ -449,6 +571,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             await lesson_allowance.at_startup(db)
         except Exception:
             logger.exception("lesson allowance index creation failed; counting stays fenced, without its backstop")
+        # PR D: the collections a comp's transaction writes. Its own step, outside the blocks above.
+        await ensure_comp_collections(db)
 
         # Phase HorseOps-1A — indexes for the 8 new Ledger collections.
         # Index creation MAY create empty collections in Mongo as a
@@ -472,6 +596,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             # event from several Connect endpoints must not write it twice.
             await db.provider_payouts.create_index("id", unique=True)
             await db.provider_payouts.create_index("account_id")
+            # The failed-payout alert's first read: the accounts with a failed payout (FF-33-R007 PR 2).
+            await db.provider_payouts.create_index([("status", 1), ("account_id", 1)])
             await db.provider_practices.create_index("stripe_connect_account_id")
             await db.provider_practice_memberships.create_index(
                 [("practice_id", 1), ("user_id", 1)], unique=True
@@ -716,6 +842,16 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 except Exception:
                     logger.exception("Adulthood transition sweep failed")
                     runtime_state.mark_job_failure("adulthood_transition")
+                try:
+                    # Turning 18 PR 3 (#1672): links whose rider took over the billing before an acceptance hook
+                    # ran, or whose read failed; a no-op unless IDENTITY_FEATURES names billing_takeover_ends_link.
+                    from core.billing_takeover import sweep as takeover_sweep
+                    takeover_counts = await takeover_sweep(db)
+                    if any(takeover_counts.values()):
+                        logger.info("Billing takeover sweep: %s", takeover_counts)
+                except Exception:   # reported against the loop's own job
+                    logger.exception("Billing takeover sweep failed")
+                    runtime_state.mark_job_failure("adulthood_transition")
                 await asyncio.sleep(60 * 60)
 
         if os.environ.get("DISABLE_ADULTHOOD_TRANSITION", "").lower() not in ("1", "true", "yes"):
@@ -760,6 +896,26 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
         if os.environ.get("DISABLE_PACKAGE_CREDIT_EXPIRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_package_credit_expiry_loop())
+
+        # FF-36-R001: an event estimate shared for planning and left unanswered for 30 days is recorded expired and
+        # whoever sent it is told in the app and by email; a no-op unless both estimate review switches are on.
+        async def _estimate_expiry_loop():
+            await asyncio.sleep(11 * 60)
+            while True:
+                try:
+                    from core.event_estimate_reviews import expire_unanswered
+                    estimate_counts = await expire_unanswered(db)
+                    if any(estimate_counts.values()):
+                        logger.info("Estimate expiry sweep: %s", estimate_counts)
+                    if estimate_counts.get("error") or estimate_counts.get("notice_pending"):
+                        runtime_state.mark_job_failure("estimate_expiry")
+                except Exception:
+                    logger.exception("Estimate expiry sweep failed")
+                    runtime_state.mark_job_failure("estimate_expiry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_ESTIMATE_EXPIRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_estimate_expiry_loop())
 
         # Founder Q24-2 (15 Nov 2026): a daily in-app notice to the people who decide provider credentials while any
         # wait, with how many are overdue (core/provider_credential_queue_notices); a no-op unless PROVIDER_FEATURES
@@ -988,23 +1144,16 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         async def _docusign_signed_copy_retry_loop():
             await asyncio.sleep(13 * 60)
             while True:
-                try:
-                    from core import docusign_signed_copies
-                    counts = await docusign_signed_copies.retry_due(db)
-                    if counts.get("selected"):
-                        logger.info("DocuSign signed copy retry: %s", counts)
-                    if docusign_signed_copies.pass_failed(counts):  # a result or a follow-up that did not land
-                        runtime_state.mark_job_failure("docusign_signed_copy_retry")
-                except Exception:
-                    logger.exception("DocuSign signed copy retry failed")
-                    runtime_state.mark_job_failure("docusign_signed_copy_retry")
+                await _docusign_signed_copy_retry_pass(db)
                 await asyncio.sleep(60 * 60)
 
         if os.environ.get("DISABLE_DOCUSIGN_SIGNED_COPY_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_docusign_signed_copy_retry_loop())
 
         # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
-        # connection that a deletion could not remove is finished on the next hourly pass.
+        # connection that a deletion could not remove is finished on the next hourly pass, and so is an interest in a
+        # barn's opening linked to the person meanwhile, a request of theirs to a provider or a barn, their details
+        # on the profile for their role, or a contact block they made or are named by, or their contact gates.
         async def _deletion_removal_retry_loop():
             await asyncio.sleep(11 * 60)
             while True:
@@ -1012,7 +1161,9 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     from core.account_lifecycle import finish_removals_of_deleted_accounts
                     removal_counts = await finish_removals_of_deleted_accounts(db)
                     if (removal_counts.get("removed") or removal_counts.get("gmail_revoked")
-                            or removal_counts.get("credentials_closed")):
+                            or removal_counts.get("credentials_closed") or removal_counts.get("interests_cleared")
+                            or removal_counts.get("requests_cleared") or removal_counts.get("profiles_cleared")
+                            or removal_counts.get("contact_blocks_cleared")):
                         logger.info("Deletion removal retry sweep: %s", removal_counts)
                     if removal_counts.get("failed"):
                         runtime_state.mark_job_failure("deletion_removal_retry")
@@ -1210,6 +1361,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         # inside the pass keeps a single bad row from halting the loop.
         if os.environ.get("DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER", "").lower() not in ("1", "true", "yes"):
             from services.subscription_email_dispatcher import run_subscription_email_pass
+            from core.free_period_notices import run_free_period_notice_pass
 
             async def _subscription_email_loop():
                 # Slight stagger so it doesn't share boot-time with other loops.
@@ -1225,6 +1377,18 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                             logger.info("Subscription email pass: %s", stats)
                     except Exception:
                         logger.exception("Subscription email loop iteration failed")
+                        runtime_state.mark_job_failure("subscription_email_dispatcher")
+                    try:
+                        # PR F: the notice before a free period ends (core/free_period_notices.py), under this
+                        # loop's switch and behind FINANCE_FEATURES=free_period: off, the pass is not run and leaves
+                        # no job row.
+                        from core import finance_features
+                        if finance_features.enabled(finance_features.FREE_PERIOD):
+                            notices = await audit.job_pass("free_period_notice_pass", run_free_period_notice_pass(db))
+                            if any(notices.get(k) for k in ("sent", "failed", "held")):
+                                logger.info("Free period notice pass: %s", notices)
+                    except Exception:
+                        logger.exception("Free period notice pass failed")
                         runtime_state.mark_job_failure("subscription_email_dispatcher")
                     await asyncio.sleep(max(60, interval_seconds))
 
@@ -1428,6 +1592,36 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
         if os.environ.get("ENABLE_INBOX_RECURRENCE", "false").lower() in ("1", "true", "yes"):
             asyncio.create_task(_inbox_recurrence_loop())
+
+        # Barn accounts to Attio (core/attio_barns.py); default-off opt-in. Switched off after barns were sent, it
+        # still runs to take back what it owes (a closed barn, a deleted contact), and starts no new send.
+        async def _attio_barn_loop():
+            await asyncio.sleep(17 * 60)
+            while True:
+                try:
+                    from core import attio_barns as barns
+                    stats = await audit.job_pass("attio_barn_sync", barns.run_pass(db, started_by="schedule"))
+                    if stats["failed"] or stats["include_problems"]:
+                        runtime_state.mark_job_failure("attio_barn_sync")
+                except Exception:
+                    logger.exception("Attio barn pass failed")
+                    runtime_state.mark_job_failure("attio_barn_sync")
+                await asyncio.sleep(3600)
+
+        attio_barns = False
+        if os.environ.get("ENABLE_ATTIO_BARN_SYNC", "false").lower() in ("1", "true", "yes"):
+            attio_barns = True
+        elif (os.environ.get("ATTIO_API_KEY") or "").strip():
+            try:
+                attio_barns = bool(await db.attio_barns.find_one({"reached": True}, {"_id": 1}))
+            except Exception:
+                logger.exception("Attio barn rows could not be read; the job starts and looks again")
+                attio_barns = True
+            if attio_barns:
+                # The job line at the end of startup reads only the switch, so it says attio_barn_sync=off.
+                logger.info("attio_barn_sync is off and its job is running, only to take back what was sent before")
+        if attio_barns:
+            asyncio.create_task(_attio_barn_loop())
 
         # FF-44-R006: database watchdog behind /api/health/live, so the
         # platform restarts an instance whose database connection is stuck

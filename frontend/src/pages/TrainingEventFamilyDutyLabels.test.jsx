@@ -62,7 +62,7 @@ test("FF-17-R009 a guardian can choose either namesake's identical duty and subm
   // Duty order differs from event order. A record belongs to an item, not the position of a rider in either list.
   const view = open(myEntries, { [first]: whole, [second]: arrival }, [secondDuty, firstDuty]);
   api.post.mockResolvedValueOnce({ data: { ...view, version: 8, my_duties: [{ ...secondDuty, status: "done" }, firstDuty] } });
-  await screen.findByRole("heading", { name: "Your duties" });
+  await screen.findByRole("heading", { name: "Your Duties" });
   const actionsFor = label => screen.queryAllByRole("button", { name: name => name.includes("Carry water") && name.includes(label) });
   const chosen = actionsFor(secondLabel);
   expect(chosen).toHaveLength(1);

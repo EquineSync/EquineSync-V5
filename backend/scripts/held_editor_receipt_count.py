@@ -3,8 +3,8 @@
 
 An editor action that failed after its receipt was claimed stays ``pending``. Many adapters register a recovery that
 completes the receipt on the next check if the effect landed, so for them it means "not yet confirmed". The adapters in
-``NO_RECOVERY`` register none (the workspace editors, the Care editors bound through care_editor_commands.bind, and the
-SMS proof), so their pending receipts are held for good: "Check saved action" can't finish them. #1213 and #1222 stop
+``NO_RECOVERY`` register none (the workspace editors, the Care editors bound through care_editor_commands.bind except the
+care-plan save, whose check answers from the change it saved and whose identical command records that answer (#1888), and the SMS proof), so their pending receipts are held for good: "Check saved action" can't finish them. #1213 and #1222 stop
 refusals made before a write from doing that on Arena Schedule, Equipment and Add People; receipts held earlier stay. This tells the
 founder how many there are, where and how old, so the lead can decide whether clearing them (option B of the sizing
 note) is worth building. It writes nothing and has no apply step.
@@ -20,10 +20,15 @@ Per barn, adapter and action, each receipt counts in exactly one of:
 - ``pending_future`` (a start time ahead of now: clock skew) and ``pending_no_time`` (none readable);
 - ``released``: rejected by #1213/#1222 as nothing saved (``module_action_not_applied``);
 - ``rejected_other``: rejected with another proof; ``rejected_codes`` names the known codes, anything else as "other";
+- ``withdrawn``: closed by the person who sent it, because it never reached the server; nothing is held;
 - ``completed``; ``other_state``.
-``can_recover`` says whether the adapter settles a pending receipt on check. ``held_for_good`` in the totals adds up the
-pending receipts of adapters that can't, except those under five minutes old (which may still be running): so it
-includes a future start, which clock skew could make a live one, and no readable time. ``by_page`` repeats the pending
+``can_recover`` classifies the adapter, never a receipt: it says the adapter has a recovery path, not that a given
+pending receipt will settle. A care-plan save's receipt read only reports what its change shows, and even its identical
+command leaves it pending while a step it needs is missing (its material-change review not recorded, or its owner
+update's email not queued yet), so some of its pending receipts may not settle (#1888, r4866141567). ``held_for_good``
+in the totals adds up the pending receipts of adapters with no recovery path at all, except those under five minutes
+old (which may still be running): so it includes a future start, which clock skew could make a live one, and no
+readable time. It counts none of the care-plan save's pending receipts, including any that cannot settle. ``by_page`` repeats the pending
 counts for ``workspace_module``. ``NO_RECOVERY`` restates the app's registrations without importing them;
 backend/tests/test_held_editor_receipt_count.py fails if it drifts from the routes the app mounts.
 """
@@ -38,16 +43,17 @@ from datetime import datetime, timezone
 
 COLLECTION = "registered_editor_command_receipts"
 RELEASED_CODE = "module_action_not_applied"
+WITHDRAWN_STATE = "withdrawn"
 NO_RECOVERY = frozenset({
     "workspace_module", "workspace_invite", "workspace_invite_action", "notification_sms_proof",
     *("care_editor_" + name for name in (
         "alert_close", "assignment", "community_alert", "community_review", "community_task", "correction", "emergency",
-        "equipment", "incident", "miss", "owner_status", "passport", "plan_change", "profile", "provider", "reconcile",
+        "equipment", "incident", "miss", "owner_status", "passport", "profile", "provider", "reconcile",
         "stall_end", "stall_start", "transfer", "visibility", "visibility_template")),
 })
 PENDING = ("pending_under_5m", "pending_5m_to_1d", "pending_1d_or_more", "pending_future", "pending_no_time")
 STALE = ("pending_5m_to_1d", "pending_1d_or_more", "pending_future", "pending_no_time")  # all but under five minutes
-COUNTS = ("receipts", *PENDING, "released", "rejected_other", "completed", "other_state")
+COUNTS = ("receipts", *PENDING, "released", "rejected_other", "withdrawn", "completed", "other_state")
 CODES = frozenset({"command_not_applied", "invoice_claim_not_acquired", "lesson_completion_not_applied",
                    RELEASED_CODE})  # the codes core/editor_commands writes; anything else prints as "other"
 PROJECTION = {"_id": 0, "barn_id": 1, "adapter": 1, "action": 1, "state": 1, "rejection_code": 1, "started_at": 1,
@@ -79,6 +85,8 @@ def outcome(row, now):
         return _age_band(row.get("started_at"), now)
     if state == "rejected":
         return "released" if row.get("rejection_code") == RELEASED_CODE else "rejected_other"
+    if state == WITHDRAWN_STATE:
+        return "withdrawn"
     return "completed" if state == "completed" else "other_state"
 
 

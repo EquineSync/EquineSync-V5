@@ -57,7 +57,7 @@ test("Close menu restores focus and leaves background controls usable", async ()
 test("owner navigation preserves canonical current selection and closes on link activation", async () => {
   show("/my-bills"); const interaction = await open(); const dialog = screen.getByRole("dialog");
   expect(within(dialog).getAllByRole("link").filter((link) => link.getAttribute("aria-current") === "page")).toHaveLength(1);
-  expect(within(dialog).queryByRole("link", { name: "Training Log", exact: true })).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole("link", { name: "Training Sessions", exact: true })).not.toBeInTheDocument();
   await interaction.click(within(dialog).getByRole("link", { name: "Billing", exact: true }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument()); expect(screen.getByTestId("location")).toHaveTextContent("/my-bills");
 });
@@ -84,7 +84,7 @@ test("nested profile menu Escape closes only the menu and returns focus inside d
 });
 test("desktop retains one static role-authorized sidebar and no mobile modal", () => {
   width = 1440; auth.user = { ...auth.user, role: "trainer" }; show("/training");
-  expect(screen.getAllByTestId("sidebar")).toHaveLength(1); expect(screen.getByRole("link", { name: "Training Log", exact: true })).toHaveAttribute("aria-current", "page");
+  expect(screen.getAllByTestId("sidebar")).toHaveLength(1); expect(screen.getByRole("link", { name: "Training Sessions", exact: true })).toHaveAttribute("aria-current", "page");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument(); expect(screen.queryByRole("button", { name: "Open menu" })).not.toBeInTheDocument();
 });
 
@@ -105,7 +105,7 @@ test.each([390, 1440])("a named adult reaches estimate reviews from navigation a
   }));
   show();
   if (width < 1024) await open();
-  const link = await screen.findByRole("link", { name: "Estimate reviews" });
+  const link = await screen.findByRole("link", { name: "Estimate Reviews" });
   expect(link).toHaveAttribute("href", "/estimate-reviews");
 });
 
@@ -204,7 +204,7 @@ test("desktop Back follows successive sidebar trips and ignores unrelated trips"
   show("/dashboard/facility");
   const interaction = userEvent.setup();
   const inventory = screen.getByRole("link", { name: "Inventory" });
-  const estimates = await screen.findByRole("link", { name: "Estimate reviews" });
+  const estimates = await screen.findByRole("link", { name: "Estimate Reviews" });
   const back = screen.getByRole("button", { name: "Browser Back" });
   await interaction.click(inventory);
   await interaction.click(back);
@@ -227,7 +227,7 @@ test("the More drawer shares the Estimate reviews capability result with the bot
   await waitFor(() => expect(more).toHaveAttribute("aria-current", "true"));
   await interaction.click(more);
   const drawer = screen.getByRole("dialog", { name: "More" });
-  expect(within(drawer).getByRole("link", { name: "Estimate reviews" })).toHaveAttribute("aria-current", "page");
+  expect(within(drawer).getByRole("link", { name: "Estimate Reviews" })).toHaveAttribute("aria-current", "page");
   expect(api.get.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(1);
 });
 

@@ -123,8 +123,8 @@ test("FF-16-R001 loading, retry after a failed read, and the empty lesson horse 
   show();
   expect(await screen.findByText(/loading.*profile/i)).toBeInTheDocument();
   await act(async () => reject(Error("offline")));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeInTheDocument());
-  const retry = screen.getByRole("button", { name: "Try again" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Try Again" })).toBeInTheDocument());
+  const retry = screen.getByRole("button", { name: "Try Again" });
   expect(screen.queryByText(/no horses/i)).toBeNull();
   replies[root + "/profile"] = { ...profile, horses: [] };
   fireEvent.click(retry);
@@ -232,7 +232,7 @@ test("FF-16-R009 a mismatched history is retryable without losing the permitted 
   expect(screen.queryByText("Different rider's record")).toBeNull();
   await waitFor(() => expect(screen.queryByRole("alert")?.textContent || "").toContain("Rider history could not be loaded"));
   replies[root + "/history"] = history;
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
   await waitFor(() => expect(screen.queryByRole("checkbox", { name: /Fall Classic/ })).not.toBeNull());
   expect(api.get.mock.calls.filter(([url]) => url.endsWith("/profile"))).toHaveLength(1);
 });
@@ -254,7 +254,7 @@ test("FF-16-R009 comparison accepts only the selected records and can retry a mi
   expect(screen.queryByText("Previous comparison")).toBeNull();
   await waitFor(() => expect(screen.queryByRole("alert")?.textContent || "").toContain("Comparison could not be loaded"));
   replies[root + "/history/compare"] = comparison;
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
   await waitFor(() => expect(screen.queryByRole("heading", { name: "Comparison" })).not.toBeNull());
 });
 
@@ -297,7 +297,7 @@ test.each(["groom", "working_student"])("FF-16-R001 %s opening a typed detail UR
   expect(api.get).not.toHaveBeenCalled();
   expect(screen.queryByRole("status")).toHaveTextContent(/unavailable/i);
   expect(screen.queryByRole("heading", { name: "Casey Rider" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Rider profiles" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Rider Profiles" })).not.toBeInTheDocument();
 });
 
 test.each([["guardian", "parent"], ["self", "rider"], ["account_holder", "horse_owner"]])(
@@ -306,7 +306,7 @@ test.each([["guardian", "parent"], ["self", "rider"], ["account_holder", "horse_
       guardians: [{ name: "Sam Guardian", consent: "granted", scopes: ["LESSON_PARTICIPATION"] }] };
     show(role);
     await screen.findByRole("heading", { name: "Casey Rider" });
-    expect(screen.queryByRole("link", { name: "My lessons" })).toHaveAttribute("href", "/my-lessons");
+    expect(screen.queryByRole("link", { name: "My Lessons" })).toHaveAttribute("href", "/my-lessons");
     expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/riders");
     expect(screen.queryByText(/2010-02-03/)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Guardians" })).not.toBeInTheDocument();
@@ -351,7 +351,7 @@ test.each([["2026-11-10", "Lesson · 2026-11-10"], [null, "Lesson · Date unknow
     expect(secondChoice).not.toBeNull();
     fireEvent.click(firstChoice);
     fireEvent.click(secondChoice);
-    fireEvent.click(screen.getByRole("button", { name: "Compare selected records" }));
+    fireEvent.click(screen.getByRole("button", { name: "Compare Selected Records" }));
     const table = within(await screen.findByRole("table", { name: /Completed lesson/ }));
     expect(table.queryByRole("columnheader", { name: firstName })).not.toBeNull();
     expect(table.queryByRole("columnheader", { name: secondName })).not.toBeNull();
@@ -375,7 +375,7 @@ test.each([["2026-11-01", "2026-11-01"], [null, "Date unknown"]])(
     expect(choices.map(Boolean)).toEqual([true, true, true]);
     fireEvent.click(choices[2]);
     fireEvent.click(choices[0]);
-    fireEvent.click(screen.getByRole("button", { name: "Compare selected records" }));
+    fireEvent.click(screen.getByRole("button", { name: "Compare Selected Records" }));
     const table = within(await screen.findByRole("table"));
     expect(api.get.mock.calls.find(([url]) => url.endsWith("/compare"))[1].params.select).toBe("lesson:third,lesson:first");
     const headers = table.getAllByRole("columnheader");
@@ -470,7 +470,7 @@ test.each([
     const term = record.queryByText(title + " ·", { selector: "dt" });
     if (displayed === undefined) expect(term).toBeNull();
     else expect(term?.nextElementSibling?.textContent).toBe(displayed);
-    expect(screen.getByRole("button", { name: "Compare selected records" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Compare Selected Records" })).toBeDisabled();
   });
 
 test.each([

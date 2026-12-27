@@ -15,7 +15,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if (user or {}).get("role") not in DOCUMENT_MANAGER_ROLES:
             raise HTTPException(status_code=403, detail="Admin/Manager only")
         response.headers["Cache-Control"] = "no-store, private"
-        result = await review(db, barn_id=resolve_barn_id(user), subject_user_id=subject_user_id)
+        result = await review(db, barn_id=resolve_barn_id(user), subject_user_id=subject_user_id, reader=user)
         if result is None:
             raise HTTPException(status_code=404, detail="Not a current member of this barn")
         return result

@@ -59,7 +59,7 @@ function ReplyBox({ label, post, onPosted }) {
       <textarea id="broadcast-reply-body" className="input-field w-full mt-2" rows={4} maxLength={5000} value={text}
         readOnly={busy} onChange={e => edit(e.target.value)} />
       {error && <p role="alert" className="text-sm mt-2">{error}</p>}
-      <button type="submit" className="btn-primary min-h-11 mt-3" disabled={busy || !text.trim()}>{busy ? "Sending" : "Send reply"}</button>
+      <button type="submit" className="btn-primary min-h-11 mt-3" disabled={busy || !text.trim()}>{busy ? "Sending" : "Send Reply"}</button>
     </form>
   );
 }
@@ -70,7 +70,7 @@ function Messages({ thread }) {
       {thread.messages.map(m => (
         <li key={m.id} className="border rounded-lg p-4 break-words">
           <div className="font-semibold">{m.author_name || "Name not recorded"}</div>
-          <div className="text-xs">{fmtDate(m.created_at)}</div>
+          <div className="text-sm">{fmtDate(m.created_at)}</div>
           <p className="whitespace-pre-wrap mt-2">{m.body}</p>
         </li>
       ))}
@@ -92,7 +92,7 @@ export function BroadcastsLink() {
     }
     return () => { live = false; };
   }, [role]);
-  const staffLink = handled !== null && (BROADCAST_SENDER_ROLES.includes(role) ? "Send a broadcast" : handled > 0 && "Broadcasts you handle");
+  const staffLink = handled !== null && (BROADCAST_SENDER_ROLES.includes(role) ? "Send a Broadcast" : handled > 0 && "Broadcasts You Handle");
   if (!count && !staffLink) return null;
   return (
     <p className="mb-4 flex flex-wrap gap-x-6">
@@ -123,7 +123,7 @@ export function BroadcastsReceived() {
             <li key={row.id}>
               <Card>
                 <Link className="font-semibold underline min-h-11 inline-flex items-center" to={`/broadcasts/received/${row.id}`}>{row.subject}</Link>
-                <div className="text-xs mt-1">{row.sender_name} · {fmtDate(row.sent_at)}{row.read_at ? "" : " · New"}</div>
+                <div className="text-sm mt-1">{row.sender_name} · {fmtDate(row.sent_at)}{row.read_at ? "" : " · New"}</div>
               </Card>
             </li>
           ))}
@@ -192,11 +192,11 @@ function ThreadPage({ threadId }) {
       .catch(err => { if (live) setError(loadFailure(err, "This conversation could not be loaded. Try again later.")); });
     return () => { live = false; };
   }, [threadId]);
-  if (error) return <div><PageHeader eyebrow="Messages" title="Broadcast reply" /><p role="alert">{error}</p></div>;
+  if (error) return <div><PageHeader eyebrow="Messages" title="Broadcast Reply" /><p role="alert">{error}</p></div>;
   if (!thread) return <p>Loading…</p>;
   return (
     <div className="break-words [overflow-wrap:anywhere]">
-      <PageHeader eyebrow="Messages" title={thread.subject || "Broadcast reply"} subtitle="A private reply to a broadcast." />
+      <PageHeader eyebrow="Messages" title={thread.subject || "Broadcast Reply"} subtitle="A private reply to a broadcast." />
       <Messages thread={thread} />
       <ReplyBox label="Reply"
         post={async (body, request_id) => (await api.post(`/broadcast-threads/${threadId}/messages`, { body, request_id })).data}

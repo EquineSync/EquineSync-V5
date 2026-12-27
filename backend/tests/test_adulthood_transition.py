@@ -2,9 +2,10 @@
 
 Founder decisions, 27 Oct 2026: notices 30, 15 and 3 days before; at
 adulthood the stored status becomes adult (so the SafeSport guardian copy
-lifts), guardian links end unless the guardian opted in for billing and/or
-horse care, the adult rider can end that, and guardian-made stop-contact
-requests end with the rider told which.
+lifts), and guardian-made stop-contact requests end with the rider told which.
+Product decision, 21 Dec 2026 (#1672): no guardian link, consent or place on a
+horse ends at adulthood, no opt-in is needed, and the rider can't end a
+parent's access (24 Dec).
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from fastapi import FastAPI
 
 from test_care_editor_recovery import run_db
 from core import adulthood, audit
-from core.minor_safety import active_guardian_links, minor_status_for_student, release_adult_guardian_links
+from core.minor_safety import minor_status_for_student, release_adult_guardian_links
 from routes import adulthood as adulthood_routes
 
 TODAY = date(2026, 10, 27)
@@ -76,7 +77,7 @@ async def _case(db):
     return await db.adulthood_transitions.find_one({"student_profile_id": "sp1"}, {"_id": 0})
 
 
-def test_nothing_happens_while_the_switch_is_off_and_the_old_lazy_release_still_works(monkeypatch):
+def test_nothing_happens_while_the_switch_is_off_and_the_lazy_release_ends_nothing(monkeypatch):
     monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
 
     async def check(db):
@@ -84,15 +85,17 @@ def test_nothing_happens_while_the_switch_is_off_and_the_old_lazy_release_still_
         assert await adulthood.sweep(db, today=TODAY) == {"opened": 0, "notices": 0, "completed": 0, "failed": 0}
         assert await db.adulthood_transitions.count_documents({}) == 0
         released = await release_adult_guardian_links(db, await db.student_profiles.find_one({"id": "sp1"}))
-        assert released == 2, "with no stored status the birthdate decides, as before"
+        assert released == 0, "turning 18 ends no guardian link (21 Dec 2026, #1672)"
+        assert {link["status"] for link in await db.guardian_links.find({}).to_list(10)} == {"active"}
     run_db(check)
 
 
-def test_with_the_switch_on_the_lazy_release_still_backs_up_profiles_with_no_open_case(on):
+def test_with_the_switch_on_the_lazy_release_ends_nothing_either(on):
     async def check(db):
         await _seed(db, born=_born(-1, date.today()), status="adult")
         profile = await db.student_profiles.find_one({"id": "sp1"})
-        assert await release_adult_guardian_links(db, profile) == 2, "no case owns these links, so the release runs"
+        assert await release_adult_guardian_links(db, profile) == 0
+        assert {link["status"] for link in await db.guardian_links.find({}).to_list(10)} == {"active"}
     run_db(check)
 
 
@@ -131,13 +134,12 @@ def test_a_case_opened_late_sends_only_the_latest_notice_and_a_login_issued_late
     run_db(check)
 
 
-def test_at_adulthood_the_status_lifts_and_only_opted_in_guardians_continue(on):
+def test_at_adulthood_the_status_lifts_and_every_guardian_keeps_their_access(on):
+    """21 December 2026 (#1672): the status becomes adult, so messages stop copying a guardian, the rider rows settle
+    and the contact limits a guardian set end, as before. No link, consent or place on a horse ends."""
     async def check(db):
         await _seed(db, born=_born(5))
         await adulthood.sweep(db, today=TODAY)
-        link_a = await db.guardian_links.find_one({"id": "gl-a"}, {"_id": 0})
-        await adulthood.set_continuation(db, await _case(db), link_a, billing=True, horse_care=True, actor_id="g-a",
-                                         today=TODAY)
         counts = await adulthood.sweep(db, today=TODAY + timedelta(days=5))
         assert counts["completed"] == 1 and counts["failed"] == 0
         profile = await db.student_profiles.find_one({"id": "sp1"})
@@ -146,29 +148,33 @@ def test_at_adulthood_the_status_lifts_and_only_opted_in_guardians_continue(on):
         assert (await db.users.find_one({"id": "u-rider"}))["minor_status"] == "adult"
         assert (await db.riders.find_one({"id": "r1"}))["minor_status"] == "adult"
         a, b = await db.guardian_links.find_one({"id": "gl-a"}), await db.guardian_links.find_one({"id": "gl-b"})
-        assert a["status"] == "continuing" and a["authority_scopes"] == [] and a["continuation"]["billing"] is True
-        assert active_guardian_links([a]) == [], "no existing guardian check honours a continuing link"
-        assert b["status"] == "revoked" and b["revoked_reason"] == "minor_reached_18"
+        assert (a["status"], a["authority_scopes"], a["version"]) == ("active", ["COMMUNICATION", "BILLING_PAYMENT"], 1)
+        assert (b["status"], b["authority_scopes"], b["version"]) == ("active", ["COMMUNICATION"], 1)
+        assert "revoked_reason" not in a and "revoked_reason" not in b and "continuation" not in a
         consents = {c["id"]: c["status"] for c in await db.guardian_workflow_consents.find({}).to_list(10)}
-        assert consents == {"c-a": "revoked", "c-b": "revoked"}, "no guardian consent survives adulthood"
+        assert consents == {"c-a": "granted", "c-b": "granted"}
         h1, h2 = await db.horses.find_one({"id": "h1"}), await db.horses.find_one({"id": "h2"})
-        assert h1["guardian_user_ids"] == ["g-a"] and h1["guardian_user_id"] is None
-        assert h2["guardian_user_ids"] == [], "ownership through owner_user_ids counts too"
+        assert (h1["guardian_user_ids"], h1["guardian_user_id"]) == (["g-a", "g-b"], "g-b")
+        assert h2["guardian_user_ids"] == ["g-b"]
         assert (await db.minor_contact_restrictions.find_one({"id": "mcr1"}))["status"] == "ended_at_adulthood"
         assert "Coach Name" in (await _notices(db, "u-rider", "adulthood_restrictions_ended"))[0]["summary"]
-        assert await _notices(db, "u-rider", "adulthood_completed")
+        [done_note] = await _notices(db, "u-rider", "adulthood_completed")
+        assert done_note["summary"] == "Messages to you no longer copy a guardian. Guardian access doesn't end at 18."
+        for guardian in ("g-a", "g-b"):
+            [told] = await _notices(db, guardian, "adulthood_completed")
+            assert told["summary"] == "Messages to them no longer copy you. Your guardian access doesn't end at 18."
         done = await _case(db)
         assert done["status"] == "completed"
-        assert done["outcome"]["kept_link_ids"] == ["gl-a"] and done["outcome"]["ended_link_ids"] == ["gl-b"]
-        assert done["outcome"]["billing_responsibility_ids_for_review"] == ["br1"]
-        assert await _notices(db, "bm", "adulthood_billing_review"), "barn management is asked to review"
+        assert done["outcome"]["kept_link_ids"] == ["gl-a", "gl-b"] and done["outcome"]["ended_link_ids"] == []
+        assert "billing_responsibility_ids_for_review" not in done["outcome"]
+        assert not await _notices(db, "bm", "adulthood_billing_review"), "nothing about billing changes at 18"
         assert (await db.billing_responsibilities.find_one({"id": "br1"}))["status"] == "active", "Finance's rows stay"
         assert (await adulthood.sweep(db, today=TODAY + timedelta(days=6)))["completed"] == 0
         assert len(profile["status_history"]) == 1
     run_db(check)
 
 
-def test_completion_reads_the_continuations_stored_when_it_claims_the_case(on):
+def test_a_continuation_choice_stored_earlier_changes_nothing_at_completion(on):
     async def check(db):
         await _seed(db, born=_born(0))
         profile = await db.student_profiles.find_one({"id": "sp1"}, {"_id": 0})
@@ -176,8 +182,8 @@ def test_completion_reads_the_continuations_stored_when_it_claims_the_case(on):
         await db.adulthood_transitions.update_one({"id": case["id"]}, {"$set": {"continuations.gl-b": {
             "billing": False, "horse_care": True, "guardian_user_id": "g-b"}}})
         await adulthood.complete(db, case["id"], today=TODAY)
-        assert (await db.guardian_links.find_one({"id": "gl-b"}))["status"] == "continuing", \
-            "completion reads the claimed document, not an earlier snapshot"
+        link = await db.guardian_links.find_one({"id": "gl-b"})
+        assert (link["status"], link["authority_scopes"]) == ("active", ["COMMUNICATION"]), "no choice is needed now"
     run_db(check)
 
 
@@ -193,7 +199,7 @@ def test_a_completion_that_stopped_part_way_is_retried(on):
         counts = await adulthood.sweep(db, today=TODAY)
         assert counts["completed"] == 1
         assert (await _case(db))["status"] == "completed"
-        assert (await db.guardian_links.find_one({"id": "gl-a"}))["status"] == "revoked"
+        assert (await db.guardian_links.find_one({"id": "gl-a"}))["status"] == "active"
         fresh = (await db.adulthood_transitions.find_one({"id": case["id"]}))
         assert fresh["status"] == "completed"
     run_db(check)
@@ -209,58 +215,45 @@ def test_a_fresh_completing_claim_is_not_taken_twice(on):
     run_db(check)
 
 
-def test_a_disputed_restricted_or_ended_guardian_cannot_continue(on):
+def test_a_disputed_or_restricted_link_stays_as_it_is_at_adulthood(on):
+    """Disputed and restricted links stay as they are (#1672 limits): adulthood neither ends nor clears them, and no
+    guardian is told their access couldn't continue."""
     async def check(db):
         await _seed(db, born=_born(5))
         await adulthood.sweep(db, today=TODAY)
-        case = await _case(db)
         await db.guardian_links.update_one({"id": "gl-a"}, {"$set": {"disputed": True}})
-        with pytest.raises(adulthood.ContinuationRefused):
-            await adulthood.set_continuation(db, case, await db.guardian_links.find_one({"id": "gl-a"}), billing=True,
-                                             horse_care=False, actor_id="g-a", today=TODAY)
-        for field in ("restricted_scopes", "restricted_workflows"):
-            await db.guardian_links.update_one({"id": "gl-a"}, {"$set": {"disputed": False, field: ["MESSAGING"]}})
-            with pytest.raises(adulthood.ContinuationRefused):
-                await adulthood.set_continuation(db, case, await db.guardian_links.find_one({"id": "gl-a"}),
-                                                 billing=True, horse_care=False, actor_id="g-a", today=TODAY)
-            await db.guardian_links.update_one({"id": "gl-a"}, {"$unset": {field: ""}})
-        healthy = await db.guardian_links.find_one({"id": "gl-b"})
-        with pytest.raises(adulthood.ContinuationRefused):
-            await adulthood.set_continuation(db, case, healthy, billing=True, horse_care=False, actor_id="g-b",
-                                             today=TODAY + timedelta(days=5))
-        await db.users.update_one({"id": "g-b"}, {"$set": {"account_status": "deleted"}})
-        with pytest.raises(adulthood.ContinuationRefused):
-            await adulthood.set_continuation(db, case, healthy, billing=True, horse_care=False, actor_id="g-b", today=TODAY)
-    run_db(check)
-
-
-def test_an_opt_in_that_stops_qualifying_before_the_birthday_ends_and_the_guardian_is_told(on):
-    async def check(db):
-        await _seed(db, born=_born(5))
-        await adulthood.sweep(db, today=TODAY)
-        await adulthood.set_continuation(db, await _case(db), await db.guardian_links.find_one({"id": "gl-a"}),
-                                         billing=False, horse_care=True, actor_id="g-a", today=TODAY)
-        await db.guardian_links.update_one({"id": "gl-a"}, {"$set": {"disputed": True}})
+        await db.guardian_links.update_one({"id": "gl-b"}, {"$set": {"restricted_scopes": ["MESSAGING"]}})
         await adulthood.sweep(db, today=TODAY + timedelta(days=5))
-        assert (await db.guardian_links.find_one({"id": "gl-a"}))["status"] == "revoked"
-        assert "g-a" not in (await db.horses.find_one({"id": "h1"}))["guardian_user_ids"]
-        assert await _notices(db, "g-a", "adulthood_continuation_refused")
+        a, b = await db.guardian_links.find_one({"id": "gl-a"}), await db.guardian_links.find_one({"id": "gl-b"})
+        assert (a["status"], a["disputed"]) == ("active", True) and (b["status"], b["restricted_scopes"]) == (
+            "active", ["MESSAGING"])
+        assert not await _notices(db, "g-a", "adulthood_continuation_refused")
+        assert not await _notices(db, "g-b", "adulthood_continuation_refused")
     run_db(check)
 
 
-def test_a_retry_finishes_a_link_that_was_ended_before_the_crash(on):
+def test_no_continuation_choice_exists_to_make_any_more():
+    """The opt-in is gone with the endings (#1672): nothing in core.adulthood sets, refuses or ends a continuation."""
+    for gone in ("set_continuation", "continuation_refusal", "ContinuationRefused", "end_continuation"):
+        assert not hasattr(adulthood, gone), gone
+
+
+def test_a_link_an_earlier_version_ended_stays_ended_and_completion_writes_nothing_more_for_it(on):
+    """A completion that crashed under the earlier version, after it ended gl-b: the retry neither restores the link
+    (#1672: no link ended at 18 is restored) nor finishes that version's follow-up writes."""
     async def check(db):
         await _seed(db, born=_born(-1))
         case = await adulthood.open_case(db, await db.student_profiles.find_one({"id": "sp1"}, {"_id": 0}), today=TODAY)
-        # Crash state: gl-b already revoked, but its consent and horse guardianship left behind.
         await db.guardian_links.update_one({"id": "gl-b"}, {"$set": {"status": "revoked", "revoked_reason": "minor_reached_18"}})
         old = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         await db.adulthood_transitions.update_one({"id": case["id"]},
                                                   {"$set": {"status": "completing", "completing_at": old}})
         await adulthood.sweep(db, today=TODAY)
-        assert "g-b" not in (await db.horses.find_one({"id": "h1"}))["guardian_user_ids"]
-        assert (await db.horses.find_one({"id": "h2"}))["guardian_user_ids"] == []
-        assert (await db.guardian_workflow_consents.find_one({"id": "c-b"}))["status"] == "revoked"
+        assert (await db.guardian_links.find_one({"id": "gl-b"}))["status"] == "revoked"
+        assert (await db.guardian_links.find_one({"id": "gl-a"}))["status"] == "active"
+        assert "g-b" in (await db.horses.find_one({"id": "h1"}))["guardian_user_ids"]
+        assert (await db.guardian_workflow_consents.find_one({"id": "c-b"}))["status"] == "granted"
+        assert (await _case(db))["outcome"]["kept_link_ids"] == ["gl-a"]
     run_db(check)
 
 
@@ -270,7 +263,7 @@ def test_an_open_case_defers_the_lazy_release_until_it_completes(on):
         await adulthood.sweep(db, today=TODAY)
         profile = await db.student_profiles.find_one({"id": "sp1"})
         await db.student_profiles.update_one({"id": "sp1"}, {"$set": {"minor_status": "adult"}})
-        assert await release_adult_guardian_links(db, {**profile, "minor_status": "adult"}) == 0, "the case owns the links"
+        assert await release_adult_guardian_links(db, {**profile, "minor_status": "adult"}) == 0, "it ends nothing"
         assert (await db.guardian_links.find_one({"id": "gl-a"}))["status"] == "active"
         counts = await adulthood.sweep(db, today=TODAY + timedelta(days=5))
         assert counts["completed"] == 1, "a due case completes even after its profile was set adult by hand"
@@ -339,7 +332,9 @@ def test_routes_are_404_while_off_even_for_a_real_guardian(monkeypatch):
     run_db(check)
 
 
-def test_a_guardian_opts_in_sees_only_their_choice_and_the_adult_rider_can_end_it(on):
+def test_the_continuation_route_answers_that_no_choice_is_needed_and_writes_nothing(on):
+    """7907057020 point 5: kept, answering that no choice is needed, and writing nothing: no case, no choice, no audit
+    row. Reading never opens a case either."""
     async def check(db):
         await _seed(db, born=_born(10, date.today()))
         base = "/api/student-profiles/sp1/adulthood-transition"
@@ -347,36 +342,39 @@ def test_a_guardian_opts_in_sees_only_their_choice_and_the_adult_rider_can_end_i
         assert (await _call(db, OTHER_MANAGER, "GET", base)).status_code == 404, "another barn's manager sees nothing"
         assert (await _call(db, G_A, "GET", base)).json()["case"] is None, "reading never opens a case"
         assert (await _call(db, OTHER, "POST", base + "/continuation", {"billing": True})).status_code == 403
+        before = {name: await db[name].find({}, {"_id": 0}).to_list(None) for name in await db.list_collection_names()}
         r = await _call(db, G_A, "POST", base + "/continuation", {"billing": True, "horse_care": False})
-        assert r.status_code == 200, r.text
-        assert r.json()["case"]["my_continuation"]["billing"] is True
-        await _call(db, G_B, "POST", base + "/continuation", {"billing": False, "horse_care": True})
-        seen_by_b = (await _call(db, G_B, "GET", base)).json()["case"]
-        assert seen_by_b["my_continuation"]["horse_care"] is True
-        assert not {"continuations", "history", "outcome", "notices"} & set(seen_by_b), "no other guardian's choice leaks"
-        managed = (await _call(db, MANAGER, "GET", base)).json()["case"]
-        assert set(managed["continuations"]) == {"gl-a", "gl-b"}
-        assert "continuations" not in (await _call(db, RIDER, "GET", base)).json()["case"]
-        await adulthood.sweep(db, today=date.today() + timedelta(days=10))
-        listed = (await _call(db, RIDER, "GET", "/api/me/guardian-continuations")).json()["items"]
-        assert sorted(i["id"] for i in listed) == ["gl-a", "gl-b"]
-        assert (await _call(db, OTHER, "POST", "/api/me/guardian-continuations/gl-a/end")).status_code == 404
-        r = await _call(db, RIDER, "POST", "/api/me/guardian-continuations/gl-b/end")
         assert r.status_code == 200
-        link = await db.guardian_links.find_one({"id": "gl-b"})
-        assert link["status"] == "revoked" and link["revoked_reason"] == "continuation_ended_by_rider"
-        assert (await db.horses.find_one({"id": "h1"}))["guardian_user_ids"] == [], "horse care ends with it"
-        assert len(await _notices(db, "g-b", "adulthood_continuation_ended")) == 1
-        r = await _call(db, G_B, "POST", base + "/continuation", {"billing": True})
-        assert r.status_code == 403, "a former guardian cannot opt back in"
+        assert r.json() == {"choice_needed": False, "message": adulthood_routes.NO_CHOICE_NEEDED}
+        assert r.json()["message"] == "No choice is needed: guardian access doesn't end at 18."
+        after = {name: await db[name].find({}, {"_id": 0}).to_list(None) for name in await db.list_collection_names()}
+        assert after == before, "nothing is written"
     run_db(check)
 
 
-def test_continuation_outside_the_window_is_refused(on):
+def test_the_rider_sees_who_continues_and_cannot_end_a_parents_access(on):
+    """8019522190 point 2: the rider can't end a parent's access before taking over the billing, so the end route is
+    gone; GET still lists links an earlier version made continuing."""
+    async def check(db):
+        await _seed(db, born=_born(-1, date.today()), status="adult")
+        await db.guardian_links.update_one({"id": "gl-b"}, {"$set": {"status": "continuing",
+                                                                     "continuation": {"billing": True}}})
+        listed = (await _call(db, RIDER, "GET", "/api/me/guardian-continuations")).json()["items"]
+        assert [i["id"] for i in listed] == ["gl-b"] and listed[0]["guardian_name"] == "Guardian B"
+        ended = await _call(db, RIDER, "POST", "/api/me/guardian-continuations/gl-b/end")
+        assert ended.status_code in (404, 405)
+        assert (await db.guardian_links.find_one({"id": "gl-b"}))["status"] == "continuing"
+        assert not [r for r in adulthood_routes.build_me_router(db=db, get_current_user=None).routes
+                    if getattr(r, "path", "").endswith("/end")]
+    run_db(check)
+
+
+def test_continuation_outside_the_window_gets_the_same_answer(on):
     async def check(db):
         await _seed(db, born=_born(200, date.today()))
         r = await _call(db, G_A, "POST", "/api/student-profiles/sp1/adulthood-transition/continuation", {"billing": True})
-        assert r.status_code == 409
+        assert r.status_code == 200 and r.json()["choice_needed"] is False
+        assert await db.adulthood_transitions.count_documents({}) == 0
     run_db(check)
 
 

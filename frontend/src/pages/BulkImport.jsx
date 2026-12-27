@@ -8,7 +8,7 @@ import { requestRecoveryLeave } from "../lib/recoveryLifecycle";
 import useSetupPageScope from "../hooks/useSetupPageScope";
 
 /**
- * Bulk import — every CSV kind in one place, for the records that have no
+ * Bulk Import — every CSV kind in one place, for the records that have no
  * setup step of their own (medications, training logs, service providers)
  * and for re-importing after setup. The kinds and their columns come from
  * the API, so this page never disagrees with what the import accepts.
@@ -61,11 +61,11 @@ function ImportWorkspace({ user, barn }) {
     <div data-testid="bulk-import-page">
       <PageHeader
         eyebrow="Records"
-        title="Bulk import"
+        title="Bulk Import"
         subtitle="Load a spreadsheet of records. Private recovery preserves your CSV input; review the preview before importing official records."
       />
       {switchError && <p role="alert">{switchError}</p>}
-      {loadError && <p role="alert">Import types could not be loaded.<button className="btn-secondary ml-3" onClick={() => setRetry((n) => n + 1)}>Retry import types</button></p>}
+      {loadError && <p role="alert">Import types could not be loaded.<button className="btn-secondary ml-3" onClick={() => setRetry((n) => n + 1)}>Retry Import Types</button></p>}
       <Card>
         <label className="label-eyebrow block mb-2" htmlFor="bulk-import-kind">Record type</label>
         <select
@@ -74,15 +74,15 @@ function ImportWorkspace({ user, barn }) {
           value={kind}
           disabled={switching}
           onChange={(e) => chooseKind(e.target.value)}
-          className="w-full md:w-80 bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-[13px] text-equine-silver focus:border-equine-lilac outline-none"
+          className="w-full md:w-80 bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-sm text-equine-inkMuted focus:border-equine-lilac outline-none"
         >
           {kinds.filter((k) => k.status === "active").map((k) => (
             <option key={k.kind} value={k.kind}>{k.label}</option>
           ))}
         </select>
         {current && (
-          <div className="mt-3 text-[12.5px] text-equine-inkMuted" data-testid="bulk-import-columns">
-            <span className="text-equine-silver">Columns:</span> {current.columns.join(", ")}
+          <div className="mt-3 text-sm text-equine-inkMuted" data-testid="bulk-import-columns">
+            <span className="text-equine-inkMuted">Columns:</span> {current.columns.join(", ")}
             {current.note && <div className="mt-1 text-equine-inkMuted">{current.note}</div>}
             {current.setup_role_required && <div className="mt-1 text-equine-inkMuted">Requires an owner, manager or admin account.</div>}
           </div>
@@ -99,7 +99,7 @@ function ImportWorkspace({ user, barn }) {
           )}
         </div>
         {lastResult && (
-          <div className={`mt-2 text-[12.5px] ${lastResult.errors || lastResult.held ? "text-equine-clay" : "text-equine-ink"}`} data-testid="bulk-import-result">
+          <div className={`mt-2 text-sm ${lastResult.errors || lastResult.held ? "text-equine-clay" : "text-equine-ink"}`} data-testid="bulk-import-result">
             {lastResult.errors || lastResult.held ? "Partial import · " : ""}Imported {lastResult.created}
             {lastResult.skipped ? ` · ${lastResult.skipped} skipped as duplicates` : ""}
             {lastResult.held ? ` · ${lastResult.held} held for guardian review` : ""}
@@ -109,10 +109,10 @@ function ImportWorkspace({ user, barn }) {
       </Card>
       {deferred.length > 0 && (
         <Card className="mt-6" hover={false}>
-          <div className="label-eyebrow mb-2">Not imported in bulk</div>
+          <div className="label-eyebrow mb-2">Not Imported in Bulk</div>
           {deferred.map((k) => (
-            <div key={k.kind} className="text-[12.5px] text-equine-inkMuted">
-              <span className="text-equine-silver">{k.label}.</span> {k.note}
+            <div key={k.kind} className="text-sm text-equine-inkMuted">
+              <span className="text-equine-inkMuted">{k.label}.</span> {k.note}
             </div>
           ))}
         </Card>

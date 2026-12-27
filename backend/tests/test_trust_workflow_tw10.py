@@ -170,7 +170,7 @@ def test_route_role_metadata_remains_explicit_and_guarded():
         'guardian: ["parent"]',
         'rider: ["rider"]',
         'serviceProvider: ["service_provider", "veterinarian", "farrier"]',
-        'item(DASHBOARD_PATHS.serviceProvider, "Dashboard", "dashboard", { end: true })',
+        'item(DASHBOARD_PATHS.serviceProvider, "Home", "dashboard", { end: true })',
         "if (SERVICE_PROVIDER_ROLES.includes(role)) return SERVICE_PROVIDER_NAVIGATION;",
     ]:
         assert phrase in app or phrase in landing or phrase in navigation

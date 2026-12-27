@@ -143,7 +143,8 @@ def due_instants(data):
     if lower >= upper:
         return []
     hour, minute = map(int, data.local_time.split(":"))
-    day, last = lower.astimezone(zone).date(), upper.astimezone(zone).date()
+    # The interval ends before ``upper``: a day it only reaches at midnight has no feeding, so its clocks do not matter.
+    day, last = lower.astimezone(zone).date(), (upper - timedelta(microseconds=1)).astimezone(zone).date()
     result = []
     while day <= last:
         naive = datetime(day.year, day.month, day.day, hour, minute)
@@ -365,3 +366,53 @@ def resolve_hay_decision(db, *, pending, session, outcome):
     """Internal actual-driver outcome only; never accepts request JSON as proof."""
     from core.recovery_care_editors import resolve_care_decision
     return resolve_care_decision(db, pending=pending, session=session, outcome=outcome)
+
+
+# ---------------------------------------------------------------- reading
+# What an instruction says at one moment, worked out from its stored intervals and never stored itself, so it cannot
+# go stale when an interval ends with nobody touching the record. Pure: grants nothing, writes nothing.
+
+SCHEDULED, CURRENT, ENDED, UNREADABLE = "scheduled", "current", "ended", "unreadable"
+
+
+def interval_state(interval, now):
+    """One half-open interval, the same bounds ``due_instants`` plans with."""
+    start, end = utc(interval["from"]), utc(interval["until"])
+    if not start < end:
+        _hold("invalid_or_unbounded_interval")
+    return SCHEDULED if now < start else CURRENT if now < end else ENDED
+
+
+def version_says(version, binding):
+    """The hay, zone and time one stored version of this meal's instruction gives, or held when any of it is missing,
+    badly shaped or another meal's: no reader fills a gap."""
+    try:
+        content, zone, local_time = version["source"]["content"], version["zone"], version["local_time"]
+        hay_type, amount = content["hay_type"], content["hay_lbs"]
+        readable = (version[MARKER] == binding and type(amount) in {int, float}
+                    and all(type(value) is str and value for value in (hay_type, zone, local_time)))
+    except (KeyError, TypeError):
+        readable = False
+    if not readable:
+        _hold("unreadable_version")
+    return {"hay_type": hay_type, "hay_lbs": amount, "zone": zone, "local_time": local_time}
+
+
+def instruction_in_force(intervals, now):
+    """(state, interval): the one in force, else the next to start, else the last to end.
+
+    Two in force at once, none at all, or an unreadable one is ``unreadable``: no instruction is guessed.
+    """
+    try:
+        by_state = {}
+        for interval in intervals:
+            by_state.setdefault(interval_state(interval, now), []).append(interval)
+        if len(by_state.get(CURRENT, [])) > 1 or not by_state:
+            return UNREADABLE, None
+        if CURRENT in by_state:
+            return CURRENT, by_state[CURRENT][0]
+        if SCHEDULED in by_state:
+            return SCHEDULED, min(by_state[SCHEDULED], key=lambda i: utc(i["from"]))
+        return ENDED, max(by_state[ENDED], key=lambda i: utc(i["until"]))
+    except (CareAssignmentHeld, KeyError, TypeError):
+        return UNREADABLE, None

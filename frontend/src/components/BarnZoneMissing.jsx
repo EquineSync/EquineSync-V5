@@ -8,7 +8,7 @@ import { canSetBarnClock } from "../lib/barnZones";
 export default function BarnZoneMissing() {
   const { user } = useAuth();
   if (!canSetBarnClock(user)) return null;
-  return <p className="text-[13px] text-equine-ink mb-2" role="status" data-testid="barn-zone-missing">
+  return <p className="text-sm text-equine-ink mb-2" role="status" data-testid="barn-zone-missing">
     This barn has no time zone set, so invoices issued now won't show overdue status, even if one is set later.{" "}
     <Link className="underline" to="/settings">Set the barn's time zone</Link>
   </p>;

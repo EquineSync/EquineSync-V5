@@ -847,8 +847,10 @@ def _label(row: Dict[str, Any]) -> str:
 
 
 async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str, summary: str, link: str,
-                  horse_ids: List[str], *, event_id: Optional[str] = None, at: Optional[str] = None) -> bool:
-    """``at`` dates the notice at its event rather than its write (the bell lists by ``created_at``)."""
+                  horse_ids: List[str], *, event_id: Optional[str] = None, at: Optional[str] = None,
+                  extra: Optional[Dict[str, Any]] = None) -> bool:
+    """``at`` dates the notice at its event rather than its write (the bell lists by ``created_at``). ``extra``: fields
+    the row also carries (core/phone_notifications.flags)."""
     from core import in_app_notices   # C47: the one in-app notice writer (call time)
     eid = event_id or row["id"]
     if await db.notifications.find_one({"user_id": user_id, "event_id": eid, "event_type": event}, {"_id": 1}):
@@ -861,7 +863,8 @@ async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str,
         await in_app_notices.insert_one(db, {
             "_id": nid, "id": nid, "user_id": user_id, "event_id": eid, "event_type": event,
             "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Open",
-            "task_id": None, "subject_horse_ids": horse_ids, "occurred_at": now, "read_at": None, "created_at": now})
+            "task_id": None, "subject_horse_ids": horse_ids, "occurred_at": now, "read_at": None, "created_at": now,
+            **(extra or {})})
     except DuplicateKeyError:
         return False   # an overlapping call wrote it first
     return True
@@ -902,6 +905,74 @@ async def _cancel_unfinished(db, row: Dict[str, Any]) -> bool:
     except HTTPException:
         return False
     return True
+
+
+# ---- when the person who asked deletes their account (core/account_lifecycle._request_modules) ----------------------
+
+PERSON_FIELDS = ("requester_user_id",)
+COPIED_TO = (pv.COLLECTION,)   # the other collections ``copies`` names rows in
+DELETED_NAME = "Deleted User"
+WORDS = ("custom_title", "details", "note")   # what they typed
+CANCEL_DUE = "visit_cancel_due"   # on a request a deletion withdrew, until the visit planned for it is dealt with
+
+
+def _still_open(people: Any) -> Dict[str, Any]:
+    """Their requests that ``withdraw`` would still close. One past its deadline has already ended."""
+    return {"requester_user_id": people, "$or": [{"status": REQUESTED, "respond_by": {"$gt": _now().isoformat()}},
+                                                 {"status": ACCEPTED}]}
+
+
+def _own_words(people: Any) -> Dict[str, Any]:
+    """Their requests that still hold their words. One sent as a barn's management holds the barn's words, which
+    stay, as on a visit request."""
+    return {"requester_user_id": people, "requested_as": {"$ne": MANAGEMENT},
+            "$or": [{field: {"$ne": None}} for field in WORDS]}
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests still to clear for ``people``, a deleted account's id or a filter on one."""
+    return {"requester_user_id": people, "$or": [{"requester_name": {"$nin": [None, DELETED_NAME]}}, {CANCEL_DUE: True},
+                                                 _own_words(people), _still_open(people)]}
+
+
+async def copies(db, uid: str) -> Dict[str, List[Dict[str, Any]]]:
+    """Collection -> filters for the other rows ``forget_person`` may change: the visits planned by an answer that
+    never finished, with nothing recorded on them. A legal hold on one stops the deletion."""
+    rows = await db[COLLECTION].find({"$or": [_still_open(uid), {"requester_user_id": uid, CANCEL_DUE: True}]},
+                                     {"_id": 0, "id": 1}).to_list(None)
+    return {pv.COLLECTION: [{"operation_id": {"$in": [f"booking-{row['id']}" for row in rows]}, "status": "planned",
+                             "results.0": {"$exists": False}}]} if rows else {}
+
+
+async def _finish_cancel(db, row: Dict[str, Any]) -> None:
+    """Cancel the visit planned for a request a deletion withdrew, then take its mark off. The request is withdrawn
+    either way: a failure leaves the mark, and the hourly pass tries again."""
+    try:
+        await _cancel_unfinished(db, row)
+        await db[COLLECTION].update_one({"id": row["id"]}, {"$unset": {CANCEL_DUE: ""}})
+    except Exception:
+        logger.exception("Could not cancel the visit planned for booking request %s", row["id"])
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear a person whose account is being deleted, whether or not the feature is on. Each request still open is
+    withdrawn as ``withdraw`` does, one sent for a barn included: nobody else can withdraw it. A provider's answer or
+    plan at that moment either wins or finds it closed. Then their name and words go. The service, the horses and the
+    times stay, and so does a planned visit, whose title says what it was for: the provider's name for the service, or
+    the one typed in the request."""
+    for row in await db[COLLECTION].find({"requester_user_id": uid, CANCEL_DUE: True}, {"_id": 0}).to_list(None):
+        await _finish_cancel(db, row)   # left by an earlier try
+    for row in await db[COLLECTION].find(_still_open(uid), {"_id": 0}).to_list(None):
+        ts = _now().isoformat()
+        ended = await db[COLLECTION].update_one(
+            {"id": row["id"], **_still_open(uid)},
+            {"$set": {"status": WITHDRAWN, "withdrawn_at": ts, "updated_at": ts, CANCEL_DUE: True},
+             "$inc": {"version": 1}})
+        if ended.modified_count == 1:
+            await _finish_cancel(db, row)
+    await db[COLLECTION].update_many(_own_words(uid), {"$set": {field: None for field in WORDS}})
+    await db[COLLECTION].update_many({"requester_user_id": uid, "requester_name": {"$nin": [None, DELETED_NAME]}},
+                                     {"$set": {"requester_name": DELETED_NAME}})
 
 
 async def _timing_ahead(db, row: Dict[str, Any], timing: Any) -> Dict[str, Any]:
@@ -1040,9 +1111,14 @@ async def _tell_visit(db, row: Dict[str, Any], event: str, visit: Dict[str, Any]
     """One notice per requester, request, change and visit revision: a replay writes nothing new."""
     kind, title, summary = VISIT_EVENTS[event]
     words = {"provider": row.get("provider_name") or "Your provider", "label": _label(row)}
+    from core import phone_notifications   # call time: harnesses stub core modules
+    extra = None
+    if event == "rescheduled" and phone_notifications.enabled() and \
+            await pv.moved_later_today(db, {**visit, "id": visit.get("id") or row.get("visit_id")}):
+        extra = phone_notifications.flags(moved_later_today=True)   # a same-day push (the lead's answer 2)
     told = await _notify(db, row["requester_user_id"], row, kind, title.format(**words), summary.format(**words),
                          f"/me/booking-requests/{row['id']}", list(row.get("horse_ids") or []),
-                         event_id=f"{row['id']}:{event}:{visit.get('revision', 0)}")
+                         event_id=f"{row['id']}:{event}:{visit.get('revision', 0)}", extra=extra)
     return 1 if told else 0
 
 

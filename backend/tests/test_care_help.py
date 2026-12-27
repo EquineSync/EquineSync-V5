@@ -202,7 +202,7 @@ def test_a_recipient_who_left_means_no_recipient_not_delivered(_require_mongo):
         await db.users.update_one({"id": "tri"}, {"$set": {"role": "groom"}})
         status = (await call(MANAGER, "GET", "/api/care-help/settings")).json()
         assert status["recipients"] == [] and status["missing_configuration"][0].startswith(
-            "Need help is on but none of its named recipients")
+            "Need Help is on but none of its named recipients")
         r = await call(JO, "POST", "/api/care-help/requests", json=_help())
         assert r.status_code == 200
         assert r.json()["record"]["state"] == "no_recipient" and r.json()["direct_contact"] == []

@@ -61,12 +61,12 @@ def test_management_hears_every_miss_and_each_trainer_only_their_horses(client, 
     for uid in ("adm", "mgr", "bo"):
         [note] = notes(db, uid)
         assert note["title"] == "5 care tasks missed", uid
-        assert note["summary"] == "June hay, Pip water, Yard sweep, Stale feed and 1 more. Open Today to acknowledge each one."
+        assert note["summary"] == "June hay, Pip water, Yard sweep, Stale feed and 1 more. Open Today's Tasks to acknowledge each one."
         assert note["subject_horse_ids"] == ["h_groomed", "h_june", "h_pip", "h_stale"]
     [june] = notes(db, "tr_june")
     assert june["title"] == "1 care task missed" and june["subject_horse_ids"] == ["h_june"]
-    assert told(db, "tr_june") == ["June hay. Open Today to acknowledge each one."]
-    assert told(db, "tr_pip") == ["Pip water. Open Today to acknowledge each one."]
+    assert told(db, "tr_june") == ["June hay. Open Today's Tasks to acknowledge each one."]
+    assert told(db, "tr_pip") == ["Pip water. Open Today's Tasks to acknowledge each one."]
     for uid in ("tr_none", "groom", "tr_away", "mgr_away"):
         assert told(db, uid) == [], uid
 
@@ -78,8 +78,8 @@ def test_a_removed_custodian_is_never_told_even_as_the_horses_trainer(client, db
     task(db, "t_both", "Shared paddock check", ["h_june", "h_pip"], 3)
     client.post("/api/care/missed/sweep", headers=h("mgr"))
     assert told(db, "tr_june") == []   # removed from June: neither June's miss nor the shared one
-    assert told(db, "bo") == ["Pip water. Open Today to acknowledge each one."]
-    assert told(db, "tr_pip") == ["Pip water, Shared paddock check. Open Today to acknowledge each one."]
+    assert told(db, "bo") == ["Pip water. Open Today's Tasks to acknowledge each one."]
+    assert told(db, "tr_pip") == ["Pip water, Shared paddock check. Open Today's Tasks to acknowledge each one."]
     [summary] = told(db, "mgr")
     assert "June hay" in summary and "Pip water" in summary and "Shared paddock check" in summary
 
@@ -89,7 +89,7 @@ def test_a_miss_on_two_horses_tells_both_trainers(client, db):
     client.post("/api/care/missed/sweep", headers=h("mgr"))
     for uid in ("tr_june", "tr_pip"):
         [note] = notes(db, uid)
-        assert note["summary"] == "Shared paddock check. Open Today to acknowledge each one."
+        assert note["summary"] == "Shared paddock check. Open Today's Tasks to acknowledge each one."
         assert note["subject_horse_ids"] == ["h_june", "h_pip"]
 
 
@@ -99,7 +99,7 @@ def test_the_current_trainer_is_told_not_a_legacy_one(client, db):
     db.horses.update_one({"id": "h_june"}, {"$set": {"trainer_id": "tr_pip", "trainer_user_id": "tr_june"}})
     task(db, "t_june", "June hay", ["h_june"], 1)
     client.post("/api/care/missed/sweep", headers=h("mgr"))
-    assert told(db, "tr_june") == [] and told(db, "tr_pip") == ["June hay. Open Today to acknowledge each one."]
+    assert told(db, "tr_june") == [] and told(db, "tr_pip") == ["June hay. Open Today's Tasks to acknowledge each one."]
 
 
 def test_suspended_closed_or_pending_accounts_are_not_told(client, db):
@@ -114,7 +114,7 @@ def test_suspended_closed_or_pending_accounts_are_not_told(client, db):
     client.post("/api/care/missed/sweep", headers=h("mgr"))
     assert told(db, "bo") == [] and told(db, "tr_june") == [] and told(db, "adm") == []
     assert told(db, "tr_pip") == [] and told(db, "mgr_off") == []
-    assert told(db, "mgr") == ["June hay, Pip water. Open Today to acknowledge each one."]
+    assert told(db, "mgr") == ["June hay, Pip water. Open Today's Tasks to acknowledge each one."]
 
 
 def test_two_sweeps_at_once_stamp_and_tell_once(client, db):
@@ -137,5 +137,5 @@ def test_a_listed_owner_on_the_removed_list_is_still_told(client, db):
                                                      "secondary_owner_ids": ["bo"]}})
     task(db, "t_june", "June hay", ["h_june"], 1)
     client.post("/api/care/missed/sweep", headers=h("mgr"))
-    assert told(db, "bo") == ["June hay. Open Today to acknowledge each one."]
+    assert told(db, "bo") == ["June hay. Open Today's Tasks to acknowledge each one."]
     assert told(db, "tr_june") == []   # on the list and no owner: still not told

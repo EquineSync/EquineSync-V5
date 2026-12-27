@@ -166,8 +166,8 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
     ? visitAuthorized : read.data != null && (listed || publicationPending));
   const slotCounts = new Map();
   for (const item of items) slotCounts.set(item.slot, (slotCounts.get(item.slot) || 0) + 1);
-  return <Card hover={false} role="region" aria-label="Owner update previews" className="mb-4 space-y-3">
-    <h2 className="font-display text-2xl">Owner update previews</h2>
+  return <Card hover={false} role="region" aria-label="Owner Update Previews" className="mb-4 space-y-3">
+    <h2 className="font-display text-2xl">Owner Update Previews</h2>
     <label className="flex flex-col items-start gap-1">Session date
       <input ref={dateInput} type="date" value={day} disabled={publicationPending} className="min-h-[44px] rounded border p-2"
         onChange={event => {

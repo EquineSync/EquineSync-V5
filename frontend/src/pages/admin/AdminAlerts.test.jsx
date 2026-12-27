@@ -74,7 +74,7 @@ test("a barn plan whose buyer has been deleted is shown in words, with the steps
   render(<AdminAlerts />);
   const group = await screen.findByTestId("admin-alerts-group-barn_plan_buyer_deleted");
   expect(within(group).getByText(
-    "A barn's plan is still billing a card entered by a person whose account has been deleted. Nothing is cancelled automatically. In order: ask one of the barn's managers to open Manage in Stripe on the Subscription page of the website and replace the card there, if Stripe's portal offers that (whether it does is a Stripe setting not yet confirmed, item 21x; if it does not, the card cannot be replaced from the app); then change the barn customer's email at Stripe if it is the departed person's. The plan's buyer on record stays the departed person. Critical means the barn has no manager left",
+    "A barn's plan is still billing a card entered by a person whose account has been deleted. Nothing is cancelled automatically. In order: ask one of the barn's managers to open Manage in Stripe on the My Membership page of the website and replace the card there, if Stripe's portal offers that (whether it does is a Stripe setting not yet confirmed, item 21x; if it does not, the card cannot be replaced from the app); then change the barn customer's email at Stripe if it is the departed person's. The plan's buyer on record stays the departed person. Critical means the barn has no manager left",
   )).toBeInTheDocument();
   expect(within(group).queryByText("barn_plan_buyer_deleted")).not.toBeInTheDocument();
 });
@@ -101,4 +101,23 @@ test("a paid barn still restricted names the barn and the account its debt is fi
   expect(within(moved).getByText("barn_they_created")).toBeInTheDocument();
   expect(within(moved).getByText(/debt filed on acct_owner_someone/)).toBeInTheDocument();
   expect(within(screen.getByTestId("admin-alerts-row-own")).queryByText(/debt filed on/)).not.toBeInTheDocument();
+});
+
+// FF-33-R007 PR 2: a payee whose payout failed after its last paid one. Whether the payee was told depends on how the
+// failure was recorded (a backfill tells nobody), so the words don't say so. The row shows the provider or practice it
+// opens, or the barn by name.
+test("a failed payout is shown in words, with the payee's record", async () => {
+  api.get.mockResolvedValue({ data: { items: [
+    { ...row("payout-vet", "warning"), key: "provider_payout_failed", count: 2,
+      drill_in: { kind: "user", admin_ref: "vet-1" } },
+    { ...row("payout-barn", "warning"), key: "provider_payout_failed", facility_id: "barn-1", facility_name: "Oak Hill" },
+  ] } });
+  render(<AdminAlerts />);
+  const group = await screen.findByTestId("admin-alerts-group-provider_payout_failed");
+  expect(within(group).getByText(
+    "A payout to a provider, practice or barn failed, and no later payout has been paid. The payee needs to check their payout details",
+  )).toBeInTheDocument();
+  expect(within(group).queryByText("provider_payout_failed")).not.toBeInTheDocument();
+  expect(within(screen.getByTestId("admin-alerts-row-payout-vet")).getByText(/user · vet-1/)).toBeInTheDocument();
+  expect(within(screen.getByTestId("admin-alerts-row-payout-barn")).getByText("Oak Hill")).toBeInTheDocument();
 });

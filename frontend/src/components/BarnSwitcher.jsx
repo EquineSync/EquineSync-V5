@@ -47,9 +47,9 @@ export default function BarnSwitcher({ user }) {
   };
   return (
     <label className="block px-3 pb-2" data-testid="barn-switcher">
-      <div className="text-[9.5px] uppercase tracking-[0.22em] text-equine-lavender/70 mb-1">Working in</div>
+      <div className="text-sm uppercase tracking-[0.06em] text-equine-lavender/70 mb-1">Working in</div>
       <select value={current?.barn_id || ""} onChange={(e) => choose(e.target.value)} data-testid="barn-switcher-select"
-        className="w-full bg-white/[0.06] border border-white/[0.12] rounded-lg px-2.5 py-2 text-[13px] text-white min-h-[40px]">
+        className="w-full bg-white/[0.06] border border-white/[0.12] rounded-lg px-2.5 py-2 text-sm text-white min-h-[40px]">
         {barns.map((b) => (
           <option key={b.barn_id} value={b.barn_id} className="text-equine-ink">
             {(b.name || "Barn")} · {label(b.role)}

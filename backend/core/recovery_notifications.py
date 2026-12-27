@@ -2,7 +2,7 @@
 from fastapi import HTTPException
 from core import barn_scope
 from core.billing_workspace import is_personal_row
-from core.permissions import require,require_platform_role
+from core.permissions import can,require,require_platform_role
 from core.tenancy import resolve_barn_id
 FORM_FIELDS={
  'notification_preferences':{'inbox_enabled','email_enabled','push_enabled','digest_enabled','inbox_rules','email_rules'},
@@ -30,7 +30,10 @@ async def authorize(db,user,context):
     if adapter=='notification_barn_clock':barn_scope.require_barn_management(user)
     if adapter=='paperwork_renewal':await require_paperwork_renewal(db,user)
     if adapter=='notification_sms_proof':require_platform_role(user,'super_admin','platform_admin')
-    if adapter.startswith('service_decision_'):require(user,'service_request:decline')
+    # Either decision admits the editor's source, drafts and receipts; each command asks for its own action in its
+    # preflight, before it looks or claims (core/service_editor_commands). Before, decline was asked whichever action
+    # was sent, so an approve-only holder could not approve here.
+    if adapter.startswith('service_decision_') and not (can(user,'service_request:approve') or can(user,'service_request:decline')):require(user,'service_request:decline')
 
 def validate_payload(adapter,payload,context=None):
     from core.input_recovery import _object

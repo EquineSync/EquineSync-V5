@@ -44,7 +44,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
   const currentName = current?.name || user.barn_name || (user.workspace === "private" ? "Personal workspace" : "Current workspace");
   const currentRole = roleLabel(current?.role || user.role);
   const destinations = [
-    ["Dashboard", resolveDashboardPath(user), LayoutDashboard],
+    ["Home", resolveDashboardPath(user), LayoutDashboard],
     ["My Profile", "/profile", UserCircle2],
     ["Account", "/account", CreditCard],
     ["Settings", "/settings", Settings],
@@ -96,7 +96,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
     <DropdownMenuRadioGroup id={contextsId} aria-label="Available workspaces" value={current?.barn_id || ""} onValueChange={switchContext}>
       {barns.map((barn) => <DropdownMenuRadioItem key={barn.barn_id} value={barn.barn_id} disabled={busy}
         className="min-h-11 cursor-pointer focus:bg-equine-soft">
-        <span className="min-w-0 break-words">{barn.name || "Workspace"}<span className="block text-xs capitalize">{roleLabel(barn.role)}{barn.barn_id === current?.barn_id ? " · Active" : ""}</span></span>
+        <span className="min-w-0 break-words">{barn.name || "Workspace"}<span className="block text-sm capitalize">{roleLabel(barn.role)}{barn.barn_id === current?.barn_id ? " · Active" : ""}</span></span>
       </DropdownMenuRadioItem>)}
     </DropdownMenuRadioGroup>
   );
@@ -108,24 +108,24 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
           data-testid={compact ? "mobile-profile-menu-trigger" : "profile-menu-trigger"}
           className={compact
             ? "flex h-11 w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy"
-            : "w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] hover:bg-white/[0.08] text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-lavender"}>
+            : "w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-equine-menuPanel border border-equine-menuEdge hover:bg-equine-menuActive text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy"}>
           <span aria-hidden="true" className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-equine-lavender to-equine-lilac flex items-center justify-center font-display text-lg text-equine-navy">
             {user.full_name?.trim()?.[0] || <UserCircle2 className="w-5 h-5" />}
           </span>
           {!compact && <>
             <span className="flex-1 min-w-0">
-              <span className="block text-[13px] text-white truncate">{user.full_name || "My profile"}</span>
-              <span className="block text-[11px] text-equine-lavender/80 capitalize truncate">{currentRole} · {currentName}</span>
+              <span className="block text-sm text-equine-ink truncate">{user.full_name || "My Profile"}</span>
+              <span className="block text-sm text-equine-ink capitalize leading-snug break-words">{currentRole} · {currentName}</span>
             </span>
-            <ChevronUp aria-hidden="true" className="h-4 w-4 shrink-0 text-equine-lavender" />
+            <ChevronUp aria-hidden="true" className="h-4 w-4 shrink-0 text-equine-ink" />
           </>}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align={compact ? "end" : "start"} side={compact ? "bottom" : "top"} collisionPadding={12}
-        aria-label="Profile menu" className="w-72 max-w-[calc(100vw-24px)] bg-white text-equine-navy border-equine-graphite/40 p-2 shadow-xl">
+        aria-label="Profile menu" className="w-72 max-w-[calc(100vw-24px)] bg-equine-surface text-equine-navy border-equine-graphite/40 p-2 shadow-xl">
         <DropdownMenuLabel className="px-3 py-2 font-normal break-words">
-          <span className="block font-semibold">{user.full_name || "My profile"}</span>
-          <span className="block text-xs text-equine-inkMuted mt-1">Active context: {currentName} · <span className="capitalize">{currentRole}</span></span>
+          <span className="block font-semibold">{user.full_name || "My Profile"}</span>
+          <span className="block text-sm text-equine-inkMuted mt-1">Active context: {currentName} · <span className="capitalize">{currentRole}</span></span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         {destinations.map(([label, path, Icon]) => (
@@ -138,16 +138,16 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
           {inlineContexts ? <>
             <DropdownMenuItem disabled={busy} className={itemClass} aria-expanded={contextsOpen} aria-controls={contextsOpen ? contextsId : undefined}
               onSelect={(event) => { event.preventDefault(); setContextsOpen((value) => !value); }}>
-              <Building2 aria-hidden="true" />Switch role/facility
+              <Building2 aria-hidden="true" />Switch Role/Facility
               <ChevronDown aria-hidden="true" className={`ml-auto ${contextsOpen ? "rotate-180" : ""}`} />
             </DropdownMenuItem>
             {contextsOpen && contextChoices}
           </> : <DropdownMenuSub>
             <DropdownMenuSubTrigger disabled={busy} className={itemClass}>
-              <Building2 aria-hidden="true" />Switch role/facility
+              <Building2 aria-hidden="true" />Switch Role/Facility
             </DropdownMenuSubTrigger>
             <DropdownMenuPortal>
-            <DropdownMenuSubContent collisionPadding={12} className="w-64 max-w-[calc(100vw-24px)] max-h-[60vh] overflow-y-auto bg-white text-equine-navy p-2">
+            <DropdownMenuSubContent collisionPadding={12} className="w-64 max-w-[calc(100vw-24px)] max-h-[60vh] overflow-y-auto bg-equine-surface text-equine-navy p-2">
               {contextChoices}
             </DropdownMenuSubContent>
             </DropdownMenuPortal>
@@ -155,7 +155,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
         </>}
         <DropdownMenuSeparator />
         <DropdownMenuItem disabled={busy} onSelect={signOut} className={itemClass} data-testid="logout-btn">
-          <LogOut aria-hidden="true" />{busy ? "Please wait…" : "Sign out"}
+          <LogOut aria-hidden="true" />{busy ? "Please Wait…" : "Sign Out"}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

@@ -121,7 +121,7 @@ test("a withdrawal that could not be confirmed, tried again and saved: the notic
   api.post.mockResolvedValueOnce({ data: withdrawn });
   mine = [withdrawn];
   fireEvent.click(screen.getByTestId("owner-provider-request-withdraw-psr_1"));
-  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn"));
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("No longer open"));
   expect(screen.queryByTestId("owner-provider-request-row-notice")).toBeNull();
   expect(screen.queryByTestId("owner-provider-request-withdraw-psr_1")).toBeNull();
 });
@@ -139,6 +139,22 @@ test("a refusal about a service that left the menu is gone once another service 
   fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_2"));
   expect(screen.getByTestId("owner-provider-request-form")).toHaveTextContent("Ask Dr Avery Vet for Full set of shoes");
   expect(screen.queryByTestId("owner-provider-request-notice")).toBeNull();
+});
+
+test("a withdrawal refused because the list no longer shows the request keeps the server's words on screen", async () => {
+  // A guardian's request lapses while the page is open (core.provider_service_menu._still_theirs): the withdrawal is
+  // refused, and the list read after it leaves the request out. No provider to ask, so nothing else is on the section.
+  mine = [request()];
+  render(<OwnerProviderServices horseId={HORSE} providers={[]} />);
+  const withdraw = await screen.findByTestId("owner-provider-request-withdraw-psr_1");
+  api.post.mockRejectedValueOnce(refused(409, "Only your own waiting request can be withdrawn."));
+  mine = [];
+  fireEvent.click(withdraw);
+  const said = await screen.findByTestId("owner-provider-request-gone-notice");
+  expect(said).toHaveTextContent("Only your own waiting request can be withdrawn. That request is no longer listed here.");
+  expect(screen.queryByTestId("owner-provider-request-psr_1")).toBeNull();
+  expect(screen.queryByTestId("owner-provider-requests")).toBeNull();
+  expect(reads(MINE)).toBe(2);
 });
 
 test("a list read again that is refused with 403 hides the section, as a 404 does", async () => {

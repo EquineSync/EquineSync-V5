@@ -37,6 +37,7 @@ ROWS = [
     receipt("rejected", rejection_code="module_action_not_applied"),
     receipt("completed"),
     receipt("claimed"),
+    receipt("withdrawn", started=None, rejection_code="withdrawn_before_claim"),   # closed before it was ever claimed
     receipt("rejected", rejection_code="lesson_completion_not_applied", adapter="lesson_completion", action="complete"),
     receipt("rejected", rejection_code="command_not_applied", adapter="admin_facility_editor", action="save"),
     receipt("rejected", rejection_code="Bad Code! secret", adapter="admin_facility_editor", action="save"),
@@ -58,8 +59,8 @@ def test_each_receipt_counts_once_and_pending_ones_by_age(db):
     result = counter.count(db, now=NOW)
     rows = result["by_barn_adapter_action"]
     assert rows["barn-a / workspace_module / update"] == {
-        "receipts": 13, "pending_under_5m": 1, "pending_5m_to_1d": 3, "pending_1d_or_more": 3, "pending_future": 1,
-        "pending_no_time": 2, "released": 1, "rejected_other": 0, "completed": 1, "other_state": 1,
+        "receipts": 14, "pending_under_5m": 1, "pending_5m_to_1d": 3, "pending_1d_or_more": 3, "pending_future": 1,
+        "pending_no_time": 2, "released": 1, "rejected_other": 0, "withdrawn": 1, "completed": 1, "other_state": 1,
         "can_recover": False, "rejected_codes": {}}
     assert rows["barn-a / lesson_completion / complete"]["rejected_codes"] == {"lesson_completion_not_applied": 1}
     assert rows["barn-a / admin_facility_editor / save"]["rejected_codes"] == {"command_not_applied": 1, "other": 2}
@@ -75,6 +76,15 @@ def test_each_receipt_counts_once_and_pending_ones_by_age(db):
 def test_only_adapters_without_recovery_count_as_held_for_good_and_not_while_still_running(db):
     # Nine module actions (all but the one a minute old), the invitation and the Care profile; never the facility edit.
     assert counter.count(db, now=NOW)["totals"]["held_for_good"] == 11
+
+
+def test_a_withdrawn_action_is_never_counted_as_held(isolated_app_database):
+    rows = isolated_app_database[counter.COLLECTION]
+    rows.insert_many([receipt("withdrawn", started=started, rejection_code="withdrawn_before_claim")
+                      for started in (None, "2026-11-01T00:00:00+00:00")])
+    result = counter.count(isolated_app_database, now=NOW)
+    assert result["totals"]["held_for_good"] == 0 and result["totals"]["withdrawn"] == 2
+    assert sum(result["totals"][key] for key in counter.PENDING) == 0 and result["by_page"] == {}
 
 
 def test_a_barn_id_containing_the_separator_still_counts_under_its_own_adapter(isolated_app_database):

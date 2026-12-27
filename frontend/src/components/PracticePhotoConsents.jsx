@@ -47,7 +47,7 @@ function ConsentRow({ row, busy, onWithdraw }) {
     {granted} <time dateTime={row.granted_at}>{when}</time>{" "}
     <button type="button" className="underline" disabled={busy} aria-label={`Withdraw photo consent: ${summary}`}
       onClick={() => onWithdraw(row.consent_id)}>Withdraw</button>{" "}
-    <span className="text-[12px] text-equine-inkMuted">Reference ending {row.consent_id.slice(-8)}</span>
+    <span className="text-sm text-equine-inkMuted">Reference ending {row.consent_id.slice(-8)}</span>
   </li>;
 }
 
@@ -94,7 +94,7 @@ function GrantorConsents() {
   if (locked || (!rows?.length && !withdrawn && !message)) return null;
   return <section className="my-4" aria-label="Practice photo consents">
     <button type="button" className="btn-secondary" disabled={busy} onClick={() => load()}>
-      Refresh practice photo consents</button>
+      Refresh Practice Photo Consents</button>
     {withdrawn && <p role="status">Photo consent withdrawn.</p>}
     {message && <p role="status">{message}</p>}
     {rows && (rows.length ? <ul>{rows.map(row =>

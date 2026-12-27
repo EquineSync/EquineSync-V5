@@ -7,13 +7,13 @@ import React from "react";
 export default function ReadProblem({ kind, what, testid, onRetry, stale = false, retrying = false }) {
   if (kind === "refused") {
     return (
-      <div role="status" className="text-equine-inkMuted text-[13px] py-2" data-testid={`${testid}-read-refused`}>
+      <div role="status" className="text-equine-inkMuted text-sm py-2" data-testid={`${testid}-read-refused`}>
         {what} aren't available to you.
       </div>
     );
   }
   return (
-    <div role="alert" className="text-equine-clay text-[13px] py-2 flex items-center gap-3 flex-wrap" data-testid={`${testid}-read-${stale ? "stale" : "failed"}`}>
+    <div role="alert" className="text-equine-clay text-sm py-2 flex items-center gap-3 flex-wrap" data-testid={`${testid}-read-${stale ? "stale" : "failed"}`}>
       <span>{stale ? `${what} could not be refreshed, so this list may be out of date.`
         : `${what} could not be loaded. Check your connection before assuming there are none.`}</span>
       {onRetry && (
@@ -30,7 +30,7 @@ export function ReadRows({ answered, failed, pending = false, what, testid, onRe
   if (failed === "refused") return <ReadProblem kind="refused" what={what} testid={testid} />;
   if (!answered) {
     return failed ? <ReadProblem kind="failed" what={what} testid={testid} onRetry={onRetry} retrying={pending} />
-      : <div role="status" className="text-equine-inkMuted text-[13px] py-2" data-testid={`${testid}-loading`}>Loading…</div>;
+      : <div role="status" className="text-equine-inkMuted text-sm py-2" data-testid={`${testid}-loading`}>Loading…</div>;
   }
   return (
     <>

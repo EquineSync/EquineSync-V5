@@ -1,4 +1,4 @@
-// FF-46-R002: the provider's services section on the Service Provider Center. With service_menu off every route is
+// FF-46-R002: the provider's services section on the provider's Home page. With service_menu off every route is
 // 404 and the section shows nothing at all; each card gates on its own read.
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";

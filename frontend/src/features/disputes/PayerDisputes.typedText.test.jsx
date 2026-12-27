@@ -848,6 +848,19 @@ describe("the server is told what each step acts on", () => {
     expect(second.request_id).not.toBe(first.request_id);
   });
 
+  test("evidence whose answer was lost but which the case then shows: the same words typed again are new evidence", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error")).mockResolvedValueOnce({ data: WITH_EVIDENCE });
+    caseAnswer = () => Promise.resolve({ data: { ...WITH_EVIDENCE, evidence: [{ ...WITH_EVIDENCE.evidence[0], request_id: bodies()[0].request_id }] } });
+    await openCase(RECEIVED);
+    await typeEvidence(NOTE);
+    fireEvent.click(send());
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent(READ_CHECK));
+    await typeEvidence(NOTE);   // the read closed the form, with the evidence on the case
+    fireEvent.click(send());
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(bodies()[1].request_id).not.toBe(bodies()[0].request_id);
+  });
+
   test("evidence recorded, then the same words sent again as new evidence: a new request id", async () => {
     const TWICE = { ...WITH_EVIDENCE, version: 4, evidence: [...WITH_EVIDENCE.evidence, { ...WITH_EVIDENCE.evidence[0], at: "2026-12-04T10:00:00Z" }] };
     api.post.mockResolvedValueOnce({ data: WITH_EVIDENCE }).mockResolvedValueOnce({ data: TWICE });

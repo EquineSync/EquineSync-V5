@@ -175,7 +175,7 @@ function Compose({ people, peopleById, onSent }) {
   );
   return (
     <Card>
-      <h2 className="font-semibold">Send a broadcast</h2>
+      <h2 className="font-semibold">Send a Broadcast</h2>
       <fieldset className="mt-3" disabled={busy} data-testid="broadcast-audience">
         <legend className="text-sm font-semibold">Who should receive it</legend>
         {radio("all", people.scope === "facility" ? "Every client of the barn" : "Every client in your training program")}
@@ -188,8 +188,8 @@ function Compose({ people, peopleById, onSent }) {
           <select id="broadcast-saved" className="input-field w-full mt-1 min-h-11" disabled={busy} value={choice} onChange={e => choose(e.target.value)}>
             {saved.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
           </select>
-          <p className="text-xs mt-1">{count(savedChoice.reviewed_count, "person", "people")} when you last reviewed it, on {fmtDate(savedChoice.reviewed_at)}.</p>
-          <button type="button" className="underline min-h-11" disabled={busy} onClick={archive}>Remove this saved audience</button>
+          <p className="text-sm mt-1">{count(savedChoice.reviewed_count, "person", "people")} when you last reviewed it, on {fmtDate(savedChoice.reviewed_at)}.</p>
+          <button type="button" className="underline min-h-11" disabled={busy} onClick={archive}>Remove This Saved Audience</button>
         </div>
       )}
       {choice === "named" && (
@@ -205,24 +205,24 @@ function Compose({ people, peopleById, onSent }) {
               </label>
             ))}
           </div>
-          <p className="text-xs mt-1">{count(named.length, "person", "people")} chosen.</p>
+          <p className="text-sm mt-1">{count(named.length, "person", "people")} chosen.</p>
         </div>
       )}
       <button type="button" className="btn-primary min-h-11 mt-3" disabled={busy || !chosen}
-        onClick={() => run(reviewAudience, "This audience could not be reviewed. Try again.")}>Review audience</button>
+        onClick={() => run(reviewAudience, "This audience could not be reviewed. Try again.")}>Review Audience</button>
       {review && <ReviewPanel review={review} peopleById={peopleById} />}
       {needsAccepting && (
         <div className="mt-3">
           <p className="text-sm">This audience changed since you last reviewed it. Accept it to send.</p>
-          <button type="button" className="btn-primary min-h-11 mt-2" disabled={busy} onClick={accept}>Accept this audience</button>
+          <button type="button" className="btn-primary min-h-11 mt-2" disabled={busy} onClick={accept}>Accept This Audience</button>
         </div>
       )}
       {review && !savedChoice && (
         <div className="mt-4">
           <label className="block text-sm font-semibold" htmlFor="broadcast-save-name">Save this audience (optional)</label>
           <input id="broadcast-save-name" className="input-field w-full mt-1" maxLength={MAX_NAME} value={saveName} onChange={e => setSaveName(e.target.value)} />
-          <p className="text-xs mt-1">It is rebuilt each time you use it, so you always review who it reaches now.</p>
-          <button type="button" className="underline min-h-11" disabled={busy || !saveName.trim()} onClick={save}>Save audience</button>
+          <p className="text-sm mt-1">It is rebuilt each time you use it, so you always review who it reaches now.</p>
+          <button type="button" className="underline min-h-11" disabled={busy || !saveName.trim()} onClick={save}>Save Audience</button>
         </div>
       )}
       <label className="block text-sm font-semibold mt-4" htmlFor="broadcast-subject">Subject</label>
@@ -233,7 +233,7 @@ function Compose({ people, peopleById, onSent }) {
       {review && review.count === 0 && <p className="text-sm mt-2">No one is in this audience.</p>}
       {error && <p role="alert" className="text-sm mt-2">{error}</p>}
       {notice && <p role="status" className="text-sm mt-2">{notice}</p>}
-      <button type="button" className="btn-primary min-h-11 mt-3" disabled={busy || !ready} onClick={send}>{busy ? "Working" : "Send broadcast"}</button>
+      <button type="button" className="btn-primary min-h-11 mt-3" disabled={busy || !ready} onClick={send}>{busy ? "Working" : "Send Broadcast"}</button>
     </Card>
   );
 }
@@ -262,7 +262,7 @@ function Handlers({ row, canChange, staff, peopleById, onChanged }) {
   if (!staff.length) return <p className="text-sm mt-4" data-testid="broadcast-handlers">{count(handlers.length, "person handles", "people handle")} replies to this.</p>;
   return (
     <div className="mt-4" data-testid="broadcast-handlers">
-      <h3 className="text-sm font-semibold">Who handles replies</h3>
+      <h3 className="text-sm font-semibold">Who Handles Replies</h3>
       <ul className="mt-1">
         {handlers.map(id => (
           <li key={id} className="min-h-11 flex items-center gap-3">
@@ -286,7 +286,7 @@ function Handlers({ row, canChange, staff, peopleById, onChanged }) {
         </div>
       )}
       {error && <p role="alert" className="text-sm mt-2">{error}</p>}
-      <ul className="text-xs mt-3 space-y-1" data-testid="broadcast-handler-history">
+      <ul className="text-sm mt-3 space-y-1" data-testid="broadcast-handler-history">
         {(row.handler_history || []).slice(1).map(entry => (
           <li key={`${entry.at}-${entry.user_id}`}>
             {listed(peopleById, entry.by)} {entry.action === "add" ? "added" : "removed"} {listed(peopleById, entry.user_id)} on {fmtDate(entry.at)}: {entry.reason}
@@ -319,7 +319,7 @@ function SentRow({ row, people, peopleById, onChanged }) {
     <li>
       <Card>
         <button type="button" className="font-semibold underline min-h-11 text-left" aria-expanded={open} onClick={toggle}>{row.subject}</button>
-        <div className="text-xs mt-1">
+        <div className="text-sm mt-1">
           {mine ? "" : `From ${row.sender_name || "someone at your barn"} · `}{fmtDate(row.sent_at)} · {stillDelivering(row) ? "Still being delivered" : `Delivered to ${row.delivered_count} of ${row.recipient_count}`} · Read by {row.read_count} · {count(row.thread_count, "reply", "replies")}
         </div>
         {open && (
@@ -392,7 +392,7 @@ export default function BroadcastSender() {
       {peopleError && <p role="alert">{peopleError}</p>}
       {people && <Compose people={people} peopleById={peopleById} onSent={loadSent} />}
       <section>
-        <h2 className="font-semibold mb-3">{mayCompose ? "Sent or handled by you" : "Broadcasts you handle"}</h2>
+        <h2 className="font-semibold mb-3">{mayCompose ? "Sent or Handled" : "Broadcasts You Handle"}</h2>
         {stale && <p role="alert" className="text-sm mb-3">This list could not be refreshed, so it may not show your latest broadcast.</p>}
         {!sent.length && <Empty>No broadcasts yet.</Empty>}
         {sent.length > 0 && (

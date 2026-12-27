@@ -96,6 +96,8 @@ IMPACT_REFERENCES = (
     ("barn_privilege_grants", "grantee_user_id", "barn privileges granted to them"),
     ("barn_privilege_grants", "grantor_user_id", "barn privileges they granted"),
     ("guardian_links", "guardian_user_id", "guardian links"),
+    ("guardian_terms_agreements", "guardian_user_id", "agreements to the Terms they gave for a child"),
+    ("guardian_terms_agreements", "child_user_id", "agreements to the Terms a guardian gave for them"),
     ("billing_responsibilities", "payer_user_id", "billing responsibilities"),
     ("subscriptions", "owner_user_id", "subscriptions"),
 )

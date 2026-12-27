@@ -13,6 +13,7 @@ import csv
 import importlib
 import re
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -217,10 +218,10 @@ def _refusal(key: str, step: Optional[str], on: bool, user: Optional[Dict[str, A
         return 403, "Platform role required: " + ", ".join(sorted(allowed))
     if kind.startswith("alias"):
         adapter = ADAPTER_ROLES[key.split("/")[3]]
-        if role not in adapter:  # the adapter's own gate, before anything else
-            return 403, "Platform role required: " + ", ".join(sorted(adapter))
-        # Past the adapter, the command's own checks run before any claim: their refusals come back wrapped.
-        if on:
+        # The adapter's own gate, then the command's own checks, all run before any claim: a refusal comes back wrapped.
+        if role not in adapter:
+            message = "Platform role required: " + ", ".join(sorted(adapter))
+        elif on:
             message = "Platform role required: super_admin"
         else:
             message = f"Your platform role cannot {_action(key)} users."
@@ -309,7 +310,12 @@ async def _call(c, db, key: str, step: Optional[str], target: Optional[Dict[str,
         return await c.post(path, json=body)
     path = re.sub(r"\{(\w+)\}", target["id"], path)
     body = {"reason_category": reason} if _action(key) == "disable" and "/facilities/" in key else {}
-    return await c.request(method, path, json=body)
+    # G5 and G6: the facility writes, the suspend and the reactivate run under the action runner, which needs
+    # the action's own key.
+    from core.admin_action_claims import HEADER
+    keyed = "/facilities/" in key or key.endswith(("/suspend", "/reactivate"))
+    headers = {HEADER: f"h2-key-{n}-{uuid.uuid4().hex[:8]}"} if keyed else {}
+    return await c.request(method, path, json=body, headers=headers)
 
 
 def _patch_audit(monkeypatch, seen):

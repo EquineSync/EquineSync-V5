@@ -15,7 +15,7 @@ test.each([403,404])("initial %i owner/horse refusal is neutral and offers no en
   api.get.mockRejectedValue(denies(status));
   render(<TrainingProgramOwnerUpdates horseId={horseId} />);
   await waitFor(() => expect(screen.queryByText("These updates are unavailable.")).toBeInTheDocument());
-  expect(screen.queryByRole("region", { name: "Training program updates" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Training Program Updates" })).toBeNull();
   expect(screen.queryByText("Private reason")).toBeNull();
 });
 test.each([401,403,404,503])("staff work queue %i distinguishes a refusal, an ended sign-in and a failed read", async status => {

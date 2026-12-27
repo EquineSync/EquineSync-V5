@@ -185,7 +185,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
   const horseLabels = workChoiceLabels(horses.map(horse => [horse.id, horse.name]), "horse", data?.truncated === true);
   const horseName = id => horseLabels.get(id) || id;
   return <>
-    <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">Training work</h2>
+    <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">Training Work</h2>
     <fieldset disabled={busy}>
       {today && <label className="flex flex-wrap items-center gap-2 mt-3">Review day
         <input type="date" className="border rounded p-2" value={day || today} max={today}
@@ -208,12 +208,12 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
           <button type="button" className={actionClass} aria-expanded={planning}
             onClick={() => setPlanning(!planning)}>{planning ? "Close work planner" : "Plan day-assigned work"}</button>
           {data.truncated && <p role="status">This queue is limited. More work may be recorded.</p>}
-          <WorkList truncated={data.truncated} title="Open work for this day" empty="No open work for this day." items={data.open.filter(r => !r.carried_from_earlier_day)}
+          <WorkList truncated={data.truncated} title="Open This Day" empty="No open work for this day." items={data.open.filter(r => !r.carried_from_earlier_day)}
             horseName={horseName} contexts={contexts} onSelect={review} />
-          <WorkList truncated={data.truncated} title="Earlier open work" empty="No earlier work is still open." items={data.open.filter(r => r.carried_from_earlier_day)}
+          <WorkList truncated={data.truncated} title="Earlier Open Work" empty="No earlier work is still open." items={data.open.filter(r => r.carried_from_earlier_day)}
             horseName={horseName} contexts={contexts} onSelect={review} />
-          <WorkList truncated={data.truncated} title="Outside the enrollment period" empty="No open work outside its enrollment period." items={data.outside_enrollment} horseName={horseName} contexts={contexts} />
-          <WorkList truncated={data.truncated} title="Settled for this day" empty="No outcomes recorded for this day." items={data.settled_for_this_day}
+          <WorkList truncated={data.truncated} title="Outside Enrollment" empty="No open work outside its enrollment period." items={data.outside_enrollment} horseName={horseName} contexts={contexts} />
+          <WorkList truncated={data.truncated} title="Settled This Day" empty="No outcomes recorded for this day." items={data.settled_for_this_day}
             horseName={horseName} contexts={contexts} onSelect={review} />
         </>}
       </>}

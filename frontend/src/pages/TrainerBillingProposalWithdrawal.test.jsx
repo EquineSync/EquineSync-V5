@@ -54,7 +54,7 @@ test('trainer reviews the two exact versions, confirms withdrawal and reloads th
   fireEvent.click(withdrawButton);
   expect(api.post).not.toHaveBeenCalled();
   const review = screen.getByRole('article').textContent;
-  for (const expected of ['Version 1', 'Version 2', '120 USD', '300 USD', '$128.40', '$321.00',
+  for (const expected of ['Version 1', 'Version 2', '120.00 USD', '300.00 USD', '$128.40', '$321.00',
     '4 lessons', '5 lessons', '2026-12-31', '2027-01-01', reviewedVersion.reviewed_terms, reviewedAmendment.reviewed_terms]) {
     expect(review).toContain(expected);
   }

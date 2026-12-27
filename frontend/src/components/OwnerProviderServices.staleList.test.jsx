@@ -62,7 +62,7 @@ test("a list that cannot be read again keeps the last list, marked as possibly o
   // A read that succeeds shows what is true now and removes the line.
   mine = [WITHDRAWN];
   fireEvent.click(within(screen.getByTestId("owner-provider-requests-stale")).getByRole("button", { name: "Try again" }));
-  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn"));
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("No longer open"));
   expect(screen.queryByTestId("owner-provider-requests-stale")).not.toBeInTheDocument();
   expect(screen.queryByTestId("owner-provider-request-withdraw-psr_1")).not.toBeInTheDocument();
   expect(listReads()).toBe(4);
@@ -126,7 +126,7 @@ async function withdrawnWhileTryAgainIsOut(stale) {
   api.post.mockResolvedValueOnce({ data: WITHDRAWN });
   mine = [WITHDRAWN];
   fireEvent.click(screen.getByTestId("owner-provider-request-withdraw-psr_1"));
-  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn"));
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("No longer open"));
   expect(screen.queryByTestId("owner-provider-requests-stale")).not.toBeInTheDocument();
   expect(listReads()).toBe(before + 2);
   return early;
@@ -135,7 +135,7 @@ async function withdrawnWhileTryAgainIsOut(stale) {
 test("Try again's read, answered after a withdrawal's own list read, does not put the request back as waiting", async () => {
   const early = await withdrawnWhileTryAgainIsOut(await staleWhileWaiting());
   await act(async () => { early.resolve({ data: { items: [request()] } }); await settle(); });   // the list as it was before the withdrawal
-  expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn");
+  expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("No longer open");
   expect(screen.getByTestId("owner-provider-request-psr_1")).not.toHaveTextContent("Waiting for the provider");
   expect(screen.queryByTestId("owner-provider-request-withdraw-psr_1")).not.toBeInTheDocument();
   expect(screen.queryByTestId("owner-provider-requests-stale")).not.toBeInTheDocument();
@@ -146,7 +146,7 @@ test("Try again's read, failing after a withdrawal's own list read, does not mar
   const early = await withdrawnWhileTryAgainIsOut(await staleWhileWaiting());
   await act(async () => { early.reject(serverFailed()); await settle(); });
   expect(screen.queryByTestId("owner-provider-requests-stale")).not.toBeInTheDocument();
-  expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn");
+  expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("No longer open");
 });
 
 test("a request just sent stays listed when Try again's earlier read answers without it", async () => {
@@ -203,7 +203,7 @@ async function tryAgainTwice(stale) {
   await waitFor(() => expect(listReads()).toBe(before + 1));
   mine = [WITHDRAWN];
   fireEvent.click(within(screen.getByTestId("owner-provider-requests-stale")).getByRole("button", { name: "Try again" }));
-  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn"));
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("No longer open"));
   expect(screen.queryByTestId("owner-provider-requests-stale")).not.toBeInTheDocument();
   expect(listReads()).toBe(before + 2);
   return first;
@@ -212,7 +212,7 @@ async function tryAgainTwice(stale) {
 test("Try again pressed twice: the first read, answered after the second, does not put the older list back", async () => {
   const first = await tryAgainTwice(await staleWhileWaiting());
   await act(async () => { first.resolve({ data: { items: [request()] } }); await settle(); });
-  expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn");
+  expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("No longer open");
   expect(screen.queryByTestId("owner-provider-request-withdraw-psr_1")).not.toBeInTheDocument();
   expect(screen.queryByTestId("owner-provider-requests-stale")).not.toBeInTheDocument();
 });
@@ -221,5 +221,5 @@ test("Try again pressed twice: the first read, failing after the second, does no
   const first = await tryAgainTwice(await staleWhileWaiting());
   await act(async () => { first.reject(serverFailed()); await settle(); });
   expect(screen.queryByTestId("owner-provider-requests-stale")).not.toBeInTheDocument();
-  expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn");
+  expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("No longer open");
 });

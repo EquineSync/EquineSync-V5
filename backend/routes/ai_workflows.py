@@ -11,6 +11,7 @@ from core.ai_workflows import (
     WORKFLOWS,
     COMMANDS,
     command_projection,
+    ReadOnlyRejection,
 )
 from core.tenancy import resolve_barn_id
 
@@ -94,6 +95,17 @@ def build_router(*, db, get_current_user, create_job):
         try:
             return await coordinator.command(
                 workflow_id, body.model_dump(), request, user
+            )
+        except ReadOnlyRejection as rejected:
+            # The free period's refusal, with the receipt beside its words (core/ai_workflows.ReadOnlyRejection).
+            from fastapi.encoders import jsonable_encoder
+            from fastapi.responses import JSONResponse
+            from core import paywall_gate
+            refusal = paywall_gate.free_period_read_only_refusal()
+            return JSONResponse(
+                status_code=refusal.status_code,
+                content={"detail": refusal.detail, **jsonable_encoder(rejected.result)},
+                headers={**refusal.headers, "Cache-Control": response.headers["Cache-Control"]},
             )
         except ValidationError as exc:
             raise HTTPException(

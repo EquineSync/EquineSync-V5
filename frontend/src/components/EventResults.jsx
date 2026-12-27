@@ -160,7 +160,7 @@ function Record({ row, entry, name, manage, write, duplicateName, anyEdit, previ
       <dl className="flex flex-wrap gap-4">{Object.entries(measures).filter(([key]) => result[key] != null).map(([key,[label]]) =>
         <div key={key}><dt>{label}</dt><dd>{result[key]}</dd></div>)}</dl>
       {row.review?.feedback && <div><h3 className="font-semibold">Feedback</h3><p>{row.review.feedback}</p></div>}
-      {row.review?.next_steps && <div><h3 className="font-semibold">Next steps</h3><p>{row.review.next_steps}</p></div>}
+      {row.review?.next_steps && <div><h3 className="font-semibold">Next Steps</h3><p>{row.review.next_steps}</p></div>}
     </>;
   async function publish() {
     if (await write("post", "/entries/" + encodeURIComponent(row.entry_id) + "/publish-result",
@@ -171,7 +171,7 @@ function Record({ row, entry, name, manage, write, duplicateName, anyEdit, previ
     {result && <StatusPill>{status}</StatusPill>}
     {changedPreview && <p role="status" tabIndex={-1} ref={staleNotice}>The saved result changed. Review the current version before publishing.</p>}
     {confirming ? <section aria-label="Publication preview" className="space-y-3">
-      <h3 className="font-semibold" tabIndex={-1} ref={previewHeading}>Review what the rider and authorized family can see</h3>
+      <h3 className="font-semibold" tabIndex={-1} ref={previewHeading}>Preview Before Publishing</h3>
       <p>The rider and authorized family can see the saved {contents} for {name}.</p>
       {savedContent}
       <p>Published information cannot be unpublished.</p>

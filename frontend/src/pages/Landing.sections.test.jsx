@@ -2,10 +2,10 @@ import React from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import {
-  LandingDifferences, LandingFeatures, LandingPrinciples, LandingShowcase,
+  LandingDifferences, LandingFeatures, LandingPillars, LandingShowcase,
 } from "../components/landing/LandingSections";
 import { PhoneFrame } from "../components/landing/DeviceFrame";
-import { DIFFERENCES, FEATURE_GROUPS, PRINCIPLES } from "../lib/landingContent";
+import { DIFFERENCES, FEATURE_GROUPS, PILLARS } from "../lib/landingContent";
 
 jest.mock("../components/Logo", () => ({ Logo: () => <span>EquineSync</span> }));
 
@@ -18,16 +18,24 @@ const page = (node) => render(<MemoryRouter>{node}</MemoryRouter>);
 
 beforeEach(() => { motion(false); window.scrollTo = jest.fn(); });
 
-test("the four principles are stated in the page's order", () => {
-  page(<LandingPrinciples />);
-  const titles = within(screen.getByTestId("landing-principles")).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+test("the six pillars are stated in the approved order, each under its name", () => {
+  page(<LandingPillars />);
+  const section = screen.getByTestId("landing-pillars");
+  const titles = within(section).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
   expect(titles).toEqual([
-    "The horse comes first.",
+    "The horse's story stays whole.",
+    "Everyone knows what matters today.",
     "Owners and barns read the same record.",
-    "The horse's story stays intact.",
     "Built for real barn life.",
+    "The horse comes first, and so do the people.",
+    "From one horse to a whole business.",
   ]);
-  expect(PRINCIPLES).toHaveLength(4);
+  expect(PILLARS.map((p) => p.name)).toEqual(["Continuity", "Clarity", "Trust", "Built for the Barn", "Respect", "Growth"]);
+  PILLARS.forEach((pillar) => {
+    const card = screen.getByTestId(`landing-pillar-${pillar.id}`);
+    expect(card).toHaveTextContent(pillar.name);
+    expect(card).toHaveTextContent(pillar.body);
+  });
 });
 
 test("every difference sets what usually happens beside what EquineSync does", () => {
@@ -48,9 +56,9 @@ test("all ten feature groups are listed with their points", () => {
   });
 });
 
-test("the showcase says its screens are a sample barn, and every capture is described", () => {
+test("the showcase carries no sample barn note, and every capture is described", () => {
   page(<LandingShowcase />);
-  expect(screen.getByTestId("landing-showcase")).toHaveTextContent("showing a sample barn. The people and horses are not real.");
+  expect(screen.getByTestId("landing-showcase")).not.toHaveTextContent(/sample barn|are not real/i);
   const captures = screen.getAllByRole("img");
   expect(captures).toHaveLength(4);
   captures.forEach((img) => expect(img.getAttribute("alt").length).toBeGreaterThan(40));

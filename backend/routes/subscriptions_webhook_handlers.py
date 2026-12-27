@@ -814,14 +814,17 @@ async def _resolve_plan_for_snapshot(db, plan_tier_code: Optional[str]) -> dict:
         ) from ex
 
 
-async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], stripe_subscription_id: str) -> None:
+async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], stripe_subscription_id: str,
+                                                session=None) -> None:
+    """``session``: the caller's transaction, when the release is part of it (core/comped_plans' end)."""
     if not barn_id:
         return
     free_plan = await _resolve_plan_for_snapshot(db, "free")
     # Only a barn that points at this subscription (or at none) drops to free:
     # an ending subscription never clears a pointer it does not hold. The
     # update is conditional on the pointer just read (compare and set).
-    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1})
+    joined = {"session": session} if session is not None else {}   # the webhooks' calls stay as they were
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1}, **joined)
     if not barn:
         return
     pointer = barn.get("subscription_id")
@@ -835,6 +838,7 @@ async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], s
             "subscription_updated_at": _now_iso(),
             "last_inactive_subscription_id": stripe_subscription_id,
         }},
+        **joined,
     )
 
 
@@ -2322,15 +2326,26 @@ async def _h_charge_dispute(db, event):
     return barn_id, (kind, obj.get("id"), obj.get("status"))
 
 
-async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> dict:
+_STRIPE_UNCONFIRMED = "Stripe did not confirm a step of this resync. Check the object at Stripe and here."
+
+
+async def resync_subscription_from_stripe(db, stripe_subscription_id: str, *, started=None) -> dict:
     """Operator repair path (Directive 23, 24 Sep 2026): read the subscription
     from Stripe now and write the local row through the same code a
     `customer.subscription.updated` webhook uses, bypassing the event
     dedupe. Needed when an event processed successfully but an older handler
     mapped it wrongly: Stripe's resend is (correctly) answered as already
-    handled, so the row never changes. Raises HTTPException: 404 when Stripe
-    has no such subscription or it cannot be tied to a barn, 502 on a Stripe
-    failure.
+    handled, so the row never changes.
+
+    It only reads Stripe, with one exception the webhook has too: a plan whose
+    owner deleted their account is cancelled there.
+
+    ``started`` is awaited once the object is read, just before the handler runs.
+    Before it, nothing was written: HTTPException 404 when Stripe has no such
+    subscription, 502 when it cannot be read. After it, some of the work may be
+    done whatever is raised: 409 when the subscription cannot be tied to a barn,
+    or Stripe cannot be read after an earlier cancel that was not confirmed, and
+    502 when a cancel made here cannot be confirmed.
     """
     if not stripe_subscription_id:
         raise HTTPException(status_code=404, detail="Subscription not found.")
@@ -2342,10 +2357,14 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> di
         raise HTTPException(status_code=404, detail="Subscription not found at Stripe.")
     synthetic = {"type": "customer.subscription.updated", "data": {"object": obj}}
     before = await _resolve_subscription_local(db, stripe_subscription_id) or {}
+    if started is not None:
+        await started()
     try:
         barn_id, summary = await _h_subscription_updated(db, synthetic)
     except _MetadataMissing as ex:
         raise HTTPException(status_code=409, detail=f"Subscription cannot be tied to a barn: {ex.reason}")
+    except _TransientStripeError as ex:
+        raise HTTPException(status_code=502, detail=_STRIPE_UNCONFIRMED) from ex
     # #960: an ended subscription resynced (its deleted webhook lost) gets the same invoice-facts check, but
     # only a cancel this resync is first to see (or one already marked): forward-only, a row cancelled
     # locally before #960 stays legacy.
@@ -2370,16 +2389,21 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> di
 RESYNC_KINDS = ("subscription", "invoice", "payment_intent")
 
 
-async def resync_from_stripe(db, kind: str, stripe_id: str) -> dict:
+async def resync_from_stripe(db, kind: str, stripe_id: str, *, started=None) -> dict:
     """Operator repair path, generalised (FD-2026-09-24-33): read one Stripe
     object now and write the local row through the same handler its webhook
     would run, bypassing the event dedupe. `kind` is subscription, invoice or
-    payment_intent. Stripe is only read. Raises HTTPException: 422 for an
-    unknown kind, 404 when Stripe has no such object, 409 when it cannot be
-    tied to a barn or is not in a settled state, 502 on a Stripe failure.
+    payment_intent. Stripe is only read, except that a subscription can be
+    cancelled there (see resync_subscription_from_stripe).
+
+    ``started`` is awaited just before the handler runs. Before it, nothing was
+    written: HTTPException 422 for an unknown kind, 404 when Stripe has no such
+    object, 409 for a payment intent that is not settled, 502 when Stripe cannot
+    be read. After it, some of the work may be done whatever is raised: 409 when
+    the object cannot be tied to a barn or is not a subscription's, 502 when Stripe stops answering part way.
     """
     if kind == "subscription":
-        return await resync_subscription_from_stripe(db, stripe_id)
+        return await resync_subscription_from_stripe(db, stripe_id, started=started)
     if kind not in RESYNC_KINDS:
         raise HTTPException(status_code=422, detail=f"kind must be one of {', '.join(RESYNC_KINDS)}.")
     if not stripe_id:
@@ -2403,10 +2427,16 @@ async def resync_from_stripe(db, kind: str, stripe_id: str) -> dict:
         else:
             raise HTTPException(status_code=409, detail=f"Payment intent is {status or 'unsettled'}; only a succeeded or failed intent can be resynced.")
     synthetic = {"type": event_type, "data": {"object": obj}}
+    if started is not None:
+        await started()
     try:
         barn_id, summary = await _HANDLERS[event_type](db, synthetic)
     except _MetadataMissing as ex:
         raise HTTPException(status_code=409, detail=f"{kind.replace('_', ' ').capitalize()} cannot be tied to a barn: {ex.reason}")
+    except _NotSubscriptionEvent as ex:
+        raise HTTPException(status_code=409, detail=f"{kind.replace('_', ' ').capitalize()} is not a subscription's: {ex}")
+    except _TransientStripeError as ex:
+        raise HTTPException(status_code=502, detail=_STRIPE_UNCONFIRMED) from ex
     if kind == "invoice":
         row = await db.subscription_invoices.find_one({"stripe_invoice_id": stripe_id}, {"_id": 0}) or {}
         fields = {k: row.get(k) for k in ("status", "amount_cents", "paid_at", "period_end", "subscription_id")}

@@ -9,7 +9,7 @@ import { redirectToLoginAfterExpiry } from "../lib/loginReturn";
 export default function SignInAgain({ testid }) {
   const signIn = (event) => { event.preventDefault(); redirectToLoginAfterExpiry(); };
   return (
-    <div role="status" className="text-equine-inkMuted text-[13px] py-2" data-testid={`${testid}-read-signed-out`}>
+    <div role="status" className="text-equine-inkMuted text-sm py-2" data-testid={`${testid}-read-signed-out`}>
       <a href="/login" onClick={signIn} className="underline text-equine-ink inline-flex items-center min-h-[44px]">Sign in again</a> to see this.
     </div>
   );

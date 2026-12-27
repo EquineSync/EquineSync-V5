@@ -117,7 +117,7 @@ export default function HandoffReports() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="handoff-reports-add">
-              <Plus className="w-4 h-4" /> Add report
+              <Plus className="w-4 h-4" /> Add Report
             </button>
           </div>
         }
@@ -125,7 +125,7 @@ export default function HandoffReports() {
 
       <OperationalProofPanel
         proofKey="handoff"
-        title="About these handovers"
+        title="About These Handovers"
         testid="handoff-proof-snapshot"
       />
 
@@ -141,7 +141,7 @@ export default function HandoffReports() {
         <Card hover={false} className="xl:col-span-3">
           <div className="flex items-center gap-2 mb-4">
             <ClipboardList className="w-4 h-4 text-equine-lilac" />
-            <h2 className="font-display text-2xl text-equine-ink">Open task context</h2>
+            <h2 className="font-display text-2xl text-equine-ink">Open Task Context</h2>
           </div>
           <div className="space-y-3">
             {openTasks.length === 0 ? (
@@ -153,11 +153,11 @@ export default function HandoffReports() {
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="font-display text-xl text-equine-ink truncate">{data.title}</div>
-                      <div className="text-[12px] text-equine-inkMuted">{data.assigned_to || "Unassigned"} - {data.due_at || "No due time"}</div>
+                      <div className="text-sm text-equine-inkMuted">{data.assigned_to || "Unassigned"} - {data.due_at || "No due time"}</div>
                     </div>
                     <StatusPill tone={data.status === "blocked" ? "critical" : "warning"}>{labelFor(data.status || "open")}</StatusPill>
                   </div>
-                  {data.handoff_notes && <div className="text-[13px] text-equine-inkMuted mt-2">{data.handoff_notes}</div>}
+                  {data.handoff_notes && <div className="text-sm text-equine-inkMuted mt-2">{data.handoff_notes}</div>}
                 </div>
               );
             })}
@@ -167,7 +167,7 @@ export default function HandoffReports() {
         <Card hover={false} className="xl:col-span-2">
           <div className="flex items-center gap-2 mb-4">
             <FileText className="w-4 h-4 text-equine-lilac" />
-            <h2 className="font-display text-2xl text-equine-ink">Recent shift notes</h2>
+            <h2 className="font-display text-2xl text-equine-ink">Recent Shift Notes</h2>
           </div>
           <div className="space-y-3">
             {shiftNotes.length === 0 ? (
@@ -177,8 +177,8 @@ export default function HandoffReports() {
               return (
                 <div key={record.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4">
                   <div className="font-display text-xl text-equine-ink">{data.staff_name}</div>
-                  <div className="text-[12px] text-equine-inkMuted">{data.area || "Area TBD"} - {data.shift_start || "No start time"}</div>
-                  <div className="text-[13px] text-equine-inkMuted mt-2">{data.notes}</div>
+                  <div className="text-sm text-equine-inkMuted">{data.area || "Area TBD"} - {data.shift_start || "No start time"}</div>
+                  <div className="text-sm text-equine-inkMuted mt-2">{data.notes}</div>
                 </div>
               );
             })}
@@ -187,22 +187,22 @@ export default function HandoffReports() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading handoff reports...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading handoff reports...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Handoff reports unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : reports.length === 0 ? (
         <Empty>
           <FileText strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No handoff reports</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add the first end-of-shift handoff report.</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No handoff reports</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add the first end-of-shift handoff report.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="handoff-reports-empty-add">
-            <Plus className="w-4 h-4" /> Add first report
+            <Plus className="w-4 h-4" /> Add First Report
           </button>
         </Empty>
       ) : (
@@ -215,8 +215,8 @@ export default function HandoffReports() {
               <Card key={record.id} hover={false} className={savingId === record.id ? "opacity-60" : ""} data-testid={`handoff-report-card-${record.id}`}>
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div className="min-w-0">
-                    <div className="font-display text-2xl text-equine-ink truncate">{data.area || "Barn"} handoff</div>
-                    <div className="text-[12.5px] text-equine-inkMuted">
+                    <div className="font-display text-2xl text-equine-ink truncate">{data.area || "Barn"} Handoff</div>
+                    <div className="text-sm text-equine-inkMuted">
                       {fmtDate(data.shift_date)} - {data.outgoing_staff || "Outgoing TBD"} to {data.incoming_staff || "Incoming TBD"}
                     </div>
                   </div>
@@ -225,30 +225,30 @@ export default function HandoffReports() {
                     <StatusPill tone={priority === "high" && status === "reviewed" ? "critical" : PRIORITY_TONE[priority]}>{labelFor(priority)}</StatusPill>
                   </div>
                 </div>
-                <div className="text-[13.5px] text-equine-inkMuted leading-relaxed">{data.summary}</div>
+                <div className="text-[15px] text-equine-inkMuted leading-relaxed">{data.summary}</div>
                 {data.open_items && (
-                  <div className="mt-3 rounded-lg border border-equine-hairline bg-white/60 p-3">
+                  <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-surface/60 p-3">
                     <div className="label-eyebrow-muted mb-1">Open items</div>
-                    <div className="text-[13px] text-equine-inkMuted">{data.open_items}</div>
+                    <div className="text-sm text-equine-inkMuted">{data.open_items}</div>
                   </div>
                 )}
                 <div className="hairline mt-4 pt-3 flex flex-wrap items-center gap-2">
                   {status === "draft" && (
-                    <button type="button" onClick={() => updateStatus(record, "submitted")} className="btn-secondary text-[12px] py-2 px-4 inline-flex items-center gap-1">
+                    <button type="button" onClick={() => updateStatus(record, "submitted")} className="btn-secondary text-sm py-2 px-4 inline-flex items-center gap-1">
                       <Send className="w-3.5 h-3.5" /> Submit
                     </button>
                   )}
                   {status !== "reviewed" && (userId && (record.data || {}).outgoing_staff_user_id === userId ? (
-                    <span className="text-[12px] text-equine-inkMuted" data-testid={`handoff-own-${record.id}`}>Someone else reviews your handoff</span>
+                    <span className="text-sm text-equine-inkMuted" data-testid={`handoff-own-${record.id}`}>Someone else reviews your handoff</span>
                   ) : (
-                    <button type="button" onClick={() => updateStatus(record, "reviewed")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1">
+                    <button type="button" onClick={() => updateStatus(record, "reviewed")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" /> Review
                     </button>
                   ))}
                   {status === "reviewed" && (record.data || {}).reviewed_by_name && (
-                    <span className="text-[12px] text-equine-inkMuted">Reviewed by {(record.data || {}).reviewed_by_name}</span>
+                    <span className="text-sm text-equine-inkMuted">Reviewed by {(record.data || {}).reviewed_by_name}</span>
                   )}
-                  <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">
+                  <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-sm text-equine-clay hover:text-equine-ink">
                     Archive
                   </button>
                 </div>
@@ -261,7 +261,7 @@ export default function HandoffReports() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add handoff report"
+        title="Add Handoff Report"
         eyebrow="Staff"
         fields={addFields}
         endpoint="/feature-modules/handoff-reports/records"
@@ -273,7 +273,7 @@ export default function HandoffReports() {
             incoming_staff: staffNameById(staff, form.incoming_staff_user_id),
           },
         })}
-        submitLabel="Save report"
+        submitLabel="Save Report"
         testidPrefix="handoff-reports-add"
         onCreated={load}
       />
@@ -282,7 +282,7 @@ export default function HandoffReports() {
 }
 
 const Metric = ({ label, value, tone }) => (
-  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-4">
     <div className="label-eyebrow-muted mb-2 capitalize">{label}</div>
     <div className="flex items-end justify-between gap-3">
       <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
@@ -292,7 +292,7 @@ const Metric = ({ label, value, tone }) => (
 );
 
 const SoftEmpty = ({ text }) => (
-  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-equine-surface/45 py-8 text-center text-sm text-equine-inkMuted">
     {text}
   </div>
 );

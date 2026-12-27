@@ -474,8 +474,9 @@ def test_a_disabled_email_adapter_is_reported_unavailable_and_sent_once_by_a_lat
 
 
 def test_a_disabled_email_adapter_on_a_pass_that_ends_the_event_reads_as_done(on, monkeypatch):
-    """The usual case (FF-40-R007): a pass with no mailer, such as the platform's manual drain, or no email key,
-    records not_configured and still ends the event, so the read says done and the card says it isn't tried again."""
+    """The usual case (FF-40-R007): a pass with no mailer (the platform's manual drain where DISABLE_NOTIFICATIONS is
+    set) or no email key records not_configured and still ends the event, so the read says done and the card says it
+    isn't tried again."""
     monkeypatch.setattr("core.task_event_scope.applies", lambda _event_type: False)
     db = _db()
     db.seed("users", [{"id": "u4", "email": "u4@example.test", "full_name": "U Four"}])

@@ -623,6 +623,29 @@ async def withdraw(db, barn_id: str, user: Dict[str, Any], request_id: str, body
     return _view(await _close(db, row, WITHDRAWN, user, None))
 
 
+# --- when the person who asked deletes their account (core/account_lifecycle._request_modules) ---
+
+PERSON_FIELDS = ("requested_by_user_id",)
+DELETED_NAME = "Deleted User"
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests still to clear for ``people``, a deleted account's id or a filter on one."""
+    return {"requested_by_user_id": people,
+            "$or": [{"state": PENDING}, {"requested_by_name": {"$nin": [None, DELETED_NAME]}}]}
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear a person whose account is being deleted: the name goes, and a waiting request is withdrawn in the same
+    write, with nobody told. What was asked for stays with the horse. A decision closes the version it read
+    (``_close``), so one made at that moment either wins or is refused."""
+    await db[REQUESTS].update_many({"requested_by_user_id": uid, "state": PENDING}, {
+        "$set": {"state": WITHDRAWN, "decided_by_user_id": None, "decided_at": _now(), "reason": None,
+                 "requested_by_name": DELETED_NAME}, "$inc": {"version": 1}})
+    await db[REQUESTS].update_many({"requested_by_user_id": uid, "requested_by_name": {"$nin": [None, DELETED_NAME]}},
+                                   {"$set": {"requested_by_name": DELETED_NAME}})
+
+
 # --- what the request UI reads ---------------------------------------------------------
 
 FIELD_LABELS = {"turnout_group": "Turnout group", "stall": "Stall", "turnout_schedule": "Turnout time"}

@@ -42,6 +42,7 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
+from idempotency_test_support import auto_keyed  # noqa: E402
 from core import audit as audit_mod  # noqa: E402
 from core import provider_kyc as kyc  # noqa: E402
 from core import provider_payments as pp  # noqa: E402
@@ -86,6 +87,8 @@ def _match_value(actual: Any, expected: Any) -> bool:
                 ok = actual != arg
             elif op == "$exists":
                 ok = (actual is not None) == bool(arg)
+            elif op == "$not" and set(arg) == {"$gte"}:  # a durable admin action's order; a missing field matches
+                ok = actual is None or not actual >= arg["$gte"]
             else:
                 raise NotImplementedError(op)
             if not ok:
@@ -155,11 +158,11 @@ class _Coll:
                 return copy.deepcopy(r)
         return None
 
-    async def insert_one(self, doc):
+    async def insert_one(self, doc, session=None):
         self.db.written.add(self.name)
         self.rows.append(copy.deepcopy(doc))
 
-    async def update_one(self, query, update, upsert=False):
+    async def update_one(self, query, update, upsert=False, session=None):
         self.db.written.add(self.name)
         for row in self.rows:
             if _matches(row, query or {}):
@@ -169,7 +172,10 @@ class _Coll:
                     row.pop(k, None)
                 for k, v in (update.get("$push") or {}).items():
                     values = _get(row, k) or []
-                    _set_path(row, k, values + [copy.deepcopy(v)])
+                    if isinstance(v, dict) and "$each" in v:  # only ever with a negative $slice: the newest are kept
+                        _set_path(row, k, (values + copy.deepcopy(v["$each"]))[v["$slice"]:])
+                    else:
+                        _set_path(row, k, values + [copy.deepcopy(v)])
                 return type("R", (), {"matched_count": 1})()
         if upsert:
             row = dict(query or {})
@@ -179,10 +185,53 @@ class _Coll:
         return type("R", (), {"matched_count": 0})()
 
 
+class _Session:
+    """As Motor's client session, for this in-memory store (FF-31-R012 PR 2: every send with a request id stores in a
+    transaction): a write inside the transaction applies at once, and an abort puts every collection back as it was
+    when the transaction started."""
+
+    def __init__(self, db):
+        self._db = db
+        self._before = None
+        self.delegate = self   # what core.provider_messaging ends the session through
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._before is not None
+
+    def start_transaction(self, **_options) -> None:
+        colls = object.__getattribute__(self._db, "_colls")
+        self._before = {name: copy.deepcopy(coll.rows) for name, coll in colls.items()}
+
+    async def commit_transaction(self) -> None:
+        self._before = None
+
+    async def abort_transaction(self) -> None:
+        if self._before is None:
+            return
+        for name, coll in object.__getattribute__(self._db, "_colls").items():
+            coll.rows[:] = self._before.get(name, [])
+        self._before = None
+
+    def end_session(self) -> None:
+        self._before = None
+
+
+class _Client:
+    """One per store, as Motor's ``db.client`` is one client."""
+
+    def __init__(self, db):
+        self._db = db
+
+    async def start_session(self, **_options) -> _Session:
+        return _Session(self._db)
+
+
 class _DB:
     def __init__(self):
         object.__setattr__(self, "_colls", {})
         object.__setattr__(self, "written", set())
+        object.__setattr__(self, "client", _Client(self))
 
     def __getattr__(self, name):
         return self[name]
@@ -271,6 +320,7 @@ def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
     async def record_required(**kwargs):
         captured.append(kwargs)
         kwargs.pop("_db", None)
+        kwargs.pop("entry_id", None)  # a durable admin action's fixed row id
         return audit_mod.build_entry(**kwargs)
 
     from audit_test_support import fake_audit_store
@@ -561,7 +611,7 @@ def test_admin_hold_blocks_checkout_and_lift_restores_the_stripe_state(monkeypat
     captured = _capture_audit(monkeypatch)
     db = _DB()
     _seed_vet(db, _account())
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
 
     r = admin.post(HOLD, json={"action": "hold", "reason": "Identity mismatch reported by a barn"})
     assert r.status_code == 200, r.text
@@ -579,7 +629,8 @@ def test_admin_hold_blocks_checkout_and_lift_restores_the_stripe_state(monkeypat
     assert _actions(captured)[-1] == "admin.billing.kyc.override.hold"
 
     blocked = _checkout(db, monkeypatch)
-    assert blocked.status_code == 409 and "on hold pending EquineSync review" in blocked.json()["detail"]
+    assert blocked.status_code == 409 and blocked.json()["detail"] == \
+        "This provider can't take new payments while EquineSync reviews the account."
 
     # A Stripe update during the hold keeps the hold.
     _apply(db, _account())
@@ -608,7 +659,7 @@ def test_override_can_only_hold_or_lift_and_never_widens(monkeypatch):
     _capture_audit(monkeypatch)
     db = _DB()
     _seed_vet(db, _account(payouts_enabled=False, requirements={"past_due": ["external_account"]}))
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
     for verb in ("eligible", "clear", "approve", "widen", ""):
         assert admin.post(HOLD, json={"action": verb, "reason": "please"}).status_code == 422, verb
     assert db.billing_actions.rows == []
@@ -632,7 +683,7 @@ def test_hold_expiry_lifts_automatically_and_bad_expiry_is_refused(monkeypatch):
     _capture_audit(monkeypatch)
     db = _DB()
     _seed_vet(db, _account())
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
     assert admin.post(HOLD, json={"action": "hold", "reason": "48h check", "expires_at": "not-a-date"}).status_code == 422
     past = {"action": "hold", "reason": "48h check", "expires_at": "2020-01-01T00:00:00Z"}
     assert admin.post(HOLD, json=past).status_code == 422
@@ -661,7 +712,7 @@ def test_admin_roster_and_detail_give_onboarding_visibility_and_reviews_are_reco
                         requirements={"disabled_reason": "rejected.fraud"}))
     db.users.rows.append({**OWNER})  # never on the roster
     db.users.rows.append({**VET, "id": "farrier-1", "role": "farrier", "full_name": "Fay"})  # no account yet
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
 
     roster = admin.get("/api/admin/billing/kyc/accounts").json()
     assert roster["count"] == 3 and {i["user_id"] for i in roster["items"]} == {"vet-1", "trainer-1", "farrier-1"}
@@ -736,7 +787,7 @@ def test_status_endpoints_expose_eligibility_and_the_next_action(monkeypatch):
     assert pe["admin_hold"] is None
     assert "history" not in pe and "placed_by" not in json.dumps(pe)
 
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
     admin.post(HOLD, json={"action": "hold", "reason": "Identity mismatch reported by a barn"})
     held = _client(build_provider_router, _vet_row(db), db).get("/api/service-provider/connect/status").json()
     assert held["payout_eligibility"]["status"] == kyc.ADMIN_HOLD
@@ -785,7 +836,8 @@ def test_trainer_purchase_uses_the_same_block_rule_before_any_stripe_call():
     held = {"stripe_connect_account_id": "acct_t", "stripe_connect_status": "active",
             "payout_eligibility": kyc.place_hold(kyc.build_eligibility(_account(id="acct_t"), now=NOW), reason="r",
                                                  actor_id="a", action_id="x", expires_at=None, now=NOW)}
-    assert "on hold" in kyc.checkout_block_reason(held)
+    assert kyc.checkout_block_reason(held) == \
+        "This provider can't take new payments while EquineSync reviews the account."
     assert kyc.checkout_block_reason({"stripe_connect_account_id": "acct_t", "stripe_connect_status": "active",
                                       "payout_eligibility": kyc.build_eligibility(_account(id="acct_t"), now=NOW)}) is None
     assert kyc.checkout_block_reason({}) is not None
@@ -981,7 +1033,17 @@ class _RetrieveStripe:
 def _resync_client(monkeypatch, db, fake, user=BILLING_ADMIN, on=True):
     monkeypatch.setenv("FINANCE_FEATURES", "connect_resync" if on else "")
     monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda *a, **k: fake)
-    return _client(build_admin_router, user, db)
+    return auto_keyed(_client(build_admin_router, user, db))  # decision 3: it runs under the action runner
+
+
+def _resync_rows(captured):
+    """The resync's audit rows: an intent, then its linked outcome (core/admin_action_claims.py)."""
+    return [c for c in captured if c["action"] in ("admin.billing.kyc.resync", "admin.billing.kyc.resync.intent")]
+
+
+def _never_succeeded(captured):
+    """A refusal after the intent leaves a linked ``refused`` outcome row and no success."""
+    return all(c.get("outcome") in ("intent", "refused") for c in _resync_rows(captured))
 
 
 def test_a_resync_heals_a_stale_account_from_stripe_and_is_ledgered_and_audited(monkeypatch):
@@ -1006,8 +1068,11 @@ def test_a_resync_heals_a_stale_account_from_stripe_and_is_ledgered_and_audited(
         "kyc.resync", "vet-1", "Webhook lost during the A2 secret correction")
     assert (entry["previous_status"], entry["new_status"]) == (kyc.PENDING_VERIFICATION, kyc.ELIGIBLE)
     audited = [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
-    assert len(audited) == 1 and audited[0]["resource_id"] == "acct_1"
+    assert len(audited) == 1 and audited[0]["outcome"] == "success"
+    assert (audited[0]["resource_type"], audited[0]["resource_id"]) == ("individual_payout_account", "vet-1")
+    assert audited[0]["metadata"]["stripe_account_id"] == "acct_1"
     assert audited[0]["metadata"]["reason"] == "Webhook lost during the A2 secret correction"
+    assert entry["audit_action_id"] == audited[0]["metadata"]["action_id"] == body["audit_action_id"]
     # The detail's action list shows it, and the same Stripe state again changes nothing but is still recorded.
     assert "kyc.resync" in [a["action"] for a in admin.get("/api/admin/billing/kyc/accounts/individual/vet-1").json()["actions"]]
     again = admin.post(RESYNC, json={"reason": "Checking again"})
@@ -1045,7 +1110,7 @@ def test_a_resync_stripe_refuses_changes_nothing(monkeypatch, error, status):
     r = admin.post(RESYNC, json={"reason": "Read it again"})
     assert r.status_code == status and "nothing was changed" in r.json()["detail"]
     assert _vet_row(db) == before and db.billing_actions.rows == []
-    assert not [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
+    assert _resync_rows(captured) and _never_succeeded(captured)
 
 
 def test_a_resync_refuses_without_onboarding_another_owner_or_another_account(monkeypatch):
@@ -1077,11 +1142,13 @@ def test_a_webhook_during_the_read_wins_and_the_resync_writes_nothing(monkeypatc
             "disabled_reason": "requirements.past_due"}), now=NOW + timedelta(minutes=1)))
     admin = _resync_client(monkeypatch, db, _RetrieveStripe(_account(), during=webhook_lands))
     r = admin.post(RESYNC, json={"reason": "Read it"})
-    assert r.status_code == 409 and "changed while Stripe was being read" in r.json()["detail"]
+    # Its one compare-and-set matched nothing, so the runner says nothing was applied and frees the key.
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "admin_action_target_changed"
+    assert r.json()["detail"]["message"].endswith("nothing was changed. Open it again to see the latest.")
     row = _vet_row(db)
     assert row["payout_eligibility"]["history"][-1]["source"] == "stripe.account.updated"
     assert row["payout_eligibility"]["stripe_status"] != kyc.ELIGIBLE  # the webhook's state stands
-    assert db.billing_actions.rows == [] and not [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
+    assert db.billing_actions.rows == [] and _never_succeeded(captured)
 
 
 def _just_before_the_write(monkeypatch, db, change):
@@ -1110,11 +1177,11 @@ def test_a_webhook_that_lands_inside_the_write_still_wins(monkeypatch):
     done = _just_before_the_write(monkeypatch, db, webhook)
     admin = _resync_client(monkeypatch, db, _RetrieveStripe(_account()))
     r = admin.post(RESYNC, json={"reason": "Read it"})
-    assert done and r.status_code == 409 and "changed while Stripe was being read" in r.json()["detail"]
+    assert done and r.status_code == 409 and r.json()["detail"]["code"] == "admin_action_target_changed"
     row = _vet_row(db)
     assert row["payout_eligibility"]["history"][-1]["source"] == "stripe.account.updated"
     assert row["payout_eligibility"]["stripe_status"] != kyc.ELIGIBLE and row["stripe_connect_status"] != "active"
-    assert db.billing_actions.rows == [] and not [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
+    assert db.billing_actions.rows == [] and _never_succeeded(captured)
 
 
 def test_a_hold_placed_inside_the_write_is_never_erased(monkeypatch):

@@ -24,7 +24,7 @@ export function PracticeFileChoice({ item, requestConfig, disabled, selection, o
     {selection && <label className="block"><input type="checkbox" checked={selection.accepted}
       onChange={(event) => onChange({ ...selection, accepted: event.target.checked })} />
       {" "}I agree to share this photo with {reviewer.reviewer_name || reviewer.reviewer_id} for private review of this
-      practice report for seven days. I can withdraw consent in My lessons or Settings → Your data.
+      practice report for seven days. I can withdraw consent in My Lessons or Settings → Your Data.
     </label>}
   </fieldset>;
 }
@@ -78,8 +78,8 @@ export function PrivatePracticeFile({ reportId, family }) {
   };
   if (locked) return null;
   return <details><summary>Private attachment</summary>
-    <button type="button" disabled={busy} onClick={() => act(false)}>Download private photo</button>
-    {family && <button className="ml-3" type="button" disabled={busy} onClick={() => act(true)}>Withdraw file access</button>}
+    <button type="button" disabled={busy} onClick={() => act(false)}>Download Private Photo</button>
+    {family && <button className="ml-3" type="button" disabled={busy} onClick={() => act(true)}>Withdraw File Access</button>}
     {message && <p role="status">{message}</p>}
   </details>;
 }

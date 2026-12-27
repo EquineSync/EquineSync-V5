@@ -16,12 +16,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from core.config import (
-    allow_seed_route,
-    auto_seed_enabled,
-    evaluate_seed_access,
-    is_production,
-)
+from core.config import auto_seed_enabled
 
 
 DEFAULT_FRONTEND_URL = "https://www.equine-sync.com"
@@ -242,7 +237,7 @@ def build_production_environment_proof(
             "blocker",
             "seed_safety",
             "runtime_seed_flags_unverified",
-            "Runtime seed flags could not be verified because production health was unavailable.",
+            "The runtime auto-seed flag could not be verified because production health was unavailable.",
         ))
     else:
         if health_body.get("status") != "ok":
@@ -262,10 +257,6 @@ def build_production_environment_proof(
         if deps.get("auto_seed_enabled") is not False:
             kind = "auto_seed_enabled" if _bool(deps.get("auto_seed_enabled")) else "auto_seed_flag_unverified"
             message = "Production auto-seed is enabled." if _bool(deps.get("auto_seed_enabled")) else "Production auto-seed runtime flag is missing or unverified."
-            issues.append(_issue("blocker", "seed_safety", kind, message))
-        if deps.get("seed_route_enabled") is not False:
-            kind = "seed_route_enabled" if _bool(deps.get("seed_route_enabled")) else "seed_route_flag_unverified"
-            message = "Production seed route is enabled." if _bool(deps.get("seed_route_enabled")) else "Production seed-route runtime flag is missing or unverified."
             issues.append(_issue("blocker", "seed_safety", kind, message))
         if not _bool(deps.get("email_verification_enforced")):
             issues.append(_issue("warning", "email", "email_verification_not_enforced", "Email verification is not enforced; founder acceptance is required if this remains true for pilot."))
@@ -295,20 +286,10 @@ def build_production_environment_proof(
     prod_seed_env = {
         "APP_ENV": "production",
         "ALLOW_AUTO_SEED": "true",
-        "ALLOW_SEED_ROUTE": "true",
     }
     source_auto_seed_safe = not auto_seed_enabled(prod_seed_env)
-    source_seed_route_safe = not evaluate_seed_access(
-        is_prod=is_production(prod_seed_env),
-        allow_route=allow_seed_route(prod_seed_env),
-        authenticated=True,
-        role="admin",
-        confirm_ok=True,
-    )[0]
     if not source_auto_seed_safe:
         issues.append(_issue("blocker", "seed_safety", "source_auto_seed_not_fail_closed", "Source-level production auto-seed guard is not fail-closed."))
-    if not source_seed_route_safe:
-        issues.append(_issue("blocker", "seed_safety", "source_seed_route_not_fail_closed", "Source-level production seed route guard is not fail-closed."))
 
     operator_evidence = {
         "database_label": _clean(env.get("BN18B_DATABASE_LABEL")),
@@ -334,7 +315,7 @@ def build_production_environment_proof(
         {"area": "database", "status": _status_for_area(issues, "database"), "evidence": "health database=connected + sanitized database label"},
         {"area": "email", "status": _status_for_area(issues, "email"), "evidence": "health mailer flag + email verification posture"},
         {"area": "runtime", "status": _status_for_area(issues, "runtime"), "evidence": "public /api/health/ready response"},
-        {"area": "seed_safety", "status": _status_for_area(issues, "seed_safety"), "evidence": "health seed flags + source-level fail-closed guard"},
+        {"area": "seed_safety", "status": _status_for_area(issues, "seed_safety"), "evidence": "health auto-seed flag + source-level fail-closed guard"},
         {"area": "operator_evidence", "status": _status_for_area(issues, "operator_evidence"), "evidence": "manual deploy, rollback, backup, monitoring, and startup-log labels"},
     ]
 
@@ -377,7 +358,6 @@ def build_production_environment_proof(
             "email_verification_enforced": deps.get("email_verification_enforced"),
             "rate_limiting_enabled": deps.get("rate_limiting_enabled"),
             "auto_seed_enabled": deps.get("auto_seed_enabled"),
-            "seed_route_enabled": deps.get("seed_route_enabled"),
             "error": health.get("error"),
         },
         "readiness": {
@@ -390,7 +370,6 @@ def build_production_environment_proof(
         },
         "source_seed_safety": {
             "production_auto_seed_fail_closed": source_auto_seed_safe,
-            "production_seed_route_fail_closed": source_seed_route_safe,
         },
         "operator_evidence": {
             key: _operator_evidence_status(value)

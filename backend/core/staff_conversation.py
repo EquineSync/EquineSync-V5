@@ -48,4 +48,6 @@ def register_routes(router, db, get_current_user) -> None:
         items = await message_opens.annotate(db, rows, items)   # FF-28-R009 PR 1 (dormant): who opened each
         from core import message_ack_required
         items = message_ack_required.annotate(rows, items)   # FF-28-R009 PR 2 (switched): which ask for acknowledgment
+        from core import directory_shares
+        items = await directory_shares.annotate(db, rows, items)   # FF-27 D5 (switched): each shared listing as shown now
         return JSONResponse({"conversation_id": root_id, "messages": items}, headers=PRIVATE)

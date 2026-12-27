@@ -105,7 +105,7 @@ def test_each_invitation_route_answers_with_exactly_its_keys(client, isolated_ap
     assert set(resent.json()) == INVITE_KEYS | {"updated_at", "dev_accept_url"}
     token = resent.json()["dev_accept_url"].split("token=", 1)[1]
     verified = client.get(f"/api/invites/verify?token={token}").json()
-    assert set(verified) == INVITE_KEYS | {"updated_at", "barn", "birthdate_required"}
+    assert set(verified) == INVITE_KEYS | {"updated_at", "barn", "birthdate_required", "terms_required"}
     guardian = client.post("/api/student-profiles/stu_minor/guardian-invites", headers=MANAGER,
                            json={"email": "pinned-parent@example.com", "relationship": "parent"})
     assert guardian.status_code in (200, 201), guardian.text

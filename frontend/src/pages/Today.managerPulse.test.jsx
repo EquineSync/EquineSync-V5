@@ -43,22 +43,22 @@ const asked=()=>api.get.mock.calls.filter(([path])=>path==='/manager-pulse').len
 test('a barn manager sees the pulse on Today',async()=>{
   await show();
   const card=screen.getByTestId('manager-pulse');
-  expect(within(card).getByText('Manager pulse')).toBeInTheDocument();
-  expect(within(card).getByText('Missed care')).toBeInTheDocument();
+  expect(within(card).getByText('Manager Pulse')).toBeInTheDocument();
+  expect(within(card).getByText('Missed Care')).toBeInTheDocument();
   expect(asked()).toBe(1);
 });
 
 test.each(['admin','barn_owner'])('so does a %s',async(role)=>{
   mockUser={id:'x',role,barn_id:'barn'};
   await show();
-  expect(within(screen.getByTestId('manager-pulse')).getByText('Manager pulse')).toBeInTheDocument();
+  expect(within(screen.getByTestId('manager-pulse')).getByText('Manager Pulse')).toBeInTheDocument();
 });
 
 test('a pulse that cannot be drawn shows its own failed state, and the rest of Today still renders',async()=>{
   const logged=jest.spyOn(console,'error').mockImplementation(()=>{});
-  pulse=()=>Promise.resolve({data:{barn_id:'barn',sources:[{key:'care_alerts',label:'Care alerts',items:null}]}});
+  pulse=()=>Promise.resolve({data:{barn_id:'barn',sources:[{key:'care_alerts',label:'Care Alerts',items:null}]}});
   await show();
-  expect(screen.getByTestId('manager-pulse-boundary-read-failed')).toHaveTextContent('Manager pulse');
+  expect(screen.getByTestId('manager-pulse-boundary-read-failed')).toHaveTextContent('Manager Pulse');
   expect(screen.getByTestId('today-page')).toBeInTheDocument();
   logged.mockRestore();
 });
@@ -73,7 +73,7 @@ const answered=()=>Promise.resolve({data:{groups:{},counts:{},timezone:'America/
 
 test('a 401 after the pulse has loaded removes it with the other cards that read once; an answered read brings it back',async()=>{
   await show();
-  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
+  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed Care');
   expect(asked()).toBe(1);
   withDay(()=>Promise.reject({response:{status:401}}));
   await refresh();
@@ -84,7 +84,7 @@ test('a 401 after the pulse has loaded removes it with the other cards that read
   expect(screen.queryByTestId('manager-pulse')).toBeNull();
   withDay(answered);
   await refresh();
-  await waitFor(()=>expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care'));
+  await waitFor(()=>expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed Care'));
   expect(asked()).toBe(2);   // read afresh, never the rows from before the sign-in ended
 });
 
@@ -106,7 +106,7 @@ test('a refused or failed refresh, with no 401, leaves the pulse up and reads no
   withDay(()=>Promise.reject({response:{status:500}}));
   await refresh();
   expect(days()).toBe(before+2);
-  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
+  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed Care');
   expect(asked()).toBe(1);
 });
 
@@ -120,7 +120,7 @@ const off=()=>Promise.resolve({data:{groups:{},counts:{},timezone:'America/Denve
 const never=()=>new Promise(()=>{});
 const noTrace=()=>{
   expect(asked()).toBe(0);
-  expect(screen.queryByText('Manager pulse')).toBeNull();
+  expect(screen.queryByText('Manager Pulse')).toBeNull();
   expect(screen.queryByText('Checking…')).toBeNull();
   expect(screen.queryByTestId('manager-pulse')).toBeNull();
   expect(screen.queryByText("The manager pulse couldn't be loaded.")).toBeNull();
@@ -178,7 +178,7 @@ test.each([['answered 503',{response:{status:503}}],['failed offline',Object.ass
   expect(within(card).getByRole('alert')).toHaveTextContent("The manager pulse couldn't be loaded.");
   pulse=()=>Promise.resolve({data:JSON.parse(JSON.stringify(served))});
   await act(async()=>{fireEvent.click(within(card).getByRole('button',{name:'Retry'}));});
-  await waitFor(()=>expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care'));
+  await waitFor(()=>expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed Care'));
   expect(asked()).toBe(2);
 });
 
@@ -189,7 +189,7 @@ test('switched on, the card draws nothing until its first answer',async()=>{
   expect(screen.queryByTestId('manager-pulse')).toBeNull();
   expect(screen.queryByText('Checking…')).toBeNull();
   await act(async()=>{answer({data:JSON.parse(JSON.stringify(served))});});
-  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
+  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed Care');
 });
 
 test("switched off between Today's read and the pulse's own (a 404), Today shows no trace of it",async()=>{
@@ -197,7 +197,7 @@ test("switched off between Today's read and the pulse's own (a 404), Today shows
   await show();
   await act(async()=>{await new Promise(r=>setTimeout(r,20));});
   expect(asked()).toBe(1);
-  expect(screen.queryByText('Manager pulse')).toBeNull();
+  expect(screen.queryByText('Manager Pulse')).toBeNull();
   expect(screen.queryByTestId('manager-pulse')).toBeNull();
   expect(screen.queryByText("The manager pulse couldn't be loaded.")).toBeNull();
 });
@@ -205,7 +205,7 @@ test("switched off between Today's read and the pulse's own (a 404), Today shows
 test("after a 401, a change of account without a reload never mounts a pulse for the new account",async()=>{
   let view;
   await act(async()=>{view=render(<MemoryRouter><Today/></MemoryRouter>);});
-  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
+  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed Care');
   withDay(()=>Promise.reject({response:{status:401}}));
   await refresh();
   expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
@@ -218,7 +218,7 @@ test("after a 401, a change of account without a reload never mounts a pulse for
 
 test("after a 401, a refused read never brings the pulse back on the answer from before",async()=>{
   await show();
-  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
+  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed Care');
   withDay(()=>Promise.reject({response:{status:401}}));
   await refresh();
   expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
@@ -233,7 +233,7 @@ test("after a 401, a refused read never brings the pulse back on the answer from
 
 // Review 3: a pulse whose boundary shows its failed line is outside the card's own seal, so Today's seal must take it
 // down, or its Try again would read again after the seal (for the new account, after a change of account).
-const undrawable=()=>Promise.resolve({data:{barn_id:'barn',sources:[{key:'care_alerts',label:'Care alerts',items:null}]}});
+const undrawable=()=>Promise.resolve({data:{barn_id:'barn',sources:[{key:'care_alerts',label:'Care Alerts',items:null}]}});
 test("a pulse that failed to draw is taken down at a change of account, and never read again for the new account",async()=>{
   const logged=jest.spyOn(console,'error').mockImplementation(()=>{});
   pulse=undrawable;
@@ -283,7 +283,7 @@ test("after a 401, a read that lifts the sign-in line without answering never br
 
 test("switched off between Today's reads, the card goes and nothing more is asked",async()=>{
   await show();
-  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
+  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed Care');
   withDay(off);
   await refresh();
   await waitFor(()=>expect(screen.queryByTestId('manager-pulse')).toBeNull());
@@ -294,7 +294,7 @@ test.each(['groom','trainer'])("a %s's Today never asks for it",async(role)=>{
   mockUser={id:'x',role,barn_id:'barn'};
   await show();
   expect(asked()).toBe(0);
-  expect(screen.queryByText('Manager pulse')).toBeNull();
+  expect(screen.queryByText('Manager Pulse')).toBeNull();
 });
 
 test("following a missed task's link opens Care's acknowledge form at once, not on the next refresh",async()=>{

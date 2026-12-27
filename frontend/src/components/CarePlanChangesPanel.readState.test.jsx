@@ -74,7 +74,7 @@ test("pending initial GET is loading, not successful empty history", async () =>
 test.each([{ ids: [] }, { ids: ["retry-row"] }])("initial failure and explicit retry distinguish successful history $ids", async ({ ids }) => {
   mockRead.mockRejectedValueOnce(new Error("synthetic unavailable")).mockResolvedValueOnce(history(...ids));
   render(<CarePlanChangesPanel horseId="synthetic-h1" />);
-  expect(await screen.findByRole("button", { name: "Retry history" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "Retry History" })).toBeEnabled();
   expect(screen.getByRole("status")).toHaveTextContent("Care-plan history is unavailable");
   expect(screen.queryByTestId("care-plan-changes-empty")).not.toBeInTheDocument();
   expect(mockRead).toHaveBeenCalledTimes(1);
@@ -122,7 +122,7 @@ test("previous empty success is qualified during refresh and after failure", asy
 test.each([undefined, { data: {} }, { data: { changes: null } }, { data: { changes: {} } }])("malformed success is unavailable rather than empty: %j", async response => {
   mockRead.mockResolvedValueOnce(response);
   render(<CarePlanChangesPanel horseId="synthetic-h1" />);
-  await screen.findByRole("button", { name: "Retry history" });
+  await screen.findByRole("button", { name: "Retry History" });
   expect(screen.queryByTestId("care-plan-changes-empty")).not.toBeInTheDocument();
   expect(mockRead).toHaveBeenCalledTimes(1);
 });
@@ -133,7 +133,12 @@ test.each([false, true])("older refresh cannot overwrite newer success (older fa
   render(<CarePlanChangesPanel horseId="synthetic-h1" />);
   await screen.findByTestId("care-plan-change-initial"); refresh();
   // Existing save/receipt callbacks can refresh while an earlier GET is pending.
-  act(() => { void mockOptions.onSuccess(); });
+  // A completed save also reports its own outcome (B12 I7); that notice is the
+  // save's, not the read's, so it is checked here and cleared for the read guard.
+  act(() => { void mockOptions.onSuccess({ id: "synthetic-change", owner_told: false }); });
+  expect(toast.success).toHaveBeenCalledTimes(1);
+  expect(toast.success).toHaveBeenCalledWith("Care plan changed");
+  toast.success.mockClear();
   await settle(newer, history("newer"));
   await settle(older, fail ? new Error("late synthetic error") : history("older"), fail);
   expect(screen.getByTestId("care-plan-change-newer")).toBeInTheDocument();
@@ -208,7 +213,7 @@ test("retry preserves pending-editor controls and private input", async () => {
   fireEvent.change(screen.getByTestId("care-plan-reason"), { target: { value: "retained reason" } });
   mockControls = { ...mockControls, pending: true, disabled: true };
   view.rerender(<CarePlanChangesPanel horseId="synthetic-h1" canEdit />);
-  refresh(); await screen.findByRole("button", { name: "Retry history" });
+  refresh(); await screen.findByRole("button", { name: "Retry History" });
   refresh(); await screen.findByTestId("care-plan-change-retried");
   expect(screen.getByTestId("care-plan-value")).toHaveValue("private input");
   expect(screen.getByTestId("care-plan-reason")).toHaveValue("retained reason");
@@ -239,7 +244,7 @@ test.each([401, 403, 404])("explicit GET rejection %s discards previously readab
   mockRead.mockResolvedValueOnce(history("formerly-readable")).mockRejectedValueOnce({ response: { status } });
   render(<CarePlanChangesPanel horseId="synthetic-h1" />);
   await screen.findByTestId("care-plan-change-formerly-readable"); refresh();
-  await screen.findByRole("button", { name: "Retry history" });
+  await screen.findByRole("button", { name: "Retry History" });
   expect(screen.queryByTestId("care-plan-change-formerly-readable")).not.toBeInTheDocument();
   expect(screen.queryByTestId("care-plan-changes-empty")).not.toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("Care-plan history is unavailable");

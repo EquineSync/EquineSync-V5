@@ -48,8 +48,8 @@ export default function LastSyncedBadge({
 
   const secondary = tone === "secondary";
   const cls = secondary
-    ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted hover:text-equine-ink transition-colors"
-    : "inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-equine-hairline bg-equine-card/60 text-equine-inkMuted text-[11.5px] tracking-wide hover:border-equine-graphite transition-colors tap-44";
+    ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-sm uppercase tracking-[0.06em] text-equine-inkMuted hover:text-equine-ink transition-colors"
+    : "inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-equine-hairline bg-equine-card/60 text-equine-inkMuted text-sm tracking-wide hover:border-equine-graphite transition-colors tap-44";
 
   return (
     <button

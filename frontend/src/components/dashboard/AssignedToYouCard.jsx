@@ -1,7 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
-import { barnDate, barnTime } from "../../lib/barnTime";
+import { barnTaskTime, barnTime, CLOCK_TIME } from "../../lib/barnTime";
 import { Card, StatusPill } from "../Primitives";
 import SignInAgain from "../SignInAgain";
 import { DUE_STATE } from "./SmallCards";
@@ -12,10 +12,11 @@ import { DUE_STATE } from "./SmallCards";
 // wrong shape, says so; it never reads as "nothing assigned". A refused read hides the card.
 const SHOWN = 5;
 const CLOSED = ["completed", "skipped", "cancelled"];
-const TIME = { hour: "numeric", minute: "2-digit" };
-// A task overdue from an earlier day names its date, so it never reads as today's.
-const DAY_AND_TIME = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
-const rank = (task) => (task.status === "overdue" ? 0 : task.status === "scheduled" ? 2 : 1);
+// The watch's rule (core/watch_glance.py, FF-48-R004, #682): an informational task is never overdue, due or next. Today
+// files it in its own group; here it says so in words and comes after the work.
+const informational = (task) => task.priority === "informational";
+const FOR_INFORMATION = { label: "For information", tone: "neutral" };
+const rank = (task) => (informational(task) ? 3 : task.status === "overdue" ? 0 : task.status === "scheduled" ? 2 : 1);
 const isRecord = (row) => Boolean(row) && typeof row === "object" && !Array.isArray(row);
 // A row the card can say: its own id and its derived status. One without them is a read gone wrong, never "nothing".
 const isTask = (row) => isRecord(row) && typeof row.id === "string" && row.id.length > 0
@@ -44,13 +45,13 @@ export default function AssignedToYouCard({ today, userId, onRetry }) {
     <Card hover={false} data-testid="assigned-to-you-card">
       <div className="flex items-center justify-between gap-3 mb-4">
         <div className="label-eyebrow">Assigned to you</div>
-        <Link to="/today" className="text-[12px] text-equine-inkMuted hover:text-equine-ivory inline-flex items-center gap-1">
-          Open Today <ArrowRight className="w-3 h-3" />
+        <Link to="/today" className="text-sm text-equine-inkMuted hover:text-equine-ivory inline-flex items-center gap-1">
+          Open Today's Tasks <ArrowRight className="w-3 h-3" />
         </Link>
       </div>
-      {today.status === "loading" && <p role="status" className="text-[13px] text-equine-inkMuted">Checking your tasks…</p>}
+      {today.status === "loading" && <p role="status" className="text-sm text-equine-inkMuted">Checking your tasks…</p>}
       {failed && (
-        <div role="alert" className="text-[13px] text-equine-clay flex items-center gap-3 flex-wrap">
+        <div role="alert" className="text-sm text-equine-clay flex items-center gap-3 flex-wrap">
           <span>Your tasks could not be loaded. Check your connection before assuming there are none.</span>
           <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry} disabled={today.retrying}>
             {today.retrying ? "Trying again…" : "Try again"}
@@ -60,17 +61,18 @@ export default function AssignedToYouCard({ today, userId, onRetry }) {
       {/* FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 on the barn's day read means the sign-in has ended. The
           rows and the "Checked" time are gone with the read, and the card says to sign in again. */}
       {today.status === "signedOut" && <SignInAgain testid="assigned" />}
-      {rows && rows.length === 0 && <p className="text-[13px] text-equine-inkMuted">Nothing assigned to you today.</p>}
+      {rows && rows.length === 0 && <p className="text-sm text-equine-inkMuted">Nothing assigned to you today.</p>}
       {shown.length > 0 && (
         <ul className="space-y-2">
           {shown.slice(0, SHOWN).map((task) => {
-            const due = DUE_STATE[task.status] || DUE_STATE.open;
+            const due = informational(task) ? FOR_INFORMATION : DUE_STATE[task.status] || DUE_STATE.open;
             return (
               <li key={task.id} data-testid={`assigned-task-${task.id}`} className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[14px] text-equine-ivory truncate">{task.title || "Task"}</div>
-                  <div className="text-[12px] text-equine-inkMuted">{barnTime(task.scheduled_at, today.data.timezone,
-                    barnDate(task.scheduled_at, today.data.timezone) === today.data.local_date ? TIME : DAY_AND_TIME, "")}</div>
+                  <div className="text-[15px] text-equine-ivory break-words">{task.title || "Task"}</div>
+                  <div className="text-sm text-equine-inkMuted">
+                    {barnTaskTime(task.scheduled_at, today.data.timezone, today.data.local_date)}
+                  </div>
                 </div>
                 <StatusPill tone={due.tone}>{due.label}</StatusPill>
               </li>
@@ -79,14 +81,14 @@ export default function AssignedToYouCard({ today, userId, onRetry }) {
         </ul>
       )}
       {shown.length > SHOWN && (
-        <p className="mt-2 text-[12.5px] text-equine-inkMuted" data-testid="assigned-more">
+        <p className="mt-2 text-sm text-equine-inkMuted" data-testid="assigned-more">
           and {shown.length - SHOWN} more assigned to you
         </p>
       )}
       {/* When it was read, or tried: a failed read keeps its time while it is tried again. */}
       {(rows || failed) && today.at && (
-        <p className="mt-3 text-[11.5px] text-equine-inkMuted" data-testid="assigned-as-of">
-          Checked <time dateTime={today.at}>{barnTime(today.at, today.data?.timezone, TIME, "")}</time>
+        <p className="mt-3 text-sm text-equine-inkMuted" data-testid="assigned-as-of">
+          Checked <time dateTime={today.at}>{barnTime(today.at, today.data?.timezone, CLOCK_TIME, "")}</time>
         </p>
       )}
     </Card>

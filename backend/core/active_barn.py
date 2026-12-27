@@ -51,7 +51,7 @@ def _role_of(row: Dict[str, Any]) -> str:
     return role.strip() if isinstance(role, str) else ""
 
 
-async def _other_memberships(db, user: Dict[str, Any], *, strict: bool = False) -> List[Dict[str, Any]]:
+async def other_memberships(db, user: Dict[str, Any], *, strict: bool = False) -> List[Dict[str, Any]]:
     """Active facility memberships outside the home barn, one per barn. ``strict`` raises a failed read instead of
     answering none, for a caller that must not present a partial list as complete."""
     home = user.get("barn_id")
@@ -90,7 +90,7 @@ async def apply_active_barn(db, user: Dict[str, Any], requested: Optional[str]) 
     user["home_workspace"] = user.get("workspace")
     if not requested or requested == home:
         return
-    membership = next((m for m in await _other_memberships(db, user) if m["barn_id"] == requested), None)
+    membership = next((m for m in await other_memberships(db, user) if m["barn_id"] == requested), None)
     if not membership:
         raise HTTPException(status_code=403, detail=NOT_A_MEMBER)
     user["barn_id"] = requested
@@ -100,13 +100,13 @@ async def apply_active_barn(db, user: Dict[str, Any], requested: Optional[str]) 
 
 
 async def barns_for(db, user: Dict[str, Any], *, strict: bool = False) -> List[Dict[str, Any]]:
-    """The barns this person can work in, home first, for the switcher. ``strict``: see _other_memberships."""
+    """The barns this person can work in, home first, for the switcher. ``strict``: see other_memberships."""
     from core.tenancy import find_barn_doc
     home = user.get("home_barn_id") or user.get("barn_id")
     entries = [{"barn_id": home, "role": user.get("home_role") or user.get("role"), "home": True}]
     probe = {**user, "barn_id": home}
     entries += [{"barn_id": m["barn_id"], "role": m.get("role"), "home": False}
-                for m in await _other_memberships(db, probe, strict=strict)]
+                for m in await other_memberships(db, probe, strict=strict)]
     out = []
     for entry in entries:
         try:

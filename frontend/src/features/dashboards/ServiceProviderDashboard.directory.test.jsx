@@ -1,5 +1,5 @@
 // FF-27-R001/R003/R011 wiring: the provider's directory listing card sits on the provider dashboard right after the
-// "Recurring and branded invoices" pointer, and only once GET /service-provider/directory/listing answers.
+// "Invoice Tools" pointer, and only once GET /service-provider/directory/listing answers.
 import React from "react";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";

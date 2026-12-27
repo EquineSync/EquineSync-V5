@@ -113,15 +113,22 @@ class StorageProvider:
     async def delete(self, key: str) -> None:
         raise NotImplementedError
 
-    def prepare_read(self, *, key: str, ttl_minutes: int = 15) -> str:
+    def prepare_read(self, *, key: str, ttl_minutes: int = 15, version_id: Optional[str] = None) -> str:
         """A short-lived URL the caller may GET the object from. Provider
         documents are read this way rather than through ``public_url_for``,
-        so a document URL is never a durable public link."""
+        so a document URL is never a durable public link.
+
+        ``version_id`` (FF-31-R002 PR C, B34) pins the link to that stored
+        version (S3 ``VersionId``), so it reads the bytes that were checked
+        even if the key is overwritten later. A store that keeps no versions
+        has nothing to pin: its link reads whatever the key holds when the
+        link is followed, which may be a later object than the one checked."""
         raise NotImplementedError
 
-    async def fetch(self, key: str) -> Optional[bytes]:
+    async def fetch(self, key: str, version_id: Optional[str] = None) -> Optional[bytes]:
         """The object's bytes, for the API to serve itself where a link must not carry the key (FD11: a withheld
-        filename is part of it). None means this store cannot read."""
+        filename is part of it). None means this store cannot read. ``version_id`` reads that stored version, as
+        ``prepare_read`` pins a link to one."""
         return None
 
     async def stat(self, key: str) -> Optional[Dict[str, Any]]:
@@ -166,7 +173,7 @@ class LocalDevStorage(StorageProvider):
     async def delete(self, key: str) -> None:
         logger.info("LocalDevStorage: pretending to delete %s", key)
 
-    def prepare_read(self, *, key: str, ttl_minutes: int = 15) -> str:
+    def prepare_read(self, *, key: str, ttl_minutes: int = 15, version_id: Optional[str] = None) -> str:
         return f"/api/uploads/_stub_/{key}/read"
 
 
@@ -225,16 +232,20 @@ class S3CompatibleStorage(StorageProvider):
         # boto3 client.delete_object is sync; wrap if it becomes a bottleneck.
         self._client.delete_object(Bucket=self.bucket, Key=key)
 
-    def prepare_read(self, *, key: str, ttl_minutes: int = 15) -> str:
+    def prepare_read(self, *, key: str, ttl_minutes: int = 15, version_id: Optional[str] = None) -> str:
+        params = {"Bucket": self.bucket, "Key": key}
+        if version_id:
+            params["VersionId"] = version_id   # B34: the link reads the version checked, never a later one
         return self._client.generate_presigned_url(
             "get_object",
-            Params={"Bucket": self.bucket, "Key": key},
+            Params=params,
             ExpiresIn=ttl_minutes * 60,
         )
 
-    async def fetch(self, key: str) -> Optional[bytes]:
+    async def fetch(self, key: str, version_id: Optional[str] = None) -> Optional[bytes]:
         import asyncio
-        obj = await asyncio.to_thread(self._client.get_object, Bucket=self.bucket, Key=key)
+        pinned = {"VersionId": version_id} if version_id else {}
+        obj = await asyncio.to_thread(self._client.get_object, Bucket=self.bucket, Key=key, **pinned)
         return await asyncio.to_thread(obj["Body"].read)
 
     async def put_private(self, key: str, data: bytes, content_type: str) -> str:
@@ -258,8 +269,12 @@ class S3CompatibleStorage(StorageProvider):
             if code in ("404", "NoSuchKey", "NotFound"):
                 return {"exists": False}
             raise
+        modified = head.get("LastModified")
+        # FF-31-R002 PR C (B34): the object's identity, for binding a scan verdict to the exact bytes scanned.
         return {"exists": True, "size": int(head.get("ContentLength") or 0),
-                "content_type": head.get("ContentType") or "", "etag": head.get("ETag")}
+                "content_type": head.get("ContentType") or "", "etag": head.get("ETag"),
+                "version_id": head.get("VersionId"),
+                "last_modified": modified.isoformat() if hasattr(modified, "isoformat") else modified}
 
 
 # ---------- Factory ---------------------------------------------------------

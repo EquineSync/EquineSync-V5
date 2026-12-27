@@ -19,7 +19,13 @@ def build_router(*, db, get_current_user, require_active_facility):
 
     @router.get("/connection")
     async def status(request: Request, user=Depends(get_current_user)):
-        view = await sync.read(db, user)
+        # Free period slice 1b: with FINANCE_FEATURES=free_period, the read-only check is asked after the gate, so it
+        # reuses the gate's answer for this request instead of reading the payment gate a second time. With the switch
+        # off, as before.
+        from core import finance_features
+        from core.tenancy import read_only_for
+        after_the_gate = finance_features.enabled(finance_features.FREE_PERIOD)
+        view = await sync.read(db, user, read_only_check=not after_the_gate)
         if view["available"]:
             try:
                 await require_active_facility(user=user, request=request)
@@ -27,6 +33,8 @@ def build_router(*, db, get_current_user, require_active_facility):
                 if refusal.status_code not in (402, 403):
                     raise
                 view["available"] = False
+        if after_the_gate and view["available"] and await read_only_for(db, user):
+            view["available"] = False
         return view
 
     @router.post("/connect/start")

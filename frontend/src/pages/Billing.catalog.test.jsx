@@ -121,6 +121,53 @@ test("quick add on the invoice form keeps the catalogue reference on the line", 
   })));
 });
 
+// G-044: the catalogue, the new invoice it fills and the monthly charges built from it print cents, as their bills do.
+test("G-044: the catalogue prints each price with cents", async () => {
+  catalog[0].unit_amount = 25.5;
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  expect(await screen.findByTestId("catalog-row-c1")).toHaveTextContent("$25.50");
+  expect(screen.getByTestId("catalog-row-c2")).toHaveTextContent("$3.00");
+  // The price box grows with the cents rather than wrapping them: a width floor, not a fixed width.
+  const price = within(screen.getByTestId("catalog-row-c1")).getByText("$25.50");
+  expect(price).toHaveClass("min-w-24", "whitespace-nowrap");
+  expect(price).not.toHaveClass("w-24");
+});
+
+test("G-044: a price change says the new price with cents", async () => {
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("catalog-price-edit-c1"));
+  const input = screen.getByTestId("catalog-price-input-c1");
+  await userEvent.clear(input);
+  await userEvent.type(input, "30.5");
+  await userEvent.click(screen.getByTestId("catalog-price-save-c1"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Blanketing is now $30.50. Invoices generated from now on use the new price."));
+});
+
+test("G-044: the new invoice's catalogue list, line total and subtotal print cents", async () => {
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("new-invoice-toggle"));
+  await userEvent.click(await screen.findByTestId("quick-add-toggle"));
+  expect((await screen.findByTestId("quick-item-c2")).closest("label")).toHaveTextContent(/^Extra flake\$3\.00$/);
+  await userEvent.click(screen.getByTestId("quick-item-c2"));
+  await userEvent.click(screen.getByTestId("quick-add-selected"));
+  expect(await screen.findByTestId("new-invoice-line-total-0")).toHaveTextContent(/^\$3\.00$/);
+  expect(screen.getByTestId("new-invoice-subtotal")).toHaveTextContent(/^Line subtotal \$3\.00$/);
+});
+
+test("G-044: a monthly charge's items and its total print cents", async () => {
+  catalog[0].unit_amount = 25.5;
+  charges = [{ id: "rc1", owner_id: "owner-1", horse_id: "h1", active: true, day_of_month: 1, last_run_period: null,
+               items: [{ description: "Blanketing", quantity: 1, unit_amount: 25.5, amount: 25.5, catalog_item_id: "c1" }] }];
+  render(<MemoryRouter><Billing /></MemoryRouter>);
+  expect(await screen.findByTestId("recurring-row-rc1")).toHaveTextContent("$25.50");
+  const total = within(screen.getByTestId("recurring-row-rc1")).getByText("$25.50");
+  expect(total).toHaveClass("min-w-24", "whitespace-nowrap");
+  expect(total).not.toHaveClass("w-24");
+  await userEvent.click(screen.getByTestId("recurring-toggle"));
+  await userEvent.selectOptions(await screen.findByTestId("recurring-owner"), "owner-1");
+  expect((await screen.findByTestId("recurring-item-c1")).closest("label")).toHaveTextContent(/^Blanketing \$25\.50$/);
+});
+
 test("a monthly item can be marked as a board level", async () => {
   render(<MemoryRouter><Billing /></MemoryRouter>);
   await screen.findByTestId("catalog-row-c1");

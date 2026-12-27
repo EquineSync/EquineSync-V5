@@ -128,13 +128,13 @@ describe("the role switcher", () => {
     expect(new Set(names).size).toBe(names.length);
   });
 
-  test("every capture in the switcher is described and says it is a sample barn", () => {
+  test("every capture in the switcher is described and carries no sample barn note", () => {
     switcher();
     ROLE_ORDER.forEach((id) => {
       fireEvent.click(tab(id));
       const panel = screen.getByRole("tabpanel");
       within(panel).queryAllByRole("img").forEach((img) => expect(img.getAttribute("alt").length).toBeGreaterThan(40));
-      if (ROLES[id].switcher.capture) expect(panel).toHaveTextContent("Sample barn.");
+      expect(panel).not.toHaveTextContent(/sample barn/i);
     });
   });
 });
@@ -154,12 +154,12 @@ describe("a role page", () => {
     expect(WITH_PAGES).toEqual(ROLE_ORDER);
   });
 
-  test.each(WITH_PAGES)("/for/%s leads with its own headline and says its screens are a sample barn", (id) => {
+  test.each(WITH_PAGES)("/for/%s leads with its own headline and carries no sample barn note", (id) => {
     at(ROLES[id].path);
     expect(screen.getByTestId(`role-page-${id}`)).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(text(ROLES[id].page.title));
-    expect(screen.getByTestId("role-page-functions")).toHaveTextContent("showing a sample barn. The people and horses are not real.");
-    expect(ROLES[id].page.captureCaption).toMatch(/Sample barn\.$/);
+    expect(screen.getByTestId(`role-page-${id}`)).not.toHaveTextContent(/sample barn|are not real/i);
+    expect(ROLES[id].page.captureCaption || "").not.toMatch(/sample barn/i);
   });
 
   test.each(WITH_PAGES)("/for/%s shows every function with its captures, each one described, under a level-2 heading", (id) => {

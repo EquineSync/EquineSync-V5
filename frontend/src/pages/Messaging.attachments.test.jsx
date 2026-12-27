@@ -45,3 +45,12 @@ test("sending explicitly attaches the already preserved bytes by stable identity
   fireEvent.click(screen.getByTestId("message-send"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages", expect.objectContaining({ subject: "Vet report", body: "Attached", visibility: "staff_only", attachment_ids: ["att1"], request_id: expect.any(String) }), expect.objectContaining({ _expectedUser: "me" })));
 });
+
+test("FF-31-R002 PR C: a withheld file shows in words, with no name and nothing to open", async () => {
+  api.get.mockResolvedValue({ data: [{ ...inbox[0], attachments: [{ id: "a1", filename: "schedule.pdf" }, { id: "a2", withheld: true }] }] });
+  render(<Messaging />);
+  expect(await screen.findByTestId("message-attachment-withheld-a2")).toHaveTextContent("File withheld");
+  expect(screen.queryByTestId("message-attachment-a2")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /withheld/i })).not.toBeInTheDocument();
+  expect(screen.getByTestId("message-attachment-a1")).toHaveTextContent("schedule.pdf");
+});

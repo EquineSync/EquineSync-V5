@@ -4,7 +4,7 @@ import { CATEGORY_LABEL, EMPTY_TIMING, OUTCOME_LABEL, dateProblem, newOperationI
 // The forms on the provider's Visits and requests page. Each hands its body to the page, which sends it, and
 // closes only when the page says it was saved, so what was typed survives a refusal.
 export const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-transparent px-3 py-2 text-sm text-equine-ink";
-const LABEL = "block text-[12.5px] text-equine-inkMuted";
+const LABEL = "block text-sm text-equine-inkMuted";
 const MAX_WORDS = 500;   // core.provider_visits keeps this much of a reason
 
 function TimingFields({ value, onChange }) {
@@ -26,7 +26,7 @@ function TimingFields({ value, onChange }) {
         </div>
       )}
       {value.mode === "exact" && <label className={LABEL}>At<input type="datetime-local" className={FIELD} value={value.at} onChange={set("at")} data-testid="visit-timing-at" /></label>}
-      {timingProblem(value) && <p className="text-[12.5px] text-equine-clay" role="status">{timingProblem(value)}</p>}
+      {timingProblem(value) && <p className="text-sm text-equine-clay" role="status">{timingProblem(value)}</p>}
     </>
   );
 }
@@ -72,7 +72,7 @@ export function PlanVisitForm({ horses, category: firstCategory, modes = false, 
           ))}
         </div>
       </fieldset>
-      {barns.size > 1 && <p className="text-[12.5px] text-equine-clay" role="status">One visit covers horses in one barn.</p>}
+      {barns.size > 1 && <p className="text-sm text-equine-clay" role="status">One visit covers horses in one barn.</p>}
       <label className={LABEL}>Type
         <select className={FIELD} value={category} onChange={(event) => setCategory(event.target.value)} data-testid="plan-visit-category">
           {Object.entries(CATEGORY_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -175,7 +175,7 @@ export function ResultForm({ visit, horseId, horseName, latest, busy, saving, on
 
   return (
     <form className="mt-3 max-w-xl space-y-3" onSubmit={submit} data-testid={`result-form-${visit.id}-${horseId}`}>
-      <p className="text-[13px] text-equine-ink break-words">{latest ? "Correct the result for" : "Result for"} {horseName}</p>
+      <p className="text-sm text-equine-ink break-words">{latest ? "Correct the result for" : "Result for"} {horseName}</p>
       <label className={LABEL}>Outcome
         <select className={FIELD} value={form.outcome} onChange={set("outcome")} data-testid="result-outcome">
           {Object.entries(OUTCOME_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -196,14 +196,14 @@ export function ResultForm({ visit, horseId, horseName, latest, busy, saving, on
       <label className={LABEL}>Follow up by (optional)
         <input type="date" className={FIELD} value={form.follow_up_due} onChange={set("follow_up_due")} data-testid="result-follow-up" />
       </label>
-      <div className="space-y-1 text-[12.5px] text-equine-inkMuted" data-testid="result-who-reads">
+      <div className="space-y-1 text-sm text-equine-inkMuted" data-testid="result-who-reads">
         <p>The horse's owner can read what was done, what's still to do and your notes. So can an active leasee, for a visit at the horse's current barn. Barn staff can see the outcome and dates, but not those words unless the owner shares them.</p>
         {latest && <p>The earlier result is kept, and the owner can still read it.</p>}
         {!visit.results?.length && <p>Once a result is saved, this visit's time can't be changed and it can't be cancelled.</p>}
         {form.outcome === "completed" && <p>A completed result can go into the horse's care history, with its date and follow-up.</p>}
         {latest?.outcome === "completed" && form.outcome !== "completed" && <p>Changing this from Completed can take it out of the horse's care history.</p>}
       </div>
-      {problem && <p className="text-[12.5px] text-equine-clay" role="status">{problem}</p>}
+      {problem && <p className="text-sm text-equine-clay" role="status">{problem}</p>}
       <div className="flex gap-2 flex-wrap">
         <button type="submit" className="btn-secondary" disabled={busy || !ready} data-testid="result-save">{saving ? "Saving..." : "Save the result"}</button>
         <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>Close</button>

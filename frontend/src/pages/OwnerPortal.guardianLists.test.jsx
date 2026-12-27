@@ -57,7 +57,7 @@ test("a parent's own horse has no link: that page is for a ward's horse", async 
   mockUser = { id: "p1", barn_id: "barn", role: "parent", full_name: "Pat" };
   render(<MemoryRouter><OwnerPortal /></MemoryRouter>);
   fireEvent.click(await screen.findByTestId("timeline-horse-h1"));
-  await waitFor(() => expect(screen.getByTestId("timeline-horse-h1").className).toContain("bg-equine-navy"));
+  await waitFor(() => expect(screen.getByTestId("timeline-horse-h1").className).toContain("bg-equine-chosen"));
   expect(screen.queryByTestId("guardian-horse-open")).toBeNull();
 });
 

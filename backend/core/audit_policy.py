@@ -33,10 +33,10 @@ behaviours and requires every classification to be explicit:
 Paths are the full mounted paths. The tested boundary (AD-19) is: **every**
 route the admin-portal router mounts, whatever its URL (so the #406 editor
 adapters under ``/api/editor-sources/admin_*`` and ``/api/editor-commands/admin_*``
-cannot escape the inventory), plus ``/api/admin/*`` and ``/api/seed`` on the
-five other wired routers. The customer-tier routes those five routers also
-carry (care schedules, reminders, provider reminder editors) are outside this
-inventory by rule; they are not privileged routes.
+cannot escape the inventory), plus ``/api/admin/*`` on the other wired
+routers. The customer-tier routes those routers also carry (care
+schedules, reminders, provider reminder editors) are outside this inventory by
+rule; they are not privileged routes.
 """
 from __future__ import annotations
 
@@ -175,7 +175,6 @@ _MESSAGING = {
 }
 # critical (permission gates unchanged; D-02 / D-05 are separate decisions)
 _CRITICAL = {
-    ("POST", "/api/admin/tenant-reset"),
     ("POST", "/api/admin/retention/run"),                 # apply runs; dry runs are AC-06-10b (unresolved)
     ("POST", "/api/admin/retention/legal-holds"),
     ("POST", "/api/admin/retention/legal-holds/{hold_id}/lift"),
@@ -194,6 +193,9 @@ _CRITICAL = {
     ("POST", "/api/admin/billing/free-periods"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end-date"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end"),
+    # an account set up with a free period, and its set-password link sent again (free-period slice 2)
+    ("POST", "/api/admin/billing/free-periods/set-up"),
+    ("POST", "/api/admin/billing/free-periods/{subscription_id}/set-up-link"),
 }
 _P01E_FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
 _P01E_ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
@@ -206,6 +208,38 @@ _P01E_ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in
 # UNRESOLVED below.
 _D08A_ACTION_SUBTYPE = {
     ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"): "administrative_mutation",
+    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"): "financial_configuration",
+    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"): "financial_configuration",
+    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"): "financial_configuration",
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"): "administrative_mutation",
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"): "eligibility_override",
+    ("POST", "/api/admin/billing/payouts/backfill"): "financial_reconciliation",
+    ("POST", "/api/admin/billing/resync"): "financial_reconciliation",
+    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"): "financial_reconciliation",
+    # P-a: the KYC account resync, classed by decision 3 of the 17 Dec 2026 admin plan (fail closed, with the blocked
+    # message), not by the 18 Oct table, which has no row for it. Its subtype is that table's own: it reads Stripe and
+    # writes local payout-eligibility records, with no provider write and no money movement, as the resyncs above.
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"): "financial_reconciliation",
+    # G4: the three support ticket writes and their editor commands, which run the same handlers.
+    ("POST", "/api/admin/portal/support/{ticket_ref}/status"): "administrative_mutation",
+    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"): "administrative_mutation",
+    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_support_editor/status"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_support_editor/assign"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_support_editor/notes"): "administrative_mutation",
+    # G5: the facility edit and re-enable and their editor commands, which run the same handlers.
+    # The disable and its command were already critical actions (above) and keep that class.
+    ("PATCH", "/api/admin/portal/facilities/{barn_id}"): "administrative_mutation",
+    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"): "access_change",
+    ("POST", "/api/editor-commands/admin_facility_editor/edit"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"): "access_change",
+    # G6: the reactivate and its editor command, which runs the same handler. The suspend and its
+    # command were already critical actions (above) and keep that class.
+    ("POST", "/api/admin/portal/users/{user_id}/reactivate"): "access_change",
+    ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"): "access_change",
+    # G7: the private-recovery key rewrap, an apply run only (a dry run changes nothing and writes no
+    # intent). Its class is the approved table's (docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv:123).
+    ("POST", "/api/admin/retention/recovery/rewrap"): "cryptographic_custody",
 }
 FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | frozenset(_D08A_ACTION_SUBTYPE)
 ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
@@ -234,21 +268,7 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/portal/users/{user_id}/approve"),
     ("POST", "/api/admin/portal/users/{user_id}/reject"),
     ("POST", "/api/admin/portal/users/{user_id}/request-info"),
-    ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
-    ("PATCH", "/api/admin/portal/facilities/{barn_id}"),
-    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/status"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"),
     # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
-    ("POST", "/api/admin/billing/payouts/backfill"),
-    ("POST", "/api/admin/billing/resync"),
-    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
-    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"),
-    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"),
-    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"),
-    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
-    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
     # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
     # FINANCE_FEATURES=provider_checkout_lookup).
     # Not in the Founder's D-08 classification, so listed here; each route is already fail-closed for its
@@ -270,24 +290,13 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-release"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
     # (A free period's two reads are G1e fail-closed reads, above, as the subscription reads beside them are.)
-    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"),            # configuration (barn fee override / waiver)
-    # added by #406 (merged 15 Oct, outside P01-E): private-recovery key rewrap (its inventory
-    # read is a fail-closed read now, G1c); rewrap is a critical-action candidate for the Founder to classify
-    ("POST", "/api/admin/retention/recovery/rewrap"),
-    ("POST", "/api/seed"),
     # #406 editor-command adapters on the portal router (R-420-04). The four source
     # reads (G1b) and the 11 receipts (G1d) are fail-closed reads now, above; the
     # command aliases below call the same portal handlers, which are themselves
     # unresolved (not money, messaging or critical).
-    ("POST", "/api/editor-commands/admin_facility_editor/edit"),
-    ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"),
-    ("POST", "/api/editor-commands/admin_support_editor/status"),
-    ("POST", "/api/editor-commands/admin_support_editor/assign"),
-    ("POST", "/api/editor-commands/admin_support_editor/notes"),
     ("POST", "/api/editor-commands/admin_user_action_editor/approve"),
     ("POST", "/api/editor-commands/admin_user_action_editor/reject"),
     ("POST", "/api/editor-commands/admin_user_action_editor/request-info"),
-    ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"),
 })
 
 # Privileged routes on routers P01-E does not touch (their routers are not
@@ -333,6 +342,9 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     # reason and any evidence note. The D-02 class and a D-03 inventory entry await a Founder
     # classification, as for break-glass below.
     ("POST", "/api/admin/identity/birthdate-corrections/{user_id}"),
+    # Its rider-record sibling (founder 23-1, #1504's follow-up): unswitched, the same roles, step-up and required
+    # audit row (old and new date and band, reason, evidence note).
+    ("POST", "/api/admin/identity/birthdate-corrections/riders/{rider_id}"),
     # routes/break_glass.py (FF-42-R006), behind IDENTITY_FEATURES=break_glass. Super_admin
     # only; opening a grant steps up in its handler and writes a required audit row
     # (audit.record_required) before it returns. The D-02 class and a D-03 inventory

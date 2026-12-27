@@ -87,11 +87,11 @@ function Handoffs({ granted, messagingGranted, horses }) {
     <Card hover={false} className="mb-10" data-testid="provider-document-handoffs">
       <h2 className="font-display text-2xl text-equine-ink">{granted ? "Hand documents to someone" : "Your handoffs"}</h2>
       {granted ? null : (
-        <p className="text-[13px] text-equine-ink mt-1" data-testid="provider-document-handoffs-closed">
+        <p className="text-sm text-equine-ink mt-1" data-testid="provider-document-handoffs-closed">
           You can't hand off more documents on this account right now.{anyActive ? " You can still withdraw the active ones below." : ""}
         </p>
       )}
-      <p className="text-[12.5px] text-equine-inkMuted mt-1">
+      <p className="text-sm text-equine-inkMuted mt-1">
         {granted
           ? "Choose some of your uploaded documents on a shared horse, say what they are for, and name who receives them: "
             + "the horse's owner, its trainer or its barn's admin and managers. They"
@@ -103,7 +103,7 @@ function Handoffs({ granted, messagingGranted, horses }) {
         them; until you do, their recipients keep them.
       </p>
       {stale ? (
-        <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid="provider-document-handoffs-stale">
+        <p role="status" className="text-sm text-equine-inkMuted mt-2" data-testid="provider-document-handoffs-stale">
           This may be out of date: it could not be read again.
         </p>
       ) : null}
@@ -115,7 +115,7 @@ function Handoffs({ granted, messagingGranted, horses }) {
         </>
       ) : null}
       {handoffs.length === 0 ? (
-        <p className="text-[13px] text-equine-inkMuted mt-1" data-testid="provider-document-handoffs-none">No documents handed off yet.</p>
+        <p className="text-sm text-equine-inkMuted mt-1" data-testid="provider-document-handoffs-none">No documents handed off yet.</p>
       ) : (
         <ul className="mt-2 grid gap-3">
           {handoffs.map((row) => (
@@ -156,7 +156,7 @@ function HandoffRow({ row, scope, onChanged, onLost }) {
       <div className="text-equine-ink">
         {row.horse_name || "A horse"} · {PURPOSE_LABEL[row.purpose] || "Documents"}{row.purpose_note ? `: ${row.purpose_note}` : ""}
       </div>
-      <div className="text-[12.5px] text-equine-inkMuted">
+      <div className="text-sm text-equine-inkMuted">
         {documentWords(row)} · to {people === 1 ? "1 person" : `${people} people`} ·{" "}
         {fmtDate(row.created_at)} ·{" "}
         <span data-testid={`provider-document-handoff-status-${row.id}`}>
@@ -165,22 +165,22 @@ function HandoffRow({ row, scope, onChanged, onLost }) {
         </span>
       </div>
       {active && !asking ? (
-        <button type="button" className="btn-secondary text-[12px] mt-2" onClick={() => setAsking(true)}
+        <button type="button" className="btn-secondary text-sm mt-2" onClick={() => setAsking(true)}
           data-testid={`provider-document-handoff-withdraw-${row.id}`}>Withdraw</button>
       ) : null}
       {active && asking ? (
         <div className="mt-2 grid gap-2" data-testid={`provider-document-handoff-confirm-${row.id}`}>
-          <p className="text-[12.5px] text-equine-ink">
+          <p className="text-sm text-equine-ink">
             Withdraw this handoff? Its recipients will no longer see it or open its documents here, and it cannot be undone.
           </p>
           <div className="flex gap-2">
-            <button type="button" className="btn-primary text-[12px]" disabled={busy} onClick={withdraw}
+            <button type="button" className="btn-primary text-sm" disabled={busy} onClick={withdraw}
               data-testid={`provider-document-handoff-withdraw-yes-${row.id}`}>{busy ? "Withdrawing…" : "Withdraw"}</button>
-            <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => setAsking(false)}>Keep it</button>
+            <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => setAsking(false)}>Keep it</button>
           </div>
         </div>
       ) : null}
-      {error ? <p role="alert" className="text-[12.5px] text-equine-ink mt-1" data-testid={`provider-document-handoff-error-${row.id}`}>{error}</p> : null}
+      {error ? <p role="alert" className="text-sm text-equine-ink mt-1" data-testid={`provider-document-handoff-error-${row.id}`}>{error}</p> : null}
     </li>
   );
 }
@@ -238,7 +238,7 @@ function HandoffForm({ scope, horses, messagingGranted, recipients, onCreated, o
   return (
     <form onSubmit={submit} className="mt-5 grid gap-3" data-testid="provider-document-handoff-form">
       <div className="grid gap-2 sm:grid-cols-2">
-        <label className="text-[12.5px] text-equine-inkMuted">
+        <label className="text-sm text-equine-inkMuted">
           Horse
           <select className="input w-full mt-1" value={horseId} onChange={(e) => {
             setHorseId(e.target.value); setChosen([]); setTo([]); readDocuments(e.target.value);
@@ -248,7 +248,7 @@ function HandoffForm({ scope, horses, messagingGranted, recipients, onCreated, o
             {horses.map((horse) => <option key={horse.id} value={horse.id}>{horse.name || "A horse"}</option>)}
           </select>
         </label>
-        <label className="text-[12.5px] text-equine-inkMuted">
+        <label className="text-sm text-equine-inkMuted">
           What they are for
           <select className="input w-full mt-1" value={purpose} onChange={(e) => setPurpose(e.target.value)}>
             <option value="">Choose a purpose</option>
@@ -256,26 +256,26 @@ function HandoffForm({ scope, horses, messagingGranted, recipients, onCreated, o
           </select>
         </label>
       </div>
-      <label className="text-[12.5px] text-equine-inkMuted">
+      <label className="text-sm text-equine-inkMuted">
         {purpose === "other" ? "Say what they are for" : "A note (optional)"}
         <input className="input w-full mt-1" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
       </label>
       {horseId ? (
         <fieldset className="grid gap-1" data-testid="provider-document-handoff-documents">
-          <legend className="text-[12.5px] text-equine-inkMuted">Documents (up to {MAX})</legend>
+          <legend className="text-sm text-equine-inkMuted">Documents (up to {MAX})</legend>
           {onHorse === "failed" ? (
-            <p className="text-[12.5px] text-equine-inkMuted" data-testid="provider-document-handoff-documents-failed">
+            <p className="text-sm text-equine-inkMuted" data-testid="provider-document-handoff-documents-failed">
               Your documents on this horse could not be read.{" "}
               <button type="button" className="underline" onClick={() => readDocuments(horseId)}>Try again</button>
             </p>
           ) : !Array.isArray(onHorse) ? (
-            <p className="text-[12.5px] text-equine-inkMuted">Reading your documents on this horse…</p>
+            <p className="text-sm text-equine-inkMuted">Reading your documents on this horse…</p>
           ) : onHorse.length === 0 ? (
-            <p className="text-[12.5px] text-equine-inkMuted" data-testid="provider-document-handoff-no-documents">
+            <p className="text-sm text-equine-inkMuted" data-testid="provider-document-handoff-no-documents">
               You have no uploaded documents on this horse that can be handed off.
             </p>
           ) : onHorse.map((doc) => (
-            <label key={doc.id} className="inline-flex items-center gap-2 text-[13px] text-equine-ink">
+            <label key={doc.id} className="inline-flex items-center gap-2 text-sm text-equine-ink">
               <input type="checkbox" checked={chosen.includes(doc.id)} onChange={() => toggle(chosen, setChosen, doc.id)}
                 disabled={!chosen.includes(doc.id) && chosen.length >= MAX} />
               {doc.title || doc.filename || "Document"}
@@ -285,26 +285,26 @@ function HandoffForm({ scope, horses, messagingGranted, recipients, onCreated, o
       ) : null}
       {horseId ? (
         !messagingGranted ? (
-          <p className="text-[12.5px] text-equine-inkMuted" data-testid="provider-document-handoff-no-messaging">
+          <p className="text-sm text-equine-inkMuted" data-testid="provider-document-handoff-no-messaging">
             The people documents can be handed to are listed through provider messaging, which your plan does not include
             now, so documents cannot be handed off here.
           </p>
         ) : people === "failed" ? (
-          <p className="text-[12.5px] text-equine-inkMuted" data-testid="provider-document-handoff-people-failed">
+          <p className="text-sm text-equine-inkMuted" data-testid="provider-document-handoff-people-failed">
             The people this horse's documents can be handed to could not be read.{" "}
             <button type="button" className="underline" onClick={() => recipients.read(horseId, true)}>Try again</button>
           </p>
         ) : !choices ? (
-          <p className="text-[12.5px] text-equine-inkMuted">Reading who can receive them…</p>
+          <p className="text-sm text-equine-inkMuted">Reading who can receive them…</p>
         ) : choices.length === 0 ? (
-          <p className="text-[12.5px] text-equine-inkMuted" data-testid="provider-document-handoff-nobody">
+          <p className="text-sm text-equine-inkMuted" data-testid="provider-document-handoff-nobody">
             Nobody connected to this horse can receive documents.
           </p>
         ) : (
           <fieldset className="grid gap-1" data-testid="provider-document-handoff-recipients">
-            <legend className="text-[12.5px] text-equine-inkMuted">Who receives them (up to {MAX})</legend>
+            <legend className="text-sm text-equine-inkMuted">Who receives them (up to {MAX})</legend>
             {choices.map((person) => (
-              <label key={person.user_id} className="inline-flex items-center gap-2 text-[13px] text-equine-ink">
+              <label key={person.user_id} className="inline-flex items-center gap-2 text-sm text-equine-ink">
                 <input type="checkbox" checked={to.includes(person.user_id)} onChange={() => toggle(to, setTo, person.user_id)}
                   disabled={!to.includes(person.user_id) && to.length >= MAX} />
                 {personLabel(person)}
@@ -313,9 +313,9 @@ function HandoffForm({ scope, horses, messagingGranted, recipients, onCreated, o
           </fieldset>
         )
       ) : null}
-      {error ? <p role="alert" className="text-[12.5px] text-equine-ink" data-testid="provider-document-handoff-error">{error}</p> : null}
+      {error ? <p role="alert" className="text-sm text-equine-ink" data-testid="provider-document-handoff-error">{error}</p> : null}
       <div>
-        <button type="submit" className="btn-primary text-[12px]" disabled={!ready || busy} data-testid="provider-document-handoff-submit">
+        <button type="submit" className="btn-primary text-sm" disabled={!ready || busy} data-testid="provider-document-handoff-submit">
           {busy ? "Handing off…" : "Hand off"}
         </button>
       </div>

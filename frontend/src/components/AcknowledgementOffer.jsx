@@ -55,12 +55,12 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
     const notTold = ack.state === "offered" && !told;
     // Not told is said in the line itself, so whoever focus takes there hears it (review 2).
     const line = (
-      <p ref={statusLine} tabIndex={-1} role="status" className="mt-2 text-[12.5px] text-equine-ink focus:outline-none">
+      <p ref={statusLine} tabIndex={-1} role="status" className="mt-2 text-sm text-equine-ink focus:outline-none">
         {WORDS[ack.state](ack.version)}{notTold ? ` ${NOT_TOLD}` : ""}
       </p>
     );
     const alert = tellError && (notTold || tellError.stays)
-      && <div role="alert" className="text-[12.5px] text-equine-clay">{tellError.message}</div>;
+      && <div role="alert" className="text-sm text-equine-clay">{tellError.message}</div>;
     if (!notTold) return alert ? <div className="space-y-1">{line}{alert}</div> : line;
     const tellAgain = async () => {
       if (busy) return;
@@ -91,7 +91,7 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
         {/* aria-disabled, not disabled, while it is sent: a disabled button would drop keyboard focus. */}
         <button type="button" onClick={tellAgain} aria-disabled={busy || undefined}
           aria-label={`${busy ? "Telling them in the app" : "Tell them in the app"}: ${request.display_name}`}
-          className="btn-secondary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">
+          className="btn-secondary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">
           {busy ? "Telling them in the app…" : "Tell them in the app"}
         </button>
         {alert}
@@ -100,14 +100,14 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
   }
   if (!request.subject_user_id) {
     return (
-      <p className="mt-2 text-[12.5px] text-equine-ink">
+      <p className="mt-2 text-sm text-equine-ink">
         The person this is about needs an EquineSync account to answer it in the app.
       </p>
     );
   }
   if (request.minor_status !== "adult") {
     return (
-      <p className="mt-2 text-[12.5px] text-equine-ink">
+      <p className="mt-2 text-sm text-equine-ink">
         A minor's acknowledgement is given by a guardian, which can't be offered in the app yet.
       </p>
     );
@@ -137,8 +137,8 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
   return (
     <div ref={container} className="mt-2 space-y-1">
       <button type="button" onClick={offer} disabled={busy} aria-label={`Offer in the app: ${request.display_name}`}
-        className="btn-secondary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">Offer in the app</button>
-      {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}
+        className="btn-secondary text-sm py-2 px-4 min-h-11 disabled:opacity-50">Offer in the app</button>
+      {error && <div role="alert" className="text-sm text-equine-clay">{error}</div>}
     </div>
   );
 }

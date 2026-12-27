@@ -339,13 +339,15 @@ def test_two_holds_stored_with_the_same_id_are_counted_apart(on, storage, monkey
 # who reads a run may know. A rider's ride entries are rider health (an entry comes only from a saved ride): left out,
 # never here.
 TRACED_COLLECTIONS = frozenset({
-    "arena_schedule_blocks", "audit_log", "automation_suggestions", "billing_actions", "digital_forms",
+    "arena_schedule_blocks", "assistant_answer_reports", "assistant_daily_counts", "audit_log",
+    "automation_suggestions", "billing_actions", "digital_forms",
     "document_scan_jobs", "emergency_contacts", "emergency_workflows", "equipment_items", "expenses", "farrier_history",
     "financial_import_observations", "group_messages", "health_documents", "health_reminders", "horse_documents",
     "injury_lameness_cases", "integration_connections", "lease_agreement_copies", "media_attachments",
     "medication_administration_logs", "message_attachments", "offline_sync_queue", "owner_media_updates",
     "owner_updates", "pasture_schedules",
-    "payment_profiles", "provider_billing_actions", "provider_credentials", "provider_documents", "qr_horse_ids",
+    "payment_profiles", "provider_billing_actions", "provider_credentials", "provider_documents",
+    "provider_kyc_reviews", "qr_horse_ids",
     "recurring_billing_rules", "ride_gps_tracks", "shift_handoff_reports", "show_entries", "staff_shifts",
     "staff_task_assignments", "stall_assignments", "supply_inventory_items", "time_clock_entries", "training_plans",
     "users", "waitlist_entries", "weight_condition_entries",

@@ -64,7 +64,7 @@ function Trip({ trip, staff, horses, horseName, personName, manage, writable, wr
       Loading order {row.order} · {horseName(row.horse_id)} · {(manage ? status.horses_loaded.includes(row.horse_id) : row.loaded) ? "Recorded loaded" : "Not currently marked loaded"}
     </li>)}</ul>
     {manage && <>
-      <h4 className="font-semibold mt-3">Preparation checklist</h4>
+      <h4 className="font-semibold mt-3">Preparation Checklist</h4>
       {trip.checklist.length === 0 && <p>No preparation items are planned.</p>}
       <ul>{trip.checklist.map(item => <li key={item.id} className="py-1">
         {item.label} · {item.done ? "Done" : "Open"}{item.horse_id && " · " + horseName(item.horse_id)}
@@ -109,9 +109,9 @@ function Transport({ event, data, write, staff = [] }) {
     <h2 className="font-display text-2xl">Trips</h2>
     {data.trips.length === 0 && <p>{manage ? "No transport trips are planned." : "No transport trips are planned for your horses."}</p>}
     {data.trips.map(trip => <Trip key={trip.id} {...{ trip, manage, staff, horses, horseName, personName, writable, write }} />)}
-    {writable && (adding ? <Card><h3 className="font-display text-xl">New trip</h3><TripForm {...{ horses, staff, write }} close={() => add(false)} /></Card>
+    {writable && (adding ? <Card><h3 className="font-display text-xl">New Trip</h3><TripForm {...{ horses, staff, write }} close={() => add(false)} /></Card>
       : <button type="button" className="btn-secondary" onClick={() => add(true)}>Add trip</button>)}
-    {manage && data.flags.length > 0 && <Card><h2 className="font-display text-xl">Transport to review</h2>
+    {manage && data.flags.length > 0 && <Card><h2 className="font-display text-xl">Transport to Review</h2>
       <ul>{data.flags.map((f,i) => <li key={i}>{horseName(f.horse_id)} · {words(f.code)}{f.direction && " · " + words(f.direction)}</li>)}</ul></Card>}
     <Card><h2 className="font-display text-xl">Stabling</h2>
       {data.stabling.length === 0 && <p>{manage ? "No stabling is recorded." : "No stabling is recorded for your horses."}</p>}

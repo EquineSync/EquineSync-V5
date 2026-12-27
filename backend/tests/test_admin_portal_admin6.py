@@ -89,6 +89,11 @@ def _bearer(s: dict) -> dict:
     return {"Authorization": f"Bearer {s['token']}"}
 
 
+def _keyed(s) -> dict:
+    """The support writes name their action with a key (core/admin_action_claims.py); each call here is a new one."""
+    return {**_bearer(s), "Idempotency-Key": "live-" + uuid.uuid4().hex}
+
+
 def _plant_support_ticket(db, *, subject="Login flaky",
                           status="new", assignee=None) -> str:
     tid = f"ticket_{uuid.uuid4()}"
@@ -385,7 +390,7 @@ def test_support_status_change_audits_before_and_after(db):
     try:
         r = requests.post(
             f"{API}/admin/portal/support/{ref}/status",
-            headers=_bearer(s), json={"status": "in_progress"}, timeout=10,
+            headers=_keyed(s), json={"status": "in_progress"}, timeout=10,
         )
         assert r.status_code == 200
         # Audit row carries before/after
@@ -421,7 +426,7 @@ def test_support_assign_audits_before_and_after_user_id(db):
     try:
         r = requests.post(
             f"{API}/admin/portal/support/{ref}/assign",
-            headers=_bearer(s), json={"assignee_user_id": assignee["id"]},
+            headers=_keyed(s), json={"assignee_user_id": assignee["id"]},
             timeout=10,
         )
         assert r.status_code == 200
@@ -453,7 +458,7 @@ def test_support_assign_rejects_non_platform_user(db):
     try:
         r = requests.post(
             f"{API}/admin/portal/support/{ref}/assign",
-            headers=_bearer(s), json={"assignee_user_id": regular["id"]},
+            headers=_keyed(s), json={"assignee_user_id": regular["id"]},
             timeout=10,
         )
         assert r.status_code == 400
@@ -482,7 +487,7 @@ def test_support_assign_rejects_non_support_platform_roles(db, disallowed_role):
     try:
         r = requests.post(
             f"{API}/admin/portal/support/{ref}/assign",
-            headers=_bearer(s), json={"assignee_user_id": blocked["id"]},
+            headers=_keyed(s), json={"assignee_user_id": blocked["id"]},
             timeout=10,
         )
         assert r.status_code == 400, (
@@ -516,7 +521,7 @@ def test_support_detail_scrubs_note_body_and_description(db):
                  "and intent pi_3M3Pn82eZvKYlo2CXr, charge ch_3M3Pn82eZv.")
     requests.post(
         f"{API}/admin/portal/support/{ref}/notes",
-        headers=_bearer(s), json={"body": leak_note}, timeout=10,
+        headers=_keyed(s), json={"body": leak_note}, timeout=10,
     )
     try:
         r = requests.get(f"{API}/admin/portal/support/{ref}",
@@ -605,7 +610,7 @@ def test_support_note_body_never_appears_in_audit_metadata(db):
     try:
         r = requests.post(
             f"{API}/admin/portal/support/{ref}/notes",
-            headers=_bearer(s), json={"body": LEAK_BODY}, timeout=10,
+            headers=_keyed(s), json={"body": LEAK_BODY}, timeout=10,
         )
         assert r.status_code == 200
 
@@ -649,15 +654,15 @@ def test_support_mutations_blocked_for_billing_admin(db):
     ref = _ticket_ref(db, tid)
     try:
         r = requests.post(f"{API}/admin/portal/support/{ref}/status",
-                          headers=_bearer(s), json={"status": "in_progress"},
+                          headers=_keyed(s), json={"status": "in_progress"},
                           timeout=10)
         assert r.status_code == 403
         r = requests.post(f"{API}/admin/portal/support/{ref}/assign",
-                          headers=_bearer(s), json={"assignee_user_id": None},
+                          headers=_keyed(s), json={"assignee_user_id": None},
                           timeout=10)
         assert r.status_code == 403
         r = requests.post(f"{API}/admin/portal/support/{ref}/notes",
-                          headers=_bearer(s), json={"body": "hi"},
+                          headers=_keyed(s), json={"body": "hi"},
                           timeout=10)
         assert r.status_code == 403
     finally:
@@ -671,7 +676,7 @@ def test_support_status_change_rejects_invalid_status(db):
     ref = _ticket_ref(db, tid)
     try:
         r = requests.post(f"{API}/admin/portal/support/{ref}/status",
-                          headers=_bearer(s), json={"status": "bogus"},
+                          headers=_keyed(s), json={"status": "bogus"},
                           timeout=10)
         assert r.status_code == 400
     finally:
@@ -686,7 +691,7 @@ def test_support_detail_recent_activity_is_audit_log_only(db):
     ref = _ticket_ref(db, tid)
     # Generate one audit row by changing status.
     requests.post(f"{API}/admin/portal/support/{ref}/status",
-                  headers=_bearer(s), json={"status": "in_progress"},
+                  headers=_keyed(s), json={"status": "in_progress"},
                   timeout=10)
     try:
         r = requests.get(f"{API}/admin/portal/support/{ref}",

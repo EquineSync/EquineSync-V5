@@ -6,6 +6,7 @@ import { activeBarn, api } from "../lib/api";
 import { operationError, useOperationalContext } from "../hooks/useOperationalRecovery";
 import useRegisteredEditor from "../hooks/useRegisteredEditor";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
+import WithdrawAction from "./WithdrawAction";
 
 const SCHEMA = "ai-care-handoff:v1";
 const kindLabel = item => item.kind === "feed_completed" ? "Feeding reported complete" : item.kind === "observation" ? "Observation only" : "Separate care workflow required";
@@ -52,10 +53,10 @@ function Workspace({ job }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   if (scope.locked) return <p>Care review is locked. Reopen it in your current account.</p>;
-  return <section className="my-4 rounded-lg border border-equine-cloud bg-white p-3 text-equine-ink" aria-label="Review care items">
-    <h3 className="font-semibold">Record reported care</h3>
+  return <section className="my-4 rounded-lg border border-equine-cloud bg-equine-surface p-3 text-equine-ink" aria-label="Review care items">
+    <h3 className="font-semibold">Record Reported Care</h3>
     <p className="text-sm">Review each transcript passage and select its horse. A feeding report records feeding only; an observation never completes a task. Medication requires its separate qualified workflow.</p>
-    <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={load}>Review care items</button>
+    <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={load}>Review Care Items</button>
     {error && <p role="alert">{error}</p>}
     {view && !view.candidates?.length && <p>No care candidates were extracted. Use the horse’s Care Ledger to record care manually.</p>}
     {view?.candidates?.map(item => <Candidate key={item.candidate_id} jobId={job.id} item={item} horses={horses}
@@ -105,9 +106,9 @@ function ItemEditor({ jobId, item, horseId, onChangeHorse }) {
   return <div className="mt-2">
     <RecoveryStatus recovery={editor.recovery} />
     {editor.error && <p role="alert">{editor.error}</p>}
-    {editor.pending ? <button type="button" className="btn-secondary" disabled={editor.busy} onClick={editor.check}>Check saved care action</button> : <>
-      {!receipt && <button type="button" className="btn-secondary" disabled={reading || editor.disabled} onClick={review}>Review current care information</button>}
-      {onChangeHorse && !receipt && <button type="button" className="btn-secondary ml-2" disabled={editor.busy || reading} onClick={() => editor.guardLeave(onChangeHorse)}>Change horse</button>}
+    {editor.pending ? <div className="flex flex-wrap gap-2"><button type="button" className="btn-secondary" disabled={editor.busy} onClick={editor.check}>Check Saved Care Action</button><WithdrawAction editor={editor} /></div> : <>
+      {!receipt && <button type="button" className="btn-secondary" disabled={reading || editor.disabled} onClick={review}>Review Current Care Information</button>}
+      {onChangeHorse && !receipt && <button type="button" className="btn-secondary ml-2" disabled={editor.busy || reading} onClick={() => editor.guardLeave(onChangeHorse)}>Change Horse</button>}
     </>}
     {receipt && <p role="status">Care report recorded now; actual care time was not inferred. <Link to={`/horses/${encodeURIComponent(horseId)}?tab=care`}>Open the horse’s Care Ledger</Link></p>}
     {preview && !editor.pending && <div className="mt-3 space-y-2">
@@ -117,7 +118,7 @@ function ItemEditor({ jobId, item, horseId, onChangeHorse }) {
         <label className="flex items-start gap-2"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />I reviewed this exact passage, the selected horse and current instructions. Record this report now; the actual care time is unspecified. No medication administration or task completion.</label>
         <button type="button" className="btn-primary" disabled={!consent || editor.disabled || reading || form.reviewedOutputVersion !== preview.output_version || baseVersion !== preview.source_version}
           onClick={() => { setConsent(false); editor.execute("record", { expected_output_version: preview.output_version, confirm_exact_item: true }); }}>
-          {item.kind === "feed_completed" ? "Record this feeding" : "Record this observation"}
+          {item.kind === "feed_completed" ? "Record This Feeding" : "Record This Observation"}
         </button>
       </>}
     </div>}

@@ -51,6 +51,8 @@ before it is sent.
   - Pieces with one background are gated whole.
   - Some pieces can't be gated whole. For those, a logo-only copy in `gate/` shows the same logo, at
     the same place, on the background it sits on. This covers:
+    - the pull-up banner, whose QR code has its own white tile (the copy leaves the code out;
+      `scripts/tests/test_brand_qr.py` checks the code's colours on that tile);
     - the backdrop, whose pieces are cut at the edge;
     - the laptop sticker's round shape;
     - the full-page ad's footer;

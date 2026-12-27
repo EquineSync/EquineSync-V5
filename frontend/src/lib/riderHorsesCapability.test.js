@@ -32,9 +32,9 @@ test("a failed read shows no entry and is asked again", async () => {
   expect(await riderOwnsHorse("r1")).toBe(true);
 });
 
-test("a guardian's menu has My horses at the owner portal, and Billing stays", () => {
+test("a guardian's menu has My Horses at the owner portal, and Billing stays", () => {
   const list = items(GUARDIAN_NAVIGATION);
-  expect(list.find((i) => i.label === "My horses").to).toBe("/owner-portal");
+  expect(list.find((i) => i.label === "My Horses").to).toBe("/owner-portal");
   expect(list.find((i) => i.label === "Billing").to).toBe("/owner-portal");
 });
 

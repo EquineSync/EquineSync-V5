@@ -36,7 +36,7 @@ def test_sidebar_consumes_role_navigation_source_of_truth():
     sidebar = _read(SIDEBAR)
     navigation = _read(SIDEBAR_NAV)
 
-    assert 'import { useSidebarNavigation } from "./useSidebarNavigation"' in sidebar
+    assert 'import { ESTIMATE_REVIEWS_ITEM, useSidebarNavigation } from "./useSidebarNavigation"' in sidebar
     assert "const navigation = useSidebarNavigation(user, pathname)" in sidebar
     assert "<SidebarView navigation={navigation}" in sidebar
     assert 'import { getRoleNavigation } from "../lib/roleNavigation"' in navigation
@@ -70,8 +70,8 @@ def test_facility_admin_navigation_has_setup_and_business_tools():
         '"Riders"',
         '"Staff"',
         '"Billing"',
-        '"Documents"',
-        '"Reports"',
+        '"Forms & Signatures"',
+        '"Reports & Downloads"',
         '"Facility Settings"',
     ]:
         assert text in facility_admin
@@ -86,7 +86,7 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
     src = _read(ROLE_NAV)
     barn_owner = _section(src, "BARN_OWNER_NAVIGATION")
 
-    for text in ['"Setup"', '"Horses"', '"Owners"', '"Riders"', '"Tasks"', '"Messages"', '"Settings"']:
+    for text in ['"Setup"', '"Horses"', '"Owners"', '"Riders"', '"Today\'s Tasks"', '"Messages"', '"Settings"']:
         assert text in barn_owner
 
     # QR-001 now gives My Profile its own /profile destination in the shared
@@ -96,7 +96,7 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
 
     # Item2 exposes the already-authorized management Reports route. It does
     # not grant the barn owner platform-admin or other staff-only routes.
-    assert 'item("/reports", "Reports", "reports")' in barn_owner
+    assert 'item("/reports", "Reports & Downloads", "reports")' in barn_owner
     app = _read(FRONTEND / "App.js")
     assert '<Route path="/reports" element={permit(<Reports />, ROLE_GROUPS.admin)} />' in app
     permissions = _read(FRONTEND / "lib" / "permissions.js")
@@ -104,7 +104,7 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
 
     # FF-19-R009 (31 Oct): the arena schedule is the barn owner's own, like the facility board, so it is
     # linked here and its route admits barn owners (no dead link).
-    assert 'item("/arena-schedule", "Schedule", "calendar")' in barn_owner
+    assert 'item("/arena-schedule", "Barn Calendar", "calendar")' in barn_owner
     assert '<Route path="/arena-schedule" element={permit(<ArenaSchedule />, ROLE_GROUPS.arenaSchedule)} />' in app
     assert 'arenaSchedule: [...STAFF_ROLES, ...OWNER_ROLES, "barn_owner"]' in permissions
 
@@ -128,7 +128,7 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
 def test_a_barn_manager_can_reach_the_documents_the_backend_lets_them_manage():
     # FF-30-R012: the route and DOCUMENT_MANAGER_ROLES admit a manager, and only the menu was missing.
     src = _read(ROLE_NAV)
-    assert 'item("/forms-signatures", "Documents", "documents")' in _section(src, "MANAGER_NAVIGATION")
+    assert 'item("/forms-signatures", "Forms & Signatures", "documents")' in _section(src, "MANAGER_NAVIGATION")
     backend = (ROOT / "backend" / "routes" / "document_signatures.py").read_text(encoding="utf-8")
     assert "DOCUMENT_MANAGER_ROLES = barn_scope.BARN_MANAGEMENT_ROLES" in backend
     assert '<Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.documents)} />' in _read(FRONTEND / "App.js")
@@ -138,21 +138,21 @@ def test_a_barn_manager_can_reach_the_documents_the_backend_lets_them_manage():
 def test_a_barn_owner_runs_documents_too():
     # The V4 navigation kept this link from a barn owner beside /staff and /billing, with no decision behind it. A facility
     # owner is management (FD-2026-10-02-43), so they get the menu entry, the route and the backend's role list.
-    assert 'item("/forms-signatures", "Documents", "documents")' in _section(_read(ROLE_NAV), "BARN_OWNER_NAVIGATION")
+    assert 'item("/forms-signatures", "Forms & Signatures", "documents")' in _section(_read(ROLE_NAV), "BARN_OWNER_NAVIGATION")
 
 
 def test_trainer_navigation_avoids_admin_only_routes():
     src = _read(ROLE_NAV)
     trainer = _section(src, "TRAINER_NAVIGATION")
 
-    for text in ['"Tasks"', '"Horses"', '"Schedule"', '"Owner Requests"', '"Messages"', '"Settings"']:
+    for text in ['"Today\'s Tasks"', '"Horses"', '"Barn Calendar"', '"Pending Owner Updates"', '"Messages"', '"Settings"']:
         assert text in trainer
 
     # /advanced-reports now redirects to /reports, which is the barn-management
     # reports page (barn:manage); trainers cannot open it, so the trainer menu
     # carries no Reports item until a trainer reports surface exists.
     assert '"/advanced-reports"' not in trainer
-    assert '"Reports"' not in trainer
+    assert '"Reports & Downloads"' not in trainer
     forbidden = [
         '"/staff"',
         '"/reports"',
@@ -212,9 +212,9 @@ def test_owner_navigation_is_horse_first_with_current_purpose_paths():
 
     # A barn-affiliated owner sees the barn's "Billing" (invoices); a
     # standalone individual owner pays EquineSync directly, so their item is
-    # "Membership" at the subscription page (Phase 15.C).
+    # "My Membership" at the subscription page (Phase 15.C).
     assert '"Billing"' in owner
-    assert 'item("/billing/subscription", "Membership"' in individual_owner
+    assert 'item("/billing/subscription", "My Membership"' in individual_owner
     for section in [owner, individual_owner]:
         assert section.index('"My Horse"') < section.index('"Daily Care"')
         assert '"Requests"' in section

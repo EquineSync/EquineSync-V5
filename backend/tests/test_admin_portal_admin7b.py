@@ -249,7 +249,7 @@ def test_csv_export_invalid_type_rejected(db):
 
 
 def test_csv_export_scrubs_stripe_shaped_values(db):
-    """Plant a Stripe-shaped tier/status string on a subscription and
+    """Plant a Stripe-shaped plan/status string on a subscription and
     confirm it never reaches the CSV body."""
     s = _admin_session(db, "platform_admin")
     plant = f"sub_PLANT{uuid.uuid4().hex[:20]}"
@@ -257,7 +257,7 @@ def test_csv_export_scrubs_stripe_shaped_values(db):
         "id": f"adm7b_plant_{uuid.uuid4().hex[:10]}",
         "barn_id": f"adm7b_barn_{uuid.uuid4().hex[:6]}",
         "status": plant,
-        "tier": plant,
+        "plan_tier_code": plant,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "_adm7b_plant": True,
     })

@@ -243,7 +243,7 @@ def test_the_care_editor_opens_no_source_or_command_for_a_miss_the_delegator_doe
         assert refused.status_code == 403 and "Fenced" not in refused.text, refused.text
         base = _source(client, miss_id, "mgr_other").json()["source_version"]
         refused = _command(client, miss_id, "groom_d", f"miss-{miss_id}-1", base)
-        assert refused.status_code == 403 and refused.json()["detail"] == REFUSED, refused.text
+        assert refused.status_code == 403 and refused.json()["detail"] == {"code": "editor_command_rejected", "message": REFUSED}, refused.text
         assert not acknowledged(db, miss_id)
     assert _source(client, "miss_open", "groom_d").status_code == 200
 
@@ -303,8 +303,11 @@ def test_a_store_that_cannot_answer_refuses_the_route_and_the_editor_with_503_an
     async def unanswering(*args, **kwargs):
         raise RuntimeError("the store cannot answer")
     monkeypatch.setattr(delegation, "holds_for_horse", unanswering)
-    for refused in (ack(client, "miss_both", "groom_d"), _command(client, "miss_both", "groom_d", "miss-503", base)):
-        assert refused.status_code == 503 and refused.json()["detail"] == delegation.REACH_UNCHECKED_HORSES, refused.text
+    words = delegation.REACH_UNCHECKED_HORSES
+    for refused, detail in ((ack(client, "miss_both", "groom_d"), words),
+                            (_command(client, "miss_both", "groom_d", "miss-503", base),
+                             {"code": "editor_command_rejected", "message": words})):
+        assert refused.status_code == 503 and refused.json()["detail"] == detail, refused.text
     assert not acknowledged(db, "miss_both")
     assert db.registered_editor_command_receipts.count_documents({}) == 0   # the editor claimed nothing either
 

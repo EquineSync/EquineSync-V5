@@ -7,6 +7,7 @@ Pure-composition tests (no DB, no network). Verify:
   * subjects use the canonical "EquineSync" spelling
   * a leaked engine token ("Follow-up: vetfu-<uuid>") never reaches the owner
 """
+import re
 from datetime import datetime, timezone, timedelta
 
 from owner_digest import (
@@ -44,7 +45,7 @@ def _weekly_payload():
 
 def test_digest_html_has_brand_wordmark_tagline_and_no_old_name():
     html = render_digest_html(_digest_payload())
-    assert 'Equine</span><span class="sync">Sync' in html
+    assert re.search(r'Equine</span><span class="sync"[^>]*>Sync', html)
     assert "Every Horse. Every Task. In Sync." in html
     assert LILAC in html  # "Sync" rendered in Smoky Lilac
     assert "Equine-" not in html and "Equine Sync" not in html
@@ -55,7 +56,7 @@ def test_digest_html_has_brand_wordmark_tagline_and_no_old_name():
 
 def test_weekly_html_has_brand_and_preserves_sections():
     html = render_weekly_recap_html(_weekly_payload())
-    assert 'Equine</span><span class="sync">Sync' in html
+    assert re.search(r'Equine</span><span class="sync"[^>]*>Sync', html)
     assert "Every Horse. Every Task. In Sync." in html
     assert "Equine-" not in html and "Equine Sync" not in html
     assert "Weekly Recap" in html
@@ -82,7 +83,7 @@ def test_hosted_mark_only_when_base_url_present():
     assert "<img" not in without  # text wordmark only
 
     with_url = render_digest_html(_digest_payload(), app_base_url="https://app.example.com/")
-    assert 'src="https://app.example.com/icon-192.png"' in with_url
+    assert 'src="https://app.example.com/brand/email/signature-lockup-512.png"' in with_url
     assert 'alt="EquineSync"' in with_url
 
 

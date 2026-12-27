@@ -239,6 +239,32 @@ def test_pd3_remembered_device_never_substitutes_for_a_platform_role(client, iso
         or db.audit_log.count_documents({"action": "auth.login.mfa_device_ignored"}) >= 1
 
 
+@pytest.mark.parametrize("account_role,platform_role", [
+    ("horse_owner", None), ("barn_owner", None),
+    ("horse_owner", "super_admin"), ("horse_owner", "platform_admin"), ("horse_owner", "support_admin"),
+    ("horse_owner", "billing_admin"), ("horse_owner", "read_only_auditor"),
+])
+def test_pd3b_the_challenge_says_whether_this_account_can_be_remembered(client, isolated_app_database,
+                                                                       account_role, platform_role):
+    """The sign-in screen offered "Remember this device" to every account, though a platform role is never
+    remembered (pd3). The challenge now says which (can_remember_device), its other fields stay, and the answer
+    matches what mfa/verify does with remember_device=True."""
+    db = isolated_app_database
+    email, s = _signup(client, account_role)
+    if platform_role:
+        db.users.update_one({"id": s["user"]["id"]}, {"$set": {"platform_role": platform_role}})
+    secret, _, _ = _enrol(client, s["token"])
+    login = client.post("/api/auth/login", json={"email": email, "password": SECRET_PWD})
+    assert login.status_code == 200, login.text
+    challenge = login.json()
+    assert challenge["mfa_required"] is True and challenge["challenge"] and challenge["expires_in_seconds"] == 300
+    assert challenge["can_remember_device"] is (platform_role is None)
+    ok = client.post("/api/auth/mfa/verify", json={"challenge": challenge["challenge"], "code": mfa.totp_now(secret),
+                                                   "remember_device": True})
+    assert ok.status_code == 200, ok.text
+    assert ("device_token" in ok.json()) is challenge["can_remember_device"]
+
+
 def test_pd4_a_token_without_a_session_or_without_proof_is_refused(client, isolated_app_database):
     db = isolated_app_database
     email, secret, _, sess = _platform_account(client, db)
@@ -747,10 +773,7 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
     assert 'step_up_needed' in body and '_refuse("step_up_required"' in body
     # Every inventory route (canonical and apply-only) has exactly one handler,
     # and that handler calls enforce_step_up in code (not in a comment) before
-    # its first await, i.e. before any read or write it could perform. The seed
-    # route is the named exception: it resolves its optional credentials and
-    # audits the attempt first, and run_seed is its only effect.
-    first_effect_exempt = {"/api/seed": "resolves credentials and audits the attempt before the gate; run_seed is the only effect"}
+    # its first await, i.e. before any read or write it could perform.
     missing, late, ambiguous = [], [], []
     for method, path in sorted(ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS):
         if path in ps.STEP_UP_ALIASES:
@@ -767,7 +790,7 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
         at = gate.start()
         awaited = re.search(r"\bawait\b", body)
         first_await = awaited.start() if awaited else -1
-        if path not in first_effect_exempt and 0 <= first_await < at:
+        if 0 <= first_await < at:
             late.append(f"{method} {path} ({hits[0][0]}): an await precedes the step-up")
     assert not ambiguous, ambiguous
     assert not missing, missing
@@ -800,8 +823,13 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
         audit_policy._P01E_FAIL_CLOSED_ACTIONS | set(audit_policy._D08A_ACTION_SUBTYPE))
     import csv
     approved = ROOT / "docs" / "admin_portal" / "decisions" / "founder_decisions_2026-10-18" / "audit_route_classifications_approved.csv"
+    # Retired since the table was approved: no handler, so neither inventory lists it.
+    retired = {("POST", "/api/seed")}
+    assert not retired & (ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS | audit_policy.ALL_CLASSIFIED)
     with approved.open(encoding="utf-8-sig", newline="") as fh:
         for row in csv.DictReader(fh):
+            if (row["method"], row["path"]) in retired:
+                continue
             if row["approved_audit_class"] == "FAIL_CLOSED_ACTION" and "D03" in row["permission_gate_notes_for_matrix_reconciliation"]:
                 assert (row["method"], row["path"]) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08a {row['method']} {row['path']}"
     # The verdict-only platform branches are named, and their handlers enforce the verdict.
@@ -827,7 +855,6 @@ _INVENTORY_REQUESTS = {
     "/api/admin/weekly-recap/run-now": (None, {}),
     "/api/admin/billing/kyc/reminders/run": (None, {}),
     "/api/admin/provider-invoices/run": (None, {}),
-    "/api/admin/tenant-reset": (None, {"confirm": "RESET"}),
     "/api/admin/retention/legal-holds": (None, {"reference": "p01d-hold", "reason": "p01d reason", "scope": {"user_id": "u-p01d"}}),
     "/api/admin/retention/legal-holds/{hold_id}/lift": ("hold_p01d", {"note": "p01d"}),
     "/api/admin/portal/users/{user_id}/suspend": ("TARGET", {}),
@@ -848,6 +875,8 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/free-periods": (None, {"plan_tier_code": "starter_barn", "barn_id": "barn_p01d", "ends_at": "2027-03-01T17:00:00Z", "reason": "p01d free period reason"}),
     "/api/admin/billing/free-periods/{subscription_id}/end-date": ("comp_p01d", {"ends_at": "2027-03-01T17:00:00Z", "reason": "p01d end date reason"}),
     "/api/admin/billing/free-periods/{subscription_id}/end": ("comp_p01d", {"reason": "p01d end reason"}),
+    "/api/admin/billing/free-periods/set-up": (None, {"full_name": "P01D Facility", "email": "p01d@example.com", "kind": "facility", "plan_tier_code": "starter_barn", "ends_at": "2027-03-01T17:00:00Z", "reason": "p01d set-up reason"}),
+    "/api/admin/billing/free-periods/{subscription_id}/set-up-link": ("comp_p01d", {}),
     "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override": ("provider/TARGET", {"action": "hold", "reason": "p01d hold"}),
     "/api/admin/billing/resync": (None, {"kind": "subscription", "stripe_id": "sub_p01d"}),
     "/api/admin/billing/subscriptions/{subscription_id}/resync": ("sub_p01d", {}),
@@ -861,7 +890,6 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/barn-credit/applications/{entry_id}/give-back": ("bce_p01d", {"reason": "p01d give back", "evidence_reference": "p01d-ref"}),
     "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync": ("tpp_p01d", {}),
     "/api/admin/billing/payouts/backfill": (None, {"account_id": "acct_p01d_123456"}),
-    "/api/seed": (None, {"confirm": "SEED"}),
     # R-465-M01: the platform's messaging entry points outside /api/admin.
     "/api/notifications/sms/proof-send": (None, {"phone_number": "+18165550100"}),
     "/api/notifications/drain": (None, {}),
@@ -892,16 +920,16 @@ def _counts(db) -> dict:
 
 def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effects(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
-    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
     monkeypatch.setenv("PROVIDER_FEATURES", "credentials")  # the credential routes are 404 while it is off
+    monkeypatch.setenv("FINANCE_FEATURES", "free_period")  # so are the free-period routes: they check it first
     import notifications as notifications_module
 
-    async def _no_drain(_db):  # the fresh pass must not dispatch anything from this database
+    async def _no_drain(_db, _mailer=None):  # the fresh pass must not dispatch anything from this database
         return 0
     monkeypatch.setattr(notifications_module, "drain_once", _no_drain)
     email, secret, codes, sess = _platform_account(client, db, role="super_admin")
     me = db.users.find_one({"email": email})
-    db.users.update_one({"id": me["id"]}, {"$set": {"role": "admin"}})  # the seed route also wants the admin role
+    db.users.update_one({"id": me["id"]}, {"$set": {"role": "admin"}})  # the legacy routes also want the barn role admin
     target = _suspend_target(client, db)
     h = _bearer(sess["token"])
     bare = _bearer(create_token(me["id"], "admin", me.get("barn_id"), session_version=0))
@@ -1017,6 +1045,13 @@ def test_pd20_the_notifications_platform_branch_needs_the_verdict_and_no_provide
 # Codex R-465-M01: the notification entry points outside /api/admin need the
 # step-up, whichever path reaches the handler, with zero effects on refusal.
 
+def _the_apps_own_dispatcher() -> bool:
+    """True inside the session app's background dispatcher (the supervisor task core/lifespan.py starts), whose passes
+    run every POLL_INTERVAL_SECONDS whatever a test is doing. A stub of drain_once uses it to leave those passes out."""
+    task = asyncio.current_task()
+    return task is not None and "_notification_dispatcher_supervisor" in task.get_coro().__qualname__
+
+
 class _StubSms:
     calls = 0
 
@@ -1050,7 +1085,9 @@ def test_pd27_sms_proof_drain_and_the_sms_editor_alias_need_a_fresh_step_up(clie
         monkeypatch.setenv(key, "p01d-" + key.lower())
     drained = []
 
-    async def _drain(_db):
+    async def _drain(_db, _mailer=None):
+        if _the_apps_own_dispatcher():   # only the route's passes count here
+            return 0
         drained.append(1)
         return 0
     monkeypatch.setattr(notifications_module, "drain_once", _drain)
@@ -1093,6 +1130,54 @@ def test_pd27_sms_proof_drain_and_the_sms_editor_alias_need_a_fresh_step_up(clie
     # The verdict-only push proof to the caller's own device is still verdict-only (R-465-02 exception kept).
     assert ("POST", "/api/notifications/push-proof/send-me") in ps.VERDICT_ONLY_PLATFORM_BRANCHES
     assert not ps.requires_step_up("POST", "/api/notifications/push-proof/send-me")
+
+
+@pytest.mark.parametrize("switch,emails", [(None, True), ("0", True), ("true", False), ("Yes", False)])
+def test_the_manual_drain_emails_with_the_dispatchers_mail_handle_unless_notifications_are_off(
+        client, isolated_app_database, monkeypatch, switch, emails):
+    """POST /api/notifications/drain claims queued events as the background dispatcher does, and each event is
+    dispatched once. So the pass carries the dispatcher's mail handle: without it, every email it claims is recorded as
+    not configured and never sent. DISABLE_NOTIFICATIONS, read as core/lifespan.py reads it to start the dispatcher,
+    keeps email off on a service where it is set: the pass has no mail handle, and in-app delivery runs as before."""
+    import mailer as mailer_module
+    import notifications as notifications_module
+    if switch is None:
+        monkeypatch.delenv("DISABLE_NOTIFICATIONS", raising=False)
+    else:
+        monkeypatch.setenv("DISABLE_NOTIFICATIONS", switch)
+    db = isolated_app_database
+    tag = uuid.uuid4().hex[:8]
+    db.users.insert_one({"id": f"mgr_{tag}", "barn_id": f"barn_{tag}", "role": "barn_manager",
+                         "email": f"mgr_{tag}@example.test", "full_name": "Manager"})
+    handed = []
+
+    async def _email(_db, uid, ev, mailer, to_email=None):
+        handed.append((uid, ev["id"], mailer))
+        return notifications_module.EMAIL_ACCEPTED
+    monkeypatch.setattr(notifications_module, "_deliver_email", _email)
+    drain = notifications_module.drain_once
+
+    # The app's own background pass waits, so the route's pass takes the event. Both stubs go in before the event does.
+    async def _route_only(db_, mailer=None):
+        return 0 if _the_apps_own_dispatcher() else await drain(db_, mailer)
+    monkeypatch.setattr(notifications_module, "drain_once", _route_only)
+    event = {"id": f"ev_{tag}", "tenant_id": "default", "barn_id": f"barn_{tag}", "event_type": "task.skipped",
+             "category": "medication", "occurred_at": _iso(_now()),
+             "payload_snapshot": {"title": "Evening bute", "priority": "critical"}}
+    db.task_events.insert_one(dict(event))
+    email, secret, codes, sess = _platform_account(client, db, role="super_admin")
+    db.privileged_sessions.update_one({"sid": _sid(sess["token"])}, {"$set": {"step_up_at": _iso(_now())}})
+    r = client.post("/api/notifications/drain", headers=_bearer(sess["token"]), json={})
+    assert r.status_code == 200 and r.json()["drained"] >= 1, r.text
+    mine = [(uid, mailer) for uid, ev_id, mailer in handed if ev_id == event["id"]]
+    assert [uid for uid, _ in mine] == [f"mgr_{tag}"]
+    mailer = mine[0][1]
+    if emails:
+        assert mailer is not None and mailer["send"] is mailer_module.send and mailer["render"] is mailer_module.render
+    else:
+        assert mailer is None
+    stored = db.task_events.find_one({"id": event["id"]})
+    assert stored["dispatched_at"] and "inbox" in stored["dispatched_channels"]   # in-app delivery as before
 
 
 # ---------------------------------------------------------------------------

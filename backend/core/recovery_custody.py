@@ -10,8 +10,9 @@ from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from core.input_recovery import RecoveryStore, configuration, authorize, validate_subject_fields, _unwrap, fail
-from core.recovery_disposition import require_current_policy, _date
+from core.input_recovery import (RecoveryStore, configuration, authorize, validate_subject_fields, _unwrap, fail,
+                                 own_input)
+from core.recovery_disposition import require_current_policy, _date, lifecycle_metadata
 from core.retention import SOFT_DELETE_RECOVERY_DAYS
 from core.tenancy import resolve_barn_id
 
@@ -73,6 +74,9 @@ async def exportable_row(db, user, draft_id):
     key = _unwrap(row, keys)
     payload = store._decrypt_snapshot(row, key)
     await validate_subject_fields(db, user, row, payload)
+    # Add forms (the lead on #1700, 18 Dec 2026): once a reference a barn-wide draft names is lost, an export carries
+    # only its person's own fields (core/input_recovery.own_input).
+    payload = await own_input(db, user, row, payload)
     return row, key, payload, access or {}
 
 
@@ -120,13 +124,18 @@ async def restore_draft(db, user, draft_id, expected_revision):
         fail(409, 'recovery_restore_window_closed', 'This draft is not within the 30-day discarded-draft recovery window.')
     payload = store._decrypt_snapshot(row, _unwrap(row, keys))
     await validate_subject_fields(db, user, row, payload)
+    update = {'$set': {'state': 'active', 'restored_from_revision': expected_revision,
+                       'restored_at': datetime.now(timezone.utc).isoformat()}, '$inc': {'revision': 1}}
+    if 'held_save_cleared' in row:
+        # #1888 (the fresh review of 1b928830, finding 2): a held save cleared by core/input_recovery.held_save, restored,
+        # is the held save again: its command unresolved as its input says, and nothing on it says it was cleared.
+        update['$set']['lifecycle.unresolved_command'] = lifecycle_metadata(payload)['unresolved_command']
+        update['$unset'] = {'held_save_cleared': '', 'lifecycle.outcome': ''}
     try:
         result = await db.private_input_recovery.find_one_and_update(
             {'_id': row['_id'], 'state': 'discarded', 'revision': expected_revision,
              'retention_policy_id': row['retention_policy_id'], 'discarded_at': row['discarded_at']},
-            {'$set': {'state': 'active', 'restored_from_revision': expected_revision,
-                      'restored_at': datetime.now(timezone.utc).isoformat()}, '$inc': {'revision': 1}},
-            return_document=ReturnDocument.AFTER)
+            update, return_document=ReturnDocument.AFTER)
     except DuplicateKeyError:
         fail(409, 'recovery_active_copy_exists', 'Another active draft exists for this editor. Export and review the discarded copy; restoring it will not overwrite current work.')
     if result is None:

@@ -5,12 +5,12 @@ Built by `scripts/build_brand_marketing_tier2.py`. The founder asked for tier 2 
 
 **Every word drawn here comes from `../copy/tier-2-copy.md`, the copy the lead approved.**
 The builder keeps those strings in one `COPY` table, and the few it draws outside it (the tagline,
-the web address, the brand name, the QR placeholder) in `ALSO_DRAWN`.
+the web address, the brand name) in `ALSO_DRAWN`.
 `scripts/tests/test_brand_marketing_tier2.py` checks four things:
 - every one of those strings appears in the copy file word for word;
 - none uses a forbidden word or states a price;
 - every contact detail is a bracketed placeholder;
-- every QR target is a bracketed placeholder.
+- the QR code opens www.equine-sync.com (`scripts/tests/test_brand_qr.py` decodes every drawn code).
 
 This folder holds the SVG masters and one overview sheet per kind (`overview-*.png`). The
 post overview adds example words, which are not in the template files. The renders are kept
@@ -45,8 +45,8 @@ out of git, on the brand drive and in the founder's Desktop brand kit folder. Th
 - **Prices:** none, anywhere. The sell sheets, the deck and the proposal point to
   www.equine-sync.com/#pricing. The proposal has a slot for a list price copied from that
   page on its date.
-- **Placeholders:** contact details, QR targets and campaign addresses are bracketed until
-  the founder gives them. Quotes and statistics have templates, with no invented content.
+- **Placeholders:** contact details and campaign addresses are bracketed until the founder
+  gives them. The QR code opens www.equine-sync.com. Quotes and statistics have templates, with no invented content.
 - **Text contrast:** every text colour is checked against its background at 4.5:1 (130
   checks, lowest 4.90:1). Button labels are checked against the button.
 - **Print:** the sell sheets, flyer and poster run their navy band into a 0.125 in bleed, so a
@@ -94,7 +94,7 @@ out of git, on the brand drive and in the founder's Desktop brand kit folder. Th
 
 - **App-store screenshot frames.** Each caption needs a real screen from the staging sample
   barn behind it; a caption without one is dropped. The screens are captured separately.
-- **Business card text and QR targets:** still to come from the founder (tier 1).
+- **Business card text:** still to come from the founder (tier 1). The QR code is done.
 
 ## Rebuild
 

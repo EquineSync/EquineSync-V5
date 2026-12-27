@@ -247,7 +247,7 @@ async def status(db, barn_id: str) -> Dict[str, Any]:
     recipients = await current_recipients(db, barn_id, row.get("recipient_user_ids") or [])
     missing = []
     if row.get("need_help_enabled") and not recipients:
-        missing.append("Need help is on but none of its named recipients is a current admin, manager "
+        missing.append("Need Help is on but none of its named recipients is a current admin, manager "
                        "or trainer; requests reach nobody")
     elif row.get("need_help_enabled") and len(recipients) < len(row.get("recipient_user_ids") or []):
         missing.append("Some named recipients are no longer current and will not receive requests")
@@ -333,7 +333,7 @@ def _replay(existing: Dict[str, Any], fingerprint: str):
 
 def _off_response() -> HTTPException:
     return HTTPException(409, {"code": "need_help_off",
-                               "message": "Need help is off for this barn. Record the exception on the task "
+                               "message": "Need Help is off for this barn. Record the exception on the task "
                                           "and contact your manager directly, then record that contact."})
 
 
@@ -429,6 +429,9 @@ async def _notify(db, doc: Dict[str, Any], now: datetime) -> None:
     ts = now.isoformat()
     urgent = doc["urgency"] == "urgent"
     who = doc["requested_by"].get("name") or "A team member"
+    from core import phone_notifications   # call time: harnesses stub core modules
+    # Phone notifications PR 1: an urgent request is a safety push; the title's prefix is words, the row says it.
+    flagged = phone_notifications.flags(urgent=urgent)
     failed = False
     for recipient in doc["recipients"]:
         nid = notification_id(doc["id"], recipient["user_id"])
@@ -440,7 +443,7 @@ async def _notify(db, doc: Dict[str, Any], now: datetime) -> None:
                 "title": ("Urgent: " if urgent else "") + f"{who} asked for help",
                 "summary": doc["message"][:200], "task_id": doc["task_id"],
                 "subject_horse_ids": [doc["horse_id"]] if doc["horse_id"] else [],
-                "occurred_at": ts, "read_at": None, "created_at": ts,
+                "occurred_at": ts, "read_at": None, "created_at": ts, **flagged,
             })
         except DuplicateKeyError:  # this recipient was already told on an earlier attempt
             await _attempt(db, doc["id"], recipient["user_id"], ts, "already_written")

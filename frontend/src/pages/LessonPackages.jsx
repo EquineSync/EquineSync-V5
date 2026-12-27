@@ -8,7 +8,7 @@ import TrainerPackagesShop, { LESSON_PACKAGE_DESCRIPTION } from "../components/T
 export default function LessonPackages() {
   return (
     <div data-testid="lesson-packages-page">
-      <PageHeader eyebrow="Lessons" title="Lesson packages" subtitle={LESSON_PACKAGE_DESCRIPTION} />
+      <PageHeader eyebrow="Lessons" title="Lesson Packages" subtitle={LESSON_PACKAGE_DESCRIPTION} />
       <TrainerPackagesShop showDescription={false} />
     </div>
   );

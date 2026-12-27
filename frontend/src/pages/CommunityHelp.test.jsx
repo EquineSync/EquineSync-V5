@@ -7,7 +7,7 @@ import React from "react";
 const mockCareExecute = jest.fn();
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
   disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
-  guardLeave: action => action(), execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+  guardLeave: action => action(), refreshSource: async () => true, setError: () => {}, execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
 }) }));
 beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
 
@@ -112,4 +112,40 @@ test("with community_help_v2 a report says when it was done, and the member has 
   const helped = await screen.findByTestId("community-help-view-helped");
   expect(helped).toHaveTextContent("Evening hay");
   expect(helped).not.toHaveTextContent("Water");
+});
+
+// B24/B26 re-check, 9 Dec 2026: "the member sees this note" is what the reviewer is told, and only the bell showed it.
+const decided = [
+  { id: "r1", task_id: "t-8", task_title: "Evening hay", status: "rejected", reviewed_by_name: "Sam Reed", review_note: "The far paddock still has no hay." },
+  { id: "r2", task_id: "t-9", task_title: "Water", status: "pending_community_review", review_note: null,
+    appeal: { reason: "I filled both", previous_decision: "rejected", previous_note: "One trough was empty." } },
+  { id: "r3", task_id: "t-7", task_title: "Mucking", status: "approved", review_note: "Recorded for the barn's file." },
+];
+const asMember = (more, v2 = false) => {
+  useAuth.mockReturnValue({ user: { id: "owner-1", role: "horse_owner", barn_id: "barn-1" } });
+  api.get.mockImplementation((url) => Promise.resolve({ data:
+    url === "/community-help/settings" ? settings : url === "/community-help/board" ? { ...board, ...more }
+    : url === "/community-help/capabilities" ? { v2, unavailable: {} } : [] }));
+  render(<MemoryRouter initialEntries={[v2 ? "/community-help?view=mine" : "/community-help"]}><CommunityHelp /></MemoryRouter>);
+};
+
+test.each([["My activity", false, "community-help-my-activity"], ["My reports", true, "community-help-view-mine"]])(
+  "%s shows the member why a report was not approved, and nothing of an approval's note", async (_name, v2, place) => {
+    asMember({ my_reports: decided }, v2);
+    const list = await screen.findByTestId(place);
+    expect(screen.getByTestId("community-help-why-r1")).toHaveTextContent("Not approved by Sam Reed: “The far paddock still has no hay.”");
+    expect(screen.getByTestId("community-help-why-r2")).toHaveTextContent("First decision, not approved: “One trough was empty.”");
+    // Nobody tells the reviewer that the member reads an approval's note.
+    expect(list).toHaveTextContent("Mucking");
+    expect(list).not.toHaveTextContent("Recorded for the barn's file.");
+  });
+
+test("a waiting report is called yours only when it is", async () => {
+  const waiting = (id) => ({ ...board.tasks[0], id, title: `Feed ${id}`, community_review_state: "pending" });
+  asMember({ tasks: [waiting("t-1"), waiting("t-2")], report_task_ids: ["t-1", "t-2"], my_pending_task_ids: ["t-1"] });
+  expect(await screen.findByTestId("community-help-task-t-1")).toHaveTextContent("Your report is waiting for a trainer or barn manager.");
+  const other = screen.getByTestId("community-help-task-t-2");
+  expect(other).not.toHaveTextContent("Your report");
+  expect(other).toHaveTextContent("A report on this task is already waiting for a trainer or barn manager.");
+  expect(other).toHaveTextContent("It is not on the official record until they approve it.");
 });

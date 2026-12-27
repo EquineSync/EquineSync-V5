@@ -110,8 +110,9 @@ ACTIONS: Tuple[Action, ...] = (
     # ---------------- FF-08 care plans and instructions ----------------
     Action("care_plan_change", "FF-08", ("FF-08-R002", "FF-08-R003"), "Record a care plan change", CURRENT,
            _r("POST /api/horse-ledger/{horse_id}/care-plan-changes",
-              "POST /api/editor-commands/care_editor_plan_change/save"),
-           "horse_ledger._require_profile_writer: admin or barn_manager, horse in the barn; with FACILITY_FEATURES=turnout_plans, core.care_plan_authority (turnout_plans authority) may change only the turnout group and turnout location (FF-08-R002, QR-094 of 7 Oct 2026)",
+              "POST /api/editor-commands/care_editor_plan_change/save",
+              "POST /api/horse-ledger/{horse_id}/care-plan-changes/owner-preview"),
+           "horse_ledger._require_profile_writer: admin or barn_manager, horse in the barn; with FACILITY_FEATURES=turnout_plans, core.care_plan_authority (turnout_plans authority) may change only the turnout group and turnout location (FF-08-R002, QR-094 of 7 Oct 2026); telling the owner (FF-11-R005) needs the owner preview's copy, version and readers, unchanged, and only a full writer may (the owner preview writes nothing and refuses a plan-only writer)",
            ("care_plan_changes", "horse_care_profiles", "owner_updates", "horse_ledger_audit")),
     Action("care_profile_edit", "FF-08", ("FF-08-R001", "FF-08-R002"), "Edit the horse care profile", CURRENT,
            _r("PATCH /api/horse-ledger/{horse_id}/care-profile",
@@ -147,19 +148,26 @@ ACTIONS: Tuple[Action, ...] = (
            ("ai_draft_jobs", "ai_draft_sources")),
     Action("versioned_hay_instruction", "FF-08", ("FF-08-R001", "FF-08-R003", "FF-08-R010"),
            "Assign a versioned hay instruction", HELD,
-           reason="Not active here. It turns on only when its switch is on and every readiness contract "
+           reason="New versioned hay instructions are closed until one can also be changed, ended and planned "
+                  "past 14 days. After that it turns on only when its switch is on and every readiness contract "
                   "holds (GET /api/care/w1/readiness lists each one). Plan changes and the meal schedule keep "
                   "working.",
            prerequisites=("identity_care_authority", "native_transaction_readiness", "environment_switch"),
            switch="core.care_w1_activation",
            switched_routes=_r("POST /api/editor-commands/care_hay_assignment/assign",
                               "GET /api/editor-commands/care_hay_assignment/assign/{request_id}",
+                              "GET /api/care/w1/horses/{horse_id}/instructions",
+                              "GET /api/care/w1/horses/{horse_id}/instructions/{meal_id}/preview",
                               "GET /api/care/w1/readiness"),
            switched_authority="assign: barn_scope.require_barn_lead before the claim, then Identity's A1 policy "
-                              "in the transaction; receipt: Identity's R1 policy; readiness: barn management",
+                              "in the transaction; receipt: Identity's R1 policy, and only its sender settles "
+                              "a save that wrote nothing; instructions and preview: "
+                              "barn_scope.require_barn_lead and the horse read filter; readiness: platform roles "
+                              "on a privileged session",
            switched_writers=("registered_editor_command_receipts", "care_instruction_bindings",
                              "care_instruction_versions", "care_instruction_selections", "task_templates", "tasks",
-                             "task_events", "care_assignment_proofs", "audit_log"),
+                             "task_events", "care_assignment_proofs", "audit_log", "notifications",
+                             "care_hay_owner_notices"),
            on_note="Test horses only: nothing revises or retires an assignment yet, so it holds moves, "
                    "ownership transfers and meal retirement for that horse and barn, and it plans at most 14 "
                    "days without extension."),
@@ -264,7 +272,7 @@ ACTIONS: Tuple[Action, ...] = (
     Action("staff_need_help", "FF-09", ("FF-09-R006",),
            "Ask for help with a care task, or record a direct contact", HELD,
            reason="Off here. Record the exception on the task and contact your manager directly. Where it is "
-                  "on, each barn still keeps Need help off until a barn manager turns it on.",
+                  "on, each barn still keeps Need Help off until a barn manager turns it on.",
            prerequisites=("environment_switch",), switch="core.care_help",
            switched_routes=_r("GET /api/care-help/settings", "PUT /api/care-help/settings",
                               "POST /api/care-help/requests", "GET /api/care-help/requests",
@@ -277,7 +285,7 @@ ACTIONS: Tuple[Action, ...] = (
                               "only; close: the person who asked, the person who took it, or "
                               "barn_scope.is_barn_management; providers refused",
            switched_writers=("care_help_settings", "care_help_requests", "care_direct_contacts", "notifications"),
-           on_note="Each barn keeps Need help off until a barn manager turns it on and names its recipients. "
+           on_note="Each barn keeps Need Help off until a barn manager turns it on and names its recipients. "
                    "Delivery attempts, acknowledgment, responsibility and closure are kept as separate facts "
                    "(FF-41-R003); an urgent request nobody has taken lists who to call."),
     Action("legacy_detailed_checklists", "FF-09", ("FF-09-R011",),
@@ -321,8 +329,11 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/service-requests/{sr_id}/decline",
               "POST /api/editor-commands/service_request_editor/create",
               "POST /api/editor-commands/service_request_editor/create_owner_request"),
-           "request: barn staff, or the horse's owner, guardian, lessee or rider; decide: "
-           "require_capability('service_request:approve')",
+           "request: barn staff, or the horse's owner, guardian, lessee or rider; decide: each action's own "
+           "capability (service_request:approve or :decline), the decision editor too; with "
+           "IDENTITY_FEATURES=delegated_reach, for the request's horse (service_request_fence.require_decision_reach: "
+           "by role, from a delegator who holds it for the horse now, or as its owner), the same for an arena "
+           "decision's notice",
            ("service_requests",)),
     Action("provider_care_schedule", "FF-10", ("FF-10-R006",), "Provider care schedules", CURRENT,
            _r("POST /api/service-provider/care-schedules",
@@ -413,7 +424,7 @@ ACTIONS: Tuple[Action, ...] = (
                    "version accepted; it never changes the document's status, and decline and revoke work as before. "
                    "Accepting means the document was received and its dates are recorded, not a clinical conclusion. "
                    "Documents uploaded before the switch read \"not reviewed\" and are not queued."),
-    Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's emergency vet authorization",
+    Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's Authorization Record",
            CURRENT,
            _r("POST /api/editor-commands/care_editor_emergency/save"),
            "safeguarding: the horse's owner only", ("horses",)),

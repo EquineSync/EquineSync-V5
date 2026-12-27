@@ -31,13 +31,18 @@ export default function OwnerAccountLink({ ownerId }) {
       ? "The invitation was made, but we couldn't confirm the email went. Ask the owner whether it arrived before sending a new one."
       : "The invitation was made, but the email didn't send. Send a new invitation to try again.");
   return (
-    <div className="mt-3 pt-3 border-t border-equine-hairline text-[12.5px] space-y-1" data-testid={`owner-account-${ownerId}`}>
+    <div className="mt-3 pt-3 border-t border-equine-hairline text-sm space-y-1" data-testid={`owner-account-${ownerId}`}>
       {link.linked_user_id
         ? <p data-testid={`owner-account-linked-${ownerId}`}>Linked to {link.linked_name || "an EquineSync account"}{link.linked_email ? ` (${link.linked_email})` : ""}{link.linked_at ? ` since ${fmtDate(link.linked_at)}` : ""}. They decide as this horse's owner.</p>
         : elsewhere
           ? <p className="text-equine-inkMuted" data-testid={`owner-account-elsewhere-${ownerId}`}>Linked to an EquineSync account another way, not by invitation. That link can't be changed here.</p>
         : link.invitation
-          ? <p className="text-equine-inkMuted" data-testid={`owner-account-invited-${ownerId}`}>Invitation sent to {link.invitation.email}; it expires {fmtDate(link.invitation.expires_at)}.</p>
+          ? <p className="text-equine-inkMuted" data-testid={`owner-account-invited-${ownerId}`}>Invitation sent to {link.invitation.email}; {link.invitation.awaiting_guardian === true
+            // Founder, 24 Dec 2026 (guardian_first_joins): the owner is a minor whose accept waits for a parent or guardian.
+            ? <span data-testid={`owner-account-awaiting-guardian-${ownerId}`}>it's waiting for the owner's parent or guardian to agree. It expires {fmtDate(link.invitation.expires_at)}.</span>
+            : <>it expires {fmtDate(link.invitation.expires_at)}.</>}</p>
+          : link.invitation_declined_at
+            ? <p className="text-equine-inkMuted" data-testid={`owner-account-declined-${ownerId}`}>Not linked to an EquineSync account. The last invitation was declined on {fmtDate(link.invitation_declined_at)}.</p>
           : <p className="text-equine-inkMuted">Not linked to an EquineSync account.</p>}
       <div className="flex gap-2 flex-wrap">
         {elsewhere ? null : link.linked_user_id

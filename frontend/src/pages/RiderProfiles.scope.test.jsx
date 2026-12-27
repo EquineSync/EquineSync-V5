@@ -29,7 +29,7 @@ test.each([
     if (["trainer", "admin", "barn_manager", "barn_owner"].includes(role)) await waitFor(() => expect(api.get).toHaveBeenCalledWith("/practice/available"));
     await act(async () => {});
     for (const button of screen.queryAllByRole("button", { expanded: false })) fireEvent.click(button);
-    const link = screen.queryByRole("link", { name: "Rider profiles" });
+    const link = screen.queryByRole("link", { name: "Rider Profiles" });
     if (offered) expect(link?.getAttribute("href")).toBe("/rider-profiles");
     else expect(link).not.toBeInTheDocument();
   });
@@ -55,7 +55,7 @@ test("FF-16-R001 a platform administrator outside a barn has no rider entry or p
   api.get.mockResolvedValue({ data: { available: true } });
   render(<MemoryRouter><Sidebar /><RiderProfiles /></MemoryRouter>);
   await act(async () => {});
-  expect(screen.queryByRole("link", { name: "Rider profiles" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Rider Profiles" })).toBeNull();
   expect(api.get.mock.calls.some(([url]) => url === "/riders" || url === "/practice/available")).toBe(false);
 });
 

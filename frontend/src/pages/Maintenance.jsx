@@ -115,16 +115,16 @@ function MaintenanceWork({ caps }) {
       <PageHeader eyebrow="Facility" title="Maintenance"
         subtitle={caps.can_work ? "Report a problem, and work the list of what needs fixing." : "Report a problem and follow what happens to your reports."} />
       {caps.can_report && <ReportForm caps={caps} preset={preset} onReported={load} />}
-      <section aria-label={caps.can_work ? "Work list" : "My reports"} className="space-y-3">
+      <section aria-label={caps.can_work ? "Work List" : "My Reports"} className="space-y-3">
         <div className="flex items-center gap-3">
-          <h2 className="font-display text-2xl text-equine-ivory">{caps.can_work ? "Work list" : "My reports"}</h2>
-          <label className="text-[13px] text-equine-inkMuted">Show
+          <h2 className="font-display text-2xl text-equine-ink">{caps.can_work ? "Work List" : "My Reports"}</h2>
+          <label className="text-sm text-equine-inkMuted">Show
             <select value={scope} onChange={(e) => setScope(e.target.value)} className="ml-2">
               <option value="open">Open</option><option value="closed">Resolved and closed</option><option value="all">All</option>
             </select>
           </label>
         </div>
-        {error && <p role="alert" className="text-sm text-equine-critical">{error}</p>}
+        {error && <p role="alert" className="text-sm text-equine-clay">{error}</p>}
         {list && caps.can_work && list.unassigned > 0 && (
           <p className="text-sm" data-testid="unassigned-summary">
             {list.unassigned} open issue{list.unassigned === 1 ? "" : "s"} unassigned: no responsible team is set up for {list.unassigned === 1 ? "its" : "their"} target.
@@ -152,11 +152,11 @@ function IssueRow({ issue, from }) {
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="font-semibold truncate">{issue.target?.label}</div>
-            <div className="text-[13px] text-equine-inkMuted truncate">{issue.description}</div>
+            <div className="text-sm text-equine-inkMuted truncate">{issue.description}</div>
           </div>
           <StatusPill tone={STATUS_TONE[issue.status]}>{STATUS_LABEL[issue.status]}</StatusPill>
         </div>
-        <div className="mt-2 flex flex-wrap gap-2 text-[12px]">
+        <div className="mt-2 flex flex-wrap gap-2 text-sm">
           {issue.setup_needed && <span data-testid="unassigned">Unassigned: no responsible team</span>}
           {issue.team && <span>Team: {issue.team.name}</span>}
           {issue.potential_hazard && <span>Possible hazard reported</span>}
@@ -172,8 +172,8 @@ function IssueRow({ issue, from }) {
 
 function Unavailable({ caps }) {
   return (
-    <section aria-label="Not available yet" className="text-[13px] text-equine-inkMuted">
-      <h2 className="font-semibold">Not available yet</h2>
+    <section aria-label="Not Available Yet" className="text-sm text-equine-inkMuted">
+      <h2 className="font-semibold">Not Available Yet</h2>
       <ul className="list-disc ml-5">{Object.entries(caps.unavailable || {}).map(([key, text]) => <li key={key}>{text}</li>)}</ul>
     </section>
   );
@@ -242,12 +242,12 @@ export function ReportForm({ caps, preset, onReported }) {
 
   const options = form.kind === "place" ? null : (targets?.[form.kind] || (preset?.kind === form.kind ? [preset] : []));
   return (
-    <form onSubmit={submit} aria-label="Report a problem" className="space-y-2 border rounded p-4">
-      <h2 className="font-display text-2xl text-equine-ivory">Report a problem</h2>
+    <form onSubmit={submit} aria-label="Report a Problem" className="space-y-2 border rounded p-4">
+      <h2 className="font-display text-2xl text-equine-ink">Report a Problem</h2>
       {offerPreset && (
         <p role="status" data-testid="draft-kept">
           Your unsent report is still here.
-          <button type="button" onClick={() => { setForm(emptyReport(preset)); setOfferPreset(false); }}>Discard it and report {preset.label || "this item"}</button>
+          <button type="button" onClick={() => { setForm(emptyReport(preset)); setOfferPreset(false); }}>Discard It and Report {preset.label || "This Item"}</button>
         </p>
       )}
       <label className="block">What is the problem with
@@ -279,13 +279,13 @@ export function ReportForm({ caps, preset, onReported }) {
           </label>
           {form.utility_kind && (
             <>
-              <p className="text-[12px] text-equine-inkMuted">The barn's facility contacts are told at once. If horses or people are at risk, also reach a manager in person or by phone now.</p>
+              <p className="text-sm text-equine-inkMuted">The barn's facility contacts are told at once. If horses or people are at risk, also reach a manager in person or by phone now.</p>
               <label className="block">What did you do about it?<textarea value={form.action_taken || ""} onChange={set("action_taken")} maxLength={1000} rows={2} data-testid="report-action-taken" /></label>
               <label className="block">Services affected (comma-separated)<input value={form.affected_services || ""} onChange={set("affected_services")} maxLength={600} data-testid="report-affected-services" /></label>
               {horses.length > 0 && (
-                <fieldset data-testid="report-affected-horses"><legend className="text-[13px]">Horses affected</legend>
+                <fieldset data-testid="report-affected-horses"><legend className="text-sm">Horses affected</legend>
                   {horses.map((horse) => (
-                    <label key={horse.id} className="mr-3 text-[13px]"><input type="checkbox" checked={(form.affected_horse_ids || []).includes(horse.id)}
+                    <label key={horse.id} className="mr-3 text-sm"><input type="checkbox" checked={(form.affected_horse_ids || []).includes(horse.id)}
                       onChange={(e) => setForm((f) => ({ ...f, affected_horse_ids: e.target.checked ? [...(f.affected_horse_ids || []), horse.id]
                         : (f.affected_horse_ids || []).filter((x) => x !== horse.id) }))} /> {horse.name}</label>
                   ))}
@@ -295,8 +295,8 @@ export function ReportForm({ caps, preset, onReported }) {
           )}
         </>
       )}
-      <p className="text-[12px] text-equine-inkMuted">{caps.unavailable?.photos}</p>
-      <button type="submit" className="btn-primary" disabled={busy}>{busy ? "Sending…" : "Send report"}</button>
+      <p className="text-sm text-equine-inkMuted">{caps.unavailable?.photos}</p>
+      <button type="submit" className="btn-primary" disabled={busy}>{busy ? "Sending…" : "Send Report"}</button>
       {outcome?.kind === "reported" && (
         <p role="status" data-testid="report-receipt">
           Reported. Reference {outcome.receipt.issue_id}, entered {fmtDate(outcome.receipt.entered_at)}.
@@ -337,10 +337,10 @@ function FacilityContacts() {
   };
   const who = (c) => (c ? `${c.name}${c.source === "default" ? " (default)" : ""}` : "nobody");
   return (
-    <section aria-label="Facility contacts" className="space-y-2" data-testid="facility-contacts">
-      <h2 className="font-display text-2xl text-equine-ivory">Facility contacts</h2>
+    <section aria-label="Facility Contacts" className="space-y-2" data-testid="facility-contacts">
+      <h2 className="font-display text-2xl text-equine-ink">Facility Contacts</h2>
       {error && <p role="alert">{error}</p>}
-      <p className="text-[13px]">A utility failure tells both at once, in the app: primary {who(data?.primary)}, backup {who(data?.backup)}.
+      <p className="text-sm">A utility failure tells both at once, in the app: primary {who(data?.primary)}, backup {who(data?.backup)}.
         {data?.primary_named_not_current ? ` ${data.primary_named_not_current} is no longer here; the default stands in.` : ""}
         {data?.backup_named_not_current ? ` ${data.backup_named_not_current} is no longer here; the default stands in.` : ""}
         {" "}No outside calls are made.</p>
@@ -357,7 +357,7 @@ function FacilityContacts() {
             {people.filter((p) => p.id !== pick.primary_user_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </label>
-        <button type="submit" className="btn-secondary">Save contacts</button>
+        <button type="submit" className="btn-secondary">Save Contacts</button>
       </form>
     </section>
   );
@@ -384,7 +384,7 @@ function Teams() {
   };
   return (
     <section aria-label="Teams" className="space-y-2">
-      <h2 className="font-display text-2xl text-equine-ivory">Teams</h2>
+      <h2 className="font-display text-2xl text-equine-ink">Teams</h2>
       {error && <p role="alert">{error}</p>}
       <ul>{(data?.teams || []).map((t) => <li key={t.id}>{t.name}{t.archived ? " (archived)" : ""}: {t.members.map((m) => m.name).join(", ") || "no members"}</li>)}</ul>
       <label className="block">Team for anything without its own team
@@ -401,7 +401,7 @@ function Teams() {
               onChange={(e) => setMembers((all) => (e.target.checked ? [...all, p.id] : all.filter((x) => x !== p.id)))} /> {p.name}</label>
           ))}
         </fieldset>
-        <button type="submit">Add team</button>
+        <button type="submit">Add Team</button>
       </form>
     </section>
   );
@@ -431,14 +431,14 @@ function Visits({ openIssues }) {
     } catch (err) { setMessage(errorText(err, "The visit was not updated.")); }
   };
   return (
-    <section aria-label="Work visits" className="space-y-2">
-      <h2 className="font-display text-2xl text-equine-ivory">Work visits</h2>
-      <p className="text-[13px] text-equine-inkMuted">A visit groups open issues with a time, materials and an access plan. Finishing a visit resolves nothing: each issue is resolved on its own.</p>
+    <section aria-label="Work Visits" className="space-y-2">
+      <h2 className="font-display text-2xl text-equine-ink">Work Visits</h2>
+      <p className="text-sm text-equine-inkMuted">A visit groups open issues with a time, materials and an access plan. Finishing a visit resolves nothing: each issue is resolved on its own.</p>
       {message && <p role="status">{message}</p>}
       <ul>{visits.map((v) => (
         <li key={v.id}>{v.title}, {fmtDate(v.scheduled_for)}: {v.issue_ids.length} issue{v.issue_ids.length === 1 ? "" : "s"}, {v.status}
-          {v.status === "planned" && <><button type="button" onClick={() => complete(v, "done")}>Mark visit done</button>
-            <button type="button" onClick={() => complete(v, "cancelled")}>Cancel visit</button></>}
+          {v.status === "planned" && <><button type="button" onClick={() => complete(v, "done")}>Mark Visit Done</button>
+            <button type="button" onClick={() => complete(v, "cancelled")}>Cancel Visit</button></>}
         </li>))}
       </ul>
       {openIssues.length > 0 && (
@@ -453,7 +453,7 @@ function Visits({ openIssues }) {
                 onChange={(e) => setForm((f) => ({ ...f, issue_ids: e.target.checked ? [...f.issue_ids, i.id] : f.issue_ids.filter((x) => x !== i.id) }))} /> {i.target?.label}: {i.description}</label>
             ))}
           </fieldset>
-          <button type="submit">Plan visit</button>
+          <button type="submit">Plan Visit</button>
         </form>
       )}
     </section>
@@ -503,12 +503,12 @@ export function MaintenanceIssueDetail() {
   }
   // FF-01-R010: a failed read offers a retry; the retry is the same read, never a write.
   if (state === "error") return <div>{header}<p role="alert">Could not load this issue.</p>
-    <button type="button" className="btn-secondary min-h-[44px]" onClick={() => { setState("loading"); load(); }} data-testid="issue-retry">Try again</button></div>;
+    <button type="button" className="btn-secondary min-h-[44px]" onClick={() => { setState("loading"); load(); }} data-testid="issue-retry">Try Again</button></div>;
   if (!issue) return <div>{header}<p>Loading…</p></div>;
   return (
     <div className="space-y-5" data-testid="maintenance-issue-detail">
       <PageHeader eyebrow="Maintenance" title={issue.target?.label} subtitle={issue.description} />
-      <div className="flex flex-wrap gap-3 text-[13px]">
+      <div className="flex flex-wrap gap-3 text-sm">
         <StatusPill tone={STATUS_TONE[issue.status]}>{STATUS_LABEL[issue.status]}</StatusPill>
         <span>{issue.team ? `Team: ${issue.team.name}` : "Unassigned: no responsible team"}</span>
         {issue.assignee && <span>Assigned to {issue.assignee.name}</span>}
@@ -527,7 +527,7 @@ export function MaintenanceIssueDetail() {
       {issue.resolution && (
         <Card hover={false}><h2 className="font-semibold">Resolution</h2>
           <p>{issue.resolution.resolution}</p>
-          <p className="text-[13px]">Work: {issue.resolution.work_performed}. By {issue.resolution.performer?.name}, {fmtDate(issue.resolution.performed_at)}.</p>
+          <p className="text-sm">Work: {issue.resolution.work_performed}. By {issue.resolution.performer?.name}, {fmtDate(issue.resolution.performed_at)}.</p>
         </Card>
       )}
       {issue.disposition && <p>Closed as {issue.disposition.kind}: {issue.disposition.reason}</p>}
@@ -557,7 +557,7 @@ function InformationRequests({ issue, act }) {
           {q.answer ? <p>Answer: {q.answer}</p> : issue.open && (
             <form onSubmit={async (e) => { e.preventDefault(); if (await act("answer_information", { question_id: q.id, answer: answers[q.id] || "" })) setAnswers((a) => ({ ...a, [q.id]: "" })); }}>
               <label>Your answer<input value={answers[q.id] || ""} onChange={(e) => setAnswers((a) => ({ ...a, [q.id]: e.target.value }))} maxLength={2000} required /></label>
-              <button type="submit">Send answer</button>
+              <button type="submit">Send Answer</button>
             </form>
           )}
         </div>
@@ -588,12 +588,12 @@ function AmendResolution({ resolution, act }) {
       if (form.resolution !== resolution.resolution) fields.resolution = form.resolution;
       if (await act("amend_resolution", fields)) setForm((f) => ({ ...f, reason: "" }));
     }}>
-      <h3 className="font-semibold">Amend the resolution</h3>
+      <h3 className="font-semibold">Amend the Resolution</h3>
       <label className="block">Work performed<textarea value={form.work_performed} onChange={set("work_performed")} required maxLength={2000} /></label>
       <label className="block">Resolution<textarea value={form.resolution} onChange={set("resolution")} required maxLength={2000} /></label>
       <label className="block">Why it is being amended<input value={form.reason} onChange={set("reason")} required maxLength={1000} /></label>
-      <button type="submit" disabled={!changed}>Save amendment</button>
-      <p className="text-[12px]">The original resolution is kept in the record.</p>
+      <button type="submit" disabled={!changed}>Save Amendment</button>
+      <p className="text-sm">The original resolution is kept in the record.</p>
     </form>
   );
 }
@@ -615,8 +615,8 @@ function WorkActions({ issue, caps, act }) {
   const open = issue.open;
   const can = (status) => status.includes(issue.status);
   return (
-    <section aria-label="Work on this issue" className="space-y-3">
-      <h2 className="font-semibold">Work on this issue</h2>
+    <section aria-label="Work on This Issue" className="space-y-3">
+      <h2 className="font-semibold">Work on This Issue</h2>
       {open && (
         <label className="block">Assign to
           <select value={issue.assignee?.user_id || ""} onChange={(e) => act("assign", { assignee_id: e.target.value || null })} aria-label="Assign to">
@@ -626,40 +626,40 @@ function WorkActions({ issue, caps, act }) {
         </label>
       )}
       <div className="flex flex-wrap gap-2">
-        {can(["reported", "assigned"]) && <button type="button" onClick={() => act("start", {})}>Start work</button>}
-        {can(["in_progress"]) && <TextAction label="Awaiting parts" field="note" required={false} onSend={(f) => act("await_parts", f)} />}
-        {can(["awaiting_parts"]) && <button type="button" onClick={() => act("resume", {})}>Parts arrived, resume</button>}
+        {can(["reported", "assigned"]) && <button type="button" onClick={() => act("start", {})}>Start Work</button>}
+        {can(["in_progress"]) && <TextAction label="Awaiting Parts" field="note" required={false} onSend={(f) => act("await_parts", f)} />}
+        {can(["awaiting_parts"]) && <button type="button" onClick={() => act("resume", {})}>Parts Arrived, Resume</button>}
       </div>
-      {open && <TextAction label="Ask the reporter" field="question" onSend={(f) => act("request_information", f)} />}
+      {open && <TextAction label="Ask the Reporter" field="question" onSend={(f) => act("request_information", f)} />}
       <form onSubmit={async (e) => { e.preventDefault(); if (await act("note", note)) setNote({ text: "", visibility: note.visibility }); }} className="space-y-1">
         <label className="block">Note<input value={note.text} onChange={(e) => setNote((n) => ({ ...n, text: e.target.value }))} maxLength={2000} required /></label>
         <label><input type="checkbox" checked={note.visibility === "reporter"} onChange={(e) => setNote((n) => ({ ...n, visibility: e.target.checked ? "reporter" : "internal" }))} /> Show this note to the reporter</label>
-        <button type="submit">Add note</button>
+        <button type="submit">Add Note</button>
       </form>
       {open && (
-        <form aria-label="Record the repair" className="space-y-1" onSubmit={async (e) => {
+        <form aria-label="Record the Repair" className="space-y-1" onSubmit={async (e) => {
           e.preventDefault();
           await act("resolve", { ...resolve, performed_at: resolve.performed_at ? new Date(resolve.performed_at).toISOString() : null });
         }}>
-          <h3 className="font-semibold">Record the repair</h3>
+          <h3 className="font-semibold">Record the Repair</h3>
           <label className="block">Work performed<textarea value={resolve.work_performed} onChange={(e) => setResolve((r) => ({ ...r, work_performed: e.target.value }))} required maxLength={2000} /></label>
           <label className="block">Who did it<input value={resolve.performer_name} onChange={(e) => setResolve((r) => ({ ...r, performer_name: e.target.value }))} required maxLength={120} /></label>
           <label className="block">When<input type="datetime-local" value={resolve.performed_at} onChange={(e) => setResolve((r) => ({ ...r, performed_at: e.target.value }))} required /></label>
           <label className="block">Resolution<textarea value={resolve.resolution} onChange={(e) => setResolve((r) => ({ ...r, resolution: e.target.value }))} required maxLength={2000} /></label>
-          <button type="submit">Mark resolved</button>
-          {issue.service?.restricted && <p className="text-[12px]">The target stays out of service until a manager verifies it is safe to use.</p>}
+          <button type="submit">Mark Resolved</button>
+          {issue.service?.restricted && <p className="text-sm">The target stays out of service until a manager verifies it is safe to use.</p>}
         </form>
       )}
       {open && <TextAction label="Reject" onSend={(f) => act("close", { ...f, disposition: "rejected" })} />}
       {!open && <TextAction label="Reopen" onSend={(f) => act("reopen", f)} />}
       {issue.status === "resolved" && issue.resolution && <AmendResolution resolution={issue.resolution} act={act} />}
-      {caps.can_manage && !issue.service?.restricted && <TextAction label="Mark out of service" onSend={(f) => act("restrict", f)} />}
+      {caps.can_manage && !issue.service?.restricted && <TextAction label="Mark Out of Service" onSend={(f) => act("restrict", f)} />}
       {caps.can_manage && issue.service?.restricted && issue.status === "resolved" && (
-        <TextAction label="Verify safe to use" field="evidence" onSend={(f) => act("verify_return_to_service", f)} />
+        <TextAction label="Verify Safe to Use" field="evidence" onSend={(f) => act("verify_return_to_service", f)} />
       )}
       {issue.potential_hazard && !issue.incident_id && (
         <div>
-          <p className="text-[13px]">Reported as a possible hazard. Record an incident on the Incidents page (you choose its severity), then link it here.</p>
+          <p className="text-sm">Reported as a possible hazard. Record an incident on the Incidents page (you choose its severity), then link it here.</p>
           <Link to="/incidents">Open Incidents</Link>
           <select defaultValue="" aria-label="Link incident" onChange={(e) => e.target.value && act("link_incident", { incident_id: e.target.value })}>
             <option value="">Link an incident…</option>
@@ -692,11 +692,11 @@ function Notices({ issue, onChange }) {
     catch (err) { setError(errorText(err, "The notice was not retried.")); }
   };
   return (
-    <section aria-label="Reporter notices"><h2 className="font-semibold">Reporter notices</h2>
+    <section aria-label="Reporter Notices"><h2 className="font-semibold">Reporter Notices</h2>
       {error && <p role="alert">{error}</p>}
       <ul>{issue.notices.map((n) => (
         <li key={n.id} data-testid={`notice-${n.state}`}>{n.kind.replace(/_/g, " ")}: {n.state.replace(/_/g, " ")}{n.reason ? ` (${n.reason})` : ""}
-          {n.state !== "delivered" && <button type="button" onClick={() => retry(n)}>Retry notice</button>}
+          {n.state !== "delivered" && <button type="button" onClick={() => retry(n)}>Retry Notice</button>}
         </li>))}
       </ul>
     </section>

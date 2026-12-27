@@ -70,7 +70,7 @@ test("a 401 on the barn's day read clears the tasks shown and says to sign in ag
   expect(assigned()).not.toHaveTextContent("Nothing assigned");
   expect(within(assigned()).queryByRole("alert")).toBeNull();
   expect(within(assigned()).queryByRole("button")).toBeNull();
-  expect(within(assigned()).getByRole("link", { name: /Open Today/ })).toHaveAttribute("href", "/today");
+  expect(within(assigned()).getByRole("link", { name: "Open Today's Tasks" })).toHaveAttribute("href", "/today");
 
   expect(screen.getByTestId("todays-lessons-read-signed-out")).toHaveTextContent(/^Sign in again to see this\.$/);
   expect(within(lessons()).queryByRole("alert")).toBeNull();

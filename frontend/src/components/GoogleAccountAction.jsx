@@ -8,6 +8,7 @@ import { privilegedSessionCode, signInAgainText } from "../lib/privilegedSession
 import iosButton from "../assets/brand/google-sign-in-ios.png";
 import webButton from "../assets/brand/google-sign-in-web.png";
 import { Card } from "./Primitives";
+import { PasswordInput } from "./PasswordInput";
 
 // A chooser belongs to one challenge and one mounted account or login form.
 // The provider may call back after the chooser, page or account has changed.
@@ -123,11 +124,11 @@ export default function GoogleAccountAction({ accountId, onCredential }) {
   };
 
   const controls = <>
-    {accountId && phase === "idle" && <label className="block text-sm">
-      Current EquineSync password
-      <input className="input-field mt-1" type="password" autoComplete="current-password" value={password}
+    {accountId && phase === "idle" && <div className="block text-sm">
+      <label htmlFor="google-current-password" className="block mb-1">Current EquineSync password</label>
+      <PasswordInput id="google-current-password" className="input-field" autoComplete="current-password" value={password}
         onChange={event => setPassword(event.target.value)} />
-    </label>}
+    </div>}
     {phase === "idle" && <button type="button" className={accountId ? "btn-secondary disabled:opacity-60" : "rounded-full focus-visible:outline focus-visible:outline-offset-2"}
       disabled={Boolean(accountId && !password)} onClick={start}>
       {accountId ? (settings.linked ? "Unlink Google account" : "Link Google account") :
@@ -142,7 +143,7 @@ export default function GoogleAccountAction({ accountId, onCredential }) {
     {error && <p role="alert">{error}</p>}
     {stepUp && <StepUpDialog requestConfig={stepUp} onClose={() => setStepUp(null)} />}
   </>;
-  if (!accountId) return <div className="mt-5 space-y-3 text-sm text-equine-silver">
+  if (!accountId) return <div className="mt-5 space-y-3 text-sm text-equine-inkMuted">
     {controls}
     <p>To link Google for the first time, sign in with your EquineSync password and open Account.</p>
   </div>;

@@ -24,6 +24,7 @@ jest.mock("../components/MyQuietHoursCard", () => ({ __esModule: true, default: 
 jest.mock("../components/OwnerUpdateEmailCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/SmsProofCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/PushProofCard", () => ({ __esModule: true, default: () => null }));
+jest.mock("../components/PhoneNotificationsCard", () => ({ __esModule: true, default: () => <div data-testid="phone-notifications-card-mock" /> }));
 jest.mock("../components/PrivateCustodyControls", () => ({ __esModule: true, default: () => null }));
 jest.mock("../hooks/useProtectedDraft", () => options => mockRealRecovery
   ? jest.requireActual("../hooks/useProtectedDraft").default(options) : ({
@@ -81,6 +82,14 @@ test.each([["admin", "no"], ["barn_manager", "no"], ["trainer", "no"], ["groom",
     expect(cards).toHaveLength(1);
     expect(cards[0]).toHaveAttribute("data-offers-only", offersOnly);
   });
+
+test("Settings leads to Your Data and Delete Account by the names the Privacy Policy gives", async () => {
+  mockUser = { id: "u", barn_id: "barn", role: "horse_owner" };
+  await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+  expect(screen.getByRole("heading", { name: "Your Data" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Download Your Data" })).toHaveAttribute("href", "/settings/your-data");
+  expect(screen.getByRole("link", { name: "Delete Account" })).toHaveAttribute("href", "/settings/your-data");
+});
 
 test("a barn manager saves and reloads the paperwork renewal interval from Settings", async () => {
   mockUser = { id: "manager", barn_id: "barn", role: "barn_manager" };
@@ -499,4 +508,13 @@ describe("paperwork renewal recovery lifecycle", () => {
     expect(api.post.mock.calls.some(([url]) => url === save)).toBe(false);
     expectSaveUnavailable();
   });
+});
+
+// Phone notifications PR 1: everyone may get notices on their phone, so the card is on Settings for every role. It
+// shows nothing until GET /notifications/phone answers, which it doesn't while COMMS_FEATURES omits phone_notifications.
+test.each(["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student", "horse_owner", "rider", "parent",
+  "veterinarian", "farrier"])("the phone notifications card is on Settings for %s", async (role) => {
+  mockUser = { id: "u", barn_id: "barn", role };
+  await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+  expect(screen.queryAllByTestId("phone-notifications-card-mock")).toHaveLength(1);
 });

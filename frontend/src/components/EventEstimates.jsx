@@ -98,7 +98,7 @@ export default function EventEstimates({ data, event, write, scope }) {
   const name = (id, field) => entries.find(row => row[field + "_id"] === id)?.[field + "_name"];
   return <>
     <p>{data.label}</p>
-    {event.can_manage && <Card><h2 className="font-display text-xl">Estimate lines</h2>
+    {event.can_manage && <Card><h2 className="font-display text-xl">Estimate Lines</h2>
       {editing ? <EstimateForm data={data} write={write} close={() => edit(false)} /> : <>
         {data.items.length ? <ul>{data.items.map(item => <li key={item.id}>{item.label} · {words(item.kind)} · {money(item.amount_cents)} · {words(item.basis)}</li>)}</ul>
           : <p>No cost lines are planned.</p>}
@@ -113,7 +113,7 @@ export default function EventEstimates({ data, event, write, scope }) {
       const party = parties.get(id);
       const riderName = name(id, "rider");
       return <Card key={id}>
-        <h2 className="font-display text-xl">{riderName || "Rider party"}</h2>
+        <h2 className="font-display text-xl">{riderName || "Rider Party"}</h2>
         {party && (party.lines.length === 0 ? <p>No cost lines are planned for this party.</p> : <ul>{party.lines.map((line, i) => <li key={i} className="py-2 border-b border-equine-hairline">
           <strong>{line.label} · {money(line.cents)}</strong><p>{words(line.kind)} · {words(line.basis)}</p><p>{line.method}</p>
           <p>Base amount · {money(line.inputs.amount_cents)}{line.inputs.parties != null && " · Parties: " + line.inputs.parties}

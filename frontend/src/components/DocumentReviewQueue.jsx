@@ -25,7 +25,7 @@ export default function DocumentReviewQueue({ className = "", timezone }) {
   if (read.status === "loading" || read.status === "refused" || (read.status === "answered" && !queue.items.length)) return null;
   return (
     <Card hover={false} className={className} data-testid="document-review-queue">
-      <div className="label-eyebrow mb-1 flex items-center gap-2"><FileCheck2 aria-hidden="true" className="w-3.5 h-3.5 text-equine-amber" /> Documents to review{queue ? ` (${queue.count})` : ""}</div>
+      <div className="label-eyebrow mb-1 flex items-center gap-2"><FileCheck2 aria-hidden="true" className="w-3.5 h-3.5 text-equine-inkMuted" /> Documents to review{queue ? ` (${queue.count})` : ""}</div>
       {read.status === "failed" && !queue && (
         <ReadProblem kind="failed" what="Documents to review" testid="document-review-queue" onRetry={reload} retrying={read.retrying} />
       )}
@@ -33,17 +33,17 @@ export default function DocumentReviewQueue({ className = "", timezone }) {
       {(queue?.items || []).map((d) => (
         <div key={d.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`document-review-${d.id}`}>
           <div className="min-w-0">
-            <div className="text-equine-ivory text-[13.5px] truncate">{d.title || d.kind_label}{d.horse_name ? ` · ${d.horse_name}` : ""}</div>
-            <div className="text-[12px] text-equine-inkMuted">
+            <div className="text-equine-ivory text-[15px] break-words">{d.title || d.kind_label}{d.horse_name ? ` · ${d.horse_name}` : ""}</div>
+            <div className="text-sm text-equine-inkMuted">
               {d.issued_at ? `Issued ${fmtDate(d.issued_at)}` : "Issue date not given"} · {d.expires_at ? `expires ${fmtDate(d.expires_at)}` : d.expiry === "unknown" ? "expiry unknown" : "expiry not given"}
             </div>
-            <div className="text-[12px] text-equine-inkMuted">Added by {d.uploaded_by_name || "the owner"}{d.uploaded_at ? ` on ${fmtDate(d.uploaded_at)}` : ""}</div>
+            <div className="text-sm text-equine-inkMuted">Added by {d.uploaded_by_name || "the owner"}{d.uploaded_at ? ` on ${fmtDate(d.uploaded_at)}` : ""}</div>
           </div>
           <Link to={`/horses/${encodeURIComponent(d.horse_id)}?tab=care#staff-horse-documents`} aria-label={`Review ${d.title || d.kind_label}${d.horse_name ? ` for ${d.horse_name}` : ""}`}
-            className="min-h-[44px] inline-flex items-center text-[12.5px] underline shrink-0" data-testid={`document-review-open-${d.id}`}>Review</Link>
+            className="min-h-[44px] inline-flex items-center text-sm underline shrink-0" data-testid={`document-review-open-${d.id}`}>Review</Link>
         </div>
       ))}
-      {queue?.truncated && <div className="text-[12px] text-equine-inkMuted pt-2" data-testid="document-review-more">The oldest {queue.items.length} are shown.</div>}
+      {queue?.truncated && <div className="text-sm text-equine-inkMuted pt-2" data-testid="document-review-more">The oldest {queue.items.length} are shown.</div>}
       <WidgetReadNote read={read} timezone={timezone} testid="document-review-queue" onRetry={reload} />
     </Card>
   );

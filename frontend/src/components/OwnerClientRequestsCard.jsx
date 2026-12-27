@@ -52,25 +52,25 @@ function RequestRow({ row, horses, onDone }) {
     <div className="rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-3" data-testid={`client-request-${row.id}`}>
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
-          <div className="text-[13.5px] text-equine-ink">{row.provider_name} <span className="text-equine-inkMuted">· {LABEL[row.provider_category] || LABEL.other}</span></div>
-          <div className="text-[12px] text-equine-inkMuted">Asked {fmtDate(row.created_at)} · expires {fmtDate(row.expires_at)}</div>
+          <div className="text-[15px] text-equine-ink">{row.provider_name} <span className="text-equine-inkMuted">· {LABEL[row.provider_category] || LABEL.other}</span></div>
+          <div className="text-sm text-equine-inkMuted">Asked {fmtDate(row.created_at)} · expires {fmtDate(row.expires_at)}</div>
         </div>
         <StatusPill tone="warning">awaiting your answer</StatusPill>
       </div>
-      {row.message && <div className="text-[12.5px] text-equine-inkMuted mt-2 italic" data-testid={`client-request-message-${row.id}`}>"{row.message}"</div>}
-      <div className="mt-3 text-[12.5px] text-equine-inkMuted">Share these horses' care records with {row.provider_name}:</div>
+      {row.message && <div className="text-sm text-equine-inkMuted mt-2 italic" data-testid={`client-request-message-${row.id}`}>"{row.message}"</div>}
+      <div className="mt-3 text-sm text-equine-inkMuted">Share these horses' care records with {row.provider_name}:</div>
       <div className="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
         {horses.map((h) => (
-          <label key={h.id} className="flex items-center gap-2 text-[13px] text-equine-ink">
+          <label key={h.id} className="flex items-center gap-2 text-sm text-equine-ink">
             <input type="checkbox" checked={chosen.has(h.id)} onChange={() => toggle(h.id)} data-testid={`client-request-horse-${row.id}-${h.id}`} />
             {h.name || h.id}
           </label>
         ))}
-        {horses.length === 0 && <div className="text-[12.5px] text-equine-inkMuted">You have no horses on record to share.</div>}
+        {horses.length === 0 && <div className="text-sm text-equine-inkMuted">You have no horses on record to share.</div>}
       </div>
       <div className="flex gap-2 mt-3">
-        <button type="button" disabled={busy || horses.length === 0} onClick={() => decide("approve")} className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-40" data-testid={`client-request-approve-${row.id}`}>Approve</button>
-        <button type="button" disabled={busy} onClick={() => decide("decline")} className="btn-secondary text-[12px] !py-1.5 !px-3" data-testid={`client-request-decline-${row.id}`}>Decline</button>
+        <button type="button" disabled={busy || horses.length === 0} onClick={() => decide("approve")} className="btn-primary text-sm !py-1.5 !px-3 disabled:opacity-40" data-testid={`client-request-approve-${row.id}`}>Approve</button>
+        <button type="button" disabled={busy} onClick={() => decide("decline")} className="btn-secondary text-sm !py-1.5 !px-3" data-testid={`client-request-decline-${row.id}`}>Decline</button>
       </div>
     </div>
   );
@@ -93,7 +93,7 @@ export default function OwnerClientRequestsCard({ className = "" }) {
         </div>
         <div>
           <h2 className="font-display text-2xl text-equine-ink">Provider requests</h2>
-          <div className="text-[12.5px] text-equine-inkMuted">A provider has asked to see your horses' records. Nothing is shared until you approve, and you choose which horses.</div>
+          <div className="text-sm text-equine-inkMuted">A provider has asked to see your horses' records. Nothing is shared until you approve, and you choose which horses.</div>
         </div>
       </div>
       <div className="space-y-3">

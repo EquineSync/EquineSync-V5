@@ -206,6 +206,12 @@ class CastError(RuntimeError):
         super().__init__("; ".join(self.problems))
 
 
+#: The app's colours, one per person who signs in (frontend/src/lib/looks.js; PUT /account/look takes these ids,
+#: routes/account.py AccountLookBody). A person whose row names none gets the app's starting look.
+LOOKS: Tuple[str, ...] = ("lilac", "blue-grey", "lagoon")
+DEFAULT_LOOK = "lilac"
+
+
 @dataclass(frozen=True)
 class Person:
     key: str
@@ -221,6 +227,7 @@ class Person:
     business: Optional[str] = None
     rides: bool = False                 # rides in lessons (the file's ``rides``)
     age: Optional[int] = None           # whole years, read for a person who rides only
+    look: str = DEFAULT_LOOK            # the app's colours on their account (the file's ``look``), for a sign-in
 
     @property
     def arrives(self) -> str:
@@ -993,6 +1000,11 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
                 addresses[address] = index
         if role.no_sign_in == GUARDED_RIDER and "guardian" not in row:
             problems.append(f"{where}.guardian is missing")
+        if "look" in row:
+            if not isinstance(row["look"], str) or row["look"] not in LOOKS:
+                problems.append(f"{where}.look is not a look the app has")
+            elif not signs_in:
+                problems.append(f"{where}.look is given for a person who does not sign in")
         _check_rider(where, row, problems)
     for index, row in enumerate(people):
         # A guardian that is there names a person, whoever carries it: null, blank or not text names nobody.
@@ -1362,7 +1374,8 @@ def build(sheet: Any, env: Optional[Mapping[str, str]] = None) -> Cast:
                shift=_text(row.get("shift")), note=_text(row.get("note")), guardian=_text(row.get("guardian")),
                practice=_text(row.get("practice")), business=_text(row.get("business")),
                rides=row.get("rides") is True,
-               age=_whole(row.get("age"), OLDEST_RIDER) if row.get("rides") is True else None)
+               age=_whole(row.get("age"), OLDEST_RIDER) if row.get("rides") is True else None,
+               look=row.get("look") or DEFAULT_LOOK)
         for row in sheet["people"])
     horses = tuple(
         Horse(name=row["name"].strip(), owner=row["owner"].strip(), lives_in=row["lives_in"], stall=row.get("stall"),

@@ -3,7 +3,8 @@ COMMS_FEATURES=agreement_amendments. Every route answers 404 unless both it and 
 
 Staff (barn management of the agreement's barn, DOCUMENT_MANAGER_ROLES as send checks them) read, propose, withdraw
 and void an unsent approved draft; the signer reads the proposal waiting for
-them, both texts side by side, and approves or declines it."""
+them, both texts side by side, and approves or declines it. A minor's agreement is decided by its verified guardians,
+never the minor (PR C2b)."""
 from __future__ import annotations
 
 from typing import Any, Dict
@@ -46,11 +47,13 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
         return doc
 
     async def signer_request(user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
+        """The agreement whose change this person may decide: one they signed, or a minor's, whose deciding guardians
+        are worked out by the core read itself (agreement_amendments.deciders), never the minor."""
         doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
-            barn_filter(user, {"id": request_id, "subject_user_id": user.get("id"),
-                               "guardian_envelope_of": {"$exists": False}}), {"_id": 0})
-        if not doc or not user.get("id"):
-            raise HTTPException(404, "Nothing is waiting for your decision.")
+            barn_filter(user, {"id": request_id, "guardian_envelope_of": {"$exists": False}}), {"_id": 0})
+        if not doc or not user.get("id") or (not amendments.by_guardians(doc)
+                                             and doc.get("subject_user_id") != user.get("id")):
+            raise HTTPException(404, amendments.NOTHING_WAITING)
         return doc
 
     async def note(action: str, user, request: Request, doc: Dict[str, Any], **metadata) -> None:
@@ -66,7 +69,7 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
             record = await amendments.settle_for_reading(database, doc, record)
         # The text version it was signed on, read from the send record even before any amendment exists: the propose
         # form compares the newest stored text with it.
-        signed = amendments.signed_text(doc) or {}
+        signed = await amendments.signed_text_of(database, doc) or {}
         # Whether the checks that don't depend on the text would refuse a proposal, and why: Propose is offered only
         # where those pass. A proposal still runs the rest: the text, newest-version and version-count checks, its
         # date, one proposal pending at a time, none while an approval waits to be signed, and the stale check. The
@@ -79,6 +82,8 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
             # and whether they can still open it in My Documents (None when that read failed: the panel says nothing)
             shown["pending"]["signer_can_open"] = await amendments.signer_can_still_open(database, doc)
         return {"request_id": doc["id"], **shown, "signed_text_version": signed.get("version"),
+                # A minor's agreement is decided by its guardians: the panel says "a guardian", never "the signer".
+                "by_guardians": amendments.by_guardians(doc),
                 "may_propose": refusal is None, "cannot_propose_because": refusal, "today": amendments.utc_today()}
 
     @router.post("/document-signatures/requests/{request_id}/amendments")
@@ -110,8 +115,10 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
     async def void_draft(request_id: str, number: int, request: Request, user=Depends(get_current_user)):
         switched_on()
         doc = await staff_request(user, request_id)
-        record = await amendments.void_draft(database, request=doc, user=user, number=number)
-        await note("agreement_amendment.draft_voided", user, request, doc, agreement_id=record["id"], number=number)
+        record, how = await amendments.void_draft(database, request=doc, user=user, number=number)
+        # how DocuSign had it: not_sent, voided, already_voided or missing (core/agreement_amendments.void_draft)
+        await note("agreement_amendment.draft_voided", user, request, doc, agreement_id=record["id"], number=number,
+                   docusign=how)
         return {"request_id": doc["id"], **amendments.view(record)}
 
     @router.get("/owner-portal/documents/{request_id}/amendment")

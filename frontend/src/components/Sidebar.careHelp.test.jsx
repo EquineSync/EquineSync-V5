@@ -4,7 +4,7 @@ import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Sidebar from "./Sidebar";
-import { LEAD_REFUSAL, resetCareHelpAvailable } from "../lib/careHelp";
+import { resetCareHelpAvailable } from "../lib/careHelp";
 import { api } from "../lib/api";
 
 let mockActor;
@@ -25,19 +25,36 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
 
 beforeEach(() => { jest.clearAllMocks(); resetCareHelpAvailable(); window.localStorage.clear(); });
 
+// Written out, not taken from careHelp.js: a server says one or the other, and both must keep the entry.
+const SHIPPED = "Barn management or a trainer reviews Need help";
+const TITLE_CASE = "Barn management or a trainer reviews Need Help";
+const refused = (detail) => () => Promise.reject({ response: { status: 403, data: { detail } } });
+
 test.each([
-  ["groom", () => Promise.reject({ response: { status: 403, data: { detail: LEAD_REFUSAL } } })],
-  ["working_student", () => Promise.reject({ response: { status: 403, data: { detail: LEAD_REFUSAL } } })],
-  ["trainer", () => Promise.resolve({ data: { need_help_enabled: false } })],
-  ["barn_manager", () => Promise.resolve({ data: { need_help_enabled: true } })],
-])("a %s sees Need help once, linking to the page", async (role, answer) => {
+  ["groom", "told Need help", refused(SHIPPED)],
+  ["groom", "told Need Help", refused(TITLE_CASE)],
+  ["working_student", "told Need help", refused(SHIPPED)],
+  ["working_student", "told Need Help", refused(TITLE_CASE)],
+  ["trainer", "with it off", () => Promise.resolve({ data: { need_help_enabled: false } })],
+  ["barn_manager", "with it on", () => Promise.resolve({ data: { need_help_enabled: true } })],
+])("a %s %s sees the entry once, linking to the page", async (role, _case, answer) => {
   mockActor = { id: `synthetic-${role}`, role, barn_id: "barn" };
   serve(answer);
   draw();
   openMenu();
-  const entry = await screen.findByRole("link", { name: "Need help" });
+  const entry = await screen.findByRole("link", { name: "Need Help" });
   expect(entry).toHaveAttribute("href", "/care/help");
   expect(screen.getAllByRole("link").filter((link) => link.getAttribute("href") === "/care/help")).toHaveLength(1);
+});
+
+test.each(["groom", "working_student"])("a %s refused in other words has no entry", async (role) => {
+  mockActor = { id: `synthetic-${role}`, role, barn_id: "barn" };
+  serve(refused("Email not verified"));
+  draw();
+  await waitFor(() => expect(asked()).toBe(1));
+  openMenu();
+  await settle();
+  expect(screen.queryByRole("link", { name: "Need Help" })).not.toBeInTheDocument();
 });
 
 test("where the routes are not mounted there is no entry, and a remount does not ask again", async () => {
@@ -50,7 +67,7 @@ test("where the routes are not mounted there is no entry, and a remount does not
   draw();
   openMenu();
   await settle();
-  expect(screen.queryByRole("link", { name: "Need help" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Need Help" })).not.toBeInTheDocument();
   expect(asked()).toBe(1);
 });
 
@@ -60,6 +77,6 @@ test("a horse owner is never asked about Need help and has no entry", async () =
   draw();
   openMenu();
   await settle();
-  expect(screen.queryByRole("link", { name: "Need help" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Need Help" })).not.toBeInTheDocument();
   expect(asked()).toBe(0);
 });

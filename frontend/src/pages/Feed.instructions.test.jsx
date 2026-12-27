@@ -10,7 +10,7 @@ beforeEach(()=>{jest.clearAllMocks();mockTask={id:'meal',template_id:'template',
  api.get.mockResolvedValue({data:{horse_id:'horse',feed_plan:'Current plan',meals:[{feed_template_id:'feed',task_template_id:'template',meal:'morning',time:'07:00',ration:'Current recorded ration',instructions:'Use the blue bucket.',on_schedule:true}]}});
 });
 test('the actual generated feed schema renders string supplements, ration and instructions without array assumptions',async()=>{
- render(<Feed/>);expect(screen.getByText('Scheduled instructions')).toBeInTheDocument();
+ render(<Feed/>);expect(screen.getByText('Scheduled Instructions')).toBeInTheDocument();
  expect(screen.getByText(/Timothy/)).toBeInTheDocument();expect(screen.getByText(/Senior/)).toBeInTheDocument();
  expect(screen.getByText('Salt')).toBeInTheDocument();expect(screen.getByText('Soak the recorded ration.')).toBeInTheDocument();
  expect(await screen.findByText('Use the blue bucket.')).toBeInTheDocument();

@@ -83,7 +83,10 @@ def test_app_keeps_navigated_support_and_owner_document_routes_mounted():
 
     assert 'item("/owner-documents", "Documents", "documents")' in nav
     assert 'import OwnerDocuments from "./pages/OwnerDocuments";' in app
-    assert 'path="/owner-documents" element={permit(<OwnerDocuments />, ["horse_owner", "parent", "rider"])}' in app
+    # FF-30-R009 PR C2b, the owner's Q2 on #1701 (7804555541): a guardian decides a change to their child's agreement
+    # as its parent whatever else their role, so My Documents admits every signed-in role; the server lists a staff
+    # account only the changes waiting for them as a guardian (frontend/src/pages/OwnerDocuments.routes.test.js).
+    assert 'path="/owner-documents" element={permit(<OwnerDocuments />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)}' in app
 
 
 def test_setup_protected_reads_backend_readiness_before_rendering_setup():

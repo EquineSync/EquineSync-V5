@@ -106,7 +106,8 @@ def quiet_environment(env: MutableMapping[str, str]) -> List[str]:
             if env.get(name):
                 blanked.append(name)
             env[name] = ""
-    for name in ("RESEND_API_KEY", "STRIPE_API_KEY", "OPENAI_API_KEY", "SENTRY_DSN", "TWILIO_SMS_ENABLED"):
+    for name in ("RESEND_API_KEY", "STRIPE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SENTRY_DSN",
+                 "TWILIO_SMS_ENABLED"):
         env.setdefault(name, "")     # set and empty, so a settings file cannot supply one later
     return blanked
 
@@ -139,6 +140,15 @@ def _outbound_paths() -> List[tuple]:
         import httpx
         paths.append((httpx.HTTPTransport, "handle_request", "httpx", False))
         paths.append((httpx.AsyncHTTPTransport, "handle_async_request", "httpx (async)", True))
+    except ImportError:
+        pass
+    try:
+        # httpx2 (the AI assistant's SDK runs on it, and starlette's TestClient builds on it once it is installed) has
+        # transports of its own, which the httpx ones above do not cover. The TestClient's in-process transport is
+        # neither, so the seed still reaches the app's routes.
+        import httpx2
+        paths.append((httpx2.HTTPTransport, "handle_request", "httpx2", False))
+        paths.append((httpx2.AsyncHTTPTransport, "handle_async_request", "httpx2 (async)", True))
     except ImportError:
         pass
     try:
@@ -288,3 +298,27 @@ def keep_notice_claim(collection_name: str, update: Any) -> Any:
         kept["$unset"] = others
     kept["$set"] = {**setting, "dispatch_claim": _claim()}
     return kept
+
+
+@contextmanager
+def own_claims_not_waited_for() -> Iterator[None]:
+    """Until the block ends, a message sent in this process does not wait for
+    a pass that holds its notice.
+
+    The app delivers a message's notice inside the request that sends it
+    (``notifications.dispatch_now``). Where another pass holds the notice, it
+    asks again for up to ``DISPATCH_WAIT_SECONDS`` and then leaves the notice
+    to that pass. During a seed run the holder is always the seed itself
+    (``claim_new_notice``), which delivers once the pack is built
+    (``run.settle_notices``): the wait could only run out, once for every
+    message. Here the app asks once and leaves the notice at once, with the
+    answer the wait would have ended in. Nothing it stores is different, and
+    the app's own setting is untouched in every other process."""
+    import notifications
+
+    wait = notifications.DISPATCH_WAIT_SECONDS
+    notifications.DISPATCH_WAIT_SECONDS = 0
+    try:
+        yield
+    finally:
+        notifications.DISPATCH_WAIT_SECONDS = wait

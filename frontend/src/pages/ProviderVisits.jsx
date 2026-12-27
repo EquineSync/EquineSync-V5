@@ -29,9 +29,8 @@ const REQUEST_STATUS = {
   open: ["warning", "Needs your answer"],
   accepted: ["success", "Accepted"],
   declined: ["neutral", "Declined"],
-  withdrawn: ["neutral", "Withdrawn by the client"],
+  withdrawn: ["neutral", "No longer open"],   // any request that ended without an answer
   expired: ["neutral", "Expired"],
-  closed: ["neutral", "Closed: the person who asked can no longer make this request"],
 };
 const PLAN_ONLY = "Planning visits is part of the Provider plan.";
 const NOT_YET = "Planning visits isn't available yet.";
@@ -80,18 +79,18 @@ function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, 
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <div className="font-display text-xl text-equine-ink leading-tight break-words">{row.service}</div>
-          <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">
+          <div className="text-sm text-equine-inkMuted mt-1 break-words">
             {[CATEGORY_LABEL[row.category] || row.category, horsesLabel(row.horse_ids, names)].filter(Boolean).join(" · ")}
           </div>
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>
       </div>
-      <div className="text-[13px] text-equine-ink mt-2">Preferred: {timingLabel(row.preferred_timing)}</div>
-      {open && <div className="text-[12.5px] text-equine-inkMuted mt-1">Answer by {fmtDateTime(row.respond_by)}</div>}
-      {row.requested_by_name && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">From {row.requested_by_name}{row.source?.kind === "care_group_visit" ? ", for a barn group visit" : ""}</div>}
-      {row.note && <p className="text-[13px] text-equine-ink mt-2 whitespace-pre-wrap break-words">{row.note}</p>}
-      {row.decision_reason && <p className="text-[12.5px] text-equine-inkMuted mt-2 break-words">Your reason: {row.decision_reason}</p>}
-      {open && blocked && <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`visit-request-blocked-${row.id}`}>{blocked}</p>}
+      <div className="text-sm text-equine-ink mt-2">Preferred: {timingLabel(row.preferred_timing)}</div>
+      {open && <div className="text-sm text-equine-inkMuted mt-1">Answer by {fmtDateTime(row.respond_by)}</div>}
+      {row.requested_by_name && <div className="text-sm text-equine-inkMuted mt-1 break-words">From {row.requested_by_name}{row.source?.kind === "care_group_visit" ? ", for a barn group visit" : ""}</div>}
+      {row.note && <p className="text-sm text-equine-ink mt-2 whitespace-pre-wrap break-words">{row.note}</p>}
+      {row.decision_reason && <p className="text-sm text-equine-inkMuted mt-2 break-words">Your reason: {row.decision_reason}</p>}
+      {open && blocked && <p className="text-sm text-equine-inkMuted mt-2" data-testid={`visit-request-blocked-${row.id}`}>{blocked}</p>}
       {notice && <div className="mt-2"><FormNotice>{notice}</FormNotice></div>}
       {open && !deciding && (
         <div className="flex gap-2 flex-wrap mt-3">
@@ -105,7 +104,7 @@ function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, 
       )}
       {open && deciding && (
         <form className="mt-3 max-w-xl" onSubmit={(event) => { event.preventDefault(); onDecline(row, reason.trim()); }} data-testid={`visit-request-decline-form-${row.id}`}>
-          <label className="text-[12.5px] text-equine-inkMuted">Reason (the person who asked sees this)
+          <label className="text-sm text-equine-inkMuted">Reason (the person who asked sees this)
             <textarea className={FIELD} rows={3} maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} />
           </label>
           <div className="flex gap-2 flex-wrap mt-2">
@@ -123,16 +122,16 @@ function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, 
 function HorseResult({ visit, horseId, name, namesKnown, canRecord, showAction, busy, onOpen }) {
   const latest = (visit.results || []).find((row) => row.horse_id === horseId);
   return (
-    <li className="text-[13px] text-equine-ink" data-testid={`visit-result-${visit.id}-${horseId}`}>
+    <li className="text-sm text-equine-ink" data-testid={`visit-result-${visit.id}-${horseId}`}>
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <span className="min-w-0 break-words">{name || (namesKnown ? "A horse no longer shared with you" : "A horse")}: {latest ? OUTCOME_LABEL[latest.outcome] || latest.outcome : "No result yet"}{latest?.version > 1 ? " (corrected)" : ""}</span>
-        {canRecord && showAction && <button type="button" className="underline text-[12.5px] text-equine-inkMuted" disabled={busy} onClick={() => onOpen(horseId)} data-testid={`visit-result-open-${visit.id}-${horseId}`}>{latest ? "Correct" : "Record the result"}</button>}
+        {canRecord && showAction && <button type="button" className="underline text-sm text-equine-inkMuted" disabled={busy} onClick={() => onOpen(horseId)} data-testid={`visit-result-open-${visit.id}-${horseId}`}>{latest ? "Correct" : "Record the result"}</button>}
       </div>
-      {latest?.performed_on && <div className="text-[12.5px] text-equine-inkMuted mt-0.5">Done {dayLabel(latest.performed_on)}</div>}
-      {latest?.service_performed && <div className="text-[12.5px] text-equine-inkMuted mt-0.5 break-words">{latest.service_performed}</div>}
-      {latest?.remaining_work && <div className="text-[12.5px] text-equine-inkMuted mt-0.5 break-words">Still to do: {latest.remaining_work}</div>}
-      {latest?.notes && <div className="text-[12.5px] text-equine-inkMuted mt-0.5 whitespace-pre-wrap break-words">{latest.notes}</div>}
-      {latest?.follow_up_due && <div className="text-[12.5px] text-equine-inkMuted mt-0.5">Follow up by {dayLabel(latest.follow_up_due)}</div>}
+      {latest?.performed_on && <div className="text-sm text-equine-inkMuted mt-0.5">Done {dayLabel(latest.performed_on)}</div>}
+      {latest?.service_performed && <div className="text-sm text-equine-inkMuted mt-0.5 break-words">{latest.service_performed}</div>}
+      {latest?.remaining_work && <div className="text-sm text-equine-inkMuted mt-0.5 break-words">Still to do: {latest.remaining_work}</div>}
+      {latest?.notes && <div className="text-sm text-equine-inkMuted mt-0.5 whitespace-pre-wrap break-words">{latest.notes}</div>}
+      {latest?.follow_up_due && <div className="text-sm text-equine-inkMuted mt-0.5">Follow up by {dayLabel(latest.follow_up_due)}</div>}
     </li>
   );
 }
@@ -160,17 +159,17 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onR
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <div className="font-display text-xl text-equine-ink leading-tight break-words">{visit.service}</div>
-          <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">
+          <div className="text-sm text-equine-inkMuted mt-1 break-words">
             {[CATEGORY_LABEL[visit.category] || visit.category, visit.visit_mode === "virtual" ? "Virtual" : null,
               horsesLabel(visit.horse_ids, names)].filter(Boolean).join(" · ")}
           </div>
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>
       </div>
-      <div className="text-[13px] text-equine-ink mt-2">{timingLabel(visit.timing)}</div>
-      {earlier && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Was {timingLabel(earlier.timing)}{earlier.reason ? `: ${earlier.reason}` : ""}</div>}
-      {visit.cancel_reason && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Your reason: {visit.cancel_reason}</div>}
-      {progress(visit) && <div className="text-[12.5px] text-equine-inkMuted mt-1">{progress(visit)}</div>}
+      <div className="text-sm text-equine-ink mt-2">{timingLabel(visit.timing)}</div>
+      {earlier && <div className="text-sm text-equine-inkMuted mt-1 break-words">Was {timingLabel(earlier.timing)}{earlier.reason ? `: ${earlier.reason}` : ""}</div>}
+      {visit.cancel_reason && <div className="text-sm text-equine-inkMuted mt-1 break-words">Your reason: {visit.cancel_reason}</div>}
+      {progress(visit) && <div className="text-sm text-equine-inkMuted mt-1">{progress(visit)}</div>}
       {visit.status !== "cancelled" && (
         <ul className="mt-3 space-y-2">
           {(visit.horse_ids || []).map((id) => (
@@ -178,7 +177,7 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onR
           ))}
         </ul>
       )}
-      {unnamed && visit.status !== "cancelled" && <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`visit-unnamed-${visit.id}`}>Horse names couldn't be loaded, so results can't be recorded here right now. Reload the page to try again.</p>}
+      {unnamed && visit.status !== "cancelled" && <p className="text-sm text-equine-inkMuted mt-2" data-testid={`visit-unnamed-${visit.id}`}>Horse names couldn't be loaded, so results can't be recorded here right now. Reload the page to try again.</p>}
       {notice && <div className="mt-2"><FormNotice>{notice}</FormNotice></div>}
       {open && !changing && (
         <div className="flex gap-2 flex-wrap mt-3">
@@ -275,14 +274,15 @@ export default function ProviderVisits() {
   const cancelVisit = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/cancel`, body, requestConfig), "Visit cancelled.");
   const recordResult = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/results`, body, requestConfig), "Result saved.");
 
+  // FF-07-R009: a way back, not a new visit, so Home offers no Back to this page.
   const back = (
-    <Link to="/dashboard/service-provider" className="inline-flex items-center gap-1.5 text-[13px] text-equine-inkMuted mb-4" data-testid="provider-visits-back">
-      <ArrowLeft className="w-3.5 h-3.5" /> Service Provider Center
+    <Link to="/dashboard/service-provider" state={{ appBack: true }} className="inline-flex items-center gap-1.5 text-sm text-equine-inkMuted mb-4" data-testid="provider-visits-back">
+      <ArrowLeft className="w-3.5 h-3.5" /> Home
     </Link>
   );
-  const header = <PageHeader eyebrow="Service Provider" title="Visits and requests" subtitle="Answer requests from your clients and follow the visits you've planned." />;
+  const header = <PageHeader eyebrow="Service Provider" title="Visits and Requests" subtitle="Answer requests from your clients and follow the visits you've planned." />;
   if (sealed) return <div data-testid="provider-visits-page">{back}{header}<p className="text-sm text-equine-ink" role="status" data-testid="provider-visits-sealed">Sign in again to see your visits and requests.</p></div>;
-  if (!state) return <div data-testid="provider-visits-page">{back}{header}<div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading visits...</div></div>;
+  if (!state) return <div data-testid="provider-visits-page">{back}{header}<div className="py-10 text-center text-equine-inkMuted text-sm">Loading visits...</div></div>;
 
   const { visits, requests, locked, planLink, failed, horses, names, namesKnown } = state;
   const clearNotice = () => setNotice(null);
@@ -302,7 +302,7 @@ export default function ProviderVisits() {
         </Card>
       )}
       {notice && !beside && <div className="mb-4"><FormNotice>{notice.text}</FormNotice></div>}
-      {offOrEmpty && !failed && <Card hover={false} data-testid="provider-visits-off"><p className="text-sm text-equine-ink">Visits and requests aren't available on your account yet.</p></Card>}
+      {offOrEmpty && !failed && <Card hover={false} data-testid="provider-visits-off"><p className="text-sm text-equine-ink">Visits and Requests aren't available on your account yet.</p></Card>}
       {requests !== null && (
         <Card hover={false} className="mb-6" data-testid="provider-visit-requests">
           <h2 className="font-display text-2xl text-equine-ink mb-3">Requests</h2>
@@ -318,7 +318,7 @@ export default function ProviderVisits() {
       {visits !== null && (
         <Card hover={false} className="mb-6" data-testid="provider-visits">
           <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
-            <h2 className="font-display text-2xl text-equine-ink">Your visits</h2>
+            <h2 className="font-display text-2xl text-equine-ink">Your Visits</h2>
             {!planning && horses.length > 0 && <button type="button" className="btn-secondary" onClick={() => setPlanning(true)} data-testid="plan-visit-open">Plan a visit</button>}
           </div>
           {planning && <PlanVisitForm horses={horses} category={OWN_CATEGORY[user?.role] || "other"} modes={Boolean(state?.modes)} busy={acting !== null} saving={acting === "new-visit"} notice={notice?.id === "new-visit" ? notice.text : null} onPlan={planVisit} onClose={() => { setPlanning(false); clearNotice(); }} />}

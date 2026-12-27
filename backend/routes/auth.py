@@ -9,16 +9,17 @@ import logging
 import html as html_lib
 import os
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import Any, Optional
 
 import bcrypt
 import jwt as pyjwt
 import uuid
 
-from fastapi import Response, APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import Response, APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr
 
+import email_look
 from auth_security import (
     JWT_EXP_HOURS,
     issue_refresh_token,
@@ -60,8 +61,10 @@ from core import barn_joining
 from core.dunning import dunning_status_for
 from core import audit
 from core import privileged_session
+from core import lost_device
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 from core import signup_requirements as signup_rules
+from core import terms_prompt
 from core import signup_profile_types as profile_types
 from core import limited_trial
 from core import horse_ledger_grants, leasee_grants
@@ -311,6 +314,27 @@ async def user_safe_with_context(db, user: dict) -> dict:
                 safe["birthdate_required"] = True
     elif rider_age_missing(user):
         safe["needs_birthdate"] = True
+    # Founder, 17 Dec 2026: a person who has not chosen the app's colours is offered the choice when the app opens.
+    if not safe.get("app_look"):
+        safe["choose_look"] = True
+    # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where the person stands on the Terms of Service and Privacy Policy.
+    # It reads the records on the user row, which the safe copy leaves out. PR 5b: with terms_hold on it also says
+    # whether the hold applies; status that can't be read is left out (logged) rather than failing the sign-in.
+    if terms_prompt.enabled():
+        await terms_prompt.load_linked_age(db, user)      # a login whose own row records no age: its profile's age
+        terms_status = terms_prompt.me_status(user)
+        if terms_status is not None:
+            safe["terms_status"] = terms_status
+        # #1587 PR 4 (IDENTITY_FEATURES=guardian_terms): the app asks for the children a guardian agrees for only while
+        # this is on, so with it off no screen sends that request.
+        from core import guardian_terms
+        if guardian_terms.enabled():
+            safe["guardian_terms"] = True
+    # Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): the app asks for a guardian's waiting requests
+    # (a minor's accept of another barn's invitation) only while this is on.
+    from core import guardian_first_joins
+    if guardian_first_joins.enabled():
+        safe["guardian_first_joins"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     # It is the state the write guards enforce: converted is the workspace's paid plan, never the user row. A plan
     # that cannot be read must not stop a sign-in; the state then makes no claim, and the guards answer 503.
@@ -326,9 +350,17 @@ async def user_safe_with_context(db, user: dict) -> dict:
     # must not stop a sign-in, and the server gate still refuses.
     from core import paywall_gate
     try:
-        safe["payment_required"] = await paywall_gate.payment_required(db, user)
-        # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan.
-        safe["barn_plan_required"] = safe["payment_required"] and await paywall_gate.barn_payment_required(db, user)
+        # Slice 1b: read-only after a free period that ended unpaid (payment_required is then false, so the app does
+        # not send them to billing); the app shows why it cannot save. Present only then: with FINANCE_FEATURES
+        # lacking free_period this is payment_required alone, and this answer is today's.
+        required, read_only = await paywall_gate.payment_required_and_free_period_read_only(db, user)
+        safe["payment_required"] = required
+        if read_only:
+            # Before the barn-plan read below, so a failure there leaves the app its reason for refusing saves.
+            safe["free_period_read_only"] = True
+        # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan. A barn
+        # read-only after its free period needs one just the same (slice 1b; with the switch off, as today).
+        safe["barn_plan_required"] = (required or read_only) and await paywall_gate.barn_payment_required(db, user)
     except Exception:
         logger.exception("auth/me: payment_required read failed for user %s; reported false", user.get("id"))
         safe["payment_required"] = False
@@ -369,6 +401,13 @@ class UserCreate(BaseModel):
     # NOTE: `role` is intentionally accepted-but-ignored on public registration.
     # Any client-supplied value is discarded; the server forces a safe default.
     role: Optional[str] = None
+    # #1587 PR 2: as on public sign-up, each document's yes and the versions the form showed beside them. Any type is
+    # taken, so only an exact `true` is a yes (the model would read "true" as one) and a value that isn't a published
+    # version is recorded as unconfirmed, never refused by the model.
+    accept_terms: Any = None
+    accept_privacy: Any = None
+    terms_version: Any = None
+    privacy_version: Any = None
 
 
 class MfaVerifyBody(BaseModel):
@@ -445,6 +484,11 @@ class MarketplaceSignupBody(BaseModel):
     state: Optional[str] = None
     accept_terms: Optional[bool] = None
     accept_privacy: Optional[bool] = None
+    # #1587: the Terms of Service and Privacy Policy versions the form showed beside the two boxes. They are recorded,
+    # and with IDENTITY_FEATURES=account_terms checked against the current ones (core/signup_requirements.py). Any
+    # type is taken: a value that isn't a published version is recorded as unconfirmed, never refused by the model.
+    terms_version: Any = None
+    privacy_version: Any = None
     enrollment_path: Optional[str] = None
     # FD-2026-09-09-30: one of core/signup_profile_types.py's ordered types.
     # When present it decides the role, the enrollment path, the fixed
@@ -575,6 +619,23 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
+        # #1587 PR 2: the same check as public sign-up. With IDENTITY_FEATURES=account_terms a form that didn't show the
+        # current versions (or doesn't say) answers sign-up's 409, then each document needs its own yes; both before the
+        # age gate, and nothing is written. Off, nothing is refused here.
+        payload = body.model_dump()
+        terms_required = signup_rules.account_terms_enabled()
+        versions_detail = signup_rules.versions_refusal(payload, required=terms_required)
+        if versions_detail:
+            await audit.record(action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                               resource_type="user", outcome="denied", status_code=409,
+                               metadata={"path": "register", "code": versions_detail["code"]})
+            raise HTTPException(409, versions_detail)
+        missing_yes = signup_rules.missing_agreements(payload) if terms_required else []
+        if missing_yes:
+            await audit.record(action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                               resource_type="user", outcome="denied", status_code=422,
+                               metadata={"path": "register", "missing": missing_yes})
+            raise HTTPException(422, signup_rules.agreements_refusal(missing_yes))
         from core import signup_birthdate
         age: dict = {}
         if signup_birthdate.enabled():   # founder, 9 Nov 2026: every sign-up gives a date of birth
@@ -599,6 +660,12 @@ def build_router(db) -> APIRouter:
             "created_at": now_iso(),
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
+        # #1587 PR 2: the versions shown are the versions recorded, whatever the switch, as on public sign-up. Nothing is
+        # recorded without both yeses.
+        consent = signup_rules.consent_record(payload, now_iso=user["created_at"], ip=(await client_meta(request))[1],
+                                              source="registration")
+        if consent:
+            user["signup_consent"] = consent
         await db.users.insert_one(user)
         # FD-08, FD-27 and provider requests addressed to this email wait until the email is verified (verify_email
         # below): a signup alone doesn't prove the inbox, so it binds nothing addressed to it.
@@ -672,6 +739,18 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
+        # #1587: the versions the form showed are the versions recorded. With IDENTITY_FEATURES=account_terms a form
+        # that didn't show the current ones (or doesn't say) is refused, before the other fields, so it is told to
+        # reload before the person fixes anything else on it, and nothing is written. Off, nothing is refused here.
+        versions_detail = signup_rules.versions_refusal(body.model_dump(),
+                                                        required=signup_rules.account_terms_enabled())
+        if versions_detail:
+            await audit.record(
+                action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                resource_type="user", outcome="denied", status_code=409,
+                metadata={"role": role, "profile_type": ptype.id if ptype else None, "code": versions_detail["code"]},
+            )
+            raise HTTPException(409, versions_detail)
         # FD-2026-09-09-06: required fields per decided path, enforced here
         # so no client can create a thinner account than the sign-up page.
         missing, invalid = signup_rules.validate_marketplace_signup(
@@ -813,15 +892,13 @@ def build_router(db) -> APIRouter:
             else:
                 extra = welcome_trial_line(user, chosen_tier, tier_label,
                                            local_trial=bool(trial_expires_at), modern=is_modern_stripe_plan)
-            html = f"""
-            <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>
-              <div style='font-family: Cormorant Garamond, serif; font-size: 32px; margin-bottom: 8px;'>Welcome to EquineSync.</div>
-              <p style='line-height: 1.6;'>Hi {user['full_name']},</p>
-              <p style='line-height: 1.6;'>You're in as a <strong>{role_label}</strong>. {extra}</p>
-              <p style='line-height: 1.6;'>Pop back into your dashboard whenever you're ready — your profile, network, and tools are waiting.</p>
-              <p style='line-height: 1.6; color: #6b6f7d; font-size: 13px; margin-top: 32px;'>Every horse. Every task. In sync.</p>
-            </div>
-            """
+            html = email_look.message(
+                f'<div style="{email_look.TITLE}">Welcome to EquineSync.</div>'
+                f"<p>Hi {user['full_name']},</p>"
+                f"<p>You're in as a <strong>{role_label}</strong>. {extra}</p>"
+                f"<p>Pop back into your dashboard whenever you're ready — your profile, network, and tools are waiting.</p>"
+                f'<div style="{email_look.SMALL}">Every Horse. Every Task. In Sync.</div>'
+            )
             await _send_mail(
                 to=user["email"],
                 subject="Welcome to EquineSync",
@@ -983,7 +1060,12 @@ def build_router(db) -> APIRouter:
                 factor_claims["link_generation"] = user.get(google_identity.GENERATION)
             challenge = pyjwt.encode({**factor_claims, "sub": user["id"], "purpose": "mfa", SESSION_VERSION_CLAIM: _session_epoch(user), "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
             await audit.record(action="auth.login.mfa_required", user=user, request=request, resource_type="session", resource_id=user["id"])
-            return {"mfa_required": True, "challenge": challenge, "expires_in_seconds": 300}
+            # can_remember_device lets the sign-in screen offer "Remember this
+            # device" only where it can be kept: P01-D never remembers a
+            # platform-role account (above, and at mfa/verify). Added field;
+            # an older screen that ignores it still shows its box.
+            return {"mfa_required": True, "challenge": challenge, "expires_in_seconds": 300,
+                    "can_remember_device": not privileged_session.holds_platform_role(user)}
         return await _issue_session(user, request, ua, ip, amr=[first_factor])
 
     async def _trusted_device_ok(user, device_token: str) -> bool:
@@ -1336,20 +1418,109 @@ def build_router(db) -> APIRouter:
         )
         return {"ok": True}
 
-    @router.post("/auth/logout-all")
-    async def logout_all(request: Request, user=Depends(get_current_user)):
+    async def end_every_session(user: dict, reason: str):
         await revoke_all_user_refresh_tokens(db, user["id"])
         # G1 A12 (V5F-014): every access token minted before this bump, on
         # every device, is refused by both JWT dependencies from the next
         # request on (auth_security.session_revoked).
         await db.users.update_one({"id": user["id"]}, {"$inc": {"session_version": 1}, "$set": {"mfa_trusted_devices": []}})
         await privileged_session.revoke_all(db, user["id"], "logout_all")  # P01-D
+        # FF-39-R012: a signed-out device gets no more notifications (core/lost_device.py).
+        await lost_device.end_push(db, user["id"], reason)
+
+    @router.post("/auth/logout-all")
+    async def logout_all(request: Request, user=Depends(get_current_user)):
+        await end_every_session(user, "signed_out_everywhere")
         await audit.record(
             action="auth.logout_all", user=user, request=request,
             resource_type="session", resource_id=user["id"],
             metadata={"scope": "all_sessions"},
         )
         return {"ok": True}
+
+    # FF-39-R009: the person's signed-in devices, and the devices they reported lost with whether each has
+    # confirmed clearing what the app kept on it (core/lost_device.py).
+    @router.get("/auth/devices")
+    async def list_devices(user=Depends(get_current_user)):
+        return {"devices": await lost_device.live_sessions(db, user),
+                "clearing": await lost_device.clearing_requests(db, user["id"])}
+
+    @router.post("/auth/devices/{session_id}/lost")
+    async def report_device_lost(session_id: str, body: RefreshBody, request: Request, user=Depends(get_current_user)):
+        lost_device.require_recent_sign_in(user, getattr(request.state, "auth_claims", None))
+        clearing = await lost_device.ask_to_clear(db, user["id"], session_id, body.refresh_token)
+        await end_every_session(user, "device_lost")
+        # Filed under the person's own barn, not the one they are working in, so the device's confirmation (sent with
+        # no session, below) lands beside it.
+        own = ({**user, "barn_id": user["home_barn_id"], "role": user.get("home_role", user.get("role"))}
+               if "home_barn_id" in user else user)
+        await audit.record(
+            action="auth.lost_device", user=own, request=request,
+            resource_type="session", resource_id=user["id"],
+            metadata={"scope": "all_sessions", "clearing_id": clearing["id"]},
+        )
+        return {"ok": True, "clearing": clearing}
+
+    # Asked by a device whose session was refused, with the refresh token it holds: no session is needed, and the
+    # answer is the same for a token that was not asked as for one that does not exist. A device signed out with
+    # every other one, that can still be reported, is told to ask again at its next start (lost_device.ask_again).
+    @router.post("/auth/device-clear", dependencies=[Depends(auth_rate_limiter)])
+    async def device_clear_asked(body: RefreshBody):
+        if await lost_device.pending_for(db, body.refresh_token):
+            return {"clear": True}
+        if await lost_device.ask_again(db, body.refresh_token):
+            return {"clear": False, "ask_again": True}
+        return {"clear": False}
+
+    @router.post("/auth/device-clear/done", dependencies=[Depends(auth_rate_limiter)])
+    async def device_clear_done(body: RefreshBody, request: Request):
+        cleared = await lost_device.confirm_cleared(db, body.refresh_token)
+        if cleared:
+            # Filed under the person's own barn, beside the report.
+            owner = await db.users.find_one({"id": cleared["user_id"]}, {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1})
+            await audit.record(
+                action="auth.lost_device.cleared", user=owner or {"id": cleared["user_id"]}, request=request,
+                resource_type="session", resource_id=cleared["user_id"], metadata={"clearing_id": cleared["id"]},
+            )
+        return {"ok": True}
+
+    @router.post("/auth/terms/accept")
+    async def accept_terms(request: Request, payload: dict = Body(default_factory=dict),
+                           user=Depends(get_current_user)):
+        # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): an agreement to the current Terms of Service and Privacy Policy
+        # after sign-up, checked as sign-up checks it: the versions shown first (a stale page reloads before anything
+        # else), then each document's own yes, exactly true. A held person reaches it (all of /api/auth is allowed).
+        if not terms_prompt.enabled():
+            raise HTTPException(404, "Not Found")
+        await terms_prompt.load_linked_age(db, user)
+        try:
+            asked = terms_prompt.asked(user)
+        except terms_prompt.LinkedAgeUnreadable:
+            # The account records no age, and the profile behind it couldn't be read: an adult's agreement isn't
+            # recorded for what may be a child's login. Nobody is held meanwhile (core.terms_prompt.held).
+            raise HTTPException(503, {"code": "terms_status_unavailable",
+                                      "message": "We couldn't check your account just now. Please try again in a few "
+                                                 "minutes."})
+        if not asked:
+            raise HTTPException(403, {"code": "terms_not_asked", "message": (
+                "A parent or guardian agrees to the Terms of Service and Privacy Policy for a child's account.")})
+        refusal = signup_rules.versions_refusal(payload, required=True)
+        if refusal:
+            raise HTTPException(409, refusal)
+        missing = signup_rules.missing_agreements(payload)
+        if missing:
+            raise HTTPException(422, signup_rules.agreements_refusal(missing))
+        prior_state = terms_prompt.status_for(user)["state"]
+        record = terms_prompt.acceptance_record(now_iso=now_iso(), ip=(await client_meta(request))[1],
+                                                prior_state=prior_state)
+        await db.users.update_one({"id": user["id"]}, {"$set": {"terms_acceptance": record}})
+        await audit.record(
+            action="auth.terms_accepted", user=user, request=request, resource_type="user", resource_id=user["id"],
+            metadata={"terms_version": record["terms_version"], "privacy_version": record["privacy_version"],
+                      "prior_state": prior_state},
+        )
+        # The hold reads the user row on every request, so the next one on this session is no longer held.
+        return {"terms_status": terms_prompt.me_status({**user, "terms_acceptance": record})}
 
     @router.get("/auth/me")
     async def me(response: Response, user=Depends(get_current_user)):
@@ -1431,11 +1602,20 @@ def build_router(db) -> APIRouter:
         # Hash/time are stable across database-only transaction retries. No
         # success or all-session audit is emitted for an unconfirmed commit.
         u = await reset_sessions(db, body.token, hash_pwd(body.new_password), datetime.now(timezone.utc))
+        verified_now = bool(u.pop("verified_now", False))
+        if verified_now:
+            # An account an administrator set up, given its first password through the link mailed to its address
+            # (core/password_reset_sessions.py): that proved the inbox, so what was addressed to it binds now, as
+            # verify-email binds it. The password is already set, so a failure here is logged, not answered.
+            try:
+                await _bind_proven_inbox(u["id"])
+            except Exception:
+                logger.warning("reset-password: binding what was addressed to a proven inbox failed", exc_info=True)
         await audit.record(
             action="auth.password_reset.completed", request=request, user=u,
             actor_email=(u or {}).get("email"),
             resource_type="user", resource_id=u["id"],
-            metadata={"sessions_revoked": True},
+            metadata={"sessions_revoked": True, **({"email_verified": True} if verified_now else {})},
         )
         return {"ok": True, "message": "Password updated. Please sign in with your new password."}
 
@@ -1449,16 +1629,7 @@ def build_router(db) -> APIRouter:
         await db.users.update_one(
             {"id": rec["user_id"]}, {"$set": {"email_verified": True}}
         )
-        u = await db.users.find_one(
-            {"id": rec["user_id"]},
-            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1, "email_verified": 1},
-        )
-        if u:
-            # The inbox is proven now: what was addressed to this email binds to this account (FD-08, FD-27,
-            # provider requests). Each is idempotent, so a second verification binds nothing twice.
-            await leasee_grants.activate_pending_grants(db, u)
-            await horse_ledger_grants.activate_pending_grants(db, u)
-            await provider_client_requests.attach_pending_requests(db, u)
+        u = await _bind_proven_inbox(rec["user_id"])
         if u and u.get("email"):
             await _send_email_verified_app_download(u)
         await audit.record(
@@ -1466,6 +1637,21 @@ def build_router(db) -> APIRouter:
             resource_type="user", resource_id=rec["user_id"],
         )
         return {"ok": True, "message": "Email verified."}
+
+    async def _bind_proven_inbox(user_id):
+        """Verify-email's binding, and a first password's set through an administrator's set-up link (reset_password
+        above). Kept with verification: sign-up binds nothing (tests/test_email_grants_wait_for_verification.py).
+        The inbox is proven now: what was addressed to this email binds to this account (FD-08, FD-27, provider
+        requests). Each is idempotent, so a second verification binds nothing twice. Answers the account read."""
+        u = await db.users.find_one(
+            {"id": user_id},
+            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1, "email_verified": 1},
+        )
+        if u:
+            await leasee_grants.activate_pending_grants(db, u)
+            await horse_ledger_grants.activate_pending_grants(db, u)
+            await provider_client_requests.attach_pending_requests(db, u)
+        return u
 
     @router.post("/auth/resend-verification", dependencies=[Depends(recovery_rate_limiter)])
     async def resend_verification(request: Request, body: ResendVerificationBody, background: BackgroundTasks):

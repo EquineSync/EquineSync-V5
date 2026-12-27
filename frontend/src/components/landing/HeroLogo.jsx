@@ -62,12 +62,15 @@ export default function HeroLogo() {
             </g>
           </svg>
         </div>
-        <div className="es-hero-name" aria-hidden="true">
-          <span className="text-equine-ink">Equine</span>
-          <span className="text-[#6E5A99]">Sync</span>
-        </div>
-        <div className="es-hero-tagline" aria-hidden="true">
-          <span>Every Horse.</span> <span>Every Task.</span> <span>In Sync.</span>
+        <div className="es-hero-words" aria-hidden="true">
+          <div className="es-hero-name">
+            <span className="text-equine-ink">Equine</span>
+            <span className="text-[#6E5A99]">Sync</span>
+          </div>
+          {/* Three stepped lines, as the stacked logo sets them. */}
+          <div className="es-hero-tagline">
+            <span>Every Horse.</span> <span>Every Task.</span> <span className="es-hero-tagline-sync">In Sync.</span>
+          </div>
         </div>
       </div>
       <div className="es-hero-key" data-testid="hero-logo-key">

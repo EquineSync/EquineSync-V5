@@ -10,22 +10,27 @@ import "./index.css";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { Toaster } from "sonner";
+import { TOAST_TEXT } from "./lib/toastText";
 import { ROLE_GROUPS, canAccessRole, OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./lib/permissions";
 
 import AppShell from "./components/AppShell";
 import Login from "./pages/Login";
+import LoginVerify from "./pages/LoginVerify";
 import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
 import RolePage from "./pages/RolePage";
 import OurStory from "./pages/OurStory";
+import PressPage from "./pages/PressPage";
 import { HowItWorksPage, JoinPage, PricingPage } from "./pages/SitePages";
 import Signup from "./pages/Signup";
 import LegalPage from "./pages/LegalPage";
+import AgreeTerms from "./pages/AgreeTerms";
 import Enrollment from "./pages/Enrollment";
 import Forbidden from "./pages/Forbidden";
 import Horses from "./pages/Horses";
 import OwnerHorses from "./pages/OwnerHorses";
 import HorseProfile from "./pages/HorseProfile";
+import HorseProfileEdit from "./pages/HorseProfileEdit";
 import OwnerCareLedger from "./pages/OwnerCareLedger";
 import HorseTransfers from "./pages/HorseTransfers";
 import GrantedLedgerView from "./pages/GrantedLedgerView";
@@ -52,6 +57,8 @@ import Incidents from "./pages/Incidents";
 import Inventory from "./pages/Inventory";
 import Settings from "./pages/Settings";
 import YourData from "./pages/YourData";
+import BlockedPeople from "./pages/BlockedPeople";
+import ScreensAtNight from "./pages/ScreensAtNight";
 import RiderHealth from "./pages/RiderHealth";
 import MyProfile from "./pages/MyProfile";
 import Account from "./pages/Account";
@@ -80,6 +87,7 @@ import StallMap from "./pages/StallMap";
 import BarnLocations from "./pages/BarnLocations";
 import ArenaSchedule from "./pages/ArenaSchedule";
 import Waitlist from "./pages/Waitlist";
+import ServiceOpenings, { SERVICE_OPENINGS_ROLES } from "./pages/ServiceOpenings";
 import PastureSchedule from "./pages/PastureSchedule";
 import TurnoutRequests from "./pages/TurnoutRequests";
 import TrainerConnections from "./pages/TrainerConnections";
@@ -130,6 +138,7 @@ import ManagerDashboard from "./features/dashboards/ManagerDashboard";
 import StaffDashboard from "./features/dashboards/StaffDashboard";
 import TrainerDashboard from "./features/dashboards/TrainerDashboard";
 import OwnerDashboard from "./features/dashboards/OwnerDashboard";
+import EmergencyCareClause from "./pages/EmergencyCareClause";
 import GuardianDashboard from "./features/dashboards/GuardianDashboard";
 import RiderDashboard from "./features/dashboards/RiderDashboard";
 import ServiceProviderDashboard from "./features/dashboards/ServiceProviderDashboard";
@@ -163,6 +172,7 @@ import AdminReports from "./pages/admin/AdminReports";
 import AdminIntegrations from "./pages/admin/AdminIntegrations";
 import AdminSettings from "./pages/admin/AdminSettings";
 import AdminLogin from "./pages/admin/AdminLogin";
+import AdminLoginVerify from "./pages/admin/AdminLoginVerify";
 import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
 import AdminTestimonialConsents from "./pages/admin/AdminTestimonialConsents";
 import BarnAccess from "./pages/BarnAccess";
@@ -184,12 +194,13 @@ import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pa
 import AddPeople from "./pages/AddPeople";
 import PurchaseOrders from "./pages/PurchaseOrders";
 import PaymentGate from "./components/PaymentGate";
+import TermsGate from "./components/TermsGate";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-inkMuted">Loading…</div>;
   if (!user) return <LoginRedirect />;
-  return <BirthdateGate>{children}</BirthdateGate>;
+  return <BirthdateGate><TermsGate>{children}</TermsGate></BirthdateGate>;
 };
 
 const RoleProtected = ({ roles, children }) => {
@@ -336,7 +347,7 @@ function App() {
       <BrowserRouter>
         <AuthProvider>
           <InputRecoveryProvider>
-          <Toaster position="top-right" theme="dark" />
+          <Toaster position="top-right" theme="dark" toastOptions={TOAST_TEXT} />
           <AnalyticsRouteTracker />
           <OriginTracker />
           <NativeGmailReturn />
@@ -346,6 +357,7 @@ function App() {
             <Route path="/for/:role" element={isNativeShell() ? <Navigate to="/login" replace /> : <RolePage />} />
             <Route path="/how-it-works" element={isNativeShell() ? <Navigate to="/login" replace /> : <HowItWorksPage />} />
             <Route path="/our-story" element={isNativeShell() ? <Navigate to="/login" replace /> : <OurStory />} />
+            <Route path="/press" element={isNativeShell() ? <Navigate to="/login" replace /> : <PressPage />} />
             <Route path="/pricing" element={isNativeShell() ? <Navigate to="/login" replace /> : <PricingPage />} />
             <Route path="/join" element={isNativeShell() ? <Navigate to="/login" replace /> : <JoinPage />} />
             <Route path="/enroll" element={<Enrollment />} />
@@ -353,8 +365,13 @@ function App() {
             <Route path="/signup/success" element={<Navigate to="/billing/success" replace />} />
             <Route path={CALLBACK_PATH} element={<GoogleCalendarReturn />} />
             <Route path="/login" element={<Login />} />
+            {/* The sign-in code step (second factor) on its own page; Login hands the challenge over in router state. */}
+            <Route path="/login/verify" element={<LoginVerify />} />
             <Route path="/terms" element={<LegalPage doc="terms" />} />
             <Route path="/privacy" element={<LegalPage doc="privacy" />} />
+            {/* #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where a signed-in person agrees to the current versions. Like
+                every signed-in page it sits behind the payment gate; the reminder that links here is in the shell. */}
+            <Route path="/agree" element={<Protected><PaymentGate><AgreeTerms /></PaymentGate></Protected>} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
             <Route path="/recover-private-export" element={<PrivateClosureExportDownload />} />
             <Route path="/reset-password" element={<ResetPassword />} />
@@ -363,32 +380,6 @@ function App() {
             <Route path="/monitoring-proof" element={<MonitoringProof />} />
             {/* FF-45-R005: the guardian's bell notice (core/testimonial_consents.py) links here; the consents are on Settings. */}
             <Route path="/me/testimonial-consents" element={<Navigate to="/settings#testimonial-consents" replace />} />
-            <Route
-              path="/owner/horses/:horseId"
-              element={
-                <Protected>
-                  <PaymentGate>{permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])}</PaymentGate>
-                </Protected>
-              }
-            />
-            <Route
-              path="/horses/:horseId/ledger-view"
-              element={
-                <Protected>
-                  {/* FF-07-R009: whoever holds a ledger share, or previews one; the server decides what each sees. */}
-                  <PaymentGate>{permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}</PaymentGate>
-                </Protected>
-              }
-            />
-            <Route
-              path="/horse-transfers"
-              element={
-                <Protected>
-                  {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
-                  <PaymentGate>{permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}</PaymentGate>
-                </Protected>
-              }
-            />
 
             {/* Admin Portal (Admin-1) — own shell + platform_role gate.
                 Namespace is /admin/portal/* (NOT /admin/*) so it never
@@ -428,6 +419,8 @@ function App() {
                 AdminLayout so the gate redirect can land here without
                 a loop. */}
             <Route path="/admin/portal/login" element={<AdminLogin />} />
+            {/* Its code step, also outside AdminLayout. */}
+            <Route path="/admin/portal/login/verify" element={<AdminLoginVerify />} />
 
             <Route element={<Protected><PaymentGate><AppShell /></PaymentGate></Protected>}>
               <Route path="/dashboard" element={<DashboardResolver />} />
@@ -474,14 +467,24 @@ function App() {
               <Route path="/onboarding" element={<Navigate to={SETUP_ROUTE} replace />} />
               <Route path="/horses" element={permit(<Horses />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
               <Route path="/horses/:id" element={permit(<HorseProfile />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
+              {/* FF-06-R010 (a): the roles PATCH /horses/{id} lets save (core/horse_profile_writes.require_profile_edit:
+                  barn management and trainers by role, the owner side as owner, co-owner or a minor owner's guardian). */}
+              <Route path="/horses/:id/edit" element={permit(<HorseProfileEdit />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "parent", "rider"])} />
               <Route path="/my-horses" element={permit(<OwnerHorses />, OWNER_HORSE_LIST_ROLES)} />
               <Route path="/my-horses/care" element={permit(<OwnerHorses care />, OWNER_HORSE_ROLES)} />
+              {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
+              <Route path="/horse-transfers" element={permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])} />
               <Route path="/my-horses/training" element={permit(<OwnerHorses purpose="training" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/training/:horseId" element={permit(<OwnerCareLedger purpose="training" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/health" element={permit(<OwnerHorses purpose="health" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/health/:horseId" element={permit(<OwnerCareLedger purpose="health" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/requests" element={permit(<OwnerHorses purpose="requests" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/requests/:horseId" element={permit(<OwnerCareLedger purpose="requests" />, OWNER_HORSE_ROLES)} />
+              {/* FF-01-R006: the owner's horse page and a shared ledger sit in the shell, as the /my-horses pages do, so whoever
+                  opens one has the app's header and their own role's menu around it. */}
+              <Route path="/owner/horses/:horseId" element={permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])} />
+              {/* FF-07-R009: whoever holds a ledger share, or previews one; the server decides what each sees. */}
+              <Route path="/horses/:horseId/ledger-view" element={permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])} />
               <Route path="/my-lessons" element={permit(<MyLessons />, ["parent", "rider", "horse_owner"])} />
               {/* FF-16-R008: the server decides who reads which assessment view; staff who are family read as family. */}
               <Route path="/my-assessments/:riderId" element={permit(<MyAssessments />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
@@ -503,6 +506,7 @@ function App() {
               <Route path="/barn-locations" element={permit(<BarnLocations />, ROLE_GROUPS.locationBoard)} />
               <Route path="/arena-schedule" element={permit(<ArenaSchedule />, ROLE_GROUPS.arenaSchedule)} />
               <Route path="/waitlist" element={permit(<Waitlist />, ROLE_GROUPS.operations)} />
+              <Route path="/operations/service-openings" element={permit(<ServiceOpenings />, SERVICE_OPENINGS_ROLES)} />
               <Route path="/pasture-schedule" element={permit(<PastureSchedule />, ROLE_GROUPS.operations)} />
               {/* C72: turnout requests; the server decides what each person sees and decides. */}
               <Route path="/turnout-requests" element={permit(<TurnoutRequests />, ROLE_GROUPS.turnoutRequests)} />
@@ -538,7 +542,7 @@ function App() {
               {/* Personal receipt access is authenticated here and authorized per record by the billing APIs. */}
               <Route path="/billing/invoices/:invoiceId" element={<InvoicePaymentReturn kind="barn" />} />
               <Route path="/billing/provider-invoices/:invoiceId" element={<InvoicePaymentReturn kind="provider" />} />
-              <Route path="/review-queue" element={permit(<ReviewQueue />, ROLE_GROUPS.communication)} />
+              <Route path="/review-queue" element={permit(<ReviewQueue />, [...ROLE_GROUPS.communication, "barn_owner"])} />
               <Route path="/admin/review-queue" element={<Navigate to="/admin/portal/approvals" replace />} />
               <Route path="/admin/billing" element={<Navigate to="/admin/portal/billing" replace />} />
               <Route path="/payments" element={permit(<Payments />, ROLE_GROUPS.financial)} />
@@ -585,12 +589,16 @@ function App() {
               <Route path="/reports" element={permit(<Reports />, ROLE_GROUPS.admin)} />
               <Route path="/owner-portal" element={permit(<OwnerPortal />, ROLE_GROUPS.ownerPortal)} />
               <Route path="/lesson-packages" element={permit(<LessonPackages />, ROLE_GROUPS.lessonPackageBuyers)} />
-              <Route path="/owner-documents" element={permit(<OwnerDocuments />, ["horse_owner", "parent", "rider"])} />
+              <Route path="/owner-documents" element={permit(<OwnerDocuments />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/profile" element={permit(<MyProfile />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/account" element={permit(<Account />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              {/* #1597: a barn's owner or manager, or a trainer, fills in the emergency care clause their clients approve */}
+              <Route path="/emergency-care-clause" element={permit(<EmergencyCareClause />, ["admin", "barn_owner", "barn_manager", "trainer"])} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/your-data" element={permit(<YourData />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/settings/blocked-people" element={permit(<BlockedPeople />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/settings/screens-at-night" element={permit(<ScreensAtNight />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/rider-health" element={permit(<RiderHealth />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/settings/inbox/gmail" element={permit(<InboxGmail />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />

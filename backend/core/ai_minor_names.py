@@ -308,23 +308,29 @@ def redactor(riders, *, ordinary=frozenset()):
     return clean
 
 
+_RIDER_FIELDS = {"_id": 0, "id": 1, "full_name": 1, "preferred_name": 1, "name": 1, "barn_id": 1,
+                 "student_profile_id": 1, "minor_status": 1, "age": 1, "birthdate": 1}
+
+
+async def _not_known_adults(db, reader, riders):
+    from core.rider_access import adult_on_every_record
+    from core.training_event_guardians import adult_rider_ids
+    adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
+    return [r for r in riders if r.get("id") not in adults or not await adult_on_every_record(db, r)]
+
+
 async def barn_minor_names(db, reader, max_riders=None):
     """Every rider in the barn not known to be an adult. Their names are withheld
     from everything sent, wherever they appear (founder B21, applied barn-wide so a
     name in any note, reason or title cannot slip through). Adult means on every
     record: a stale typed age under 18 keeps the name withheld (FF-16-R003 review)."""
-    from core.rider_access import adult_on_every_record
     from core.tenancy import barn_filter
-    from core.training_event_guardians import adult_rider_ids
     everyone = barn_filter(reader, {})
     if await db.riders.count_documents(everyone) > (max_riders or MAX_RIDERS):
         # Never a partial list: a name the check could not cover must not be sent.
         fail("This barn has too many riders to check names safely. Enter the details by hand.", 422)
-    riders = await db.riders.find(everyone, {"_id": 0, "id": 1, "full_name": 1, "preferred_name": 1, "name": 1,
-                                             "barn_id": 1, "student_profile_id": 1, "minor_status": 1,
-                                             "age": 1, "birthdate": 1}).to_list((max_riders or MAX_RIDERS))
-    adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
-    minors = [r for r in riders if r.get("id") not in adults or not await adult_on_every_record(db, r)]
+    riders = await db.riders.find(everyone, _RIDER_FIELDS).to_list((max_riders or MAX_RIDERS))
+    minors = await _not_known_adults(db, reader, riders)
     known = await _other_names(db, reader, minors)
     for rider in minors:
         rider["other_names"] = sorted(known.get(rider.get("student_profile_id"), ()))
@@ -380,9 +386,18 @@ def _values(row, fields=_NAME_FIELDS):
     return {row[f] for f in fields if isinstance(row.get(f), str) and row[f].strip()}
 
 
+async def _horse_words(db, reader):
+    """Every word of the barn's horse names, folded."""
+    from core.tenancy import barn_filter
+    horses = await db.horses.find(barn_filter(reader, {}), {"_id": 0, "name": 1, "barn_name": 1}).to_list(None)
+    return frozenset(plain(part).lower() for horse in horses for field in ("name", "barn_name")
+                     if isinstance(horse.get(field), str) for part in _parts(horse[field]))
+
+
 async def _other_names(db, reader, minors):
     """{student profile id: names} for the young riders' linked records, all read through this barn's student
     profiles. Nothing is read when no rider links one."""
+    from core.account_lifecycle import DELETED_NAME
     from core.tenancy import barn_filter
     wanted = sorted({r["student_profile_id"] for r in minors if r.get("student_profile_id")})
     if not wanted:
@@ -403,15 +418,23 @@ async def _other_names(db, reader, minors):
     for user in await db.users.find({"student_profile_id": {"$in": sids}}, user_fields).to_list(None):
         accounts.setdefault(user["id"], set()).add(user["student_profile_id"])  # the account's own link back
     if accounts:
-        for user in await db.users.find({"id": {"$in": sorted(accounts)}}, user_fields).to_list(None):
+        for user in await db.users.find({"id": {"$in": sorted(accounts)}},
+                                        {**user_fields, "account_status": 1, "deleted_at": 1}).to_list(None):
+            # A deleted account's name is what the deletion wrote there. It is nobody's name, and taking it as one
+            # would withhold the words "deleted" and "user" from all of the barn's text. The date is read too: until
+            # #2058 an admin could suspend a deleted account, which changed its status only.
+            deleted = user.get("account_status") == "deleted" or user.get("deleted_at")
+            placeholder = {DELETED_NAME} if deleted else set()
             for sid in accounts[user["id"]]:
-                raw[sid] |= _values(user)
+                raw[sid] |= _values(user) - placeholder
         for profile in await db.rider_profiles.find({"user_id": {"$in": sorted(accounts)}},
                                                     {"_id": 0, "user_id": 1, "preferred_name": 1, "full_name": 1}).to_list(None):
             for sid in accounts[profile["user_id"]]:
                 raw[sid] |= _values(profile, ("preferred_name", "full_name"))
+    # A link that has ended counts too: the child is the same child, and what was written about them is still there. A
+    # guardian who deletes their account ends their links, and the name they typed must stay withheld.
     guardians = {}
-    links = await db.guardian_links.find(barn_filter(reader, {"student_profile_id": {"$in": sids}, "status": {"$ne": "revoked"}}),
+    links = await db.guardian_links.find(barn_filter(reader, {"student_profile_id": {"$in": sids}}),
                                          {"_id": 0, "guardian_user_id": 1, "student_profile_id": 1}).to_list(None)
     for link in links:
         if link.get("guardian_user_id"):
@@ -422,16 +445,76 @@ async def _other_names(db, reader, minors):
                                                                    "minor_display_name": 1}).to_list(None):
             for sid in guardians[intake["guardian_user_id"]]:
                 raw[sid] |= _values(intake, ("minor_display_name",))
-    blocked = set()
-    if any(raw.values()):
-        for horse in await db.horses.find(barn_filter(reader, {}), {"_id": 0, "name": 1, "barn_name": 1}).to_list(None):
-            for field in ("name", "barn_name"):
-                if isinstance(horse.get(field), str):
-                    blocked |= {plain(p).lower() for p in _parts(horse[field])}
+    blocked = await _horse_words(db, reader) if any(raw.values()) else frozenset()
     names = {}
     for sid, values in raw.items():
         names[sid] = {name for name in (_typed_name(v, blocked) for v in values) if name}
     return names
+
+
+async def only_record_of_a_name(db, account, *, guardian=False):
+    """Which names on a deleted account's profile must outlive it (founder, 16 Dec 2026): a function that says, for one
+    typed value, whether clearing it would let a young rider's name through to the AI provider.
+
+    It would when, in some barn, a rider this account is linked to is not known to be an adult, and that barn's own
+    records of the riders it is linked to there who might be minors (the rider records and their student profiles) would
+    not withhold all that the value does. ``account`` is the rider's own, or with ``guardian`` a guardian's, linked as
+    _other_names reads them. Where there is doubt the name stays, because one that is cleared can't be brought back:
+    - a student profile that no rider record names counts by its own age, since the barn can link it again. Its names
+      are not withheld until then, so they never count for another child;
+    - the horses' names are left out as _other_names leaves them out, and then not, since a horse can leave;
+    - a guardian's form doesn't say which child it means, so a grown-up child's records don't speak for a younger
+      one."""
+    from core.minor_safety import MINOR_STATUS_ADULT, minor_status_for_student
+    if guardian:
+        links = await db.guardian_links.find({"guardian_user_id": account},
+                                             {"_id": 0, "barn_id": 1, "student_profile_id": 1}).to_list(None)
+        linked = {(link.get("barn_id"), link.get("student_profile_id")) for link in links}
+        sids = [sid for _barn, sid in linked if sid]
+        students = [s for s in await db.student_profiles.find({"id": {"$in": sids}}, {"_id": 0}).to_list(None)
+                    if (s.get("barn_id"), s["id"]) in linked]
+    else:
+        own = await db.users.find_one({"id": account}, {"_id": 0, "student_profile_id": 1}) or {}
+        ways = [{link: account} for link in _ACCOUNT_LINKS]
+        if own.get("student_profile_id"):
+            ways.append({"id": own["student_profile_id"]})   # the account's own link back
+        students = await db.student_profiles.find({"$or": ways}, {"_id": 0}).to_list(None)
+    barns = {}
+    for student in students:
+        if student.get("barn_id"):
+            barns.setdefault(student["barn_id"], {})[student["id"]] = student
+    checks = []   # (the words that don't count as a name, what is withheld without the value)
+    for barn, profiles in barns.items():
+        riders = await db.riders.find({"barn_id": barn, "student_profile_id": {"$in": sorted(profiles)}},
+                                      _RIDER_FIELDS).to_list(None)
+        young = await _not_known_adults(db, {"barn_id": barn}, riders)
+        alone = set(profiles) - {rider["student_profile_id"] for rider in riders}
+        groups = [young] if young else [[{"student_profile_id": sid}] for sid in sorted(alone)
+                                        if minor_status_for_student(profiles[sid]) != MINOR_STATUS_ADULT]
+        if not groups:
+            continue
+        for blocked in {frozenset(), await _horse_words(db, {"barn_id": barn})}:
+            typed = {sid: [name for name in (_typed_name(v, blocked) for v in _values(row)) if name]
+                     for sid, row in profiles.items()}
+            checks += [(blocked, redactor([{**rider, "other_names": typed[rider["student_profile_id"]]}
+                                           for rider in group])) for group in groups]
+
+    def needed(value):
+        return any(_lets_through(clean, _typed_name(value, blocked)) for blocked, clean in checks)
+    return needed
+
+
+def _lets_through(clean, name):
+    """Whether ``clean`` leaves any letter of what the redactor withholds because of ``name``. Each piece is asked
+    about as it would stand inside a sentence: between underscores a name of one character is no longer a word (翔 in
+    "佐藤 翔が来た"), as it isn't before a particle. A lone character is asked about as the word it has to be."""
+    if not name:
+        return False
+    pieces, titled = _name_pieces(name)
+    asked = [*(piece if _letters(piece) < 2 else f"_{piece}_" for piece in pieces),
+             *(one + honorific for one in titled for honorific in HONORIFICS)]
+    return any(unicodedata.category(char)[0] in "LM"
+               for words in asked for char in clean(words, None).replace(THE_RIDER, ""))
 
 
 async def redact_intake(db, reader, value, limit=INTAKE_MAX):

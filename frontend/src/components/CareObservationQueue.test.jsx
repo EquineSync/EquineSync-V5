@@ -14,14 +14,14 @@ test('only a care editor sees the queue', async () => {
   serve({ enabled: true, may_walk: true, may_review_care: false });
   show();
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
-  expect(screen.queryByText('Care observations to review')).toBeNull();
+  expect(screen.queryByText('Observations to Review')).toBeNull();
 });
 
 test('recording needs the editor to choose fine or needs attention, with no default, and confirm', async () => {
   serve({ enabled: true, may_walk: true, may_review_care: true });
   show();
   await screen.findByText(row.source_quote);
-  const record = screen.getByText("Record on the horse's daily checks");
+  const record = screen.getByText("Record on the Horse's Daily Checks");
   expect(screen.getByLabelText('Fine')).not.toBeChecked();
   expect(screen.getByLabelText(/Needs attention/)).not.toBeChecked();
   fireEvent.click(screen.getByRole('checkbox'));

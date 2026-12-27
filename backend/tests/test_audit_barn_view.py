@@ -4,23 +4,25 @@ For a barn admin or manager, GET /api/audit-logs drops on_behalf_of (the minor's
 reasons as written (founder, 21i, 15 Nov 2026: "guardian's reason may be shown"; #1428 had shown them as "Removed");
 a platform reader (support included) sees the full record; the stored rows are unchanged (audit is never rewritten).
 
-The guardian flows that write audit rows (dormancy, word sharing, visit requests) are driven through their real routes,
-and every row a barn reader is then served is pinned exactly: its action, its metadata keys at any depth and its
-reason. So a new metadata key, a new action or a new reason code in these flows fails here until it is masked or named.
+The guardian flows that write audit rows (dormancy, word sharing, visit and service requests) are driven through their
+real routes, and every row a barn reader is then served is pinned exactly: its action, its metadata keys at any depth
+and its reason. So a new metadata key, a new action or a new reason code in these flows fails here until it is masked
+or named.
 Over every field of every served row, too: no on_behalf_of, no value equal to the minor's user or profile id, no
-value under a key naming a reason other than a dormancy reason as written or a named known limit.
+value under a key naming a reason other than a dormancy reason as written. The total counts only what is served.
 
 Known limits, pinned as they stand (the barn already holds who is a minor through its rider records, and its
-shared-words views show acting_for_minor by design): the actor fields on a guardian's rows (actor_role "parent"),
-acting_for_minor on provider_visit.words_shared, and the asker_no_longer_speaks reason on a guardian's closed visit
-request.
+shared-words views show acting_for_minor by design): the actor fields on a guardian's rows (actor_role "parent") and
+acting_for_minor on provider_visit.words_shared.
 
 Real application, normal JWT, test DB."""
 from __future__ import annotations
 
 import test_provider_dormancy as dorm
+import test_provider_service_menu as sm
 import test_provider_visit_requests as vq
 import test_provider_word_sharing as ws
+from core import audit
 from core import audit_barn_view as view
 from core.auth import create_token
 from core.provider_dormancy import DORMANCY_REASONS, GUARDIAN_REVOKE_REASON, OWNER_REVOKE_REASON
@@ -34,10 +36,7 @@ READERS = {   # id: (barn role, platform role)
 }
 BARN_READERS = ("au-manager", "au-admin")
 PLATFORM_READERS = ("au-platform", "au-support")
-# Reasons a barn reader may read from these flows: the dormancy reasons as written (founder, 21i) and each known limit
-# the lead left (12 Nov 2026).
-KNOWN_LIMIT_REASONS = {"asker_no_longer_speaks"}
-SHOWN_REASONS = set(DORMANCY_REASONS) | KNOWN_LIMIT_REASONS
+SHOWN_REASONS = set(DORMANCY_REASONS)   # what a barn reader may read from these flows, as written (founder, 21i)
 
 
 def _readers(db, barn):
@@ -55,6 +54,7 @@ def _served(client, uid, barn):
     headers = {"Authorization": "Bearer " + create_token(uid, READERS[uid][0], barn), "X-Active-Barn": barn}
     got = client.get("/api/audit-logs", headers=headers, params={"limit": 200})
     assert got.status_code == 200, (uid, got.text)
+    assert got.json()["total"] == len(got.json()["items"]), uid   # it counts only what is served
     rows = [r for r in got.json()["items"] if r["action"] != "audit_logs.view"]
     by_action = {r["action"]: r for r in rows}
     assert len(by_action) == len(rows), (uid, [r["action"] for r in rows])   # one row each in these worlds
@@ -100,8 +100,8 @@ def _pinned(rows, expected):
 
 # ---- dormancy: the minor's guardian ends a dormant vet ---------------------------------------------------------------
 
+# The pass itself runs on a platform route, so its row is filed with the platform and is not among them.
 DORMANCY = {
-    "provider_dormancy.pass": ({"ended", "entered", "error", "owners_told"}, None),
     "provider_dormancy.owner_revoked": ({"assignment_ids", "assignments_ended", "horse_ids", "ledger_grants_ended"},
                                         None),
     # 21i: the guardian's stated reason, as written.
@@ -127,6 +127,8 @@ def test_dormancy_barn_readers_read_the_guardians_reason_and_no_minor_and_platfo
         # Known limit (H1): the guardian's rows name them, as the barn's own rider records already would.
         for action in ("provider_dormancy.owner_revoked", "ledger_grant.revoked"):
             assert (rows[action]["actor_user_id"], rows[action]["actor_role"]) == (dorm.GUARD, "parent"), action
+    assert [row["barn_id"] for row in db.audit_log.find({"action": "provider_dormancy.pass"})] == [
+        audit.PLATFORM_AUDIT_BARN_ID]
     for uid in PLATFORM_READERS:
         rows = _served(client, uid, dorm.BARN)
         assert rows["ledger_grant.revoked"]["metadata"]["reason"] == GUARDIAN_REVOKE_REASON, uid
@@ -168,14 +170,10 @@ def test_word_sharing_serves_barn_readers_no_reason_and_no_minor(client, isolate
 
 VISITS = {
     "provider_visit_request.created": ({"provider_user_id", "status", "visit_id"}, None),
-    # Known limit (M1): the reason is only ever written for a guardian's request.
-    "provider_visit_request.closed": ({"horse_ids", "reason", "requested_by", "visit_cancelled"},
-                                      "asker_no_longer_speaks"),
 }
 
 
-def test_visit_requests_serve_barn_readers_no_reason_but_the_known_limit_and_no_minor(client, isolated_app_database,
-                                                                                    monkeypatch):
+def test_visit_requests_serve_barn_readers_no_closing_and_no_minor(client, isolated_app_database, monkeypatch):
     monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,guardian_visit_requests")
     db = vq.seed(isolated_app_database)
     _readers(db, vq.BARN)
@@ -192,10 +190,29 @@ def test_visit_requests_serve_barn_readers_no_reason_but_the_known_limit_and_no_
             rows = _served(client, uid, vq.BARN)
             _pinned(rows, VISITS)
             _barn_reader_is_told_no_minor(rows, {kid, "s_vq2"})
-            assert rows["provider_visit_request.closed"]["metadata"]["requested_by"] == guard
+        for uid in PLATFORM_READERS:   # the closing is in the log, and a platform reader is served all of it
+            closing = _served(client, uid, vq.BARN)["provider_visit_request.closed"]["metadata"]
+            assert (closing["reason"], closing["requested_by"]) == ("asker_no_longer_speaks", guard), uid
     finally:
         for uid in (kid, guard):
             vq.ROLES.pop(uid, None)
+
+
+# ---- service requests: the minor's guardian asks, then their link is suspended ---------------------------------------
+
+def test_service_requests_serve_barn_readers_no_closing_and_no_minor(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "service_menu")
+    db = sm.seed_people(sm.seed(isolated_app_database))
+    _readers(db, sm.BARN)
+    rid = sm.ask_for_kid(client).json()["id"]
+    db.guardian_links.update_one(sm.LINK, {"$set": {"status": "suspended"}})
+    assert sm.decide(client, rid).status_code == 409   # answering finds it closed
+    for uid in BARN_READERS:
+        rows = _served(client, uid, sm.BARN)
+        _pinned(rows, {"provider_service_menu.request_submitted": ({"provider_user_id"}, None)})
+        _barn_reader_is_told_no_minor(rows, {sm.KID, "psm-sp-kid"})
+    for uid in PLATFORM_READERS:
+        assert _served(client, uid, sm.BARN)["provider_service_menu.request_closed"]["resource_id"] == rid, uid
 
 
 # ---- the view itself ------------------------------------------------------------------------------------------------

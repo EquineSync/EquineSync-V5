@@ -138,7 +138,7 @@ test("CSV action preserves exact manifest download and describes manual preparat
  const manifest=await screen.findByTestId("quickbooks-export-manifest");
  expect(api.post).toHaveBeenCalledTimes(1);
  expect(api.post).toHaveBeenCalledWith("/integrations/quickbooks/export",{include_expenses:true,include_invoices:true},{_expectedUser:"manager-a",_expectedBarn:"barn-a"});
- expect(manifest).toHaveTextContent("Latest CSV export");expect(manifest).toHaveTextContent("CSV ready");
+ expect(manifest).toHaveTextContent("Latest CSV Export");expect(manifest).toHaveTextContent("CSV ready");
  expect(manifest).not.toHaveTextContent("Latest QuickBooks export");
  expect(manifest).toHaveTextContent("Expense · USD: $25.00");
  expect(URL.createObjectURL).toHaveBeenCalledTimes(1);

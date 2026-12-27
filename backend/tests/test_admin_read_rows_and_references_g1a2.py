@@ -25,6 +25,7 @@ import re
 import sys
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,6 +52,7 @@ LONGER = "admin.portal.merge_accounts"   # starts with the letters of admin.port
 PREFIXES = ("al", "as", "st", "ae")   # audit row, subscription, support ticket, billing event
 LETTERS = ObjectId("65a1b2c3d4e5f60718293a4b")   # an id whose hex has letters, so it has another spelling
 NOW = "2026-12-01T00:00:00+00:00"
+PLATFORM = audit.PLATFORM_AUDIT_BARN_ID
 
 
 def _other_spelling(ref: str) -> str:
@@ -143,9 +145,10 @@ def _older_rows(actor, monkeypatch) -> set:
         m.setenv("IDENTITY_FEATURES", "break_glass")
         no_grant = actor.client.get(f"/api/admin/portal/assist/facilities/{actor.barn}", headers=actor.headers, params=why)
     assert no_grant.status_code == 403, no_grant.text[:200]
+    # Assist's reads pass a platform gate, so their rows name no barn and are filed with the platform.
     for action, outcome in (("admin.assist.read.account", "not_found"), ("admin.assist.read.facility", "denied")):
         row = actor.db.audit_log.find_one({"action": action, "outcome": outcome, "actor_user_id": actor.uid})
-        assert row and (row.get("actor_email"), row.get("barn_id")) == (actor.email, actor.barn), (action, row)
+        assert row and (row.get("actor_email"), row.get("barn_id")) == (actor.email, PLATFORM), (action, row)
     longer = {"id": uuid.uuid4().hex, "ts": denied["ts"], "action": LONGER, "outcome": "success",
               "actor_user_id": actor.uid, "actor_email": actor.email, "barn_id": actor.barn,
               "resource_type": "user", "resource_id": actor.uid, "metadata": {}}
@@ -293,16 +296,17 @@ def test_rr5_the_subscriptions_recent_list_shows_what_was_done_and_no_read(actor
 
 def test_rr6_the_facilitys_recent_list_shows_what_was_done_and_no_read(actor, monkeypatch):
     """The list is the newest ten rows filed under the barn, whoever made them. The older rows
-    first (the ticket, the portal's refusals, Assist's refused and missing-id reads, the
-    longer action: six rows of five kinds), then ten loads of the portal, five views and one
-    served Assist read by an administrator of that barn, all filed under it. All five kinds
-    are listed and no served read is.
+    first (the ticket, the portal's refusal, the longer action; Assist's refused and missing-id
+    reads are filed with the platform, so they are not this list's). The portal's and Assist's
+    reads now pass a platform gate and are filed with the platform too, so the served reads
+    that are newer here are the ones filed under the barn before that: ten loads of the
+    portal, five views and one Assist read. Every older kind is listed and no served read is.
     A safeguarding case row filed under the barn stays out for an administrator who is a party
     to the case, and is listed for one who is not: the new clause and the case clause both
     apply."""
     from core.safeguarding import REPORTS_COLLECTION
 
-    kept = _older_rows(actor, monkeypatch)
+    kept = {pair for pair in _older_rows(actor, monkeypatch) if not pair[0].startswith(ASSIST_READS)}
     report = uuid.uuid4().hex
     actor.db[REPORTS_COLLECTION].insert_one({
         "id": report, "barn_id": actor.barn, "reported_by_user_id": actor.uid, "about_user_id": uuid.uuid4().hex,
@@ -313,11 +317,21 @@ def test_rr6_the_facilitys_recent_list_shows_what_was_done_and_no_read(actor, mo
         "metadata": {"held": 1}})
     _load_portal(actor, 10)
     _view(actor)
-    _assist_view(actor)                           # Assist's read is filed under the reader's barn too
+    _assist_view(actor)                           # these pass the platform gate: filed with the platform
     assert actor.db.audit_log.count_documents(
-        {"barn_id": actor.barn, "action": "admin.assist.read.account", "outcome": "success"}) == 1
-    assert actor.db.audit_log.count_documents({"barn_id": actor.barn, "action": PORTAL_ME}) >= 10
-    assert actor.db.audit_log.count_documents({"barn_id": actor.barn, "action": {"$regex": "^admin\\.portal\\.read\\."}}) >= 5
+        {"barn_id": PLATFORM, "action": "admin.assist.read.account", "outcome": "success"}) == 1
+    assert actor.db.audit_log.count_documents({"barn_id": PLATFORM, "action": PORTAL_ME}) >= 10
+    assert actor.db.audit_log.count_documents(
+        {"barn_id": PLATFORM, "action": "admin.portal.read.user_detail", "outcome": "success"}) >= 5
+    reads = {"$in": [PORTAL_ME, "admin.portal.read.user_detail", "admin.assist.read.account"]}
+    assert actor.db.audit_log.count_documents({"barn_id": actor.barn, "action": reads}) == 0
+    # Served reads filed under the barn before they went to the platform stay there, newer than the older rows.
+    when = datetime.now(timezone.utc).isoformat()
+    actor.db.audit_log.insert_many([
+        {"id": uuid.uuid4().hex, "ts": when, "action": action, "outcome": "success", "actor_user_id": actor.uid,
+         "actor_email": actor.email, "barn_id": actor.barn, "resource_type": "user", "resource_id": actor.uid,
+         "metadata": {}}
+        for action in [PORTAL_ME] * 10 + ["admin.portal.read.user_detail"] * 5 + ["admin.assist.read.account"]])
     url = f"/api/admin/portal/facilities/{actor.barn}"
     r = actor.client.get(url, headers=actor.headers)
     assert r.status_code == 200, r.text[:200]
@@ -332,6 +346,38 @@ def test_rr6_the_facilitys_recent_list_shows_what_was_done_and_no_read(actor, mo
     listed = _pairs(r.json()["recent_activity"])
     assert "safeguarding.guardian_notice_held" in [a for a, _ in listed] and kept <= set(listed), listed
     assert not [x for x in listed if _served_read(x)], listed
+
+
+# The drawers label each row with its outcome, and a row without one shows no label, so it would
+# read as done. The two reads must keep sending it.
+def _with_outcomes(actor, resource_type: str, resource_id: str) -> dict:
+    stored = {f"admin.g1a2.{outcome}": outcome for outcome in ("refused", "failed", "uncertain")}
+    actor.db.audit_log.insert_many([
+        {"id": uuid.uuid4().hex, "ts": NOW, "action": action, "outcome": outcome, "actor_email": actor.email,
+         "barn_id": actor.barn, "resource_type": resource_type, "resource_id": resource_id, "metadata": {}}
+        for action, outcome in stored.items()])
+    return stored
+
+
+def test_rr7_the_support_ticket_sends_each_rows_outcome(actor):
+    stored = _with_outcomes(actor, "support_ticket", actor.ticket["id"])
+    r = actor.client.get(f"/api/admin/portal/support/{_admin_ref('st', actor.ticket['_id'])}", headers=actor.headers)
+    assert r.status_code == 200, r.text[:200]
+    sent = {a["action"]: a.get("outcome") for a in r.json()["recent_activity"]}
+    assert {action: sent.get(action) for action in stored} == stored
+
+
+def test_rr8_the_subscription_sends_each_rows_outcome(actor):
+    sub = f"sub_g1a2{uuid.uuid4().hex[:12]}"
+    actor.db.subscriptions.insert_one({
+        "_id": LETTERS, "id": sub, "barn_id": actor.barn, "owner_user_id": actor.uid, "plan_id": "starter_barn",
+        "plan_tier_code": "starter_barn", "stripe_subscription_id": sub, "status": "active",
+        "billing_cycle": "monthly", "created_at": NOW, "updated_at": NOW, "last_event_at": NOW})
+    stored = _with_outcomes(actor, "subscription", sub)
+    r = actor.client.get(f"/api/admin/portal/subscriptions/{_admin_ref('as', LETTERS)}", headers=actor.headers)
+    assert r.status_code == 200, r.text[:200]
+    sent = {a["action"]: a.get("outcome") for a in r.json()["recent_activity"]}
+    assert {action: sent.get(action) for action in stored} == stored
 
 
 # ---------------------------------------------------------------------------
@@ -391,15 +437,16 @@ def test_ref3_the_support_writes_refuse_another_spelling_and_write_nothing(actor
     writes = (("status", {"status": "in_progress"}, "admin.portal.support.status_change"),
               ("assign", {"assignee_user_id": actor.uid}, "admin.portal.support.assign"),
               ("notes", {"body": "A note for G1a-2."}, "admin.portal.support.add_note"))
+    keyed = {**actor.headers, "Idempotency-Key": "g1a2-" + uuid.uuid4().hex[:12]}
     before = actor.db.support_tickets.find_one({"_id": oid})
     for name, body, action in writes:
-        r = actor.client.post(f"/api/admin/portal/support/{other}/{name}", headers=actor.headers, json=body)
+        r = actor.client.post(f"/api/admin/portal/support/{other}/{name}", headers=keyed, json=body)
         assert r.status_code == 404, (name, r.status_code, r.text[:160])
         assert actor.db.support_tickets.find_one({"_id": oid}) == before, name
         assert actor.db.audit_log.count_documents({"action": action}) == 0, name
     # each request was otherwise in order: with the exact reference it is done and recorded
     for name, body, action in writes:
-        r = actor.client.post(f"/api/admin/portal/support/{exact}/{name}", headers=actor.headers, json=body)
+        r = actor.client.post(f"/api/admin/portal/support/{exact}/{name}", headers=keyed, json=body)
         assert r.status_code == 200, (name, r.status_code, r.text[:160])
         assert actor.db.audit_log.count_documents({"action": action}) == 1, name
     after = actor.db.support_tickets.find_one({"_id": oid})
@@ -478,7 +525,8 @@ def test_ref6_the_support_drawers_editor_routes_refuse_another_spelling_and_keep
     receipts = actor.db[COLLECTION].count_documents({})
     refused = actor.client.post("/api/editor-commands/admin_support_editor/notes", headers=actor.headers,
                                 json=command(other, "g1a2-other-spelling"))
-    assert (refused.status_code, refused.json().get("detail")) == (404, "Not found."), refused.text[:200]
+    assert (refused.status_code, refused.json().get("detail")) == (
+        404, {"code": "editor_command_rejected", "message": "Not found."}), refused.text[:200]
     assert actor.db.support_tickets.find_one({"_id": oid}) == before
     assert actor.db[COLLECTION].count_documents({}) == receipts
     done = actor.client.post("/api/editor-commands/admin_support_editor/notes", headers=actor.headers,

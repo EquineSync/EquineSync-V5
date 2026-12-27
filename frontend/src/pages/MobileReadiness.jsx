@@ -251,13 +251,13 @@ function MobileWorkspace() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading mobile readiness...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading mobile readiness...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Mobile readiness unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : (
@@ -269,8 +269,8 @@ function MobileWorkspace() {
                 <h2 className="font-display text-3xl text-equine-ink">Sync queue</h2>
               </div>
               <div className="flex items-center gap-2">
-                {localQueue.length > 0 && <button type="button" onClick={clearLocalQueue} className="btn-secondary text-[12px] py-2 px-4">Clear local</button>}
-                <button type="button" onClick={() => setSheet("offline")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1">
+                {localQueue.length > 0 && <button type="button" onClick={clearLocalQueue} className="btn-secondary text-sm py-2 px-4">Clear local</button>}
+                <button type="button" onClick={() => setSheet("offline")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1">
                   <Plus className="w-3.5 h-3.5" /> Add
                 </button>
               </div>
@@ -298,12 +298,12 @@ function MobileWorkspace() {
                   <div className="label-eyebrow mb-2">Document scanning</div>
                   <h2 className="font-display text-3xl text-equine-ink">Scan intake</h2>
                   {scanUploadIntent && (
-                    <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="document-upload-intent">
+                    <div className="text-sm text-equine-inkMuted mt-1" data-testid="document-upload-intent">
                       Latest preserved scan: {scanUploadIntent.filename}
                     </div>
                   )}
                 </div>
-                <button type="button" onClick={() => setSheet("scan")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1">
+                <button type="button" onClick={() => setSheet("scan")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1">
                   <Plus className="w-3.5 h-3.5" /> Add
                 </button>
               </div>
@@ -317,7 +317,7 @@ function MobileWorkspace() {
                       type="file"
                       accept="application/pdf,image/jpeg,image/png"
                       disabled={!privateFiles.ready || privateFiles.busy} onChange={async event=>{const chosen=event.target.files?.[0];event.target.value="";if(chosen){try{setScanFile(await privateFiles.preserve(chosen));}catch(error){toast.error(error.message);}}}}
-                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
+                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-sm text-equine-ink"
                       data-testid="document-upload-file"
                     />
                   </label>
@@ -326,7 +326,7 @@ function MobileWorkspace() {
                     <select
                       value={scanUploadForm.document_type}
                       onChange={(event) => setScanUploadForm((current) => ({ ...current, document_type: event.target.value }))}
-                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
+                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-sm text-equine-ink"
                       data-testid="document-upload-type"
                     >
                       {["receipt", "coggins", "waiver", "insurance", "other"].map((type) => <option key={type} value={type}>{labelFor(type)}</option>)}
@@ -338,7 +338,7 @@ function MobileWorkspace() {
                       value={scanUploadForm.horse_name}
                       onChange={(event) => setScanUploadForm((current) => ({ ...current, horse_name: event.target.value }))}
                       placeholder="Horse name"
-                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink placeholder:text-equine-inkMuted"
+                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-sm text-equine-ink placeholder:text-equine-inkMuted"
                       data-testid="document-upload-horse"
                     />
                   </label>
@@ -347,7 +347,7 @@ function MobileWorkspace() {
                     <input
                       value={scanUploadForm.linked_module}
                       onChange={(event) => setScanUploadForm((current) => ({ ...current, linked_module: event.target.value }))}
-                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
+                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-sm text-equine-ink"
                       data-testid="document-upload-linked-module"
                     />
                   </label>
@@ -357,18 +357,18 @@ function MobileWorkspace() {
                       value={scanUploadForm.notes}
                       onChange={(event) => setScanUploadForm((current) => ({ ...current, notes: event.target.value }))}
                       rows={2}
-                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
+                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-sm text-equine-ink"
                       data-testid="document-upload-notes"
                     />
                   </label>
                 </div>
                 <div className="mt-3 flex items-center justify-between gap-3 flex-wrap">
-                  <div className="text-[12px] text-equine-inkMuted">{scanFile ? `${scanFile.name} · ${Math.round(scanFile.size / 1024)} KB` : "PDF, JPEG, or PNG up to 20 MB."}</div>
+                  <div className="text-sm text-equine-inkMuted">{scanFile ? `${scanFile.name} · ${Math.round(scanFile.size / 1024)} KB` : "PDF, JPEG, or PNG up to 20 MB."}</div>
                   <button
                     type="button"
                     onClick={prepareScanUpload}
                     disabled={scanUploadSaving || scanEditor.disabled || privateFiles.busy}
-                    className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
+                    className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
                     data-testid="document-upload-save"
                   >
                     <UploadCloud className="w-3.5 h-3.5" /> {scanUploadSaving ? "Saving" : "Save document scan"}
@@ -385,16 +385,16 @@ function MobileWorkspace() {
                       <div className="flex items-start justify-between gap-3 mb-2">
                         <div>
                           <div className="font-display text-2xl text-equine-ink capitalize">{labelFor(data.document_type || "document")}</div>
-                          <div className="text-[12.5px] text-equine-inkMuted">{data.horse_name || "No horse"} - {data.linked_module || "Unlinked"}</div>
+                          <div className="text-sm text-equine-inkMuted">{data.horse_name || "No horse"} - {data.linked_module || "Unlinked"}</div>
                         </div>
                         <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
                       </div>
-                      {data.file_url?.startsWith("/api/recovery-files/")?<button type="button" className="underline" onClick={async()=>{const current=scope.capture();try{const response=await api.get(data.file_url.replace(/^\/api/,""),{...scope.requestConfig,responseType:"blob"});if(!current())return;const url=URL.createObjectURL(response.data);const link=document.createElement("a");link.href=url;link.download="document-scan";link.click();URL.revokeObjectURL(url);}catch{if(current())toast.error("Could not open this private scan.");}}}>Open document scan</button>:<a href={data.file_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-ink break-all">{data.file_url}</a>}
-                      {data.notes && <div className="text-[13px] text-equine-inkMuted mt-2">{data.notes}</div>}
+                      {data.file_url?.startsWith("/api/recovery-files/")?<button type="button" className="underline" onClick={async()=>{const current=scope.capture();try{const response=await api.get(data.file_url.replace(/^\/api/,""),{...scope.requestConfig,responseType:"blob"});if(!current())return;const url=URL.createObjectURL(response.data);const link=document.createElement("a");link.href=url;link.download="document-scan";link.click();URL.revokeObjectURL(url);}catch{if(current())toast.error("Could not open this private scan.");}}}>Open document scan</button>:<a href={data.file_url} target="_blank" rel="noreferrer" className="text-sm text-equine-navy hover:text-equine-ink break-all">{data.file_url}</a>}
+                      {data.notes && <div className="text-sm text-equine-inkMuted mt-2">{data.notes}</div>}
                       <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
-                        {status !== "reviewed" && <button type="button" onClick={() => updateStatus("document-scans", record, "scan_status", "reviewed")} className="btn-secondary text-[12px] py-2 px-4">Reviewed</button>}
-                        {status !== "attached" && <button type="button" onClick={() => updateStatus("document-scans", record, "scan_status", "attached")} className="btn-primary text-[12px] py-2 px-4">Attached</button>}
-                        <button type="button" onClick={() => archiveRecord("document-scans", record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">Archive</button>
+                        {status !== "reviewed" && <button type="button" onClick={() => updateStatus("document-scans", record, "scan_status", "reviewed")} className="btn-secondary text-sm py-2 px-4">Reviewed</button>}
+                        {status !== "attached" && <button type="button" onClick={() => updateStatus("document-scans", record, "scan_status", "attached")} className="btn-primary text-sm py-2 px-4">Attached</button>}
+                        <button type="button" onClick={() => archiveRecord("document-scans", record)} className="ml-auto text-sm text-equine-clay hover:text-equine-ink">Archive</button>
                       </div>
                     </div>
                   );
@@ -409,12 +409,12 @@ function MobileWorkspace() {
                   <div className="label-eyebrow mb-2">Stall-card identification</div>
                   <h2 className="font-display text-3xl text-equine-ink">Horse IDs</h2>
                   {stallCardManifest && (
-                    <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="stall-card-manifest">
+                    <div className="text-sm text-equine-inkMuted mt-1" data-testid="stall-card-manifest">
                       Latest card: {stallCardManifest.filename}
                     </div>
                   )}
                 </div>
-                <button type="button" onClick={() => setSheet("qr")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1">
+                <button type="button" onClick={() => setSheet("qr")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1">
                   <Plus className="w-3.5 h-3.5" /> Add
                 </button>
               </div>
@@ -430,28 +430,28 @@ function MobileWorkspace() {
                           <div className="flex items-start justify-between gap-2">
                             <div>
                               <div className="font-display text-2xl text-equine-ink truncate">{data.horse_name}</div>
-                              <div className="text-[12.5px] text-equine-inkMuted">{data.stall_location || "No stall"} - {data.profile_url || "No profile URL"}</div>
+                              <div className="text-sm text-equine-inkMuted">{data.stall_location || "No stall"} - {data.profile_url || "No profile URL"}</div>
                             </div>
                             <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
                           </div>
-                          <div className="text-[12px] text-equine-inkMuted mt-2 break-all">{data.qr_code}</div>
+                          <div className="text-sm text-equine-inkMuted mt-2 break-all">{data.qr_code}</div>
                           <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                             <button
                               type="button"
                               onClick={() => downloadStallCard(record)}
                               disabled={stallCardId === record.id}
-                              className="btn-secondary text-[12px] py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
+                              className="btn-secondary text-sm py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
                               data-testid={`qr-stall-card-${record.id}`}
                             >
                               <Download className="w-3.5 h-3.5" /> {stallCardId === record.id ? "Preparing" : "Stall card"}
                             </button>
-                            {status !== "printed" && <button type="button" onClick={() => updateStatus("qr-horse-id", record, "status", "printed")} className="btn-secondary text-[12px] py-2 px-4">Printed</button>}
+                            {status !== "printed" && <button type="button" onClick={() => updateStatus("qr-horse-id", record, "status", "printed")} className="btn-secondary text-sm py-2 px-4">Printed</button>}
                             {status !== "active" && (
-                              <button type="button" onClick={() => updateStatus("qr-horse-id", record, "status", "active")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1">
+                              <button type="button" onClick={() => updateStatus("qr-horse-id", record, "status", "active")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1">
                                 <CheckCircle2 className="w-3.5 h-3.5" /> Active
                               </button>
                             )}
-                            <button type="button" onClick={() => archiveRecord("qr-horse-id", record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">Archive</button>
+                            <button type="button" onClick={() => archiveRecord("qr-horse-id", record)} className="ml-auto text-sm text-equine-clay hover:text-equine-ink">Archive</button>
                           </div>
                         </div>
                       </div>
@@ -490,7 +490,7 @@ const Metric = ({ label, value, caption, icon: Icon }) => (
       <div>
         <div className="label-eyebrow-muted mb-2">{label}</div>
         <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
-        {caption && <div className="text-[12px] text-equine-inkMuted mt-2">{caption}</div>}
+        {caption && <div className="text-sm text-equine-inkMuted mt-2">{caption}</div>}
       </div>
       <Icon className="w-4 h-4 text-equine-lilac" />
     </div>
@@ -504,19 +504,19 @@ const QueueRow = ({ row, local, onSync, onArchive }) => {
       <div className="flex flex-col lg:flex-row lg:items-center gap-3">
         <div className="flex-1 min-w-0">
           <div className="font-display text-2xl text-equine-ink capitalize">{labelFor(row.action_type || "action")}</div>
-          <div className="text-[12.5px] text-equine-inkMuted">{row.target_module} - {row.captured_at || "No capture time"}</div>
-          <div className="text-[13px] text-equine-inkMuted mt-2">{row.payload_summary}</div>
+          <div className="text-sm text-equine-inkMuted">{row.target_module} - {row.captured_at || "No capture time"}</div>
+          <div className="text-sm text-equine-inkMuted mt-2">{row.payload_summary}</div>
         </div>
         <StatusPill tone={local ? "warning" : STATUS_TONE[status] || "info"}>{local ? "local" : labelFor(status)}</StatusPill>
-        {onSync && status !== "synced" && <button type="button" onClick={onSync} className="btn-primary text-[12px] py-2 px-4">Mark synced</button>}
-        {onArchive && <button type="button" onClick={onArchive} className="text-[12px] text-equine-clay hover:text-equine-ink px-2">Archive</button>}
+        {onSync && status !== "synced" && <button type="button" onClick={onSync} className="btn-primary text-sm py-2 px-4">Mark synced</button>}
+        {onArchive && <button type="button" onClick={onArchive} className="text-sm text-equine-clay hover:text-equine-ink px-2">Archive</button>}
       </div>
     </div>
   );
 };
 
 const SoftEmpty = ({ icon: Icon, text }) => (
-  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-sm text-equine-inkMuted">
     <Icon className="w-6 h-6 mx-auto mb-2 text-equine-lilac" />
     {text}
   </div>

@@ -40,7 +40,7 @@ test.each([["horse_owner", true], ["rider", false], ["parent", false]])(
     const text = role === "parent" ? "For Taylor: Back to trot today." : shared.text;
     updates.mockResolvedValue(listed({ ...shared, text, notes: "Internal session notes" }));
     page(role, training);
-    expect(await screen.findByRole("heading", { name: "Training program updates" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Training Program Updates" })).toBeInTheDocument();
     expect(screen.getByText(text)).toBeInTheDocument();
     expect(screen.queryByText("Internal session notes")).toBeNull();
     expect(screen.queryByRole("button", { name: /publish update/i })).toBeNull();
@@ -50,7 +50,7 @@ test("R007 a trainer's cadence, routine email options and publication are distin
   updates.mockResolvedValue(listed({ ...shared, corrected: true, revision: 2, changed_since_shared: true,
     delivery: { ...shared.delivery, notice: "per_reader_choice" } }));
   page();
-  const region = await screen.findByRole("region", { name: "Training program updates" });
+  const region = await screen.findByRole("region", { name: "Training Program Updates" });
   for (const words of ["Published", "Weekly", "daily digest", "Revision 2", "changed since", shared.date]) expect(region).toHaveTextContent(new RegExp(words, "i"));
   expect(within(region).queryByText(/^(sent|queued|delivered|failed|read by .+)$/i)).toBeNull();
   expect(region).not.toHaveTextContent(/(?:email was|message was|update was) (?:sent|delivered|queued)|chose a daily digest/i);
@@ -58,7 +58,7 @@ test("R007 a trainer's cadence, routine email options and publication are distin
 test("R007 only a recorded publication earns its status, and no notice has its own meaning", async () => {
   updates.mockResolvedValue(listed({ ...shared, delivery: { state: null, notice: "not_sent" } }));
   page();
-  const region = await screen.findByRole("region", { name: "Training program updates" });
+  const region = await screen.findByRole("region", { name: "Training Program Updates" });
   expect(region).toHaveTextContent("Publication status unavailable");
   expect(region).toHaveTextContent("No notice was sent");
   expect(region).not.toHaveTextContent(/\bpublished\b/i);
@@ -87,14 +87,14 @@ test("switch off or initial refusal offers no training updates entry to this rol
   page();
   await waitFor(() => expect(updates).toHaveBeenCalledTimes(1));
   await act(async () => decline({ response: { status: 404, data: { detail: "Not found" } } }));
-  expect(screen.queryByRole("region", { name: "Training program updates" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Training Program Updates" })).toBeNull();
   expect(screen.queryByText(/private reason|no training program updates/i)).toBeNull();
 });
 test.each([401, 403, 404, 503])("a fresh %i answer clears previously shared text and distinguishes expiry, refusal and failure", async status => {
   updates.mockResolvedValueOnce(listed(shared)).mockRejectedValueOnce(denied(status));
   page();
   await screen.findByText(shared.text);
-  const region = screen.getByRole("region", { name: "Training program updates" });
+  const region = screen.getByRole("region", { name: "Training Program Updates" });
   fireEvent.click(within(region).getByRole("button", { name: "Refresh updates" }));
   if (status === 401) expect(await screen.findByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
   else if (status === 503) expect(await screen.findByText("Training program updates could not be loaded.")).toBeInTheDocument();
@@ -109,7 +109,7 @@ test("R006 a staff history returned on an owner's route cannot expose a previous
   await waitFor(() => expect(updates).toHaveBeenCalledTimes(1));
   await act(async () => finish(listed({ ...shared, audience_user_ids: ["previous-owner"], published_by_user_id: "staff", preview_version: "digest" })));
   expect(screen.queryByText(shared.text)).toBeNull();
-  expect(screen.queryByRole("region", { name: "Training program updates" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Training Program Updates" })).toBeNull();
 });
 
 test("R006 the full family ledger requests the published family projection under its active identity", async () => {

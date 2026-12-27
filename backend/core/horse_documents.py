@@ -322,11 +322,24 @@ async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str, *, f
     reads as the owner, whatever their role here, unless the owner side removed them or they are a minor themselves.
     ``for_review`` is opted into by listing, opening and accepting a document only: someone with no health:read reads as
     facility while they may review this horse (FF-10-R007). Export, share and the emergency authorization never opt in."""
+    return await _reader_of(db, user, horse_id, await db.horses.find_one({"id": horse_id}, {"_id": 0}),
+                            for_review=for_review)
+
+
+async def holds_guardian_link(db, user: Dict[str, Any]) -> bool:
+    """Whether this person holds any guardian link: the guardian reading's first question, the same for every horse."""
+    return bool(await db.guardian_links.find_one({"guardian_user_id": user.get("id")}, {"_id": 1}))
+
+
+async def _reader_of(db, user: Dict[str, Any], horse_id: str, horse: Optional[Dict[str, Any]], *,
+                     for_review: bool = False, linked: Optional[bool] = None) -> Tuple[Dict[str, Any], str]:
+    """``resolve_horse_for_reader``'s rule for a horse already read (``horse``: its stored row or a horse answer's row,
+    which keeps every field the rule reads; None for none).
+    ``linked``: whether the person holds any guardian link, when the caller has asked already (a list asks once)."""
     from core.leasee_grants import may_write_as_owner
-    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
     # The link's existence first: this runs for every reader, and most hold no guardian link.
     if horse and not is_owner_of(user, horse) and user.get("id") not in (horse.get(REMOVED_FIELD) or []) \
-            and await db.guardian_links.find_one({"guardian_user_id": user.get("id")}, {"_id": 1}) \
+            and (linked if linked is not None else await holds_guardian_link(db, user)) \
             and await may_write_as_owner(db, user, horse) and not await _is_minor(db, user, horse):
         return horse, VIEWER_OWNER
     if is_provider_user(user):
@@ -343,6 +356,28 @@ async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str, *, f
         if for_review and care_document_review.enabled() and await care_document_review.may_review(db, user, horse):
             return horse, VIEWER_FACILITY
     raise HTTPException(404, "Horse not found")
+
+
+async def emergency_record_reader(db, user: Dict[str, Any], horse_id: str, *, row: Optional[Dict[str, Any]] = None,
+                                  linked: Optional[bool] = None) -> Tuple[Dict[str, Any], str]:
+    """Who reads a horse's emergency veterinary authorization: the horse and the viewer class, or 404. The one rule
+    for every answer that carries the record: GET /horses/{id}/emergency-authorization admits by it
+    (routes/safeguarding.py), and a horse row keeps the record only for a reader it admits (``reads_emergency_record``).
+    It is ``resolve_horse_for_reader`` without ``for_review``: someone who only reviews the horse's documents never
+    reads it. ``row``: the horse as the caller already read it (read once). ``linked``: as ``_reader_of``."""
+    horse = row if row is not None else await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    return await _reader_of(db, user, horse_id, horse, linked=linked)
+
+
+async def reads_emergency_record(db, user: Dict[str, Any], row: Dict[str, Any], *,
+                                 linked: Optional[bool] = None) -> bool:
+    """Whether ``emergency_record_reader`` admits this reader to the horse in ``row`` (a horse answer about to carry the
+    record, routes/horses.py)."""
+    try:
+        await emergency_record_reader(db, user, row["id"], row=row, linked=linked)
+    except HTTPException:
+        return False
+    return True
 
 
 def is_review_only(user: Dict[str, Any], viewer: str) -> bool:
@@ -686,6 +721,48 @@ async def cancel_request(db, user: Dict[str, Any], horse: Dict[str, Any], viewer
     if not changed.matched_count:
         raise HTTPException(409, "The request changed; review its current status before acting")
     return await db[REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
+
+
+# When the person who asked deletes their account (core/account_lifecycle._request_modules). The request is the barn's:
+# it stays open, with its note and dates, and only the name goes.
+PERSON_FIELDS = ("requested_by_user_id",)
+COPIED_TO = (COLLECTION,)   # the other collections ``copies`` names rows in
+DELETED_NAME = "Deleted User"
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests that still name ``people``, a deleted account's id or a filter on one."""
+    return {"requested_by_user_id": people, "requested_by_name": {"$nin": [None, DELETED_NAME]}}
+
+
+async def _snapshots(db, uid: str) -> List[Tuple[str, str]]:
+    """(document id, field) for each copy of the name a document keeps. One that answered a request, or reopened it when
+    declined, holds that request as it was (core/document_editor_effects: a step's ``before``). Copies made since
+    December 2026 leave the name out."""
+    asked = await db[REQUESTS_COLLECTION].find(unforgotten(uid), {"_id": 0, "horse_id": 1}).to_list(None)
+    horses = sorted({request["horse_id"] for request in asked})
+    rows = await _coll(db).find({"horse_id": {"$in": horses}, "document_editor_effects": {"$exists": True}},
+                                {"_id": 0, "id": 1, "document_editor_effects": 1}).to_list(None) if horses else []
+    return [(row["id"], f"document_editor_effects.{key}.steps.{number}.before.requested_by_name")
+            for row in rows for key, plan in (row.get("document_editor_effects") or {}).items()
+            for number, step in enumerate(plan.get("steps") or [])
+            if step.get("collection") == REQUESTS_COLLECTION
+            and (step.get("before") or {}).get("requested_by_user_id") == uid
+            and step["before"].get("requested_by_name") not in (None, DELETED_NAME)]
+
+
+async def copies(db, uid: str) -> Dict[str, List[Dict[str, Any]]]:
+    """Collection -> filters for the other rows ``forget_person`` changes. A legal hold on one stops the deletion."""
+    ids = sorted({document_id for document_id, _field in await _snapshots(db, uid)})
+    return {COLLECTION: [{"id": {"$in": ids}}]} if ids else {}
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear the name of a person whose account is being deleted. The request is last: it is how the hourly pass finds
+    the copies that are left."""
+    for document_id, field in await _snapshots(db, uid):
+        await _coll(db).update_one({"id": document_id}, {"$set": {field: DELETED_NAME}})
+    await db[REQUESTS_COLLECTION].update_many(unforgotten(uid), {"$set": {"requested_by_name": DELETED_NAME}})
 
 
 async def list_requests_for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:

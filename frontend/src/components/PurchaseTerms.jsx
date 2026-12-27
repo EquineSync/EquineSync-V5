@@ -3,7 +3,7 @@
 // One file, so every page that sells a plan says the same thing.
 //
 // True of today's code: a plan bought on the web is cancelled in Stripe's portal, which "Manage in Stripe" on the
-// Subscription page opens. A plan bought inside the app is not sold with these words: the store's own sheet states
+// My Membership page opens. A plan bought inside the app is not sold with these words: the store's own sheet states
 // its terms, and the store manages its cancellation.
 import React from "react";
 import { Link } from "react-router-dom";
@@ -19,13 +19,13 @@ export const renewalSentence = (cycle) => (EVERY[cycle]
 // cancellation paragraph.
 export const CANCELLING_TERMS_PATH = "/terms#payments";
 
-// `here`: the page is the Subscription page itself, so the way to cancel is "on this page".
+// `here`: the page is the My Membership page itself, so the way to cancel is "on this page".
 // `id`: the paragraph's id, so the button it speaks for can name it in aria-describedby (#1754). The words are on screen
 // beside or above the button; tied to it, they are also heard with the button by a keyboard or screen-reader user.
 export default function PurchaseTerms({ cycle, here = false, id, testid = "purchase-terms", className = "", linkClassName = "" }) {
   return (
     <p id={id} className={className} data-testid={testid}>
-      {renewalSentence(cycle)} Cancel any time with Manage in Stripe on {here ? "this page" : "the Subscription page"}.{" "}
+      {renewalSentence(cycle)} Cancel any time with Manage in Stripe on {here ? "this page" : "the My Membership page"}.{" "}
       {/* Opens beside the purchase, which is not left behind. */}
       <Link to={CANCELLING_TERMS_PATH} target="_blank" rel="noopener noreferrer" className={linkClassName}>How cancelling works</Link>
     </p>

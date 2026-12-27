@@ -3,6 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import { activeBarn } from "../lib/api";
 import useCareRead from "../hooks/useCareRead";
 import { scheduledFeedLines, validCurrentFeed } from "../lib/feedTaskPresentation";
+import { heldMealStatus } from "../lib/hayInstruction";
 import { feedInstructionBinding } from "../hooks/useFeedInstructionReview";
 
 function CurrentHorseFeed({ horseId, horseName, templateId, onSourceState }) {
@@ -24,14 +25,14 @@ function CurrentHorseFeed({ horseId, horseName, templateId, onSourceState }) {
     } finally { if (attempt === epoch.current) setBusy(false); }
   }, [horseId, read, onSourceState]);
   useEffect(() => { refresh(); return () => { epoch.current += 1; }; }, [refresh]);
-  return <section aria-label={`Current feed plan for ${horseName || "this horse"}`} className="space-y-2">
-    <h4 className="font-medium">Current feed plan{horseName ? ` · ${horseName}` : ""}</h4>
+  return <section aria-label={`Current Feed Plan for ${horseName || "this horse"}`} className="space-y-2">
+    <h4 className="font-medium">Current Feed Plan{horseName ? ` · ${horseName}` : ""}</h4>
     {error ? <div><p role="alert">Current feed instructions are unavailable. Refresh before recording care.</p><button type="button" className="underline min-h-[44px]" onClick={refresh} disabled={busy}>Refresh feed instructions</button></div>
       : !data ? <p role="status">Loading current feed instructions…</p>
         : <>
           {data.feed_plan && <p className="whitespace-pre-wrap">{data.feed_plan}</p>}
           {data.meals.length === 0 ? <p>No current meals are recorded.</p> : <ul className="space-y-3">{data.meals.map(meal => <li key={meal.feed_template_id}>
-            <p>{[meal.meal || "Meal", meal.time, meal.on_schedule ? "On schedule" : "Not on schedule"].filter(Boolean).join(" · ")}</p>
+            <p>{[meal.meal || "Meal", meal.time, heldMealStatus(meal)?.text || (meal.on_schedule ? "On schedule" : "Not on schedule")].filter(Boolean).join(" · ")}</p>
             {templateId && meal.task_template_id === templateId && <p className="text-equine-inkMuted">Current meal linked to this task</p>}
             {meal.ration && <p className="whitespace-pre-wrap">{meal.ration}</p>}
             <p className="whitespace-pre-wrap">{meal.instructions || "No meal instructions recorded."}</p>
@@ -66,7 +67,7 @@ function ScopedFeedInstructions({ task, horses, binding, onReviewChange }) {
   const current = ids.length > 0 && ids.every(id => sources[id] === "ready");
   return <div className="mt-3 rounded-xl border border-equine-hairline p-3 space-y-4 text-sm break-words" data-testid={`feed-instructions-${task.id}`}
     onTouchStart={event => event.stopPropagation()} onTouchMove={event => event.stopPropagation()} onTouchEnd={event => event.stopPropagation()}>
-    <section><h4 className="font-medium">Scheduled instructions</h4><p className="text-equine-inkMuted text-xs mb-2">Recorded with this scheduled task. This is not a record of the amount fed.</p>
+    <section><h4 className="font-medium">Scheduled Instructions</h4><p className="text-equine-inkMuted text-sm mb-2">Recorded with this scheduled task. This is not a record of the amount fed.</p>
       {lines.length ? <ul className="space-y-1">{lines.map((line,index) => <li className="whitespace-pre-wrap" key={index}>{line}</li>)}</ul> : <p>No instructions were recorded with this task.</p>}
     </section>
     {ids.length ? ids.map(id => <CurrentHorseFeed key={id} horseId={id} horseName={horses[id]?.name} templateId={task.template_id} onSourceState={sourceState}/>)

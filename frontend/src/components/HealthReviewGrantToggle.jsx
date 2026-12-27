@@ -68,7 +68,7 @@ export default function HealthReviewGrantToggle({ horseId }) {
   if (withdrawn) return <p role="status" className="text-sm text-equine-inkMuted" data-testid="health-review-grant-withdrawn">The barn owner can no longer review documents for this horse.</p>;
   if (!grant?.can_set && !(grant?.can_withdraw && grant?.granted)) return failed || null;
   return (
-    <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4" data-testid="health-review-grant">
+    <section className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4" data-testid="health-review-grant">
       <label className="flex min-h-11 items-center gap-3 text-sm text-equine-ink">
         <input
           type="checkbox"
@@ -79,11 +79,11 @@ export default function HealthReviewGrantToggle({ horseId }) {
         />
         Let the barn owner review documents uploaded for this horse
       </label>
-      <p className="mt-1 text-[12.5px] text-equine-inkMuted">
+      <p className="mt-1 text-sm text-equine-inkMuted">
         They can open and accept these documents, but not share or export them. You can turn this off at any time and it applies at once. It ends if this horse moves barns or changes owners.
       </p>
-      {grant.granted && grant.set_at && <p className="mt-1 text-[12.5px] text-equine-inkMuted" data-testid="health-review-grant-since">On since {fmtDate(grant.set_at)}.</p>}
-      {ENDED[grant.lapsed] && <p className="mt-1 text-[12.5px] text-equine-inkMuted" data-testid="health-review-grant-ended">{ENDED[grant.lapsed]}</p>}
+      {grant.granted && grant.set_at && <p className="mt-1 text-sm text-equine-inkMuted" data-testid="health-review-grant-since">On since {fmtDate(grant.set_at)}.</p>}
+      {ENDED[grant.lapsed] && <p className="mt-1 text-sm text-equine-inkMuted" data-testid="health-review-grant-ended">{ENDED[grant.lapsed]}</p>}
       {failed}
     </section>
   );

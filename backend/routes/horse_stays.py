@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from core import audit, hlc_features
 from core import horse_stays as hs
-from core.tenancy import READ_ONLY_DETAIL, read_only_for
+from core.tenancy import read_only_refusal
 
 FEATURE = "arrivals"
 
@@ -136,8 +136,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """FF-07-R007: a read-only barn still plans, records and closes a horse physically leaving, and nothing else."""
         leaving = planned if case_or_none is None else (case_or_none.get("kind") == hs.DEPARTURE
                                                         and case_or_none.get("departure_type") == hs.PHYSICAL)
-        if not leaving and await read_only_for(db, user):
-            raise HTTPException(403, READ_ONLY_DETAIL)
+        refusal = None if leaving else await read_only_refusal(db, user)   # dunning's, or a lapsed free period's
+        if refusal is not None:
+            raise refusal
 
     async def _case(user, stay_id: str):
         from core.tenancy import resolve_barn_id

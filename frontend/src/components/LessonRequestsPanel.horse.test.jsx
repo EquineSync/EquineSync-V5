@@ -32,12 +32,12 @@ async function openPanel() {
   const user = userEvent.setup();
   render(<LessonRequestsPanel riders={riders} />);
   await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
-  await screen.findByText("Your requests");
+  await screen.findByText("Your Requests");
   return user;
 }
 
 const selector = () => screen.queryByRole("combobox", { name: /Select a lesson horse/ });
-const askAda = () => screen.getByRole("button", { name: "Ask for this time for Ada" });
+const askAda = () => screen.getByRole("button", { name: "Ask for This Time for Ada" });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -145,7 +145,7 @@ test("a held horse that left the list on reopening still shows, and the retry se
   await user.click(screen.getByRole("button", { name: "Find a lesson time" }));   // close
   choices = { "o1:r1": { enabled: true, horses: [APPLE] } };       // Berry left the list meanwhile
   await user.click(screen.getByRole("button", { name: "Find a lesson time" }));   // reopen: a fresh read
-  await screen.findByText("Your requests");
+  await screen.findByText("Your Requests");
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/my-lessons/horse-choices")).toHaveLength(2));
   const select = await screen.findByRole("combobox", { name: /Select a lesson horse/ });
   expect(select).toBeDisabled();
@@ -174,7 +174,7 @@ test("a pick that had left the list when asked is not shown as held, and the ret
   await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
   choices = { "o1:r1": { enabled: true, horses: [APPLE, BERRY] } };  // the trainer puts Apple back
   await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
-  await screen.findByText("Your requests");
+  await screen.findByText("Your Requests");
   const select = await screen.findByRole("combobox", { name: /Select a lesson horse/ });
   expect(select).toBeDisabled();
   expect(select).toHaveValue("");                                    // what the retry sends: no horse
@@ -211,7 +211,7 @@ test("with two riders the selector follows the rider being asked for", async () 
   await user.selectOptions(screen.getByRole("combobox", { name: "Rider" }), "r2");
   expect(selector()).not.toBeInTheDocument();                     // Bea has no list with this trainer
   api.post.mockResolvedValue({ data: {} });
-  await user.click(screen.getByRole("button", { name: "Ask for this time" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][1]).toEqual(expect.objectContaining({ rider_id: "r2" }));
   expect(api.post.mock.calls[0][1]).not.toHaveProperty("horse_id");
@@ -225,7 +225,7 @@ test("a pick for one rider is not sent for another", async () => {
   await user.selectOptions(screen.getByRole("combobox", { name: "Rider" }), "r2");
   expect(screen.getByRole("combobox", { name: /Select a lesson horse/ })).toHaveValue("");
   api.post.mockResolvedValue({ data: {} });
-  await user.click(screen.getByRole("button", { name: "Ask for this time" }));
+  await user.click(screen.getByRole("button", { name: "Ask for This Time" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][1]).not.toHaveProperty("horse_id");
 });
@@ -245,7 +245,7 @@ test("a held horse is not called the trainer's choice when the reopened read fai
   await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
   choices = { "o1:r1": new Error("Network Error") };
   await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
-  await screen.findByText("Your requests");
+  await screen.findByText("Your Requests");
   expect(screen.getByRole("combobox", { name: /Select a lesson horse/ })).toHaveValue("h2");
   expect(screen.queryByText(/so the trainer will choose one/)).not.toBeInTheDocument();
 });
@@ -277,7 +277,7 @@ test("a pick is cleared once its request is sent, so asking again starts with th
   await user.click(askAda());
   await screen.findByText("You've asked for this time.");
   requests = [];
-  await user.click(screen.getByRole("button", { name: "Withdraw request" }));
+  await user.click(screen.getByRole("button", { name: "Withdraw Request" }));
   await screen.findByText("Request withdrawn.");
   expect(await screen.findByRole("combobox", { name: /Select a lesson horse/ })).toHaveValue("");
 });

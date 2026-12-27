@@ -23,7 +23,8 @@ Order, and why:
    with tagging on and nothing able to leave the process.
 5. After each pack, the notices it queued are delivered inside the app only.
    Each was stored already claimed, so a server running on the same database
-   never gets to one first.
+   never gets to one first, and a message does not wait for its own
+   (``sends.own_claims_not_waited_for``).
 """
 from __future__ import annotations
 
@@ -476,7 +477,8 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
         held.removed, held.swept, held.kept = dict(removed["rows"]), dict(removed["swept"]), dict(removed["kept"])
         held.left, held.plans = dict(removed["left"]), dict(removed["plans"])
         raise
-    with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim) as tally:
+    with sends.nothing_leaves() as held, sends.own_claims_not_waited_for(), tags.tagging(
+            database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim) as tally:
         run = Run(driver=Driver(client, cast.private_words()), cast=cast, anchor=anchor, env=env,
                   database=database, held=held)
 

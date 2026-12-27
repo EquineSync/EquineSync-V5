@@ -69,6 +69,15 @@ USER_SECRET_FIELDS = frozenset({
     # Founder 21m (core/provider_brought_in): how an owner or barn brought a provider in, kept server-side.
     "provider_brought_in",
     "invited_via_grant_id",
+    # #1587: the agreement receipt holds the IP it was given from; only the person's own account export returns it.
+    "signup_consent",
+    # #1587 PR 5a: an agreement given at sign-in holds the IP too, and is returned the same way.
+    "terms_acceptance",
+    # #1588: agreements to the emergency vet Authorization Record disclaimer hold the IP too, returned the same way.
+    "emergency_vet_disclaimer_full",
+    "emergency_vet_disclaimer_short",
+    # #1587: the age of a login's linked profile, read for this request only (core.terms_prompt.load_linked_age).
+    "_terms_linked_age",
 })
 
 

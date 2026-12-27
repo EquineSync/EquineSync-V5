@@ -165,3 +165,21 @@ test("a failed tasks read shows when it was tried, and keeps it while trying aga
   expect(within(card()).getByRole("button", { name: "Trying again…" })).toBeDisabled();
   expect(screen.getByTestId("assigned-as-of")).toHaveTextContent(/Checked \d/);
 });
+
+// G-060: the watch's rule (core/watch_glance.py, FF-48-R004, #682): an informational task is never overdue, due or next.
+// Today files it in its own group (task_engine.today_view); here it says so in words and comes after the work.
+test("an informational task is for information, never overdue, and comes after the work", async () => {
+  answer(today({
+    due_now: [task("late", "overdue", { scheduled_at: "2026-11-23T15:00:00Z" })],
+    later_today: [task("soon", "scheduled", { scheduled_at: "2026-11-23T22:00:00Z" })],
+    informational: [task("farrier", "overdue", { priority: "informational", title: "Farrier visiting",
+      scheduled_at: "2026-11-23T14:00:00Z" })],
+  }));
+  show();
+  await settle();
+  expect(rowIds()).toEqual(["late", "soon", "farrier"]);
+  const note = screen.getByTestId("assigned-task-farrier");
+  expect(within(note).getByText("For information")).toBeInTheDocument();
+  expect(note).not.toHaveTextContent("Overdue");
+  expect(within(screen.getByTestId("assigned-task-late")).getByText("Overdue · needs action")).toBeInTheDocument();
+});

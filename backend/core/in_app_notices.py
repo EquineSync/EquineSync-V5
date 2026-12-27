@@ -31,8 +31,10 @@ minor, the title prefixed with the minor's first name and no link (the minor's
 page is not the guardian's). A writer that has already applied the rules to its
 own rows (HLC notices, transfer reviews, planned rides, access notices,
 broadcasts, message notices) passes ``already_routed=True`` and is written as
-given. Marking a row read and other updates are not creation and stay where they
-are.
+given. A writer whose notice reports a decision one of the guardians made writes
+inside ``told_already``: that guardian counts as reached (so the minor's own row
+stands as it would) but gets no copy. Marking a row read and other updates are
+not creation and stay where they are.
 
 A row that names a barn (``barn_id``) other than its reader's home barn says which one in its title and summary (the
 bell shows the summary): someone who works at a second barn gets notices from it, and nothing else on the row shows
@@ -45,6 +47,8 @@ how many guardian copies), so a notice a minor did not get is visible.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import hashlib
 import json
@@ -100,6 +104,46 @@ def _collection(db):
     return db.notifications
 
 
+# Guardians a caller already knows must not get a copy of the row it is about to write (a guardian withheld, under
+# HLF-115, for another of the reader's profiles than the one routing reads). Set with excluding_guardians, so the
+# writers' signatures (which tests stub) stay as they are; copies are left out before anything is written.
+_EXCLUDED_GUARDIANS: contextvars.ContextVar = contextvars.ContextVar("in_app_notices_excluded_guardians",
+                                                                    default=frozenset())
+
+
+@contextlib.contextmanager
+def excluding_guardians(guardian_ids):
+    """Within this block, routing copies no row to these guardians (birthdate corrections, #1512's review)."""
+    token = _EXCLUDED_GUARDIANS.set(frozenset(str(g) for g in guardian_ids or ()))
+    try:
+        yield
+    finally:
+        _EXCLUDED_GUARDIANS.reset(token)
+
+
+# Guardians who already know what the row says, because they made the decision it reports (FF-24-R003). Unlike an
+# excluded guardian, each still counts as a guardian the row reached: a 13 to 17 reader keeps their own row and an
+# under-13's row is not held. They just get no copy. Set with told_already.
+_TOLD_GUARDIANS: contextvars.ContextVar = contextvars.ContextVar("in_app_notices_told_guardians", default=frozenset())
+# Marks such a guardian's entry in _decide's copies: counted like a copy, never written (_write_copies, _written).
+_TOLD = "told_already"
+
+
+@contextlib.contextmanager
+def told_already(guardian_ids):
+    """Within this block, routing writes these guardians no copy but counts them as told."""
+    token = _TOLD_GUARDIANS.set(frozenset(str(g) for g in guardian_ids or () if g))
+    try:
+        yield
+    finally:
+        _TOLD_GUARDIANS.reset(token)
+
+
+def _written(copies: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The copies that are rows to write: all of them, but for a guardian already told."""
+    return [c for c in copies if not c.get(_TOLD)]
+
+
 def _in_effect() -> bool:
     from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
     return in_effect()
@@ -127,15 +171,20 @@ def _base(doc: Mapping[str, Any], filter: Optional[Mapping[str, Any]] = None) ->
 async def _note(db, doc: Mapping[str, Any], keep: bool, copies: List[Dict[str, Any]]) -> None:
     """One ids-free audit row for a row C47 changed (fail-open, like every audit write)."""
     from core import audit  # call time: harnesses stub core modules
+    written = _written(copies)
+    told = len(copies) - len(written)
     if keep and not copies:     # changed yet kept alone: only the C77 account or billing notice
         outcome = "account_notice_unknown_age"
+    elif keep and not written:  # kept, and every guardian it reached already knew
+        outcome = "guardian_already_told"
     else:
         outcome = "held_no_guardian" if not keep and not copies else ("guardian_only" if not keep else "guardian_copied")
     if outcome == "held_no_guardian":
         logger.info("in-app notice held: no guardian may receive it (event_type=%s)", doc.get("event_type"))
     await audit.record(action="minor_communication.in_app_notice_routed", user=None, request=None,
                        barn_id=doc.get("barn_id"), resource_type="notification", resource_id=None,
-                       metadata={"event_type": doc.get("event_type"), "outcome": outcome, "guardian_copies": len(copies)},
+                       metadata={"event_type": doc.get("event_type"), "outcome": outcome, "guardian_copies": len(written),
+                                 **({"guardians_already_told": told} if told else {})},
                        _db=db)
 
 
@@ -151,17 +200,19 @@ async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, Li
         return False, True, []
     item = resolved[0]
     from core.care_item_instructions import guardian_stands_for_minor
+    excluded = _EXCLUDED_GUARDIANS.get()
     guardians = [str(g) for g in item.get("guardian_user_ids") or []
-                 if g and str(g) != uid and await guardian_stands_for_minor(db, str(g), item)]
+                 if g and str(g) != uid and str(g) not in excluded and await guardian_stands_for_minor(db, str(g), item)]
     keep = item.get("rule") == RULE_GUARDIAN_COPY and bool(guardians)
     if not guardians:
         if (str(item.get("minor_status") or "") == "unknown" and doc.get("category") in ACCOUNT_AND_BILLING_CATEGORIES
                 and await minor_communication.no_age_on_file(db, user_id=uid)):
             return True, True, []        # founder C77: the account holder's own account or billing notice
         return True, False, []
+    told = _TOLD_GUARDIANS.get()
     name = await _first_name(db, uid)
-    copies = []
-    for gid in guardians:
+    copies = [{"user_id": gid, _TOLD: True} for gid in guardians if gid in told]   # counted, never written
+    for gid in (g for g in guardians if g not in told):
         row = copy.deepcopy(dict(doc))
         for key in _COPY_DROPS:
             row.pop(key, None)
@@ -180,7 +231,7 @@ async def _write_copies(db, copies: List[Dict[str, Any]], session: Any = None) -
     """Each copy written once (an upsert on its own id), in the caller's session if any."""
     extra = {"session": session} if session is not None else {}
     last, created = None, 0
-    for row in copies:
+    for row in _written(copies):
         if row.get("_id") is not None:
             last = await _collection(db).update_one({"_id": row["_id"]}, {"$setOnInsert": row}, upsert=True, **extra)
             created += 1 if getattr(last, "upserted_id", None) is not None else 0
@@ -288,7 +339,7 @@ async def update_one(db, filter: Dict[str, Any], update: Dict[str, Any], *, upse
         return refusal
     copied, created = await _write_copies(db, copies, kwargs.get("session"))
     result = await _collection(db).update_one(filter, update, upsert=True, **kwargs) if keep else None
-    if changed and (created or getattr(result, "upserted_id", None) is not None or (not keep and not copies)):
+    if changed and (created or getattr(result, "upserted_id", None) is not None or (not keep and not _written(copies))):
         await _note(db, row, keep, copies)
     if result is not None:
         return result

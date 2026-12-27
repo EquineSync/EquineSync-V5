@@ -7,8 +7,8 @@ different governance meanings.
 | --- | --- | --- |
 | Backend suite is collectable | Required check on `main` (branch protection, strict) | Every intended backend test module imports and collection completes. |
 | Frontend build | Required check on `main` (branch protection, strict) | The frontend dependency install and bundle build complete. |
-| Backend tests (shard K of 6) | Not required; the gate waits for all six | Each runs about a sixth of the non-live suite by measured time, as whole files, against its own MongoDB replica set and uploads its JUnit and pytest summary. |
-| Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Merges the six shards' results into one run of the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
+| Backend tests (shard K of 8) | Not required; the gate waits for all eight | Each runs about an eighth of the non-live suite by measured time, as whole files, against its own MongoDB replica set and uploads its JUnit and pytest summary. |
+| Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Merges the eight shards' results into one run of the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
 
 No job uses blanket skips, blanket `xfail`, weakened assertions, or
 fake-success wrappers to hide failures. The backend gate captures the raw pytest
@@ -18,8 +18,8 @@ the job result.
 ## Sharding in CI
 
 Since 31 Oct 2026 the non-live suite runs as separate jobs, "Backend tests (shard K of
-6)" (four until 12 Nov, when four ran 25–26 minutes against the 30-minute cap), each on its own runner with its own MongoDB replica set. The single job took
-about 42 minutes of tests then (about 76 by 12 Nov). `backend/scripts/ci_shards.py split` assigns whole test
+8)" (four until 12 Nov, when four ran 25–26 minutes against the 30-minute cap; six until 15 Dec, when the slowest took 36), each on its own runner with its own MongoDB replica set. The single job took
+about 42 minutes of tests then (about 76 by 12 Nov, 158 by 15 Dec). `backend/scripts/ci_shards.py split` assigns whole test
 files to shards, longest first by the measured times in `ci_shard_durations.json`;
 a file it has no time for weighs the median. Every test file lands in exactly one
 shard. The files that grade the frontend build (`FRONTEND_BUILD_FILES`) stay
@@ -32,11 +32,14 @@ from times last measured on 9 Nov). To refresh, download every
 `backend-shard-K` artifact of one or two recent green `main` runs, add each
 file's time with `ci_shards.py durations --junit <junit-shard.xml>` (averaging
 across runs), give the live-only files 0 (they are deselected), and write
-`ci_shard_durations.json`. `ci_shards.py plan --shards 6` should then show six
+`ci_shard_durations.json`. `ci_shards.py plan --shards 8` should then show eight
 equal shards. On 12 Nov the measured total was about 77 minutes, about 13 per shard.
 On 13 Dec it was about 122 minutes, about 21 per shard. By then 275 test files had no
 time and weighed the median, and one shard reached the 30-minute cap. A file with no
-time of its own is the first sign that the times are stale.
+time of its own is the first sign that the times are stale. Files can also outgrow
+their times: on 15 Dec the mean of eight green `main` runs was about 158 minutes, about
+20 per shard with eight. Ten files made up more than half of the growth since 13 Dec,
+eight of them `test_sample_barn_*`, though only about 20 files had no time.
 
 **The cap is 40 minutes since 13 Dec.** After the refresh, the same plan ran one shard
 in 19 minutes on one run and 29 on another, because runners vary in speed. The cap
@@ -45,7 +48,7 @@ runner. If the slowest shard of green runs nears 35 minutes, add a shard: change
 matrix and the count that `test_matrix_split_and_merge_agree_on_the_shard_count`
 checks.
 
-The required job "Backend known-failure non-regression gate" waits for all six.
+The required job "Backend known-failure non-regression gate" waits for all eight.
 It merges their reports with `ci_shards.py merge`, which refuses a missing shard
 or a file in two shards or in none, and runs `ci_known_failure_gate.py` unchanged
 on the merged JUnit and pytest summary. "Backend suite is collectable" now also
@@ -207,14 +210,23 @@ rows, add its switch to `TEST_ENV_DEFAULTS`.
 
 In a sandbox with no MongoDB at all (no service, no binary — not just a
 misconfigured connection string), the FIRST test that touches the app pays a
-fixed ~215s tax, even a test with zero MongoDB dependency of its own. Cause:
+fixed ~280s tax, even a test with zero MongoDB dependency of its own. Cause:
 `conftest.py`'s autouse, session-scoped `keep_app_client_open`/`app_client`
 fixture boots the real FastAPI app once per session, which runs its real
 `on_startup()` — several independent index-creation/provisioning blocks, each
 retrying against Motor's default 30s server-selection timeout with no
-internal backoff. Confirmed: 7 distinct real timeouts, ~215s total, present
-in a Mongo-less sandbox regardless of whether PR #30's CI reachability gate
-exists (that gate governs how CI classifies an unreachable MongoDB — pass,
+internal backoff, so each new independent block adds about 30s. First
+confirmed as 7 distinct real timeouts, ~215s total; measured again on 17 Dec
+2026 with one test and MongoDB stopped: 254s of pytest time on `main` at
+`719c78940`, and 280s with the `barn_ids` block (the unique index on
+`barns.id`) added; again on 19 Dec 2026 at `77db2f1f`: 282s of pytest time
+(286s wall) for `MONGO_URL=mongodb://localhost:27999 python -m pytest
+"backend/tests/test_guardian_terms.py::test_startup_builds_the_index" -q`
+with nothing listening on that port. Only an independent block adds a timeout:
+#2102's `guardian_terms` index step is nested inside the Task Engine block, whose
+first index call times out and skips the rest, so it adds nothing. Present in a Mongo-less sandbox regardless of whether
+PR #30's CI reachability gate exists (that gate governs how CI classifies an
+unreachable MongoDB — pass,
 skip, or hard-fail — not how long `on_startup()` itself takes to give up).
 Against a reachable MongoDB (real CI's `mongo:7` service included), the same
 calls succeed in milliseconds and this cost does not appear. Not fixed —

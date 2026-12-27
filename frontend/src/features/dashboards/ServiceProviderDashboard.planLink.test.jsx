@@ -1,4 +1,4 @@
-// #1618: each card the Provider plan unlocks links to Membership, where a provider on their own account chooses the plan.
+// #1618: each card the Provider plan unlocks links to My Membership, where a provider on their own account chooses the plan.
 // A capability not yet available is opened by no plan, so its card gets no link; a capability already granted shows no
 // locked card at all.
 import React from "react";
@@ -48,14 +48,14 @@ const show = () => render(<MemoryRouter><ServiceProviderDashboard /></MemoryRout
 beforeEach(() => { jest.clearAllMocks(); mockNative = false; mockStore = true; });
 
 describe.each(CARDS)("the $card card", ({ card, capability }) => {
-  test("off the plan, the locked card links to Membership", async () => {
+  test("off the plan, the locked card links to My Membership", async () => {
     serveCenter(ALL("locked"));
     show();
     const locked = await screen.findByTestId(`provider-${card}-locked`);
     const link = await within(locked).findByTestId(`provider-${card}-plan-link`);
     expect(link).toHaveAttribute("href", "/billing/subscription");
-    expect(link.textContent).toBe("Choose the Provider plan on Membership");
-    expect(within(locked).getByTestId(`provider-${card}-plan-link-lead`).textContent).toMatch(/^ Upgrade on Membership to \S/);
+    expect(link.textContent).toBe("Choose the Provider plan on My Membership");
+    expect(within(locked).getByTestId(`provider-${card}-plan-link-lead`).textContent).toMatch(/^ Upgrade on My Membership to \S/);
     expect(locked).not.toHaveTextContent("Billing");
   });
 
@@ -89,13 +89,30 @@ describe("while the web Checkout would refuse, the locked cards keep their words
     const locked = await screen.findByTestId("provider-notes-locked");
     await settle();
     expect(locked).toHaveTextContent("Visit notes and client notes are part of the Provider plan.");
-    expect(document.body).not.toHaveTextContent("Upgrade on Membership");   // nothing to choose there: no instruction
+    expect(document.body).not.toHaveTextContent("Upgrade on My Membership");   // nothing to choose there: no instruction
     CARDS.forEach(({ card }) => {   // each locked card still says the feature needs the plan, without the link
-      expect(screen.getByTestId(`provider-${card}-locked`)).toHaveTextContent(/part of the Provider plan|Service Provider Premium capability/);
+      expect(screen.getByTestId(`provider-${card}-locked`)).toHaveTextContent(/part of the Provider plan\./);
       expect(screen.queryByTestId(`provider-${card}-plan-link`)).toBeNull();
     });
     expect(document.body).not.toHaveTextContent(/coming soon|available soon/i);
+    expect(document.body).not.toHaveTextContent(/Premium/);   // FF-26-R006: one paid plan, called the Provider plan
   });
+});
+
+// FF-26-R006: the dashboard names today's one paid plan. The API field is still entitlements.premium; the words never are.
+test("on the plan each card says it is included in the Provider plan, and the page never says Premium", async () => {
+  const capabilities = ALL("granted");
+  api.get.mockImplementation((url) => (url === "/subscriptions/me" ? OPEN() : Promise.resolve({
+    data: url === "/service-provider/operating-center"
+      ? { ...centerWith(capabilities), entitlements: { premium: true, capabilities } } : { items: [] } })));
+  show();
+  // Each card's status label (StatusPill takes no test id, so it is found by its words inside the card).
+  for (const card of ["reports", "clients", "care-reminders", "messages", "documents"]) {
+    expect(within(await screen.findByTestId(`provider-${card}`)).getByText("Included in the Provider plan")).toBeVisible();
+  }
+  expect(within(screen.getByTestId("provider-plan-row")).getByText("Provider plan")).toBeVisible();
+  await settle();
+  expect(document.body).not.toHaveTextContent(/Premium/);
 });
 
 test("every link on the page shares one read of whether Checkout would open", async () => {

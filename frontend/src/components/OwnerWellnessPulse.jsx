@@ -35,7 +35,7 @@ function Source({ source }) {
             <li key={o.kind}>{o.label}: {o.count} recorded{statusText(o.by_status)}{o.last_day ? `, last ${fmtDate(o.last_day)}` : ""}</li>
           ))}
         </ul>
-        <p className="text-xs text-equine-inkMuted">Dates with records: {source.dates.map((d) => fmtDate(d)).join(", ")}</p>
+        <p className="text-sm text-equine-inkMuted">Dates with records: {source.dates.map((d) => fmtDate(d)).join(", ")}</p>
       </>}
     </section>
   );
@@ -81,7 +81,7 @@ export default function OwnerWellnessPulse({ horseId }) {
     <section className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-3" data-testid="owner-wellness-pulse">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <h2 className="font-display text-2xl">Recorded observations</h2>
+          <h2 className="font-display text-2xl">Recorded Observations</h2>
           {pulse && <p className="text-sm text-equine-inkMuted" data-testid="wellness-pulse-window">
             {fmtDate(pulse.window.first_day)} to {fmtDate(pulse.window.last_day)} ({pulse.window.days} barn days,{" "}
             {pulse.window.timezone}). Updated {fmtDateTime(pulse.refreshed_at)}.
@@ -105,9 +105,9 @@ export default function OwnerWellnessPulse({ horseId }) {
       {pulse && <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {pulse.sources.map((s) => <Source key={s.key} source={s} />)}
       </div>}
-      {pulse && <p className="text-xs text-equine-inkMuted" data-testid="wellness-pulse-note">{pulse.note}</p>}
+      {pulse && <p className="text-sm text-equine-inkMuted" data-testid="wellness-pulse-note">{pulse.note}</p>}
       <button type="button" className="btn-secondary" onClick={() => load(days)} disabled={loading}>
-        {loading ? "Refreshing…" : "Refresh observations"}
+        {loading ? "Refreshing…" : "Refresh Observations"}
       </button>
     </section>
   );

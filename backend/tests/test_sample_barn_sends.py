@@ -11,6 +11,7 @@ import smtplib
 import urllib.request
 
 import httpx
+import httpx2
 import pytest
 import urllib3
 
@@ -50,6 +51,7 @@ def test_a_blank_setting_cannot_be_filled_in_later_by_the_settings_file(tmp_path
     env = {}
     sends.quiet_environment(env)
     assert env["RESEND_API_KEY"] == "" and env["STRIPE_API_KEY"] == "" and env["TWILIO_SMS_ENABLED"] == ""
+    assert env["ANTHROPIC_API_KEY"] == ""   # the AI assistant's key (.env.example names it)
 
     settings_file = tmp_path / ".env"
     settings_file.write_text("RESEND_API_KEY=re_from_the_file\nSAMPLE_UNRELATED=from_the_file\n", encoding="utf-8")
@@ -75,6 +77,16 @@ def _attempts():
                 await client.post(NOWHERE, json={"to": "nobody"})
         asyncio.run(go())
 
+    def with_httpx2():
+        with httpx2.Client() as client:
+            client.post(NOWHERE, json={"to": "nobody"})
+
+    def with_async_httpx2():
+        async def go():
+            async with httpx2.AsyncClient() as client:
+                await client.post(NOWHERE, json={"to": "nobody"})
+        asyncio.run(go())
+
     def with_urllib3():
         urllib3.PoolManager().request("POST", NOWHERE, body=b"{}", timeout=2)
 
@@ -96,15 +108,24 @@ def _attempts():
                 await session.post(NOWHERE, json={"to": "nobody"})
         asyncio.run(go())
 
-    return {"httpx": with_httpx, "httpx (async)": with_async_httpx, "urllib3": with_urllib3,
+    return {"httpx": with_httpx, "httpx (async)": with_async_httpx, "httpx2": with_httpx2,
+            "httpx2 (async)": with_async_httpx2, "urllib3": with_urllib3,
             "http.client": with_urllib, "smtplib": with_smtp, "resend": with_resend, "aiohttp": with_aiohttp}
 
 
 @pytest.mark.parametrize("path", sorted(_attempts()))
 def test_an_outbound_call_is_refused_and_counted(path):
     with sends.nothing_leaves() as held:
-        with pytest.raises(sends.SendRefused):
+        # Caught and named here rather than by pytest.raises: a way out the block misses fails with another error (a
+        # closed local port refuses it, or another guard's refusal comes back wrapped by its library), which
+        # pytest.raises would let through before this test's check.
+        try:
             _attempts()[path]()
+        except Exception as error:
+            raised = error
+        else:
+            raised = None
+    assert isinstance(raised, sends.SendRefused), f"{path} was not refused by the block: {raised!r}"
     assert held.attempts == [path]
     assert held.summary()["refused"] == [path]
 
@@ -372,6 +393,46 @@ def test_a_notice_that_could_not_be_delivered_is_not_counted_and_stays_the_seeds
     finally:
         events.delete_many({"id": {"$in": ids}})
         database.notifications.delete_many({"event_id": {"$in": ids}})
+
+
+def test_a_message_does_not_wait_for_the_notice_the_seed_holds(app_client, mongo_client, monkeypatch,
+                                                               isolated_app_database):
+    """The app delivers a message's notice in the request that sends it, and waits for another pass that holds it.
+    The seed holds each of its own and delivers it later, so the app asks for it once, leaves it, and the seed's
+    own delivery still finds it."""
+    import notifications
+    from core.db import db as app_db
+    from scripts.sample_barn import run as running
+    from scripts.sample_barn import tags
+    from scripts.sample_barn.driver import Driver
+
+    database = mongo_client[app_db.name]
+    event = {"id": "notice-told", "barn_id": "barn-nobody", "event_type": "task.created", "category": "feed",
+             "occurred_at": "2026-01-01T00:00:00+00:00"}
+    real, asked = notifications._claim, []
+
+    async def counted(db, event_id):
+        asked.append(event_id)
+        return await real(db, event_id)
+
+    async def send():                                  # as ``core/message_notices.emit`` does
+        await app_db[sends.NOTICE_COLLECTION].update_one({"id": event["id"]}, {"$setOnInsert": dict(event)}, upsert=True)
+        return await notifications.dispatch_now(app_db, event["id"])
+
+    async def no_pass(*args, **kwargs):                # the session app's own dispatcher stands still: it would ask
+        return 0                                       # for the notice too
+    monkeypatch.setattr(notifications, "drain_once", no_pass)
+    monkeypatch.setattr(notifications, "_claim", counted)
+    wait = notifications.DISPATCH_WAIT_SECONDS
+    assert wait > 0, "the app itself waits"
+    with sends.nothing_leaves(), sends.own_claims_not_waited_for(), tags.tagging(
+            database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim):
+        assert app_client.portal.call(send) is False, "left to the pass that holds it, as when the wait runs out"
+        assert asked.count(event["id"]) == 1, "asked once, not until the wait ran out"
+        assert running.notices_waiting(database) == 1
+        assert running.settle_notices(Driver(app_client, ()), database) == 1
+    assert running.notices_waiting(database) == 0
+    assert notifications.DISPATCH_WAIT_SECONDS == wait, "put back"
 
 
 def test_a_notice_the_app_gave_up_on_is_not_counted_as_delivered(app_client, mongo_client, monkeypatch,

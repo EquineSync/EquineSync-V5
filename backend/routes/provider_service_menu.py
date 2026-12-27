@@ -12,7 +12,7 @@ Provider:
   GET  /service-provider/service-requests                  requests to review
   POST /service-provider/service-requests/{id}/decision    accept or decline (books and charges nothing)
 
-Client (a horse's adult owner):
+Client (a horse's adult owner, or a minor owner's verified guardian):
   GET  /provider-menus/{provider_user_id}                  active services and the custom request
   POST /provider-menus/{provider_user_id}/requests         request a service, or a custom request
   GET  /me/provider-service-requests

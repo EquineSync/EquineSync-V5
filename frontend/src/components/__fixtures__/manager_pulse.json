@@ -41,7 +41,7 @@
     }
    ],
    "key": "missed_care",
-   "label": "Missed care",
+   "label": "Missed Care",
    "link": "/today",
    "more": false,
    "state": "listed"
@@ -86,7 +86,7 @@
     }
    ],
    "key": "care_alerts",
-   "label": "Care alerts",
+   "label": "Care Alerts",
    "link": null,
    "more": false,
    "not_in_barn": 0,
@@ -130,7 +130,7 @@
     }
    ],
    "key": "owner_requests",
-   "label": "Owner requests",
+   "label": "Owner Requests",
    "link": null,
    "more": false,
    "not_in_barn": 0,
@@ -140,7 +140,7 @@
    "as_of": "2026-12-12T16:52:52.216233+00:00",
    "items": [],
    "key": "need_help",
-   "label": "Need help",
+   "label": "Need Help",
    "link": null,
    "more": false,
    "reaches_nobody": false,

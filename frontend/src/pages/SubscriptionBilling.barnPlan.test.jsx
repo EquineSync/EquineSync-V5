@@ -45,6 +45,16 @@ test("an account asked to pay for a plan of its own is still told how to leave, 
   expect(screen.queryByTestId("subscription-barn-plan-note")).toBeNull();
 });
 
+// Free period slice 1b: a barn read-only after its free period ended unpaid is not asked to pay to get in
+// (payment_required false), but still needs its own barn plan, and its management is told so.
+test("a manager of a barn read-only after its free period is told to choose a barn plan", async () => {
+  mockUser = manager({ payment_required: false, free_period_read_only: true, barn_plan_required: true });
+  render(view());
+  expect(await screen.findByTestId("subscription-barn-plan-note")).toHaveTextContent(
+    "This barn needs its own barn plan. Choose one below to keep using it.");
+  expect(screen.queryByTestId("subscription-leave-note")).toBeNull();
+});
+
 test("an account that is not asked to pay sees neither note", async () => {
   mockUser = manager({});
   render(view());

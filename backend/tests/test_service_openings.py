@@ -74,6 +74,15 @@ def test_every_route_is_404_while_the_switch_is_off(client, isolated_app_databas
     assert client.get("/api/service-openings", headers=MGR()).status_code == 404
 
 
+def test_the_capabilities_read_answers_everyone_and_follows_the_switch(client, isolated_app_database, monkeypatch):
+    seed(isolated_app_database)
+    for names, on in (("", False), ("temporary_requests", False), ("temporary_requests,service_openings", True)):
+        monkeypatch.setenv("PROVIDER_FEATURES", names)
+        for who, role in ((MANAGER, "barn_manager"), (TRAINER, "trainer"), (OWNER, "horse_owner")):
+            r = client.get("/api/service-openings/capabilities", headers=headers(who, role))
+            assert (r.status_code, r.json()) == (200, {"available": on}), (names, role)
+
+
 @pytest.mark.parametrize("who,role,service,status", [
     (MANAGER, "barn_manager", "board", 201), (MANAGER, "barn_manager", "rehab", 201),
     (TRAINER, "trainer", "training", 201), (TRAINER, "trainer", "lesson", 201),
@@ -220,6 +229,47 @@ def test_withdrawing_an_offer_returns_the_interest_to_the_queue(client, isolated
     assert client.post(f"/api/service-openings/{oid}/interests/{iid}/withdraw-offer", headers=MGR()).status_code == 409
 
 
+@pytest.mark.parametrize("offset_us", [
+    pytest.param(-1, id="just-before"),
+    pytest.param(0, id="at-deadline"),
+    pytest.param(1, id="just-after"),
+])
+def test_withdraw_offer_uses_server_deadline(client, isolated_app_database, enabled, monkeypatch, offset_us):
+    seed(isolated_app_database)
+    deadline = datetime(2030, 6, 12, 12, tzinfo=timezone.utc)
+    now = deadline - timedelta(minutes=1)
+    monkeypatch.setattr(so, "_now", lambda: now)
+    oid = opening(client).json()["id"]
+    iid = interest(client, oid).json()["id"]
+    offered = offer(client, oid, iid, deadline=deadline.isoformat())
+    assert offered.status_code == 200
+    original = offered.json()
+
+    now = deadline + timedelta(microseconds=offset_us)
+    url = f"/api/service-openings/{oid}"
+    response = client.post(f"{url}/interests/{iid}/withdraw-offer", headers=MGR())
+    expected_status = 200 if offset_us < 0 else 409
+    assert response.status_code == expected_status, response.text
+
+    readback = client.get(url, headers=MGR())
+    assert readback.status_code == 200
+    opening_state = readback.json()
+    assert (opening_state["places_held"], opening_state["places_free"]) == (0, 1)
+    if offset_us < 0:
+        assert [row["id"] for row in opening_state["queue"]] == [iid]
+        withdrawn = opening_state["queue"][0]
+        assert withdrawn["state"] == "waiting" and withdrawn["offer"] is None
+        assert withdrawn["history"][:-1] == original["history"]
+        assert withdrawn["history"][-1]["event"] == "offer_withdrawn"
+    else:
+        assert opening_state["queue"] == []
+        assert [row["id"] for row in opening_state["others"]] == [iid]
+        expired = opening_state["others"][0]
+        assert expired["state"] == "expired"
+        assert expired["offer"] == original["offer"]
+        assert expired["history"] == original["history"]
+
+
 def test_a_closed_opening_takes_no_interests_or_offers(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     oid = opening(client).json()["id"]
@@ -296,3 +346,30 @@ def test_a_trainer_cannot_answer_withdraw_or_close_a_board_opening(client, isola
                        json={"accepted": True}).status_code == 403
     assert client.post(f"/api/service-openings/{oid}/interests/{iid}/withdraw-offer", headers=trainer).status_code == 403
     assert client.post(f"/api/service-openings/{oid}/close", headers=trainer).status_code == 403
+
+
+def test_a_live_offer_says_how_long_it_has_left_on_the_servers_clock(client, isolated_app_database, enabled, monkeypatch):
+    """A screen counts a live offer down from this, not from its own clock: a device set ahead would otherwise read an
+    offer the server holds as live as lapsed, and hide the controls to answer it."""
+    seed(isolated_app_database)
+    deadline = datetime(2030, 6, 12, 12, tzinfo=timezone.utc)
+    now = deadline - timedelta(seconds=90)
+    monkeypatch.setattr(so, "_now", lambda: now)
+    oid = opening(client, capacity=4).json()["id"]
+    # One waiting interest at a time: with the clock held still, the queue's first-come order can't tell them apart.
+    timed = interest(client, oid).json()["id"]
+    assert offer(client, oid, timed, deadline=deadline.isoformat()).json()["offer_seconds_left"] == 90
+    open_ended = interest(client, oid).json()["id"]
+    assert offer(client, oid, open_ended).json()["offer_seconds_left"] is None
+    lapsing = interest(client, oid).json()["id"]
+    assert offer(client, oid, lapsing, deadline=(now + timedelta(seconds=30)).isoformat()).status_code == 200
+    days_away = interest(client, oid).json()["id"]   # more than a day: every second counts, not only the day's
+    assert offer(client, oid, days_away, deadline=(deadline + timedelta(days=2)).isoformat()).json()["offer_seconds_left"] \
+        == 2 * 86400 + 90
+
+    now = now + timedelta(seconds=60)
+    rows = {row["id"]: row for row in client.get(f"/api/service-openings/{oid}", headers=MGR()).json()["others"]}
+    assert (rows[timed]["state"], rows[timed]["offer_seconds_left"]) == ("offered", 30)
+    assert (rows[open_ended]["state"], rows[open_ended]["offer_seconds_left"]) == ("offered", None)
+    assert (rows[lapsing]["state"], rows[lapsing]["offer_seconds_left"]) == ("expired", None)
+    assert (rows[days_away]["state"], rows[days_away]["offer_seconds_left"]) == ("offered", 2 * 86400 + 30)

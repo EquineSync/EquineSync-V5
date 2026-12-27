@@ -486,3 +486,31 @@ def test_a_run_that_stops_part_way_carries_its_writes_to_rows_it_did_not_make(mo
             "Rows the seed did not make were written to (the teardown cannot undo these): tasks x1."]
     assert mongo_db.tasks.find_one({"id": "theirs"})["title"] == "changed again", "both writes reached the row"
     assert running.foreign_lines({}) == [] and running.foreign_lines(None) == []
+
+
+# ---- a message does not wait for the seed's own hold on its notice ----------------------------------------
+
+def test_the_seed_builds_without_waiting_for_its_own_claims_and_puts_the_wait_back(mongo_url, mongo_db, monkeypatch):
+    """Each message would otherwise wait out the app's whole ``DISPATCH_WAIT_SECONDS`` for a notice the seed itself
+    holds. The wait is put back however the run ends."""
+    import notifications
+
+    wait, seen = notifications.DISPATCH_WAIT_SECONDS, []
+    assert wait > 0
+
+    class Stop(Exception):
+        pass
+
+    class Looks:
+        NAME, ROWS, SWITCHES, NEEDS, PARTS = "looks", (), (), (), ()
+
+        @staticmethod
+        def build(run):
+            seen.append(notifications.DISPATCH_WAIT_SECONDS)
+            raise Stop()
+
+    monkeypatch.setattr(running.packs, "all_packs", lambda: (Looks,))
+    with pytest.raises(Stop):
+        running.seed(_Untouchable(), mongo_db, _local(mongo_url, mongo_db), casting.load(FIXTURE), clock.anchor_now())
+    assert seen == [0]
+    assert notifications.DISPATCH_WAIT_SECONDS == wait

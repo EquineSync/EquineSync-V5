@@ -14,7 +14,8 @@ const previewFields = (value, prefix = "") => Object.entries(value || {}).flatMa
   return item === null || item === "" ? [] : [`${name}: ${String(item)}`];
 });
 
-export function RecoveryStatus({ recovery, className = "" }) {
+// ``busy``: the form is sending, and a retained copy chosen now would be finished by that save's cleanup.
+export function RecoveryStatus({ recovery, className = "", busy = false }) {
   if (!recovery) return null;
   const labels = {
     preparing: "Preparing private recovery…", ready: "Private recovery ready",
@@ -24,17 +25,17 @@ export function RecoveryStatus({ recovery, className = "" }) {
     completed: "Submitted work recorded", inactive: "",
   };
   if (recovery.status === "inactive") return null;
-  return <div className={`text-[12px] leading-relaxed ${className}`} role="status" data-testid="private-recovery-status">
+  return <div className={`text-sm leading-relaxed ${className}`} role="status" data-testid="private-recovery-status">
     <span>{labels[recovery.status] || "Private recovery needs attention"}</span>
     {recovery.restored && <span> · Saved input restored</span>}
     {recovery.error && <div className="text-equine-clay">{recovery.error}</div>}
-    {!recovery.openFailed && (recovery.status === "conflict" || (recovery.retainedCopies && recovery.ready)) && <button type="button" className="underline mt-1" onClick={recovery.loadConflicts}>Review retained copies</button>}
+    {!recovery.openFailed && (recovery.status === "conflict" || (recovery.retainedCopies && recovery.ready)) && <button type="button" className="underline mt-1" disabled={busy} onClick={recovery.loadConflicts}>Review retained copies</button>}
     {recovery.conflicts && <div className="mt-2 space-y-3">
       <p>Review a saved copy. The other encrypted copies remain on this device; no official record changes.</p>
       {recovery.conflicts.map((copy, index) => <div key={copy.id} className="border rounded-lg p-3">
         <div className="font-semibold">{copy.label} {index + 1}</div>
         <ul className="max-h-48 overflow-auto break-words my-2">{previewFields(copy.value).map((line, i) => <li key={i}>{line}</li>)}</ul>
-        <button type="button" className="btn-secondary" onClick={() => recovery.chooseConflict(copy.id)}>Continue with this copy</button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={() => recovery.chooseConflict(copy.id)}>Continue with this copy</button>
       </div>)}
     </div>}
   </div>;
@@ -207,13 +208,13 @@ export function InputRecoveryProvider({ children }) {
           else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
         }
       }}>
-        <h2 id="leave-draft-title" className="text-lg font-semibold">Keep your input</h2>
+        <h2 id="leave-draft-title" className="text-lg font-semibold">Keep Your Input</h2>
         <p id="leave-draft-description" className="mt-2 text-sm text-equine-inkMuted">{dialog.join(", ")} has input to preserve. Saving a private draft does not submit or send anything.</p>
         {error && <p role="alert" className="mt-3 text-sm text-equine-clay">{error}</p>}
         <div className="mt-4 flex flex-wrap gap-2">
-          <button disabled={busy} className="btn-primary" onClick={() => choose("save")}>Save draft</button>
-          <button disabled={busy || !submissionAvailable(pending.current?.entryId)} className="btn-secondary" onClick={() => choose("submit")}>Submit changes</button>
-          <button disabled={busy} className="btn-secondary" onClick={() => choose("delete")}>Delete draft</button>
+          <button disabled={busy} className="btn-primary" onClick={() => choose("save")}>Save Draft</button>
+          <button disabled={busy || !submissionAvailable(pending.current?.entryId)} className="btn-secondary" onClick={() => choose("submit")}>Submit Changes</button>
+          <button disabled={busy} className="btn-secondary" onClick={() => choose("delete")}>Delete Draft</button>
           <button disabled={busy} className="btn-secondary" onClick={stay}>Stay</button>
         </div>
       </div>

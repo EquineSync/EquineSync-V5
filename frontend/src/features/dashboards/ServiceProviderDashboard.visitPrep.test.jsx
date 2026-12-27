@@ -1,4 +1,4 @@
-// FF-26-R001 and FF-26-R004: the provider reaches the roster by location and "Before the visit" on the dashboard, the
+// FF-26-R001 and FF-26-R004: the provider reaches the roster by location and "Before the Visit" on the dashboard, the
 // second only where the plan grants the capability its routes require.
 import React from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -67,7 +67,7 @@ test("with the plan's capabilities the card shows on the dashboard, and its rout
   show();
   await centerShown();
   expect(asked().filter((url) => NEW_READS.includes(url)).sort()).toEqual([...NEW_READS].sort());   // so "not asked" above is checked late enough
-  expect(await screen.findByTestId("provider-visit-prep")).toHaveTextContent("Before the visit");
+  expect(await screen.findByTestId("provider-visit-prep")).toHaveTextContent("Before the Visit");
 });
 
 // No plan sends the answers in the next three tests today. The server states each capability on its own and the
@@ -76,7 +76,7 @@ test("with the plan's capabilities the card shows on the dashboard, and its rout
 test("not a plan today: without document uploads, visit prep still shows", async () => {
   serve({ ...WITH_PLAN, document_uploads: "locked" });
   show();
-  expect(await screen.findByTestId("provider-visit-prep", {}, { timeout: 5000 })).toHaveTextContent("Before the visit");
+  expect(await screen.findByTestId("provider-visit-prep", {}, { timeout: 5000 })).toHaveTextContent("Before the Visit");
 });
 
 test("not a plan today: without client notes, visit prep does not show and its routes are not asked", async () => {

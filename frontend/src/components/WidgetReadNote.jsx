@@ -9,7 +9,7 @@ const TIME = { hour: "numeric", minute: "2-digit" };
 export default function WidgetReadNote({ read, timezone, testid, onRetry }) {
   if (read.status === "failed" && read.rows) {
     return (
-      <div role="alert" className="mt-2 text-[12px] text-equine-clay flex items-center gap-3 flex-wrap" data-testid={`${testid}-stale`}>
+      <div role="alert" className="mt-2 text-sm text-equine-clay flex items-center gap-3 flex-wrap" data-testid={`${testid}-stale`}>
         <span>
           Not refreshed since <time dateTime={read.since}>{barnTime(read.since, timezone, TIME, "")}</time>.
           {" "}Checked <time dateTime={read.at}>{barnTime(read.at, timezone, TIME, "")}</time>.
@@ -23,7 +23,7 @@ export default function WidgetReadNote({ read, timezone, testid, onRetry }) {
   }
   if (read.status !== "answered" && read.status !== "failed") return null;
   return (
-    <p className="mt-2 text-[11.5px] text-equine-inkMuted" data-testid={`${testid}-checked`}>
+    <p className="mt-2 text-sm text-equine-inkMuted" data-testid={`${testid}-checked`}>
       Checked <time dateTime={read.at}>{barnTime(read.at, timezone, TIME, "")}</time>
     </p>
   );

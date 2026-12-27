@@ -12,6 +12,7 @@ import { Card, StatusPill } from "./Primitives";
 import PaymentRailChooser from "./PaymentRailChooser";
 import useDisputes from "../features/disputes/useDisputes";
 import { InvoiceDisputeControl, PayerDisputesSection } from "../features/disputes/PayerDisputes";
+import { refusalText } from "../lib/recordWrites";
 
 const TONE = { open: "warning", paid: "success", refunded: "neutral", void: "neutral", draft: "neutral" };
 
@@ -47,7 +48,8 @@ function Row({ inv, rails, disputes }) {
       if (data?.url) { window.location.assign(data.url); return; }
       setNotice("The payment result is unconfirmed. Refresh this invoice before another attempt.");
     } catch (err) {
-      setNotice(err?.response?.data?.detail || "The payment result is unconfirmed. Refresh the invoice before trying another payment.");
+      // An object detail (503 payment_not_recorded) is shown by its words (refusalText), never as an object.
+      setNotice(refusalText(err, "The payment result is unconfirmed. Refresh the invoice before trying another payment."));
     } finally {
       setBusy(false);
     }
@@ -57,16 +59,16 @@ function Row({ inv, rails, disputes }) {
     <div className="hairline py-2.5" data-testid={`owner-provider-invoice-${inv.id}`}>
       <div className="flex items-center gap-3 flex-wrap">
         <div className="flex-1 min-w-[160px]">
-          <div className="text-[13.5px] text-equine-ink">{inv.branding?.business_name || inv.provider_name || "Provider"}{inv.horse_name ? ` · ${inv.horse_name}` : ""}</div>
-          <div className="text-[12px] text-equine-inkMuted">{money(inv.total)}{inv.due_date ? ` · Due ${fmtDate(inv.due_date)}` : ""}</div>
+          <div className="text-[15px] text-equine-ink">{inv.branding?.business_name || inv.provider_name || "Provider"}{inv.horse_name ? ` · ${inv.horse_name}` : ""}</div>
+          <div className="text-sm text-equine-inkMuted">{money(inv.total)}{inv.due_date ? ` · Due ${fmtDate(inv.due_date)}` : ""}</div>
         </div>
         <StatusPill tone={TONE[inv.status] || "neutral"}>{label(inv)}</StatusPill>
         {payable && !paying && (
-          <button type="button" onClick={startPay} className="btn-primary text-[12px] !py-1.5 !px-3" data-testid={`owner-provider-invoice-pay-${inv.id}`}>Pay</button>
+          <button type="button" onClick={startPay} className="btn-primary text-sm !py-1.5 !px-3" data-testid={`owner-provider-invoice-pay-${inv.id}`}>Pay</button>
         )}
       </div>
       {inv.settlement_status === "returned" && inv.status === "open" && (
-        <div className="text-[12px] text-equine-clay mt-1" data-testid={`owner-provider-invoice-returned-${inv.id}`}>
+        <div className="text-sm text-equine-clay mt-1" data-testid={`owner-provider-invoice-returned-${inv.id}`}>
           Your bank transfer was returned unpaid; the invoice is still due. A $25.00 returned-payment fee applies.
         </div>
       )}
@@ -75,7 +77,7 @@ function Row({ inv, rails, disputes }) {
       )}
       {inv.financial_projection?.collection_hold && <p role="note">{inv.financial_projection.collection_hold}</p>}
       <InvoiceDisputeControl invoice={inv} disputes={disputes} />
-      {notice && <div className="text-[12.5px] text-equine-clay mt-1" role="status" data-testid={`owner-provider-invoice-notice-${inv.id}`}>{notice}</div>}
+      {notice && <div className="text-sm text-equine-clay mt-1" role="status" data-testid={`owner-provider-invoice-notice-${inv.id}`}>{notice}</div>}
     </div>
   );
 }
@@ -93,7 +95,7 @@ export default function OwnerProviderInvoicesCard({ className = "", endpoint = "
   }, [endpoint]);
   useEffect(() => { load(); }, [load]);
 
-  if (loadError) return <div role="alert" className="my-4"><p>Provider bills are unavailable.</p><button className="btn-secondary" onClick={load}>Try again</button></div>;
+  if (loadError) return <div role="alert" className="my-4"><p>Provider bills are unavailable.</p><button className="btn-secondary" onClick={load}>Try Again</button></div>;
   if (invoices === null) return <p role="status">Loading provider bills…</p>;
   const hasCases = disputes.available && disputes.items.some((row) => row.respondent_user_id !== disputes.uid);
   if (invoices.length === 0 && !hasCases) return null;
@@ -104,8 +106,8 @@ export default function OwnerProviderInvoicesCard({ className = "", endpoint = "
           <Stethoscope strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
         </div>
         <div>
-          <h2 className="font-display text-2xl text-equine-ink">Provider invoices</h2>
-          <div className="text-[12.5px] text-equine-inkMuted">From your vets, farriers and other providers. The price you pay includes the platform service fee.</div>
+          <h2 className="font-display text-2xl text-equine-ink">Provider Invoices</h2>
+          <div className="text-sm text-equine-inkMuted">From your vets, farriers and other providers. The price you pay includes the platform service fee.</div>
         </div>
       </div>
       <div className="space-y-1">

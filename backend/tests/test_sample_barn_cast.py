@@ -121,6 +121,22 @@ def test_optional_fields_may_be_absent_or_to_be_confirmed(sheet):
     assert without_email and all(person.email is None and not person.signs_in for person in without_email)
 
 
+def test_each_person_who_signs_in_has_the_look_the_file_names_and_lilac_where_it_names_none(sheet):
+    """The app's colours (frontend/src/lib/looks.js), one per person who signs in. The fixture names lilac for everyone
+    but one boarder in blue-gray and one staff member in lagoon, so both other looks can be seen."""
+    loaded = cast.build(sheet)
+    named = {row["key"]: row["look"] for row in sheet["people"] if "look" in row}
+    assert set(cast.LOOKS) == {"lilac", "blue-grey", "lagoon"} and cast.DEFAULT_LOOK == "lilac"
+    looks = {person.key: person.look for person in loaded.sign_ins()}
+    assert looks == {key: named.get(key, cast.DEFAULT_LOOK) for key in looks}
+    others = {person.role: look for person in loaded.sign_ins() if (look := person.look) != cast.DEFAULT_LOOK}
+    assert others == {"horse_owner": "blue-grey", "barn_staff": "lagoon"}
+    without = copy.deepcopy(sheet)
+    for row in without["people"]:
+        row.pop("look", None)
+    assert {person.look for person in cast.build(without).sign_ins()} == {cast.DEFAULT_LOOK}
+
+
 # ---- a wrong cast stops the run, and says where -------------------------------------------------------------
 
 def _broken(sheet, case):
@@ -228,6 +244,18 @@ def _broken(sheet, case):
         index = _index(people, role="horse_owner", signs_in=False)
         people[index]["email"] = f"{MARKER} at nowhere"
         return f"people[{index}].email is not an address the app takes"
+    if case == "a look the app does not have":
+        index = _index(people, role="trainer")
+        people[index]["look"] = MARKER
+        return f"people[{index}].look is not a look the app has"
+    if case == "a look that is not text":
+        index = _index(people, role="trainer")
+        people[index]["look"] = [MARKER]
+        return f"people[{index}].look is not a look the app has"
+    if case == "a look for a person who does not sign in":
+        index = _index(people, role="horse_owner", signs_in=False)
+        people[index]["look"] = "lagoon"
+        return f"people[{index}].look is given for a person who does not sign in"
     if case == "two sign-ins with one address":
         first, second = _index(people, role="barn_owner"), _index(people, role="trainer")
         people[second]["email"] = people[first]["email"].upper()
@@ -252,7 +280,8 @@ WRONG = (
     "age that is not a finite number", "height that is not a finite number", "guardian is of the second barn",
     "owner that is not text", "guardian that is not text", "an address the app does not take",
     "an address that is not text", "an owner on record with an address the app does not take",
-    "two sign-ins with one address", *GUARDIAN_ROLES_THE_APP_REFUSES,
+    "two sign-ins with one address", "a look the app does not have", "a look that is not text",
+    "a look for a person who does not sign in", *GUARDIAN_ROLES_THE_APP_REFUSES,
 )
 
 

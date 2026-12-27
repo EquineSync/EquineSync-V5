@@ -83,4 +83,5 @@ def register(router,db,get_current_user,prefs_model,sms_callback,sms_model,get_p
         if not notifications._sms_send_enabled() or not notifications._is_sms_configured():raise HTTPException(409,'Twilio SMS sending is not enabled/configured')
     async def proof(body,request,user,context,base,request_id):
         return await sms_callback(sms_model(phone_number=body.phone_number),user=user)
-    register_editor_command(router,db=db,get_current_user=get_current_user,adapter='notification_sms_proof',action='send',model=Proof,authorize=recovery.authorize,preflight=proof_preflight,execute=proof,project_result=lambda result:{key:result[key] for key in ('status','message_sid_hash','phone_hash','body_hash') if key in result})
+    register_editor_command(router,db=db,get_current_user=get_current_user,adapter='notification_sms_proof',action='send',model=Proof,authorize=recovery.authorize,preflight=proof_preflight,execute=proof,project_result=lambda result:{key:result[key] for key in ('status','message_sid_hash','phone_hash','body_hash') if key in result},
+                            withdrawable=False)   # a platform admin's send: none of their write routes is added to (core/admin_editor_commands.py)

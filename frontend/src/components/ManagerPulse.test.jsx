@@ -30,7 +30,7 @@ const row = (item) => screen.getByTestId(`manager-pulse-item-${item.id}`);
 
 test("each source is listed with when it was read", async () => {
   show();
-  await screen.findByText("Manager pulse");
+  await screen.findByText("Manager Pulse");
   // Pinned to this account and barn, as Today's own reads are, so it is never sent for another session's.
   expect(api.get).toHaveBeenCalledWith("/manager-pulse",
     expect.objectContaining({ timeout: 15000, _expectedUser: "mgr", _expectedBarn: "barn_pulse" }));
@@ -120,7 +120,7 @@ test("a staff note reads as a response without its words", async () => {
 
 test("every item opens where it lives", async () => {
   show();
-  await screen.findByText("Manager pulse");
+  await screen.findByText("Manager Pulse");
   const linked = view.sources.flatMap((s) => s.items).filter((item) => item.link);
   expect(linked.length).toBeGreaterThan(3);
   for (const item of linked) {
@@ -128,14 +128,14 @@ test("every item opens where it lives", async () => {
     const name = `Open ${item.title} for ${item.horses.join(", ")}, since {${item.since} America/Denver}`;
     expect(within(row(item)).getByRole("link", { name })).toHaveAttribute("href", item.link);
   }
-  expect(within(screen.getByTestId("manager-pulse-source-missed_care")).getByRole("link", { name: "Open Missed care" }))
+  expect(within(screen.getByTestId("manager-pulse-source-missed_care")).getByRole("link", { name: "Open Missed Care" }))
     .toHaveAttribute("href", "/today");
 });
 
 test("Need help is said as it is, and nothing here turns it on", async () => {
   show();
   const part = await screen.findByTestId("manager-pulse-source-need_help");
-  expect(part).toHaveTextContent("Need help is off. Nothing here turns it on.");
+  expect(part).toHaveTextContent("Need Help is off. Nothing here turns it on.");
   expect(within(part).queryByRole("link")).toBeNull();
   expect(within(part).queryByRole("button")).toBeNull();
 });
@@ -144,16 +144,16 @@ test("Need help on links to it", async () => {
   Object.assign(source(view, "need_help"), { state: "on", link: "/care/help" });
   show();
   const part = await screen.findByTestId("manager-pulse-source-need_help");
-  expect(part).toHaveTextContent("Need help is on.");
+  expect(part).toHaveTextContent("Need Help is on.");
   expect(part).not.toHaveTextContent("reaches nobody");
-  expect(within(part).getByRole("link", { name: "Open Need help" })).toHaveAttribute("href", "/care/help");
+  expect(within(part).getByRole("link", { name: "Open Need Help" })).toHaveAttribute("href", "/care/help");
 });
 
 test("Need help on but reaching nobody says so", async () => {
   Object.assign(source(view, "need_help"), { state: "on", link: "/care/help", reaches_nobody: true });
   show();
   const part = await screen.findByTestId("manager-pulse-source-need_help");
-  expect(part).toHaveTextContent("Need help is on, but it reaches nobody: none of its recipients can take a request now.");
+  expect(part).toHaveTextContent("Need Help is on, but it reaches nobody: none of its recipients can take a request now.");
 });
 
 test("an empty source and a cut-off one say so", async () => {
@@ -192,7 +192,7 @@ test("nothing is drawn before the first answer", async () => {
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
   expect(container).toBeEmptyDOMElement();
   await act(async () => { answer({ data: view }); });
-  expect(screen.getByTestId("manager-pulse")).toHaveTextContent("Missed care");
+  expect(screen.getByTestId("manager-pulse")).toHaveTextContent("Missed Care");
 });
 
 test("a Retry after a failed first read says it is checking, in the card that said it failed", async () => {
@@ -204,7 +204,7 @@ test("a Retry after a failed first read says it is checking, in the card that sa
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(within(screen.getByTestId("manager-pulse")).getByRole("status")).toHaveTextContent("Checking…");
   await act(async () => { answer({ data: view }); });
-  expect(screen.getByTestId("manager-pulse")).toHaveTextContent("Missed care");
+  expect(screen.getByTestId("manager-pulse")).toHaveTextContent("Missed Care");
 });
 
 test.each([404, 403])("an answer of %i (switched off, or not for this reader) shows nothing", async (status) => {
@@ -227,7 +227,7 @@ test("a 401 says to sign in again", async () => {
   show();
   expect(await screen.findByTestId("manager-pulse-read-signed-out")).toHaveTextContent("Sign in again to see this.");
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.queryByText("Missed care")).toBeNull();
+  expect(screen.queryByText("Missed Care")).toBeNull();
 });
 
 test("a failed read says so, and Retry reads again", async () => {
@@ -235,7 +235,7 @@ test("a failed read says so, and Retry reads again", async () => {
   show();
   expect(await screen.findByRole("alert")).toHaveTextContent("The manager pulse couldn't be loaded.");
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("Missed care")).toBeInTheDocument();
+  expect(await screen.findByText("Missed Care")).toBeInTheDocument();
   expect(api.get).toHaveBeenCalledTimes(2);
 });
 
@@ -292,7 +292,7 @@ test.each(["trainer", "groom", "horse_owner"])("a %s is never asked", (role) => 
 
 test("no text uses the colours that fail contrast", async () => {
   const { container } = show();
-  await screen.findByText("Missed care");
+  await screen.findByText("Missed Care");
   expect(container.innerHTML).not.toMatch(/equine-platinum|inkSoft/);
 });
 
@@ -325,7 +325,7 @@ test("it reads again when the window regains focus, and shows what it reads", as
 
 test("it reads again when the page is shown again, never while it is hidden", async () => {
   show();
-  await screen.findByText("Manager pulse");
+  await screen.findByText("Manager Pulse");
   await visibility("hidden");
   expect(api.get).toHaveBeenCalledTimes(1);
   await visibility("visible");
@@ -334,7 +334,7 @@ test("it reads again when the page is shown again, never while it is hidden", as
 
 test("a focus while a read is out sends nothing more", async () => {
   show();
-  await screen.findByText("Manager pulse");
+  await screen.findByText("Manager Pulse");
   let finish;
   api.get.mockImplementation(() => new Promise((resolve) => { finish = () => resolve({ data: view }); }));
   await focus();
@@ -349,7 +349,7 @@ test("a focus while a read is out sends nothing more", async () => {
 test("it reads again when the care list changes, even with a read still out", async () => {
   const at = (careVersion) => <MemoryRouter><ManagerPulse timezone="America/Denver" careVersion={careVersion} /></MemoryRouter>;
   const { rerender } = render(at(0));
-  await screen.findByText("Manager pulse");
+  await screen.findByText("Manager Pulse");
   expect(api.get).toHaveBeenCalledTimes(1);
   // A read sent before a miss was acknowledged may not see it: the change asks again, and only the later answer counts.
   let finishEarlier;
@@ -378,7 +378,7 @@ test("a read again that fails keeps what was shown and says so, with Retry", asy
 
 test.each([404, 403])("a read again answered %i hides the card", async (status) => {
   const { container } = show();
-  await screen.findByText("Manager pulse");
+  await screen.findByText("Manager Pulse");
   api.get.mockImplementation(() => Promise.reject({ response: { status } }));
   await focus();
   await waitFor(() => expect(container).toBeEmptyDOMElement());
@@ -408,7 +408,7 @@ test("care alerts and owner requests say how many were left out for horses no lo
 
 test("with none left out, nothing is said of horses no longer in this barn", async () => {
   show();
-  await screen.findByText("Manager pulse");
+  await screen.findByText("Manager Pulse");
   expect(source(view, "care_alerts").not_in_barn).toBe(0);
   expect(screen.queryByText(/no longer in this barn/)).toBeNull();
 });
@@ -418,7 +418,7 @@ test("with none left out, nothing is said of horses no longer in this barn", asy
 
 test("a focus within 30 seconds of the last read reads nothing; one after it reads again", async () => {
   show();
-  await screen.findByText("Manager pulse");
+  await screen.findByText("Manager Pulse");
   await focus({ after: 29000 });
   await visibility("visible", { after: 500 });
   expect(api.get).toHaveBeenCalledTimes(1);
@@ -431,7 +431,7 @@ test("a focus within 30 seconds of the last read reads nothing; one after it rea
 test("a change in Care's list reads at once, however soon after the last read", async () => {
   const at = (careVersion) => <MemoryRouter><ManagerPulse timezone="America/Denver" careVersion={careVersion} /></MemoryRouter>;
   const { rerender } = render(at(0));
-  await screen.findByText("Manager pulse");
+  await screen.findByText("Manager Pulse");
   rerender(at(1));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
 });

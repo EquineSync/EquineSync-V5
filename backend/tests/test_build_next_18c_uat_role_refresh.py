@@ -62,7 +62,6 @@ def _fetcher(url: str):
                     "email_verification_enforced": True,
                     "rate_limiting_enabled": True,
                     "auto_seed_enabled": False,
-                    "seed_route_enabled": False,
                 },
             },
             "error": "",

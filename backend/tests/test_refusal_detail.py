@@ -94,7 +94,8 @@ def test_a_sign_in_with_an_escaped_surrogate_isn_t_a_500(client, body):
     assert answer.status_code == 422 and answer.json()["detail"][0]["type"] == "json_invalid"
 
 
-@pytest.mark.parametrize("path", ["/api/auth/login", "/api/auth/refresh", "/api/auth/reset-password", "/api/auth/verify-email", "/api/invites/accept"])
+@pytest.mark.parametrize("path", ["/api/auth/login", "/api/auth/refresh", "/api/auth/reset-password", "/api/auth/verify-email", "/api/invites/accept",
+                                  "/api/auth/device-clear", "/api/auth/device-clear/done"])
 @pytest.mark.parametrize("encoding", ["raw", "utf-16"])
 def test_no_public_route_fails_on_a_surrogate_however_it_s_sent(client, path, encoding):
     body = {"raw": b'{"email": "\xed\xa0\x80@a.invalid", "password": "x", "token": "\xed\xa0\x80", "refresh_token": "\xed\xa0\x80", "new_password": "x"}',

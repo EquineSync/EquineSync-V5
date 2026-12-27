@@ -195,7 +195,7 @@ def build_rf10_service_provider_care_partner(root: Path = ROOT) -> Dict[str, obj
                 dashboard,
                 [
                     "/service-provider/operating-center",
-                    "Service Provider Center",
+                    'title="Home"',
                     "shared_horses",
                     "recent_vet_records",
                     "recent_farrier_records",

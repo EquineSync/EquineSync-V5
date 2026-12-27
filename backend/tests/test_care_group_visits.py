@@ -178,6 +178,41 @@ def test_sending_is_one_providers_request_per_version_and_a_change_withdraws_and
     run(db, steps)
 
 
+def test_another_provider_takes_over_at_the_next_send_and_the_first_request_is_withdrawn(on, db):
+    """FF-10-R006: changing the provider sends nothing by itself. The provider asked first keeps the open request until
+    management sends again; then it is withdrawn, and only the new provider holds an open one."""
+    second = "gv-vet-2"
+    db.users.insert_one({"id": second, "barn_id": BARN, "role": ROLES[VET], "full_name": "Second Vet",
+                         "email": second + "@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    db.subscriptions.insert_one({"id": "gv-sub-2", "owner_user_id": second, "status": "active",
+                                 "plan_tier_code": "service_provider_premium"})
+    db.horse_provider_assignments.insert_one({"id": "gv-hpa-second", "horse_id": "gv-h1", "barn_id": BARN,
+                                              "provider_user_id": second, "status": "active", "category": "vet"})
+
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1")
+        sent = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        assert sent.status_code == 200, sent.text
+        first = sent.json()["request"]["id"]
+        changed = await as_(MANAGER, "patch", f"/api/care/group-visits/{gid}", json={
+            "provider_user_id": second, "expected_version": sent.json()["group_visit"]["version"]})
+        assert changed.status_code == 200, changed.text
+        row = changed.json()["group_visit"]
+        assert row["resend_needed"] is True and row["request_id"] == first
+        assert (row["history"][-1]["before"], row["history"][-1]["after"]) == (
+            {"provider_user_id": VET}, {"provider_user_id": second})
+        assert await mdb.provider_visit_requests.count_documents({}) == 1
+        assert (await mdb.provider_visit_requests.find_one({"id": first}))["status"] == "open"
+        again = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        assert again.status_code == 200, again.text
+        assert (await mdb.provider_visit_requests.find_one({"id": first}))["status"] == "withdrawn"
+        [now_open] = await mdb.provider_visit_requests.find({"status": "open"}).to_list(5)
+        assert now_open["id"] == again.json()["request"]["id"] and now_open["provider_user_id"] == second
+        assert again.json()["group_visit"]["resend_needed"] is False
+    run(db, steps)
+
+
 def test_a_group_of_only_the_managers_own_horses_is_refused(on, db):
     async def steps(as_, mdb):
         gid = (await _make(as_, uid=MGR_OWNER))["id"]

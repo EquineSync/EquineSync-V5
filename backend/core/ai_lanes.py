@@ -72,7 +72,7 @@ def _admitted() -> List[Dict[str, Any]]:
          "roles": sorted(policy.AI_OFFICIAL_SAVE_LANE_ROLES["work_task_repair"]),
          "effect": "create_open_work_tickets", "release_stage": "pilot", "activation": "review_only",
          "manual_path": "/today", "entry": "/ai-automation"},
-        {"id": "billing_invoice_preparation", "label": "AI invoice draft preparation",
+        {"id": "billing_invoice_preparation", "label": "AI Invoice Drafts",
          "task": "Suggest descriptions and questions for selected recorded services; the issuer reviews rates and billability.",
          "source_types": ["billing_context"], "tools": [], "output_schema": "draft_billing_lines",
          "reviewer": "an adult facility invoice issuer", "roles": sorted(br.ISSUER_ROLES),
@@ -388,7 +388,7 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
         if lane["id"] == "day_plan_summary":
             from core import ai_day_plan, ai_features
             if not ai_features.enabled(ai_day_plan.FEATURE):
-                state, reason = "not_activated", "This optional lane is off here. The Today page remains available."
+                state, reason = "not_activated", "This optional lane is off here. Today's Tasks remains available."
         if lane["id"] == "equipment_comparison":
             from core import ai_equipment_comparison
             if not ai_equipment_comparison.enabled():

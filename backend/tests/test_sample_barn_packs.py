@@ -9,13 +9,14 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+import uuid
 from pathlib import Path
 
 import pytest
 
 from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, layout, screens
-from scripts.sample_barn.packs import Switch, all_packs, herd, lessons, outdoors, people, show
+from scripts.sample_barn.packs import Switch, all_packs, herd, lessons, outdoors, people, show, updates
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 
@@ -298,6 +299,48 @@ class _Driver:
 
     def as_(self, key):
         return self.session
+
+
+class _Keeper:
+    """The manager's session for the updates pack: answers the publication preview with ``shown``, and remembers each
+    call it is sent."""
+
+    def __init__(self, shown):
+        self.shown, self.calls = shown, []
+
+    def get(self, path, **kwargs):
+        self.calls.append(("GET", path, None))
+        return self.shown
+
+    def post(self, path, body=None, **kwargs):
+        self.calls.append(("POST", path, body))
+        return {"id": path.split("/")[2], "status": "published"}
+
+
+def test_an_update_is_published_with_what_the_publishing_screen_sends_back():
+    """#1888 (the lead's comment 7687755364): the publish carries what the app's publishing screen sends back
+    (components/OwnerUpdatePublication.jsx): the version and the words the update was written with, the readers its
+    publication preview shows, and a request id of the update's own, the same each time it is sent."""
+    written = {"id": "update-one", "updated_at": "2028-02-29T09:00:00+00:00", "body": "The words the barn wrote."}
+    keeper = _Keeper({"update_id": "update-one", "body": written["body"], "reviewed_version": written["updated_at"],
+                      "audience_user_ids": ["owner-b", "owner-a"], "audience": []})
+    updates.publish(keeper, written)
+    updates.publish(keeper, written)
+    first, again = keeper.calls[:2], keeper.calls[2:]
+    assert first == [("GET", "/owner-updates/update-one/publication-preview", None),
+                     ("POST", "/owner-updates/update-one/publish", {
+                         "request_id": updates.publish_request_id("update-one"),
+                         "reviewed_version": "2028-02-29T09:00:00+00:00", "body": "The words the barn wrote.",
+                         "audience_user_ids": ["owner-b", "owner-a"]})]
+    assert again == first, "the same update is published again with the same request"
+    assert updates.publish_request_id("update-one") != updates.publish_request_id("update-two")
+
+
+def test_a_publish_request_id_is_one_the_app_accepts_for_every_update_id_it_makes():
+    """The app's ids are uuid4 text (core.helpers.new_id); a publish's request id must be 6 to 128 letters, digits,
+    hyphens or underscores (core/communication_commands.request_key)."""
+    for _ in range(50):
+        assert re.fullmatch(r"[A-Za-z0-9_-]{6,128}", updates.publish_request_id(str(uuid.uuid4())))
 
 
 ON = {"FACILITY_FEATURES": "locations"}

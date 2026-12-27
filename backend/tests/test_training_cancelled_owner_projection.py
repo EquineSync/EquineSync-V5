@@ -181,6 +181,7 @@ def test_structured_cancellation_does_not_rewrite_or_withdraw_an_independent_pub
             "id": "narrative", "barn_id": "barn", "horse_id": "horse", "kind": "training",
             "body": "Independently reviewed narrative history", "status": "published", "visibility": "owner_facing",
             "published_at": "2026-10-19T18:00:00Z", "published_by": "trainer", "author_user_id": "trainer",
+            "audience_user_ids": ["owner"],   # FF-11-R005, FF11-1: published to the horse's owner
         }
         await db.owner_updates.insert_one(deepcopy(published))
         await db.owner_updates.insert_one({**published, "id": "internal-draft", "body": "PRIVATE UNPUBLISHED DRAFT", "status": "draft"})

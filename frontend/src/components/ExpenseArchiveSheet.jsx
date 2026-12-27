@@ -9,7 +9,7 @@ import { MAX_REASON } from "./ExpenseCorrectionSheet";
 // Radix Dialog keeps keyboard focus inside while it is open and closes on Escape, except while an archive is being
 // sent. On close, focus goes back to the Archive control that opened it (passed in, since a mouse click does not focus
 // a button in Safari), or to fallbackFocus when a successful archive has reloaded the list and that control is gone.
-const inputCls = "w-full bg-equine-soft border border-equine-field rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] transition-colors";
+const inputCls = "w-full bg-equine-soft border border-equine-field rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors";
 
 const STALE = "This expense changed since you opened it. Reload and archive the current version.";
 
@@ -80,10 +80,10 @@ export default function ExpenseArchiveSheet({ record, opener, fallbackFocus, onS
             </button>
           </div>
           <form onSubmit={submit} className="px-6 py-6 space-y-4">
-            <p className="text-[13px] text-equine-ink" data-testid="expense-archive-subject">
+            <p className="text-sm text-equine-ink" data-testid="expense-archive-subject">
               {[data.vendor, data.category, data.spent_at].filter(Boolean).join(" · ") || "This expense"}
             </p>
-            <Dialog.Description className="text-[12.5px] text-equine-inkMuted">
+            <Dialog.Description className="text-sm text-equine-inkMuted">
               Archiving takes this expense off the list, the financial report and the accounting export.
             </Dialog.Description>
             <div>
@@ -95,17 +95,17 @@ export default function ExpenseArchiveSheet({ record, opener, fallbackFocus, onS
                   className={`${inputCls} resize-y`} />
               </label>
               {/* Outside the label, so the field's name is its question alone; the counter is not part of the description. */}
-              <div className="text-[12px] text-equine-inkMuted mt-1" data-testid="expense-archive-reason-hint">
+              <div className="text-sm text-equine-inkMuted mt-1" data-testid="expense-archive-reason-hint">
                 <span id="expense-archive-reason-hint">Recommended: a reason keeps the barn's records transparent. It is kept with the expense.</span>
                 {" "}{reason.length}/{MAX_REASON}
               </div>
             </div>
             {error && (
               <div role="alert" data-testid="expense-archive-error"
-                className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-clay/10 border border-equine-clay/30 text-equine-ink text-[12.5px] leading-relaxed">
+                className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-clay/10 border border-equine-clay/30 text-equine-ink text-sm leading-relaxed">
                 <AlertCircle strokeWidth={1.6} className="w-4 h-4 mt-px shrink-0 text-equine-clay" />
                 <span className="flex-1">{error.message}</span>
-                {error.reload && <button type="button" onClick={onReload} className="btn-secondary text-[12px] py-1 px-3" data-testid="expense-archive-reload">Reload</button>}
+                {error.reload && <button type="button" onClick={onReload} className="btn-secondary text-sm py-1 px-3" data-testid="expense-archive-reload">Reload</button>}
               </div>
             )}
             <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">

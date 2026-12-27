@@ -11,5 +11,5 @@ export default function InboxGmailEntry() {
     return () => { live = false; };
   }, []);
   if (!available) return null;
-  return <p className="mb-4"><Link className="underline" to={INBOX_HOME}>Import from Gmail</Link> (read-only; you choose each email)</p>;
+  return <p className="mb-4"><Link className="underline" to={INBOX_HOME}>Import From Gmail</Link> (read-only; you choose each email)</p>;
 }

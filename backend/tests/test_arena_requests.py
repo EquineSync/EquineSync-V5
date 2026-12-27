@@ -191,9 +191,10 @@ def test_a_refused_lesson_on_the_form_releases_its_input_and_a_good_one_saves(cl
     assert (stored["lesson_id"], stored["lesson_start"], stored["status"]) == ("les_form", "2026-12-01T10:00:00+00:00", "lesson")
 
 
-def edit_block(client, block_id, data, rid):
-    version = client.get("/api/editor-sources/workspace_module", params={"subject_id": "arena-schedule"}, headers=h()).json()["source_version"]
-    return client.post("/api/editor-commands/workspace_module/update", headers=h(), json={
+def edit_block(client, block_id, data, rid, *, version=None, headers=None):
+    headers = headers or h()
+    version = version or client.get("/api/editor-sources/workspace_module", params={"subject_id": "arena-schedule"}, headers=headers).json()["source_version"]
+    return client.post("/api/editor-commands/workspace_module/update", headers=headers, json={
         "request_id": rid, "base_version": version,
         "context": {"subject_id": "arena-schedule", "record_id": None, "source_version": "everyday-editor:v1"},
         "data": {"target_id": block_id, "data": data}})
@@ -301,3 +302,77 @@ def test_a_time_that_does_not_exist_is_refused_before_the_receipt(client, db, mo
     assert "does not exist" in refused.json()["detail"]["message"]
     assert db.registered_editor_command_receipts.count_documents({}) == 0
     assert edit_block(client, made["id"], {"status": "maintenance"}, "conflict-0005").status_code == 200
+
+
+def test_manager_relocates_existing_linked_booking_and_guardian_reads_new_arena(client, db, on):
+    from datetime import datetime, timedelta, timezone
+
+    day = (datetime.now(timezone.utc).date() + timedelta(days=3)).isoformat()
+    start = day + "T10:00:00+00:00"
+    db.barns.update_one({"id":BARN}, {"$set":{"timezone":"UTC"}})
+    db.users.insert_one({"id":"family", "role":"parent", "barn_id":BARN, "account_status":"active",
+                         "role_status":"active", "email_verified":True, "minor_status":"adult", "full_name":"Test Guardian"})
+    db.student_profiles.insert_one({"id":"child","barn_id":BARN,"minor_status":"minor_13_to_17"})
+    db.riders.insert_one({"id":"rider","barn_id":BARN,"student_profile_id":"child","minor_status":"minor_13_to_17","full_name":"Test Rider"})
+    db.guardian_links.insert_one({"id":"link", "barn_id":BARN, "guardian_user_id":"family", "student_profile_id":"child",
+                                  "status":"active", "consent_status":"granted", "authority_scopes":["LESSON_PARTICIPATION"]})
+    db.lessons.update_one({"id":"lesson_1"}, {"$set":{"rider_id":"rider","trainer_id":"trainer",
+                          "start_time":start,"duration_min":60,"location_name":"Original ring"}})
+    db.lesson_booking_requests.insert_one({"id":"approved-request", "barn_id":BARN, "status":"approved",
+                                           "lesson_id":"lesson_1","rider_id":"rider","decided_at":"2026-01-01T10:00:00Z"})
+    approved = db.lesson_booking_requests.find_one({"id":"approved-request"})
+    original_lesson = db.lessons.find_one({"id":"lesson_1"})
+    family = h("family","parent")
+
+    def family_arena():
+        listed = client.get("/api/my-lessons", headers=family)
+        assert listed.status_code == 200, listed.text
+        lesson = next(row for row in listed.json()["lessons"] if row["id"] == "lesson_1")
+        prep = client.get("/api/my-lessons/lesson_1/preparation", headers=family)
+        assert prep.status_code == 200, prep.text
+        facts = prep.json()["preparation"]["facts"]
+        assert lesson["location_source"] == facts["location_source"] == "arena_booking"
+        assert lesson["location_name"] == facts["location_name"]
+        return lesson["location_name"]
+
+    def source_version():
+        return client.get("/api/editor-sources/workspace_module", params={"subject_id":"arena-schedule"}, headers=h()).json()["source_version"]
+
+    made = client.post(BLOCKS, headers=h(), json={"data":booking(date=day, lesson_id="lesson_1")})
+    assert made.status_code == 200, made.text
+    block_id = made.json()["id"]
+    original = db.arena_schedule_blocks.find_one({"id":block_id})
+    assert original["data"]["lesson_start"] == start and family_arena() == "Indoor"
+    def manager_booking():
+        schedule = client.get("/api/feature-modules/arena-schedule", headers=h())
+        assert schedule.status_code == 200, schedule.text
+        return next(row["data"] for row in schedule.json()["records"] if row["id"] == block_id)
+
+    board = client.get("/api/arena-schedule-share", headers=h())
+    assert board.status_code == 200 and board.json()["lesson_links"] is True
+    row = manager_booking()
+    assert (row["arena_name"], row["lesson_id"], row["lesson_start"]) == ("Indoor", "lesson_1", start)
+    before = source_version()
+    busy = client.post(BLOCKS, headers=h(), json={"data":booking(arena_name="Busy ring", date=day)})
+    assert busy.status_code == 200, busy.text
+    stale = edit_block(client, block_id, {"arena_name":"South ring"}, "stale-relocate-01", version=before)
+    assert stale.status_code == 409 and "changed" in stale.text
+    conflict = edit_block(client, block_id, {"arena_name":"Busy ring"}, "conflict-relocate-01")
+    assert conflict.status_code == 409 and "overlaps" in conflict.text
+    denied = edit_block(client, block_id, {"arena_name":"South ring"}, "family-relocate-01", version=source_version(), headers=family)
+    assert denied.status_code == 403, denied.text
+    assert db.arena_schedule_blocks.find_one({"id":block_id}) == original
+    assert family_arena() == "Indoor"
+
+    command = {"arena_name":"South ring"}
+    current = source_version()
+    saved = edit_block(client, block_id, command, "manager-relocate-01", version=current)
+    assert saved.status_code == 200, saved.text
+    moved = db.arena_schedule_blocks.find_one({"id":block_id})
+    assert moved["data"]["arena_name"] == manager_booking()["arena_name"] == family_arena() == "South ring"
+    for key in ("lesson_id","lesson_start","date","start_time","end_time","status"):
+        assert moved["data"][key] == original["data"][key]
+    assert edit_block(client, block_id, command, "manager-relocate-01", version=current).status_code == 200
+    assert db.arena_schedule_blocks.find_one({"id":block_id}) == moved
+    assert db.lessons.find_one({"id":"lesson_1"}) == original_lesson
+    assert db.lesson_booking_requests.find_one({"id":"approved-request"}) == approved

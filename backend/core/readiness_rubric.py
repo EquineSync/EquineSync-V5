@@ -787,7 +787,7 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
          T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_records_local_native_toolchain_blockers_without_source_blockers"),
          T("backend/tests/test_rf16_pwa_native_app_store_readiness.py::test_rf16_script_writes_report"),
          T("backend/tests/test_native_shell_store_posture.py::test_the_billing_page_sells_manages_and_restores_in_the_shell_and_keeps_one_source"),
-         T("backend/tests/test_native_shell_store_posture.py::test_native_crashes_reach_sentry_through_the_capacitor_sdk"),
+         T("backend/tests/test_native_shell_store_posture.py::test_the_shell_reports_web_errors_through_the_capacitor_sdk_and_leaves_native_reporting_off"),
          M("backend/core/rf16_pwa_native_app_store_readiness.py"), D("docs/MOBILE_BUILD_RUNBOOK.md"),
          D("docs/mobile/rf16_pwa_native_app_store_readiness_report.md",
            "native-builds run 34659097047 on a2e88f8: overall ready, every source and build row ready, no issues"),

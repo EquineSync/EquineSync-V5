@@ -131,11 +131,11 @@ export default function DictationButton({ disabled, onText, onActiveChange }) {
         </button>
       ) : (
         <div className="rounded-lg border border-equine-clay px-3 py-2" role="status" aria-live="polite" data-testid="dictation-active">
-          <div className="flex items-center gap-2 text-[13px] text-equine-clay">
+          <div className="flex items-center gap-2 text-sm text-equine-clay">
             <span className="inline-block h-2.5 w-2.5 rounded-full bg-equine-clay animate-pulse" aria-hidden="true" />
             {state === "preparing" ? "Getting the on-device speech model ready..." : "Listening on this iPhone. Audio stays on the phone."}
           </div>
-          {heard && <div className="mt-1 text-[13px] text-equine-ink" data-testid="dictation-heard">{heard}</div>}
+          {heard && <div className="mt-1 text-sm text-equine-ink" data-testid="dictation-heard">{heard}</div>}
           <div className="mt-2 flex gap-2">
             <button type="button" className="btn-primary min-h-[44px]" disabled={busy || state !== "listening"} onClick={stop}
               data-testid="dictation-stop">Stop</button>
@@ -144,7 +144,7 @@ export default function DictationButton({ disabled, onText, onActiveChange }) {
           </div>
         </div>
       )}
-      {message && <div className="mt-1 text-[12px] text-equine-inkMuted" data-testid="dictation-message">{message}</div>}
+      {message && <div className="mt-1 text-sm text-equine-inkMuted" data-testid="dictation-message">{message}</div>}
     </div>
   );
 }

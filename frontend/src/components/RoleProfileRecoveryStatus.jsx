@@ -17,7 +17,7 @@ export default function RoleProfileRecoveryStatus({ editor, saving }) {
         <dd className="whitespace-pre-wrap break-words">{Array.isArray(editor.currentReview[field]) ? editor.currentReview[field].join(", ") : editor.currentReview[field] || "—"}</dd>
       </div>)}</dl>
       <button type="button" className="btn-secondary" disabled={saving} onClick={editor.keepEdits}>Keep my edits against this version</button>
-      <p className="text-xs">This does not save the profile. Use the profile save button when ready.</p>
+      <p className="text-sm">This does not save the profile. Use the profile save button when ready.</p>
     </div>}
   </div>;
 }
