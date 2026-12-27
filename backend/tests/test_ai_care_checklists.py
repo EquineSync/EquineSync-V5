@@ -579,12 +579,14 @@ def test_a_conflict_whose_span_is_on_a_number_reaches_the_screen_with_its_source
     """G-171, as walked on staging: two instructions that disagree, and a span on the recorded amount."""
     monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
     on_amount = {'source_id': 'profile:feeding', 'field': 'amount_value', 'start': 0, 'end': 1}
-    db, actor, extractor, c = pointing_setup({'items': [{'source_ids': BOTH}],
-                                              'findings': [{'kind': 'conflict', 'source_ids': BOTH, 'span': on_amount}]})
+    answer = {'items': [{'source_ids': BOTH}],
+              'findings': [{'kind': 'conflict', 'source_ids': BOTH, 'span': on_amount}]}
+    db, actor, extractor, c = pointing_setup(answer)
     job, view, body = prepare(c)
     proposal = view['proposal']
     feeding, legacy = (next(row for row in view['original']['sources'] if row['id'] == key) for key in BOTH)
-    assert proposal['findings'] == [{'kind': 'conflict', 'source_ids': BOTH, 'sources': [feeding, legacy], 'span': None}]
+    assert proposal['findings'] == [
+        {'kind': 'conflict', 'source_ids': BOTH, 'sources': [feeding, legacy], 'span': None}]
     assert proposal['answer_checked'] is True and proposal['findings_not_shown'] is False
 
 
