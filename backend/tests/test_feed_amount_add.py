@@ -1,7 +1,8 @@
 """FF-05-R002-A2 (words approved 27 Dec 2026, card Q29 A8 to A11): Add Amount on a meal saved without one.
 
 A barn manager fills in a missing hay or grain amount on a saved setup meal. The amount reaches every horse's feed
-template of the meal that names the same feed, and each feeding not yet due that has no amount takes it where it is,
+template of the meal that names the same feed, and each feeding not yet due (its window not yet open) that has no
+amount takes it where it is,
 so it shows from the next feeding (A10) and anything else in a feeding is kept. A set amount is never changed here,
 and a meal a care instruction manages is refused before anything is written (A11).
 """
@@ -140,7 +141,7 @@ def test_the_amount_reaches_the_meal_every_horse_template_and_the_feedings_not_y
         assert _template(db, horse_id)["payload_defaults"]["hay_lbs"] == 5
         assert _template(db, horse_id)["description"] == "5 lb Timothy"
     now = iso(now_utc())
-    upcoming = [t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now]
+    upcoming = [t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)]
     assert upcoming and all(t["payload"]["hay_lbs"] == 5 for t in upcoming)
     earlier = [t for t in db.tasks.rows if t["id"] == "fed-earlier"]
     assert len(earlier) == 1 and earlier[0]["payload"]["hay_lbs"] is None
@@ -216,14 +217,14 @@ def test_saving_the_same_amount_again_finishes_a_save_that_stopped_and_then_chan
     assert _meal(db)["hay_lbs"] == 5 and MARK not in _meal(db)
     assert _template(db, "horse-1")["payload_defaults"]["hay_lbs"] == 5
     now = iso(now_utc())
-    ids = sorted(t["id"] for t in _tasks(db, "horse-1") if t["scheduled_at"] > now)
-    assert ids and all(t["payload"]["hay_lbs"] == 5 for t in _tasks(db, "horse-1") if t["scheduled_at"] > now)
+    ids = sorted(t["id"] for t in _tasks(db, "horse-1") if _not_yet_due(t, now))
+    assert ids and all(t["payload"]["hay_lbs"] == 5 for t in _tasks(db, "horse-1") if _not_yet_due(t, now))
 
     again = _add(client, hay_lbs=5)
 
     assert again.status_code == 200, again.text
     assert (again.json()["task_templates_updated"], again.json()["feedings_filled"]) == (0, 0)
-    assert sorted(t["id"] for t in _tasks(db, "horse-1") if t["scheduled_at"] > now) == ids
+    assert sorted(t["id"] for t in _tasks(db, "horse-1") if _not_yet_due(t, now)) == ids
 
 
 def test_feedings_left_from_a_save_that_stopped_after_the_template_take_the_amount(monkeypatch):
@@ -234,14 +235,14 @@ def test_feedings_left_from_a_save_that_stopped_after_the_template_take_the_amou
     _meal(db)[MARK] = {"hay_lbs": 5}   # the template was written, then the save stopped before the feedings
     _template(db, "horse-1")["payload_defaults"]["hay_lbs"] = 5
     now = iso(now_utc())
-    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)), key=lambda t: t["scheduled_at"])
     upcoming[1]["payload"]["hay_lbs"] = 8   # then a person set an amount on one feeding
     ids = sorted(t["id"] for t in upcoming)
 
     finished = _add(client, hay_lbs=5)
 
     assert finished.status_code == 200, finished.text
-    kept = {t["id"]: t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now}
+    kept = {t["id"]: t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)}
     assert sorted(kept) == ids   # filled where they are, not re-made
     assert [kept[t["id"]]["payload"]["hay_lbs"] for t in upcoming] == [5, 8] + [5] * (len(upcoming) - 2)
 
@@ -406,7 +407,7 @@ def test_a_feeding_a_person_changed_is_not_re_made_when_its_horse_keeps_its_own_
     _on(client, "horse-1")
     _template(db, "horse-1")["payload_defaults"]["hay_lbs"] = 7   # this horse's own amount
     now = iso(now_utc())
-    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)), key=lambda t: t["scheduled_at"])
     for task in upcoming:
         task["payload"]["hay_lbs"] = 7
     upcoming[0]["payload"]["hay_lbs"] = 8   # changed on that feeding by a person
@@ -414,7 +415,7 @@ def test_a_feeding_a_person_changed_is_not_re_made_when_its_horse_keeps_its_own_
 
     assert _add(client, hay_lbs=5).status_code == 200
 
-    kept = {t["id"]: t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now}
+    kept = {t["id"]: t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)}
     assert sorted(kept) == ids and kept[upcoming[0]["id"]]["payload"]["hay_lbs"] == 8
 
 
@@ -440,7 +441,7 @@ def test_a_feeding_moved_on_its_own_takes_the_amount_where_it_is(monkeypatch):
     client = _client(MANAGER, db)
     _on(client, "horse-1")
     now = iso(now_utc())
-    moved = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])[0]
+    moved = sorted((t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)), key=lambda t: t["scheduled_at"])[0]
     _move(moved, "2099-01-01T15:30:00+00:00")
     count = len(_tasks(db, "horse-1"))
 
@@ -617,7 +618,7 @@ def test_a_feeding_changed_while_this_save_runs_keeps_the_change_and_the_save_fi
     client = _client(MANAGER, db)
     _on(client, "horse-1")
     now = iso(now_utc())
-    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)), key=lambda t: t["scheduled_at"])
     _move(upcoming[0], "2099-01-01T15:30:00+00:00")
 
     def meanwhile():
@@ -635,6 +636,11 @@ def test_a_feeding_changed_while_this_save_runs_keeps_the_change_and_the_save_fi
     assert _meal(db)["hay_lbs"] == 5 and MARK not in _meal(db)
 
 
+def _not_yet_due(task, now):
+    """As Today reads a feeding: due once its window opens, or, with no window, at its time."""
+    return (task.get("window_start") or task["scheduled_at"]) > now
+
+
 def _move(task, when):
     """As PATCH /tasks moves one occurrence: it keeps the time the series gave it as its key."""
     task[care_recurrence.KEY_FIELD] = task.get(care_recurrence.KEY_FIELD) or task["scheduled_at"]
@@ -647,7 +653,7 @@ def test_a_feeding_done_while_this_save_runs_is_not_changed_and_the_save_finishe
     client = _client(MANAGER, db)
     _on(client, "horse-1")
     now = iso(now_utc())
-    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)), key=lambda t: t["scheduled_at"])
 
     def meanwhile():
         upcoming[0]["status"] = "completed"
@@ -667,14 +673,14 @@ def test_a_feeding_a_person_changed_keeps_its_change(monkeypatch):
     client = _client(MANAGER, db)
     _on(client, "horse-1")
     now = iso(now_utc())
-    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)), key=lambda t: t["scheduled_at"])
     upcoming[0]["payload"]["hay_lbs"] = 8              # set on that feeding by a person
     upcoming[1]["payload"]["hay_type"] = "Alfalfa"     # given another hay on that feeding by a person
     upcoming[1]["assignee_user_id"] = "groom-1"        # and its person
 
     assert _add(client, hay_lbs=5).status_code == 200
 
-    kept = {t["id"]: t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now}
+    kept = {t["id"]: t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)}
     assert sorted(kept) == sorted(t["id"] for t in upcoming)
     assert kept[upcoming[0]["id"]]["payload"]["hay_lbs"] == 8
     assert (kept[upcoming[1]["id"]]["payload"]["hay_lbs"], kept[upcoming[1]["id"]]["assignee_user_id"]) == (
@@ -700,7 +706,7 @@ def test_a_horse_template_that_names_another_hay_is_not_given_this_meals_amount(
     assert response.json()["task_templates_updated"] == 1
     assert (_template(db, "horse-2")["payload_defaults"]["hay_lbs"], _template(db, "horse-2")["description"]) == (
         None, "Alfalfa, amount not set")
-    assert all(t["payload"]["hay_lbs"] is None for t in _tasks(db, "horse-2") if t["scheduled_at"] > now)
+    assert all(t["payload"]["hay_lbs"] is None for t in _tasks(db, "horse-2") if _not_yet_due(t, now))
     assert _template(db, "horse-1")["payload_defaults"]["hay_lbs"] == 5
 
 
@@ -737,7 +743,7 @@ def test_a_horse_switched_on_after_this_save_read_the_meals_horses_is_given_the_
     assert switched and switched[0]["changed"] is True
     assert _template(db, "horse-3")["payload_defaults"]["hay_lbs"] == 5
     now = iso(now_utc())
-    upcoming = [t for t in _tasks(db, "horse-3") if t["scheduled_at"] > now]
+    upcoming = [t for t in _tasks(db, "horse-3") if _not_yet_due(t, now)]
     assert upcoming and all(t["payload"]["hay_lbs"] == 5 for t in upcoming)
 
 
@@ -767,7 +773,7 @@ def test_a_horse_switched_on_while_this_save_finishes_takes_the_amount_it_carrie
     assert _template(db, "horse-3")["payload_defaults"]["hay_lbs"] == 5
     assert _template(db, "horse-3")["description"] == "5 lb Timothy"
     now = iso(now_utc())
-    upcoming = [t for t in _tasks(db, "horse-3") if t["scheduled_at"] > now]
+    upcoming = [t for t in _tasks(db, "horse-3") if _not_yet_due(t, now)]
     assert upcoming and all(t["payload"]["hay_lbs"] == 5 for t in upcoming)
 
 
@@ -819,7 +825,7 @@ def test_a_horse_switched_on_by_a_switch_that_read_the_meal_before_a_whole_save_
     assert _template(db, "horse-3")["payload_defaults"]["hay_lbs"] == 5
     assert _template(db, "horse-3")["description"] == "5 lb Timothy"
     now = iso(now_utc())
-    upcoming = [t for t in _tasks(db, "horse-3") if t["scheduled_at"] > now]
+    upcoming = [t for t in _tasks(db, "horse-3") if _not_yet_due(t, now)]
     assert upcoming and all(t["payload"]["hay_lbs"] == 5 for t in upcoming)
 
 
@@ -848,7 +854,7 @@ def test_a_horse_switched_back_on_around_a_whole_save_makes_its_feedings_from_it
     assert saved and _template(db, "horse-2")["payload_defaults"]["hay_lbs"] == 5
     assert _template(db, "horse-2")["revision"] == 4
     now = iso(now_utc())
-    upcoming = [t for t in _tasks(db, "horse-2") if t["scheduled_at"] > now]
+    upcoming = [t for t in _tasks(db, "horse-2") if _not_yet_due(t, now)]
     assert upcoming and all((t["payload"]["hay_lbs"], t[care_recurrence.REVISION_FIELD]) == (5, 4) for t in upcoming)
 
 
@@ -870,7 +876,7 @@ def test_a_feeding_whose_window_has_opened_or_whose_time_has_passed_keeps_what_i
     assert rows["open-now"]["payload"]["hay_lbs"] is None   # due: someone may be giving it now
     assert rows["missed"]["payload"]["hay_lbs"] is None     # its time has passed: kept as it was made
     now = iso(now_utc())
-    upcoming = [t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now]
+    upcoming = [t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)]
     assert upcoming and all(t["payload"]["hay_lbs"] == 5 for t in upcoming)
 
 
@@ -881,7 +887,7 @@ def test_feedings_of_the_revision_it_replaces_take_the_new_one_and_one_kept_from
     _on(client, "horse-1")
     _template(db, "horse-1")["revision"] = 3
     now = iso(now_utc())
-    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)), key=lambda t: t["scheduled_at"])
     for task in upcoming:
         task[care_recurrence.REVISION_FIELD] = 3
     _move(upcoming[0], "2099-01-01T15:30:00+00:00")
@@ -910,7 +916,7 @@ def test_feedings_left_by_a_save_that_stopped_take_the_revision_the_template_has
                      "description": "5 lb Timothy"})   # the save that stopped wrote it and made revision 4
     _meal(db)[MARK] = {"hay_lbs": 5}
     now = iso(now_utc())
-    upcoming = [t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now]
+    upcoming = [t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)]
     for task in upcoming:
         task[care_recurrence.REVISION_FIELD] = 3   # made from revision 3, before it stopped
 
@@ -919,7 +925,7 @@ def test_feedings_left_by_a_save_that_stopped_take_the_revision_the_template_has
     assert response.status_code == 200, response.text
     assert _template(db, "horse-1")["revision"] == 4   # not written again
     assert all((t["payload"]["hay_lbs"], t[care_recurrence.REVISION_FIELD]) == (5, 4)
-               for t in _tasks(db, "horse-1") if t["scheduled_at"] > now)
+               for t in _tasks(db, "horse-1") if _not_yet_due(t, now))
 
 
 def test_a_grain_amount_and_both_amounts_reach_each_feeding_one_amount_at_a_time(monkeypatch):
@@ -928,7 +934,7 @@ def test_a_grain_amount_and_both_amounts_reach_each_feeding_one_amount_at_a_time
     client = _client(MANAGER, db)
     _on(client, "horse-1")
     now = iso(now_utc())
-    upcoming = sorted((t for t in _tasks(db, "horse-1") if t["scheduled_at"] > now), key=lambda t: t["scheduled_at"])
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)), key=lambda t: t["scheduled_at"])
     upcoming[0]["payload"]["hay_lbs"] = 8   # a person set this feeding's hay only
 
     response = _add(client, hay_lbs=5, grain_lbs=3)
@@ -941,3 +947,36 @@ def test_a_grain_amount_and_both_amounts_reach_each_feeding_one_amount_at_a_time
     after = {t["id"]: t["payload"] for t in _tasks(db, "horse-1")}
     assert (after[upcoming[0]["id"]]["hay_lbs"], after[upcoming[0]["id"]]["grain_lbs"]) == (8, 3)
     assert all((after[t["id"]]["hay_lbs"], after[t["id"]]["grain_lbs"]) == (5, 3) for t in upcoming[1:])
+
+
+def test_a_feeding_whose_window_opened_before_its_time_keeps_what_it_has(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    base, at = _tasks(db, "horse-1")[0], now_utc()
+    db.tasks.rows.append({**copy.deepcopy(base), "id": "early", "scheduled_at": iso(at + timedelta(minutes=20)),
+                          "window_start": iso(at - timedelta(minutes=10)),
+                          "window_end": iso(at + timedelta(minutes=140))})   # Today shows it as due already
+
+    assert _add(client, hay_lbs=5).status_code == 200
+
+    assert next(t for t in db.tasks.rows if t["id"] == "early")["payload"]["hay_lbs"] is None
+
+
+def test_a_feeding_with_no_window_is_due_at_its_time(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    base, at = _tasks(db, "horse-1")[0], now_utc()
+    for tid, when in (("ahead", at + timedelta(minutes=20)), ("passed", at - timedelta(minutes=20))):
+        row = {**copy.deepcopy(base), "id": tid, "scheduled_at": iso(when)}
+        row.pop("window_start", None)
+        row.pop("window_end", None)
+        db.tasks.rows.append(row)
+
+    assert _add(client, hay_lbs=5).status_code == 200
+
+    rows = {t["id"]: t for t in db.tasks.rows}
+    assert (rows["ahead"]["payload"]["hay_lbs"], rows["passed"]["payload"]["hay_lbs"]) == (5, None)

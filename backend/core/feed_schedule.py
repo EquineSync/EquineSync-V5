@@ -401,10 +401,10 @@ async def add_meal_amounts(db, *, barn_id: str, feed_template_id: str, amounts: 
 
     Only a named feed whose amount is not set takes one; a set amount is never changed here. The amount reaches every
     horse's feed template of this meal that names the same feed, active or not, unless that template has its own
-    amount; each feeding of an active one that is not yet due and has no amount of its own takes it where it is, so it
-    shows from the next feeding (A10) and anything else in a feeding, a person's change included, is kept. A horse
-    switched on to the meal while the save runs takes the amount it carries (`carried_meal`,
-    `_take_amount_added_meanwhile`). A meal a care instruction manages is refused before anything is
+    amount; each feeding of an active one that is not yet due (its window not yet open) and has no amount of its own
+    takes it where it is, so it shows from the next feeding (A10) and anything else in a feeding, a person's change
+    included, is kept. A horse switched on to the meal while the save runs takes the amount it carries
+    (`carried_meal`, `_take_amount_added_meanwhile`). A meal a care instruction manages is refused before anything is
     written (A11). The meal is marked first with the amounts this save carries, and takes them last, so
     saving the same amount again finishes a save that stopped part way, and changes nothing once it has finished.
     `progress` counts what was written, for the audit row of a save that stops."""
@@ -503,16 +503,19 @@ async def _fill_horse(db, row: Dict[str, Any], *, meal: Dict[str, Any], amounts:
         return                              # switched off: no feedings; switching it on makes them with the amount
     tpl, revision = current.get("payload_defaults") or {}, int(current.get("revision") or 0)
     now = iso(now_utc())
+    # Not yet due as Today shows it: its window has not opened (task_engine `_derive_status`), or, a feeding with no
+    # window, its time is still ahead.
+    not_yet_due = {"$or": [{"window_start": {"$gt": now}}, {"window_start": None, "scheduled_at": {"$gt": now}}]}
     for field in amounts:
         kind = _type_of(field)
         if not tpl.get(kind) or set_amount(tpl.get(field)) is None:
             continue
-        # A feeding not yet due (still scheduled, and after now) that names this feed and has no amount for it takes
-        # the amount where it is, moved or not. One with its own amount, another feed, already due or done keeps what
-        # it has, and the rest of every feeding, a person's change included, is left as it is.
+        # A feeding not yet due (still scheduled, its window not yet open) that names this feed and has no amount for
+        # it takes the amount where it is, moved or not. One with its own amount, another feed, already due or done
+        # keeps what it has, and the rest of every feeding, a person's change included, is left as it is.
         lacking = {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": row["id"], "status": "scheduled",
-                   "scheduled_at": {"$gt": now}, f"payload.{kind}": tpl[kind],
-                   "$or": [{f"payload.{field}": None}, {f"payload.{field}": {"$lte": 0}}]}
+                   f"payload.{kind}": tpl[kind],
+                   "$and": [not_yet_due, {"$or": [{f"payload.{field}": None}, {f"payload.{field}": {"$lte": 0}}]}]}
         fill = {f"payload.{field}": tpl[field], "updated_at": now}
         if revisions:
             # Filled, it matches the template as it is now, as a feeding made again would say. One moved on its own
