@@ -338,7 +338,8 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
             notice = _recipient_notice(lesson, owed, user, role, name, when)
             try:
                 if role == "rider":
-                    told = set(sent)
+                    # A guardian who made the change knows of it. They stay out of ``sent``: a correction isn't theirs.
+                    told = set(sent) | {owed.get("by")}
                     if (op == "booked" and lesson.get("group_waitlist_entry_id") and guardians and not guardians & told
                             and not await _adult_rider(db, lesson)):
                         skipped[user] = (role, "no_guardian_copy")

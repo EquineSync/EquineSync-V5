@@ -278,6 +278,38 @@ def test_when_the_only_guardian_is_skipped_nobody_gets_a_copy_and_the_minor_is_n
     assert "sent" not in _record(db, lesson["id"], "cancelled")
 
 
+def test_a_guardian_who_cancels_counts_as_told_so_the_minor_hears_of_it(client, db, monkeypatch, minors_policy):
+    """Their only guardian is never told of their own action, by the lesson rule or by a copy, and the rider is told."""
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,lesson_notices,client_cancel")
+    _consent(db)
+    lesson = _book(client, rider="r_m")
+    ok(client.post(f"/api/my-lessons/{lesson['id']}/cancel", headers=h("guardian_br"), json={"request_id": "ln-family-1"}))
+    assert db.lessons.find_one({"id": lesson["id"]})["cancelled_by_user_id"] == "guardian_br"
+    assert _told(db, lesson["id"], "cancelled") == ["minor_br", "trainer_br"] and _copies(db) == []
+
+
+def test_a_guardian_who_books_their_childs_lesson_is_told_nothing_and_everyone_else_once(client, db, minors_policy):
+    _consent(db)
+    _guardian_too(db, "manager_br")
+    lesson = _book(client, rider="r_m", user="manager_br")
+    assert _told(db, lesson["id"], "booked") == ["guardian_br", "minor_br", "trainer_br"] and _copies(db) == []
+    assert _record(db, lesson["id"], "booked")["sent"] == {
+        "guardian_br": "guardian", "minor_br": "rider", "trainer_br": "trainer"}
+
+
+def test_a_guardian_who_made_the_change_is_never_recorded_as_told_so_no_correction_reaches_them(client, db, monkeypatch):
+    """They count as told only while the rider's notice is written. A correction goes to those who were told."""
+    _policy_on(monkeypatch)
+    _consent(db)
+    _guardian_too(db, "manager_br")
+    lesson = _book(client, rider="r_m", user="manager_br")
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("manager_br"), json={}))
+    ref = db.lessons.find_one({"id": lesson["id"]})["completion_notice_ref"]
+    assert set(_record(db, lesson["id"], "completed", ref)["sent"]) == {"guardian_br", "minor_br", "trainer_br"}
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("trainer_br"), json={}))
+    assert db.notifications.count_documents({"user_id": "manager_br"}) == 0
+
+
 def test_a_minor_trainers_notice_is_still_copied_to_a_guardian_told_of_the_rider(client, db, monkeypatch):
     """What the guardian was told about their rider says nothing of the notice their other minor gets as the trainer."""
     _policy_on(monkeypatch)
