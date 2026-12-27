@@ -64,7 +64,7 @@ export default function StaffTemporaryRequests({ horses }) {
   if (locked || !user?.id || !barnId || !available.length) return null;
   return (
     <section aria-labelledby="staff-service-requests-title" className="mb-6 space-y-3 rounded-xl border border-equine-hairline bg-equine-card p-5">
-      <h2 id="staff-service-requests-title" ref={title} tabIndex={-1} className="font-display text-2xl">Temporary requests</h2>
+      <h2 id="staff-service-requests-title" ref={title} tabIndex={-1} className="font-display text-2xl">Temporary Requests</h2>
       <div className="flex flex-wrap items-end gap-3">
         <label className="grid gap-1">Horse
           <select value={selected?.id || ""} onChange={event => select(event.target.value)} disabled={deciding} className="input">
@@ -73,8 +73,8 @@ export default function StaffTemporaryRequests({ horses }) {
           </select>
         </label>
         {(!selected || result.state === "closed") && <button type="button" disabled={!selected} onClick={load}
-          className="btn-secondary">View pending requests</button>}
-        {selected && !decisionId && result.state === "ready" && <button type="button" onClick={load} className="btn-secondary">Refresh requests</button>}
+          className="btn-secondary">View Pending Requests</button>}
+        {selected && !decisionId && result.state === "ready" && <button type="button" onClick={load} className="btn-secondary">Refresh Requests</button>}
       </div>
       {selected && (
         <>
@@ -95,17 +95,17 @@ export default function StaffTemporaryRequests({ horses }) {
                     </p>}
                     {!decisionId && mayDecide(user, barnId, selected, row) && (
                       <button type="button" className="btn-secondary" aria-describedby={`staff-request-${row.id} staff-request-${row.id}-dates`}
-                        onClick={() => setDecisionId(row.id)}>Review request</button>
+                        onClick={() => setDecisionId(row.id)}>Review Request</button>
                     )}
                   </li>
                 ))}
               </ul>)}
           {careChanges.length > 0 && !decisionId && !careOpen && (
-            <button type="button" className="btn-secondary" onClick={() => setCareOpen(true)}>View pending care changes</button>
+            <button type="button" className="btn-secondary" onClick={() => setCareOpen(true)}>View Pending Care Changes</button>
           )}
           {careChanges.length > 0 && careOpen && <div>
-            <h3 ref={careTitle} tabIndex={-1} className="font-semibold">Pending care changes</h3>
-            <ul aria-label="Pending care changes" className="divide-y divide-equine-hairline">
+            <h3 ref={careTitle} tabIndex={-1} className="font-semibold">Pending Care Changes</h3>
+            <ul aria-label="Pending Care Changes" className="divide-y divide-equine-hairline">
               {careChanges.map(row => <li key={row.id} className="space-y-1 py-2">
                 {decisionId ? <p className="break-words">{row.requested}</p>
                   : <button type="button" className="btn-secondary break-words text-left" onClick={() => setDecisionId(row.id)}>{row.requested}</button>}

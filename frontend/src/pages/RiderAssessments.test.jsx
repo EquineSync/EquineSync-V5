@@ -91,7 +91,7 @@ test("signing rates every criterion, and a resend after a failure is the same re
   await userEvent.selectOptions(screen.getByTestId("assessment-discipline"), "jumping");
   await userEvent.selectOptions(screen.getByTestId("assessment-level"), "2");
   await userEvent.selectOptions(screen.getByTestId("assessment-horse"), "h1");
-  const sign = screen.getByRole("button", { name: "Sign assessment" });
+  const sign = screen.getByRole("button", { name: "Sign Assessment" });
   expect(sign).toBeDisabled();  // not every criterion rated yet
   for (const radio of screen.getAllByRole("radio", { name: "Secure" })) await userEvent.click(radio);
   await userEvent.click(sign);
@@ -111,7 +111,7 @@ test("a correction names the version it corrects and needs a reason", async () =
   render(<RiderAssessments />);
   await userEvent.selectOptions(await screen.findByTestId("assessment-rider"), "r1");
   await userEvent.click(await screen.findByRole("button", { name: "Correct" }));
-  const save = screen.getByRole("button", { name: "Save correction" });
+  const save = screen.getByRole("button", { name: "Save Correction" });
   expect(save).toBeDisabled();
   await userEvent.type(screen.getByTestId("correction-reason"), "Recheck");
   await userEvent.click(save);
@@ -166,7 +166,7 @@ test("the sign and correction forms keep their own ratings, and Signed. survives
   expect([...signNames].filter((n) => correctionNames.has(n))).toEqual([]);
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await userEvent.selectOptions(screen.getByTestId("assessment-horse"), "h1");
-  await userEvent.click(screen.getByRole("button", { name: "Sign assessment" }));
+  await userEvent.click(screen.getByRole("button", { name: "Sign Assessment" }));
   expect(await screen.findByText("Signed.")).toBeInTheDocument();
   expect(screen.getByTestId("standing-jumping-2")).toBeInTheDocument();  // the reload is still out, and the view stays
   await act(async () => { releaseReload(); });
@@ -191,7 +191,7 @@ test("a save that finishes after switching riders never brings the earlier rider
   await userEvent.selectOptions(screen.getByTestId("assessment-level"), "2");
   await userEvent.selectOptions(screen.getByTestId("assessment-horse"), "h1");
   for (const radio of screen.getAllByRole("radio", { name: "Secure" })) await userEvent.click(radio);
-  await userEvent.click(screen.getByRole("button", { name: "Sign assessment" }));
+  await userEvent.click(screen.getByRole("button", { name: "Sign Assessment" }));
   await userEvent.selectOptions(pick, "r2");
   expect(await screen.findByText("Nothing assessed yet.")).toBeInTheDocument();
   await act(async () => { finishSave(); });
@@ -206,7 +206,7 @@ test("a correction refused because the record changed says so and shows the curr
   await userEvent.selectOptions(await screen.findByTestId("assessment-rider"), "r1");
   await userEvent.click(await screen.findByRole("button", { name: "Correct" }));
   await userEvent.type(screen.getByTestId("correction-reason"), "Recheck");
-  await userEvent.click(screen.getByRole("button", { name: "Save correction" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save Correction" }));
   expect(await screen.findByText(/corrected meanwhile/)).toBeInTheDocument();
   expect(screen.queryByTestId("correction-reason")).not.toBeInTheDocument();
 });

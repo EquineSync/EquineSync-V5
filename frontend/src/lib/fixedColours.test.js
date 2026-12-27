@@ -17,7 +17,7 @@ const sources = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e
 
 // A white card or panel, with or without a fade or a state (hover:bg-white, bg-white/80), and a six-digit hex colour.
 // "name" is a class using an equine colour that is not a look setting: ivory and silver (old names for ink and
-// inkMuted), card, graphite, navy and so on. They keep one colour in every look, although they read as themed.
+// inkMuted), field, cream, slate and so on. They keep one colour in every look, although they read as themed.
 const FIXED_NAMES = Object.keys(colors.equine).filter((name) => !colors.equine[name].startsWith("rgb(var(--look-"));
 const FIXED = {
   white: /(?<![\w-])bg-white(?![A-Za-z-])/g,
@@ -36,10 +36,10 @@ test("the scan finds the app's fixed colours", () => {
   const all = counts();
   expect(Object.keys(all).length).toBeGreaterThan(50);
   expect(all["components/Logo.jsx"]).toBeDefined();
-  expect(FIXED_NAMES).toEqual(expect.arrayContaining(["ivory", "silver", "card", "graphite", "navy"]));
-  expect(FIXED_NAMES).not.toContain("ink");
-  expect("hover:text-equine-ivory border-t-equine-graphite/40 text-equine-ink bg-equine-cardinal".match(FIXED.name))
-    .toEqual(["text-equine-ivory", "border-t-equine-graphite"]);
+  expect(FIXED_NAMES).toEqual(expect.arrayContaining(["ivory", "silver", "field", "cream"]));
+  for (const name of ["ink", "card", "graphite", "navy"]) expect(FIXED_NAMES).not.toContain(name);
+  expect("hover:text-equine-ivory border-t-equine-silver/40 text-equine-ink bg-equine-navy bg-equine-fielder".match(FIXED.name))
+    .toEqual(["text-equine-ivory", "border-t-equine-silver"]);
 });
 
 // Each count above what the baseline allows, as "file kind: found (allowed n)".

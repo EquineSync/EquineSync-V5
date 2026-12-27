@@ -60,7 +60,7 @@ test("restored nonpending private edits require acknowledgment and survive the n
   expect(api.post.mock.calls[0][1].items[0].current_quantity_verified).toBe(true);
 });
 
-test("Mark reviewed shows local feedback without acknowledging current stock or saving", async () => {
+test("Mark Reviewed shows local feedback without acknowledging current stock or saving", async () => {
   await open();
   const badge = screen.getByTestId("ai-draft-inventory-candidate-disposition-observed-1");
   expect(badge).toHaveTextContent("needs review");

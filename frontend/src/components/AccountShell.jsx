@@ -37,7 +37,7 @@ export function AccountShell({ testId, logo = true, link, width = "max-w-6xl", c
 /** The white card a single form sits on. */
 export function AccountCard({ className = "", children }) {
   return (
-    <div className={`bg-white border border-equine-lilac/60 rounded-2xl shadow-[0_18px_48px_-28px_rgba(30,33,40,0.35)] ${className}`}>
+    <div className={`bg-equine-surface border border-equine-lilac/60 rounded-2xl shadow-[0_18px_48px_-28px_rgba(30,33,40,0.35)] ${className}`}>
       {children}
     </div>
   );

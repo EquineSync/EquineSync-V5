@@ -17,7 +17,7 @@ jest.mock("../context/InputRecoveryContext", () => ({ RecoveryStatus: () => null
 let mockUser = null;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => (mockUser ? { user: mockUser } : null) }));
 
-const WORDS = "Prefer to bring in records yourself, without the assistant? Bulk import loads a CSV of horses, owners, riders and other records: choose the record type, preview every row, and correct the CSV and preview again as needed. Your CSV text and file are kept privately so the work can be recovered. Official records are created only when you confirm the selected ready rows.";
+const WORDS = "Prefer to bring in records yourself, without the assistant? Bulk Import loads a CSV of horses, owners, riders and other records: choose the record type, preview every row, and correct the CSV and preview again as needed. Your CSV text and file are kept privately so the work can be recovered. Official records are created only when you confirm the selected ready rows.";
 const OFF = { available: false, reason: "Gmail import is not switched on in this environment.", can_connect: true, connection: null };
 const ON = { available: true, reason: null, can_connect: true, connection: null, clients: { web: true, ios: false } };
 const serve = (caps) => api.get.mockImplementation(async (path) => ({ data: path === "/inbox/gmail/capabilities" ? caps : { workflows: [] } }));
@@ -27,7 +27,7 @@ const setup = (panel) => render(
   <MemoryRouter initialEntries={["/setup/facility"]}>
     <Routes>
       <Route path="/setup/facility" element={<>{panel}<Where /></>} />
-      <Route path="/settings/import" element={<><p>Bulk import page</p><Where /></>} />
+      <Route path="/settings/import" element={<><p>Bulk Import page</p><Where /></>} />
     </Routes>
   </MemoryRouter>);
 
@@ -38,10 +38,10 @@ test.each(["admin", "barn_owner", "barn_manager"])("the guide offers %s the manu
   setup(<AiWorkflowPanel guidedMigration />);
   const line = await screen.findByTestId("migration-manual-import");
   expect(line).toHaveTextContent(WORDS);
-  const link = within(line).getByRole("link", { name: "Open bulk import" });
+  const link = within(line).getByRole("link", { name: "Open Bulk Import" });
   expect(link).toHaveAttribute("href", "/settings/import");                   // the existing route, no record type chosen for them
   fireEvent.click(link);
-  expect(await screen.findByText("Bulk import page")).toBeInTheDocument();
+  expect(await screen.findByText("Bulk Import page")).toBeInTheDocument();
   expect(screen.getByTestId("where").textContent).toBe("/settings/import");
   expect(api.post).not.toHaveBeenCalled();
   expect(api.get.mock.calls.map(([path]) => path)).toEqual(["/inbox/gmail/capabilities"]);   // the guide's one read, as before
@@ -56,18 +56,18 @@ test.each([
   mockUser = user ? { id: "u1", barn_id: "barn-a", ...user } : null;
   setup(<AiWorkflowPanel guidedMigration />);
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/inbox/gmail/capabilities"));
-  expect(screen.getByRole("heading", { name: "Migrate your existing records with AI" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Migrate Your Existing Records With AI" })).toBeInTheDocument();
   expect(screen.queryByTestId("migration-manual-import")).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Open bulk import" })).not.toBeInTheDocument();
-  expect(screen.queryByText(/Bulk import loads a CSV/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Open Bulk Import" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/Bulk Import loads a CSV/)).not.toBeInTheDocument();
 });
 
 test("the plain workflows panel on the AI Assistant page carries no link to Bulk Import", async () => {
   mockUser = { id: "u1", role: "barn_owner", barn_id: "barn-a" };
   setup(<AiWorkflowPanel />);
-  expect(screen.getByRole("heading", { name: "Review several sources together" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Review Several Sources Together" })).toBeInTheDocument();
   expect(screen.queryByTestId("migration-manual-import")).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Open bulk import" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Open Bulk Import" })).not.toBeInTheDocument();
   expect(api.get).not.toHaveBeenCalled();
 });
 
@@ -78,11 +78,11 @@ test("with the inbox available and no mailbox linked, the manual link and Connec
   const inbox = await screen.findByTestId("migration-inbox");
   const line = screen.getByTestId("migration-manual-import");
   expect(within(inbox).getByRole("button", { name: "Connect Gmail" })).toBeInTheDocument();   // authorization only at the inbox's own step
-  expect(within(inbox).queryByRole("link", { name: "Open bulk import" })).not.toBeInTheDocument();
+  expect(within(inbox).queryByRole("link", { name: "Open Bulk Import" })).not.toBeInTheDocument();
   expect(within(line).queryByRole("button", { name: /Connect Gmail/ })).not.toBeInTheDocument();
   expect(line).not.toHaveTextContent(/Gmail|inbox/i);
-  fireEvent.click(within(line).getByRole("link", { name: "Open bulk import" }));
-  expect(await screen.findByText("Bulk import page")).toBeInTheDocument();
+  fireEvent.click(within(line).getByRole("link", { name: "Open Bulk Import" }));
+  expect(await screen.findByText("Bulk Import page")).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();                                     // no /inbox/gmail/connect/start
   expect(window.sessionStorage.getItem("equinesync.inbox_gmail.return")).toBeNull();
 });
@@ -95,5 +95,5 @@ test("the supplied-file guidance stays as it was: the manual link adds to it and
     "Upload PNG, JPEG, WebP, PDF or CSV, or paste text. Export spreadsheets as CSV; native Excel, Numbers and OpenDocument files are not supported here.");
   expect(screen.getByText(/^Start with the records you have/)).toBeInTheDocument();
   expect(screen.getByText(/^Inbox search is unavailable here/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Open private workflows" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Open Private Workflows" })).toBeInTheDocument();
 });

@@ -14,6 +14,7 @@ import ProviderServicesSection from "../providerServices/ProviderServicesSection
 import ProviderVisitsPointer from "./ProviderVisitsPointer";
 import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../../components/ProviderPlanOffer";
 import ProviderVisitPrepCard from "./ProviderVisitPrepCard";
+import SharedListingCard, { ShareFromLink, SharedListingDraft } from "../directory/SharedListing";
 import ProviderDocumentHandoffsCard from "./ProviderDocumentHandoffsCard";
 import ProviderTemporaryRequests from "./ProviderTemporaryRequests";
 import ProviderLocationRoster from "../../components/ProviderLocationRoster";
@@ -642,7 +643,13 @@ const ProviderMessagesCard = ({ state, horses }) => {
   const [toUserId, setToUserId] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
-  const editor=useWorkspaceEditor({adapter:"provider_message_editor",subjectId:"provider-dashboard",enabled:granted,form:{horse_id:horseId,to_user_id:toUserId,subject,body},setForm:value=>{setHorseId(value.horse_id||"");setToUserId(value.to_user_id||"");setSubject(value.subject||"");setBody(value.body||"");},emptyForm:{horse_id:"",to_user_id:"",subject:"",body:""},label:"Provider message",onSuccess:()=>{toast.success("Message saved in the EquineSync inbox.");load();}});
+  // FF-27 D5: the directory listing a Share link attached (?share=). It goes only on this keyed send, only while
+  // attached, and never into the saved draft; the server refuses a share on a send without a request id.
+  const [shared, setShared] = useState(null);
+  const [clearShare, setClearShare] = useState(0);
+  const horseField = useRef(null);
+  const attach = useCallback(found => { setShared(found); setTimeout(() => horseField.current?.focus(), 0); }, []);
+  const editor=useWorkspaceEditor({adapter:"provider_message_editor",subjectId:"provider-dashboard",enabled:granted,form:{horse_id:horseId,to_user_id:toUserId,subject,body},setForm:value=>{setHorseId(value.horse_id||"");setToUserId(value.to_user_id||"");setSubject(value.subject||"");setBody(value.body||"");},emptyForm:{horse_id:"",to_user_id:"",subject:"",body:""},label:"Provider message",onSuccess:()=>{setShared(null);setClearShare(n=>n+1);toast.success("Message saved in the EquineSync inbox.");load();}});
   const busy=editor.busy;
   const {capture,requestConfig}=scope;
   useEffect(()=>{if(!granted||!horseId){setRecipients([]);setRecipientRead("idle");return;}let live=true;const current=capture();setRecipients([]);setRecipientRead("loading");
@@ -653,7 +660,8 @@ const ProviderMessagesCard = ({ state, horses }) => {
   },[granted,horseId,capture,requestConfig,recipientAttempt]);
   const recipientWords={idle:"Choose a horse first",loading:"Loading recipients…",failed:"Recipients could not be loaded",refused:"Recipients aren't available to you",signedOut:"Sign in again to see this."}[recipientRead]
     ||(recipients.length?"Choose recipient":"Nobody can receive messages about this horse");
-  const send=async event=>{event.preventDefault();await editor.execute("send",{horse_id:horseId,to_user_id:toUserId,subject:subject.trim(),body:body.trim()});};
+  const send=async event=>{event.preventDefault();await editor.execute("send",{horse_id:horseId,to_user_id:toUserId,subject:subject.trim(),body:body.trim(),
+    ...(shared?{shared_listing_id:shared.listing_id}:{})});};
 
   return (
     <Card hover={false} className="mb-10" data-testid="provider-messages" data-messaging-state={state}>
@@ -675,10 +683,11 @@ const ProviderMessagesCard = ({ state, horses }) => {
       {granted && (
         <>
           <OperationalRecoveryStatus editor={editor}/>{/* a pending action's receipt check stays, even when the list is refused */}
+          <ShareFromLink onShare={attach} clear={clearShare} />
           {rows.failed !== "refused" && <>{/* the server refuses the send as it refused the list */}
           <p className="text-sm text-equine-inkMuted mb-3">Write about a horse you hold a grant for, to its owner, trainer or the barn's admin and managers. Messages are delivered in EquineSync; email or text delivery is enabled by EquineSync separately.</p>
           {editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={send} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-message-form">
-            <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-message-horse">
+            <select ref={horseField} value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-message-horse">
               <option value="">Horse</option>
               {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select>
@@ -689,6 +698,8 @@ const ProviderMessagesCard = ({ state, horses }) => {
             {recipientRead==="signedOut"&&<div className="md:col-span-2"><SignInAgain testid="provider-message-recipients" /></div>}
             <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" className="input-luxe md:col-span-2" data-testid="provider-message-subject" />
             <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message" rows={3} className="input-luxe md:col-span-2" data-testid="provider-message-body" />
+            {shared && <div className="md:col-span-2"><SharedListingDraft shared={shared} disabled={editor.disabled} testid="provider-message-shared-listing"
+              onRemove={() => { setShared(null); setClearShare(n => n + 1); }} /></div>}
             <div><button type="submit" disabled={editor.disabled||recipientRead!=="answered"||!recipients.some(p=>p.user_id===toUserId)} className="btn-primary text-sm disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
           </form></fieldset></>}
           {rows.failed === "signedOut" ? <SignInAgain testid="provider-messages-list" /> : (
@@ -700,6 +711,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
                   <div className="flex items-center justify-between gap-3"><span className="text-equine-ink font-medium">{m.subject}</span><span className="text-sm text-equine-inkMuted">{fmtDate(m.created_at)}</span></div>
                   <div className="text-sm text-equine-inkMuted">{m.from_name || "You"}{m.horse_name ? ` · ${m.horse_name}` : ""}</div>
                   <div className="mt-1 text-equine-inkMuted whitespace-pre-wrap">{m.body}</div>
+                  <SharedListingCard value={m.shared_listing} testid={`provider-message-shared-listing-${m.id}`} />
                 </li>
               ))}
             </ul>

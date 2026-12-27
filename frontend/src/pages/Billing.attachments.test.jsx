@@ -148,7 +148,7 @@ test("unknown creation checks the same receipt despite unavailable files, withou
     lines: [{ id: "line", description: "Board", quantity: "1.", unit_amount: "12." }], pendingCreate: pending }));
   const get = api.get.getMockImplementation();
   api.get.mockImplementation((url, ...rest) => url.includes("create-receipts") ? Promise.resolve({ data: { state: "complete", invoice: draft } }) : get(url, ...rest));
-  await userEvent.click(await screen.findByRole("button", { name: "Check invoice creation" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Check Invoice Creation" }));
   await waitFor(() => expect(recovery.complete).toHaveBeenCalled());
   expect(api.get).toHaveBeenCalledWith("/invoices/create-receipts/original-request");
   expect(api.post).not.toHaveBeenCalled();
@@ -163,7 +163,7 @@ test.each(["network", "unknown409"])("an unresolved %s send retains the exact re
   await waitFor(() => expect(toast.error).toHaveBeenCalled());
   const sentBody = api.post.mock.calls[0][1];
   const reviewReads = api.get.mock.calls.filter(([url]) => url.endsWith("attachment-review")).length;
-  await userEvent.click(screen.getByRole("button", { name: "Retry original Send" }));
+  await userEvent.click(screen.getByRole("button", { name: "Retry Original Send" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toEqual(sentBody);
   expect(sentBody.attachment_review_hash).toBe("b".repeat(64));

@@ -50,6 +50,10 @@ CAPABILITY = "messaging"
 # answer never tells the sender which.
 NO_ELIGIBLE_RECIPIENT = {"code": "NO_ELIGIBLE_RECIPIENT",
                          "message": "No one you chose can receive this message. Choose another recipient."}
+# A blocked service provider's own send (FF-28-R008, approved 27 Dec 2026): the same code, naming the barn's managers,
+# whom a block never stops. Everyone else keeps the words above.
+BLOCKED_PROVIDER = {"code": "NO_ELIGIBLE_RECIPIENT",
+                    "message": "No one you chose can receive this message. You can still write to the barn's managers."}
 RECIPIENT_ROLES = {"admin", "barn_manager"}
 # A message with no person addressed reaches every member who may read it;
 # only barn management posts one (lead, 2 Nov 2026).
@@ -628,6 +632,11 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     ``barn_id`` pins the message to a barn other than the sender's (a
     provider writing about a horse in the horse's barn); the gates then see
     the sender in that barn's context."""
+    if doc.get("shared_listing_id") is not None:
+        # FF-27 D5 (switched): a shared listing must be one the directory shows now, or nothing is stored. Under the
+        # send command, so a send already stored is answered from what is stored.
+        from core import directory_shares  # call time: harnesses stub core modules
+        await directory_shares.require_shown(db, doc)
     actor = {**user, "barn_id": barn_id} if barn_id else user
     # A minor listed as a guardian moves to the participants first, so the C47 sender check and every gate after
     # it see each minor however they were named (lead, 3 Nov 2026).
@@ -671,12 +680,19 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a message that would reach someone who has blocked the
     # sender in this barn is refused with the same words as above, before this writes anything for it, so no reason
     # is stored and no audit row or notice says why. (A send command the caller recorded stays, marked rejected, as
-    # for the refusal above.)
+    # for the refusal above.) A service provider's own send is also told the barn's managers can still be written to
+    # (BLOCKED_PROVIDER): a block never stops those messages.
     from core import contact_blocks
     from core.message_notices import addressees
     from core.tenancy import resolve_barn_id
-    await contact_blocks.refuse_if_blocked(db, barn_id=barn_id or resolve_barn_id(user), sender_id=user.get("id"),
-                                           recipient_ids=addressees({**doc, "from_user_id": user.get("id")}))
+    try:
+        await contact_blocks.refuse_if_blocked(db, barn_id=barn_id or resolve_barn_id(user),
+                                               sender_id=user.get("id"),
+                                               recipient_ids=addressees({**doc, "from_user_id": user.get("id")}))
+    except HTTPException as refused:
+        if doc.get("provider_message") and refused.status_code == 422 and refused.detail == NO_ELIGIBLE_RECIPIENT:
+            raise HTTPException(status_code=422, detail=dict(BLOCKED_PROVIDER)) from None
+        raise
     if recipient_policy:
         await audit.record(
             action="minor_communication.recipients_adjusted", user=user, request=request,
@@ -872,7 +888,7 @@ async def recipients_for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[
 
 
 async def send_provider_message(db, user: Dict[str, Any], *, horse_id: str, to_user_id: str, subject: str, body: str,
-                                request: Optional[Request], new_id) -> Dict[str, Any]:
+                                request: Optional[Request], new_id, shared_listing_id: Optional[str] = None) -> Dict[str, Any]:
     subject = (subject or "").strip()[:MAX_SUBJECT]
     body = (body or "").strip()[:MAX_BODY]
     if not subject or not body:
@@ -886,6 +902,14 @@ async def send_provider_message(db, user: Dict[str, Any], *, horse_id: str, to_u
         "horse_id": scope["horse"]["id"], "horse_name": scope["horse"]["name"],
         "provider_user_id": user["id"], "provider_message": True,
     }
+    if shared_listing_id is not None:
+        # FF-27 D5 (switched): a listing shared from the provider's keyed send (provider_editor_commands); an empty
+        # field is dropped. compose_message checks the directory shows it before anything is stored.
+        from core import directory_shares
+        shared = {directory_shares.FIELD: shared_listing_id}
+        directory_shares.take(shared)
+        if shared.get(directory_shares.FIELD):
+            doc[directory_shares.FIELD] = shared[directory_shares.FIELD]
     return await compose_message(db, user, doc, request, new_id=new_id, barn_id=scope["horse"]["barn_id"])
 
 
@@ -898,4 +922,5 @@ async def list_provider_messages(db, user: Dict[str, Any], *, horse_id: Optional
     rows = await db.messages.find(query, {"_id": 0}).sort("created_at", -1).to_list(max(1, min(int(limit or 200), 500)))
     from core import attachment_scan
     rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
-    return [message_response_projection(r, viewer_id=user.get('id')) for r in rows]
+    from core import directory_shares  # FF-27 D5 (switched): each shared listing as shown now
+    return await directory_shares.annotate(db, rows, [message_response_projection(r, viewer_id=user.get('id')) for r in rows])

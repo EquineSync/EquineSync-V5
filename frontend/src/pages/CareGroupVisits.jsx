@@ -234,7 +234,7 @@ export function GroupVisitsList() {
       </p>
       {management ? (
         creating ? <CreateForm onMade={(g) => navigate(`${HOME}/${g.id}`)} />
-          : <button type="button" className={button} onClick={() => setCreating(true)} data-testid="group-visit-new">New group visit</button>
+          : <button type="button" className={button} onClick={() => setCreating(true)} data-testid="group-visit-new">New Group Visit</button>
       ) : null}
       {state.loading ? <p className="text-equine-inkMuted">Loading…</p> : null}
       {state.error && !state.loading ? <p role="alert" className="text-equine-inkMuted">{state.error}</p> : null}
@@ -267,7 +267,7 @@ function PrepPanel({ gid }) {
   const load = () => api.get(`${HOME}/${gid}/prep`).then((r) => setState(r.data))
     .catch((e) => setError(errorText(e, "Could not load the preparation.")));
   if (error) return <p role="alert" className="text-equine-inkMuted">{error}</p>;
-  if (!state) return <button type="button" className={button} onClick={load} data-testid="group-visit-prep-load">Show preparation</button>;
+  if (!state) return <button type="button" className={button} onClick={load} data-testid="group-visit-prep-load">Show Preparation</button>;
   if (!state.prep_available) return <p className="text-equine-inkMuted" data-testid="group-visit-prep-off">Visit preparation lists are not switched on here.</p>;
   return (
     <div className="grid gap-3" data-testid="group-visit-prep">
@@ -331,7 +331,7 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
           onChange={(e) => { setNeed(e.target.value); setEditing(e.target.value !== (row.need || "")); }}
           placeholder="What this horse needs" aria-label={`What ${horseName} needs`} maxLength={500} />
         {!closed && need !== (row.need || "") ? (
-          <button type="button" className={button} disabled={busy} onClick={saveNeed}>Save need</button>
+          <button type="button" className={button} disabled={busy} onClick={saveNeed}>Save Need</button>
         ) : null}
         {!closed ? <button type="button" className={button} disabled={busy} onClick={onRemove}>Remove</button> : null}
       </div>
@@ -516,7 +516,7 @@ function GroupVisitPage({ gid }) {
             <button type="button" className={button} disabled={busy} data-testid="group-visit-open-signup"
               onClick={() => act(() => api.post(`${HOME}/${gid}/open-sign-up`),
                 (d) => (d.told ? `Told ${d.told} ${d.told === 1 ? "person" : "people"} on the owner side.` : "Everyone on the roster was already told."))}>
-              Open sign-up
+              Open Sign-Up
             </button>
           ) : null}
           <label className="grid gap-1 text-sm text-equine-inkMuted sm:max-w-xs">Provider replies by
@@ -528,7 +528,7 @@ function GroupVisitPage({ gid }) {
               (d) => (d.not_sent?.length
                 ? `Sent. Not sent, because the provider has no access: ${d.not_sent.map((h) => names[h] || h).join(", ")}.`
                 : "Sent to the provider. A delivered request is not an acceptance."))}>
-            {g.status === "sent" ? "Send again" : "Send"}
+            {g.status === "sent" ? "Send Again" : "Send"}
           </button>
           <div className="flex flex-wrap gap-2 items-center">
             <input className={`${input} sm:max-w-sm`} value={reason} onChange={(e) => setReason(e.target.value)}
@@ -537,13 +537,13 @@ function GroupVisitPage({ gid }) {
               <>
                 <button type="button" className={button} disabled={busy} data-testid="group-visit-cancel-confirm"
                   onClick={() => { setConfirmCancel(false); act(() => api.post(`${HOME}/${gid}/cancel`, { reason: reason || null }), () => "Cancelled."); }}>
-                  Yes, cancel it{g.status === "sent" ? " and withdraw the request" : ""}
+                  Yes, Cancel It{g.status === "sent" ? " and Withdraw the Request" : ""}
                 </button>
-                <button type="button" className={button} onClick={() => setConfirmCancel(false)}>Keep it</button>
+                <button type="button" className={button} onClick={() => setConfirmCancel(false)}>Keep It</button>
               </>
             ) : (
               <button type="button" className={button} disabled={busy} data-testid="group-visit-cancel"
-                onClick={() => setConfirmCancel(true)}>Cancel group visit</button>
+                onClick={() => setConfirmCancel(true)}>Cancel Group Visit</button>
             )}
           </div>
         </section>
@@ -646,7 +646,7 @@ function OwnerGroupVisitPage({ gid }) {
           <input className={input} value={need} onChange={(e) => setNeed(e.target.value)} maxLength={500}
             placeholder="What it needs (optional)" aria-label="What it needs" />
           <button type="button" className={button} disabled={!choice || busy} onClick={signUp} data-testid="owner-group-visit-sign-up">
-            Sign up
+            Sign Up
           </button>
         </section>
       ) : null}

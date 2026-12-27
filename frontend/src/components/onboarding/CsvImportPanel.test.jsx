@@ -53,7 +53,17 @@ test("preview lists every row with its status and the held row's reason", async 
   expect(screen.getByTestId("riders-csv-select-2")).toBeDisabled();
   await userEvent.click(screen.getByTestId("riders-csv-select-1"));
   expect(screen.getByTestId("riders-csv-commit")).toBeEnabled();
-  expect(screen.getByTestId("riders-csv-commit")).toHaveTextContent("Import 1 selected riders");
+  expect(screen.getByTestId("riders-csv-commit")).toHaveTextContent("Import 1 Selected Riders");
+});
+
+test.each([
+  ["owners and clients", "Owners and Clients"],
+  [undefined, "Feed Templates"],
+  ["terms of service for the barn's owners", "Terms of Service for the Barn's Owners"],
+  ["on-site check-in times", "On-Site Check-In Times"],
+])("the panel's heading gives the record type %s the menus' capitals", (label, inHeading) => {
+  render(<CsvImportPanel kind="feed_templates" label={label} defaultOpen />);
+  expect(screen.getByTestId("feed_templates-csv-panel")).toHaveTextContent(`Bulk Import ${inHeading} via CSV`);
 });
 
 test("commit sends the previewed rows with the review marker and reports holds", async () => {
@@ -145,7 +155,7 @@ test("uncertain selected import restores its original request and checks only it
   expect(retained).not.toHaveProperty("selectedIndexes");
   await act(async () => mockRecoveryOptions.onRestore(retained));
   expect(screen.queryByTestId("riders-csv-select-1")).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Check action receipt" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Action Receipt" }));
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(`/onboarding/receipts/csv-riders/${request.request_id}`, expect.any(Object)));
   expect(api.post.mock.calls.filter(call => call[0].startsWith("/onboarding/commands/"))).toHaveLength(1);
   expect(screen.getByTestId("riders-csv-text")).toHaveValue(retained.csvText);

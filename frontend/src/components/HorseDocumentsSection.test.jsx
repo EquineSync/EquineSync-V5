@@ -61,7 +61,7 @@ test("a minor named on the horse opens a document and is offered no write and no
   render(<HorseDocumentsSection horseId="h1" />);
   expect(await screen.findByTestId("horse-documents-open-hdoc_1")).toBeInTheDocument();
   expect(screen.queryByTestId("horse-documents-share-hdoc_1")).toBeNull();
-  expect(screen.getByText("The barn asked for")).toBeInTheDocument();
+  expect(screen.getByText("The Barn Asked For")).toBeInTheDocument();
 });
 
 test("a 404 from the API renders nothing (the viewer may not see this horse)", async () => {
@@ -77,7 +77,7 @@ test("the form says which file Add will use, since the file picker clears itself
   fireEvent.change(await screen.findByTestId("horse-documents-file"),{target:{files:[new File(["%PDF"],"coggins.pdf",{type:"application/pdf"})]}});
   expect(await screen.findByTestId("horse-documents-file-to-add")).toHaveTextContent("Add will use this file");
   expect(screen.getByTestId("horse-documents-held-files")).toHaveTextContent("coggins.pdf");
-  expect(screen.queryByRole("button",{name:"Use this file"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"Use This File"})).toBeNull();
 });
 
 test("a typed issuer says so on the row", async () => {

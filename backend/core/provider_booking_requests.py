@@ -847,8 +847,10 @@ def _label(row: Dict[str, Any]) -> str:
 
 
 async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str, summary: str, link: str,
-                  horse_ids: List[str], *, event_id: Optional[str] = None, at: Optional[str] = None) -> bool:
-    """``at`` dates the notice at its event rather than its write (the bell lists by ``created_at``)."""
+                  horse_ids: List[str], *, event_id: Optional[str] = None, at: Optional[str] = None,
+                  extra: Optional[Dict[str, Any]] = None) -> bool:
+    """``at`` dates the notice at its event rather than its write (the bell lists by ``created_at``). ``extra``: fields
+    the row also carries (core/phone_notifications.flags)."""
     from core import in_app_notices   # C47: the one in-app notice writer (call time)
     eid = event_id or row["id"]
     if await db.notifications.find_one({"user_id": user_id, "event_id": eid, "event_type": event}, {"_id": 1}):
@@ -861,7 +863,8 @@ async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str,
         await in_app_notices.insert_one(db, {
             "_id": nid, "id": nid, "user_id": user_id, "event_id": eid, "event_type": event,
             "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Open",
-            "task_id": None, "subject_horse_ids": horse_ids, "occurred_at": now, "read_at": None, "created_at": now})
+            "task_id": None, "subject_horse_ids": horse_ids, "occurred_at": now, "read_at": None, "created_at": now,
+            **(extra or {})})
     except DuplicateKeyError:
         return False   # an overlapping call wrote it first
     return True
@@ -1108,9 +1111,14 @@ async def _tell_visit(db, row: Dict[str, Any], event: str, visit: Dict[str, Any]
     """One notice per requester, request, change and visit revision: a replay writes nothing new."""
     kind, title, summary = VISIT_EVENTS[event]
     words = {"provider": row.get("provider_name") or "Your provider", "label": _label(row)}
+    from core import phone_notifications   # call time: harnesses stub core modules
+    extra = None
+    if event == "rescheduled" and phone_notifications.enabled() and \
+            await pv.moved_later_today(db, {**visit, "id": visit.get("id") or row.get("visit_id")}):
+        extra = phone_notifications.flags(moved_later_today=True)   # a same-day push (the lead's answer 2)
     told = await _notify(db, row["requester_user_id"], row, kind, title.format(**words), summary.format(**words),
                          f"/me/booking-requests/{row['id']}", list(row.get("horse_ids") or []),
-                         event_id=f"{row['id']}:{event}:{visit.get('revision', 0)}")
+                         event_id=f"{row['id']}:{event}:{visit.get('revision', 0)}", extra=extra)
     return 1 if told else 0
 
 

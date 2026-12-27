@@ -43,7 +43,7 @@ test("the owner sees a recommendation with its outside link and marks it bought"
   const link = screen.getByRole("link");
   expect(link).toHaveAttribute("href", REC.purchase_url);
   expect(link).toHaveAttribute("rel", "noopener noreferrer nofollow");
-  fireEvent.click(screen.getByText("I bought it"));
+  fireEvent.click(screen.getByText("I Bought It"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/tack-recommendations/trec_1/decision", { status: "bought" }));
 });
 
@@ -51,5 +51,5 @@ test("a minor sees a tack recommendation without answer buttons", async () => {
   api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true, read_only: true } : [REC] }));
   render(<MyTackRecommendations />);
   expect(await screen.findByTestId("tack-rec-trec_1")).toBeInTheDocument();
-  expect(screen.queryByText("I bought it")).toBeNull();
+  expect(screen.queryByText("I Bought It")).toBeNull();
 });

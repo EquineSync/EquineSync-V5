@@ -85,7 +85,7 @@ export default function WeightTrends() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="weight-trends-add">
-              <Plus className="w-4 h-4" /> Add entry
+              <Plus className="w-4 h-4" /> Add Entry
             </button>
           </div>
         }
@@ -107,7 +107,7 @@ export default function WeightTrends() {
           <div className="font-display text-2xl text-equine-ink mb-1">No measurements yet</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add a weight or body-condition entry to start the trend line.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="weight-trends-empty-add">
-            <Plus className="w-4 h-4" /> Add first entry
+            <Plus className="w-4 h-4" /> Add First Entry
           </button>
         </Empty>
       ) : (
@@ -123,7 +123,7 @@ export default function WeightTrends() {
                 }`}
                 data-testid={`weight-filter-${horse.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
               >
-                {horse === "all" ? "All horses" : horse}
+                {horse === "all" ? "All Horses" : horse}
               </button>
             ))}
           </div>
@@ -174,13 +174,13 @@ export default function WeightTrends() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add measurement"
+        title="Add Measurement"
         eyebrow="Health"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/weight-trends/records"
         initialValues={{ recorded_at: new Date().toISOString().slice(0, 10) }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save entry"
+        submitLabel="Save Entry"
         testidPrefix="weight-trends-add"
         onCreated={load}
       />
@@ -220,7 +220,7 @@ const TrendChart = ({ rows }) => {
     <svg viewBox="0 0 300 112" className="w-full h-28 rounded-xl bg-equine-soft border border-equine-hairline" role="img" aria-label="Weight trend">
       <line x1="12" y1="96" x2="288" y2="96" stroke="#E0DCEC" strokeWidth="1" />
       <line x1="12" y1="24" x2="288" y2="24" stroke="#E0DCEC" strokeWidth="1" />
-      <polyline points={coords} fill="none" stroke="#2E3448" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+      <polyline points={coords} fill="none" className="stroke-equine-navy" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
       {coords.split(" ").map((pair, i) => {
         const [x, y] = pair.split(",");
         return <circle key={pair} cx={x} cy={y} r={4} fill={i === coords.split(" ").length - 1 ? "#6E5A99" : "#A7B7E7"} />;

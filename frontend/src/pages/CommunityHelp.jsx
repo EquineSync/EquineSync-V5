@@ -17,7 +17,7 @@ import CommunityHelpProgramsCard from "../components/CommunityHelpProgramsCard";
  *
  * One page, two audiences:
  *   * members (rider / horse owner / guardian): opt in, see the routine-care
- *     board, report "I did this" (which lands as PENDING STAFF REVIEW and is
+ *     board, report "I Did This" (which lands as PENDING STAFF REVIEW and is
  *     never the official record until approved), and send an alert to the
  *     horse's trainer or the barn admin/manager;
  *   * staff (trainer / barn manager / barn admin): the program switches and
@@ -140,7 +140,7 @@ export default function CommunityHelp() {
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="community-help-page">
       <PageHeader
         eyebrow="Community Help"
-        title="Routine care, together"
+        title="Routine Care, Together"
         subtitle="Opted-in riders, owners, and guardians can help with routine husbandry across the horses their program covers. Every report waits for staff review before it counts, and alerts go straight to the horse's trainer or the barn office."
         action={
           <button onClick={refresh} disabled={refreshing} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" data-testid="community-help-refresh">
@@ -171,7 +171,7 @@ export default function CommunityHelp() {
           {isReviewer && queue && <ReviewQueue queue={queue} page={page} />}
           {caps.v2 && Object.keys(caps.unavailable || {}).length > 0 && (
             <Card hover={false} className="mb-6" data-testid="community-help-unavailable">
-              <div className="label-eyebrow-muted mb-2">Not available yet</div>
+              <div className="label-eyebrow-muted mb-2">Not Available Yet</div>
               <ul className="list-disc ml-5 text-sm text-equine-inkMuted">
                 {Object.entries(caps.unavailable).map(([key, text]) => <li key={key}>{text}</li>)}
               </ul>
@@ -230,7 +230,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
         <Card hover={false} data-testid="community-help-facility-switch">
           <div className="flex items-center gap-2 mb-3">
             <Users className="w-4 h-4 text-equine-lilac" />
-            <h2 className="font-display text-2xl text-equine-ink">Facility-wide</h2>
+            <h2 className="font-display text-2xl text-equine-ink">Facility-Wide</h2>
           </div>
           <div className="text-sm text-equine-inkMuted mb-4">
             Turned on by a barn admin or barn manager. Every opted-in rider, owner, and guardian at the facility sees the routine-care board for every horse.
@@ -244,7 +244,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
                 disabled={busy === "facility"}
                 onClick={() => flip("facility", "/community-help/settings/facility", { enabled: !settings.facility?.enabled }, settings.facility?.enabled ? "Community help turned off for the facility." : "Community help turned on for the facility.")}
               >
-                {settings.facility?.enabled ? "Turn off" : "Turn on"}
+                {settings.facility?.enabled ? "Turn Off" : "Turn On"}
               </button>
             )}
           </div>
@@ -262,7 +262,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
                 disabled={busy === "escalations"}
                 onClick={runEscalations}
               >
-                Run escalation check
+                Run Escalation Check
               </button>
             </div>
           )}
@@ -271,7 +271,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
         <Card hover={false} data-testid="community-help-trainer-switch">
           <div className="flex items-center gap-2 mb-3">
             <ClipboardCheck className="w-4 h-4 text-equine-lilac" />
-            <h2 className="font-display text-2xl text-equine-ink">Trainer rosters</h2>
+            <h2 className="font-display text-2xl text-equine-ink">Trainer Rosters</h2>
           </div>
           <div className="text-sm text-equine-inkMuted mb-4">
             A trainer can enable it independently for their own roster: the horses they are assigned to and the horses on their lessons.
@@ -286,7 +286,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
                 disabled={busy === "trainer"}
                 onClick={() => flip("trainer", "/community-help/settings/trainer", { enabled: !settings.my_trainer_program.enabled }, settings.my_trainer_program.enabled ? "Community help turned off for your roster." : "Community help turned on for your roster.")}
               >
-                {settings.my_trainer_program.enabled ? "Turn off" : "Turn on"}
+                {settings.my_trainer_program.enabled ? "Turn Off" : "Turn On"}
               </button>
             </div>
           ) : (
@@ -305,7 +305,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
         <Card hover={false} data-testid="community-help-membership">
           <div className="flex items-center gap-2 mb-3">
             <HandHelping className="w-4 h-4 text-equine-lilac" />
-            <h2 className="font-display text-2xl text-equine-ink">My participation</h2>
+            <h2 className="font-display text-2xl text-equine-ink">My Participation</h2>
           </div>
           {isMember ? (
             <>
@@ -314,7 +314,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
                 {scope.mode === "trainer" && `You are covered by your trainer's roster (${(scope.horse_ids || []).length} horse${(scope.horse_ids || []).length === 1 ? "" : "s"}).`}
                 {scope.mode === "not_opted_in" && "A program covers you. Opt in to see the board and send alerts."}
                 {scope.mode === "off" && "Community help is not turned on for you yet. Ask your barn manager or trainer."}
-                {scope.mode === "not_admitted" && "This program admits members by invitation or request. Opt in here, then ask to join (or accept an invitation) under Who can help."}
+                {scope.mode === "not_admitted" && "This program admits members by invitation or request. Opt in here, then ask to join (or accept an invitation) under Who Can Help."}
               </div>
               <div className="flex items-center justify-between gap-3">
                 <StatusPill tone={membership.opted_in ? "success" : "neutral"}>{membership.opted_in ? "Opted in" : "Not opted in"}</StatusPill>
@@ -324,7 +324,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
                   data-testid="community-help-opt-in"
                   onClick={() => flip("membership", "/community-help/membership", { opted_in: !membership.opted_in }, membership.opted_in ? "You have opted out of community help." : "You have opted in to community help.")}
                 >
-                  {membership.opted_in ? "Opt out" : "Opt in"}
+                  {membership.opted_in ? "Opt Out" : "Opt In"}
                 </button>
               </div>
             </>
@@ -343,7 +343,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
 // Member board: tasks to report on, alerts to send, my history
 // ---------------------------------------------------------------------------
 
-const VIEW_LABELS = { available: "Available work", mine: "My reports", helped: "I helped" };
+const VIEW_LABELS = { available: "Available Work", mine: "My Reports", helped: "I Helped" };
 
 const MemberBoard = ({ board, settings, onChange, page, caps = {} }) => {
   const scope = board.scope || {};
@@ -380,14 +380,14 @@ const MemberBoard = ({ board, settings, onChange, page, caps = {} }) => {
   return (
     <>
       {caps.v2 && <ViewTabs view={view} setView={setView} />}
-      <SectionEyebrow>Routine care board</SectionEyebrow>
+      <SectionEyebrow>Routine Care Board</SectionEyebrow>
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-10">
         <div className="xl:col-span-2">
           <Card hover={false} data-testid="community-help-board">
             {!active ? (
               <EmptyState>
                 {scope.mode === "not_admitted"
-                  ? "You are not admitted to this program yet. See Who can help above."
+                  ? "You are not admitted to this program yet. See Who Can Help above."
                   : scope.mode === "not_opted_in"
                   ? "Opt in above to see today's routine-care tasks."
                   : "The board opens when your facility or trainer turns community help on and you opt in."}
@@ -511,9 +511,9 @@ const TaskRow = ({ task, horseName, page, mine = false, askWhen = false, canRepo
             maxLength={2000}
           />
           <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busy || off} onClick={() => report("done")} data-testid={`community-help-report-${task.id}`}>
-            <Check className="w-4 h-4" /> I did this
+            <Check className="w-4 h-4" /> I Did This
           </button>
-          <button className="btn-secondary disabled:opacity-50" disabled={busy || off} onClick={() => report("partial")}>Partly done</button>
+          <button className="btn-secondary disabled:opacity-50" disabled={busy || off} onClick={() => report("partial")}>Partly Done</button>
         </div>
       )}
     </div>
@@ -558,7 +558,7 @@ const AlertComposer = ({ board, active, page }) => {
     <Card hover={false} data-testid="community-help-alert">
       <div className="flex items-center gap-2 mb-3">
         <BellRing className="w-4 h-4 text-equine-clay" />
-        <h2 className="font-display text-2xl text-equine-ink">Send an alert</h2>
+        <h2 className="font-display text-2xl text-equine-ink">Send an Alert</h2>
       </div>
       <div className="text-sm text-equine-inkMuted mb-4">
         Noticed an injury, an issue, or something that needs fixing? This goes to the horse's trainer, or to the barn admin and manager when no trainer is assigned. It is a heads-up for staff, not a health or incident record.
@@ -577,7 +577,7 @@ const AlertComposer = ({ board, active, page }) => {
             {Object.entries(KIND_LABELS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </select>
           <textarea disabled={editor.busy || editor.pending || editor.locked} className="input-field w-full min-h-[88px]" placeholder="What did you observe?" value={message} onChange={(e) => setMessage(e.target.value)} maxLength={2000} />
-          <button className="btn-primary w-full disabled:opacity-50" disabled={busy || editor.disabled} onClick={send} data-testid="community-help-alert-send">Send alert</button>
+          <button className="btn-primary w-full disabled:opacity-50" disabled={busy || editor.disabled} onClick={send} data-testid="community-help-alert-send">Send Alert</button>
         </div>
       )}
     </Card>
@@ -599,7 +599,7 @@ const MyActivity = ({ board, horseName, onChange }) => {
     <Card hover={false} data-testid="community-help-my-activity">
       <div className="flex items-center gap-2 mb-3">
         <ShieldCheck className="w-4 h-4 text-equine-lilac" />
-        <h2 className="font-display text-2xl text-equine-ink">My activity</h2>
+        <h2 className="font-display text-2xl text-equine-ink">My Activity</h2>
       </div>
       <div className="space-y-2">
         {reports.slice(0, 8).map((r) => (
@@ -659,13 +659,13 @@ const ReviewQueue = ({ queue, page }) => {
   return (
     <>
       <CareEditorStatus editor={editor} />
-      <SectionEyebrow>Staff review</SectionEyebrow>
+      <SectionEyebrow>Staff Review</SectionEyebrow>
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-10">
         <Card hover={false} data-testid="community-help-review-reports">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <ClipboardCheck className="w-4 h-4 text-equine-lilac" />
-              <h2 className="font-display text-2xl text-equine-ink">Reports to review</h2>
+              <h2 className="font-display text-2xl text-equine-ink">Reports to Review</h2>
             </div>
             <StatusPill tone={counts.pending_reports ? "warning" : "neutral"}>{counts.pending_reports || 0} pending</StatusPill>
           </div>
@@ -695,7 +695,7 @@ const ReviewQueue = ({ queue, page }) => {
                       <Check className="w-4 h-4" /> Approve
                     </button>
                     <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || off || !(notes[r.id] || "").trim()} title="Say why, so the member knows" onClick={() => act(r.id, `/community-help/reports/${r.id}/reject`, "Not approved. The task is back on the board.", { note: notes[r.id] || null })}>
-                      <X className="w-4 h-4" /> Not approved
+                      <X className="w-4 h-4" /> Not Approved
                     </button>
                     <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || off} data-testid={`community-help-recuse-${r.id}`} onClick={() => { const why = window.prompt("Why are you recusing yourself?"); if (why && why.trim()) act(r.id, `/community-help/reports/${r.id}/recuse`, "Recused. Another reviewer will decide.", { note: why.trim() }); }}>
                       Recuse
@@ -708,7 +708,7 @@ const ReviewQueue = ({ queue, page }) => {
           )}
           {(queue.recent_decisions || []).length > 0 && (
             <div className="mt-5 pt-4 border-t border-equine-hairline">
-              <div className="text-sm uppercase tracking-wide text-equine-inkMuted mb-2">Recent decisions</div>
+              <div className="text-sm uppercase tracking-wide text-equine-inkMuted mb-2">Recent Decisions</div>
               <div className="space-y-1.5">
                 {queue.recent_decisions.slice(0, 6).map((r) => (
                   <div key={r.id} className="flex items-center justify-between gap-3 text-sm">

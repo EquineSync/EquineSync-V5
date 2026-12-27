@@ -17,10 +17,10 @@ test('a stale source requires viewing and accepting the exact current values wit
   act(()=>opts.onRestore({form:{name:'my retained input'},baseVersion:'old'}));
   fireEvent.click(screen.getByText('Save'));await screen.findByText('Record changed');
   api.get.mockResolvedValue({data:{source_version:'reviewed',review:[{label:'current record',values:{name:'other persons saved change'}}]}});
-  fireEvent.click(screen.getByRole('button',{name:'Review current saved information'}));
+  fireEvent.click(screen.getByRole('button',{name:'Review Current Saved Information'}));
   await screen.findByText('other persons saved change');expect(screen.getByText('my retained input')).toBeInTheDocument();
   expect(api.post.mock.calls[0][1].base_version).toBe('old');expect(api.post).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole('button',{name:'Use these reviewed values as the starting version'}));
+  fireEvent.click(screen.getByRole('button',{name:'Use These Reviewed Values as the Starting Version'}));
   expect(accepted).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByText('Save'));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].base_version).toBe('reviewed');expect(api.post.mock.calls[1][1].data).toEqual({name:'my retained input'});

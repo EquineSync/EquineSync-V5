@@ -72,7 +72,7 @@ test("R002 keeps recovery to an available week after the next week is refused", 
   const previous = screen.getByRole("button", { name: /previous week|return to .*week|back to .*week/i });
   fireEvent.click(previous);
   expect(await screen.findByText(/Assigned trainer/)).toBeVisible();
-  expect(api.get).toHaveBeenCalledWith(path, { ...requestConfig, params: { week_of: monday } });
+  expect(api.get).toHaveBeenCalledWith(path, { ...requestConfig, params: { week_of: monday, rides: "shown" } });
 });
 
 test("R002 initializes the assigned trainer in the selected barn without the loggable-horse read", async () => {
