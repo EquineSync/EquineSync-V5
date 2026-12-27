@@ -369,9 +369,31 @@ function Conversation({ root, barn, request, listView, onOpened }) {
   </Card>;
 }
 const savedIdentity = row => JSON.stringify([row.draft_id, row.record_id, row.source_version]);
+// FF-28-R010 PR 2 (live, Q31): a saved reply's kept files, listed so each can be taken off it. This form can't send
+// files, so a kept file holds Send until it is removed. Removing one changes only the saved reply's own copy; it sends
+// nothing. A reply whose send is still being confirmed, or that needs current conversation review, keeps its files as
+// they are. Focus stays in the list, or moves to the reply once the last file is gone.
+function KeptReplyFiles({ ids, removable, onRemove, reply }) {
+  const buttons = useRef([]), focusAt = useRef(null);
+  useEffect(() => {
+    if (focusAt.current === null) return;
+    const at = focusAt.current; focusAt.current = null;
+    (ids.length ? buttons.current[Math.min(at, ids.length - 1)] : reply.current)?.focus();
+  }, [ids, reply]);
+  if (!ids.length) return null;
+  const one = ids.length === 1;
+  return <div className="text-sm space-y-1" data-testid="participant-reply-kept-files">
+    <p role="status">{one
+      ? "This saved reply keeps 1 file. Files can't be sent from this reply form, so remove it to send your reply. Removing a file sends nothing."
+      : `This saved reply keeps ${ids.length} files. Files can't be sent from this reply form, so remove them to send your reply. Removing a file sends nothing.`}</p>
+    <ul>{ids.map((id, i) => <li key={id}>{one ? "Kept file" : `Kept file ${i + 1}`}
+      <button type="button" ref={el => { buttons.current[i] = el; }} className="btn-secondary min-h-11 ml-2" disabled={!removable}
+        onClick={() => { focusAt.current = i; onRemove(id); }}>{one ? "Remove the kept file" : `Remove kept file ${i + 1}`}</button></li>)}</ul>
+  </div>;
+}
 function ReplyEditor({ root, binding, readCurrent, stale, copyable, onWords, onEmptyAndStale, canReply, onCompleted, completedReply, onNextReply, onReviewed, onChooseOther }) {
   const draft = useParticipantReply({ root, parent: binding.record_id, sourceVersion: binding.source_version, readCurrent, canReply, onCompleted });
-  const identity = savedIdentity(binding);
+  const identity = savedIdentity(binding), replyBox = useRef(null);
   useEffect(() => { onWords(Boolean(draft.form.body)); return () => onWords(false); }, [draft.form.body, onWords]);
   const completedCopyReviewed = completedReply && draft.recovery.ready && draft.recovery.completionReviewed && !draft.recovery.retainedCopies && !draft.pending && !draft.form.body && !draft.form.attachment_ids.length;
   useEffect(() => { if (readCurrent && completedCopyReviewed) onReviewed(identity); }, [readCurrent, completedCopyReviewed, onReviewed, identity]);
@@ -389,8 +411,10 @@ function ReplyEditor({ root, binding, readCurrent, stale, copyable, onWords, onE
     {!canReply && !draft.pending && !completedCopyReviewed && <p>{completedReply
       ? "Your earlier reply is recorded. Retained private copies still need review before another reply. Reviewing them does not send anything."
       : "This saved reply needs current conversation review. It remains private; it has not been sent or moved to another message."}</p>}
-    {draft.form.attachment_ids.length > 0 && <p role="status">This saved reply includes retained files. Keep this draft; file review is not available in this form yet.</p>}
-    <label className="block">Your reply<textarea className="block w-full rounded-lg border p-3 mt-2 text-[color:var(--es-text)] bg-equine-surface" rows={5} maxLength={4000} value={draft.form.body}
+    <KeptReplyFiles ids={draft.form.attachment_ids} reply={replyBox}
+      removable={canReply && draft.recovery.ready && !draft.busy && !draft.pending && !draft.recorded}
+      onRemove={id => draft.setForm(old => ({ ...old, attachment_ids: old.attachment_ids.filter(x => x !== id) }))} />
+    <label className="block">Your reply<textarea ref={replyBox} className="block w-full rounded-lg border p-3 mt-2 text-[color:var(--es-text)] bg-equine-surface" rows={5} maxLength={4000} value={draft.form.body}
       readOnly={!canReply || !draft.recovery.ready} disabled={draft.busy || draft.pending || ((!canReply || !draft.recovery.ready) && !copyable)} onChange={e => draft.setForm(old => ({ ...old, body: e.target.value }))} /></label>
     {draft.pending ? <>
       {draft.preparation === "prepared" ? <><p role="status">No dispatch recorded in this verified journal. Your original prepared reply is retained.</p><button type="button" className="btn-primary min-h-11" disabled={draft.busy || !canReply || !draft.recovery.ready} onClick={draft.submit}>Send prepared reply</button></> : <p role="status">The original action needs confirmation. Checking it will not send another reply.</p>}

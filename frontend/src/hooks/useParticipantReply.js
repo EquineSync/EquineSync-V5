@@ -69,7 +69,7 @@ export default function useParticipantReply({ root, parent, sourceVersion, readC
     if(pendingCreate && (pendingCreate.state!=="prepared"||preparation!=="prepared"))return check();
     if(actionLock.current||!readCurrent||!canReply||!recovery.ready||recorded)return false;
     if(!form.body.trim()||form.body.length>4000){setError("Enter a reply of up to 4,000 characters.");return false;}
-    if(form.attachment_ids.length){setError("This draft includes retained files. Keep them privately; file review is not available in this reply form yet.");return false;}
+    if(form.attachment_ids.length){setError("Remove the files this saved reply keeps before sending it.");return false;}
     const operation={};actionLock.current=operation;setBusy(true);setError("");
     const epoch=generation.current,current=()=>epoch===generation.current&&currentRead.current&&currentBinding.current===binding;
     const canDispatch=()=>current()&&currentCanReply.current;

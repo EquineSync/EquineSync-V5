@@ -88,7 +88,7 @@ test("existing original parent/version pending draft recovers after committed re
 test("stale unsent binding and retained files are neither silently migrated nor discarded", async () => {
  descriptors = [{ draft_id: "saved", subject_id: "root", record_id: "root", source_version: V2 }];
  mockRestore = { form: { body: "Retain old text", attachment_ids: ["private-file"] }, pendingCreate: null }; mount();
- await screen.findByDisplayValue("Retain old text"); expect(screen.queryByRole("button", { name: "Send reply" })).toBeNull(); expect(screen.getByText(/includes retained files/)).toBeVisible();
+ await screen.findByDisplayValue("Retain old text"); expect(screen.queryByRole("button", { name: "Send reply" })).toBeNull(); expect(screen.getByText(/This saved reply keeps 1 file\./)).toBeVisible(); expect(screen.getByRole("button", { name: "Remove the kept file" })).toBeDisabled();
  expect(mockRecoveryOptions.sourceVersion).toBe(V2); expect(mockComplete).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
 });
 test("recovery outage holds replies while authorized conversation reading still works", async () => {
