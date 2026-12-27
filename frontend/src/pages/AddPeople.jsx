@@ -35,6 +35,20 @@ const STATUS_WORDS = { revoked: "withdrawn" };
 // Founder, 24 Dec 2026 (guardian_first_joins): a minor's accept waiting for a parent or guardian. One a parent or
 // guardian declined reads "declined" (its status). The barn isn't told who answered, or why.
 export const AWAITING_GUARDIAN = "awaiting guardian";
+// FF-04-R001 (IDENTITY_FEATURES=invite_checks): what a pending invitation still needs before the invitee joins, as the
+// server names it (GET /invites remaining_checks). A check not named here is left out.
+const REMAINING_CHECK_WORDS = {
+  birthdate: "their date of birth",
+  terms: "their agreement to the Terms of Service and Privacy Policy",
+  guardian: "a parent or guardian's agreement",
+  expired: "a new link (use Send Again)",
+};
+export const remainingChecksWords = (checks) => {
+  const named = (Array.isArray(checks) ? checks : []).map((c) => REMAINING_CHECK_WORDS[c]).filter(Boolean);
+  if (!named.length) return null;
+  const list = named.length === 1 ? named[0] : `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
+  return `Still needed: ${list}.`;
+};
 const statusWord = (status) => STATUS_WORDS[status] || label(status);
 export const rolesFor = (role) => (role === "trainer" ? CLIENT_ROLES : [...CLIENT_ROLES, ...STAFF_ROLES]);
 
@@ -126,6 +140,11 @@ export default function AddPeople() {
                 {/* FF-04-R001: a pending invitation's link stops working at expires_at (routes/invites.py); Send Again sets a new
                     one. The row stays pending until someone opens the link, so a passed deadline reads "expired". */}
                 {inv.status === "pending" && inv.expires_at && <span data-testid={`add-people-expires-${inv.id}`}> · {parseDate(inv.expires_at) < new Date() ? "expired" : "expires"} {fmtDate(inv.expires_at)}</span>}</span>
+              {inv.status === "pending" && remainingChecksWords(inv.remaining_checks) && (
+                <div className="text-sm text-equine-inkMuted mt-0.5" data-testid={`add-people-remaining-${inv.id}`}>
+                  {remainingChecksWords(inv.remaining_checks)}
+                </div>
+              )}
               {inv.status === "pending" && sendFailed(inv) && (
                 <div className="text-sm text-equine-clay mt-0.5" data-testid={`add-people-not-delivered-${inv.id}`}>
                   Not delivered. Check the email address, then use Send Again.
