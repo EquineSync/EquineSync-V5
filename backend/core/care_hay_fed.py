@@ -304,12 +304,13 @@ def _scope(task: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 async def settle_day(db, task: Mapping[str, Any], session) -> None:
-    """Put that feeding's day right in the caller's transaction, if any feeding of its instruction still owes one
+    """Put that feeding's day right in the caller's transaction, if a feeding that is or was on it still owes that
     (``owes_its_day``). For a caller who recorded nothing: the missed-care sweep, which may come before the request that
     did has got that far, or after it stopped."""
     scope = _scope(task)
-    if await _owing(db, scope, w1.utc(task["scheduled_at"]), session):
-        await _settle_once(db, scope, task["id"], None, session)
+    owing = await _owing(db, scope, w1.utc(task["scheduled_at"]), session)
+    if owing:
+        await _settle_once(db, scope, task["id"], None, session, owing)
 
 
 async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) -> Optional[str]:
@@ -369,13 +370,14 @@ async def _records_of(db, scope: Mapping[str, Any], feedings, session=None) -> D
     return records
 
 
-async def _owing(db, scope: Dict[str, Any], at: datetime, session) -> List[str]:
-    """The feedings of one instruction that still owe a day, from ``STOPPED_FOR`` before ``at`` on, however far ahead."""
+async def _owing(db, scope: Dict[str, Any], at: datetime, session) -> Dict[str, str]:
+    """{feeding: its time} of one instruction, of those that still owe a day, from ``STOPPED_FOR`` before ``at`` on,
+    however far ahead."""
     feedings = {f["id"]: f for f in await db.tasks.find(
         {**scope, "scheduled_at": {"$gte": w1.stamp(at - STOPPED_FOR)}}, {"_id": 0, "payload": 0},
         session=session).to_list(None)}
     records = await _records_of(db, scope, feedings, session)
-    return [i for i, f in feedings.items() if owes_its_day(f, records.get(i, []))]
+    return {i: f["scheduled_at"] for i, f in feedings.items() if owes_its_day(f, records.get(i, []))}
 
 
 async def unfinished(db, *, barn_id: str, binding_id: str, now: datetime, session) -> bool:
@@ -449,18 +451,23 @@ async def _tell_withdrawn(engine, feeding: Mapping[str, Any], record: Mapping[st
         pass   # the other one has written it
 
 
-async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Optional[str], session) -> None:
+def _found_at(proofs: List[Mapping[str, Any]], feedings) -> List[str]:
+    """Where each of these feedings stood when a change found it that a record kept from it."""
+    return [said["scheduled_at"] for p in proofs for said in p.get("held") or () if said["task_id"] in feedings]
+
+
+async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Optional[str], session,
+                       owing: Optional[Mapping[str, str]] = None) -> None:
     """Put right the day that feeding is on, and first each it was on when a change found it that a record kept from it. A
     person may have moved it since, and that change planned nothing in its place there either. Then say so on its records
-    (``SETTLED``), so that none is gone over again."""
+    (``SETTLED``), so that none is gone over again. ``owing``: only a day that one of these feedings is or was on."""
     row = await db.tasks.find_one({**scope, "id": task_id}, session=session)
     if not row:
         return
     proofs = await db.care_assignment_proofs.find(scope, {"_id": 0, "held": 1}, session=session).to_list(None)
-    found = [said["scheduled_at"] for p in proofs for said in p.get("held") or () if said["task_id"] == task_id]
     stands = w1.utc(row["scheduled_at"])
-    for at in [*sorted({w1.utc(when) for when in found} - {stands}), stands]:
-        await _settle_day_of(db, scope, row, at, actor_id, session)
+    for at in [*sorted({w1.utc(when) for when in _found_at(proofs, [task_id])} - {stands}), stands]:
+        await _settle_day_of(db, scope, row, at, actor_id, session, owing)
     await _mark_settled(db, scope, [task_id], session)
 
 
@@ -473,8 +480,9 @@ async def _mark_settled(db, scope: Dict[str, Any], feedings: List[str], session)
 
 
 async def _settle_day_of(db, scope: Dict[str, Any], row: Mapping[str, Any], at: datetime, actor_id: Optional[str],
-                         session) -> None:
-    """Put right the day of ``at`` for the instruction of that feeding, which is or was on it then."""
+                         session, owing: Optional[Mapping[str, str]] = None) -> None:
+    """Put right the day of ``at`` for the instruction of that feeding, which is or was on it then. With ``owing``, only
+    if one of those feedings is or was on it too: a person may have put a feeding on a day that nothing owes."""
     from core import care_task_outcomes as outcomes
     from task_engine import TaskEngine
 
@@ -503,6 +511,8 @@ async def _settle_day_of(db, scope: Dict[str, Any], row: Mapping[str, Any], at: 
     proofs = await db.care_assignment_proofs.find(
         scope, {"_id": 0, "created_at": 1, "result.effective_from": 1, "result.version_id": 1, "counted": 1, "held": 1},
         session=session).to_list(None)
+    if owing is not None and not any(on_day(when) for when in [*owing.values(), *_found_at(proofs, owing)]):
+        return
     saves, put_right = changes(proofs, versions, clock, key), template.get(PUT_RIGHT) or {}
     found_here = {one for save in saves for one, said in save["held"].items() if on_day(said["scheduled_at"])}
     near = {"$gte": w1.stamp(at - timedelta(days=2)), "$lt": w1.stamp(at + timedelta(days=2))}   # however it is written

@@ -2030,9 +2030,9 @@ def test_a_day_is_unfinished_until_what_stopped_is_finished(client, morning, mon
     assert _unfinished(client, morning) is False
 
 
-def test_the_sweep_also_finishes_the_day_that_one_was_moved_from(client, morning, monkeypatch):
+def _part_recorded_on_another_day(client, morning, monkeypatch):
     """Part of the 27th's 8:00 is recorded on the 26th, where a person had moved it, when the hay goes to 10:00: that plans
-    nothing on the 26th. It is moved back, and the server stops as that part is withdrawn, before the feeding says so."""
+    nothing on the 26th. It is moved back."""
     monkeypatch.setenv(outcomes.ENV, "true")
     theirs = morning.at(eight(27))["id"]
     _moved(morning, theirs, "2026-12-26T18:00:00+00:00")
@@ -2041,6 +2041,12 @@ def test_the_sweep_also_finishes_the_day_that_one_was_moved_from(client, morning
     morning.change_again(local_time="10:00", hay_type="Brome", hay_lbs=2.5)
     assert morning.db.tasks.count_documents({"scheduled_at": TEN}) == 0
     _moved(morning, theirs, "2026-12-27T15:00:00+00:00")
+    return theirs
+
+
+def test_the_sweep_also_finishes_the_day_that_one_was_moved_from(client, morning, monkeypatch):
+    """The server stops as that part is withdrawn, before the feeding says so."""
+    theirs = _part_recorded_on_another_day(client, morning, monkeypatch)
 
     async def stops(*args):
         raise RuntimeError("the server stopped here")
@@ -2050,6 +2056,20 @@ def test_the_sweep_also_finishes_the_day_that_one_was_moved_from(client, morning
             morning.withdraw(client, theirs)
     assert morning.task(theirs)["status"] == outcomes.OPEN_STATUS
     assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.at(TEN)["status"] == "scheduled"
+    assert _unfinished(client, morning) is False
+
+
+def test_a_feeding_looked_at_as_a_miss_also_finishes_the_day_it_was_moved_from(client, morning, monkeypatch):
+    """That part is withdrawn just after the sweep looked for what stopped, and the server stops before any day is put
+    right. The window of the 27th's 8:00 has closed by then, and it gives way to that day's 10:00."""
+    theirs = _part_recorded_on_another_day(client, morning, monkeypatch)
+    _day_not_put_right(monkeypatch, lambda: morning.withdraw(client, theirs))
+
+    async def too_early(*args, **which):
+        return []
+    monkeypatch.setattr(fed, "finish_stopped", too_early)
+    assert _swept(client, "2026-12-28T12:00:00.000000Z") == [morning.at("2026-12-27T16:00:00.000000Z")["id"]]
+    assert morning.task(theirs)["status"] == "cancelled" and morning.at(TEN)["status"] == "scheduled"
     assert _unfinished(client, morning) is False
 
 
@@ -2094,6 +2114,26 @@ def test_a_feeding_that_a_person_puts_back_on_a_day_already_given_stays_work(cli
     now = morning.task(theirs)
     assert (now["status"], now.get("cancel_reason")) == ("scheduled", None)
     assert (theirs in missed) is (since == "nobody_gives_it")
+
+
+def test_the_sweep_leaves_a_day_that_nothing_owes_as_a_person_left_it(client, morning, monkeypatch):
+    """The 27th's 7:00 is given from the old page and its 8:00 put back on at 2:30 since. As the sweep runs, the 26th's 7:00
+    is recorded, and its day is not put right yet: the 27th's own is missed all the same."""
+    old, theirs = morning.at(seven(27))["id"], morning.at(eight(27))["id"]
+    _put(client, morning, theirs, "2026-12-26T16:30:00+00:00")
+    morning.record(client, old)
+    _put(client, morning, theirs, "2026-12-27T20:30:00+00:00")
+    finish = fed.finish_stopped
+
+    async def then_one_is_recorded(db, **which):
+        failed = await finish(db, **which)
+        given = await db.task_completions.find_one({"task_id": old}, {"_id": 0, fed.SETTLED: 0})
+        await db.task_completions.insert_one({**given, "id": "just-now", "task_id": morning.seven,
+                                              "client_completion_id": "just-now"})
+        return failed
+    monkeypatch.setattr(fed, "finish_stopped", then_one_is_recorded)
+    assert theirs in _swept(client, "2026-12-28T12:00:00.000000Z")
+    assert morning.task(theirs)["status"] == "scheduled" and _unfinished(client, morning) is True
 
 
 def test_a_feeding_that_a_person_moved_here_stays_work_after_a_change_gave_it_its_hay(client, morning):
@@ -2200,6 +2240,16 @@ def test_the_sweep_looks_a_week_back_and_two_days_ahead(client, morning, monkeyp
     _withdrawal_stopped(client, morning, monkeypatch, "before_its_day")
     _swept(client, now)
     assert morning.stands()[1] == (TO_DO if finished else FED) and len(morning.voided()) == finished
+
+
+def test_a_day_too_long_ago_for_any_sweep_holds_no_change(client, morning, monkeypatch):
+    """Else nothing would finish it, and no change could be saved."""
+    _withdrawal_stopped(client, morning, monkeypatch, "before_its_day")
+    assert _unfinished(client, morning) is True
+    for one in morning.db.tasks.find({"scheduled_at": {"$gte": "2026-12-26", "$lt": "2026-12-27"}}):
+        long_ago = w1.stamp(w1.utc(one["scheduled_at"]) - timedelta(days=9))
+        morning.db.tasks.update_one({"_id": one["_id"]}, {"$set": {"scheduled_at": long_ago}})
+    assert _unfinished(client, morning) is False
 
 
 def test_a_change_looks_at_every_day_ahead(client, morning, monkeypatch):

@@ -355,15 +355,20 @@ async def _my_moved_work(db, barn_id: str, who: List[Dict[str, Any]], now: datet
     return {source: sorted(ids) for source, ids in out.items()}
 
 
-async def _asks_everyone(db, horse: Mapping[str, Any], change: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The newest change of the horse's current stay, up to ``change``, from one of ``UNASSIGNED_COUNTS_AS_EVERYONES``:
-    ``change`` itself, or an earlier one that it superseded. None when there is none."""
-    if not change or change.get("source") in UNASSIGNED_COUNTS_AS_EVERYONES:
-        return dict(change) if change else None
-    rows = await db[CHANGES].find(
-        {**_scope(horse), **_this_stay(horse), "source": {"$in": sorted(UNASSIGNED_COUNTS_AS_EVERYONES)},
-         "version": {"$lt": change["version"]}}, {"_id": 0}).sort("version", -1).limit(1).to_list(1)
-    return rows[0] if rows else None
+def _everyones(change: Mapping[str, Any]) -> bool:
+    return change.get("source") in UNASSIGNED_COUNTS_AS_EVERYONES
+
+
+async def _everyones_before(db, horse: Mapping[str, Any], change: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The changes from one of ``UNASSIGNED_COUNTS_AS_EVERYONES`` that ``change`` follows in the horse's current stay: the
+    newest for each paths, and none for its own when ``change`` is one of those too."""
+    newest = await db[CHANGES].aggregate([
+        {"$match": {**_scope(horse), **_this_stay(horse), "source": {"$in": sorted(UNASSIGNED_COUNTS_AS_EVERYONES)},
+                    "version": {"$lt": change["version"]}}},
+        {"$group": {"_id": "$paths", "version": {"$max": "$version"}}}]).to_list(None)
+    versions = [r["version"] for r in newest if not (_everyones(change) and r["_id"] == change["paths"])]
+    return await db[CHANGES].find({**_scope(horse), "version": {"$in": versions}},
+                                  {"_id": 0}).to_list(None) if versions else []
 
 
 async def _unread_everyones(db, barn_id: str, worker_id: Any) -> List[str]:
@@ -391,7 +396,7 @@ async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime]
     change took off the plan is still its person's work, from a day before it was due (it can be recorded from a page
     opened earlier); and a task of either kind that is assigned to nobody is the work of all the barn's current staff,
     for an ordinary change only with ``UNASSIGNED_ASKS_ON_EVERY_SAVE``. A later change of another kind supersedes their
-    needs, so it asks those of them again who had not read the earlier one, but for its author."""
+    needs, so it asks those of them again who had not read one of the earlier ones, unless it was their own."""
     from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
     barn_id, now = horse["barn_id"], now or _now()
     queries = [{"tenant_id": TASKS_TENANT, "linked_horse_ids": horse["id"], "barn_id": barn_id, **_worked(now),
@@ -419,16 +424,19 @@ async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime]
         return (await _current_people(db, barn_id, people, STAFF_ASSIGNMENT_TARGET_ROLES)
                 + await _role_holders(db, barn_id, roles))
     found = await on_them(queries, False)
-    asks = await _asks_everyone(db, horse, change)
+    asks = [] if not change else [change] if _everyones(change) else await _everyones_before(db, horse, change)
     if asks:
         from core.care_hay_change import taken_off_between
         off = taken_off_between((now - RECORDED_GRACE).isoformat(), (now + timedelta(days=WINDOW_DAYS)).isoformat())
         more = await on_them([*queries, {"tenant_id": TASKS_TENANT, "linked_horse_ids": horse["id"], "barn_id": barn_id,
-                                         **off}], bool(asks.get("urgent")) or UNASSIGNED_ASKS_ON_EVERY_SAVE)
-        read = set() if asks["version"] == change["version"] else {asks.get("created_by")} | set(
-            await db[REVIEWS].distinct("worker_id", {**_needs_this_stay(horse), "status": REVIEWED,
-                                                     "version": {"$gte": asks["version"]}}))
-        found += [uid for uid in more if uid not in read]
+                                         **off}], UNASSIGNED_ASKS_ON_EVERY_SAVE or any(c.get("urgent") for c in asks))
+        if not _everyones(change):
+            read = {r["_id"]: r["version"] for r in await db[REVIEWS].aggregate([
+                {"$match": {**_needs_this_stay(horse), "status": REVIEWED}},
+                {"$group": {"_id": "$worker_id", "version": {"$max": "$version"}}}]).to_list(None)}
+            more = [uid for uid in more
+                    if any(c.get("created_by") != uid and c["version"] > read.get(uid, 0) for c in asks)]
+        found += more
     removed = _removed(horse)
     return [uid for uid in dict.fromkeys(found) if uid not in removed]
 
@@ -696,21 +704,15 @@ async def _owe_everyones(db, horse: Mapping[str, Any], change: Mapping[str, Any]
     """Give each of these workers of ``change`` a need for each change from one of ``UNASSIGNED_COUNTS_AS_EVERYONES`` it
     follows and they have none for, superseded by ``change``: they joined since, or the pass that opens its needs
     stopped. Reviewing ``change`` counts as reviewing those too, so it must show them (``_shown_changes``), and carry
-    one that is urgent (``_carriers``). The newest for the same paths counts, unless ``change`` is one of those
-    changes too and for the same paths; and never one that the worker made."""
-    newest = await db[CHANGES].aggregate([
-        {"$match": {**_scope(horse), **_this_stay(horse), "source": {"$in": sorted(UNASSIGNED_COUNTS_AS_EVERYONES)},
-                    "version": {"$lt": change["version"]}}},
-        {"$group": {"_id": "$paths", "version": {"$max": "$version"}}}]).to_list(None)
-    again = change["paths"] if change.get("source") in UNASSIGNED_COUNTS_AS_EVERYONES else None
-    versions = sorted(r["version"] for r in newest if r["_id"] != again)
-    if not versions:
+    one that is urgent (``_carriers``). Never one that the worker made."""
+    before = await _everyones_before(db, horse, change)
+    if not before:
         return
-    workers = sorted(workers)
+    versions, workers = [c["version"] for c in before], sorted(workers)
     have = {(r["worker_id"], r["version"]) for r in await db[REVIEWS].find(
         {**_scope(horse), "version": {"$in": versions}, "worker_id": {"$in": workers}},
         {"_id": 0, "worker_id": 1, "version": 1}).to_list(None)}
-    for earlier in await db[CHANGES].find({**_scope(horse), "version": {"$in": versions}}, {"_id": 0}).to_list(None):
+    for earlier in before:
         for uid in workers:
             if uid != earlier.get("created_by") and (uid, earlier["version"]) not in have:
                 try:

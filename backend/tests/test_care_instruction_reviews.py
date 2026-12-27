@@ -573,6 +573,25 @@ def test_whoever_changed_the_hay_is_not_held_by_it_when_another_change_follows(d
     assert held(db, "mgr_cir") == set() and listed(db, "mgr_cir") == [(2, False, [2])]
 
 
+def test_whoever_made_the_newest_hay_change_still_reads_the_other_meals_before_it(db, on):
+    """As both were saved, each task on the horse was somebody else's."""
+    task(db, "t_a", user="groom_a")
+    recorded(db, urgent=True, meal="evening")
+    recorded(db, by="trainer_cir", source_id="save-2")
+    task(db, "t_nobody")
+    recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1")
+    assert held(db, "trainer_cir") == {"trainer_cir"} and listed(db, "trainer_cir") == [(3, True, [3, 2, 1])]
+
+
+def test_whoever_changed_that_meals_hay_again_is_not_asked_about_the_change_before_it(db, on):
+    task(db, "t_a", user="groom_a")
+    recorded(db, urgent=True)
+    recorded(db, by="trainer_cir", source_id="save-2")
+    task(db, "t_nobody")
+    recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1")
+    assert "trainer_cir" not in asked(db, 3) and "groom_b" in asked(db, 3)
+
+
 def test_a_hay_change_that_stopped_before_it_asked_is_read_with_the_one_that_follows(db, on, monkeypatch):
     """Whoever has not read it by the next try is still told that it is urgent."""
     task(db, "t_nobody")
@@ -592,6 +611,48 @@ def test_a_hay_change_that_stopped_before_it_asked_is_read_with_the_one_that_fol
     recorded(db, urgent=True)
     assert held(db, "groom_a", "groom_b") == {"groom_b"} and listed(db, "groom_a") == []
     assert told_of(db, 1) == STAFF - {"groom_a", "groom_far"}
+
+
+@pytest.mark.parametrize("read", ["neither", "the_next_one", "an_earlier_one"])
+def test_an_urgent_hay_change_finished_after_that_meals_next_one(db, on, monkeypatch, read):
+    """The next one takes its place, so it alone counts for who has read that. Whoever has not is held and told, also when
+    they have read one before both."""
+    task(db, "t_nobody")
+    if read == "an_earlier_one":
+        task(db, "t_theirs", user="groom_a")
+        recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1")
+        read_it(db, "groom_a", 1)
+    real, first = cir.reconcile, 2 if read == "an_earlier_one" else 1
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("the server stopped here")
+    monkeypatch.setattr(cir, "reconcile", stops)
+    with pytest.raises(RuntimeError):
+        recorded(db, urgent=True)
+    monkeypatch.setattr(cir, "reconcile", real)
+    recorded(db, by="admin_cir", source_id="save-2")
+    if read == "the_next_one":
+        read_it(db, "groom_a", first + 1)
+    recorded(db, urgent=True)
+    waits = read != "the_next_one"
+    assert held(db, "groom_a", "groom_b") == ({"groom_a", "groom_b"} if waits else {"groom_b"})
+    assert listed(db, "groom_a") == ([(first + 1, True, [first + 1, first])] if waits else [])
+    assert ("groom_a" in told_of(db, first)) is waits and "groom_b" in told_of(db, first)
+
+
+def test_two_who_read_at_once_give_a_new_member_one_need_for_the_hay_change(db, on, monkeypatch):
+    task(db, "t_nobody")
+    recorded(db, urgent=True)
+    recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1")
+    new, need = joins(db), cir._need
+
+    def given_just_before(horse, change, worker, at):
+        mine = need(horse, change, worker, at)
+        if (worker, change["version"]) == (new, 1):
+            db.care_instruction_reviews.insert_one({**mine, "id": "the-other-readers", "status": "superseded"})
+        return mine
+    monkeypatch.setattr(cir, "_need", given_just_before)
+    assert listed(db, new) == [(2, True, [2, 1])] and needs(db, 1)[(new, 1)] == "superseded"
 
 
 # ---------------- C65: an urgent version holds "done" ----------------
