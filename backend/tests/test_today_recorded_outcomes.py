@@ -54,7 +54,7 @@ def test_an_issue_reads_as_an_issue_never_as_complete(honest):
     _record(db, "task-feed", "groom-issue-1", "issue", reason="Bucket split, refilled half")
     task = _board(db)["task-feed"]
     assert task["status"] == "completed"
-    assert task[outcomes.RECORDED_FIELD] == "issue"
+    assert task.get(outcomes.RECORDED_FIELD) == "issue"
 
 
 def test_a_partial_left_open_reads_as_partial(honest):
