@@ -228,10 +228,13 @@ async def queued_before_access_ended(db, user: Dict[str, Any], sent: Dict[str, A
     """C56 with FD-27 and Q16 (the main lead and the Care and Safety lead, 27 Dec 2026): a dose queued before the
     person's access to the horse ended is recorded and held. Only a queued write (field_reliability.is_queued_write)
     counts, only when its queued time is before the time the server recorded for that access ending
-    (``_access_ended_at``), and only for a dose due by then: a queued time is the device's word, and a dose for a later
-    time was not given while they could reach the horse. Otherwise, with no such time on record, or with the switch
-    off, the fence's 404 stands. Returns the order (id, horse_id, barn_id) to record it against, or None."""
+    (``_access_ended_at``), and only when that queued time falls in the dose's own window, judged as C65 judges a
+    queued write (care_instruction_reviews.COMPLETED_AT_GRACE before the dose's time, or later): a queued time is the
+    device's word, so it holds only the dose it could belong to, an early one included. Otherwise, with no such time
+    on record, or with the switch off, the fence's 404 stands. Returns the order (id, horse_id, barn_id) to record it
+    against, or None."""
     from core import field_reliability as fr
+    from core.care_instruction_reviews import COMPLETED_AT_GRACE
     from core.horse_scope import fenced_horse_ids
     from core.tenancy import barn_filter
     if not enabled() or not fr.is_queued_write(sent):
@@ -244,8 +247,8 @@ async def queued_before_access_ended(db, user: Dict[str, Any], sent: Dict[str, A
     queued, due = _instant(sent.get("queued_at"), zoned=True), _instant(sent.get("scheduled_time"), zoned=True)
     if not ended or not queued or queued >= ended:
         return None   # queued after the access ended, or no time (with its zone) to judge by
-    if not due or due > ended:
-        return None   # due after the access ended, or a time whose zone can't be known
+    if not due or queued < due - COMPLETED_AT_GRACE:
+        return None   # queued before the dose's window opened, or a dose time whose zone can't be known
     return med
 
 

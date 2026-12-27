@@ -757,8 +757,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         gives one: what they sent, the dose's id, and who recorded it and when. No horse name, no order details, no
         held or review state, nothing others added; a repeat gives the same receipt and stores nothing twice. Anything
         here that main refuses for everyone, storing nothing, answers as the fence does, with nothing stored: the
-        receipt or the fence's 404 are all they ever see. Whatever main stores for a giver who wasn't removed (a miss,
-        a skip) is stored and held for them too; a void is the one exception."""
+        receipt or the fence's 404 are all they ever see. Only a dose given (given or completed) is held: a void, a
+        miss or a skip from them meets the fence."""
         fence = HTTPException(404, "Medication not found")
         if body.client_write_id and not body.client_log_id:
             body.client_log_id = body.client_write_id
@@ -784,7 +784,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     {"_id": 0, "scheduled_time": 1}).to_list(500)):
                 raise fence   # the slot was voided since: never recorded again
             status = _validate_med_log_status(body.status)
-            if status == "voided":   # a void records no care given: here it would only block the slot, unannounced
+            if status not in _MED_LOG_GIVEN:   # Q16 protects doses given: never a void, a miss or a skip here
                 raise fence
             await _meet_the_dose_hold(user, med["barn_id"], [med.get("horse_id")], status,
                                       queued_at=body.queued_at, scheduled_time=body.scheduled_time)

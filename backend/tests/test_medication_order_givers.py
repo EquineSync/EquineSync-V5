@@ -303,7 +303,9 @@ def _from_removed(client, order_id, **sent):
     # The removal in effect decides: removed at 11:00 and put back at 11:30, then removed again at 12:00.
     (hlg.REMOVAL_APPROVED, [{"effective_at": "2026-12-26T11:00:00+00:00", "status": hlg.REMOVAL_UNDONE,
                              "undone_at": "2026-12-26T11:30:00+00:00"}]),
-], ids=["approved", "approving", "cancelled_request_before", "earlier_removal_undone"])
+    # An older removal left approved when they came to own the horse, then a new one at 12:00: the newer decides.
+    (hlg.REMOVAL_APPROVED, [{"effective_at": "2026-12-26T11:00:00+00:00"}]),
+], ids=["approved", "approving", "cancelled_request_before", "earlier_removal_undone", "re_removed"])
 def test_a_dose_queued_before_the_persons_access_to_the_horse_ended_is_recorded_and_held(client, barn, status, earlier):
     _vet_grant(barn)
     order = _order(client).json()
@@ -344,10 +346,20 @@ def test_a_dose_queued_before_the_persons_access_to_the_horse_ended_is_recorded_
     ({"client_write_id": "cw-pending", "queued_at": BEFORE}, [{"status": hlg.REMOVAL_PENDING, "effective_at": None}]),
     ({"client_write_id": "cw-bad-status", "queued_at": BEFORE, "status": "nonsense"}, [{}]),   # never a 422
     ({"client_write_id": "cw-void", "queued_at": BEFORE, "status": "voided"}, [{}]),   # a void records no care given
-    ({"client_write_id": "cw-due-after", "queued_at": BEFORE, "scheduled_time": "2026-12-26T12:30:00+00:00"}, [{}]),
+    ({"client_write_id": "cw-missed", "queued_at": BEFORE, "status": "missed"}, [{}]),   # Q16 protects doses given
+    ({"client_write_id": "cw-skipped", "queued_at": BEFORE, "status": "skipped"}, [{}]),
+    ({"client_write_id": "cw-scheduled", "queued_at": BEFORE, "status": "scheduled"}, [{}]),
+    # Queued more than an hour before the dose's time (C65's window): not that dose, whatever the device says.
+    ({"client_write_id": "cw-early", "queued_at": BEFORE, "scheduled_time": "2026-12-26T13:00:00+00:00"}, [{}]),
+    ({"client_write_id": "cw-forged", "queued_at": "2025-12-26T11:59:00+00:00"}, [{}]),
     ({"client_write_id": "cw-no-zone", "queued_at": BEFORE, "scheduled_time": "2026-12-20T08:00:00"}, [{}]),
+    # The removal that fenced them is undone; an older one left approved fences them now, from 11:00.
+    ({"client_write_id": "cw-undone-newer", "queued_at": BEFORE},
+     [{"effective_at": "2026-12-26T11:00:00+00:00"},
+      {"status": hlg.REMOVAL_UNDONE, "undone_at": "2026-12-26T12:30:00+00:00"}]),
 ], ids=["queued_after", "live", "time_not_queued", "unreadable_time", "queued_without_zone", "no_removal",
-        "untimed_removal", "pending_only", "bad_status", "voided", "due_after", "due_without_zone"])
+        "untimed_removal", "pending_only", "bad_status", "voided", "missed", "skipped", "scheduled",
+        "outside_the_window", "forged_old_time", "due_without_zone", "newer_removal_undone"])
 def test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored(client, barn, sent, removals):
     order = _order(client).json()
     for change in removals:
@@ -358,22 +370,24 @@ def test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stor
     assert barn.notifications.count_documents({"event_type": givers.NOTICE_EVENT}) == 0
 
 
-@pytest.mark.parametrize("status", ["completed", "missed", "skipped"])
-def test_what_main_stores_for_any_giver_is_recorded_and_held_for_the_removed_person(client, barn, status):
+def test_a_completed_dose_is_held_as_a_dose_given(client, barn):
     order = _order(client).json()
     _removal(barn)
-    answer = _from_removed(client, order["id"], client_write_id=f"cw-{status}", queued_at=BEFORE, status=status)
+    answer = _from_removed(client, order["id"], client_write_id="cw-completed", queued_at=BEFORE, status="completed")
     assert answer.status_code == 200, answer.text
-    assert answer.json()["status"] == status and "giver_check" not in answer.json()
+    assert answer.json()["status"] == "completed" and "giver_check" not in answer.json()
     row = barn.medication_logs.find_one({"id": answer.json()["id"]})
-    assert (row["completed_by"], row["status"], row["giver_check"]) == ("removed_manager", status, givers.HELD)
+    assert (row["completed_by"], row["status"], row["giver_check"]) == ("removed_manager", "completed", givers.HELD)
 
 
-def test_a_dose_due_at_the_moment_the_access_ended_is_held(client, barn):
+@pytest.mark.parametrize("due", [
+    "2026-12-26T12:30:00+00:00",   # given early, for a time after the access ended: never lost to a second dose
+    "2026-12-26T12:59:00+00:00",   # its window opened exactly when it was queued (an hour before its time)
+], ids=["early_dose", "window_opens_at_the_queued_time"])
+def test_an_early_dose_queued_inside_its_window_is_held(client, barn, due):
     order = _order(client).json()
     _removal(barn)
-    answer = _from_removed(client, order["id"], client_write_id="cw-due-then", queued_at=BEFORE,
-                           scheduled_time=REMOVED_AT)
+    answer = _from_removed(client, order["id"], client_write_id="cw-early-ok", queued_at=BEFORE, scheduled_time=due)
     assert answer.status_code == 200, answer.text
     assert barn.medication_logs.find_one({"id": answer.json()["id"]})["giver_check"] == givers.HELD
 
