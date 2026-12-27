@@ -109,10 +109,15 @@ WALK_EVIDENCE_KEY="$(<command that prints the stored key>)" node walks/open-evid
    a run that names a missing environment creates it with no branch limit.
 2. Add these environment secrets. No value goes anywhere else:
    - `WALK_<PERSON>_EMAIL` and `WALK_<PERSON>_PASSWORD` for each person in
-     `rows.json` other than `SIGNED_OUT`;
+     `rows.json` other than `SIGNED_OUT`. The walk step names each of them in
+     full (a secret read by a computed name would send the runner every
+     secret), so a new person is also added there; the guard tests build the
+     expected expressions from `rows.json`;
    - `WALK_EVIDENCE_KEY`, at least 20 characters.
 3. Each person's account is new and used only by these scripts: synthetic,
-   no second factor, terms already agreed, onboarding finished, and the same
+   no second factor, the current terms already agreed (again whenever the
+   terms version changes: a walk stops at the terms gate and never agrees),
+   onboarding finished, and the same
    barn and records as the walk pack's hand walk reads. The walks in this
    folder also need: one open task assigned to the barn manager's script
    account (FF-01-R003 C2 checks its due pill), at least one invoice the barn

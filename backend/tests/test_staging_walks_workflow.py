@@ -5,7 +5,8 @@ accounts whose details are secrets. These tests hold the rules that make that
 safe:
 - it starts only by hand or on the timer, from main; never from a pull request;
 - only the walk step and the sealing step see a secret, each only its own, and
-  each runs exactly the command pinned here;
+  each runs exactly the command pinned here; every secret is named in full, so
+  the runner receives only those the workflow names;
 - the dispatch input is read in one place only and never becomes part of a
   shell command;
 - the browser resolves only the staging pair and stops every write but
@@ -51,11 +52,23 @@ PLAN_IF = (
 )
 ROWS_EXPRESSION = "github.event_name == 'schedule' && 'all' || inputs.rows"
 
+# A row's person's own two secrets, each named in full for every person
+# rows.json has but the signed-out one: a secret read by a computed name
+# (secrets[format(...)]) would send the runner every secret the repository has.
+PERSONS = sorted({row["person"] for row in json.loads((WALKS / "rows.json").read_text(encoding="utf-8"))["rows"]})
+assert all(re.fullmatch(r"[A-Z][A-Z_]*", person) for person in PERSONS), PERSONS
+
+
+def _persons_secret(kind):
+    named = [f"matrix.person == '{p}' && secrets.WALK_{p}_{kind}" for p in PERSONS if p != "SIGNED_OUT"]
+    return " || ".join(named + ["''"])
+
+
 # Every expression that may name a secret, and the one place it may stand:
 # (job, step name, env key).
 SECRET_EXPRESSIONS = {
-    "secrets[format('WALK_{0}_EMAIL', matrix.person)]": ("walk", "Walk the row", "WALK_EMAIL"),
-    "secrets[format('WALK_{0}_PASSWORD', matrix.person)]": ("walk", "Walk the row", "WALK_PASSWORD"),
+    _persons_secret("EMAIL"): ("walk", "Walk the row", "WALK_EMAIL"),
+    _persons_secret("PASSWORD"): ("walk", "Walk the row", "WALK_PASSWORD"),
     "secrets.WALK_EVIDENCE_KEY": ("walk", "Seal the screenshots", "WALK_EVIDENCE_KEY"),
 }
 
@@ -117,7 +130,7 @@ CHECKOUT_WITH = {"sparse-checkout": "/walks/", "sparse-checkout-cone-mode": Fals
 
 # sha256 of each pinned file. Update an entry in the same change as its file.
 RUNNER_DIGESTS = {
-    ".github/workflows/staging-walks.yml": "425ef3a3e3952405e5e92eacc6f39912547080117df11b2c3427dfe980af5b81",
+    ".github/workflows/staging-walks.yml": "96d0c43d5674635574e0da4d2382e30da6a8214ec7816d2ece72023321e0f881",
     "walks/.gitignore": "ac4b5073208c6e0a8aa9b72cbb9b32c9983ff451747037990f44182978f9ea81",
     "walks/lib/redact.js": "250778d6d1df14d3beb44be664f83e67cb95a8729cb3cad846c6512c078730b4",
     "walks/lib/registry.js": "dd97e31afe917b7bfec864a27671f4bb111ea2fc2e800eebd9b04a61eb729d1a",
@@ -196,7 +209,8 @@ def test_secrets_appear_only_as_the_three_expressions_in_their_own_steps():
     found = [e for e in _expressions(code) if re.search(r"\bsecrets\b", e)]
     assert sorted(found) == sorted(SECRET_EXPRESSIONS), found
     # No other mention of secrets at all: toJSON(secrets), `secrets: inherit`, ...
-    assert len(re.findall(r"\bsecrets\b", code)) == len(SECRET_EXPRESSIONS)
+    assert len(re.findall(r"\bsecrets\b", code)) == sum(len(re.findall(r"\bsecrets\b", e)) for e in SECRET_EXPRESSIONS)
+    assert "secrets[" not in code, "a secret is read by a computed name"
     for expression, (job, step_name, key) in SECRET_EXPRESSIONS.items():
         assert _step(job, step_name)["env"][key] == "${{ " + expression + " }}"
     data = _workflow()
@@ -307,12 +321,14 @@ def test_targets_the_staging_pair_and_the_browser_cannot_reach_anything_else():
     assert "serviceWorkers: 'block'" in config
     assert "launchOptions: { args: [RESOLVER_RULE] }" in config
     # The production domain is written once, as the constant the guard and the
-    # resolver rule are built from; no other file names a production host.
+    # resolver rule are built from; no other file names a production host, in
+    # any case.
+    production = re.compile(r"equine-sync\.com", re.I)
     mentions = [
         (path.relative_to(WALKS).as_posix(), line.strip())
         for path in _walk_files()
         for line in path.read_text(encoding="utf-8").splitlines()
-        if "equine-sync.com" in line
+        if production.search(line)
     ]
     assert mentions == [("lib/staging.js", "const PRODUCTION_DOMAIN = 'equine-sync.com';")]
 

@@ -106,9 +106,11 @@ jobs:
       - name: Walk the row
         env:
           # Only this row's person's details reach this step. A signed-out
-          # row has no such secrets, so both are empty.
-          WALK_EMAIL: ${{ secrets[format('WALK_{0}_EMAIL', matrix.person)] }}
-          WALK_PASSWORD: ${{ secrets[format('WALK_{0}_PASSWORD', matrix.person)] }}
+          # row has no such secrets, so both are empty. Each secret is named
+          # in full: one read by a computed name would send the runner every
+          # secret the repository has.
+          WALK_EMAIL: ${{ matrix.person == 'BARN_MANAGER' && secrets.WALK_BARN_MANAGER_EMAIL || matrix.person == 'GROOM' && secrets.WALK_GROOM_EMAIL || '' }}
+          WALK_PASSWORD: ${{ matrix.person == 'BARN_MANAGER' && secrets.WALK_BARN_MANAGER_PASSWORD || matrix.person == 'GROOM' && secrets.WALK_GROOM_PASSWORD || '' }}
         run: npx playwright test --config playwright.config.js "rows/${WALK_RUN}.spec.js"
       - name: Seal the screenshots
         if: always()
