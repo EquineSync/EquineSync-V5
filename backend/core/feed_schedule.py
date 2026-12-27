@@ -127,6 +127,7 @@ def task_template_doc(*, horse: Dict[str, Any], feed_template: Dict[str, Any], b
                       actor_id: Optional[str], dtstart: str) -> Dict[str, Any]:
     """The engine template a meal becomes for one horse: daily, at the meal's
     time, linked to the horse, carrying the ration so the task reads it."""
+    feed_template = carried_meal(feed_template)   # a horse switched on while Add Amount saves takes its amount
     stamp = iso(now_utc())
     return {
         "id": new_id(),
@@ -339,9 +340,17 @@ def _type_of(field: str) -> str:
     return field.replace("_lbs", "_type")
 
 
-def _lacks(fields) -> Dict[str, Any]:
-    """Feedings that name the feed but have no amount of their own for it: what a save that stopped left behind."""
-    return {"$or": [{"$and": [{f"payload.{_type_of(f)}": {"$nin": [None, ""]}},
+def carried_meal(meal: Dict[str, Any]) -> Dict[str, Any]:
+    """The meal as a horse switched on to it takes it: an amount a save is carrying counts, since it is the only
+    amount that may be added to this meal until that save finishes (FF-05-R002-A2)."""
+    pending = meal.get(AMOUNT_FILL) or {}
+    carried = {f: v for f, v in pending.items() if meal.get(_type_of(f)) and set_amount(meal.get(f)) is None}
+    return {**meal, **carried} if carried else meal
+
+
+def _lacks(payload: Dict[str, Any], fields) -> Dict[str, Any]:
+    """Feedings that name this template's feed but have no amount of their own for it."""
+    return {"$or": [{"$and": [{f"payload.{_type_of(f)}": payload[_type_of(f)]},
                               {"$or": [{f"payload.{f}": None}, {f"payload.{f}": {"$lte": 0}}]}]} for f in fields]}
 
 
@@ -350,17 +359,16 @@ async def add_meal_amounts(db, engine, *, user: Dict[str, Any], barn_id: str, fe
     """FF-05-R002-A2: a barn manager adds an amount a setup meal was saved without (card Q29 A8 to A11).
 
     Only a named feed whose amount is not set takes one; a set amount is never changed here. The amount reaches every
-    horse's feed template of this meal that names the feed, active or not, unless that template has its own amount; an
-    active one re-makes its feedings not yet due, as a template edit does, and a feeding moved on its own takes the
-    amount in place, so it shows from the next feeding (A10). A meal a care instruction manages is refused before
-    anything is written (A11). The meal is marked first with the amounts this save carries, and takes them last, so
+    horse's feed template of this meal that names the same feed, active or not, unless that template has its own
+    amount; each feeding of an active one that is not yet due and has no amount of its own takes it where it is, so it
+    shows from the next feeding (A10) and a person's change to a feeding is kept. A horse switched on to the meal while
+    the save runs takes the amount it carries. A meal a care instruction manages is refused before anything is
+    written (A11). The meal is marked first with the amounts this save carries, and takes them last, so
     saving the same amount again finishes a save that stopped part way, and changes nothing once it has finished.
     `progress` counts what was written, for the audit row of a save that stops."""
-    from core import care_recurrence, care_task_reassignment
     from core.onboarding_commands import FieldConflict
     progress = progress if progress is not None else {}
-    progress.update({"claimed": False, "meal_updated": False, "task_templates_updated": 0, "rematerialized": 0,
-                     "moved_feedings_filled": 0})
+    progress.update({"claimed": False, "meal_updated": False, "task_templates_updated": 0, "feedings_filled": 0})
     scope = {"barn_id": barn_id, "id": feed_template_id}
     meal = await db.feed_templates.find_one(scope, {"_id": 0})
     if not meal:
@@ -393,62 +401,16 @@ async def add_meal_amounts(db, engine, *, user: Dict[str, Any], barn_id: str, fe
         if written.matched_count != 1:
             raise FieldConflict()
         progress["claimed"] = True
-    zone = None
-    rows = await db.task_templates.find(
-        {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "category": "feed", "feed_template_id": feed_template_id},
-        {"_id": 0}).to_list(None)
-    for row in rows:
-        if _care_marked(row):
-            continue
-        key = {"id": row["id"], "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id}
-        payload = dict(row.get("payload_defaults") or {})
-        # A template with its own amount keeps it; one that no longer names the feed (a horse taken off it) gets none.
-        filled = {f: v for f, v in amounts.items() if payload.get(_type_of(f)) and set_amount(payload.get(f)) is None}
-        current = row
-        if filled:
-            after = {**payload, **filled}
-            changes: Dict[str, Any] = {"payload_defaults": after, "updated_at": iso(now_utc())}
-            if row.get("description") in {ration_text(payload) or None, _text_before_27_dec(payload) or None}:
-                changes["description"] = ration_text(after) or None   # a description a person wrote is kept
-            op: Dict[str, Any] = {"$set": changes}
-            if care_recurrence.enabled():
-                op["$inc"] = {"revision": 1}    # FF-21-R002: each edit is a new revision, as update_template
-            written = await db.task_templates.update_one(
-                {**key, "payload_defaults": row.get("payload_defaults"), "description": row.get("description"),
-                 "care_instruction_binding_id": {"$exists": False}}, op)
-            if written.matched_count != 1:
-                raise FieldConflict()           # changed since it was read: saving again finishes the rest
-            progress["task_templates_updated"] += 1
-            current = await db.task_templates.find_one(key, {"_id": 0})
-        if not current.get("active"):
-            continue                            # no feedings to re-make; switching it on makes them with the amount
-        tpl_payload = current.get("payload_defaults") or {}
-        carried = [f for f in amounts if tpl_payload.get(_type_of(f)) and set_amount(tpl_payload.get(f)) is not None]
-        if not carried:
-            continue
-        future = {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": row["id"],
-                  "status": "scheduled", "scheduled_at": {"$gt": iso(now_utc())}}
-        replaced = {**future, **care_recurrence.replaceable_filter()}
-        # A feeding a person changed keeps its change: only one with no amount of its own is taken as left over.
-        left = None if filled else await db.tasks.find_one({**replaced, **_lacks(carried)}, {"_id": 0, "id": 1})
-        if filled or left:
-            if zone is None:
-                zone = await barn_zone(db, barn_id)
-            # FF-21-R003, as a template edit: a reassigned feeding is re-made with the amount and keeps its person.
-            progress["rematerialized"] += await care_task_reassignment.replace_occurrences(
-                db, engine, old_template=row, template=current, replaced=replaced, tz=zone, user=user)
-        # A feeding moved on its own is never re-made (replaceable_filter): it takes the amount where it is.
-        moved = await db.tasks.find({**future, care_recurrence.EXCEPTION_FIELD: True, **_lacks(carried)},
-                                    {"_id": 0}).to_list(None)
-        for task in moved:
-            own = dict(task.get("payload") or {})
-            add = {f: tpl_payload[f] for f in carried if own.get(_type_of(f)) and set_amount(own.get(f)) is None}
-            if add:   # written only while it is still as read: one changed or done meanwhile keeps that
-                written = await db.tasks.update_one(
-                    {"id": task["id"], "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "status": "scheduled",
-                     "payload": task.get("payload")},
-                    {"$set": {"payload": {**own, **add}, "updated_at": iso(now_utc())}})
-                progress["moved_feedings_filled"] += written.matched_count
+    seen: set = set()
+    for _ in range(3):   # read again for a horse switched on meanwhile, until a reading finds none
+        rows = [r for r in await db.task_templates.find(
+            {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "category": "feed",
+             "feed_template_id": feed_template_id}, {"_id": 0}).to_list(None) if r["id"] not in seen]
+        if not rows:
+            break
+        for row in rows:
+            seen.add(row["id"])
+            await _fill_horse(db, row, meal=meal, amounts=amounts, barn_id=barn_id, progress=progress)
     if claim:
         # Last, the meal takes its amounts and the mark is cleared of them (another save's amounts stay marked).
         rest = {f: v for f, v in carrying.items() if f not in claim}
@@ -463,7 +425,65 @@ async def add_meal_amounts(db, engine, *, user: Dict[str, Any], barn_id: str, fe
         progress["meal_updated"] = True
     meal = await db.feed_templates.find_one(scope, {"_id": 0}) or meal
     return {"id": feed_template_id, "feed_template": meal, "task_templates_updated": progress["task_templates_updated"],
-            "rematerialized": progress["rematerialized"], "moved_feedings_filled": progress["moved_feedings_filled"]}
+            "feedings_filled": progress["feedings_filled"]}
+
+
+async def _fill_horse(db, row: Dict[str, Any], *, meal: Dict[str, Any], amounts: Dict[str, float], barn_id: str,
+                      progress: Dict[str, Any]) -> None:
+    """One horse's template of the meal, and its feedings not yet due, take the amounts they lack."""
+    from core import care_recurrence
+    from core.onboarding_commands import FieldConflict
+    if _care_marked(row):
+        return
+    key = {"id": row["id"], "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id}
+    payload = dict(row.get("payload_defaults") or {})
+    # A template with its own amount keeps it; one that names another feed, or none (a horse taken off it), gets none.
+    filled = {f: v for f, v in amounts.items()
+              if payload.get(_type_of(f)) == meal.get(_type_of(f)) and set_amount(payload.get(f)) is None}
+    current = row
+    if filled:
+        after = {**payload, **filled}
+        changes: Dict[str, Any] = {"payload_defaults": after, "updated_at": iso(now_utc())}
+        if row.get("description") in {ration_text(payload) or None, _text_before_27_dec(payload) or None}:
+            changes["description"] = ration_text(after) or None   # a description a person wrote is kept
+        op: Dict[str, Any] = {"$set": changes}
+        if care_recurrence.enabled():
+            op["$inc"] = {"revision": 1}    # FF-21-R002: each edit is a new revision, as update_template
+        written = await db.task_templates.update_one(
+            {**key, "payload_defaults": row.get("payload_defaults"), "description": row.get("description"),
+             "care_instruction_binding_id": {"$exists": False}}, op)
+        if written.matched_count != 1:
+            raise FieldConflict()           # changed since it was read: saving again finishes the rest
+        progress["task_templates_updated"] += 1
+        current = await db.task_templates.find_one(key, {"_id": 0})
+    if not current.get("active"):
+        return                              # switched off: no feedings; switching it on makes them with the amount
+    tpl = current.get("payload_defaults") or {}
+    carried = [f for f in amounts if tpl.get(_type_of(f)) and set_amount(tpl.get(f)) is not None]
+    if not carried:
+        return
+    # Each feeding not yet due that names this feed and has no amount takes it where it is, moved or not, and keeps
+    # its person and anything else a person changed. A feeding with its own amount, or already due, keeps what it has.
+    feedings = await db.tasks.find(
+        {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": row["id"], "status": "scheduled",
+         "scheduled_at": {"$gt": iso(now_utc())}, **_lacks(tpl, carried)}, {"_id": 0}).to_list(None)
+    for task in feedings:
+        own = dict(task.get("payload") or {})
+        add = {f: tpl[f] for f in carried
+               if own.get(_type_of(f)) == tpl.get(_type_of(f)) and set_amount(own.get(f)) is None}
+        if not add:
+            continue
+        changes = {"payload": {**own, **add}, "updated_at": iso(now_utc())}
+        if care_recurrence.enabled():
+            changes[care_recurrence.REVISION_FIELD] = int(current.get("revision") or 0)   # as a re-made one would
+        # Written only while it is still as read (a move keeps what it is, so a moved one still takes it). One changed
+        # or done meanwhile stops the save, and saving again fills only what still has no amount.
+        written = await db.tasks.update_one(
+            {"id": task["id"], "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "status": "scheduled",
+             "payload": task.get("payload")}, {"$set": changes})
+        if written.matched_count != 1:
+            raise FieldConflict()
+        progress["feedings_filled"] += 1
 
 
 async def retire_meal(db, *, barn_id: str, feed_template_id: str) -> int:

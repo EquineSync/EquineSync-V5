@@ -797,7 +797,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 await audit.record(action="feed_template.amount_added", user=user, request=request,
                                    resource_type="feed_template", resource_id=tid,
                                    outcome="success" if finished else "failed",
-                                   metadata={"fields": sorted(amounts), **progress, "finished": finished})
+                                   metadata={"fields": sorted(amounts), "amounts": dict(amounts), **progress,
+                                             "finished": finished})
         return {**result, "feed_template": clean(result["feed_template"])}
 
     # ---------- Inventory ----------

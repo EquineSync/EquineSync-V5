@@ -16,6 +16,7 @@ jest.mock("./FormPrimitives", () => ({ Field: ({ label, value, onChange, testid,
 
 const SAVED = "Amount saved. It shows on this meal's feed tasks from the next feeding.";
 const A11 = "A care instruction manages this meal for at least one horse, so its amount is changed there.";
+const STALE = "The setup source changed while saving.";
 const MISSING_BOTH = { id: "f1", meal: "morning", hay_type: "Timothy", hay_lbs: null, grain_type: "sweet feed", grain_lbs: 0 };
 const form = () => within(screen.getByTestId("feed_templates-amount-form-f1"));
 const change = (id, value) => fireEvent.change(screen.getByTestId(id), { target: { value } });
@@ -23,7 +24,7 @@ let rows;
 beforeEach(() => {
   const recovery = { status: "account", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) };
   useProtectedDraft.mockImplementation(() => recovery);
-  api.get.mockReset(); api.post.mockReset(); api.put.mockReset(); api.delete.mockReset(); toast.success.mockReset();
+  api.get.mockReset(); api.post.mockReset(); api.put.mockReset(); api.delete.mockReset(); toast.success.mockReset(); toast.error.mockReset();
   rows = [];
   api.get.mockImplementation(path => Promise.resolve({ data: path === "/feed-templates" ? rows : [] }));
 });
@@ -170,4 +171,51 @@ test("the form takes focus on its first field, names its meal, and Cancel gives 
   await waitFor(() => expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveFocus());
   fireEvent.click(screen.getByTestId("feed_templates-cancel-amount"));
   await waitFor(() => expect(screen.getByTestId("feed_templates-add-amount-f1")).toHaveFocus());
+});
+
+test("a meal given an amount by someone else meanwhile closes the form, says why, and shows the meal as it is", async () => {
+  rows = [{ ...MISSING_BOTH, grain_lbs: 3 }];
+  api.put.mockImplementation(() => {
+    rows = [{ ...MISSING_BOTH, hay_lbs: 4, grain_lbs: 3 }];   // set by someone else while this was saving
+    return Promise.reject({ response: { status: 409, data: { detail: STALE } } });
+  });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  change("feed_templates-amount-hay_lbs", "5");
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(STALE));
+  expect(await screen.findByText("morning · 4 lb Timothy · 3 lb sweet feed")).toBeInTheDocument();
+  expect(screen.queryByTestId("feed_templates-amount-form-f1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("feed_templates-add-amount-f1")).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("feed_templates-remove-f1")).toHaveFocus());
+  expect(toast.success).not.toHaveBeenCalled();
+});
+
+test("a meal that still needs its amount after a refusal keeps the form, its words and the list as it is now", async () => {
+  rows = [MISSING_BOTH];
+  api.put.mockImplementation(() => {
+    rows = [{ ...MISSING_BOTH, grain_lbs: 3 }];   // someone else set the grain meanwhile; the hay is still not set
+    return Promise.reject({ response: { status: 409, data: { detail: STALE } } });
+  });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  change("feed_templates-amount-hay_lbs", "5");
+  change("feed_templates-amount-grain_lbs", "2");
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(STALE);
+  expect(await screen.findByText("morning · Timothy, amount not set · 3 lb sweet feed")).toBeInTheDocument();
+  expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveValue("5");
+  expect(screen.queryByTestId("feed_templates-amount-grain_lbs")).not.toBeInTheDocument();   // set now, so not asked
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+test("after a save, focus moves to the row's next control, since Add Amount has gone", async () => {
+  rows = [{ ...MISSING_BOTH, grain_lbs: 3 }];
+  api.put.mockImplementation(() => { rows = [{ ...MISSING_BOTH, hay_lbs: 5, grain_lbs: 3 }]; return Promise.resolve({ data: { id: "f1" } }); });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
+  change("feed_templates-amount-hay_lbs", "5");
+  fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
+  await waitFor(() => expect(screen.getByTestId("feed_templates-remove-f1")).toHaveFocus());
+  expect(screen.queryByTestId("feed_templates-add-amount-f1")).not.toBeInTheDocument();
 });

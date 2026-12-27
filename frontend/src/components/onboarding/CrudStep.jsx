@@ -120,17 +120,19 @@ const CrudStep = ({ kind, onAnyChange }) => {
   const { capture, requestConfig } = editor;
   const load = useCallback(async () => {
     const current = capture();
-    try { const r = await api.get(cfg.endpoint, requestConfig); if (current()) { setItems(r.data); setLoaded(true); } }
-    catch { if (current()) { setLoaded(false); editor.setError("The current list could not be loaded."); } }
+    try { const r = await api.get(cfg.endpoint, requestConfig); if (current()) { setItems(r.data); setLoaded(true); } return r.data; }
+    catch { if (current()) { setLoaded(false); editor.setError("The current list could not be loaded."); } return null; }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cfg.endpoint, capture, requestConfig]);
   loadRef.current = load;
   useEffect(() => { load(); }, [load]);
-  // Opening the amount form moves focus to its first field; Cancel gives it back to the row's Add Amount.
+  // Opening the amount form moves focus to its first field; closing it gives focus back to the row's Add Amount, or to
+  // the row's next control once its amount is saved and Add Amount has gone.
   useEffect(() => {
     if (amountFor) { amountFormRef.current?.querySelector("input")?.focus(); return; }
     const back = amountReturn.current; amountReturn.current = null;
-    if (back) document.querySelector(`[data-testid="${back}"]`)?.focus();
+    const to = back?.map(id => document.querySelector(`[data-testid="${id}"]`)).find(Boolean);
+    to?.focus();
   }, [amountFor]);
   const updateForm = (k, v) => { setForm(current => ({ ...current, [k]: v })); onAnyChange?.(); };
   const submit = async (e) => {
@@ -164,7 +166,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
     setAmountFor(it.id); setAmountError("");
     setAmountForm(Object.fromEntries(cfg.amounts(it).filter(([key]) => carried[key] != null).map(([key]) => [key, String(carried[key])])));
   };
-  const closeAmount = (it) => { amountReturn.current = `${kind}-add-amount-${it.id}`; setAmountFor(null); };
+  const closeAmount = (it) => { amountReturn.current = [`${kind}-add-amount-${it.id}`, `${kind}-remove-${it.id}`]; setAmountFor(null); };
   const amountReady = (it) => cfg.amounts(it).some(([key]) => String(amountForm[key] ?? "").trim());
   const saveAmount = async (e, it) => {
     e.preventDefault();
@@ -183,10 +185,17 @@ const CrudStep = ({ kind, onAnyChange }) => {
     try {
       await api.put(`${cfg.endpoint}/${it.id}/amounts`, payload, requestConfig);
       if (!current()) return;
-      setAmountFor(null); setAmountForm({}); toast.success(AMOUNT_SAVED);
+      toast.success(AMOUNT_SAVED);
       await load();
+      if (current()) { setAmountForm({}); closeAmount(it); }
     } catch (failure) {   // saving the same amount again is safe: it finishes a save that stopped part way
-      if (current()) setAmountError(amountFailure(failure));
+      if (!current()) return;
+      const message = amountFailure(failure);
+      setAmountError(message);
+      if (failure?.response?.status === 409) {   // the meal changed: the list shows it as it is now
+        const now = (await load())?.find?.(row => row.id === it.id);
+        if (current() && !(now && cfg.amounts(now).length)) { closeAmount(it); toast.error(message); }
+      }
     } finally { if (current()) { amountGate.current = false; setAmountBusy(false); } }
   };
   if (kind === "schedules") return <p>Recurring schedule setup is not available in this release.</p>;
