@@ -69,6 +69,10 @@ SECTION_CAPABILITIES: Dict[str, List[str]] = {
     # usability view is readable by every platform role.
     "assist":        ["super_admin", "platform_admin", "support_admin"],
     "features":      ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
+    # FF-01-R008 clause 3: the Monitoring Proof page, home of the SMS and push proofs. The same two roles as the
+    # cards' screen gate. The page reads nothing from the server; the guards are the two proof routes in
+    # notifications.py (SMS: these two roles plus step-up; push: these two, or a barn's admin or manager).
+    "monitoring_proof": ["super_admin", "platform_admin"],
 }
 
 

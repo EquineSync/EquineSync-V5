@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { NavLink, Link, useLocation } from "react-router-dom";
-import { ShieldAlert, Activity, ArrowLeftRight, BadgeCheck, BarChart3, Bell, Building2, CreditCard, Heart, KeyRound, LayoutDashboard, LifeBuoy, Menu, Plug, Receipt, ScrollText, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
+import { ShieldAlert, Activity, ArrowLeftRight, BadgeCheck, BarChart3, Bell, Building2, CreditCard, Heart, KeyRound, LayoutDashboard, LifeBuoy, Menu, Plug, Radio, Receipt, ScrollText, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
 import { canSeeAdminSection, getPlatformRole } from "../../lib/permissions";
 import { activeBarn, api } from "../../lib/api";
 
@@ -38,6 +38,8 @@ const NAV = [
   // FD-2026-09-09-31 — assist any account; feature usability insight.
   { key: "assist",        label: "Assist",        path: "/admin/portal/assist",        Icon: Search },
   { key: "features",      label: "Features",      path: "/admin/portal/features",      Icon: Activity },
+  // FF-01-R008 clause 3: the Sentry, SMS and push proofs, under the portal's own header.
+  { key: "monitoring_proof", label: "Monitoring Proof", path: "/admin/portal/monitoring-proof", Icon: Radio },
 ];
 
 const ROLE_LABEL = {

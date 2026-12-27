@@ -412,6 +412,27 @@ def test_sms_proof_send_and_drain_are_refused_to_a_barn_admin():
         assert client.post("/api/notifications/drain").status_code == 403
 
 
+
+def test_sms_proof_send_is_refused_to_a_support_admin_before_anything_is_sent(monkeypatch):
+    """FF-01-R008 clause 3: the proof cards moved to the Admin Portal, whose sidebar hides the page from the other
+    platform roles. The route is the guard: a support admin, with or without a barn role that sends barn texts, is
+    refused with live SMS on, and nothing is sent or recorded."""
+    _enable_live_sms(monkeypatch)
+    for barn_role in ("horse_owner", "admin"):
+        client, db = _client({"id": "support-1", "role": barn_role, "platform_role": "support_admin",
+                              "_privileged_session": proven_verdict(), "barn_id": "barn-1"})
+        assert client.post("/api/notifications/sms/proof-send", json={"phone_number": "+18166019036"}).status_code == 403
+        assert _FakeTwilioClient.sent == [] and db.sms_delivery_events.rows == []
+
+
+def test_the_portal_section_for_the_proofs_is_exactly_the_sms_proofs_two_roles():
+    # FF-01-R008 clause 3: the Admin Portal's Monitoring Proof section is shown to the roles the SMS proof route lets
+    # send. The route's own check is the guard; this keeps the section from widening past it.
+    from routes.admin_portal._helpers import SECTION_CAPABILITIES
+
+    assert SECTION_CAPABILITIES["monitoring_proof"] == ["super_admin", "platform_admin"]
+
+
 def test_sms_config_accepts_twilio_api_key_credentials(monkeypatch):
     monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC123")
     monkeypatch.setenv("TWILIO_MESSAGING_SERVICE_SID", "MG123")
