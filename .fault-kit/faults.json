@@ -1,0 +1,118 @@
+{
+ "head": "4d0610ea2b575462da996d1b998ad69a6c9191e7",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/provider_messaging.py",
+   "old": "            raise HTTPException(status_code=422, detail=dict(BLOCKED_PROVIDER)) from None\n",
+   "new": "            raise HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT)) from None\n",
+   "test": "blocked_farrier",
+   "expect": "caught",
+   "what": "control: a real fault (every provider reads the plain words)"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/core/provider_messaging.py",
+   "old": "        provider = doc.get(\"provider_message\") or is_provider_user(user)\n",
+   "new": "        provider = doc.get(\"provider_message\") or is_provider_user(user)  # unchanged\n",
+   "test": "blocked_farrier",
+   "expect": "passed",
+   "what": "control: a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/provider_messaging.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string as _unused_string  # noqa: F401\n",
+   "test": "blocked_farrier",
+   "expect": "passed",
+   "what": "control: an import that exists"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/provider_messaging.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_g141_no_such_module  # noqa: F401\n",
+   "test": "blocked_farrier",
+   "expect": "not run",
+   "what": "control: an import that does not exist, below the __future__ line"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/core/provider_messaging.py",
+   "old": "RECIPIENT_ROLES = {\"admin\", \"barn_manager\"}\n",
+   "new": "RECIPIENT_ROLES = {\"admin\", \"barn_manager\"}\n)\n",
+   "test": "blocked_farrier",
+   "expect": "not run",
+   "what": "control: a syntax break at module level, in a module the test imports"
+  }
+ ],
+ "faults": [
+  {
+   "id": "P1",
+   "file": "backend/core/provider_messaging.py",
+   "old": "        provider = doc.get(\"provider_message\") or is_provider_user(user)\n",
+   "new": "        provider = doc.get(\"provider_message\")\n",
+   "test": "blocked_farrier",
+   "what": "the role clause dropped: a provider on POST /api/messages reads the plain words"
+  },
+  {
+   "id": "P2",
+   "file": "backend/core/provider_messaging.py",
+   "old": "        provider = doc.get(\"provider_message\") or is_provider_user(user)\n",
+   "new": "        provider = True\n",
+   "test": "blocked_groom",
+   "what": "the swap widened past provider roles: a blocked groom reads the provider sentence"
+  },
+  {
+   "id": "P3",
+   "file": "backend/core/provider_messaging.py",
+   "old": "    from core.tenancy import resolve_barn_id\n    try:\n",
+   "new": "    from core.tenancy import resolve_barn_id\n    if is_provider_user(user):\n        raise HTTPException(status_code=422, detail=dict(BLOCKED_PROVIDER))\n    try:\n",
+   "test": "unblocked_farrier",
+   "what": "a provider's general send refused outright, blocked or not"
+  },
+  {
+   "id": "P4",
+   "file": "backend/core/provider_messaging.py",
+   "old": "        provider = doc.get(\"provider_message\") or is_provider_user(user)\n",
+   "new": "        provider = doc.get(\"provider_message\") and is_provider_user(user)\n",
+   "test": "blocked_farrier",
+   "what": "both needed (and for or): POST /api/messages never marks provider_message"
+  },
+  {
+   "id": "P5",
+   "file": "backend/core/provider_messaging.py",
+   "old": "        provider = doc.get(\"provider_message\") or is_provider_user(user)\n",
+   "new": "        provider = doc.get(\"provider_message\") or not is_provider_user(user)\n",
+   "test": "blocked_groom",
+   "what": "the role read inverted: a blocked groom reads the provider sentence"
+  }
+ ],
+ "tests": {
+  "blocked_farrier": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_general_send_block_words.py",
+   "name": "test_a_blocked_farriers_send_on_messages_is_told_the_barns_managers_can_still_be_written_to"
+  },
+  "unblocked_farrier": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_general_send_block_words.py",
+   "name": "test_an_unblocked_farriers_send_on_messages_still_goes"
+  },
+  "blocked_groom": {
+   "runner": "pytest",
+   "file": "backend/tests/test_provider_general_send_block_words.py",
+   "name": "test_a_blocked_groom_on_messages_keeps_the_plain_words"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_provider_general_send_block_words.py",
+  "backend/tests/test_minor_messaging_rules.py",
+  "backend/tests/test_ff28_r008_block_writers.py",
+  "backend/tests/test_ff28_r008_contact_blocks.py",
+  "backend/tests/test_provider_messages_owner_inbox.py",
+  "backend/tests/test_message_correction_records.py"
+ ]
+}
