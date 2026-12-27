@@ -22,7 +22,7 @@ from routes.care_task_corrections import build_router as build_corrections_route
 from task_engine import CompleteBody, TaskEngine, build_router as build_task_router
 
 from .test_care_task_outcomes import claim_index  # noqa: F401  (autouse: the fake enforces the claim index)
-from .test_community_help import ADMIN, GROOM, MANAGER, TRAINER, _capture_audit, _seeded_db, _user
+from .test_community_help import ADMIN, GROOM, MANAGER, TRAINER, _capture_audit, _seeded_db, _task, _user
 
 GROOM_2 = _user("groom-2", "groom")
 BARN_OWNER = _user("barn-owner-1", "barn_owner")
@@ -207,6 +207,25 @@ def test_a_partial_vet_visit_has_no_vet_record_while_its_task_is_open_so_is_corr
     assert db.vet_records.rows == []
     assert _board(db, MANAGER, "task-vet")["status"] == outcomes.OPEN_STATUS
     assert _vet_line(db, MANAGER, cid) == NOWHERE
+
+
+def test_an_open_partial_beside_a_vet_record_on_the_same_horse_is_still_corrected_nowhere(honest, monkeypatch):
+    # One read holds two vet visits for Bella: one recorded done, so the engine wrote its vet record, and one left open
+    # as a partial, with no vet record yet. Read as barn management, whom the clinical rule lets correct Bella's vet
+    # records, the open one must not borrow the other's horse and send them to the Health tab for a record that does
+    # not exist (Care and Safety review, 27 Dec 2026, on planted fault V11).
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    db = _db()
+    db.seed("tasks", [_task("task-vet-2", "vet", ["horse-2"])])
+    _record(db, "task-vet", "vet-000001", "partial", reason="Half done")
+    done = _record(db, "task-vet-2", "vet-000002", "done")
+    assert [(r["linked_completion_id"], r["horse_id"]) for r in db.vet_records.rows] == [(done, "horse-2")]
+    day = next(t for t in db.tasks.rows if t["id"] == "task-vet")["scheduled_at"]
+    r = _client(db, MANAGER).get("/api/tasks/today", params={"date": day})
+    assert r.status_code == 200, r.text[:300]
+    read = {t["id"]: t for group in r.json()["groups"].values() for t in group}
+    lines = {tid: read[tid][outcomes.RECORDED_BLOCK]["corrected_where"] for tid in ("task-vet", "task-vet-2")}
+    assert lines == {"task-vet": NOWHERE[0], "task-vet-2": HEALTH_TAB[0]}
 
 
 def test_the_horses_own_trainer_is_named_the_health_tab(honest, monkeypatch):
