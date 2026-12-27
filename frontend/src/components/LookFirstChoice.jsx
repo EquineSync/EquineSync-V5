@@ -61,8 +61,8 @@ export default function LookFirstChoice({ onTry }) {
       <DialogPortal>
         <DialogOverlay className="bg-black/30" />
         <DialogPrimitive.Content data-testid="look-first-choice" onInteractOutside={(event) => event.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-2xl max-h-[90dvh] overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-equine-hairline bg-white p-6 shadow-lg">
-          <DialogTitle className="font-display text-2xl font-normal tracking-normal leading-snug text-equine-ivory">Choose Your Colors</DialogTitle>
+          className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-2xl max-h-[90dvh] overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-equine-hairline bg-equine-surface p-6 shadow-lg">
+          <DialogTitle className="font-display text-2xl font-normal tracking-normal leading-snug text-equine-ink">Choose Your Colors</DialogTitle>
           <DialogDescription className="text-[15px] text-equine-inkMuted mt-2">
             Pick the look you like best for your app. You can change it any time in Settings.
           </DialogDescription>
