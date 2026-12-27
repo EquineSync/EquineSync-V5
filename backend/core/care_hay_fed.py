@@ -131,9 +131,9 @@ def kept_back(rows: List[Mapping[str, Any]], saves: List[Mapping[str, Any]], put
               live: Mapping[str, str], day: str, on_day) -> tuple:
     """When each change was saved that a record kept from a feeding, of those not ``put_right`` since: ({id: those}, for
     each that is on the plan or stood down; {id: those}, for each a change had taken off it, since the ``day`` was given
-    by one of them, and each such change that found it there planned nothing that day). ``rows``: every feeding on that
-    day, or found there by one of ``saves``; ``live``: {id: the status its records give it}, of each with one that
-    stands."""
+    by one of them, and each such change that found it there planned nothing that day. Not one that found it off the plan
+    already: its record had kept nothing from that day). ``rows``: every feeding on that day, or found there by one of
+    ``saves``; ``live``: {id: the status its records give it}, of each with one that stands."""
     waited: Dict[str, set] = {}
     passed: Dict[str, set] = {}
     for row in rows:
@@ -179,13 +179,17 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                 its = by_version.get(row["instruction_version_id"])
                 if its and its["version"]["id"] != said["version_id"]:
                     # It has the hay of a change before this one, given here or when a day was put right: it opened as that
-                    # hay says. One that a person moved in between has the window of that move.
+                    # hay says. One on that change's own list that a person moved in between has the window of that move.
                     by, at = its["version"], its["held"].get(row["id"], said)["scheduled_at"]
                     if w1.utc(at) == w1.utc(said["scheduled_at"]):
                         row["window_start"] = change.terms(by, by["id"], by["plan_digest"], at)["window_start"]
                 if not said["recorded"]:
                     later.add(one)
                     row["status"] = "cancelled" if row.get("cancel_reason") in change.OURS else "scheduled"
+            elif one in acting and one not in waited or (
+                    not said and row.get("cancel_reason") in change.OURS and change.fed_nobody(row)):
+                later.add(one)   # not listed either, so no record stood on it then
+                row = {**row, "status": "cancelled" if row.get("cancel_reason") in change.OURS else "scheduled"}
             elif one not in acting and row.get("status") == "scheduled":
                 row = {**row, "status": "due"}   # where a person or that change itself put it: there it stays
             asked.append(row)
@@ -206,7 +210,9 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             one for one, when in found.items()
             if w1.stamp(w1.utc(when)) in out["hold"] and there[one].get("cancel_reason") in change.OURS]
         here = {one for one, r in there.items() if on_day(found[one]) or on_day(r["scheduled_at"])}   # by then, or by now
-        on += [one for one in back if one in here]
+        # One that was off the plan, and is on another day where a person moved it since, is no feeding of this one.
+        on += [one for one in back if one in here and (
+            on_day(there[one]["scheduled_at"]) or not (save["held"].get(there[one].get("id")) or {}).get("off"))]
         for when in filter(on_day, out["create"]):
             on.append(save["wanted"][when])
             there[on[-1]] = {"_id": on[-1], "scheduled_at": when, "status": "scheduled"}
