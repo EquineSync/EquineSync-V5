@@ -51,8 +51,8 @@ from fastapi import HTTPException
 from core import provider_features
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.minor_communication import resolve_minor_recipients
-from core.minor_safety import (AUTHORITY_SCOPE_MEDIA_RELEASE, WORKFLOW_MEDIA_RELEASE, _link_failure_reason,
-                               load_guardian_minor_authority_rows)
+from core.minor_safety import (AUTHORITY_SCOPE_MEDIA_RELEASE, WORKFLOW_MEDIA_RELEASE, _clean_scope_set,
+                               _link_failure_reason, load_guardian_minor_authority_rows)
 
 FEATURE = "testimonial_consents"
 COLLECTION = "testimonial_consents"
@@ -170,11 +170,30 @@ async def _live(db, subject_user_id: Any) -> Dict[str, Any]:
     eligible = {link.get("guardian_user_id") for link in links
                 if not _link_failure_reason(link, student=student, barn_id=barn_id, workflow=WORKFLOW_MEDIA_RELEASE,
                                             required_scope=AUTHORITY_SCOPE_MEDIA_RELEASE, as_of=now)}
+    # Who may see, decline or revoke it (the safe direction) is read from these links, not from the message list,
+    # which asks a guardian's link to stand for messages (G-153): a restriction for another scope leaves them here.
+    from core.account_memberships import without_terminated_principals
+    from core.safeguarding import guardian_notice_exceptions
+    stopping = [link.get("guardian_user_id") for link in links
+                if link.get("guardian_user_id") and _may_stop(link, student=student, barn_id=barn_id, as_of=now)]
+    withheld = await guardian_notice_exceptions(db, str(spid)) if spid else set()
+    any_guardians = [g for g in await without_terminated_principals(db, list(dict.fromkeys(stopping)))
+                     if g not in withheld and g != subject_user_id]
     return {"minor": True, "minor_status": item.get("minor_status"), "current": current,
             # who may authorize marketing use: media-release standing
             "guardians": [g for g in candidates if g in eligible and g != subject_user_id],
             # who may see, decline or revoke it (the safe direction): any current guardian
-            "any_guardians": [g for g in candidates if g != subject_user_id]}
+            "any_guardians": any_guardians}
+
+
+def _may_stop(link: Dict[str, Any], *, student: Dict[str, Any], barn_id: str, as_of: datetime) -> bool:
+    """A guardian link that lets its guardian see, decline or revoke a testimonial consent: proven to the barn,
+    active, not expired, suspended or disputed, not restricted from the media-release workflow, and holding some
+    authority. Unlike authorizing, no MEDIA_RELEASE grant is asked, and a restricted scope does not refuse it."""
+    if _link_failure_reason(link, student=student, barn_id=barn_id, workflow=WORKFLOW_MEDIA_RELEASE,
+                            required_scope="", as_of=as_of):
+        return False
+    return bool(_clean_scope_set(link.get("authority_scopes")))
 
 
 def _missing(row: Dict[str, Any], live: Dict[str, Any]) -> List[str]:

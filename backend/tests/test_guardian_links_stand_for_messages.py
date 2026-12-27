@@ -11,6 +11,9 @@ The teen (teen-1, 13 to 17) has two guardians: aunt-1, whose link stands, and gr
 Two real writers: a trainer's POST /api/messages, and a farrier's send about a horse the teen owns, where the
 teen's guardians are offered in the teen's place. No database: test_minor_messaging_rules' in-memory harness,
 with C47 in effect.
+
+A stop action reads more widely: who may see, decline or revoke a testimonial consent comes from the guardian's
+media-release links, so a restriction for another scope leaves them able to take it down.
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ from core import guardian_lists
 from core import message_corrections as corrections
 from core import minor_communication as mc
 from core import provider_messaging as pm
+from core import testimonial_consents
 from test_minor_messaging_rules import _ACCOUNTS, TRAINER, _db, _messages_client
 
 FARRIER = {"id": "farrier-1", "role": "farrier", "barn_id": "barn-1", "full_name": "Fern", "account_status": "active"}
@@ -246,3 +250,27 @@ def test_an_adult_wards_kept_link_needs_no_communication_grant():
     (ward,) = asyncio.run(mc.resolve_adult_wards(db, barn_id="barn-1", user_ids=["grown-1"]))
     assert ward["guardian_user_ids"] == ["aunt-1"]
     assert _list_owner_status(db) == "grown-1"
+
+
+# ---- a stop action: who may revoke a testimonial consent
+
+REVOKES = {
+    "restricted_for_billing_only": ({"restricted_scopes": ["BILLING_PAYMENT"]}, "revoked"),
+    "restricted_for_messages": ({"restricted_scopes": ["COMMUNICATION"]}, "revoked"),
+    "expired": ({"expires_at": "2020-01-01T00:00:00+00:00"}, 404),
+    "restricted_for_the_media_release_scope": ({"restricted_scopes": ["MEDIA_RELEASE"]}, "revoked"),
+    "restricted_from_the_media_release_workflow": ({"restricted_workflows": ["media_release"]}, 404),
+    "no_authority_at_all": ({"authority_scopes": []}, 404),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REVOKES))
+def test_who_may_revoke_a_testimonial_consent_is_read_from_the_media_release_links(case):
+    change, expected = REVOKES[case]
+    db = _world(gran_link={**GRAN_LINK, **change})
+    db.testimonial_consents.rows.append({"id": "tc-1", "subject_user_id": "teen-1", "status": "active", "version": 1})
+    try:
+        answer = asyncio.run(testimonial_consents.revoke(db, dict(GRAN), "tc-1", reason=None))["status"]
+    except HTTPException as refused:
+        answer = refused.status_code
+    assert answer == expected, case
