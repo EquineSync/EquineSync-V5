@@ -68,8 +68,9 @@ beforeEach(() => {
   api.post.mockResolvedValue({ data: { id: "l1" } });
 });
 
-test("G-149 a manager is offered the barn's trainers, one who visits included, and no other staff", async () => {
-  await openForm("barn_manager");
+test.each(["barn_manager", "admin"])("G-149 %s is offered the barn's trainers, one who visits included, and no other staff", async (role) => {
+  await openForm(role);
+  expect(sheet().queryByLabelText("Trainer")).toBeInTheDocument();
   await waitFor(() => expect(within(trainerField()).getAllByRole("option").map((o) => o.textContent))
     .toEqual(["Choose…", "Choose a trainer", "Tess Trainer (trainer)", "Theo Trainer (trainer)", "Vera Visiting (trainer)"]));
 });
@@ -95,6 +96,22 @@ test("G-149 a trainer chosen and then taken back is not sent", async () => {
   await choose("Choose a trainer", "__none__");
   await book();
   expect(posted().trainer_id ?? null).toBeNull();
+});
+
+test("G-149 a manager can still book when the trainers can't be read", async () => {
+  const read = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url === "/trainer/directory" ? Promise.reject({ response: { status: 403 } }) : read(url)));
+  await openForm("barn_manager");
+  expect(within(trainerField()).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose…", "Choose a trainer"]);
+  expect(sheet().getByRole("alert")).toBeEmptyDOMElement();
+  await book();
+  expect(posted()).toMatchObject({ rider_id: "r1", trainer_id: null });
+});
+
+test("G-149 a barn owner, whom the trainer directory refuses, has no trainer field and never asks it", async () => {
+  await openForm("barn_owner");
+  expect(sheet().queryByLabelText("Trainer")).toBeNull();
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/trainer/directory");
 });
 
 test("G-149 a trainer booking their own lesson is not asked who teaches it", async () => {

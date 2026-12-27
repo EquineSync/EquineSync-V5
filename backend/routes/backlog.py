@@ -29,7 +29,7 @@ from core import health_module_fence as health_fence
 from core import module_reach
 from core import care_record_receipts
 from core import barn_scope, billing_access, facility_locations, invoice_aging, payroll_rules, tack_loans, turnout_plans
-from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
+from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary, session_answer
 from storage import build_key, get_provider, validate_upload
 
 
@@ -3725,6 +3725,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             # Shows and rides: allowlisted fields; no GPS track or location, no staff metadata.
             shows = [owner_show_summary(row) for row in shows]
             rides = [owner_ride_summary(row) for row in rides]
+        else:
+            ride_logs = [session_answer(row) for row in ride_logs]
         return {"plans": plans, "shows": shows, "rides": rides, "ride_logs": ride_logs}
 
     @router.get("/owner-portal/billing")

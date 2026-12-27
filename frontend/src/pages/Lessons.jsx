@@ -51,6 +51,7 @@ export default function Lessons() {
 function LessonsWorkspace() {
   const { user } = useAuth();
   const isTrainer = user?.role === "trainer";
+  const choosesTrainer = ["admin", "barn_manager"].includes(user?.role);  // books for a trainer; a trainer books their own
   const profileOffered = useRiderPracticeAvailable(canBrowseRiderDirectory(user));
   const reviewOn = useLessonReviewScreens();  // FF-15-R005/R006 screens, only while the API offers them
   // FF-38-R011 T1: one check per page; absent while AI_FEATURES leaves it off.
@@ -114,8 +115,8 @@ function LessonsWorkspace() {
     api.get("/horses",requestConfig).then(r=>{if(current())setHorses(r.data);}).catch(()=>{if(current())setHorses([]);});
     api.get("/staff-portal/staff-directory",requestConfig).then(r=>{if(current())setStaff(normalizeStaffDirectory(r.data));}).catch(()=>{if(current())setStaff([]);});
     // The trainers a booking accepts here, a visiting trainer included; the staff directory lists only home staff.
-    if(!isTrainer)api.get("/trainer/directory",requestConfig).then(r=>{if(current())setTrainers(normalizeStaffDirectory(r.data));}).catch(()=>{if(current())setTrainers([]);});
-  },[load,loadStops,capture,requestConfig,isTrainer]);
+    if(choosesTrainer)api.get("/trainer/directory",requestConfig).then(r=>{if(current())setTrainers(normalizeStaffDirectory(r.data));}).catch(()=>{if(current())setTrainers([]);});
+  },[load,loadStops,capture,requestConfig,choosesTrainer]);
 
   const stoppedSubjects = useMemo(() => new Set([...stops.map((st) => st.subject_id), ...stoppedByRecord(recordFlags.flags)]),
     [stops, recordFlags]);
@@ -131,22 +132,22 @@ function LessonsWorkspace() {
       key: "horse_id", label: "Horse", kind: "select", full: true,
       opts: [{ v: "__none__", l: "— TBD —" }, ...horses.map((h) => ({ v: h.id, l: h.name }))],
     },
-    // A trainer's own booking names them; anyone else chooses who teaches it, or leaves it open.
-    ...(isTrainer ? [] : [{
+    // A trainer's own booking names them; barn management chooses who teaches it, or leaves it open.
+    ...(!choosesTrainer ? [] : [{
       key: "trainer_id", label: "Trainer", kind: "select", full: true,
       opts: [{ v: "__none__", l: "Choose a trainer" }, ...staffOptions(trainers)],
     }]),
     { key: "start_time", label: "Start time", type: "datetime-local", required: true },
     { key: "duration_min", label: "Duration (min)", type: "number", placeholder: "Minutes" },
     { key: "focus", label: "Focus", full: true, placeholder: "Lesson focus" },
-  ], [riders, horses, trainers, isTrainer]);
+  ], [riders, horses, trainers, choosesTrainer]);
 
   const transform = (form) => ({
     ...form,
     start_time: form.start_time ? new Date(form.start_time).toISOString() : new Date().toISOString(),
     duration_min: form.duration_min ? Number(form.duration_min) : 60,
     horse_id: form.horse_id && form.horse_id !== "__none__" ? form.horse_id : null,
-    trainer_id: !isTrainer && form.trainer_id && form.trainer_id !== "__none__" ? form.trainer_id : null,
+    trainer_id: choosesTrainer && form.trainer_id && form.trainer_id !== "__none__" ? form.trainer_id : null,
   });
 
   // Soft scheduling-conflict awareness — never blocks, never alarms.

@@ -2,7 +2,7 @@
 
 The person who makes a record isn't always the one who teaches it. A trainer's own record names them, and a chosen
 trainer is named by id and name. With nobody chosen the record keeps no trainer's name, so no screen can show the person
-who booked it as the trainer; a lesson still keeps who made it (``created_by_user_id``).
+who booked it as the trainer; the record still keeps who made it (``created_by_user_id``).
 
 Real app and MongoDB (the lesson-request tests' fixture).
 """
@@ -47,6 +47,34 @@ def test_a_training_session_a_manager_logs_with_no_trainer_names_no_trainer(clie
     made = session(client, "manager_br")
     row = db.training.find_one({"id": made["id"]}, {"_id": 0})
     assert (named(made), named(row)) == ((None, "absent"), (None, "absent"))
+    assert row.get("created_by_user_id") == "manager_br"
+
+
+def test_no_answer_says_who_logged_a_session(client, db):  # noqa: F811
+    """Who logged it is stored for the barn's record only: every answer that gives staff a session leaves it out."""
+    db.horses.insert_one({"id": "h_swap", "barn_id": BARN, "name": "Swap", "status": "active"})
+    logged = session(client, "manager_br", trainer_id="trainer_br")
+
+    def step(name, **body):
+        return ok(client.post(f"/api/training/{logged['id']}/{name}", headers=h("manager_br"), json=body))
+
+    def read(path, rows, user):
+        return next(r for r in rows(ok(client.get(path, headers=h(user)))) if r["id"] == logged["id"])
+
+    answers = {
+        "logged": logged,
+        "shared": step("share", owner_visible=True),
+        "shared again": step("share", owner_visible=True),
+        "substituted": step("substitute", substitute_horse_id="h_swap", reason="Rest day"),
+        "manager's list": read("/api/training", lambda body: body, "manager_br"),
+        "trainer's list": read("/api/training", lambda body: body, "trainer_br"),
+        "operating center": read("/api/trainer/operating-center", lambda body: body["recent_training"], "trainer_br"),
+        "performance": read("/api/owner-portal/training-performance", lambda body: body["ride_logs"], "manager_br"),
+        "cancelled": step("cancel", reason="Weather"),
+    }
+    assert {name: row["id"] for name, row in answers.items()} == dict.fromkeys(answers, logged["id"])
+    assert [name for name, row in answers.items() if "created_by_user_id" in row] == []
+    assert db.training.find_one({"id": logged["id"]}).get("created_by_user_id") == "manager_br"
 
 
 def test_the_rider_reads_no_trainer_on_a_lesson_that_has_none(client, db):  # noqa: F811
