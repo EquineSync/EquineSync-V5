@@ -6,6 +6,7 @@ import {webcrypto} from "crypto";
 import {TextEncoder, TextDecoder} from "util";
 import {TaskCompletionProtection, UNSAVED_DAILY_CHECK} from "./taskCompletionProtection";
 import {importDraftKey} from "./protectedDraftJournal";
+import {TERMS_HOLD_REFUSAL} from "./termsHold";
 import { api } from "./api";
 Object.defineProperty(globalThis, "crypto", {value: webcrypto, configurable: true});
 globalThis.TextEncoder = TextEncoder;
@@ -216,11 +217,14 @@ test("medication_log is not taken as a new entry", () => {
 });
 
 // FF-39-R003: what a tab still running an app version from before encrypted checks records for one. It cannot open the
-// check, so it sends it without its route and records the server's 404.
-const olderTabRefusal = (id, order, status = 404) => {
+// check, so it sends it without its route and records the server's refusal. As that version writes a status, every field
+// of the latest one is carried forward, with the refusal on top.
+const olderTabRefusal = (id, order, status = 404, error = `The server returned HTTP ${status}.`) => {
   const prefix = wq.__queueStorageKeyForTests();
+  const latest = Object.values(store).map((raw) => JSON.parse(raw)).filter((row) => row.type === "event" && row.id === id)
+    .sort((a, b) => a.order - b.order).pop();
   store[`${prefix}older-${order}`] = JSON.stringify({ type: "event", id, eventId: `older-${order}`, order,
-    change: { state: "failed", error: `The server returned HTTP ${status}.`, errorStatus: status, attempts: 1 } });
+    change: { ...latest?.change, state: "failed", error, errorStatus: status, attempts: (latest?.change?.attempts || 0) + 1 } });
 };
 const lastOrder = () => Math.max(...Object.values(store).map((raw) => JSON.parse(raw).order || 0));
 const legacyCheck = (id) => {
@@ -270,7 +274,12 @@ test("an entry a newer app version stored encrypted, of a kind this version cann
   await flush(); await flush();
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith("/horse-ledger/horse-a/daily-checks", expect.anything(), expect.anything());
-  expect(wq.load().find((entry) => entry.id === "inc-1")).toMatchObject({ kind: "incident", state: "queued" });
+  const entry = wq.load().find((row) => row.id === "inc-1");
+  expect(entry).toMatchObject({ kind: "incident", state: "queued" });
+  // Nor is it offered for a retry here, so no status is recorded for it.
+  expect(wq.isRetryEligible(entry)).toBe(false);
+  wq.retryFailed();
+  await flush();
   const events = Object.values(store).map((raw) => JSON.parse(raw)).filter((row) => row.type === "event" && row.id === "inc-1");
   expect(events).toHaveLength(0);
 });
@@ -290,4 +299,19 @@ test("an amendment whose stored check id was changed cannot be opened, so it is 
   await flush(); await flush(); await flush();
   expect(api.patch).not.toHaveBeenCalled();
   expect(wq.load()[0]).toMatchObject({ id: "cw-2", keyRefused: true });
+});
+
+test("a check an older app version stored readable, refused by the Terms hold there, is sent once the person agrees", async () => {
+  legacyCheck("old-5");
+  olderTabRefusal("old-5", 2, 403, TERMS_HOLD_REFUSAL);
+  await wq.processQueue();
+  await flush();
+  expect(stored()).not.toContain("Left hind warm");
+  expect(api.post).not.toHaveBeenCalled();
+  expect(wq.isRetryEligible(wq.load()[0])).toBe(true);
+  api.post.mockResolvedValue({ data: { id: "dc-5" } });
+  wq.resumeAfterTermsHold();
+  await flush(); await flush(); await flush();
+  expect(api.post).toHaveBeenCalledWith("/horse-ledger/horse-a/daily-checks",
+    expect.objectContaining({ notes: "Left hind warm to touch" }), expect.anything());
 });

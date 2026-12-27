@@ -168,11 +168,12 @@ const COMMAND_FIELDS = ["id", "kind", "enqueuedAt", "method", "path", "body", "m
 // FF-39-R003: an app version from before encrypted daily checks cannot open one. It sends one without its route and
 // records the refusal, or an unanswered try, as the entry's status. So for an encrypted entry of a kind other than a
 // single task (which every version opens), a status counts only if it was recorded before the entry was sealed
-// (`sealedAfter`, when an older version's readable copy was sealed in place) or by a version that opened the entry
-// (`openedCopy`).
+// (`sealedAfter`, when an older version's readable copy was sealed in place) or by a version that can open the entry
+// (`openedCopy`). The mark is on the status record itself, beside its change: an older version carries every field of
+// the latest change into the status it writes, and writes nothing else.
 const OPENED_COPY = "openedCopy";
 const openedOnlyStatus = item => Boolean(item?.protectedBody) && !protectedTaskAction(item.kind);
-const countsFor = (item, row) => !openedOnlyStatus(item) || row.change?.[OPENED_COPY] === true
+const countsFor = (item, row) => !openedOnlyStatus(item) || row[OPENED_COPY] === true
   || (Number.isFinite(item.sealedAfter) && row.order <= item.sealedAfter);
 const commandSignature = (item) => {
   if (item.protectedBody && !item.body) return JSON.stringify(item.protectedBody);
@@ -207,7 +208,6 @@ export const load = (context = currentContext) => {
     // cannot change the 14-day check, the route or the content.
     const change = { ...(synced || held || events[events.length - 1])?.change };
     COMMAND_FIELDS.forEach((field) => { delete change[field]; });
-    delete change[OPENED_COPY];
     const result = { ...item, ...change };
     // Nor can anything stored confirm an aged outcome: the person's confirmation is in memory.
     const confirmed = context.confirmed.get(id) === (result.attempts || 0) + 1;
@@ -305,9 +305,9 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
     if (change.error && change.state !== "held" && !change.termsHold) change.error = change.errorStatus
       ? `The server returned HTTP ${change.errorStatus}.` : "Waiting for a connection.";
     if (change.result?.differences) change.result = {existing_id: change.result.existing_id};
-    if (openedOnlyStatus(item) && protectedKind(item.kind)) change[OPENED_COPY] = true;
   }
-  append({ type: "event", id: item.id, change }, context);
+  const opened = openedOnlyStatus(item) && protectedKind(item.kind) ? {[OPENED_COPY]: true} : {};
+  append({ type: "event", id: item.id, change, ...opened }, context);
   return true;
 };
 
@@ -642,7 +642,9 @@ export const getQueueSummary = () => {
 const refusedByAnOlderTermsHold = (item) =>
   item?.state === "failed" && item.errorStatus === AUTHORITY_DENIED && item.error === TERMS_HOLD_REFUSAL;
 
-export const isRetryEligible = (item) => Boolean(item) && !item.commandCopies && !item.tooOld && (
+// An entry a newer version stored encrypted, of a kind this one cannot open, is not this version's to send.
+export const isRetryEligible = (item) => Boolean(item) && !item.commandCopies && !item.tooOld
+  && !(item.protectedBody && !protectedKind(item.kind)) && (
   item.state === "queued"
   || refusedByAnOlderTermsHold(item)
   || (item.keyRefused && item.keyStatus !== AUTHORITY_DENIED && ["failed", "held"].includes(item.state))
