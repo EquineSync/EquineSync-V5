@@ -14,7 +14,7 @@ export const wallTime = value => value?.replace("T", " ") || "Not set";
 const available = answer => typeof answer?.available === "boolean" ? answer : null;
 
 const versionConflicts = new Set(["trip_changed", "duties_changed", "result_changed", "itinerary_changed",
-  "stabling_changed", "estimate_changed", "fee_terms_changed"]);
+  "stabling_changed", "estimate_changed", "fee_terms_changed", "limit_changed"]);
 const validationMessages = new Map([
   ["placing cannot be greater than class_size.", "The placing cannot be greater than the class size."],
   ["source.reference is required.", "Enter the source reference."],

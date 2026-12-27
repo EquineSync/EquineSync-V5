@@ -25,6 +25,15 @@ adult sees it, unless they choose to share it with the rider's own trainer
 core/barn_age_corrections.rider_trainer_ids kept to current trainers of the
 rider's barn), and only when the rider has one. Sharing is a disclosure only: it authorises no spending
 and sets no cap.
+
+The record's ``version`` moves only with the lines, so a family saving its
+limit never makes the trainer's open estimate stale (issue 1764). Each rider's
+limit has its own count in ``budget_versions.<rider_id>``, kept apart from the
+limit so that removing one doesn't start its count again, and a limit write
+sets that rider's limit alone. A record from before has no counts: each starts
+at 0. A limit saved before any lines makes a record at ``version`` 0. An older
+screen reads and sends one version only, so a family's read adds its own
+riders' counts to it (``family_version``).
 """
 from __future__ import annotations
 
@@ -171,6 +180,27 @@ async def adult_payer_riders(db, user, event_id: str) -> List[str]:
     return [rider_id for rider_id, standing in (await payer_standing(db, user, event_id)).items() if standing == PAYS]
 
 
+def family_version(record, rider_ids) -> int:
+    """The one version a family's read carries: the lines' version plus the counts of its own riders' limits. An older
+    screen sends it back with a limit, so its save is refused once the lines or one of those limits changed, and
+    another family's limit never moves it. Each part only goes up, so for the same riders an equal sum means nothing
+    changed."""
+    counts = record.get("budget_versions") or {}
+    return record["version"] + sum(counts.get(rider_id, 0) for rider_id in rider_ids)
+
+
+async def adult_riders(db, user, rider_ids) -> List[str]:
+    """Which of these riders are adults, by the band the money rule reads (training_event_guardians.band)."""
+    te = _te()
+    from core import training_event_guardians as guardians
+    out = []
+    for rider_id in rider_ids:
+        rider = await te._rider(db, user, rider_id)
+        if guardians.band(await guardians.student_for_rider(db, user, rider)) == guardians.MINOR_STATUS_ADULT:
+            out.append(rider_id)
+    return out
+
+
 async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
     from core import finance_features, training_shared_allocations as allocations
 
@@ -187,7 +217,7 @@ async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
     entries = roster[:ROSTER_LIMIT]
     estimates = party_estimates(record["items"], entries)
     # The figures depend on the inputs and on who is entered, so the estimate's
-    # own version covers both; ``version`` is the stored record's write version.
+    # own version covers both; ``version`` is the lines' write version (a family's read adds its own limits' counts).
     basis = estimate_version(record, entries)
     base = {"event_id": event["id"], "version": record["version"], "estimate_version": basis, "label": LABEL}
     if finance_features.enabled(finance_features.ESTIMATE_REVIEW):
@@ -199,8 +229,14 @@ async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
         return {**base, "items": record["items"], "parties": estimates, "shared_budgets": await shared_with_me(db, user, record)}
     mine = await adult_payer_riders(db, user, event["id"])
     budgets = record.get("budgets") or {}
-    return {**base, "parties": {rid: estimates[rid] for rid in mine if rid in estimates},
+    counts = record.get("budget_versions") or {}
+    return {**base, "version": family_version(record, mine), "parties": {rid: estimates[rid] for rid in mine if rid in estimates},
             "my_budgets": {rid: {k: budgets[rid].get(k) for k in ("max_cents", "share_with_trainer", "at")} for rid in mine if rid in budgets},
+            # What a limit write names as the version it read (issue 1764, item 3).
+            "limit_versions": {rid: counts.get(rid, 0) for rid in mine},
+            # A child's limit is shared by their event-signup guardians, and a minor's own login never sees it, so
+            # the screen can say so without "if" (issue 1764, item 4).
+            "adult_riders": await adult_riders(db, user, mine),
             "trainer_linked": await riders_with_a_trainer(db, user, mine)}
 
 
@@ -280,25 +316,35 @@ async def set_budget(db, user, event_id: str, body: Dict[str, Any]) -> Dict[str,
         raise HTTPException(422, "share_with_trainer must be true or false.")
 
     async def change(event, record):
-        if rider_id not in await adult_payer_riders(db, user, event["id"]):
-            raise HTTPException(404, "Rider not found")
-        budgets = dict(record.get("budgets") or {})
         if max_cents is None:
-            budgets.pop(rider_id, None)
-        else:
-            # A share already made stays until the family stops it; a new one needs a trainer to see it.
-            kept = (budgets.get(rider_id) or {}).get("share_with_trainer") is True
-            if share and not kept and not await riders_with_a_trainer(db, user, [rider_id]):
-                raise te._changed("no_rider_trainer", "This rider has no trainer at this barn yet, so the limit can't be shared.")
-            budgets[rider_id] = {"max_cents": max_cents, "share_with_trainer": share, "set_by_user_id": user.get("id"), "at": te._now()}
-        return {"budgets": budgets}
-    return await _step(db, user, event_id, body, f"budget:{rider_id}", change)
+            return None
+        # A share already made stays until the family stops it; a new one needs a trainer to see it.
+        kept = ((record.get("budgets") or {}).get(rider_id) or {}).get("share_with_trainer") is True
+        if share and not kept and not await riders_with_a_trainer(db, user, [rider_id]):
+            raise te._changed("no_rider_trainer", "This rider has no trainer at this barn yet, so the limit can't be shared.")
+        return {"max_cents": max_cents, "share_with_trainer": share, "set_by_user_id": user.get("id"), "at": te._now()}
+    return await _step(db, user, event_id, body, f"budget:{rider_id}", change, rider_id=rider_id)
 
 
-async def _step(db, user, event_id, body, op, change):
+def _limit_version(body: Dict[str, Any]) -> int:
+    value = body.get("limit_version")
+    if type(value) is not int or value < 0:
+        raise HTTPException(422, "limit_version must be the whole-number limit version you last read.")
+    return value
+
+
+async def _step(db, user, event_id, body, op, change, rider_id=None):
     te = _te()
     request_id = te.request_id_of(body.get("request_id"))
-    version = te._version(body)
+    # A limit write names the version of that rider's limit. An older screen sends only the one version its read
+    # carried (family_version), which is still checked.
+    own_count = rider_id is not None and "limit_version" in body
+    version = _limit_version(body) if own_count else te._version(body)
+
+    def changed():
+        if own_count:
+            return te._changed("limit_changed", "This spending limit changed. Review it again.")
+        return te._changed("estimate_changed", "The event's estimate changed. Review it again.")
     event = await te._event(db, user, te._id(event_id, "event_id"))
     if event["status"] == te.DRAFT and not te.is_staff(user):
         raise HTTPException(404, "Event not found")
@@ -313,33 +359,57 @@ async def _step(db, user, event_id, body, op, change):
         body_hash = te._digest([op, body])
         if te._logged(record, request_id, body_hash):
             return
-        if version != record["version"]:
-            raise te._changed("estimate_changed", "The event's estimate changed. Review it again.")
+        expected = record["version"]
+        if rider_id is not None:
+            # Only a rider this account pays for, so the id below is one of its own riders' stored ids. Asked before the
+            # version is compared: a refused version would say whether another family has set a limit.
+            mine = await adult_payer_riders(db, user, event["id"])
+            if rider_id not in mine or set(rider_id) & {".", "$"}:  # the id is part of a path below
+                raise HTTPException(404, "Rider not found")
+            count = (record.get("budget_versions") or {}).get(rider_id, 0)
+            expected = count if own_count else family_version(record, mine)
+        if version != expected:
+            raise changed()
         changes = await change(current, record)
         if options:
             current = await te._fence(db, user, event["id"], session)
         else:
             await ensure_index()
-        first = record["version"] == 0
-        update = {"$set": {**changes, "updated_at": te._now(), "updated_by_user_id": user.get("id")}, "$inc": {"version": 1},
-                  "$push": te._push_log(te._log_entry(request_id, op, user, body_hash))}
-        if first:
-            update["$setOnInsert"] = {k: v for k, v in (("items", []), ("budgets", {})) if k not in changes}
+        stamp = {"updated_at": te._now(), "updated_by_user_id": user.get("id")}
+        log = te._push_log(te._log_entry(request_id, op, user, body_hash))
+        if rider_id is None:
+            first = record["version"] == 0
+            update = {"$set": {**changes, **stamp}, "$inc": {"version": 1}, "$push": log}
+            guard = {"version": record["version"]}
+            if first:
+                update["$setOnInsert"] = {"budgets": {}}
+            if not options:
+                # A first share can start tracking after this legacy writer
+                # reads the event. Retry through the fenced path in that case.
+                guard["estimate_review_tracked"] = {"$ne": True}
+        else:
+            # That rider's limit alone, and its own count: a limit another family saves at the same moment stays.
+            first = count == 0
+            path = f"budgets.{rider_id}"
+            update = {"$set": {**({path: changes} if changes is not None else {}), **stamp},
+                      "$inc": {f"budget_versions.{rider_id}": 1}, "$push": log}
+            if changes is None:
+                update["$unset"] = {path: ""}
+            guard = {f"budget_versions.{rider_id}": {"$exists": False} if first else count}
+            if not own_count:
+                guard["version"] = record["version"]
+            if first:
+                update["$setOnInsert"] = {"version": 0, "items": []}
         try:
             result = await db[COSTS].update_one(
-                {"event_id": event["id"], "barn_id": event["barn_id"],
-                 # A first share can start tracking after this legacy writer
-                 # reads the event. Retry through the fenced path in that case.
-                 **({"estimate_review_tracked": {"$ne": True}} if op == "items" and not options else {}),
-                 **({"version": {"$exists": False}} if first else {"version": record["version"]})},
-                update, upsert=first, **options)
+                {"event_id": event["id"], "barn_id": event["barn_id"], **guard}, update, upsert=first, **options)
         except DuplicateKeyError:
-            raise te._changed("estimate_changed", "The event's estimate changed. Review it again.") from None
+            raise changed() from None
         if not (result.modified_count == 1 or result.upserted_id):
-            raise te._changed("estimate_changed", "The event's estimate changed. Review it again.")
+            raise changed()
         # Replacing identical items assigns new storage IDs, but the estimate
         # displays only their kind, label, basis and amount, in item order.
-        if session is not None and _displayed_items(record["items"]) != _displayed_items(changes["items"]):
+        if rider_id is None and session is not None and _displayed_items(record["items"]) != _displayed_items(changes["items"]):
             from core.event_estimate_reviews import source_changed
             await source_changed(db, current, session)
 

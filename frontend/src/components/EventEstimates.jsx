@@ -23,10 +23,13 @@ export function validEstimate(data, event) {
         (data.shared_budgets === undefined || (isObject(data.shared_budgets) && Object.values(data.shared_budgets).every(isCents)))
       : isObject(data.my_budgets) &&
         Object.values(data.my_budgets).every(budget => isCents(budget?.max_cents) && typeof budget.share_with_trainer === "boolean") &&
-        (data.trainer_linked === undefined || isIdList(data.trainer_linked)));
+        (data.trainer_linked === undefined || isIdList(data.trainer_linked)) &&
+        // FF-17-R006 (issue 1764): each rider's limit has its own version, and the family read says which riders are adults.
+        (data.limit_versions === undefined || (isObject(data.limit_versions) && Object.values(data.limit_versions).every(n => Number.isSafeInteger(n) && n >= 0))) &&
+        (data.adult_riders === undefined || isIdList(data.adult_riders)));
 }
 
-export function estimateFields({ event_id, version, label, parties, items, my_budgets, shared_budgets, trainer_linked, nomination_parties,
+export function estimateFields({ event_id, version, label, parties, items, my_budgets, shared_budgets, trainer_linked, limit_versions, adult_riders, nomination_parties,
   can_preview_shared_allocation, shared_allocations, shared_allocation_parties }, event) {
   const estimate = { event_id, version, label, parties };
   if (Array.isArray(nomination_parties)) estimate.nomination_parties = nomination_parties.filter(id => typeof id === "string");
@@ -45,7 +48,8 @@ export function estimateFields({ event_id, version, label, parties, items, my_bu
   if (event.can_manage) return { ...estimate, items, shared_budgets: { ...(shared_budgets || {}) } };
   const limits = Object.entries(my_budgets).map(([id, { max_cents, share_with_trainer }]) => [id, { max_cents, share_with_trainer }]);
   // With no answer about a trainer, no share is offered: a share nobody sees would promise something that doesn't happen.
-  return { ...estimate, my_budgets: Object.fromEntries(limits), trainer_linked: [...(trainer_linked || [])] };
+  return { ...estimate, my_budgets: Object.fromEntries(limits), trainer_linked: [...(trainer_linked || [])],
+    ...(limit_versions && { limit_versions: { ...limit_versions } }), ...(adult_riders && { adult_riders: [...adult_riders] }) };
 }
 
 // FF-36-R006: a family's limit, shown only to the trainer the server says it was shared with.
@@ -124,7 +128,8 @@ export default function EventEstimates({ data, event, write, scope }) {
         {data.nomination_parties?.includes(id) && <Nomination eventId={event.id} riderId={id} scope={scope} />}
         {event.can_manage && shared.has(id) && <SharedLimit name={riderName} cents={shared.get(id)} />}
         {!event.can_manage && <EventFamilyLimit riderId={id} name={riderName || "this rider"} budget={budgets.get(id)} canShare={linked.has(id)}
-          version={data.version} editing={editingLimit} setEditing={setEditingLimit} write={write} />}
+          version={data.version} limitVersion={data.limit_versions?.[id]} adult={data.adult_riders ? data.adult_riders.includes(id) : undefined}
+          editing={editingLimit} setEditing={setEditingLimit} write={write} />}
       </Card>;
     })}
   </>;
