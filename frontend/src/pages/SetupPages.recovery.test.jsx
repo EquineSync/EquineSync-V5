@@ -75,9 +75,9 @@ test('same generic component remounts across kinds after guarded leave', async (
   await userEvent.click(screen.getByTestId('step-nav-inventory')); await userEvent.click(screen.getByRole('button', { name: 'Save Draft' })); expect(await screen.findByLabelText('inventory raw')).toHaveValue('');
 });
 test('a same-path contextual setup link selects the requested editor', async () => {
-  function ContextualLink() { const navigate = useNavigate(); return <button onClick={() => navigate('/setup/facility?step=owners')}>Open owner setup</button>; }
+  function ContextualLink() { const navigate = useNavigate(); return <button onClick={() => navigate('/setup/facility?step=owners')}>Open Owner Setup</button>; }
   render(<MemoryRouter initialEntries={['/setup/facility?step=horses']}><InputRecoveryProvider><ContextualLink /><Onboarding /></InputRecoveryProvider></MemoryRouter>);
-  await screen.findByLabelText('horses raw'); await userEvent.click(screen.getByRole('button', { name: 'Open owner setup' }));
+  await screen.findByLabelText('horses raw'); await userEvent.click(screen.getByRole('button', { name: 'Open Owner Setup' }));
   await screen.findByLabelText('owners raw'); expect(screen.queryByLabelText('horses raw')).toBeNull();
 });
 test('private-only continue does not complete an empty required step', async () => {
@@ -88,7 +88,7 @@ test('hidden schedules query cannot select the deferred wizard step', async () =
   render(view(Onboarding, '/setup/facility?step=schedules')); await screen.findByLabelText('barn raw'); expect(screen.queryByTestId('step-nav-schedules')).toBeNull();
 });
 test('initial loading failure is visible and retry works', async () => {
-  api.get.mockRejectedValueOnce(new Error('offline')); render(view(Onboarding, '/setup/facility')); await userEvent.click(await screen.findByRole('button', { name: 'Retry setup' })); await screen.findByLabelText('barn raw');
+  api.get.mockRejectedValueOnce(new Error('offline')); render(view(Onboarding, '/setup/facility')); await userEvent.click(await screen.findByRole('button', { name: 'Retry Setup' })); await screen.findByLabelText('barn raw');
 });
 test('lock clears setup and fences late readiness', async () => {
   const late = deferred(); api.get.mockImplementation(path => path === '/onboarding/readiness' ? late.promise : Promise.resolve({ data: path.endsWith('steps') ? { steps } : progress }));
