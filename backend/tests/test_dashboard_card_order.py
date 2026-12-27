@@ -73,8 +73,11 @@ def _client(db, user):
     return TestClient(app)
 
 
-def test_the_arrangeable_dashboards_are_the_three_personal_homes():
+def test_the_arrangeable_dashboards_are_the_three_personal_homes_on_both_sides():
     assert DASHBOARD_ORDER_KINDS == ("owner", "guardian", "rider")
+    screen = (BACKEND.parent / "frontend" / "src" / "lib" / "cardOrder.js").read_text(encoding="utf-8")
+    listed = re.search(r"export const ARRANGEABLE_DASHBOARDS = \[([^\]]*)\];", screen)
+    assert listed and tuple(re.findall(r'"([a-z_]+)"', listed.group(1))) == DASHBOARD_ORDER_KINDS
 
 
 @pytest.mark.parametrize("role", ROLES)
