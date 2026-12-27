@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pymongo.errors import DuplicateKeyError, OperationFailure, PyMongoError
-from pydantic import BaseModel, EmailStr, FiniteFloat, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, FiniteFloat, StrictInt, field_validator
 
 from core.onboarding_import_kinds import (
     DEFERRED_IMPORT_KINDS,
@@ -140,6 +140,13 @@ def feed_amount_refusal(body: FeedTemplateIn) -> Optional[str]:
         if value is not None and value <= 0:
             return f"{label} must be more than 0. Leave it blank if you don't know the amount yet."
     return None
+
+
+class FeedAmountsIn(BaseModel):
+    """FF-05-R002-A2: the amounts Add Amount fills in on a saved meal; one left out is not changed."""
+    model_config = ConfigDict(extra="forbid")
+    hay_lbs: Optional[FiniteFloat] = None
+    grain_lbs: Optional[FiniteFloat] = None
 
 
 class InventoryIn(BaseModel):
@@ -764,6 +771,25 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         # F-35-6: every horse on this meal comes off it.
         retired = await fs.retire_meal(db, barn_id=resolve_barn_id(user), feed_template_id=tid)
         return {"ok": True, "retired_task_templates": retired}
+
+    @router.put("/feed-templates/{tid}/amounts")
+    async def add_feed_amounts(tid: str, body: FeedAmountsIn, request: Request, user=Depends(get_current_user)):
+        """FF-05-R002-A2 (words approved 27 Dec, card Q29): Add Amount on a meal saved without one."""
+        require_setup_role(user)  # as creating or deleting a meal: barn setup is management's
+        refusal = feed_amount_refusal(body)
+        if refusal:
+            raise HTTPException(422, refusal)
+        amounts = body.model_dump(exclude_none=True)
+        if not amounts:
+            raise HTTPException(422, "Review the required setup fields.")
+        from core import feed_schedule as fs
+        from task_engine import TaskEngine
+        result = await fs.add_meal_amounts(db, TaskEngine(db), user=user, barn_id=resolve_barn_id(user),
+                                           feed_template_id=tid, amounts=amounts)
+        await audit.record(action="feed_template.amount_added", user=user, request=request,
+                           resource_type="feed_template", resource_id=tid,
+                           metadata={"fields": sorted(amounts), "task_templates_updated": result["task_templates_updated"]})
+        return {**result, "feed_template": clean(result["feed_template"])}
 
     # ---------- Inventory ----------
 
