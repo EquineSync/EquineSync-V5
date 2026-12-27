@@ -397,6 +397,41 @@ async def withdraw(db, staff: Dict[str, Any], consent_id: str) -> Dict[str, Any]
     return _staff_view(await _write(db, row, {"status": WITHDRAWN}))
 
 
+# FF-43-R005 (e): what an account's deletion does to the consents its person is the subject of
+# (core/account_lifecycle.anonymize_and_deactivate_user, finished by end_consents_of_deleted_accounts there).
+ACCOUNT_ENDED = "Account ended"   # core.account_lifecycle.ACCOUNT_ENDED_REASON's words (that module imports this one)
+RETENTION_FROM = "retention_from"
+SYSTEM_ROLE = "system"
+
+
+async def end_for_deleted_account(db, subject_user_id: str, *, at: str) -> int:
+    """At the subject's account deletion: one still requested or in force is revoked, with the reason "Account ended"
+    and no one named as revoking it, and every one of theirs is stamped ``retention_from`` with the deletion time, so
+    the record of what was permitted is kept from then on as the register's legal class is. A guardian's own deletion
+    changes nothing here: the consent already fails closed without them (_missing).
+
+    Each write is fenced on the version it read; a row that changed in between is read again and ended as it then
+    stands. Safe to run again: a stamped row is not touched twice. Returns how many rows it changed."""
+    changed = 0
+    open_rows = {"subject_user_id": subject_user_id, RETENTION_FROM: None}
+    for _ in range(5):
+        rows = await db[COLLECTION].find(open_rows, {"_id": 0}).to_list(None)
+        if not rows:
+            return changed
+        for row in rows:
+            updates: Dict[str, Any] = {RETENTION_FROM: at, "updated_at": at, "version": (row.get("version") or 0) + 1}
+            if row.get("status") in (REQUESTED, ACTIVE):
+                updates["status"] = REVOKED
+                updates["revocation"] = {"by": None, "role": SYSTEM_ROLE, "reason": ACCOUNT_ENDED, "at": at}
+            result = await db[COLLECTION].update_one(
+                {"id": row["id"], "version": row.get("version"), RETENTION_FROM: None}, {"$set": updates})
+            changed += int(getattr(result, "modified_count", 0) or 0)
+    if await db[COLLECTION].count_documents(open_rows):
+        # Rows kept changing under it: the caller records the step as unfinished and the hourly pass tries again.
+        raise RuntimeError("testimonial consents kept changing while the account was being deleted")
+    return changed
+
+
 async def get(db, consent_id: str) -> Dict[str, Any]:
     """The stored record plus whether it is in force now (the stored status says what was signed;
     ``in_force`` and ``missing`` say what holds today)."""

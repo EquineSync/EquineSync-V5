@@ -31,7 +31,7 @@ from core import billing_workspace
 from core import subscription_payment_ledger as ledger
 from core.account_lifecycle import (
     DELETION_HELD_AUDIT_ACTION,
-    DELETION_PREVIEW,
+    deletion_preview as current_deletion_preview,
     REASON_DELETION_UNAVAILABLE,
     AccountDeletionHeld,
     HoldsUnreadable,
@@ -642,8 +642,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/account/deletion-preview")
     async def deletion_preview(user=Depends(get_current_user)):
-        """What deleting an account removes, ends, keeps and holds (core.account_lifecycle.DELETION_PREVIEW)."""
-        return {"sections": DELETION_PREVIEW}
+        """What deleting an account removes, ends, keeps and holds (core.account_lifecycle.DELETION_PREVIEW, with
+        the lines of the deletion steps whose features are on)."""
+        return {"sections": current_deletion_preview()}
 
     @router.put("/account/look")
     async def choose_look(body: AccountLookBody, user=Depends(get_current_user)):

@@ -1022,6 +1022,9 @@ PROVIDER_BROUGHT_IN_STEP = "provider_brought_in"
 # Board #1708: a provider's licence checks are closed, not removed (core/provider_credentials.close_for_deleted_account)
 # so this step is not one of the lists below; close_credentials_of_deleted_accounts finishes it.
 PROVIDER_CREDENTIALS_STEP = "provider_credentials"
+# FF-43-R005 (e), PROVIDER_FEATURES=testimonial_consents: the consents a person is the subject of are ended and kept
+# (core/testimonial_consents.end_for_deleted_account), not removed; end_consents_of_deleted_accounts finishes it.
+TESTIMONIAL_CONSENTS_STEP = "testimonial_consents"
 ROLE_PROFILES_STEP = "role_profiles"
 # FF-28-R008 (the lead, #2071 7788536474): who blocked whom (core/contact_blocks) and the person's own contact gates
 # (core/contact_gates). clear_contact_blocks_of_deleted_accounts finishes it.
@@ -1138,6 +1141,13 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
     if blocks["held"]:
         counts["contact_blocks_held"] = blocks["held"]
     counts["failed"] += blocks["failed"]
+    from core import testimonial_consents
+    if testimonial_consents.enabled():
+        consents = await end_consents_of_deleted_accounts(db, deleted, apply=apply)
+        counts["consents_open"], counts["consents_ended"] = consents["open"], consents["ended"]
+        if consents["held"]:
+            counts["consents_held"] = consents["held"]
+        counts["failed"] += consents["failed"]
     return counts
 
 
@@ -1378,6 +1388,39 @@ async def close_credentials_of_deleted_accounts(db, deleted: List[str], *, apply
     return counts
 
 
+async def end_consents_of_deleted_accounts(db, deleted: List[str], *, apply: bool = True) -> Dict[str, int]:
+    """FF-43-R005 (e): finish ending a deleted person's testimonial consents where the deletion could not: its step
+    failed, or a consent was written by a request racing the deletion. Selected: any deleted account that is still the
+    subject of a consent without the deletion's ``retention_from``, or that has the step recorded. An account a legal
+    hold covers for these rows waits until the hold is lifted. ``open`` counts the rows still to end, ``ended`` the rows
+    this pass ended, ``held`` the accounts left alone; a dry run (``apply=False``) changes nothing."""
+    from core import testimonial_consents as tc
+    counts = {"open": 0, "ended": 0, "held": 0, "failed": 0}
+    due = set()
+    for start in range(0, len(deleted), 500):
+        still_open = {"subject_user_id": {"$in": deleted[start:start + 500]}, tc.RETENTION_FROM: None}
+        due.update(await db[tc.COLLECTION].distinct("subject_user_id", still_open))
+        counts["open"] += await db[tc.COLLECTION].count_documents(still_open)
+    async for user in db.users.find({"account_status": "deleted",
+                                     "deletion_cleanup_incomplete": TESTIMONIAL_CONSENTS_STEP}, {"_id": 0, "id": 1}):
+        due.add(user["id"])
+    if not due:
+        return counts
+    held = await held_account_ids(db, due, collections=[tc.COLLECTION])
+    counts["held"] = len(held)
+    if not apply:
+        return counts
+    for uid in sorted(due - held):
+        try:
+            user = await db.users.find_one({"id": uid}, {"_id": 0, "deleted_at": 1}) or {}
+            counts["ended"] += await tc.end_for_deleted_account(db, uid, at=user.get("deleted_at") or _now_iso())
+            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": TESTIMONIAL_CONSENTS_STEP}})
+        except Exception:
+            logger.exception("account deletion: %s for %s not finished", TESTIMONIAL_CONSENTS_STEP, uid)
+            counts["failed"] += 1
+    return counts
+
+
 # What deleting an account does, shown on /settings/your-data before the person types DELETE (FF-43-R002: preview
 # what is deleted, what is kept and what is held, with reasons; lead, 12 Nov 2026). Written from this module's
 # anonymize_and_deactivate_user and core/retention.py, not from the legal page; tests/test_deletion_preview.py pins
@@ -1492,6 +1535,20 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
     ]},
 ]
 
+# FF-43-R005 (e): with PROVIDER_FEATURES=testimonial_consents on, a deletion ends the consents the person is the subject
+# of (core/testimonial_consents.end_for_deleted_account) and keeps their record, so the preview says so under "ended".
+CONSENTS_ENDED_LINE = ("Permission you gave EquineSync to use your words, photos or video on its website, on social "
+                       "media or in ads.")
+
+
+def deletion_preview() -> List[Dict[str, Any]]:
+    """DELETION_PREVIEW, with the line of each deletion step whose feature is on."""
+    from core import testimonial_consents
+    if not testimonial_consents.enabled():
+        return DELETION_PREVIEW
+    return [{**section, "items": [*section["items"], CONSENTS_ENDED_LINE]} if section["kind"] == "ended" else section
+            for section in DELETION_PREVIEW]
+
 
 
 # ---------------------------------------------------------------------------
@@ -1570,6 +1627,10 @@ def deletion_rows() -> Dict[str, tuple]:
         # The profile for their role loses their details, and a child's on a guardian's.
         **{name: (person,) for name, (person, _fields, _names) in _PROFILE_FIELDS.items()},
     }
+    # FF-43-R005 (e): the consents the person is the subject of are ended and stamped, with the switch on.
+    from core import testimonial_consents
+    if testimonial_consents.enabled():
+        rows[testimonial_consents.COLLECTION] = ("subject_user_id",)
     # The requests they made to a provider or a barn, or about a horse, lose their name and words, and a waiting one is
     # closed. Provider booking requests are above too: the fields are joined.
     for name, module in _request_modules():
@@ -1941,6 +2002,15 @@ async def anonymize_and_deactivate_user(
         from core import provider_credentials
         await provider_credentials.close_for_deleted_account(db, uid, at=now)
     await _step(PROVIDER_CREDENTIALS_STEP, _provider_credentials)  # close_credentials_of_deleted_accounts finishes it
+
+    async def _testimonial_consents():
+        # FF-43-R005 (e), the lead on #1672 (8131759562): a consent the person is the subject of is revoked with
+        # "Account ended" if it is still waiting or in force, and every one of theirs is stamped for the retention
+        # window. A guardian's deletion revokes nothing. With PROVIDER_FEATURES=testimonial_consents off, as before.
+        from core import testimonial_consents
+        if testimonial_consents.enabled():
+            await testimonial_consents.end_for_deleted_account(db, uid, at=now)
+    await _step(TESTIMONIAL_CONSENTS_STEP, _testimonial_consents)  # end_consents_of_deleted_accounts finishes it
     # FF-28-R008: who they blocked, who blocked them, and their contact gates, in every barn.
     await _step(CONTACT_BLOCKS_STEP, lambda: _remove_contact_blocks(db, uid))  # clear_contact_blocks_of_deleted_accounts
 
