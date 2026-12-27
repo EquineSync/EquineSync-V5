@@ -59,6 +59,7 @@ import { ownerRequestBody } from "../lib/ownerRequestBody";
 import { browserZone, zoneOptions } from "../lib/barnZones";
 import CareOwnerRequestDetails, { AFTERWARD_LABELS, CARE_MESSAGE_REMOVED, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor, newRequestId,
   refused, requestPath, serverText, useRequestMessages } from "../components/CareOwnerRequestDetails";
+import RequestDocuments, { DOCUMENT_REFUSED, useRequestDocuments } from "../components/RequestDocuments";
 import useHashLanding from "../hooks/useHashLanding";
 import { ownerRecordLink } from "../lib/historyRecordLinks";
 
@@ -1087,8 +1088,8 @@ const changeProblem = (form) => {
   if (form.category === "visibility" && (!form.what.trim() || !form.with_whom.trim())) return "Say what should be shared and with whom.";
   return null;
 };
-const changeBody = (form) => {
-  const body = { category: form.category, details: form.details.trim() };
+const changeBody = (form, documentIds) => {
+  const body = { category: form.category, details: form.details.trim(), ...(documentIds.length ? { attachment_document_ids: documentIds } : {}) };
   if (form.category === "care_change") {
     body.duration = form.duration;
     if (form.duration === "temporary") body.temporary = { start_date: form.start_date, end_date: form.end_date, timezone: form.timezone, afterward: form.afterward };
@@ -1130,6 +1131,7 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
       }
     })();
   }, [horseId, retry, capture, requestConfig]);
+  const documents = useRequestDocuments(horseId, scope);
   const set = (change) => setForm((now) => ({ ...now, ...change }));
   const id = useId();
   // With no listed services, a service request describes one.
@@ -1146,15 +1148,22 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
       onRecorded(data.request);
     } catch (e) {
       if (!current()) return;
-      if (refused(e)) { setAttempt(null); setError(serverText(e, "This request was not accepted. Nothing was recorded.")); }
-      else setError("We couldn't confirm that the barn received this request. Check it before sending it again; it is never sent again on its own.");
+      if (refused(e)) {
+        // A chosen document can stop being one to attach after the list was read: the list is read again before another send.
+        const now = e.response.data?.detail?.code === DOCUMENT_REFUSED ? await documents.load() : null;
+        if (!current()) return;
+        const gone = now && next.body.attachment_document_ids?.some((one) => !now.some((doc) => doc.id === one));
+        setAttempt(null);
+        setError(gone ? "A document you chose can't be attached any more, so it was taken off. Nothing was recorded. Check your request and send it again."
+          : serverText(e, "This request was not accepted. Nothing was recorded."));
+      } else setError("We couldn't confirm that the barn received this request. Check it before sending it again; it is never sent again on its own.");
     } finally { if (current()) { gate.current = false; setBusy(false); } }
   };
   const send = () => {
     if (gate.current || scope.locked || attempt) return;
     const problem = changeProblem(effective);
     if (problem) { setError(problem); return; }
-    post({ request_id: newRequestId(), body: changeBody(effective) });
+    post({ request_id: newRequestId(), body: changeBody(effective, documents.chosen) });
   };
   const check = async () => {
     if (gate.current || scope.locked || !attempt) return;
@@ -1252,6 +1261,7 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
           <input id={`${id}-whom`} value={form.with_whom} maxLength={300} className={`${FIELD} mt-1`} onChange={(e) => set({ with_whom: e.target.value })} />
         </div>
       </>}
+      <RequestDocuments documents={documents} />
     </fieldset>
     <p className="text-sm text-equine-inkMuted">Sending records your request for the barn to review. It changes no care plan, books nothing and charges nothing. Notices about it are in-app only, never email or text.</p>
     {error && <p role="alert" className="text-sm text-equine-clay" data-testid="owner-change-request-error">{error}</p>}
