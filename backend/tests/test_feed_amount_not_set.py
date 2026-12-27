@@ -206,6 +206,15 @@ def test_a_meal_stored_before_this_change_with_its_grain_as_0_still_can():
     assert source.get("held") is None and source["content"]["grain_lbs"] == 0
 
 
+@pytest.mark.parametrize("stored", [None, 0], ids=["saved_now", "saved_before"])
+def test_a_meal_saved_with_its_hay_amount_left_out_is_never_a_hay_source(stored):
+    db = FakeDb()
+    left_out = {"meal": "morning", "hay_type": "Timothy"}
+    assert _command(_app(db), left_out).status_code == 200
+    db.feed_templates.rows[-1]["hay_lbs"] = stored   # None as setup stores it now, 0 as it did before 27 Dec 2026
+    assert _hay_source(db, left_out) == {"held": "outside_explicit_hay_subset"}
+
+
 def test_a_grain_amount_stored_after_a_save_that_left_it_out_is_not_that_save():
     db = FakeDb()
     assert _command(_app(db), HAY_ONLY).status_code == 200

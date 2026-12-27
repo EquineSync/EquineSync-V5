@@ -64,7 +64,8 @@ class _ProducerMeal(BaseModel):
     # Exact eight-field FeedTemplateIn semantics; never import the onboarding
     # router/auth graph. The protected producer separately forbids extra fields.
     # One difference: since FF-05-R002-A setup stores an amount it was not sent
-    # as not set (None), not 0; _as_saved reads either one as that save.
+    # as not set (None), not 0; _as_saved reads a left-out grain amount, None
+    # or 0, as that save. A left-out hay amount is held, as before.
     meal: str
     hay_type: str | None = None
     hay_lbs: FiniteFloat | None = 0
