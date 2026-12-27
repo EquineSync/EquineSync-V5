@@ -1,0 +1,667 @@
+{
+ "head": "9e7b914b58dad551dcba49849178ce9617708e5f",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/core/training_event_costs.py",
+   "old": "            if first:\n                update[\"$setOnInsert\"] = {\"version\": 0, \"items\": []}",
+   "new": "            update[\"$inc\"][\"version\"] = 1\n            if first:\n                update[\"$setOnInsert\"] = {\"items\": []}",
+   "test": "saveable",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a docstring reworded",
+   "file": "backend/core/training_event_costs.py",
+   "old": "Which of these riders are adults, by the band",
+   "new": "Which of these riders are adults, from the band",
+   "test": "adults",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "file": "backend/core/training_event_costs.py",
+   "old": "\nCOSTS = \"training_event_costs\"\n",
+   "new": "\nfrom core import no_such_module_planted  # noqa\nCOSTS = \"training_event_costs\"\n",
+   "test": "adults",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/training_event_costs.py",
+   "old": "\nCOSTS = \"training_event_costs\"\n",
+   "new": "\nimport re as _kit_unused  # noqa\nCOSTS = \"training_event_costs\"\n",
+   "test": "adults",
+   "expect": "passed"
+  },
+  {
+   "id": "C5-a-syntax-break",
+   "what": "control: a syntax break at module level, in the same place as C3",
+   "file": "backend/core/training_event_costs.py",
+   "old": "\nCOSTS = \"training_event_costs\"\n",
+   "new": "\n)  # planted\nCOSTS = \"training_event_costs\"\n",
+   "test": "adults",
+   "expect": "not run"
+  },
+  {
+   "id": "C6-screen-real",
+   "what": "control: a real screen fault",
+   "file": "frontend/src/components/EventSectionPage.jsx",
+   "old": "\"fee_terms_changed\", \"limit_changed\"]",
+   "new": "\"fee_terms_changed\"]",
+   "test": "s_changed",
+   "expect": "caught"
+  },
+  {
+   "id": "C7-screen-comment",
+   "what": "control: a screen comment reworded",
+   "file": "frontend/src/components/EventFamilyLimit.jsx",
+   "old": "An older answer without it still sends the estimate's version.",
+   "new": "An older answer without it sends the estimate's version.",
+   "test": "s_saves",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-moves-the-lines",
+   "what": "a limit write moves the lines' version too, as before",
+   "file": "backend/core/training_event_costs.py",
+   "old": "            if first:\n                update[\"$setOnInsert\"] = {\"version\": 0, \"items\": []}",
+   "new": "            update[\"$inc\"][\"version\"] = 1\n            if first:\n                update[\"$setOnInsert\"] = {\"items\": []}",
+   "test": "saveable"
+  },
+  {
+   "id": "F2-stores-every-limit",
+   "what": "a limit write stores every limit it read, not that rider's alone",
+   "file": "backend/core/training_event_costs.py",
+   "old": "**({path: changes} if changes is not None else {})",
+   "new": "**({\"budgets\": {**(record.get(\"budgets\") or {}), rider_id: changes}} if changes is not None else {})",
+   "test": "same_moment"
+  },
+  {
+   "id": "F3-no-count",
+   "what": "a limit write doesn't count itself",
+   "file": "backend/core/training_event_costs.py",
+   "old": "\"$inc\": {f\"budget_versions.{rider_id}\": 1}, \"$push\": log}",
+   "new": "\"$inc\": {\"limit_writes\": 1}, \"$push\": log}",
+   "test": "two_families"
+  },
+  {
+   "id": "F4-removal-restarts",
+   "what": "removing a limit starts its count again",
+   "file": "backend/core/training_event_costs.py",
+   "old": "                update[\"$unset\"] = {path: \"\"}\n",
+   "new": "                update[\"$unset\"] = {path: \"\", f\"budget_versions.{rider_id}\": \"\"}\n                update[\"$inc\"] = {\"limits_removed\": 1}\n",
+   "test": "removed"
+  },
+  {
+   "id": "F5-first-store-unguarded",
+   "what": "a first limit is stored over one saved a moment before",
+   "file": "backend/core/training_event_costs.py",
+   "old": "guard = {f\"budget_versions.{rider_id}\": {\"$exists\": False} if first else count}",
+   "new": "guard = {} if first else {f\"budget_versions.{rider_id}\": count}",
+   "test": "race_first"
+  },
+  {
+   "id": "F6-later-store-unguarded",
+   "what": "a changed limit is stored over one saved a moment before",
+   "file": "backend/core/training_event_costs.py",
+   "old": "guard = {f\"budget_versions.{rider_id}\": {\"$exists\": False} if first else count}",
+   "new": "guard = {f\"budget_versions.{rider_id}\": {\"$exists\": False}} if first else {}",
+   "test": "race_later"
+  },
+  {
+   "id": "F7-older-store-unguarded",
+   "what": "an older screen's limit is stored though the lines changed a moment before",
+   "file": "backend/core/training_event_costs.py",
+   "old": "            if not own_count:\n                guard[\"version\"] = record[\"version\"]\n",
+   "new": "",
+   "test": "race_lines"
+  },
+  {
+   "id": "F8-stale-limit-accepted",
+   "what": "a limit saved from an old read is accepted",
+   "file": "backend/core/training_event_costs.py",
+   "old": "        if version != expected:\n",
+   "new": "        if not own_count and version != expected:\n",
+   "test": "removed"
+  },
+  {
+   "id": "F9-stale-lines-accepted",
+   "what": "lines saved from an old read are accepted",
+   "file": "backend/core/training_event_costs.py",
+   "old": "        if version != expected:\n",
+   "new": "        if rider_id is not None and version != expected:\n",
+   "test": "lines_stale"
+  },
+  {
+   "id": "F10-older-screens-overwrite",
+   "what": "an older screen's version says nothing of the limits, so a second guardian saves over the first",
+   "file": "backend/core/training_event_costs.py",
+   "old": "    return record[\"version\"] + sum(counts.get(rider_id, 0) for rider_id in rider_ids)",
+   "new": "    return record[\"version\"]",
+   "test": "older_two"
+  },
+  {
+   "id": "F11-older-every-family",
+   "what": "another family's limit makes an older screen's stale",
+   "file": "backend/core/training_event_costs.py",
+   "old": "sum(counts.get(rider_id, 0) for rider_id in rider_ids)",
+   "new": "sum(counts.values())",
+   "test": "older_other"
+  },
+  {
+   "id": "F12-older-checked-against-lines",
+   "what": "an older screen's limit is checked against the lines alone, though its read said more",
+   "file": "backend/core/training_event_costs.py",
+   "old": "            expected = count if own_count else family_version(record, mine)",
+   "new": "            expected = count if own_count else record[\"version\"]",
+   "test": "older_two"
+  },
+  {
+   "id": "F13-read-without-the-counts",
+   "what": "the family's read carries the lines' version alone, though the check expects more",
+   "file": "backend/core/training_event_costs.py",
+   "old": "    return {**base, \"version\": family_version(record, mine), \"parties\"",
+   "new": "    return {**base, \"parties\"",
+   "test": "older_two"
+  },
+  {
+   "id": "F14-says-a-limit-is-set",
+   "what": "another family's rider is refused by the limit's version first, which says a limit is set",
+   "file": "backend/core/training_event_costs.py",
+   "old": "            if rider_id not in mine or set(rider_id)",
+   "new": "            if own_count and version != (record.get(\"budget_versions\") or {}).get(rider_id, 0):\n                raise changed()\n            if rider_id not in mine or set(rider_id)",
+   "test": "not_found_new"
+  },
+  {
+   "id": "F15-version-before-rider",
+   "what": "an older screen is told the version is stale before it is told the rider isn't theirs",
+   "file": "backend/core/training_event_costs.py",
+   "old": "            if rider_id not in mine or set(rider_id)",
+   "new": "            if not own_count and version != record[\"version\"]:\n                raise changed()\n            if rider_id not in mine or set(rider_id)",
+   "test": "not_found_old"
+  },
+  {
+   "id": "F16-anyones-limit",
+   "what": "anyone sets any rider's limit",
+   "file": "backend/core/training_event_costs.py",
+   "old": "            if rider_id not in mine or set(rider_id)",
+   "new": "            if set(rider_id)",
+   "test": "own_only"
+  },
+  {
+   "id": "F17-a-path-for-an-id",
+   "what": "a rider id with a dot is written as a path",
+   "file": "backend/core/training_event_costs.py",
+   "old": "set(rider_id) & {\".\", \"$\"}",
+   "new": "set(rider_id) & {\"$\"}",
+   "test": "dotted"
+  },
+  {
+   "id": "F18-a-dollar-in-an-id",
+   "what": "a rider id with a dollar sign is written into a path",
+   "file": "backend/core/training_event_costs.py",
+   "old": "set(rider_id) & {\".\", \"$\"}",
+   "new": "set(rider_id) & {\".\"}",
+   "test": "dollar"
+  },
+  {
+   "id": "F19-true-is-a-version",
+   "what": "true is taken as a limit version",
+   "file": "backend/core/training_event_costs.py",
+   "old": "    if type(value) is not int or value < 0:\n        raise HTTPException(422, \"limit_version",
+   "new": "    if not isinstance(value, int) or value < 0:\n        raise HTTPException(422, \"limit_version",
+   "test": "whole"
+  },
+  {
+   "id": "F20-below-zero",
+   "what": "a limit version below zero is taken",
+   "file": "backend/core/training_event_costs.py",
+   "old": "    if type(value) is not int or value < 0:\n        raise HTTPException(422, \"limit_version",
+   "new": "    if type(value) is not int:\n        raise HTTPException(422, \"limit_version",
+   "test": "negative"
+  },
+  {
+   "id": "F21-wrong-refusal-new",
+   "what": "a stale limit is refused as a changed estimate",
+   "file": "backend/core/training_event_costs.py",
+   "old": "        if own_count:\n            return te._changed(\"limit_changed\"",
+   "new": "        if False:\n            return te._changed(\"limit_changed\"",
+   "test": "removed"
+  },
+  {
+   "id": "F22-wrong-refusal-older",
+   "what": "an older screen is refused with a code it doesn't know",
+   "file": "backend/core/training_event_costs.py",
+   "old": "        if own_count:\n            return te._changed(\"limit_changed\"",
+   "new": "        if rider_id is not None:\n            return te._changed(\"limit_changed\"",
+   "test": "older"
+  },
+  {
+   "id": "F23-not-logged",
+   "what": "a limit write isn't logged, so sending it again is refused",
+   "file": "backend/core/training_event_costs.py",
+   "old": "\"$inc\": {f\"budget_versions.{rider_id}\": 1}, \"$push\": log}",
+   "new": "\"$inc\": {f\"budget_versions.{rider_id}\": 1}}",
+   "test": "twice"
+  },
+  {
+   "id": "F24-makes-a-version",
+   "what": "a limit saved before any lines makes a lines version",
+   "file": "backend/core/training_event_costs.py",
+   "old": "update[\"$setOnInsert\"] = {\"version\": 0, \"items\": []}",
+   "new": "update[\"$setOnInsert\"] = {\"version\": 1, \"items\": []}",
+   "test": "before_lines"
+  },
+  {
+   "id": "F25-first-lines-refused",
+   "what": "the first lines write expects no record, so a limit saved before it stops the trainer",
+   "file": "backend/core/training_event_costs.py",
+   "old": "            guard = {\"version\": record[\"version\"]}\n",
+   "new": "            guard = {\"version\": {\"$exists\": False}} if first else {\"version\": record[\"version\"]}\n",
+   "test": "before_lines_tx"
+  },
+  {
+   "id": "F26-first-lines-wipe-limits",
+   "what": "the first lines write clears the limits already saved",
+   "file": "backend/core/training_event_costs.py",
+   "old": "                update[\"$setOnInsert\"] = {\"budgets\": {}}",
+   "new": "                update[\"$set\"][\"budgets\"] = {}",
+   "test": "before_lines"
+  },
+  {
+   "id": "F27-legacy-refused",
+   "what": "a limit in a record from before the counts can't be changed",
+   "file": "backend/core/training_event_costs.py",
+   "old": "{\"$exists\": False} if first else count}\n            if not own_count",
+   "new": "count}\n            if not own_count",
+   "test": "legacy"
+  },
+  {
+   "id": "F28-fence-dropped",
+   "what": "once an estimate is shared, its lines are still changed outside the fenced write",
+   "file": "backend/core/training_event_costs.py",
+   "old": "                guard[\"estimate_review_tracked\"] = {\"$ne\": True}\n",
+   "new": "                pass\n",
+   "test": "tracked"
+  },
+  {
+   "id": "F29-fence-stops-limits",
+   "what": "once an estimate is shared, a limit can't be saved",
+   "file": "backend/core/training_event_costs.py",
+   "old": "            path = f\"budgets.{rider_id}\"\n            update =",
+   "new": "            path = f\"budgets.{rider_id}\"\n            if record.get(\"estimate_review_tracked\"):\n                raise changed()\n            update =",
+   "test": "tracked"
+  },
+  {
+   "id": "F30-share-forgotten",
+   "what": "a share already made is refused when the rider has no trainer now",
+   "file": "backend/core/training_event_costs.py",
+   "old": "        kept = ((record.get(\"budgets\") or {}).get(rider_id) or {}).get(\"share_with_trainer\") is True",
+   "new": "        kept = False",
+   "test": "kept_share"
+  },
+  {
+   "id": "F31-share-with-no-one",
+   "what": "a new share is accepted with no trainer to see it",
+   "file": "backend/core/training_event_costs.py",
+   "old": "        kept = ((record.get(\"budgets\") or {}).get(rider_id) or {}).get(\"share_with_trainer\") is True",
+   "new": "        kept = True",
+   "test": "no_trainer"
+  },
+  {
+   "id": "F32-staff-see-counts",
+   "what": "the staff read carries every limit's count",
+   "file": "backend/core/training_event_costs.py",
+   "old": "        return {**base, \"items\": record[\"items\"], \"parties\": estimates,",
+   "new": "        return {**base, \"limit_versions\": record.get(\"budget_versions\") or {}, \"items\": record[\"items\"], \"parties\": estimates,",
+   "test": "staff"
+  },
+  {
+   "id": "F33-families-see-counts",
+   "what": "a family's read carries every family's count",
+   "file": "backend/core/training_event_costs.py",
+   "old": "{rid: counts.get(rid, 0) for rid in mine}",
+   "new": "dict(counts)",
+   "test": "two_families"
+  },
+  {
+   "id": "F34-all-adults",
+   "what": "every rider reads as an adult",
+   "file": "backend/core/training_event_costs.py",
+   "old": "        if guardians.band(await guardians.student_for_rider(db, user, rider)) == guardians.MINOR_STATUS_ADULT:\n            out.append(rider_id)",
+   "new": "        out.append(rider_id)",
+   "test": "adults"
+  },
+  {
+   "id": "F35-paid-for-is-a-child",
+   "what": "a rider of 18 whose guardian still pays reads as a child",
+   "file": "backend/core/training_event_costs.py",
+   "old": "\"adult_riders\": await adult_riders(db, user, mine)",
+   "new": "\"adult_riders\": [r for r in await adult_riders(db, user, mine) if user.get(\"role\") != \"parent\"]",
+   "test": "past_18"
+  },
+  {
+   "id": "F36-18-restarts-the-count",
+   "what": "a rider who takes over the billing reads the limit's count from 0",
+   "file": "backend/core/training_event_costs.py",
+   "old": "{rid: counts.get(rid, 0) for rid in mine}",
+   "new": "{rid: counts.get(rid, 0) if user.get(\"role\") != \"rider\" else 0 for rid in mine}",
+   "test": "past_18"
+  },
+  {
+   "id": "F37-screen-sends-no-limit-version",
+   "what": "the screen doesn't send the limit's own version",
+   "file": "frontend/src/components/EventFamilyLimit.jsx",
+   "old": "\n      ...(Number.isInteger(originalLimit) && { limit_version: originalLimit }), max_cents",
+   "new": " max_cents",
+   "test": "s_saves"
+  },
+  {
+   "id": "F38-screen-sends-the-estimates",
+   "what": "the screen sends the estimate's version as the limit's",
+   "file": "frontend/src/components/EventFamilyLimit.jsx",
+   "old": "limit_version: originalLimit }",
+   "new": "limit_version: originalVersion }",
+   "test": "s_saves"
+  },
+  {
+   "id": "F39-screen-keeps-the-old-limit",
+   "what": "a limit changed elsewhere is not read again",
+   "file": "frontend/src/components/EventSectionPage.jsx",
+   "old": "\"fee_terms_changed\", \"limit_changed\"]",
+   "new": "\"fee_terms_changed\"]",
+   "test": "s_changed"
+  },
+  {
+   "id": "F40-adult-told-as-a-child",
+   "what": "an adult's limit keeps the sentence for a rider whose age isn't said",
+   "file": "frontend/src/components/EventFamilyLimit.jsx",
+   "old": "adult === true ?",
+   "new": "adult === null ?",
+   "test": "s_adult"
+  },
+  {
+   "id": "F41-child-told-as-an-adult",
+   "what": "a child's limit is described as an adult's",
+   "file": "frontend/src/components/EventFamilyLimit.jsx",
+   "old": "adult === true ?",
+   "new": "adult !== undefined ?",
+   "test": "s_child"
+  },
+  {
+   "id": "F42-unsaid-taken-as-a-child",
+   "what": "an answer that doesn't say is taken as a child",
+   "file": "frontend/src/components/EventEstimates.jsx",
+   "old": "adult={data.adult_riders ? data.adult_riders.includes(id) : undefined}",
+   "new": "adult={Boolean(data.adult_riders?.includes(id))}",
+   "test": "s_unsaid"
+  },
+  {
+   "id": "F43-screen-needs-the-versions",
+   "what": "an answer without limit versions shows nothing",
+   "file": "frontend/src/components/EventEstimates.jsx",
+   "old": "data.limit_versions === undefined || ",
+   "new": "",
+   "test": "s_no_versions"
+  },
+  {
+   "id": "F44-screen-needs-the-adults",
+   "what": "an answer without adult riders shows nothing",
+   "file": "frontend/src/components/EventEstimates.jsx",
+   "old": "data.adult_riders === undefined || ",
+   "new": "",
+   "test": "s_no_adults"
+  },
+  {
+   "id": "F45-screen-takes-below-zero",
+   "what": "the screen takes a limit version below zero",
+   "file": "frontend/src/components/EventEstimates.jsx",
+   "old": "Number.isSafeInteger(n) && n >= 0",
+   "new": "Number.isSafeInteger(n)",
+   "test": "s_negative"
+  },
+  {
+   "id": "F46-screen-takes-text",
+   "what": "the screen takes text for a limit version",
+   "file": "frontend/src/components/EventEstimates.jsx",
+   "old": "Number.isSafeInteger(n) && n >= 0",
+   "new": "n >= 0",
+   "test": "s_whole"
+  },
+  {
+   "id": "F47-screen-takes-a-list",
+   "what": "the screen takes a list for the limits' versions",
+   "file": "frontend/src/components/EventEstimates.jsx",
+   "old": "(isObject(data.limit_versions) && Object.values",
+   "new": "(Object.values",
+   "test": "s_by_rider"
+  },
+  {
+   "id": "F48-screen-takes-a-word",
+   "what": "the screen takes a word for the adult riders",
+   "file": "frontend/src/components/EventEstimates.jsx",
+   "old": "(data.adult_riders === undefined || isIdList(data.adult_riders))",
+   "new": "true",
+   "test": "s_word"
+  }
+ ],
+ "tests": {
+  "saveable": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_familys_limit_leaves_the_trainers_open_estimate_saveable"
+  },
+  "two_families": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_two_families_save_their_limits_from_the_same_read"
+  },
+  "same_moment": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_limit_write_keeps_another_familys_limit_saved_at_the_same_moment"
+  },
+  "race_first": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_limit_is_refused_when_what_it_read_changes_before_it_is_stored[first-False]"
+  },
+  "race_later": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_limit_is_refused_when_what_it_read_changes_before_it_is_stored[later-False]"
+  },
+  "race_lines": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_limit_is_refused_when_what_it_read_changes_before_it_is_stored[lines-True]"
+  },
+  "removed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_removed_limit_keeps_its_count_so_an_older_screen_cannot_put_it_back"
+  },
+  "twice": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_the_same_limit_request_twice_is_one_change"
+  },
+  "before_lines": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_limit_saved_before_any_lines_leaves_the_first_lines_write_at_version_0[plain]"
+  },
+  "before_lines_tx": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_limit_saved_before_any_lines_leaves_the_first_lines_write_at_version_0[transaction]"
+  },
+  "legacy": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_record_from_before_limits_had_their_own_count"
+  },
+  "older": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_an_older_screen_without_the_limit_count_still_saves_and_moves_only_the_limit"
+  },
+  "older_two": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_two_guardians_on_older_screens_cannot_save_over_each_other[40000]"
+  },
+  "older_other": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_an_older_screens_limit_is_stale_after_the_lines_change_and_not_after_another_familys_limit"
+  },
+  "not_found_new": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_another_familys_rider_is_not_found_whatever_version_is_sent[sent0]"
+  },
+  "not_found_old": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_another_familys_rider_is_not_found_whatever_version_is_sent[sent2]"
+  },
+  "own_only": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_only_the_riders_adult_sets_their_budget[teen_tc-r_teen]"
+  },
+  "dotted": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_rider_id_that_would_be_a_path_in_the_record_takes_no_limit[r.dotted]"
+  },
+  "dollar": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_rider_id_that_would_be_a_path_in_the_record_takes_no_limit[r$dollar]"
+  },
+  "whole": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_limit_version_is_a_whole_number[True]"
+  },
+  "negative": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_limit_version_is_a_whole_number[-1]"
+  },
+  "staff": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_the_staff_read_carries_no_limit_counts"
+  },
+  "adults": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_the_family_read_says_which_of_its_riders_are_adults"
+  },
+  "past_18": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_past_18_the_limit_and_its_count_stay_with_the_guardian_until_the_rider_takes_over_the_billing"
+  },
+  "lines_stale": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_estimates_are_versioned_and_idempotent"
+  },
+  "tracked": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_once_an_estimate_is_shared_only_the_fenced_write_changes_its_lines_and_a_limit_still_saves"
+  },
+  "kept_share": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_share_already_made_stays_until_the_family_stops_it"
+  },
+  "no_trainer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_costs.py",
+   "name": "test_a_rider_with_no_trainer_is_offered_no_share_and_a_new_share_is_refused"
+  },
+  "s_saves": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEventTravel.test.jsx",
+   "name": "FF-17-R006 a family's limit is saved against the limit's own version, beside the estimate's"
+  },
+  "s_changed": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEventTravel.test.jsx",
+   "name": "FF-17-R006 a limit that changed elsewhere is read again, and the form is cleared"
+  },
+  "s_adult": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEventTravel.test.jsx",
+   "name": "FF-17-R006 the family read says whether the rider is an adult, so the limit says who shares it without \"if\" ([\"r1\"])"
+  },
+  "s_child": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEventTravel.test.jsx",
+   "name": "FF-17-R006 the family read says whether the rider is an adult, so the limit says who shares it without \"if\" ([])"
+  },
+  "s_unsaid": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEventTravel.test.jsx",
+   "name": "FF-17-R006 guardians who can sign Casey up for events read and edit the same child's spending limit"
+  },
+  "s_negative": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEventTravel.test.jsx",
+   "name": "FF-17-R006 an answer with a negative limit version shows no limit"
+  },
+  "s_whole": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEventTravel.test.jsx",
+   "name": "FF-17-R006 an answer with limit versions that are not whole numbers shows no limit"
+  },
+  "s_by_rider": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEventTravel.test.jsx",
+   "name": "FF-17-R006 an answer with limit versions that are not kept by rider shows no limit"
+  },
+  "s_no_versions": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEventTravel.test.jsx",
+   "name": "FF-17-R006 an answer without limit versions still shows the limit"
+  },
+  "s_no_adults": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEventTravel.test.jsx",
+   "name": "FF-17-R006 an answer without adult riders still shows the limit"
+  },
+  "s_word": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEventTravel.test.jsx",
+   "name": "FF-17-R006 an answer with adult riders that are one word shows no limit"
+  }
+ },
+ "jest_files": [
+  "src/pages/TrainingEventTravel.test.jsx",
+  "src/pages/TrainingEventTravelSafeguards.test.jsx",
+  "src/pages/TrainingSharedAllocation.test.jsx",
+  "src/pages/TrainingEventDutiesResults.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_training_event_costs.py",
+  "backend/tests/test_event_estimate_review.py",
+  "backend/tests/test_event_estimate_expiry.py",
+  "backend/tests/test_training_shared_allocations.py",
+  "backend/tests/test_budget_share_rider_trainer.py",
+  "backend/tests/test_training_events_core.py",
+  "backend/tests/test_training_event_duties.py",
+  "backend/tests/test_training_event_guardian_routing.py"
+ ]
+}
