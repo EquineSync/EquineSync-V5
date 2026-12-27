@@ -585,6 +585,16 @@ async def as_now(db, user, event_id: str, entries: List[Dict[str, Any]]) -> List
     return [{**e, "state": AWAITING_TRAINER} if e["state"] == REQUESTED and e["rider_id"] in own else e for e in entries]
 
 
+async def _say_who_reviews(db, user, event_id: str, views: List[Dict[str, Any]]) -> None:
+    """Tell the page which waiting requests the signed-in person may review. It gives no access: ``guardian_review``
+    asks again."""
+    from core import training_event_guardians as guardians
+    waiting = {v["rider_id"] for v in views if v["state"] == REQUESTED}
+    theirs = await guardians.riders_to_review(db, user, event_id, waiting) if waiting else set()
+    for view in views:
+        view["can_review"] = view["state"] == REQUESTED and view["rider_id"] in theirs
+
+
 async def _adult_rider_ids(db, user, rider_ids: Set[str]) -> Set[str]:
     # The guard's own age band: a rider who is a minor by profile, birthdate
     # or age is never named on a released roster, whatever the rider row says.
@@ -629,6 +639,7 @@ async def event_view(db, user, event: Dict[str, Any]) -> Dict[str, Any]:
             # since been withdrawn is shown, not silently kept.
             if entry["state"] in (ENTERED, WAITLISTED) and entry["rider_id"] in minors:
                 view["guardian_authority_current"] = entry["rider_id"] in current
+        await _say_who_reviews(db, user, event["id"], base["entries"])
         base["can_manage"] = True
         return base
     own = await _own_rider_ids(db, user)
@@ -644,6 +655,7 @@ async def event_view(db, user, event: Dict[str, Any]) -> Dict[str, Any]:
     base["my_entries"] = [_entry_view(e, names, full=True) for e in mine]
     for view, entry in zip(base["my_entries"], mine):
         view["confirmation_current"] = confirmation_current(event, entry.get("confirmation"))
+    await _say_who_reviews(db, user, event["id"], base["my_entries"])
     base["roster"] = [_entry_view(e, names, full=False) for e in shown] if released else None
     base["can_manage"] = False
     return base
