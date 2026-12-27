@@ -11,7 +11,7 @@
     "typography": "frontend/tailwind.config.js, frontend/src/index.css and the other stylesheets",
     "fonts": "frontend/public/index.html and frontend/public/fonts/typography"
   },
-  "notHeld": "Spacing, corner sizes, motion, focus and control states and how screens fit narrow widths, except where index.css sets one as a variable, such as --radius. Colours written straight into a CSS rule. Colours and type written straight into a screen.",
+  "notHeld": "Spacing, corner sizes, motion, focus and control states and how screens fit narrow widths, except where index.css sets one as a variable, such as --radius. Which colour a CSS rule uses, by variable, class or value. How text is smoothed, and -webkit-text-size-adjust. Colours and type written straight into a screen. public/sms-opt-in-proof/index.html, a page of its own with its own styles.",
   "notSettled": [
     ".font-display is held at weight 500, which is what index.css sets (unchanged since 19 Oct 2026). docs/TYPOGRAPHY.md says 600, written on 1 Nov 2026 with the Bodoni decision (FD-2026-10-31-01). Which is right is still to be decided.",
     "Two navies are held. #2E3448 is the one the colour names use (navy, action, chosen, slate and others); #2E3550 is --es-slate in index.css. Making them one would change the look.",
