@@ -647,14 +647,16 @@ def test_a_request_that_is_not_whole_is_not_a_change(changes):
 
 # ---------------------------------------------------------------- what the owner side and a worker's record show
 
-def test_the_event_on_a_changed_feeding_carries_ids_only_and_never_reaches_the_owner_timeline():
+def test_the_event_on_a_changed_feeding_carries_ids_and_its_time_only_and_never_reaches_the_owner_timeline():
     state = saved()
     plan, _, records = made(state, asked(state))
     events = [e for e in rows_of(records, "task_events") if e["event_type"] == change.EVENT_TYPE]
     assert len(events) == 5
     for event in events:
+        [task] = [t for t in state["tasks"] if t["id"] == event["task_id"]]
         assert event["payload_snapshot"] == {"before_version_id": plan["before_version_id"],
-                                             "version_id": plan["version_id"]}
+                                             "version_id": plan["version_id"],
+                                             "scheduled_at": w1.stamp(w1.utc(task["scheduled_at"]))}
         assert event["category"] == change.EVENT_CATEGORY and event["actor_user_id"] == "lead"
     assert change.EVENT_TYPE not in task_engine.OWNER_TIMELINE_EVENT_TYPES
 

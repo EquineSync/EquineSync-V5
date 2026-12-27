@@ -310,7 +310,8 @@ def intervals_digest(selection: Optional[Mapping[str, Any]]) -> str:
 
 def feedings_digest(plan: Mapping[str, Any], state: Mapping[str, Any]) -> str:
     """What a plan does to each feeding it changes, and when that feeding is: the part of it the person reads in the
-    preview. One moved since is a difference, though it is still changed the same way; a note added to it is not.
+    preview. One moved since is a difference, though it is still changed the same way. A note is one only on a feeding
+    a person had moved, which the change then leaves as it is.
     ``state``: the rows the plan was built from."""
     tasks = {t["_id"]: t for t in state["tasks"]}
 
@@ -552,7 +553,9 @@ def change_records(plan: Dict[str, Any], digest: str, operation: Dict[str, Any],
                 "event_type": EVENT_TYPE, "task_id": row["id"], "category": EVENT_CATEGORY,
                 "subject_horse_ids": [plan["horse_id"]], "location_id": None, "actor_user_id": actor_id,
                 "occurred_at": staged_at, "payload_snapshot": {
-                    "before_version_id": row.get("instruction_version_id"), "version_id": plan["version_id"]}}))
+                    "before_version_id": row.get("instruction_version_id"), "version_id": plan["version_id"],
+                    # When it stood: nothing else says a change took one a person had moved here (care_hay_fed).
+                    "scheduled_at": w1.stamp(w1.utc(row["scheduled_at"]))}}))
     tasks, created = TaskEngine.build_w1_hay_occurrences(plan, digest, staged_at=staged_at)
     records += [("insert", "tasks", t) for t in tasks]
     records += events + [("insert", "task_events", e) for e in created]
