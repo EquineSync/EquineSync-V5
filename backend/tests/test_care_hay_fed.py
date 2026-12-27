@@ -2584,6 +2584,44 @@ def test_a_day_keeps_the_feeding_a_change_brought_back_when_the_one_it_took_off_
     assert morning.task(morning.eight)["status"] == "cancelled"
 
 
+@pytest.mark.parametrize("first", [None, "seven", "eight"], ids=["one_mistake", "seven_first", "eight_first"])
+def test_a_day_that_has_its_hay_again_leaves_the_next_day_no_other(client, morning, first):
+    """8:00 is refused by mistake. The hay goes to 7:00, and at 7:00 back to 8:00: 7:00 is open, so it stays the 26th's.
+    With ``first``, 7:00 is then given by mistake too. A person moves the 26th's 8:00 to the 27th. Once all of it is
+    withdrawn, each day has one: the 26th its 7:00, the 27th its own 8:00."""
+    its_own = morning.at(eight(27))["id"]
+    morning.record(client, morning.eight, "refused")
+    morning.change_again(minutes=5, local_time="07:00", hay_type="Brome", hay_lbs=2.5)
+    morning.change_again(minutes=10, local_time="08:00", hay_type="Clover", hay_lbs=3.0)
+    if first:
+        morning.record(client, morning.seven)
+    _moved(morning, morning.eight, "2026-12-27T15:15:00+00:00")
+    for one in {None: ["eight"], "seven": ["seven", "eight"], "eight": ["eight", "seven"]}[first]:
+        morning.withdraw(client, getattr(morning, one))
+    assert _hay(morning, morning.seven) == ("scheduled", None, "Brome") and _hay(morning, its_own) == ("scheduled", None, "Clover")
+    assert morning.task(morning.eight)["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("next_hour", [8, 9])
+def test_a_day_filled_by_the_record_of_one_moved_from_it_is_looked_at_again_without_that_record(client, morning, next_hour):
+    """8:00 is given by mistake, the hay goes to 7:00, 7:00 is refused by mistake, and before 7:00 the hay goes to
+    ``next_hour``. A person moves 7:00 to the 27th. With 8:00 withdrawn, the 26th's feeding is that refused 7:00. With 7:00
+    withdrawn too, nobody refused anything: the 26th has the hay of the last change."""
+    morning.record(client, morning.eight)
+    morning.change_again(minutes=5, local_time="07:00", hay_type="Brome", hay_lbs=2.5, window_minutes_before=0)
+    morning.record(client, morning.seven, "refused")
+    morning.change_again(minutes=8, local_time=f"0{next_hour}:00", hay_type="Clover", hay_lbs=3.0)
+    _moved(morning, morning.seven, "2026-12-27T15:15:00+00:00")
+    morning.withdraw(client, morning.eight)
+
+    def todays():
+        return [(t["scheduled_at"][11:16], t["payload"]["hay_type"]) for t in morning.db.tasks.find({})
+                if t["scheduled_at"][:10] == "2026-12-26" and t["status"] == "scheduled"]
+    assert todays() == []
+    morning.withdraw(client, morning.seven)
+    assert todays() == [(f"{next_hour + 6}:00", "Clover")] and morning.task(morning.seven)["status"] == "cancelled"
+
+
 def test_one_on_the_plan_at_the_change_before_opened_as_that_hay_says(client, morning):
     """A person has moved the 27th's 8:00 to 9:30 on the 26th, and 8:00 is given by mistake. At 7:00 the hay goes to 6:30,
     open two hours before, and takes 9:30 off. 9:30 is refused by mistake, and at 7:40 the hay goes to 10:00. Without the

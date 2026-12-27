@@ -191,7 +191,7 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             elif one in acting:
                 later.add(one)   # not listed, so no record kept it from that save
                 row = {**row, "status": "cancelled" if row.get("cancel_reason") in change.OURS else "scheduled"}
-            elif said and row["id"] not in save["held"]:
+            elif said and row["id"] not in save["held"] and (on_day(row["scheduled_at"]) or on_day(there[one]["scheduled_at"])):
                 later.add(one)   # off the plan by then, with no record on it, whatever became of it since
                 row.update(status="cancelled", cancel_reason=change.CANCEL_REASON, notes=said["noted"],
                            community_review_state=None)
@@ -445,7 +445,11 @@ async def _settle_day_of(db, scope: Dict[str, Any], row: Mapping[str, Any], at: 
     if first and not given:   # while one off the plan stands as given, the day waits on
         # Written also where that leaves a feeding as it is: a person may move it now, and no change has a second say in
         # it. One that a record of its own still keeps from a change waits on for that change.
-        done = [day.isoformat(), *(r["id"] for r in rows if r["_id"] in {*passed, *waited} and r["_id"] not in live)]
+        # The day waits on too while all that fills it is a record of one that a person has moved from it since.
+        leans = any(r["_id"] in live and not on_day(r["scheduled_at"]) and r.get("cancel_reason") in change.OURS
+                    and there[r["_id"]].get("cancel_reason") not in change.OURS for r in here)
+        done = [*(() if leans else (day.isoformat(),)),
+                *(r["id"] for r in rows if r["_id"] in {*passed, *waited} and r["_id"] not in live)]
         await db.task_templates.update_one({**scope, "id": template["id"]}, {"$set": {
             PUT_RIGHT: {**put_right, **dict.fromkeys(done, saves[-1]["saved"])}}}, session=session)
     horse_id = template["feed_horse_id"]
