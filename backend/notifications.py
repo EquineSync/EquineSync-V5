@@ -1609,7 +1609,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
                     return await _get_user_prefs(db, user["id"])
                 stored = row.get("inbox_rules")
                 changed = await db.notification_preferences.update_one(
-                    {"user_id": user["id"], "inbox_rules": stored},
+                    {"user_id": user["id"], "inbox_rules": {"$eq": stored}},  # a value, never a query (#2302)
                     {"$set": {**sent, "inbox_rules": notices.keeps_switch(sent["inbox_rules"], stored)}},
                 )
                 if changed.matched_count:

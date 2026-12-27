@@ -14,15 +14,19 @@ const EVENT_TYPES = [
   { key: "task.voided",    label: "Reverted" },
 ];
 
-// #1700 8033271430: incidents below Urgent follow this switch, stored as inbox_rules["incident.reported"]. As the
-// server reads it (core/incident_owner_notices): no rule saved is on; a saved rule is on only for "*" or a list
-// holding "*" or "incident", so an empty list is off.
+// #1700 8033271430: incidents below Urgent follow this switch, stored as inbox_rules["incident.reported"]. Read as the
+// server reads it (notifications._rule_matches with "incident" as the category; #2302 8128561285): no rule saved is
+// on; a saved rule is on for a string holding "*" or "incident", a list holding either, or an object with either as a
+// key; anything else, an empty list included, is off. This card itself saves only ["*"] or [].
 const INCIDENTS = "incident.reported";
 const INCIDENTS_LABEL = "Other Incidents on My Horses";
 const incidentsOn = (rules) => {
   if (!rules || !Object.prototype.hasOwnProperty.call(rules, INCIDENTS)) return true;
   const rule = rules[INCIDENTS];
-  return rule === "*" || (Array.isArray(rule) && (rule.includes("*") || rule.includes("incident")));
+  if (typeof rule === "string" || Array.isArray(rule)) return rule.includes("*") || rule.includes("incident");
+  const has = (c) => Object.prototype.hasOwnProperty.call(rule, c);
+  if (rule && typeof rule === "object") return has("*") || has("incident");
+  return false;
 };
 
 const SWITCH_ROW = ["bg-equine-soft/70 border border-equine-hairline rounded-xl px-4 py-3.5 mb-6",

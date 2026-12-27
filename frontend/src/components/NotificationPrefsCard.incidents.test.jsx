@@ -67,3 +67,15 @@ test("turning it back on saves every category", () => {
   expect(mockExecute).toHaveBeenCalledWith("save", expect.objectContaining({
     inbox_rules: { "task.skipped": ["medication"], "incident.reported": ["*"] } }));
 });
+
+// #2302 8128561285, ruling 4: the card reads the switch as the server does (notifications._rule_matches, with
+// "incident" as the category), for every value in the server's agreement test, plus a bare number, which is off.
+test.each([
+  [[{}], false], [[["x"]], false], [{ a: 1 }, false], [{ "*": 1 }, true], [{ incident: 1 }, true], ["incident", true],
+  ["x*", true], ["", false], [null, false], [[], false], [["*"], true], [["incident"], true], ["*", true],
+  [["medication"], false], [5, false],
+])("a saved rule of %j reads as the server reads it (on: %s)", (rule, on) => {
+  mockForm = form({ "incident.reported": rule });
+  render(<NotificationPrefsCard />);
+  expect(screen.getByTestId("toggle-incident-reported")).toHaveAttribute("aria-pressed", String(on));
+});

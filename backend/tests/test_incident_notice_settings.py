@@ -295,3 +295,82 @@ def test_a_first_save_stores_what_the_upsert_stored(client, world):
     assert {k: row.get(k) for k in defaults if k not in ("inbox_rules", "user_id")} == {
         k: v for k, v in defaults.items() if k not in ("inbox_rules", "user_id")}
     assert world.notification_preferences.count_documents({"user_id": "owner_c"}) == 1
+
+
+# #2302 8128561285, ruling 1 (a): a guardian's copy of a minor lessee's notice below Urgent follows the guardian's own
+# setting, as for a minor owner. With no guardian left, C47 tells the minor nothing either (never unaccompanied).
+def _minor_lessee(client, db, monkeypatch, second_guardian=False):
+    from core import comms_features
+
+    monkeypatch.setenv(comms_features.ENV_VAR, comms_features.MINOR_SENDER_POLICY)
+    db.horse_access_grants.insert_one({"id": "g_kid", "horse_id": "h_comet", "barn_id": BARN, "grant_type": "lessee",
+                                       "status": "active", "grantee_user_id": "kid_c"})
+    db.horses.update_one({"id": "h_comet"}, {"$push": {"lessee_user_ids": "kid_c"}})
+    if second_guardian:
+        db.users.insert_one({"id": "parent2_c", "email": "parent2_c@example.test", "full_name": "Name parent2_c",
+                             "role": "parent", "barn_id": BARN, "email_verified": True, "account_status": "active",
+                             "role_status": "active", "minor_status": "adult"})
+        linked = client.post("/api/student-profiles/stu_kid/guardian-links", headers=h("manager_c"),
+                             json={"guardian_user_id": "parent2_c", "relationship": "parent", "is_primary": False})
+        assert linked.status_code in (200, 201), linked.text
+
+
+def _kid_side(db, incident_id):
+    """Who on the minor's side was told: the minor's own row, and each guardian copy written for the minor."""
+    return sorted(n["user_id"] for n in db.notifications.find({"event_id": incident_id, "$or": [
+        {"user_id": "kid_c"}, {"guardian_copy_for": "kid_c"}]}))
+
+
+def test_a_minor_lessee_and_their_guardian_are_both_told_when_both_are_on(client, world, monkeypatch):
+    _minor_lessee(client, world, monkeypatch)
+    assert _kid_side(world, _report(client).json().get("id")) == ["kid_c", "parent_c"]
+
+
+@pytest.mark.parametrize("off", [{"inbox_rules": {"incident.reported": []}}, {"inbox_enabled": False}],
+                         ids=["the_switch", "the_app_switch"])
+def test_a_guardian_who_switched_it_off_gets_no_copy_and_the_minor_is_not_told_alone(client, world, monkeypatch, off):
+    _minor_lessee(client, world, monkeypatch)
+    _prefs(world, "parent_c", **off)
+    iid = _report(client).json().get("id")
+    assert _kid_side(world, iid) == []
+    assert _told(world, iid) == COMET_SIDE  # everyone else on the owner side is still told
+
+
+def test_a_minor_lessee_who_switched_it_off_is_not_told_and_no_copy_is_made(client, world, monkeypatch):
+    _minor_lessee(client, world, monkeypatch)
+    _prefs(world, "kid_c", inbox_rules={"incident.reported": []})
+    assert _kid_side(world, _report(client).json().get("id")) == []
+
+
+def test_with_two_guardians_and_one_off_the_other_and_the_minor_are_told(client, world, monkeypatch):
+    _minor_lessee(client, world, monkeypatch, second_guardian=True)
+    _prefs(world, "parent_c", inbox_rules={"incident.reported": []})
+    assert _kid_side(world, _report(client).json().get("id")) == ["kid_c", "parent2_c"]
+
+
+def test_an_urgent_report_still_copies_a_guardian_who_switched_it_off(client, world, monkeypatch):
+    _minor_lessee(client, world, monkeypatch)
+    _prefs(world, "parent_c", inbox_rules={"incident.reported": []})
+    assert _kid_side(world, _report(client, severity="urgent").json().get("id")) == ["kid_c", "parent_c"]
+
+
+# #2302 8128561285, ruling 2: the compare-and-set reads the stored rules as a value, never as a query, so a saved
+# rule shaped like an operator never blocks a later save.
+def test_a_saved_rule_shaped_like_a_query_never_blocks_a_later_save(client, world):
+    world.notification_preferences.delete_many({"user_id": "owner_c"})
+    first = client.put("/api/notifications/preferences", headers=h("owner_c"), json={"inbox_rules": {"$exists": False}})
+    assert first.status_code == 200, first.text
+    later = client.put("/api/notifications/preferences", headers=h("owner_c"),
+                       json={"inbox_rules": {"task.assigned": ["*"]}})
+    assert later.status_code == 200, later.text
+    assert _stored_rules(world, "owner_c") == {"task.assigned": ["*"]}
+
+
+def test_a_later_save_over_a_rule_shaped_like_a_query_keeps_the_switch(client, world):
+    world.notification_preferences.delete_many({"user_id": "owner_c"})
+    world.notification_preferences.insert_one({"user_id": "owner_c",
+                                               "inbox_rules": {"$exists": False, "incident.reported": []}})
+    later = client.put("/api/notifications/preferences", headers=h("owner_c"),
+                       json={"inbox_rules": {"task.assigned": ["*"]}})
+    assert later.status_code == 200, later.text
+    assert _stored_rules(world, "owner_c") == {"task.assigned": ["*"], "incident.reported": []}

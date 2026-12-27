@@ -3,7 +3,7 @@
 The horse's owner side is told in the app every time an Urgent or Emergency incident naming their horse is reported.
 Until the four levels are built, the old "severe" counts as Urgent (C60); nothing is raised to Emergency automatically.
 Other incidents follow each person's settings (``wants_other_incidents``; #1700 8032439669): on unless they switched
-them off.
+them off. A guardian's copy of a minor's notice follows the guardian's own setting (#2302 8128561285).
 
 Told: ``turnout_approvals.owner_side_recipients`` (owners and co-owners, a minor's verified guardians instead of the
 minor, never a guardian withheld by a protected report) and the horse's current lessees. Never the reporter or anyone
@@ -111,6 +111,19 @@ async def wants_other_incidents(db, user_ids: List[str]) -> List[str]:
     return out
 
 
+async def _guardians_switched_off(db, barn_id: str, people: List[str]) -> List[str]:
+    """#2302 8128561285: below Urgent, a guardian's copy of a minor's notice follows the guardian's own setting, as it
+    does where the minor owns the horse. These go to the writer's ``excluding_guardians``; with no guardian left, the
+    writer tells the minor nothing either (C47: never unaccompanied)."""
+    from core.minor_communication import resolve_minor_recipients
+    guardians = sorted({str(g) for item in await resolve_minor_recipients(db, barn_id=barn_id, user_ids=people)
+                        for g in item.get("guardian_user_ids") or [] if g})
+    if not guardians:
+        return []
+    wanted = set(await wants_other_incidents(db, guardians))
+    return [g for g in guardians if g not in wanted]
+
+
 async def tell_reported(db, incident: Dict[str, Any]) -> List[str]:
     """Tell the owner side about a report naming their horse. Safe to repeat. Urgent and Emergency tell everyone on
     the owner side; any other level follows each person's settings and says no level."""
@@ -120,11 +133,15 @@ async def tell_reported(db, incident: Dict[str, Any]) -> List[str]:
     level = level_for(incident.get("severity"))
     people = await recipients(db, horse, [incident.get("reported_by_user_id")])
     name = horse.get("name") or "Your horse"
+    off: List[str] = []
     if not level:
         people = await wants_other_incidents(db, people)
+        off = await _guardians_switched_off(db, horse["barn_id"], people)
     title = f"{name}: {SAID[level]} incident was reported." if level else f"{name}: an incident was reported."
-    return await _write(db, people, event_type=REPORTED, incident=incident, horse=horse, title=title,
-                        summary="Open it to read more.")
+    from core import in_app_notices
+    with in_app_notices.excluding_guardians(off):
+        return await _write(db, people, event_type=REPORTED, incident=incident, horse=horse, title=title,
+                            summary="Open it to read more.")
 
 
 async def tell_escalated(db, incident: Dict[str, Any], by_user_id: Optional[str]) -> List[str]:
