@@ -141,7 +141,8 @@ def test_the_provider_is_told_of_the_reply_in_the_app(client, isolated_app_datab
     assert [b["conversation_id"] for b in told] == [root]
 
 
-@pytest.mark.parametrize("change", ["grant_ended", "premium_lapsed", "no_longer_owner", "provider_age_unknown"])
+@pytest.mark.parametrize("change", [
+    "grant_ended", "premium_lapsed", "no_longer_owner", "provider_age_unknown", "provider_inactive"])
 def test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader(client, isolated_app_database, monkeypatch, change):
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     db = world(isolated_app_database)
@@ -152,8 +153,12 @@ def test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader(cl
         db.users.update_one({"id": "vet"}, {"$set": {"subscription_status": "canceled"}})
     elif change == "no_longer_owner":
         db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "peer", "secondary_owner_ids": []}})
-    else:
+    elif change == "provider_age_unknown":
         db.users.update_one({"id": "vet"}, {"$unset": {"minor_status": ""}})
+    else:
+        # Only the reply's own check of each person's role reads this: the provider's grant, plan and recipient
+        # checks don't.
+        db.users.update_one({"id": "vet"}, {"$set": {"role_status": "inactive"}})
     # The owner still reads what was sent to them; only the reply is held.
     assert opened(client, root)["capabilities"]["reply"] is False
     _, response = reply(client, root)
