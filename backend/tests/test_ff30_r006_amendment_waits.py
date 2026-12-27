@@ -754,6 +754,16 @@ async def copy_stands(db, draft, guardian, copy):
     await db[REQUESTS].update_one({"id": fanout.child_id(draft, guardian)}, {"$set": {copies.FIELD: copy}})
 
 
+async def dads_copy_ended(db, draft):
+    """Mom's signature counted, so the app voided dad's open copy at DocuSign. It has ended only once DocuSign's own
+    "voided" event says so."""
+    dad = {"id": fanout.child_id(draft, "dad")}
+    row = await db[REQUESTS].find_one(dad, {"_id": 0})
+    assert (row["local_status"], row[fanout.VOID_FIELD]["state"]) == ("sent", "voided"), row
+    await db[REQUESTS].update_one(dad, {"$set": {"status": "voided", "local_status": "voided",
+                                                 "provider_status": "voided"}})
+
+
 @pytest.mark.parametrize("copy", NOT_VERIFIED, ids=NAMES)
 def test_a_minors_change_signed_before_the_switch_and_read_after_waits_for_the_counted_copy(
         minor, monkeypatch, copy):  # noqa: F811
@@ -838,6 +848,7 @@ def test_staff_end_a_minors_change_whose_counted_copy_could_not_be_checked(minor
         assert (refused.status_code, refused.json().get("detail")) == (409, amendments.DRAFT_BEING_CHECKED)
         await copy_stands(db, draft, "mom", copy)
         assert (await card(as_, "mom", draft))["signed_change"] == "not_checked"
+        await dads_copy_ended(db, draft)
         ended = await void(as_)
         assert ended.status_code == 200, ended.text
         assert (await db[REQUESTS].find_one({"id": draft}))["local_status"] == "voided"
@@ -858,9 +869,8 @@ def test_a_minors_change_with_another_guardians_copy_still_out_isnt_ended(minor,
         await minors.sign_copy(db, draft, "mom", SIGNED_AT)
         await switch_on(monkeypatch, db, MOMS)
         await copy_stands(db, draft, "mom", {"state": "mismatch"})
-        # DocuSign hadn't voided dad's copy yet: it is still open there.
-        await db[REQUESTS].update_one({"id": fanout.child_id(draft, "dad")},
-                                      {"$set": {"status": "sent", "local_status": "sent"}})
+        # The app asked DocuSign to void dad's copy, and DocuSign hasn't said it is: a signature may still arrive.
+        assert (await db[REQUESTS].find_one({"id": fanout.child_id(draft, "dad")}))["local_status"] == "sent"
         refused = await void(as_)
         assert (refused.status_code, refused.json().get("detail")) == (409, amendments.COPY_OUT)
         assert (await db[REQUESTS].find_one({"id": draft}))["local_status"] == "completed"
@@ -1077,6 +1087,7 @@ def test_a_guardian_reads_where_a_change_stands_while_their_link_is_current(mino
         assert (await card(as_, who, draft))["signed_change"] == "not_checked"
         await minors.withhold(db, who)
         assert (await card(as_, who, draft))["signed_change"] == "not_checked"
+        await dads_copy_ended(db, draft)
         assert (await void(as_)).status_code == 200
         assert (await card(as_, who, draft))["signed_change"] == "lapsed"
         # A link with no barn of its own counts at this one; another barn's doesn't, nor does one that has ended: the
@@ -1101,6 +1112,7 @@ def test_the_student_reads_nothing_new_of_a_change_their_guardians_signed(minor,
                                             "guardian_user_id": "teen", "status": "active"})
         shown = await card(as_, "teen", draft)
         assert shown["status"] == "completed" and "signed_change" not in shown, shown
+        await dads_copy_ended(db, draft)
         assert (await void(as_)).status_code == 200
         shown = await card(as_, "teen", draft)
         assert shown["status"] == "voided" and "signed_change" not in shown, shown

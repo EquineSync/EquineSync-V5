@@ -1442,6 +1442,7 @@ def test_a_draft_staff_ended_stays_ended_whatever_its_copies_report_afterwards(m
     # "Needs attention" again (a copy still not counted), or counted a copy whose guardian has standing again. The
     # draft read completed with its approval lapsed, so the agreement could never be changed again.
     async def scenario(db, as_):
+        from core import agreement_amendments as amendments
         from core import docusign_signed_copies as signed_copies
         if how in ("check_failed", "link_restored_gated"):
             monkeypatch.setattr(signed_copies, "enabled", lambda env=None: True)
@@ -1466,14 +1467,19 @@ def test_a_draft_staff_ended_stays_ended_whatever_its_copies_report_afterwards(m
         await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert draft.get("guardian_attention") and not draft.get("guardian_consent"), draft
+        if how == "link_restored_gated":   # not while her copy is being checked; then it is verified, and doesn't count
+            r = await (await as_("mgr")).post(f"{STAFF}/2/void-draft")
+            assert (r.status_code, r.json()["detail"]) == (409, amendments.DRAFT_BEING_CHECKED), r.text
+            await db[REQUESTS].update_one({"id": mom_copy},
+                                          {"$set": {signed_copies.FIELD: {"state": signed_copies.VERIFIED}}})
+            await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": mom_copy}, {"_id": 0}))
+            draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+            assert draft.get("guardian_attention") and not draft.get("guardian_consent"), draft
         r = await (await as_("mgr")).post(f"{STAFF}/2/void-draft")
         assert r.status_code == 200, r.text
         assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
-        if how.startswith("link_restored"):   # mom is a verified guardian again, and her copy is checked
+        if how.startswith("link_restored"):   # mom is a verified guardian again
             await db.guardian_links.update_one({"guardian_user_id": "mom"}, {"$set": {"status": "active"}})
-            if how == "link_restored_gated":
-                await db[REQUESTS].update_one({"id": mom_copy},
-                                              {"$set": {signed_copies.FIELD: {"state": signed_copies.VERIFIED}}})
         for copy in ((mom_copy, dad_copy) if how == "check_failed" else (mom_copy,)):
             await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": copy}, {"_id": 0}))
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
