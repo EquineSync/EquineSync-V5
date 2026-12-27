@@ -174,6 +174,187 @@ def test_the_privacy_policy_says_what_is_kept_on_a_persons_device():
     assert "stores only the session token" not in page
 
 
+def test_the_privacy_policy_describes_the_ai_assistant_as_built():
+    """Version 2026-12-27 (FD-2026-12-18-01): the in-app AI assistant, "where it is turned on". Each claim is tied to the
+    code that makes it true, so a change there fails here until the page changes with it."""
+    from core import retention
+    from core.assistant import access, counters, permission, reports, runner, tools
+
+    page = PAGE.read_text(encoding="utf-8")
+    privacy = page[page.index("const PRIVACY_SECTIONS"):page.index("export const sectionId")]
+
+    def section(number):
+        start = privacy.index(f'["{number}. ')
+        return privacy[start:privacy.index(f'["{number + 1}. ')]
+    for number, needle in (
+            (2, "Questions to the in-app AI assistant, where it is turned on: what you type in its chat, sent to its AI "
+                "provider with the earlier messages in the open chat, your barn's date and time zone, and the records it "
+                "reads for the answer. A lesson can name its trainer and an adult rider. The conversation is not kept "
+                "unless you use \\\"Report This Answer\\\" (see section 9)."),
+            (2, "We keep a daily count of the questions each person and each barn ask, with what they cost and the kind of "
+                "refusal when one is declined, and no text."),
+            (3, "answers your questions from records your account can already open, read with the same access checks as "
+                "the app's own screens: today, a horse's feed plan with the barn's meals, and lessons, up to "
+                f"{runner.MAX_ROWS} at a time (for barn staff, those on a given day; for a horse owner, those of the riders "
+                "they may act for)."),
+            (2, "We keep a record of your latest answer to the permission it asks for: which notice you allowed, when, and "
+                "when you withdrew it; our audit log records each time you allow or withdraw it."),
+            (3, "Our AI drafting features produce drafts only from sources you stage for that purpose; a person reviews every "
+                "draft before it becomes a record"),
+            (3, "It cannot change or delete your records, or send messages for you; all it keeps is the record of your "
+                "permission, the daily count of questions and what you choose to report (section 9)."),
+            (3, "Before your first question the chat names its AI provider, Anthropic, and asks for your permission, once for "
+                "your account and again if its notice changes; no question is sent until you allow it. You can take it back in "
+                "the chat with \\\"Withdraw Permission\\\": after that, none of your questions go to the provider "
+                "until you allow it again."),
+            (3, "Lessons with a young rider are left out, and names we recognize as a young rider's are replaced, before "
+                "anything reaches the AI provider"),
+            (4, "Anthropic (the in-app AI assistant's answers, where it is turned on; under zero data retention it does "
+                "not keep what we send, unless the law requires it or to stop misuse, and no training on your data)"),
+            (8, "The in-app AI assistant is not offered to any account the platform records as under 18 or to parent or "
+                "guardian accounts, and lessons with a young rider are left out, and names we recognize as a young "
+                "rider's are replaced, before anything reaches its AI provider"),
+            (9, "consent and attestation records, your permission for the in-app AI assistant among them, signed forms) are "
+                "kept for seven years"),
+            (9, "The in-app AI assistant keeps no conversation: a conversation exists only in the open app, and is gone when "
+                "you close the chat, close or reload the app, or sign out."),
+            (9, "we keep that answer, the question it answers, up to ten messages before it and any note you add, so we can "
+                "check the answer; only EquineSync platform staff can read them, and each reading is recorded"),
+            (9, "Your own daily counts of questions (numbers, cost and the kind of any refusal, no text) are kept to apply "
+                "usage limits and to track what the assistant costs"),
+            (9, "a barn's counts stay with the barn. Your reports and your own counts are in your data export and are "
+                "deleted when you delete your account.")):
+        assert needle in section(number), (number, needle)
+
+    # Who it is offered to is the access rule's list: a role added there is a role the page must name.
+    assert access.ROLES == {"admin", "barn_owner", "barn_manager", "trainer",
+                            "service_provider", "veterinarian", "farrier", "horse_owner"}
+    assert ("It is offered to barn owners, managers, facility admins, trainers and service providers, and to horse "
+            "owners whose recorded date of birth shows they are adults. It is not offered to riders, working students, "
+            "grooms, parent or guardian accounts, or any account the platform records as under 18. An adult whose account "
+            "has one of the roles it is offered to can use it even if they are also a child's guardian.") in section(3)
+    # A guardian's own role is parent, which is refused; a horse owner may be linked as a child's guardian and still ask.
+    guardians = (BACKEND / "routes" / "student_guardians.py").read_text(encoding="utf-8")
+    assert 'GUARDIAN_USER_ROLES = {"parent", "horse_owner"}' in guardians
+    assert "parent" not in access.ROLES and access.HORSE_OWNER == "horse_owner"
+    # The permission: the notice names the provider section 4 names and says of the data what sections 3 and 4 say, the
+    # route refuses a question without it before the question is counted or sent, and the record holds what section 2
+    # says and no more.
+    assert "Anthropic" in permission.NOTICE[0] and permission.given({}) is False
+    assert "doesn't keep them unless the law requires it or to stop misuse" in permission.NOTICE[1]
+    assert "names we recognize as a young rider's are replaced" in permission.NOTICE[1]
+    # Section 2 says no less than the notice does of what is sent, and the lessons tool does carry those two names.
+    assert "the earlier messages in the open chat, your barn's date and time zone, and the records it reads" in permission.NOTICE[0]
+    assert "A lesson can name its trainer and an adult rider." in permission.NOTICE[0]
+    assert {"trainer_name", "rider_name"} <= set(tools.LESSONS_ON_DAY.fields)
+    # A count row holds numbers, the cost and the kinds of refusal, and the day: a new field is a new thing to name.
+    assert set(counters.EXPORT_FIELDS) == {
+        "day", "created_at", "questions", "refusals", "provider_responses", "input_tokens", "output_tokens",
+        "cache_read_tokens", "cache_write_tokens", "cost_microdollars", "unknown_usage_requests",
+        "unknown_usage_ceiling_microdollars"}
+    assert set(permission.record("now")) == {"version", "allowed_at", "withdrawn_at"}
+    route = (BACKEND / "routes" / "assistant_chat.py").read_text(encoding="utf-8")
+    asks = route[route.index('@router.post("/chat")'):]
+    assert asks.index("if not permission.given(user):") < asks.index("counters.reserve(") < asks.index("conversation.ask(")
+    # Section 3 names what the tools read, and that they change no record: a new tool, or one that writes, changes it.
+    assert [tool.name for tool in tools.TOOLS] == ["horse_feed", "lessons_on_day"], "name what a new tool reads"
+    assert all(tool.method == "GET" for tool in tools.TOOLS)
+    # The lessons route reads its day for barn staff only: of the roles offered the assistant, a horse owner gets every
+    # lesson of their riders whatever day is asked for, and a provider, with no riders of their own, gets none.
+    from core import barn_scope, own_lessons
+    assert {role for role in access.ROLES if not barn_scope.is_barn_staff({"role": role})} == {
+        "horse_owner", "service_provider", "veterinarian", "farrier"}
+    assert own_lessons.ROLES & access.ROLES == {"horse_owner"}
+    lessons = (BACKEND / "routes" / "operations.py").read_text(encoding="utf-8")
+    lessons = lessons[lessons.index('@router.get("/lessons")'):]
+    assert (lessons.index("if not barn_scope.is_barn_staff(user):")
+            < lessons.index("return await family_lesson_rows(db, user, riders)") < lessons.index("if day is not None:"))
+    # The export and the deletion of an account carry a person's reports and own counts, by user_id. Read as text:
+    # importing core.account_lifecycle reaches for the database, and this file stays a static check.
+    lifecycle = (BACKEND / "core" / "account_lifecycle.py").read_text(encoding="utf-8")
+    for step, collection in (("ASSISTANT_REPORTS_STEP", reports.COLLECTION),
+                             ("ASSISTANT_COUNTS_STEP", "assistant_daily_counts")):
+        assert f'{step}: "{collection}",' in lifecycle and f'{step}: "user_id"' in lifecycle, step
+        assert f"await db.{collection}.delete_many({{\"user_id\": uid}})" in lifecycle, collection
+        assert f"await _step({step}, " in lifecycle, step
+    # The export carries the person's own count rows (a barn's rows have no user_id) and the reports they sent.
+    assert 'db[counters.COLLECTION].find({"kind": "person", "user_id": uid}' in lifecycle
+    assert 'out["assistant_daily_counts"] = [counters.export_view(' in lifecycle
+    assert 'db[reports.COLLECTION].find({"user_id": uid}' in lifecycle
+    assert 'out["assistant_answer_reports"] = [reports.export_view(' in lifecycle
+    # A report holds the question and at most the earlier turns a question may send; staff read it on a platform role,
+    # and the reading is recorded before anything is shown.
+    assert "MAX_EARLIER_TURNS = 10\n" in route and "REPORT_MAX_TURNS = MAX_EARLIER_TURNS + 1\n" in route
+    staff_read = route[route.index('@router.get("/reports")'):]
+    assert (staff_read.index("require_platform_role(user, *reports.STAFF_ROLES)")
+            < staff_read.index("await audit.record_required(") < staff_read.index('return {"reports": shown'))
+    # Reports are read by platform staff, and platform staff are never offered the assistant (section 3's list).
+    assert access.may_ask({"role": "admin"}) and access.may_ask({"role": "barn_owner"})
+    for staff in reports.STAFF_ROLES:
+        assert not access.may_ask({"role": "admin", "platform_role": staff}), staff
+
+    # The windows are the retention job's; that they are not yet applied is the blueprint's RETENTION_JOB_APPLY.
+    assert reports.RETENTION_DAYS == retention.ASSISTANT_REPORT_RETENTION_DAYS == 30
+    assert retention.ASSISTANT_COUNT_RETENTION_DAYS == 90
+    window = ("Deleting a report 30 days after it is sent, and a daily count 90 days after its day, is built into our "
+              "scheduled clean-up")
+    assert window in section(9)
+    blueprint = (ROOT / "render.yaml").read_text(encoding="utf-8")
+    apply = re.search(r"- key: RETENTION_JOB_APPLY\n\s+value: \"(\w+)\"", blueprint)
+    assert apply, "render.yaml no longer sets RETENTION_JOB_APPLY"
+    if apply.group(1) == "false":
+        assert window + ", which is not yet switched on." in section(9)
+    else:
+        assert window + ", which is not yet switched on" not in section(9), "the clean-up is on: say the windows apply"
+
+    # The processor is in the register the page points to.
+    register = (ROOT / "docs" / "SERVICE_PROVIDER_REGISTER.md").read_text(encoding="utf-8")
+    row = next(line for line in register.splitlines() if line.startswith("| Anthropic |"))
+    for needle in ("the records its tools read", "young riders' lesson rows left out", "the barn's date and time zone",
+                   "zero data retention on the account (Anthropic still keeps what the law requires or what it needs to "
+                   "stop misuse), and no training", "sent only after the account has allowed it in the chat"):
+        assert needle in row, needle
+
+
+def test_the_store_answers_cover_the_ai_assistant():
+    """The App Store and Play forms are filled from this doc; its assistant rows follow the page and the chat."""
+    doc = DOC.read_text(encoding="utf-8")
+    store = doc[doc.index("### The in-app AI assistant in the store forms"):doc.index("## Where the pieces are")]
+    for needle in ("`AI_FEATURES` names `assistant_chat`", "`ANTHROPIC_API_KEY`",
+                   "| Apple, data types | User Content → Other User Content: the questions typed in the chat",
+                   "Usage Data → Product Interaction: a person's daily count of questions (numbers, cost and the kind of "
+                   "any refusal, no text)",
+                   "| Apple, linked to the user | Yes for both",
+                   "| Apple, tracking | No. |",
+                   "| Apple, purposes | App Functionality",
+                   "| Play, data types | App activity → Other user-generated content",
+                   "App activity → App interactions (the daily counts)",
+                   "| Both, the records the tools read | No new type",
+                   "| Play, collected or shared | Collected, not shared",
+                   "| Play, processed ephemerally | No:",
+                   "| Play, required or optional | Optional:",
+                   "| Play, deletion | Covered by the account-deletion answer",
+                   "| Both, children (Play Families) | Not offered to riders, working students, grooms, parent or "
+                   "guardian accounts, or accounts recorded as under 18",
+                   '| Play, AI-Generated Content policy (in-app reporting) | "Report This Answer" on every answer.',
+                   "| Apple, guideline 5.1.2(i)", "| Apple, guideline 5.1.1(ii)"):
+        assert needle in store, needle
+    # Apple 5.1.2(i) and 5.1.1(ii): the rows say "Met" while the chat shows the server's notice, which names the
+    # provider, with both answers, and offers the withdrawal. The screens are the assistant's components and every page
+    # that imports them (the phone page among them), comments aside.
+    screens = sorted((FRONTEND / "components" / "assistant").glob("*.js*"))
+    screens += [page for page in sorted((FRONTEND / "pages").glob("*.jsx"))
+                if "../components/assistant/" in page.read_text(encoding="utf-8")]
+    code = "\n".join(line for path in screens if ".test." not in path.name
+                     for line in path.read_text(encoding="utf-8").splitlines()
+                     if not line.strip().startswith(("//", "*", "/*")))
+    assert "permission.notice.map(" in code and "{ALLOW_LABEL}" in code and "{NOT_NOW_LABEL}" in code
+    assert "{WITHDRAW_LABEL}" in code and 'api.delete(PERMISSION_PATH)' in code
+    for label in ("Allow and Continue", "Not Now", "Withdraw Permission"):
+        assert f'"{label}"' in code and f'"{label}"' in store, label
+    assert store.count("| Met by the chat: ") == 2 and "Not met yet" not in store
+
+
 def test_a_new_version_reminds_people_who_agreed_to_an_earlier_one_and_never_holds_them(monkeypatch):
     """Checked against every published pair, so each new version date is checked with the dates before it."""
     monkeypatch.setenv("IDENTITY_FEATURES", "terms_prompt,terms_hold")
