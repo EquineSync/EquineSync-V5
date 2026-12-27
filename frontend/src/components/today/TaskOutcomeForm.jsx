@@ -15,13 +15,14 @@ export const outcomeReady = (task, choice, observes = false) => choiceReady(task
   && !(observes && choice.outcome === "partial" && minutesProblem(choice.minutes));
 
 export default function TaskOutcomeForm({ task, choices, value, onChange, onRecord, onCancel, disabled = false,
-  observes = false, testPrefix, className = "" }) {
+  observes = false, reasonAlways = false, recordLabel = "Record Outcome", testPrefix, className = "" }) {
   const id = task.id;
   const set = (patch) => onChange({ ...value, ...patch });
-  const asking = needsReason(value.outcome);
+  // A correction asks why whatever the new outcome is (the server refuses one without a reason).
+  const asking = needsReason(value.outcome) || (reasonAlways && Boolean(value.outcome));
   const observing = observes && value.outcome === "partial";
   const problem = observing ? minutesProblem(value.minutes) : "";
-  const ready = outcomeReady(task, value, observes);
+  const ready = outcomeReady(task, value, observes) && (!reasonAlways || Boolean(value.reason.trim()));
   const stop = (e) => e.stopPropagation();
   const Shell = onRecord ? "form" : "div";
   const submit = (e) => { e.preventDefault(); if (ready && !disabled) onRecord(); };
@@ -70,7 +71,7 @@ export default function TaskOutcomeForm({ task, choices, value, onChange, onReco
         <div className="flex flex-wrap items-center gap-2">
           <button type="submit" disabled={disabled || !ready} data-testid={`${testPrefix}-record-${id}`}
             className="min-h-[44px] px-3 rounded-lg bg-equine-action text-equine-onAction text-sm disabled:opacity-40">
-            Record Outcome
+            {recordLabel}
           </button>
           {onCancel && <button type="button" onClick={onCancel} className="min-h-[44px] px-2 text-sm text-equine-inkMuted">Cancel</button>}
         </div>

@@ -49,6 +49,10 @@ def build_router(*, db, get_current_user, engine=None) -> APIRouter:
     @router.get("/tasks/{task_id}/outcome-corrections")
     async def list_corrections(task_id: str, user=Depends(get_current_user)):
         barn_scope.require_barn_staff(user, "Barn staff read care outcome corrections")
-        return {"items": await outcomes.history(db, barn_id=resolve_barn_id(user), task_id=task_id)}
+        barn_id = resolve_barn_id(user)
+        # FF-21-R005 PR 2: ``recorded`` is additive; ``items`` keeps its shape for copies of the app that read only it.
+        return {"items": await outcomes.history(db, barn_id=barn_id, task_id=task_id),
+                "recorded": await outcomes.recorded_for(db, barn_id=barn_id, task_id=task_id, user=user,
+                                                        is_lead=barn_scope.is_barn_lead(user))}
 
     return router

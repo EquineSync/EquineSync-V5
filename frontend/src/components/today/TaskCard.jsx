@@ -13,6 +13,7 @@ import useFeedInstructionReview from "../../hooks/useFeedInstructionReview";
 import { limitLines, observationPayload } from "../../lib/rehabLimits";
 import RehabObservationForm, { emptyObservation } from "../RehabObservationForm";
 import TaskOutcomeForm, { emptyChoice, outcomeReady } from "./TaskOutcomeForm";
+import OutcomeCorrection from "./OutcomeCorrection";
 import { PARTLY_DONE_SO_FAR, completes, otherOutcomesFor, outcomesFor, reasonOf, recordedWords, skips } from "../../lib/taskOutcomes";
 
 /**
@@ -32,7 +33,7 @@ function InstructionsLink({ horseId, label }) {
 const TaskCard = ({
   task, horses, onComplete, onSkip, onSelectToggle,
   selected, bulkMode, syncStateForTask, onFeedReviewChange, instructionReviews, timezone, localDate,
-  bulkChoice, onBulkChoice,
+  bulkChoice, onBulkChoice, onCorrected,
 }) => {
   const meta = CATEGORY_META[task.category] || CATEGORY_META.custom;
   const Icon = meta.icon;
@@ -284,6 +285,8 @@ const TaskCard = ({
         {!completed && task.status === "in_progress" && task.recorded_outcome === "partial" && (
           <div className="mt-1 ml-[54px] text-sm text-equine-inkMuted" data-testid={`task-partly-done-${task.id}`}>{PARTLY_DONE_SO_FAR}</div>
         )}
+        {/* FF-21-R005 PR 2: a recorded outcome is corrected where the server says this person may. */}
+        {!bulkMode && onCorrected && <OutcomeCorrection task={task} onCorrected={onCorrected} />}
         {!completed && <InstructionReviewNotices task={task} horses={horses} reviews={instructionReviews} />}
         {/* FF-08-R009: the horse's current care plan, one tap from the task. */}
         {(task.linked_horse_ids || []).filter((id) => horses[id]).slice(0, 3).map((id) => (
