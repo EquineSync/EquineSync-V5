@@ -220,6 +220,34 @@ def test_when_the_combined_requests_cannot_be_read_the_requester_is_still_told(c
     assert [e["recipient_user_ids"] for e in db.task_events.find({}, {"_id": 0})] == [[MGR2[0]]]
 
 
+def test_a_notice_that_cannot_be_written_for_one_person_is_still_written_for_the_others(client, db):
+    main = raise_(client, MGR2)
+    combine(client, raise_(client, GROOM, "rstn-req-0002"), main)
+    assert act(client, main, "decline", reason="Duplicate").status_code == 200
+    saved = db.restock_requests.find_one({"id": main["id"]}, {"_id": 0})
+    db.task_events.delete_many({})
+    refused = restock_notices.event_id(saved["id"], "decline", MGR2[0])
+
+    async def scenario(mdb):
+        class Events:
+            async def update_one(self, selector, *args, **kwargs):
+                if selector["_id"] == refused:
+                    raise RuntimeError("write refused")
+                return await mdb.task_events.update_one(selector, *args, **kwargs)
+
+        class Db:
+            task_events = Events()
+
+            def __getitem__(self, name):
+                return mdb[name]
+        try:
+            return await restock_notices.emit_closed(Db(), saved, "decline", {"id": MGR[0]})
+        except Exception as error:   # it never raises: an error here is the answer, and the assert below says so
+            return error
+    assert run(scenario) == [restock_notices.event_id(saved["id"], "decline", GROOM[0])]
+    assert [e["recipient_user_ids"] for e in db.task_events.find({}, {"_id": 0})] == [[GROOM[0]]]
+
+
 def test_one_decision_is_one_notice_and_one_email_however_often_it_is_written_or_sent(client, db, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", "dispatch_ledger")   # the delivery ledger, which makes a second pass safe
     row = raise_(client, MGR2)
