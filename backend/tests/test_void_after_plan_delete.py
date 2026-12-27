@@ -16,6 +16,7 @@ import pytest
 from fastapi import HTTPException
 
 import task_engine
+from core import care_hay_fed
 from core import care_instruction_reviews as reviews
 from core import care_lifecycle
 from core import feed_schedule
@@ -112,7 +113,11 @@ def _sweep(monkeypatch, db, now):
     async def no_create(*_a, **_k):
         return None
 
+    async def nothing_stopped(*_a, **_k):   # no task here is a hay feeding
+        return []
+
     monkeypatch.setattr(care_lifecycle, "_claim", claim)
+    monkeypatch.setattr(care_hay_fed, "finish_stopped", nothing_stopped)
     object.__setattr__(db, "create_collection", no_create)
     asyncio.run(care_lifecycle.sweep_missed_care(db, tenant_id="default", now=now))
     assert "task-water" in claimed   # a live task whose window closed: the sweep ran and found it
