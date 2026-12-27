@@ -110,6 +110,42 @@ def test_the_clinical_side_is_archived_and_the_rest_removed(world):
     assert row["retained_kept_back"] == 0 and row["retained_deleted_at"] and row["can_delete_retained"] is False
 
 
+def test_after_a_failed_save_a_retry_still_counts_what_the_first_run_archived(world, monkeypatch):
+    """The rows are stamped before the move row is saved. If that save fails, the retry finds them archived already;
+    the counts are of this move's stamp, so they still hold every row (the lead on #2298, 8115658672)."""
+    real, calls = hm._save, []
+
+    async def save_fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the move row's save was lost")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(hm, "_save", save_fails_once)
+    with pytest.raises(RuntimeError):
+        _remove(world)
+    assert all(_archived(world, name, rid) for name, ids in CLINICAL.items() for rid in ids)   # the first run stamped
+    row = _remove(world)
+    assert row["retained_archived_counts"] == {name: len(ids) for name, ids in CLINICAL.items()}
+
+
+def test_a_correction_written_after_its_row_was_archived_is_refused(world):
+    """A correction is written against the version read. A row archived since then is refused as changed, and is left
+    as the archive keeps it (the lead on #2298, 8115658672)."""
+    from fastapi import HTTPException
+    from core import clinical_corrections as cc
+    _remove(world)
+    row = world.vet_records.find_one({"id": "vet-1"}, {"_id": 0})
+
+    async def correct(db):
+        return await cc._write(db, "vet_records", row, {"notes": "corrected"}, {"id": "entry-1"}, 0, "2026-12-27")
+    with pytest.raises(HTTPException) as refused:
+        _run(world, correct)
+    assert refused.value.status_code == 409
+    stored = world.vet_records.find_one({"id": "vet-1"})
+    assert stored.get("notes") is None and not stored.get("corrections") and _archived(world, "vet_records", "vet-1")
+
+
 def test_a_held_clinical_row_is_archived_too(world):
     """A hold keeps the record, not the barn's view of it (the lead, 8033271976)."""
     world.legal_holds.insert_one({"id": "hold-v", "status": "active", "scope": {"collection": "vet_records",
