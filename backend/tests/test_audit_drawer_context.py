@@ -31,7 +31,8 @@ TYPED = {"authority": {"kind": "platform_role", "ref": "support_admin"},
          "reason": {"text": "Typed 2019 for 1979; refund on sub_1AbCdEfGhIjKlMnO first"},
          "before": {"resource_type": "user", "id": "kid-1", "fields": ["birthdate", "minor_status"], "version": 3},
          "after": {"resource_type": "user", "id": "kid-1", "fields": ["birthdate", "minor_status"], "version": 4}}
-READERS = {"drawer-support": "support_admin", "drawer-billing": "billing_admin", "drawer-auditor": "read_only_auditor"}
+READERS = {"drawer-super": "super_admin", "drawer-platform": "platform_admin", "drawer-support": "support_admin",
+           "drawer-auditor": "read_only_auditor", "drawer-billing": "billing_admin"}
 
 
 @pytest.fixture
@@ -149,8 +150,9 @@ def test_on_behalf_of_stays_with_the_operator(client, world, monkeypatch):
                                       "on_behalf_of": {"kind": "user", "id": "kid-1"}}
 
 
-@pytest.mark.parametrize("uid", ["drawer-auditor", "drawer-support"])
+@pytest.mark.parametrize("uid", ["drawer-auditor", "drawer-support", "drawer-super", "drawer-platform"])
 def test_every_unscoped_platform_reader_is_served_the_context(client, world, monkeypatch, uid):
+    """Each platform role that may open any row (``_AUDIT_UNSCOPED_ROLES``); billing_admin is below."""
     _switch(monkeypatch, True)
     row = _detail(client, world, _write(world, context=TYPED), uid=uid)
     assert _part(row, "authority") == {"kind": "platform_role", "ref": "support_admin"}
