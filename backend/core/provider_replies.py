@@ -20,16 +20,17 @@ The provider has no membership here. Instead, for the reply to be stored, the pr
   staff too, but a reply here is only an owner's or such a guardian's.
 
 The rows this relies on are fenced in the reply's transaction with the others it relies on: the grant rows, the horse's
-row (its owners) and the provider's Premium plan rows, and for a guardian the rows their standing rests on (in_a_minors_place below): the minor's age records, their student
-profile and the guardian's links to it. A change to any of them while
-the reply is stored makes it try again, and be held if it no longer may. Each of these rows is a PutBack, put back as it
-was in the same transaction (core/participant_replies.send): the fence's write is what conflicts, and nothing is left on
-the row. A share of the horse's ledger shows the grant rows, so it reads the same before and after a reply, its reviewed
+row (its owners) and the provider's Premium plan rows, and for a guardian the rows their standing rests on
+(in_a_minors_place below): the minor's age records, their student profile and the guardian's links to it. A change to
+any of them while the reply is stored makes it try again, and be held if it no longer may. Each of these rows is a
+PutBack, put back as it was in the same transaction (core/participant_replies.send): the fence's write is what
+conflicts, and nothing is left on the row. A share of the horse's ledger shows the grant rows, so it reads the same before and after a reply, its reviewed
 version included. A protected report naming the guardian is a new row, which no row's fence can catch: the reply writes
 the fence such a report writes for its student when it is filed (a ReportFence), so a report filed while the reply is
 stored makes it try again, and be held. In the send's own check the provider's standing is read from the database itself
-and the rows to fence, with a guardian's standing, through the reply's snapshot; the open view, which the send runs too,
-reads both through the store it is given.
+and the rows to fence, with a guardian's standing, through the reply's snapshot. Whether the provider may message minors
+is read from the database itself too: a change there only widens who the provider may write to. The open view, which
+the send runs too, reads all of it through the store it is given.
 
 A reply to a provider carries no files. A provider opens a message's files only in their own barn, so a file on such a
 reply would never reach them; files to providers are a later feature. Anything held answers the reply route's own
@@ -168,10 +169,13 @@ async def in_a_minors_place(live, db, user: Dict[str, Any], context: Dict[str, A
     not message minors (C47), so a guardian is no one's stand-in here while the provider may message the minor. For each
     minor owner the reader stands in for (core/minor_communication.resolve_minor_recipients, which also leaves out a
     guardian a protected report withholds): the age records the resolver found (fence_recipient_age_sources), the minor's
-    student profile and the reader's links to it, each a PutBack, and the student's ReportFence."""
+    student profile and the reader's links to it, each a PutBack, and the student's ReportFence. One of the reader's links
+    must stand for messaging, as the inbox's own reads of a minor's conversation ask (core/participant_inbox): active,
+    unexpired, undisputed, restricting nothing and granting communication (core/minor_safety.guardian_link_stands)."""
     from core import minor_sender_policy
     from core.minor_communication import fence_recipient_age_sources, resolve_minor_recipients
-    from core.minor_safety import GUARDIAN_LINK_COLLECTION, STUDENT_PROFILE_COLLECTION
+    from core.minor_safety import (GUARDIAN_LINK_COLLECTION, STUDENT_PROFILE_COLLECTION, WORKFLOW_MESSAGING,
+                                   guardian_link_stands, workflow_scope)
     from core.participant_replies import held
     if not owners or await minor_sender_policy.may_message_minors(live, context["barn_id"], provider):
         held()
@@ -198,6 +202,9 @@ async def in_a_minors_place(live, db, user: Dict[str, Any], context: Dict[str, A
             links = await db[GUARDIAN_LINK_COLLECTION].find({"student_profile_id": profile,
                                                              "guardian_user_id": user["id"]}).to_list(101)
             if not links or len(links) > 100 or any(not link.get("_id") for link in links):
+                held()
+            if not any(guardian_link_stands(link, student=students[0], required_scope=workflow_scope(WORKFLOW_MESSAGING))
+                       for link in links):
                 held()
             rows.extend(PutBack((GUARDIAN_LINK_COLLECTION, link)) for link in links)
             rows.append(ReportFence((REPORT_FENCES, {"barn_id": students[0]["barn_id"], "student_profile_id": profile})))

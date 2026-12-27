@@ -217,8 +217,8 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "authority": ("as provider_horse_reads (G-096, decided 25 Dec 2026; COMMS_FEATURES=provider_replies); "
                    "provider_grants is read only to find the provider's grant rows for that horse in this barn, which "
                    "the reply's transaction fences with the horse's row and the provider's Premium plan rows, and for "
-                   "a guardian in a minor owner's place the minor's age records, student profile and the guardian's "
-                   "links to it"),
+                   "a guardian in a minor owner's place the minor's age records (in any barn, as the barn's records "
+                   "of a person's age are read), student profile and the guardian's links to it"),
      "fields": ("of each grant only its id, horse id, barn id and source are used, in memory; of the horse only its "
                 "owners and barn; the fence writes the reply route's revision counter on the provider's account row, "
                 "and on each of those rows, where it puts it back as it was in the same transaction; for a guardian "

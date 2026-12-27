@@ -9,7 +9,8 @@ from core import message_notices
 from core import participant_replies as replies
 from core import provider_replies
 from core.auth import create_token
-from test_participant_inbox_reads import BARN, guardian_record, headers, seed
+from test_participant_inbox_reads import BARN, guardian_record, headers, membership, seed
+from test_participant_inbox_reads import row as member_message
 from test_participant_replies import open_draft, payload, private_file, url
 
 SWITCH = "provider_replies"
@@ -274,12 +275,21 @@ def held_guardian(db, change):
         assert db.safeguarding_reports.find_one({"id": report})["guardian_notice_exception"] is True
     elif change == "link_revoked":
         db.guardian_links.update_one({"guardian_user_id": "guardian"}, {"$set": {"status": "revoked"}})
+    elif change == "link_restricted":
+        # As a lead's restriction of the link writes it (routes/student_guardians.py): the link stays active, and the
+        # provider's recipients still offer the guardian, but it no longer stands for messaging.
+        db.guardian_links.update_one({"guardian_user_id": "guardian"}, {"$set": {
+            "restricted_scopes": [], "restricted_workflows": ["messaging"], "disputed": False}})
+    elif change == "link_expired":
+        # A link made with an end date (routes/student_guardians.py) that has passed; it stays active.
+        db.guardian_links.update_one({"guardian_user_id": "guardian"}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
     else:   # turned_18: the barn records the teen as an adult on every record
         db.users.update_one({"id": "teen"}, {"$set": {"minor_status": "adult"}})
         db.student_profiles.update_one({"id": "student-teen"}, {"$set": {"minor_status": "adult"}})
 
 
-@pytest.mark.parametrize("change", ["rule_off", "withheld_by_a_report", "link_revoked", "turned_18"])
+@pytest.mark.parametrize("change", [
+    "rule_off", "withheld_by_a_report", "link_revoked", "link_restricted", "link_expired", "turned_18"])
 def test_a_guardian_is_held_once_they_no_longer_stand_in_for_the_minor_owner(client, isolated_app_database, monkeypatch, change):
     monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
     db = guardian_world(isolated_app_database)
@@ -346,15 +356,32 @@ def test_a_protected_report_filed_while_a_guardians_reply_is_stored_holds_it(cli
     assert stored(db) == 0
 
 
-def test_the_guardian_of_the_horses_minor_trainer_may_not_reply_here(client, isolated_app_database, monkeypatch):
-    # The provider writes to the teen trainer's guardian in the teen's place, but only a minor owner's guardian replies.
+@pytest.mark.parametrize("owner", ["adult", "minor"])
+def test_the_guardian_of_the_horses_minor_trainer_may_not_reply_here(client, isolated_app_database, monkeypatch, owner):
+    # The provider writes to the minor trainer's guardian in the trainer's place, but only a minor owner's guardian
+    # replies, also when an owner is a minor with guardians of their own.
     monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
-    db = world(isolated_app_database)
-    guardian_record(db)
-    db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "teen"}})
-    root = from_provider(client, to="guardian")
-    assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is False
-    _, response = reply(client, root, GUARDIAN, "provider-reply-trainer-guardian")
+    if owner == "adult":
+        db = world(isolated_app_database)
+        guardian_record(db)
+        trainer, reader = "teen", GUARDIAN
+    else:
+        db = guardian_world(isolated_app_database)
+        for uid, role, age in (("teen-trainer", "rider", "minor_13_to_17"), ("trainer-guardian", "parent", "adult")):
+            db.users.insert_one({"id": uid, "barn_id": BARN, "role": role, "full_name": uid.title(),
+                                 "email": uid + "@example.invalid", "email_verified": True, "account_status": "active",
+                                 "role_status": "active", "minor_status": age})
+            membership(db, uid, role)
+        db.student_profiles.insert_one({"id": "student-teen-trainer", "barn_id": BARN, "user_id": "teen-trainer",
+                                        "minor_status": "minor_13_to_17"})
+        db.guardian_links.insert_one({"id": "link-trainer-guardian", "barn_id": BARN,
+                                      "student_profile_id": "student-teen-trainer", "guardian_user_id": "trainer-guardian",
+                                      "status": "active", "authority_scopes": ["COMMUNICATION"], "version": 1})
+        trainer, reader = "teen-trainer", ("trainer-guardian", "parent")
+    db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": trainer}})
+    root = from_provider(client, to=reader[0])
+    assert opened(client, root, reader)["capabilities"]["reply"] is False
+    _, response = reply(client, root, reader, "provider-reply-trainer-guardian")
     assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
     assert stored(db) == 0
 
@@ -551,11 +578,21 @@ def test_every_row_of_the_providers_side_the_reply_fences_is_put_back(client, is
 def test_every_row_a_guardians_reply_fences_is_put_back_as_it_was(client, isolated_app_database, monkeypatch):
     # For a guardian the reply also fences the teen's age records, their student profile and the guardian's link, and
     # writes the teen's protected-report fence. Each row is put back as the reply's snapshot read it: the teen's account
-    # keeps the reply revision it already carried (an account that replied as an adult before a barn recorded them as a
-    # minor; seeded here directly).
+    # keeps the reply revision it already carried.
     monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
     db = guardian_world(isolated_app_database)
-    db.users.update_one({"id": "teen"}, {"$set": {replies.SERIAL: 7}})
+    # The revision comes from the teen's own reply in their inbox before a barn recorded them as a minor: a reply fences
+    # each person's account and leaves the count on it, and needs everyone in it to read as an adult
+    # (core/participant_replies.authority), so the teen reads as one until then.
+    db.users.update_one({"id": "teen"}, {"$set": {"minor_status": "adult"}})
+    db.student_profiles.update_one({"id": "student-teen"}, {"$set": {"minor_status": "adult"}})
+    db.messages.insert_one(member_message("incoming-teen", "teen"))
+    earlier = client.post(url("incoming-teen") + "/replies", headers=headers("teen", "rider"),
+                          json=payload(client, ("teen", "rider"), "incoming-teen", "teen-reply-before-minor-record"))
+    assert earlier.status_code == 201, earlier.text
+    carried = db.users.find_one({"id": "teen"})[replies.SERIAL]
+    db.users.update_one({"id": "teen"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    db.student_profiles.update_one({"id": "student-teen"}, {"$set": {"minor_status": "minor_13_to_17"}})
     root = from_provider(client, to="guardian")
     real, fenced, reports = provider_replies.standing, [], []
 
@@ -574,7 +611,7 @@ def test_every_row_a_guardians_reply_fences_is_put_back_as_it_was(client, isolat
     for collection, row in fenced:
         if (collection, row["id"]) != ("users", "teen"):
             assert replies.SERIAL not in db[collection].find_one({"_id": row["_id"]}), collection
-    assert db.users.find_one({"id": "teen"})[replies.SERIAL] == 7
+    assert db.users.find_one({"id": "teen"})[replies.SERIAL] == carried
     assert [row for _, row in reports] and all(row == {"barn_id": BARN, "student_profile_id": "student-teen"}
                                                for _, row in reports)
     assert db.student_guardian_admission_fences.find_one({"_id": {"barn_id": BARN, "student_profile_id": "student-teen"}})
