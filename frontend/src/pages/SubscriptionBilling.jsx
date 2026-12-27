@@ -37,6 +37,8 @@ import {
 } from "lucide-react";
 
 import { api, fmtDate as fmtDateShared } from "../lib/api";
+import { offlineAware, useOnline } from "../lib/onlineRequired";
+import OnlineRequiredNote from "../components/OnlineRequiredNote";
 import { useAuth } from "../context/AuthContext";
 import { useRefreshWhenPaid } from "../components/PaymentGate";
 import { isMinorAccount, riderAgeUnknown } from "../lib/billingAccess";
@@ -143,6 +145,9 @@ function SubscriptionBillingWorkspace() {
   const [plansUnread, setPlansUnread] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [busyAction, setBusyAction] = useState(""); // "portal" | "checkout:<tier>:<cycle>" | "store:<tier>" | "restore" | "store-manage"
+  // FF-03-R008: a Stripe Checkout and the reinstatement fee need a connection, so both are turned off, with the
+  // reason, while there is none. A purchase in the app goes through the store, which says so itself.
+  const online = useOnline();
   const [params, setParams] = useSearchParams();
   const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setOwnMe(null); setUsage(null); setPlans([]); setUsageUnread(false); setPlansUnread(false); });
   useRefreshWhenPaid(me?.subscription?.status, me?.subscription);
@@ -212,6 +217,7 @@ function SubscriptionBillingWorkspace() {
   // web-only. A shell build without an SDK key offers nothing to buy.
   const nativeShell = isNativeShell();
   const storeBilling = nativeShell && storeBillingAvailable();
+  const checkoutOffline = !online && !nativeShell;
 
   // scope "own" opens the portal for a manager's own plan; with none the server picks the caller's account.
   const openPortal = useCallback(async (scope) => {
@@ -314,7 +320,7 @@ function SubscriptionBillingWorkspace() {
   // for the debt it showed them.
   const payReinstatementFee = useCallback(async (scope) => {
     const current = capture();
-    if (!current()) return;
+    if (!current() || !online) return;
     setBusyAction(scope === "own" ? "reinstatement-fee:own" : "reinstatement-fee");
     try {
       const { data } = await api.post("/subscriptions/reinstatement-fee/checkout", {
@@ -324,10 +330,10 @@ function SubscriptionBillingWorkspace() {
       if (current()) window.location.assign(data.url);
     } catch (e) {
       if (!current()) return;
-      toast.error(e?.response?.data?.detail || "Could not start checkout.");
+      toast.error(offlineAware(e, e?.response?.data?.detail || "Could not start checkout."));
       setBusyAction("");
     }
-  }, [capture, requestConfig]);
+  }, [capture, requestConfig, online]);
 
   // `expectedTrialDays`: the trial the pay card told the person this Checkout carries. Checkout refuses if that is
   // no longer so (another tab completed a trial since this page loaded), and the page then reads again.
@@ -338,6 +344,7 @@ function SubscriptionBillingWorkspace() {
       await launchStorePurchase(tier);
       return;
     }
+    if (!online) return;
     const key = `checkout:${tier}:${cycle}`;
     setBusyAction(key);
     try {
@@ -350,12 +357,12 @@ function SubscriptionBillingWorkspace() {
       if (current()) window.location.assign(data.url);
     } catch (e) {
       if (!current()) return;
-      toast.error(refusalWords(e, "Could not start checkout."));
+      toast.error(offlineAware(e, refusalWords(e, "Could not start checkout.")));
       setBusyAction("");
       // What the page said is out of date (the terms changed, or a plan is in force now): show what is true.
       if (REREAD_AFTER.has(e?.response?.data?.detail?.code)) load();
     }
-  }, [nativeShell, launchStorePurchase, capture, requestConfig, load]);
+  }, [nativeShell, launchStorePurchase, capture, requestConfig, load, online]);
 
   // Phase 15.C — guard against a 500 from /subscriptions/checkout when the
   // backend `plans` row is missing its STRIPE_PRICE_* IDs. Surface a
@@ -404,6 +411,7 @@ function SubscriptionBillingWorkspace() {
       heldForReview={awaitingReview(user)}
       busyAction={busyAction}
       onPay={launchCheckout}
+      offline={checkoutOffline}
     />
   ) : null;
   // Their read failed, so nothing is known about their account: the error alone, not the barn-management layout.
@@ -462,6 +470,7 @@ function SubscriptionBillingWorkspace() {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
         <PageHeader eyebrow="Membership" title="My Membership" subtitle="Your own EquineSync plan." action={refreshButton} />
+        {!online && <OnlineRequiredNote testId="subscription-online-required" className="mb-6" />}
         <FreePeriodNotice notice={me?.free_period_notice} />
         {err && (
           <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
@@ -478,6 +487,7 @@ function SubscriptionBillingWorkspace() {
           loaded
           nativeShell={nativeShell}
           busy={busyAction === "reinstatement-fee"}
+          offline={!online}
           returnedFromPayment={params.get("reinstatement") === "paid"}
           onPayFee={() => payReinstatementFee()}
           plansHere={false}
@@ -500,6 +510,7 @@ function SubscriptionBillingWorkspace() {
           onRestore={restoreFromStore}
           busyAction={busyAction}
           onPay={launchCheckout}
+          offline={checkoutOffline}
         />
         )}
         {providerOffer}
@@ -589,6 +600,7 @@ function SubscriptionBillingWorkspace() {
         subtitle="Manage your EquineSync plan, billing cycle, and usage. Barn invoices and trainer payments live on the separate Billing page."
         action={refreshButton}
       />
+      {!online && <OnlineRequiredNote testId="subscription-online-required" className="mb-6" />}
 
       {me?.account?.plan_buyer_gone === true && (
         <p className="mb-6 text-[15px] text-equine-inkMuted max-w-2xl leading-relaxed" data-testid="subscription-plan-buyer-gone">
@@ -625,6 +637,7 @@ function SubscriptionBillingWorkspace() {
         loaded={Boolean(me)}
         nativeShell={nativeShell}
         busy={busyAction === "reinstatement-fee"}
+        offline={!online}
         returnedFromPayment={paidFee === "barn"}
         onPayFee={() => payReinstatementFee()}
         plansHere={!ownOnly}
@@ -639,6 +652,7 @@ function SubscriptionBillingWorkspace() {
             loaded
             nativeShell={nativeShell}
             busy={busyAction === "reinstatement-fee:own"}
+            offline={!online}
             returnedFromPayment={paidFee === "own"}
             onPayFee={() => payReinstatementFee("own")}
             title="Own Plan Balance"
@@ -743,7 +757,7 @@ function SubscriptionBillingWorkspace() {
                       <button
                         key={c}
                         onClick={() => launchCheckout(planTier, c)}
-                        disabled={busyAction.startsWith("checkout:") || !ok || settleFirst}
+                        disabled={busyAction.startsWith("checkout:") || !ok || settleFirst || checkoutOffline}
                         data-testid={`subscription-resume-${planTier}-${c}`}
                         // #1754: a cycle that can start a Checkout is described by the renewal words. One that
                         // cannot keeps its title, which says why, as its description.
@@ -1053,6 +1067,7 @@ function SubscriptionBillingWorkspace() {
               onCheckout={launchCheckout}
               busyAction={busyAction}
               settleFirst={settleFirst}
+              offline={checkoutOffline}
             />
           ))}
       </div>
@@ -1074,7 +1089,8 @@ function SubscriptionBillingWorkspace() {
 // "not active yet" and offered nothing). On the web it is Stripe Checkout, one button per cycle the plan can be bought
 // on, each saying what that Checkout does today. Inside the app it is the store's own sheet, which states its price
 // and any trial itself, so the card claims neither.
-function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, restoring, onRestore, busyAction, onPay }) {
+function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, restoring, onRestore, busyAction, onPay,
+  offline = false }) {
   // #1754: each cycle's button is described by its words: today's charge, then the renewal and the way to cancel.
   const describedBy = useId();
   const awaiting = account?.plan_awaiting_payment;
@@ -1125,7 +1141,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
                   <div key={cycle} className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <button
                       onClick={() => onPay(awaiting, cycle, trialDays)}
-                      disabled={Boolean(busyAction)}
+                      disabled={Boolean(busyAction) || offline}
                       data-testid={`subscription-own-pay-btn-${cycle}`}
                       aria-describedby={`${describedBy}-words-${cycle} ${describedBy}-terms-${cycle}`}
                       className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
@@ -1282,7 +1298,8 @@ function UsageMeter({ label, used, limit, testid }) {
   );
 }
 
-function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyAction, storeMode = false, settleFirst = false }) {
+function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyAction, storeMode = false, settleFirst = false,
+  offline = false }) {
   // Phase 15.C — auto-snap the toggle to whichever cycle is actually
   // checkoutable so the user never lands on a disabled CTA by default. Falls
   // back to "monthly" for contact-sales plans (where the toggle is hidden).
@@ -1331,7 +1348,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
 
   const ctaDisabled = storeMode
     ? (busy || isCurrent)
-    : (busy || isCurrentCycle || (!contactSales && (settleFirst || !checkoutable)));
+    : (busy || isCurrentCycle || (!contactSales && (settleFirst || !checkoutable || offline)));
 
   return (
     <Card

@@ -15,7 +15,7 @@ import { Card } from "./Primitives";
 // without "Nothing more is owed", which would be untrue of the page the person is reading.
 // `paidWords` says whose fee was paid when the page has two balances: the confirmation can stand on a card with no
 // title, right beside the other balance.
-export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, returnedFromPayment, onPayFee,
+export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, offline = false, returnedFromPayment, onPayFee,
   title = "Previous Plan Balance", plansHere = true, nothingElseOwed = true,
   paidWords = "Your reinstatement fee is paid." }) {
   if (nativeShell) {
@@ -108,7 +108,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
             {fee > 0 && debt.fee_only && (
               <button
                 onClick={onPayFee}
-                disabled={busy}
+                disabled={busy || offline}
                 data-testid="subscription-pay-fee-btn"
                 className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
               >

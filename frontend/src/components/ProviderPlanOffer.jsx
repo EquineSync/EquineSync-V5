@@ -110,7 +110,8 @@ export function providerPlanOffered({ user, me, ownOnly, nativeShell = false }) 
   return true;
 }
 
-export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, storeBilling, checkoutOpen: open, heldForReview, busyAction, onPay }) {
+export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, storeBilling, checkoutOpen: open, heldForReview, busyAction, onPay,
+  offline = false }) {
   const describedBy = useId();
   // A plan list that was read and does not list the Provider plan: it is not sold here, so nothing is offered.
   if (!plan && !plansUnread) return null;
@@ -167,7 +168,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
                 <button
                   type="button"
                   onClick={() => onPay(PROVIDER_PLAN, cycle)}
-                  disabled={Boolean(busyAction)}
+                  disabled={Boolean(busyAction) || offline}
                   data-testid={`subscription-provider-plan-btn-${cycle}`}
                   aria-describedby={`${describedBy}-price-${cycle} ${describedBy}-terms-${cycle}`}
                   className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
