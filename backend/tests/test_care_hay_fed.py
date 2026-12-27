@@ -96,7 +96,10 @@ def test_it_comes_back_when_nothing_can_be_planned_unless_the_instruction_ended(
     assert _picked([WITHDRAWN, STOOD_DOWN], "nine", taken=True) == {"back": "eight"}
     assert _picked([WITHDRAWN, STOOD_DOWN, row("the-27ths", hour=20)], None) == {}
     assert _picked([WITHDRAWN, STOOD_DOWN, row("nine", "skipped", hour=15)], None) == {}
-    assert _picked([WITHDRAWN, STOOD_DOWN], "nine", elsewhere=row("nine", hour=20)) == {}   # a person moved it away
+    # A person had moved the one planned now to another day; this one was still to do when it was stood down.
+    assert _picked([WITHDRAWN, STOOD_DOWN], "nine", elsewhere=row("nine", hour=20)) == {"back": "eight"}
+    assert _picked([WITHDRAWN, {**STOOD_DOWN, "cancel_reason": change.CANCEL_REASON}], "nine",
+                   elsewhere=row("nine", hour=20)) == {}
     assert _picked([WITHDRAWN, {**STOOD_DOWN, "_id": "the-27ths"}], None) == {}
 
 
