@@ -1414,7 +1414,8 @@ async def end_consents_of_deleted_accounts(db, deleted: List[str], *, apply: boo
         try:
             user = await db.users.find_one({"id": uid}, {"_id": 0, "deleted_at": 1}) or {}
             counts["ended"] += await tc.end_for_deleted_account(db, uid, at=user.get("deleted_at") or _now_iso())
-            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": TESTIMONIAL_CONSENTS_STEP}})
+            await db.users.update_one({"id": uid},
+                                      {"$pull": {"deletion_cleanup_incomplete": TESTIMONIAL_CONSENTS_STEP}})
         except Exception:
             logger.exception("account deletion: %s for %s not finished", TESTIMONIAL_CONSENTS_STEP, uid)
             counts["failed"] += 1
@@ -1548,7 +1549,6 @@ def deletion_preview() -> List[Dict[str, Any]]:
         return DELETION_PREVIEW
     return [{**section, "items": [*section["items"], CONSENTS_ENDED_LINE]} if section["kind"] == "ended" else section
             for section in DELETION_PREVIEW]
-
 
 
 # ---------------------------------------------------------------------------

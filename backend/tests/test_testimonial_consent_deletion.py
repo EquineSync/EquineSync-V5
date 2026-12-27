@@ -22,6 +22,7 @@ from core import testimonial_consents as tc
 from test_care_editor_recovery import run_db
 
 ON = tc.FEATURE
+EARLIER = "2026-12-20T00:00:00+00:00"
 
 
 @pytest.fixture(autouse=True)
@@ -137,7 +138,7 @@ def test_a_failed_step_and_a_consent_written_during_the_deletion_are_finished_by
         assert al.TESTIMONIAL_CONSENTS_STEP in stamped["deletion_cleanup_incomplete"]
         assert (await _row(db, "c-active"))["status"] == tc.ACTIVE
         # A consent written for another deleted account after its deletion, with no step recorded, is finished too.
-        await db.users.insert_one({"id": "raced", "account_status": "deleted", "deleted_at": "2026-12-20T00:00:00+00:00"})
+        await db.users.insert_one({"id": "raced", "account_status": "deleted", "deleted_at": EARLIER})
         await _consent(db, "c-raced", "raced", tc.REQUESTED)
         monkeypatch.setattr(tc, "end_for_deleted_account", real)
 
@@ -147,7 +148,7 @@ def test_a_failed_step_and_a_consent_written_during_the_deletion_are_finished_by
         done = await al.finish_removals_of_deleted_accounts(db)
         assert (done["consents_open"], done["consents_ended"]) == (4, 4)
         assert (await _row(db, "c-active"))["revocation"]["reason"] == "Account ended"
-        assert (await _row(db, "c-raced"))["retention_from"] == "2026-12-20T00:00:00+00:00"
+        assert (await _row(db, "c-raced"))["retention_from"] == EARLIER
         left = (await db.users.find_one({"id": "subject"})).get("deletion_cleanup_incomplete") or []
         assert al.TESTIMONIAL_CONSENTS_STEP not in left
         assert (await _row(db, "c-other"))["status"] == tc.ACTIVE
@@ -158,10 +159,11 @@ def test_the_hourly_pass_waits_while_a_legal_hold_covers_the_consents(monkeypatc
     _switch(monkeypatch, True)
 
     async def check(db):
-        await db.users.insert_one({"id": "held", "account_status": "deleted", "deleted_at": "2026-12-20T00:00:00+00:00"})
+        await db.users.insert_one({"id": "held", "account_status": "deleted", "deleted_at": EARLIER})
         await _consent(db, "c-held", "held", tc.ACTIVE)
         await db[retention.LEGAL_HOLDS_COLLECTION].insert_one({
-            "id": "hold-1", "reference": "Notice synthetic", "reason": "Synthetic reason", "status": retention.HOLD_ACTIVE,
+            "id": "hold-1", "reference": "Notice synthetic", "reason": "Synthetic reason",
+            "status": retention.HOLD_ACTIVE,
             "scope": {"collection": tc.COLLECTION, "record_id": None, "user_id": "held", "barn_id": None}})
         done = await al.finish_removals_of_deleted_accounts(db)
         assert (done["consents_held"], done["consents_ended"]) == (1, 0)
@@ -181,10 +183,12 @@ def test_the_legal_hold_check_names_the_consents_only_with_the_switch_on(monkeyp
 
 def test_the_preview_says_the_consents_are_ended_only_with_the_switch_on(client, isolated_app_database, monkeypatch):
     from core.auth import create_token
-    line = "Permission you gave EquineSync to use your words, photos or video on its website, on social media or in ads."
-    isolated_app_database.users.insert_one({"id": "preview-person", "email": "preview@example.test", "role": "horse_owner",
-                                            "barn_id": "barn-preview", "account_status": "active",
-                                            "email_verified": True, "full_name": "Synthetic Person"})
+    line = ("Permission you gave EquineSync to use your words, photos or video on its website, on social media or in "
+            "ads.")
+    isolated_app_database.users.insert_one({"id": "preview-person", "email": "preview@example.test",
+                                            "role": "horse_owner", "barn_id": "barn-preview",
+                                            "account_status": "active", "email_verified": True,
+                                            "full_name": "Synthetic Person"})
     headers = {"Authorization": "Bearer " + create_token("preview-person", "horse_owner", "barn-preview")}
 
     def ended():
@@ -196,4 +200,5 @@ def test_the_preview_says_the_consents_are_ended_only_with_the_switch_on(client,
     assert line not in ended()
     _switch(monkeypatch, True)
     assert ended()[-1] == line
-    assert line not in next(s for s in al.DELETION_PREVIEW if s["kind"] == "ended")["items"], "the constant is unchanged"
+    constant = next(s for s in al.DELETION_PREVIEW if s["kind"] == "ended")["items"]
+    assert line not in constant, "the constant is unchanged"
