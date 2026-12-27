@@ -1,0 +1,330 @@
+{
+  "head": "fcb6a7d5e679519f71b15bc4a5354b3b6253776c",
+  "jest_files": [],
+  "pytest_files": [
+    "backend/tests/test_restock_notices.py"
+  ],
+  "tests": {
+    "t1": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_declined_request_tells_the_requester_in_the_bell_and_by_email_with_the_reason"
+    },
+    "c1": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_everyone_whose_request_was_combined_into_a_closed_one_is_told_in_the_same_words[decline]"
+    },
+    "c2": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_everyone_whose_request_was_combined_into_a_closed_one_is_told_in_the_same_words[cancel]"
+    },
+    "c3": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_request_combined_into_another_that_is_still_open_is_not_told"
+    },
+    "c4": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_decision_on_one_s_own_request_still_tells_those_whose_requests_were_combined_into_it"
+    },
+    "c5": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_when_the_combined_requests_cannot_be_read_the_requester_is_still_told"
+    },
+    "c6": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_notice_that_cannot_be_written_for_one_person_is_still_written_for_the_others"
+    },
+    "c7": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_requester_who_left_the_barn_or_can_no_longer_raise_requests_is_not_told[account-suspended-combined]"
+    },
+    "c8": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_requester_who_left_the_barn_or_can_no_longer_raise_requests_is_not_told[role-cannot-raise-requests-combined]"
+    },
+    "c9": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_guardian_s_contact_restriction_holds_the_bell_as_it_holds_the_email[the-decider-c47-off-combined]"
+    },
+    "c10": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_decider_who_is_the_requester_s_guardian_gets_no_copy_and_the_requester_keeps_theirs[decider-only-guardian-minor_13_to_17-c47-on-combined]"
+    },
+    "c11": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_decider_who_is_the_requester_s_guardian_gets_no_copy_and_the_requester_keeps_theirs[decider-only-guardian-minor_13_to_17-c47-off-combined]"
+    },
+    "c12": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_young_requester_is_told_under_the_full_minor_rules[minor_13_to_17-c47-off-combined]"
+    },
+    "c13": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_a_barn_wide_restriction_is_read_at_the_request_s_barn_whichever_barn_is_the_decider_s_home[combined]"
+    },
+    "c14": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_with_the_delivery_ledger_a_decider_who_is_the_only_guardian_is_counted_as_told_not_held[under_13-combined]"
+    },
+    "c15": {
+      "runner": "pytest",
+      "file": "backend/tests/test_restock_notices.py",
+      "name": "test_with_the_delivery_ledger_a_decider_who_is_the_only_guardian_is_counted_as_told_not_held[minor_13_to_17-combined]"
+    }
+  },
+  "controls": [
+    {
+      "id": "C-real",
+      "what": "control: a real fault (F12's edit)",
+      "file": "backend/notifications.py",
+      "old": "        return snap.get(\"summary\") or title\n",
+      "new": "        return title\n",
+      "test": "t1",
+      "expect": "caught"
+    },
+    {
+      "id": "C-noop",
+      "what": "control: the comment above INVENTORY_PAGE_ROLES changed",
+      "file": "backend/core/restock_notices.py",
+      "old": "# The roles App.js lets open /inventory (BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow), where the restock list is.\n",
+      "new": "# The roles App.js lets open /inventory (planted-fault control: a comment only).\n",
+      "test": "t1",
+      "expect": "passed"
+    },
+    {
+      "id": "C-import-ok",
+      "what": "control: an import that exists",
+      "file": "backend/core/restock_notices.py",
+      "old": "import hashlib\nimport json\n",
+      "new": "import hashlib\nimport hmac as _control_hmac\nimport json\n",
+      "test": "t1",
+      "expect": "passed"
+    },
+    {
+      "id": "C-import",
+      "what": "control: an import that does not exist",
+      "file": "backend/core/restock_notices.py",
+      "old": "from pymongo.errors import DuplicateKeyError\n",
+      "new": "from pymongo.errors import DuplicateKeyError\nfrom core.no_such_module_for_the_control import nothing\n",
+      "test": "t1",
+      "expect": "not run"
+    },
+    {
+      "id": "C-syntax",
+      "what": "control: a syntax break at module level",
+      "file": "backend/core/restock_notices.py",
+      "old": "CATEGORY = \"inventory\"\n",
+      "new": "CATEGORY = (\"inventory\"\n",
+      "test": "t1",
+      "expect": "not run"
+    }
+  ],
+  "faults": [
+    {
+      "id": "F1",
+      "what": "no combined request is found, so no combined requester is told",
+      "file": "backend/core/restock_notices.py",
+      "test": "c1",
+      "old": "    seen, into, people = {saved[\"id\"]}, [saved[\"id\"]], []\n",
+      "new": "    seen, into, people = {saved[\"id\"]}, [], []\n"
+    },
+    {
+      "id": "F2",
+      "what": "only requests combined directly are found, not one combined through another",
+      "file": "backend/core/restock_notices.py",
+      "test": "c2",
+      "old": "        into = [r[\"id\"] for r in fresh]\n",
+      "new": "        into = []\n"
+    },
+    {
+      "id": "F3",
+      "what": "every combined request in the barn is found, also one combined into a request still open",
+      "file": "backend/core/restock_notices.py",
+      "test": "c3",
+      "old": "        rows = await db[COLLECTION].find({\"barn_id\": saved.get(\"barn_id\"), \"combined_into\": {\"$in\": into}},\n",
+      "new": "        rows = await db[COLLECTION].find({\"barn_id\": saved.get(\"barn_id\"), \"combined_into\": {\"$ne\": None}},\n"
+    },
+    {
+      "id": "F4",
+      "what": "the person who decided is told about a request of theirs combined into the one they decided",
+      "file": "backend/core/restock_notices.py",
+      "test": "c1",
+      "old": "        if not isinstance(person, str) or not person or person == actor.get(\"id\"):\n",
+      "new": "        if not isinstance(person, str) or not person:\n"
+    },
+    {
+      "id": "F5",
+      "what": "a decision on one's own request tells no one, also those whose requests were combined into it",
+      "file": "backend/core/restock_notices.py",
+      "test": "c4",
+      "old": "        people = [(saved.get(\"requested_by\") or {}).get(\"user_id\")]\n",
+      "new": "        people = [(saved.get(\"requested_by\") or {}).get(\"user_id\")]\n        if people[0] == actor.get(\"id\"):\n            return []\n"
+    },
+    {
+      "id": "F6",
+      "what": "a failure to read the combined requests also stops the requester's notice",
+      "file": "backend/core/restock_notices.py",
+      "test": "c5",
+      "old": "            people += await combined_requesters(db, saved)\n        except Exception:\n            logger.exception(\"restock notice: combined requests not read for %s\", saved.get(\"id\"))\n",
+      "new": "            people += await combined_requesters(db, saved)\n        finally:\n            pass\n"
+    },
+    {
+      "id": "F7",
+      "what": "a notice that cannot be written for one person stops the notices for everyone after them",
+      "file": "backend/core/restock_notices.py",
+      "test": "c6",
+      "old": "            logger.exception(\"restock notice not written for %s\", saved.get(\"id\"))\n            continue\n",
+      "new": "            logger.exception(\"restock notice not written for %s\", saved.get(\"id\"))\n            break\n"
+    },
+    {
+      "id": "F8",
+      "what": "every person's event has the requester's id, so only the first is written",
+      "file": "backend/core/restock_notices.py",
+      "test": "c1",
+      "old": "        eid = event_id(saved[\"id\"], action, person)\n",
+      "new": "        eid = event_id(saved[\"id\"], action, people[0])\n"
+    },
+    {
+      "id": "F9",
+      "what": "every person's event is addressed to the requester",
+      "file": "backend/core/restock_notices.py",
+      "test": "c2",
+      "old": "            \"actor_user_id\": actor.get(\"id\"), \"subject_horse_ids\": [], \"recipient_user_ids\": [person],\n",
+      "new": "            \"actor_user_id\": actor.get(\"id\"), \"subject_horse_ids\": [], \"recipient_user_ids\": [people[0]],\n"
+    },
+    {
+      "id": "F10",
+      "what": "a combined requester who is no longer a current member who may raise requests is still told (the #2278 kit's F2 edit)",
+      "file": "backend/core/restock_notices.py",
+      "test": "c7",
+      "old": "        if person and can(person, RAISE_CAP):\n            out.append(person[\"id\"])\n",
+      "new": "        out.append(uid)\n"
+    },
+    {
+      "id": "F11",
+      "what": "a combined requester whose role can no longer raise requests is still told (the #2278 kit's F17 edit)",
+      "file": "backend/core/restock_notices.py",
+      "test": "c8",
+      "old": "        if person and can(person, RAISE_CAP):\n",
+      "new": "        if person:\n"
+    },
+    {
+      "id": "F12",
+      "what": "a guardian's contact restriction on the decider no longer holds a combined requester's bell (the #2278 kit's F18 edit)",
+      "file": "backend/core/restock_notices.py",
+      "test": "c9",
+      "old": "    return bool(await mcr.find_violations(db, actor_user=actor, resolved=resolved))\n",
+      "new": "    return False\n"
+    },
+    {
+      "id": "F13",
+      "what": "a guardian's contact restriction on the decider no longer holds a combined requester's email (no sender is checked)",
+      "file": "backend/notifications.py",
+      "test": "c9",
+      "old": "                template=restock_notices.EMAIL_TEMPLATE, actor_user=restock_notices.at_request_barn(actor, event),\n",
+      "new": "                template=restock_notices.EMAIL_TEMPLATE, actor_user=None,\n"
+    },
+    {
+      "id": "F14",
+      "what": "a combined requester's bell held by a contact restriction is recorded with another reason",
+      "file": "backend/notifications.py",
+      "test": "c9",
+      "old": "                            \"reason\": HELD_CONTACT_RESTRICTION, \"created_at\": _iso(_now())}}, upsert=True)\n",
+      "new": "                            \"reason\": \"held\", \"created_at\": _iso(_now())}}, upsert=True)\n"
+    },
+    {
+      "id": "F15",
+      "what": "a combined requester's email held by a contact restriction is recorded with another reason",
+      "file": "backend/core/minor_communication.py",
+      "test": "c9",
+      "old": "            held.append({\"user_id\": uid, \"reason\": HELD_CONTACT_RESTRICTION})\n",
+      "new": "            held.append({\"user_id\": uid, \"reason\": \"held\"})\n"
+    },
+    {
+      "id": "F16",
+      "what": "a decider who is a combined requester's only guardian is treated as no guardian, so a 13 to 17 combined requester loses their bell (the #2278 kit's F19 edit)",
+      "file": "backend/notifications.py",
+      "test": "c10",
+      "old": "                with in_app_notices.told_already(restock_notices.decider(event)):\n",
+      "new": "                with in_app_notices.excluding_guardians(restock_notices.decider(event)):\n"
+    },
+    {
+      "id": "F17",
+      "what": "a decider who is a combined requester's guardian gets a copy of the bell (the #2278 kit's F20 edit)",
+      "file": "backend/notifications.py",
+      "test": "c10",
+      "old": "                with in_app_notices.told_already(restock_notices.decider(event)):\n",
+      "new": "                with in_app_notices.told_already([]):\n"
+    },
+    {
+      "id": "F18",
+      "what": "a decider who is a combined requester's guardian gets a copy of the email (the #2278 kit's F21 edit)",
+      "file": "backend/notifications.py",
+      "test": "c11",
+      "old": "                already_told=restock_notices.decider(event),   # the decider is no one's guardian copy\n",
+      "new": "                already_told=(),\n"
+    },
+    {
+      "id": "F19",
+      "what": "a decider who is a combined requester's only guardian is not counted, so a 13 to 17 combined requester gets no email (the #2278 kit's F28 edit)",
+      "file": "backend/core/minor_communication.py",
+      "test": "c11",
+      "old": "                copied.append(g)\n                told_here.append(g)\n",
+      "new": "                told_here.append(g)\n"
+    },
+    {
+      "id": "F20",
+      "what": "a guardian's email copy for a combined requester does not say whose request it was (the #2278 kit's F22 edit)",
+      "file": "backend/core/restock_notices.py",
+      "test": "c12",
+      "old": "    return f\"For {await in_app_notices._first_name(db, str(stands_for[0]))}: {summary}\"   # the bell copy's own words\n",
+      "new": "    return summary\n"
+    },
+    {
+      "id": "F21",
+      "what": "a combined requester's own email is prefixed as if it were a guardian's copy (the #2278 kit's F23 edit)",
+      "file": "backend/core/restock_notices.py",
+      "test": "c12",
+      "old": "    if not stands_for or list(stands_for) == [recipient_id]:\n",
+      "new": "    if not stands_for:\n"
+    },
+    {
+      "id": "F22",
+      "what": "a barn-wide restriction is read at the decider's home barn for a combined requester (the #2278 kit's F29 edit)",
+      "file": "backend/core/restock_notices.py",
+      "test": "c13",
+      "old": "    return {**actor, \"barn_id\": event[\"barn_id\"]}\n",
+      "new": "    return actor\n"
+    },
+    {
+      "id": "F23",
+      "what": "a combined requester's ledger-path bell that reached only a guardian who already knew leaves no routing audit row (the #2278 kit's F32 edit)",
+      "file": "backend/core/in_app_notices.py",
+      "test": "c14",
+      "old": "    if changed and (created or getattr(result, \"upserted_id\", None) is not None or (not keep and not _written(copies))):\n",
+      "new": "    if changed and (created or getattr(result, \"upserted_id\", None) is not None or (not keep and not copies)):\n"
+    },
+    {
+      "id": "F24",
+      "what": "the routing audit row for a combined requester says a guardian was copied when the only guardian already knew (the #2278 kit's F33 edit)",
+      "file": "backend/core/in_app_notices.py",
+      "test": "c15",
+      "old": "    elif keep and not written:  # kept, and every guardian it reached already knew\n",
+      "new": "    elif False:  # kept, and every guardian it reached already knew\n"
+    }
+  ]
+}
