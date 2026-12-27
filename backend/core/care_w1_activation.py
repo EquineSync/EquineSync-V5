@@ -414,6 +414,7 @@ async def _change(db, parsed, request, user):
     scope = commands.command_operation(request)
     data = change.HayChangeIn.model_validate(parsed)
     try:
+        await _finish_corrections(db, barn_id=scope["receipt_key"]["barn_id"], data=data)
         plan, _ = await change.plan_for(db, operation=scope, data=data)
         await commands.freeze_operation_plan(db, **scope, candidate_plan=plan)
         await _commit(db, user, change.stage_hay_change, operation=scope, raw_data=dict(parsed))
@@ -422,6 +423,20 @@ async def _change(db, parsed, request, user):
         if not isinstance(error, OperationFailure) or error.code == 112:
             await _close_claim(db, scope["receipt_key"], CHANGED_MEANWHILE)
         raise
+
+
+async def _finish_corrections(db, *, barn_id, data):
+    """Put right what a record or a withdrawal of this instruction's feedings left half done, before a change is planned
+    from it. When that alters what the person was shown, the change is a conflict, and they look at it again. What can't
+    be finished now is found again as the change is saved, and holds it (``care_hay_change.stage_hay_change``)."""
+    from core import care_hay_fed
+
+    template = await db.task_templates.find_one({
+        "tenant_id": w1.TENANT, "barn_id": barn_id, "category": "feed", "feed_horse_id": data.horse_id,
+        "feed_template_id": data.meal_id}, {"_id": 0, w1.MARKER: 1}) or {}
+    if template.get(w1.MARKER):
+        await care_hay_fed.finish_stopped(db, tenant_id=w1.TENANT, now=datetime.now(timezone.utc), barn_id=barn_id,
+                                          binding_id=template[w1.MARKER])
 
 
 async def _commit(db, user, stage, **asked):

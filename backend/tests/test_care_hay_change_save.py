@@ -552,6 +552,55 @@ def test_what_lands_between_the_plan_and_its_transaction_is_a_conflict(_require_
     _run(scenario)
 
 
+async def _half_withdrawn(db):
+    """Tomorrow's feeding was recorded as given by mistake. The server stopped once that record was withdrawn, before the
+    feeding, its day or any event said so."""
+    task = (await _tasks(db))[0]
+    await db.task_completions.insert_one({
+        "id": "done-1", "task_id": task["id"], "tenant_id": "default", "barn_id": BARN, "outcome": "done", "voided": True,
+        "voided_by_user_id": "groom", "voided_reason": "A mistake"})
+    await db.tasks.update_one({"_id": task["_id"]}, {"$set": {"status": "completed"}})
+    return task
+
+
+def test_a_change_first_finishes_a_withdrawal_that_had_stopped(_require_mongo):
+    """The person was shown the feeding as it was left, so that change is a conflict. The next one has it as work."""
+    async def scenario(db, call):
+        await _started(db, call, first=1)
+        task = await _half_withdrawn(db)
+        shown = await _shown(call, start=_day(1))
+        assert [f["what"] for f in shown["feedings"]] == ["kept"] + ["changed"] * 5
+        assert (await _send(call, LEAD, shown["command"], "change-0001")).json() == {"state": "conflict"}
+        assert await db.care_instruction_versions.count_documents({}) == 1
+        assert (await db.tasks.find_one({"_id": task["_id"]}))["status"] == "scheduled"
+        assert await db.task_events.count_documents({"event_type": "task.voided", "task_id": task["id"]}) == 1
+        shown = await _shown(call, start=_day(1))
+        assert {f["what"] for f in shown["feedings"]} == {"changed"}
+        assert (await _send(call, LEAD, shown["command"], "change-0002")).json()["state"] == "completed"
+        assert {t["payload"]["hay_type"] for t in await _tasks(db)} == {"Alfalfa"}
+    _run(scenario)
+
+
+def test_a_withdrawal_that_is_not_finished_yet_holds_the_change(_require_mongo, monkeypatch):
+    """It stops right after the change looked for one, or can't be finished now. The change reads that as it saves."""
+    from core import care_hay_fed
+
+    async def scenario(db, call):
+        await _started(db, call, first=1)
+        await _half_withdrawn(db)
+        command = (await _shown(call, start=_day(1)))["command"]
+
+        async def not_now(*args, **more):
+            return [RuntimeError("it could not be finished")]
+        with monkeypatch.context() as patched:
+            patched.setattr(care_hay_fed, "finish_stopped", not_now)
+            rows = await _rows(db)
+            assert (await _send(call, LEAD, command, "change-0001")).json() == {"state": "conflict"}
+            assert await _rows(db) == rows
+        assert await db.care_instruction_versions.count_documents({}) == 1
+    _run(scenario)
+
+
 def test_a_feeding_that_opens_between_the_preview_and_the_save_is_a_conflict(_require_mongo):
     """Its window opens after the preview was read and before the save: written here, so the test need not wait for it.
     The feeding stays as it was opened, so the preview is out of date."""

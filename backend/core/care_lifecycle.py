@@ -134,10 +134,10 @@ async def _claim(db, task: Dict[str, Any], tenant_id: str, stamp: str, cutoff: s
     owed (_owed) and no closing record is stored for it when the claim reads. A closing record is stored before its
     task's status is written (task_engine.TaskEngine.complete_task), so the status alone can still read owed. A
     part-given record or a voided one closes nothing (care_task_outcomes.canonical_filter, as the status is settled).
-    A hay feeding's day is put right first, in the same transaction (G-125): its horse may have had that day's hay from
-    the feeding this one replaced, or the day may have another in its place, and the request that recorded or withdrew
-    it may not have got that far. It is then read again, and is claimed only if its window, which that can have written
-    anew, closed before ``cutoff``. None: not claimed."""
+    Each day of a hay feeding is put right first, in the same transaction (G-125): its horse may have had that day's
+    hay from the feeding this one replaced, or the day may have another in its place, and the request that recorded or
+    withdrew it may not have got that far. It is then read again, and is claimed only if its window, which that can have
+    written anew, closed before ``cutoff``. None: not claimed."""
     from core import care_hay_change, care_hay_fed
     from core.care_task_outcomes import canonical_filter
 

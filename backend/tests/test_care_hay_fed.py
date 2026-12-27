@@ -297,6 +297,11 @@ def test_one_gives_way_to_another_that_came_to_its_very_time_meanwhile():
     there = _replayed([down, theirs], (EARLY, 8, {EIGHT: False}))
     assert there[EIGHT].get("cancel_reason") == change.CANCEL_REASON
     assert "cancel_reason" not in there[eight(27)] and there[eight(27)]["instruction_version_id"] == "old"
+    # One off the plan at that time is in nobody's way, on a day that also has another.
+    off, given = _feeding(8, status="cancelled", cancel_reason=change.CANCEL_REASON), _feeding(9, status="completed")
+    there = _replayed([off, theirs, given], (EARLY, 8, {eight(27): False}), live={given["_id"]: "completed"})
+    assert there[EIGHT]["cancel_reason"] == change.CANCEL_REASON
+    assert "cancel_reason" not in there[eight(27)] and there[eight(27)]["instruction_version_id"] == "v0"
 
 
 def test_the_day_keeps_its_last_when_nothing_can_take_its_place():
@@ -320,6 +325,9 @@ def test_the_day_keeps_its_last_when_nothing_can_take_its_place():
     assert _after([down, theirs], (nine_forty, 8, asked)) == {down["scheduled_at"]: OFF, one: ("v0", eight(27))}
     before = {**theirs, "superseded_by_version_id": "old"}
     assert _after([down, before], (nine_forty, 8, asked)) == {down["scheduled_at"]: ("v0",), one: (*OFF, eight(27))}
+    # One off the plan that the horse refused fed nobody, so the day still needs its last.
+    refused = _feeding(9, status="skipped", cancel_reason=change.CANCEL_REASON)
+    assert _after([refused, down], (nine_forty, 8, asked), live={refused["_id"]: "skipped"})[down["scheduled_at"]] == ("v0",)
     two = [_feeding(12), _feeding(11)]   # in no order, as they are read
     assert _after(two, (nine_forty, 8, {r["_id"]: False for r in two})) == {down["scheduled_at"]: OFF, NOON: ("v0",)}
 
@@ -1952,6 +1960,103 @@ def test_the_sweep_gives_a_feeding_the_status_that_its_record_says(client, morni
     assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.stands()[1] == ("skipped", None)
 
 
+class _ReadsOnly:
+    """The app's database, for a caller whose every read has to be in its own transaction, and who writes nothing."""
+    def __init__(self, db, session):
+        self.db, self.session = db, session
+
+    def __getitem__(self, name):
+        collection, session = self.db[name], self.session
+
+        class Reads:
+            def __getattr__(self, method):
+                assert method in {"find", "find_one"}, method
+
+                def read(*args, **more):
+                    assert more.get("session") is session, (name, method)
+                    return getattr(collection, method)(*args, **more)
+                return read
+        return Reads()
+    __getattr__ = __getitem__
+
+
+def _unfinished(client, morning):
+    """Whether a change of this instruction, saved at 6:55, would find a day of it half done."""
+    async def go():
+        from core.db import db as app_db
+        async with await app_db.client.start_session() as session:
+            return await fed.unfinished(
+                _ReadsOnly(app_db, session), barn_id=BARN, session=session, now=BEFORE_SEVEN + timedelta(minutes=5),
+                binding_id=morning.db.task_templates.find_one({})[w1.MARKER])
+    return client.portal.call(go)
+
+
+@pytest.mark.parametrize("stopped", ["a_record", "a_record_before_its_status", "a_withdrawal", "a_withdrawal_before_its_status",
+                                     "a_correction"])
+def test_a_day_is_unfinished_until_what_stopped_is_finished(client, morning, monkeypatch, stopped):
+    monkeypatch.setenv(outcomes.ENV, "true")
+    if stopped == "a_record":
+        _day_not_put_right(monkeypatch, lambda: morning.record(client, morning.seven))
+    elif stopped == "a_record_before_its_status":
+        _stored_and_no_more(client, morning, monkeypatch, morning.seven)
+    elif stopped == "a_correction":
+        recorded = morning.record(client, morning.seven)["completion"]["id"]
+        _day_not_put_right(monkeypatch, lambda: client.portal.call(
+            _correcting(morning.seven, recorded, "refused"), *_connection(morning)))
+    else:
+        _withdrawal_stopped(client, morning, monkeypatch, "before_its_status" if "status" in stopped else "before_its_day")
+    assert _unfinished(client, morning) is True
+    assert _swept(client, BEFORE_IT_CLOSED) == []
+    assert _unfinished(client, morning) is False
+
+
+def test_the_sweep_also_finishes_the_day_that_one_was_moved_from(client, morning, monkeypatch):
+    """Part of the 27th's 8:00 is recorded on the 26th, where a person had moved it, when the hay goes to 10:00: that plans
+    nothing on the 26th. It is moved back, and the server stops as that part is withdrawn, before the feeding says so."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    theirs = morning.at(eight(27))["id"]
+    _moved(morning, theirs, "2026-12-26T18:00:00+00:00")
+    morning.db.tasks.update_one({"id": morning.eight}, {"$set": {"status": "cancelled", "cancel_reason": change.CANCEL_REASON}})
+    morning.record(client, theirs, "partial")
+    morning.change_again(local_time="10:00", hay_type="Brome", hay_lbs=2.5)
+    assert morning.db.tasks.count_documents({"scheduled_at": TEN}) == 0
+    _moved(morning, theirs, "2026-12-27T15:00:00+00:00")
+
+    async def stops(*args):
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as patched:
+        patched.setattr(task_engine.TaskEngine, "_settle_after_void", stops)
+        with pytest.raises(RuntimeError):
+            morning.withdraw(client, theirs)
+    assert morning.task(theirs)["status"] == outcomes.OPEN_STATUS
+    assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.at(TEN)["status"] == "scheduled"
+    assert _unfinished(client, morning) is False
+
+
+def test_a_day_whose_records_were_written_whole_is_not_unfinished(client, morning, monkeypatch):
+    """Else no change could be saved after one of them."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    assert _unfinished(client, morning) is False
+    recorded = morning.record(client, morning.seven)["completion"]["id"]
+    morning.change_again(local_time="10:00", hay_type="Brome", hay_lbs=2.5)
+    assert _unfinished(client, morning) is False
+    client.portal.call(_correcting(morning.seven, recorded, "refused"), *_connection(morning))
+    assert _unfinished(client, morning) is False
+    morning.withdraw(client, morning.seven)
+    assert _unfinished(client, morning) is False
+
+
+def test_a_change_finishes_what_stopped_of_its_own_instruction_only(client, morning, monkeypatch):
+    _withdrawal_stopped(client, morning, monkeypatch, "before_its_day")
+
+    async def finish(binding):
+        from core.db import db as app_db
+        return await fed.finish_stopped(app_db, tenant_id="default", now=BEFORE_SEVEN, barn_id=BARN, binding_id=binding)
+    assert client.portal.call(finish, "another-instruction") == [] and morning.stands()[1] == FED
+    own = morning.db.task_templates.find_one({})[w1.MARKER]
+    assert client.portal.call(finish, own) == [] and morning.stands() == [REPLACED, TO_DO] and len(morning.voided()) == 1
+
+
 def test_one_barn_that_cannot_be_read_stops_no_other(client, morning, monkeypatch):
     """Whichever is read first. The sweep still says that it failed."""
     eight_ = morning.db.tasks.find_one({"id": morning.eight})
@@ -2510,16 +2615,31 @@ def test_nor_about_another_days_while_today_was_given(client, morning):
 
 
 def test_one_a_change_left_open_is_still_the_only_one_after_the_next(client, morning):
-    """8:00 is given by mistake and open when the hay goes to 11:00, so it stays with its hay once that is withdrawn. The
-    next change, to 10:00, finds it open and plans nothing. Nor does it once 7:00, off the plan, is refused."""
+    """8:00 is given by mistake and open when the hay goes to 11:00 and then to noon, so it stays with its hay once that is
+    withdrawn. The next change, to 10:00, finds it open and plans nothing. Nor does it once 7:00, off the plan, is refused."""
     morning.record(client, morning.eight)
     morning.change_again(minutes=42, local_time="11:00", hay_type="Brome", hay_lbs=2.5)
+    morning.change_again(minutes=44, local_time="12:00", hay_type="Timothy", hay_lbs=2.5)
     morning.withdraw(client, morning.eight)
     morning.change_again(minutes=75, local_time="10:00", hay_type="Clover", hay_lbs=2)
     assert set(morning.today(client)) == {morning.eight} and morning.task(morning.eight)["payload"]["hay_type"] == "Alfalfa"
     morning.record(client, morning.seven, "refused", key="once-more")
     assert {one for one, status in morning.today(client).items() if status != "skipped"} == {morning.eight}
     assert morning.task(morning.eight)["payload"]["hay_type"] == "Alfalfa"
+
+
+def test_a_change_waits_on_while_a_part_of_one_off_the_plan_stands_as_given(client, morning, monkeypatch):
+    """The hay goes to 10:00. 8:00, off the plan, is recorded as given, and corrected to a part once the hay had gone to 8:00
+    and then to 9:00. When that part is withdrawn too, today has what the last change planned: the hay of 9:00."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.change_again(local_time="10:00", hay_type="Orchard", hay_lbs=2.5, window_minutes_before=60)
+    recorded = morning.record(client, morning.eight)["completion"]["id"]
+    morning.change_again(minutes=10, local_time="08:00", hay_type="Orchard", hay_lbs=2.5, window_minutes_before=0)
+    morning.change_again(minutes=13, local_time="09:00", hay_type="Clover", hay_lbs=2, window_minutes_before=0)
+    client.portal.call(_correcting(morning.eight, recorded, "partial"), *_connection(morning))
+    morning.withdraw(client, morning.eight)
+    nine = morning.at("2026-12-26T15:00:00.000000Z")
+    assert set(morning.today(client)) == {nine["id"]} and nine["payload"]["hay_type"] == "Clover"
 
 
 def test_one_an_end_left_open_stays_when_another_mistake_is_withdrawn(client, morning):

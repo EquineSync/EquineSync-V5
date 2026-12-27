@@ -627,6 +627,7 @@ async def plan_for(db, *, operation: Dict[str, Any], data: HayChangeIn, session=
 
 async def stage_hay_change(db, *, original, operation, raw_data, session, view):
     """Stage one change in the owner's active transaction; the counterpart of ``w1.stage_hay_assignment``."""
+    from core import care_hay_fed
     from core import editor_commands as commands
 
     w1.require_w1_readiness(db)
@@ -648,6 +649,8 @@ async def stage_hay_change(db, *, original, operation, raw_data, session, view):
     touched = {u["id"] for u in plan["updates"] if u["how"] in {"update", "cancel"}}
     if any(w1.utc(t["window_start"]) <= moment for t in state["tasks"] if t["_id"] in touched):
         raise HayChanged("a_feeding_opened")   # it stays as it is, so what the person was shown no longer holds
+    if await care_hay_fed.unfinished(db, barn_id=key["barn_id"], binding_id=plan["binding_id"], now=moment, session=session):
+        raise HayChanged("a_correction_is_unfinished")   # one that stopped since the change was planned
     actor = await db.users.find_one({"id": original.actor_id}, {"_id": 0, "full_name": 1}, session=session) or {}
 
     def records(staged_at):
