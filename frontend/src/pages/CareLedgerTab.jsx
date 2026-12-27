@@ -1651,6 +1651,9 @@ const HELD_CHECK_ANSWERS = {
   not_confirmed: "Not confirmed: this check went to staff review as a possible duplicate, or its outcome isn't "
     + "known. Check the ledger before recording it again. Clearing the held check leaves the ledger as it is.",
 };
+// FF-39-R006 D5: an amendment goes to staff review when it arrived after a newer edit to the check, never as a duplicate.
+const HELD_CHANGE_NOT_CONFIRMED = "Not confirmed: this change went to staff review because the check was edited after "
+  + "you made it. Check the ledger before you amend it again. Clearing the held check leaves the ledger as it is.";
 const HELD_CHECK_CLEARED = {
   saved: "Held check cleared. The check stays on the ledger.",
   not_saved: "Held check cleared. That check was not recorded; you can record it again.",
@@ -1893,7 +1896,8 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
           <p className="text-equine-ink">{heldCheckSentAlready(isAmend ? "Save Amendment" : "Record Check")}</p>
           {/* Always there and empty until an answer, so a screen reader announces the answer written into it. */}
           <p role="status" className={heldAnswer ? "text-equine-ink mt-2" : undefined}>
-            {heldAnswer ? HELD_CHECK_ANSWERS[heldAnswer] : ""}
+            {heldAnswer ? (isAmend && heldAnswer === "not_confirmed" ? HELD_CHANGE_NOT_CONFIRMED
+              : HELD_CHECK_ANSWERS[heldAnswer]) : ""}
           </p>
           {heldFailure && <p role="alert" className="text-equine-ink mt-2">{heldFailure}</p>}
           <div className="flex gap-2 mt-2">

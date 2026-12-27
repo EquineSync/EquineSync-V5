@@ -11,6 +11,10 @@ Decisions:
   both_distinct   same as write_incoming, recorded with that reason.
 For an incident conflict the incoming report was already written (safety
 reports are never dropped), so every decision only closes the review.
+For a held daily-check change (``daily_check_amend``, FF-39-R006 D5) the
+decisions are keep_existing, which leaves the check as it is, and
+write_incoming, which applies the change to the check through the horse
+ledger's own amendment path (its audit row and its alert).
 """
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from core import audit
-from core.field_reliability import SYNC_CONFLICTS, SYNC_CONFLICT_DECISIONS, now_iso
+from core.field_reliability import SYNC_CONFLICTS, SYNC_CONFLICT_DECISIONS, decisions_for, now_iso
 from core.horse_scope import fenced_horse_ids
 from core.tenancy import barn_filter, resolve_barn_id
 
@@ -33,8 +37,11 @@ class ResolveIn(BaseModel):
     note: Optional[str] = None
 
 
-def build_router(*, db, get_current_user) -> APIRouter:
+def build_router(*, db, get_current_user, held_change_appliers=None) -> APIRouter:
+    """``held_change_appliers`` maps a held kind to the step that applies it to its record, filled by the route that
+    owns that record when its router is built (routes/horse_ledger.py for ``daily_check_amend``)."""
     router = APIRouter(tags=["sync-conflicts"])
+    appliers = held_change_appliers if held_change_appliers is not None else {}
 
     def _role(user) -> str:
         return (user.get("role") or "").strip().lower()
@@ -147,9 +154,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Sync conflict not found.")
         if conflict.get("status") != "open":
             raise HTTPException(409, "Sync conflict already resolved.")
+        if body.decision not in decisions_for(conflict["kind"]):
+            raise HTTPException(422, f"decision must be one of {list(decisions_for(conflict['kind']))}")
         written_id = None
         if body.decision in ("write_incoming", "both_distinct") and not conflict.get("incoming_written_id"):
-            if conflict["kind"] == "daily_check":
+            if conflict["kind"] == "daily_check_amend":
+                written_id = await appliers["daily_check_amend"](conflict, user)
+            elif conflict["kind"] == "daily_check":
                 written_id = await _write_held_daily_check(conflict, user)
             elif conflict["kind"] == "medication_log":
                 med_horse = await _medication_horse(conflict)   # read once: the horse checked is the horse written

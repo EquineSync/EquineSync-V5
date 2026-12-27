@@ -168,7 +168,7 @@ WORKFLOW_REGISTRY: tuple[WorkflowCapability, ...] = (
         "daily_care_check",
         "Daily care check",
         QUEUED_WRITE,
-        "WS-D4 (FD-2026-09-20-06): POST/PATCH daily-checks accept client_write_id, answer a repeat with the original row, hold a queued same-horse same-type same-window match as a sync_conflicts row for staff review, and audit a late amendment.",
+        "WS-D4 (FD-2026-09-20-06): POST/PATCH daily-checks accept client_write_id, answer a repeat with the original row, hold a queued same-horse same-type same-window match as a sync_conflicts row for staff review, and hold a late amendment for that review (FF-39-R006 D5).",
         "May claim queued retry with idempotency and duplicate review for daily care checks; never a cached read.",
         "horse care",
         "FD-2026-09-20-06 (launch-required with the dedupe).",
@@ -301,7 +301,7 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         "Daily checks accept the client id and hold a queued duplicate",
         "backend/routes/horse_ledger.py",
         ("client_write_id", "open_sync_conflict", "record_late_write"),
-        "POST answers a repeat with duplicate: True and holds a same-window match; PATCH audits a late amendment.",
+        "POST answers a repeat with duplicate: True and holds a same-window match; PATCH holds a late amendment for review.",
     ),
     SourceCheck(
         "write_queue_shared",

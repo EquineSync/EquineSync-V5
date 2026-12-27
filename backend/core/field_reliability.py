@@ -14,9 +14,14 @@ Three server-side properties the joined routes share:
    window. A match under a *different* client id is not written as a second
    record: it is held as a ``sync_conflicts`` row carrying both ids and the
    names of the fields that differ (never the values), for staff review.
-3. **Late-write audit.** A queued amendment that lands over newer server
-   state still wins (last write wins, no merge UI in G1) and adds an audit
-   row ``<record>.late_write`` with the client id, the queued-at time and the
+3. **A late change is held, not written over a newer edit.** FF-39-R006 D5
+   replaces G1's "last write wins" for the daily check: a queued amendment
+   made before the record's newer edit (it was queued before the record last
+   changed, or the base it was made from is not the record's current one) is
+   held as a ``daily_check_amend`` row for staff review and changes nothing.
+   A person's own changes, sent in the order they were made, still apply; one
+   that lands over a newer server stamp adds an audit row
+   ``<record>.late_write`` with the client id, the queued-at time and the
    field names that changed, never the values.
 
 Interactive (non-queued) writes keep their existing behaviour; only the
@@ -36,8 +41,10 @@ from pymongo.errors import DuplicateKeyError
 from core import audit
 
 SYNC_CONFLICTS = "sync_conflicts"
-SYNC_CONFLICT_KINDS = ("daily_check", "medication_log", "incident")
+SYNC_CONFLICT_KINDS = ("daily_check", "medication_log", "incident", "daily_check_amend")
 SYNC_CONFLICT_DECISIONS = ("keep_existing", "write_incoming", "both_distinct")
+# A held change to one record is kept out or applied to it: there is no second record for "both were real".
+_KIND_DECISIONS = {"daily_check_amend": ("keep_existing", "write_incoming")}
 DAILY_CHECK_WINDOW_MINUTES = 30
 MEDICATION_WINDOW_MINUTES = 30
 INCIDENT_WINDOW_MINUTES = 5
@@ -55,6 +62,11 @@ def _parse(ts: Any) -> Optional[datetime]:
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def decisions_for(kind: str) -> Tuple[str, ...]:
+    """The decisions a reviewer may make on a held write of this kind."""
+    return _KIND_DECISIONS.get(kind, SYNC_CONFLICT_DECISIONS)
 
 
 def is_queued_write(body: Dict[str, Any]) -> bool:
@@ -214,13 +226,23 @@ async def held_repeat(db, *, kind: str, barn_id: str, client_write_id: Optional[
     if earlier.get("decision") == "keep_existing":
         return 409, {"detail": {"code": "sync_conflict_resolved", "decision": "keep_existing",
                                 "sync_conflict_id": earlier["id"],
-                                "message": "Staff reviewed this entry and kept the existing record; it was not added."}}
+                                "message": _KEPT_MESSAGE.get(earlier.get("kind"), _KEPT_MESSAGE[None])}}
     return 200, {"ok": True, "duplicate": True, "id": earlier.get("written_id"),
                  "sync_conflict_id": earlier["id"], "decision": earlier.get("decision")}
 
 
+_KEPT_MESSAGE = {
+    None: "Staff reviewed this entry and kept the existing record; it was not added.",
+    "daily_check_amend": "Staff reviewed this change and kept the check as it was; the change was not applied.",
+}
+_HELD_MESSAGE = {
+    None: "A matching record already exists for this horse and window. It is held for staff review; nothing was duplicated.",
+    "daily_check_amend": "This change arrived after a newer edit to the same check. It is held for staff review and was not applied.",
+}
+
+
 def conflict_response(conflict: Dict[str, Any]) -> Dict[str, Any]:
-    """The body a queued client receives instead of a second record."""
+    """The body a queued client receives instead of a second record, or instead of its change being applied."""
     return {
         "ok": False,
         "conflict": True,
@@ -229,7 +251,7 @@ def conflict_response(conflict: Dict[str, Any]) -> Dict[str, Any]:
         "kind": conflict["kind"],
         "existing_id": conflict.get("existing_id"),
         "differences": conflict.get("differences") or [],
-        "message": "A matching record already exists for this horse and window. It is held for staff review; nothing was duplicated.",
+        "message": _HELD_MESSAGE.get(conflict["kind"], _HELD_MESSAGE[None]),
     }
 
 
@@ -257,3 +279,9 @@ def landed_late(queued_at: Optional[str], server_stamp: Optional[str]) -> bool:
     """True when the write was queued before the server's record last changed."""
     q, s = _parse(queued_at), _parse(server_stamp)
     return bool(q and s and q < s)
+
+
+def made_no_later(earlier: Optional[str], later: Optional[str]) -> bool:
+    """True when ``earlier`` is a time at or before ``later``; False when either is missing or unreadable."""
+    a, b = _parse(earlier), _parse(later)
+    return bool(a and b and a <= b)
