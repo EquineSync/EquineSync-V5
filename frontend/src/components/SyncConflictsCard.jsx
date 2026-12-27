@@ -63,8 +63,8 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for Re
       {error && read.status !== "signedOut" && <div role="alert" className="text-sm text-equine-clay mb-2">{error}</div>}
       <ul className="space-y-2">
         {items.map((c) => (
-          <li key={c.id} data-testid={`sync-conflict-${c.id}`} className="rounded border border-equine-silver/15 bg-equine-black/30 px-3 py-2">
-            <div className="text-sm text-equine-ivory">
+          <li key={c.id} data-testid={`sync-conflict-${c.id}`} className="rounded border border-equine-inkMuted/15 bg-equine-black/30 px-3 py-2">
+            <div className="text-sm text-equine-ink">
               {kindLabel(c.kind)}{c.item_label ? ` · ${c.item_label}` : ""}
             </div>
             <div className="text-sm text-equine-inkMuted mt-0.5">
@@ -76,7 +76,7 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for Re
               <div className="flex flex-wrap gap-2 mt-2">
                 <button type="button" disabled={busy === c.id} onClick={() => resolve(c.id, "keep_existing")}
                         data-testid={`sync-conflict-keep-${c.id}`}
-                        className="min-h-9 text-sm tracking-[0.06em] uppercase border border-equine-silver/25 px-3 py-1.5 rounded">
+                        className="min-h-9 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/25 px-3 py-1.5 rounded">
                   {c.incoming_written_id ? "Noted, Keep Both" : "Keep Existing"}
                 </button>
                 {!c.incoming_written_id && (

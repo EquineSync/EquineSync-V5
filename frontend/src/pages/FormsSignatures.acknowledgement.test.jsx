@@ -27,7 +27,7 @@ function wire(requests, on = true) {
 }
 const show = async () => { await act(async () => { render(<FormsSignatures />); }); };
 const row = () => screen.getByText("Arena rules").closest("div.rounded-xl");
-const offerButton = () => screen.queryByRole("button", { name: "Offer in the app: Arena rules" });
+const offerButton = () => screen.queryByRole("button", { name: "Offer in the App: Arena rules" });
 
 beforeEach(() => jest.clearAllMocks());
 
@@ -79,7 +79,7 @@ test("switched off, or for a DocuSign agreement, nothing is offered", async () =
   wire([request({ workflow_kind: "provider_signature" })]);
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
   expect(offerButton()).toBeNull();
-  expect(within(row()).queryByText(/in the app/)).toBeNull();
+  expect(within(row()).queryByText(/in the app/i)).toBeNull();
 });
 
 test("an adult without an account isn't offered, and says why", async () => {

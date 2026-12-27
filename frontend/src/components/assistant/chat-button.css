@@ -1,0 +1,24 @@
+/* The in-app AI assistant's chat button (ChatButton.jsx, placement.js).
+   On a phone it rests above the Add button's top (.fab: 5rem from the bottom, 60px tall) and above the bottom bar
+   (44px of entries, 6px above them, the safe area or 6px below, a 1px border), whichever is higher, with a 12px gap.
+   The gap is counted inside max() (140px + 12px, 51px + 12px): the build's CSS minifier cannot read a calc() around it.
+   Entries whose words wrap onto three lines make the bar about 110px with a 34px safe area: still below 140px.
+   From 1024px (the shell's desktop width) there is no bottom bar and no floating Add button, and it rests 24px in;
+   on the left it rests 24px past the menu (Sidebar.jsx, w-[290px]), so it never covers the menu. */
+.chat-button {
+  position: fixed;
+  z-index: 30;
+  bottom: max(152px, 63px + max(6px, env(safe-area-inset-bottom, 0px)));
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.chat-button--right { right: 20px; }
+.chat-button--left { left: 20px; }
+.chat-button--dragging { cursor: grabbing; }
+@media (min-width: 1024px) {
+  .chat-button { bottom: 24px; }
+  .chat-button--right { right: 24px; }
+  .chat-button--left { left: calc(290px + 24px); }
+}

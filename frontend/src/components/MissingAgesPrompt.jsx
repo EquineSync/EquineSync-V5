@@ -95,7 +95,7 @@ export default function MissingAgesPrompt() {
   // Children recorded as "under 13" without a date already have an age: they only lack the date (founder item 14).
   const allBandOnly = items.every(i => i.under_13_without_date);
   const title = mine.length === items.length
-    ? (items.length === 1 ? `Add ${items[0].name}'s date of birth` : "Add your riders' dates of birth")
+    ? (items.length === 1 ? `Add ${items[0].name}'s Date of Birth` : "Add Your Riders' Dates of Birth")
     : `${items.length} rider${items.length === 1 ? " has" : "s have"} no age on file`;
   const hide = () => {
     try { sessionStorage.setItem(HIDE_KEY, "1"); } catch { /* the prompt returns next visit */ }
@@ -116,7 +116,7 @@ export default function MissingAgesPrompt() {
             </div>
           </div>
           <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setOpen(o => !o)} aria-expanded={open} data-testid="missing-ages-toggle">
-            {open ? "Hide list" : "Record ages"}
+            {open ? "Hide List" : "Record Ages"}
           </button>
           <button type="button" className="btn-secondary min-h-[44px]" onClick={hide} data-testid="missing-ages-later">Later</button>
         </div>

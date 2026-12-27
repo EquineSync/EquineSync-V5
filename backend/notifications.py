@@ -806,8 +806,8 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
         return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
     from core import restock_notices
     if restock_notices.is_restock_event(event.get("event_type")):
-        # FF-24-R003: the requester only, while still a member of that barn who may raise requests, never the
-        # person who made the decision.
+        # FF-24-R003: the person the event names, while still the request's requester or someone whose request is
+        # combined into it, and a member of that barn who may raise requests; never the person who made the decision.
         return sorted(set(await restock_notices.current_recipients(db, event)) - {actor})
     if not barn_id:
         # No barn, no audience: without one the queries below would reach admins and owners of every barn.

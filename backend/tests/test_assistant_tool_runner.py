@@ -45,10 +45,11 @@ def _bearer(uid, role, barn=BARN):
     return f"Bearer {create_token(uid, role, barn)}"
 
 
-def _outer(uid, role, barn=BARN, extra=()):
-    """The chat request's ASGI scope, as the runner is given it."""
+def _outer(uid, role, barn=BARN, extra=(), bearer=None):
+    """The chat request's ASGI scope, as the runner is given it. A test that checks the Authorization value passes its
+    own ``bearer``: a token holds the second it was minted, so one minted later can differ."""
     return {"type": "http", "scheme": "http", "client": PEER, "server": ("testserver", 80),
-            "headers": [(b"authorization", _bearer(uid, role, barn).encode()),
+            "headers": [(b"authorization", (bearer or _bearer(uid, role, barn)).encode()),
                         (b"x-forwarded-for", FORWARDED_FOR.encode()), *extra]}
 
 
@@ -222,11 +223,12 @@ def test_exactly_four_headers_reach_the_tool_request():
                     (b"x-client-origin", b"siri"), (b"user-agent", b"chat-browser"), (b"host", b"evil.example"),
                     (b"x-forwarded-host", b"evil.example"), (b"content-type", b"application/json"),
                     (b"x-request-id", b"chat-own-id"), (b"X-Active-Barn", b"barn_two"), (b"accept", b"*/*")]
-    outer = _outer("manager", "barn_manager", extra=chat_headers)
+    bearer = _bearer("manager", "barn_manager")
+    outer = _outer("manager", "barn_manager", extra=chat_headers, bearer=bearer)
     answer = asyncio.run(call_tool(_echo_app(), None, {}, outer, ECHO, {"item_id": "a"}, request_id="chatreq-1a-0001"))
     assert answer.ok
     assert answer.data["headers"] == [["host", "assistant-tool.internal"],
-                                      ["authorization", _bearer("manager", "barn_manager")],
+                                      ["authorization", bearer],
                                       ["x-forwarded-for", FORWARDED_FOR], ["x-active-barn", "barn_two"],
                                       ["x-request-id", "chatreq-1a-0001"]]
     assert len(answer.data["headers"]) - 1 == len(runner.FORWARDED) + 1 == 4

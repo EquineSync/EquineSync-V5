@@ -72,7 +72,7 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
 
   return (
     <Card hover={false} className={`mb-10 ${className}`} data-testid="guardian-contact-restrictions">
-      <CareEditorStatus editor={editor} /><div className="label-eyebrow mb-1">Stop electronic contact</div>
+      <CareEditorStatus editor={editor} /><div className="label-eyebrow mb-1">Stop Electronic Contact</div>
       <div className="text-sm text-equine-inkMuted mb-4">
         As a guardian you can ask that a named adult, or the whole barn, not contact your minor electronically. EquineSync refuses their messages until you withdraw the request. System notices and your own messages are unaffected. In an emergency, an adult reaches you or the Barn Admin off-platform.
       </div>
@@ -105,7 +105,7 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
                   onChange={(e) => setForm({ ...form, reason: e.target.value })} />
         <div className="md:col-span-2">
           <button disabled={busy || editor.disabled} className="btn-primary text-sm disabled:opacity-50" data-testid="restriction-submit">
-            {busy ? "Recording…" : "Record request"}
+            {busy ? "Recording…" : "Record Request"}
           </button>
         </div>
       </form>
