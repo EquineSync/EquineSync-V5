@@ -49,7 +49,8 @@ GIVERS_INVALID = "Medication givers is not valid"
 NOT_A_GIVER = "Choose who may give it from the people listed for this horse."
 NOT_LISTED_CODE = "medication_givers_not_listed"   # checked only after a retry finds no order made: never made
 HELD_TITLE = "Dose held for review: {medicine} for {horse}"
-HELD_SUMMARY = "{recorder} recorded this dose but isn't one of the order's givers, so barn management will review it."
+HELD_SUMMARY = ("{recorder} recorded this dose but isn't one of the people who may give it, "
+                "so barn management will review it.")
 
 
 def enabled() -> bool:

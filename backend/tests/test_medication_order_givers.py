@@ -243,7 +243,8 @@ def test_a_held_dose_tells_barn_management_and_a_vet_with_a_grant(client, barn):
     told = {n["user_id"]: n for n in barn.notifications.find({"event_type": givers.NOTICE_EVENT})}
     assert set(told) == {"manager", "vet"}   # not the groom, who recorded it, nor staff or the owner
     assert told["manager"]["title"] == "Dose held for review: Bute for Adult's"
-    assert told["manager"]["summary"].startswith("groom recorded this dose")
+    assert told["manager"]["summary"] == ("groom recorded this dose but isn't one of the people who may give it, "
+                                          "so barn management will review it.")
     assert told["manager"]["event_id"] == row["id"]
 
 
