@@ -1,0 +1,248 @@
+"""G-153: a guardian is reached for a minor only while their own link to the minor's student profile stands.
+
+core/minor_communication's resolver took every guardian whose link row said "active". Each guardian's rows for the
+student, in any barn, are now judged by the rule care_item_instructions.guardian_stands_for_minor applies
+(core/minor_safety.guardians_who_stand): a row that is suspended, disputed or restricted outweighs a clean one, more
+than 50 rows are refused, and one row must stand (proven to the barn, active, unexpired, an expiry that can be read,
+authority granted, nothing restricted). Messages ask COMMUNICATION; an adult ward's list asks no scope. The
+communication gate on POST /api/messages and a correction's check of the current guardians read the same rule.
+
+The teen (teen-1, 13 to 17) has two guardians: aunt-1, whose link stands, and gran-1, whose link each case refuses.
+Two real writers: a trainer's POST /api/messages, and a farrier's send about a horse the teen owns, where the
+teen's guardians are offered in the teen's place. No database: test_minor_messaging_rules' in-memory harness,
+with C47 in effect.
+"""
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Dict, List, Optional
+
+import pytest
+from fastapi import HTTPException
+
+import test_provider_kyc_eligibility as harness
+from core import guardian_lists
+from core import message_corrections as corrections
+from core import minor_communication as mc
+from core import provider_messaging as pm
+from test_minor_messaging_rules import _ACCOUNTS, TRAINER, _db, _messages_client
+
+FARRIER = {"id": "farrier-1", "role": "farrier", "barn_id": "barn-1", "full_name": "Fern", "account_status": "active"}
+AUNT = {"id": "aunt-1", "role": "parent", "barn_id": "barn-1", "full_name": "aunt-1", "account_status": "active"}
+GRAN = {"id": "gran-1", "role": "parent", "barn_id": "barn-1", "full_name": "gran-1", "account_status": "active"}
+GRAN_LINK = {"id": "gl-g", "barn_id": "barn-1", "student_profile_id": "sp-teen", "guardian_user_id": "gran-1",
+             "status": "active", "authority_scopes": ["COMMUNICATION"], "version": 1}
+
+# Each refusal: the change to gran-1's own row, and a second row of theirs for the same student in another barn.
+REFUSALS: Dict[str, tuple] = {
+    "expired": ({"expires_at": "2020-01-01T00:00:00+00:00"}, None),
+    "restricted_for_messages": ({"restricted_scopes": ["COMMUNICATION"]}, None),
+    "restricted_for_billing_only": ({"restricted_scopes": ["BILLING_PAYMENT"]}, None),
+    "an_expiry_that_cannot_be_read": ({"expires_at": "soon"}, None),
+    "no_communication_granted": ({"authority_scopes": ["BILLING_PAYMENT"]}, None),
+    "suspended_in_another_barn": ({}, {"suspended": True}),
+    "disputed_in_another_barn": ({}, {"disputed": True}),
+}
+# The refusals minor_communication_gate (in front of POST /api/messages) does not read on main: it reads this
+# barn's rows only and refuses a restriction only for messaging.
+UNSEEN_BY_THE_COMMUNICATION_GATE = ("restricted_for_billing_only", "suspended_in_another_barn",
+                                    "disputed_in_another_barn")
+
+
+def _cursor_rows(self):
+    async def rows():
+        for row in await self.to_list(None):
+            yield row
+    return rows()
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect_and_quiet(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+    async def record(**_kwargs):
+        return None
+
+    monkeypatch.setattr("core.audit.record", record)
+    # recipients_for_horse reads the barn's staff with ``async for``; the harness cursor gives only to_list.
+    monkeypatch.setattr(harness._Cursor, "__aiter__", _cursor_rows, raising=False)
+
+
+def _world(refusal: Optional[str] = None, *, gran_link: Optional[Dict[str, Any]] = None):
+    db = _db()
+    db.users.rows += [dict(FARRIER), dict(AUNT), dict(GRAN)]
+    db.users.rows += [{"id": uid, "role": role, "barn_id": "barn-1", "full_name": uid, "account_status": "active"}
+                      for uid, role in _ACCOUNTS if uid not in {u["id"] for u in db.users.rows}]
+    db.barns.rows.append({"id": "barn-1", "status": "active"})
+    db.horses.rows.append({"id": "h1", "barn_id": "barn-1", "name": "Comet", "owner_user_ids": ["teen-1"]})
+    db.horse_provider_assignments.rows.append({"id": "g1", "status": "active", "provider_user_id": "farrier-1",
+                                               "horse_id": "h1", "barn_id": "barn-1", "category": "farrier"})
+    link = dict(gran_link or GRAN_LINK)
+    if refusal:
+        change, other_barn = REFUSALS[refusal]
+        link.update(change)
+        if other_barn:
+            db.guardian_links.rows.append({**GRAN_LINK, "id": "gl-g2", "barn_id": "barn-2", **other_barn})
+    db.guardian_links.rows.append(link)
+    return db
+
+
+def _refuse_aunt(db, change: Dict[str, Any]) -> None:
+    for row in db.guardian_links.rows:
+        if row["id"] == "gl-4":
+            row.update(change)
+
+
+def _trainer_writes_to_the_teen(db):
+    """The trainer writes to the teen, naming the guardian the contact preview offers (aunt-1)."""
+    return _messages_client(db, TRAINER).post("/api/messages", json={
+        "to_user_id": "teen-1", "subject": "Show entry", "body": "Entries close Friday",
+        "participant_user_ids": ["teen-1", "aunt-1"], "guardian_user_ids": ["aunt-1"], "student_profile_id": "sp-teen"})
+
+
+def _offered_to_the_farrier(db) -> List[str]:
+    return asyncio.run(pm.recipients_for_horse(db, FARRIER, "h1"))["recipient_ids"]
+
+
+def _farrier_sends_to(db, uid: str):
+    """The farrier's send about the teen's horse to ``uid``: (status, detail), or ("sent", the stored addressee)."""
+    try:
+        sent = asyncio.run(pm.send_provider_message(db, FARRIER, horse_id="h1", to_user_id=uid, subject="Shoe",
+                                                    body="Lost a shoe", request=None, new_id=lambda: "pm-new"))
+    except HTTPException as refused:
+        return refused.status_code, refused.detail
+    return "sent", sent.get("to_user_id")
+
+
+NOT_OFFERED = (403, "You can write only to this horse's owner, trainer, or the barn's admin and managers.")
+
+
+# ---- the copies: a guardian whose link doesn't stand is not reached, one whose link stands still is
+
+@pytest.mark.parametrize("refusal", sorted(REFUSALS))
+def test_a_trainers_message_to_the_teen_copies_only_the_guardian_whose_link_stands(refusal):
+    db = _world(refusal)
+    answer = _trainer_writes_to_the_teen(db)
+    assert answer.status_code == 200, answer.text
+    row = db.messages.rows[0]
+    assert (row["guardian_user_ids"], row["participant_user_ids"]) == (["aunt-1"], ["teen-1", "aunt-1"]), refusal
+    assert row["minor_recipient_policy"]["guardian_copies_added"] == [], refusal
+
+
+@pytest.mark.parametrize("refusal", sorted(REFUSALS))
+def test_a_farrier_is_offered_only_the_guardian_whose_link_stands_and_cannot_write_to_the_other(refusal):
+    db = _world(refusal)
+    offered = _offered_to_the_farrier(db)
+    assert ("aunt-1" in offered, "gran-1" in offered, "teen-1" in offered) == (True, False, False), (refusal, offered)
+    assert _farrier_sends_to(db, "gran-1") == NOT_OFFERED, refusal
+    assert [m.get("to_user_id") for m in db.messages.rows] == [], refusal
+
+
+def test_with_both_links_standing_both_guardians_are_copied_and_offered():
+    db = _world()
+    assert _trainer_writes_to_the_teen(db).status_code == 200
+    assert db.messages.rows[0]["guardian_user_ids"] == ["aunt-1", "gran-1"]
+    offered = _offered_to_the_farrier(db)
+    assert ("aunt-1" in offered, "gran-1" in offered) == (True, True)
+    assert _farrier_sends_to(db, "gran-1") == ("sent", "gran-1")
+
+
+# ---- none left: the teen is never reached alone
+
+@pytest.mark.parametrize("refusal", UNSEEN_BY_THE_COMMUNICATION_GATE)
+def test_with_every_guardian_refused_a_trainers_message_to_the_teen_is_refused_and_nothing_is_stored(refusal):
+    db = _world(refusal)
+    change, other_barn = REFUSALS[refusal]
+    _refuse_aunt(db, change)
+    if other_barn:
+        db.guardian_links.rows.append({**GRAN_LINK, "id": "gl-4b", "guardian_user_id": "aunt-1", "barn_id": "barn-2",
+                                       **other_barn})
+    answer = _trainer_writes_to_the_teen(db)
+    assert (answer.status_code, db.messages.rows) == (403, []), (refusal, answer.text)
+
+
+def test_with_every_guardian_refused_the_farrier_is_offered_no_one_of_the_teens_family():
+    db = _world("restricted_for_billing_only")
+    _refuse_aunt(db, {"restricted_scopes": ["BILLING_PAYMENT"]})
+    offered = _offered_to_the_farrier(db)
+    assert not {"teen-1", "aunt-1", "gran-1"} & set(offered), offered
+    assert _farrier_sends_to(db, "aunt-1") == NOT_OFFERED
+    assert db.messages.rows == []
+
+
+# ---- the rows: more than can be read is refused, and a full read doesn't cost another guardian their place
+
+def test_more_than_fifty_rows_for_one_guardian_refuses_that_guardian_only():
+    db = _world()
+    db.guardian_links.rows += [{**GRAN_LINK, "id": f"gl-g-{n}"} for n in range(50)]
+    (teen,) = asyncio.run(mc.resolve_minor_recipients(db, barn_id="barn-1", user_ids=["teen-1"]))
+    assert teen["guardian_user_ids"] == ["aunt-1"]
+
+
+def test_a_guardian_with_many_rows_doesnt_push_the_other_guardians_rows_out_of_the_read():
+    db = _world()
+    # gran-1's rows in another barn come first and fill the one read for both guardians (two times 51), so
+    # aunt-1's row is read on its own.
+    db.guardian_links.rows[:0] = [{**GRAN_LINK, "id": f"gl-g-{n}", "barn_id": "barn-2"} for n in range(101)]
+    (teen,) = asyncio.run(mc.resolve_minor_recipients(db, barn_id="barn-1", user_ids=["teen-1"]))
+    assert teen["guardian_user_ids"] == ["aunt-1"]
+
+
+# ---- the two gates
+
+@pytest.mark.parametrize("refusal", sorted(REFUSALS))
+def test_the_communication_gate_wants_a_guardian_whose_link_stands(refusal):
+    db = _world(refusal)
+    gate = asyncio.run(mc.message_minor_communication_gate(db=db, actor_user=TRAINER, message={
+        "to_user_id": "teen-1", "participant_user_ids": ["teen-1", "gran-1"], "guardian_user_ids": ["gran-1"],
+        "student_profile_id": "sp-teen"}))
+    assert (gate["decision"], gate["required_guardian_user_ids"]) == ("require_guardian", ["aunt-1"]), refusal
+
+
+@pytest.mark.parametrize("refusal", sorted(REFUSALS))
+def test_the_last_guardian_whose_link_stands_cannot_be_removed_while_one_whose_link_doesnt_remains(refusal):
+    db = _world(refusal)
+    (profile,) = [p for p in db.student_profiles.rows if p["id"] == "sp-teen"]
+    gate = mc.minor_communication_gate(
+        actor_user=TRAINER, students=[profile], guardian_links=db.guardian_links.rows,
+        message={"guardian_user_ids": ["aunt-1", "gran-1"], "remove_user_id": "aunt-1"},
+        participants=["teen-1", "aunt-1", "gran-1"], action=mc.ACTION_REMOVE_PARTICIPANT)
+    assert (gate["decision"], gate["reason_code"]) == ("block", mc.REASON_LAST_GUARDIAN_REMOVAL_BLOCKED), refusal
+
+
+@pytest.mark.parametrize("refusal", sorted(REFUSALS))
+def test_a_correction_counts_as_current_only_the_guardians_whose_links_stand(refusal):
+    db = _world(refusal)
+    current = asyncio.run(corrections._current_guardians(db, "barn-1", [], {"student_profile_id": "sp-teen"}))
+    assert current == {"aunt-1"}, refusal
+
+
+# ---- an adult ward: the same check, no scope asked
+
+def _ward_world(change: Dict[str, Any]):
+    db = _world()
+    db.guardian_links.rows.append({"id": "gl-w", "barn_id": "barn-1", "student_profile_id": "sp-adult",
+                                   "guardian_user_id": "aunt-1", "status": "active",
+                                   "authority_scopes": ["COMMUNICATION", "BILLING_PAYMENT"], "version": 1, **change})
+    return db
+
+
+def _list_owner_status(db) -> Any:
+    try:
+        return asyncio.run(guardian_lists.list_owner(db, dict(AUNT), "grown-1", write=False))["id"]
+    except HTTPException as refused:
+        return refused.status_code
+
+
+def test_an_adult_wards_guardian_whose_kept_link_expired_no_longer_reads_their_lists():
+    db = _ward_world({"expires_at": "2020-01-01T00:00:00+00:00"})
+    (ward,) = asyncio.run(mc.resolve_adult_wards(db, barn_id="barn-1", user_ids=["grown-1"]))
+    assert (ward["adult_ward"], ward["guardian_user_ids"]) == (True, [])
+    assert _list_owner_status(db) == 403
+
+
+def test_an_adult_wards_kept_link_needs_no_communication_grant():
+    db = _ward_world({"authority_scopes": ["BILLING_PAYMENT"]})
+    (ward,) = asyncio.run(mc.resolve_adult_wards(db, barn_id="barn-1", user_ids=["grown-1"]))
+    assert ward["guardian_user_ids"] == ["aunt-1"]
+    assert _list_owner_status(db) == "grown-1"

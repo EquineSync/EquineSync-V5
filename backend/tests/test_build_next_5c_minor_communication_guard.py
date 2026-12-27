@@ -132,6 +132,7 @@ def test_minor_message_with_active_guardian_included_allows():
             "student_profile_id": "student_1",
             "guardian_user_id": "guardian_1",
             "status": "active",
+            "authority_scopes": ["COMMUNICATION"],
         }],
     )
 
@@ -159,6 +160,7 @@ def test_staff_only_participant_does_not_satisfy_guardian_requirement():
             "student_profile_id": "student_1",
             "guardian_user_id": "guardian_1",
             "status": "active",
+            "authority_scopes": ["COMMUNICATION"],
         }],
     )
 
@@ -195,9 +197,11 @@ def test_removing_last_guardian_from_minor_context_blocks():
         message={"guardian_user_ids": ["guardian_1"], "remove_user_id": "guardian_1"},
         students=[{"id": "student_1", "barn_id": "barn_a", "minor_status": "minor_13_to_17"}],
         guardian_links=[{
+            "barn_id": "barn_a",
             "student_profile_id": "student_1",
             "guardian_user_id": "guardian_1",
             "status": "active",
+            "authority_scopes": ["COMMUNICATION"],
         }],
         participants=["student_user_1", "guardian_1"],
         action=ACTION_REMOVE_PARTICIPANT,

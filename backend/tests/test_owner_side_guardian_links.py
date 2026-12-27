@@ -11,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 
 from core import care_item_instructions as cii
+from core import minor_safety
 
 from .test_community_help import PARENT, _seeded_db, _user
 
@@ -168,7 +169,7 @@ def test_a_clean_link_stands_alone_and_beside_an_old_revoked_one(monkeypatch):
 
 def test_more_link_rows_than_can_be_read_are_refused(monkeypatch):
     db = _world(monkeypatch)
-    db.seed("guardian_links", [{**VALID, "id": f"gl-x{n}"} for n in range(cii._LINK_ROWS_CAP)])
+    db.seed("guardian_links", [{**VALID, "id": f"gl-x{n}"} for n in range(minor_safety.GUARDIAN_LINK_ROWS_CAP)])
     assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) is None
 
 
@@ -186,8 +187,9 @@ def test_a_lapsed_row_keeps_its_markers_but_blocks_nothing(monkeypatch, lapsed):
 
 def test_exactly_the_readable_number_of_clean_rows_still_stands(monkeypatch):
     db = _world(monkeypatch)
-    db.seed("guardian_links", [{**VALID, "id": f"gl-x{n}"} for n in range(cii._LINK_ROWS_CAP - 1)])
-    assert len([r for r in db.guardian_links.rows if r["guardian_user_id"] == "parent-1"]) == cii._LINK_ROWS_CAP
+    db.seed("guardian_links", [{**VALID, "id": f"gl-x{n}"} for n in range(minor_safety.GUARDIAN_LINK_ROWS_CAP - 1)])
+    rows = [r for r in db.guardian_links.rows if r["guardian_user_id"] == "parent-1"]
+    assert len(rows) == minor_safety.GUARDIAN_LINK_ROWS_CAP
     assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) == cii.OWNER_SIDE_GUARDIAN
 
 

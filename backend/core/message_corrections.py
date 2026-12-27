@@ -54,6 +54,7 @@ from core.minor_communication import (
     message_minor_communication_gate,
     message_response_projection,
     resolve_minor_recipients,
+    standing_guardian_ids,
 )
 from core.minor_safety import (
     WORKFLOW_MESSAGING,
@@ -379,7 +380,8 @@ async def _recheck_care_contacts(db, actor: Dict[str, Any], row: Dict[str, Any])
 
 async def _current_guardians(db, barn_id: str, resolved: List[Dict[str, Any]], row: Dict[str, Any]) -> set:
     """Every current guardian of the minors this message concerns: those among
-    its recipients (as resolved now) and the students it names."""
+    its recipients (as resolved now) and the students it names, whose own links
+    to the student stand (standing_guardian_ids)."""
     from core.account_memberships import without_terminated_principals
     from core.safeguarding import guardian_notice_exceptions
     current = {str(g) for item in resolved for g in (item.get("guardian_user_ids") or []) if g}
@@ -388,7 +390,9 @@ async def _current_guardians(db, barn_id: str, resolved: List[Dict[str, Any]], r
     for sid in sorted(named):
         links, _ = await load_guardian_minor_authority_rows(db, barn_id=barn_id, student_profile_ids=[sid], workflow=WORKFLOW_MESSAGING)
         excluded = await guardian_notice_exceptions(db, sid)
-        current |= {g for g in await without_terminated_principals(db, _active_guardian_ids(links)) if g not in excluded}
+        standing = await standing_guardian_ids(db, student_profile_id=sid,
+                                               guardian_user_ids=_active_guardian_ids(links))
+        current |= {g for g in await without_terminated_principals(db, standing) if g not in excluded}
     return current
 
 

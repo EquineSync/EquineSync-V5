@@ -305,42 +305,16 @@ async def guardian_stands_for_minor(db, uid: str, minor: Dict[str, Any], scope: 
     student = await db[minor_safety.STUDENT_PROFILE_COLLECTION].find_one({"id": student_id}, {"_id": 0})
     if not student:
         return False
-    links = await db[minor_safety.GUARDIAN_LINK_COLLECTION].find(
-        {"student_profile_id": student_id, "guardian_user_id": uid}, {"_id": 0}).to_list(_LINK_ROWS_CAP + 1)
-    # Fail closed per guardian and student (lead, 1 Nov 2026, from HLC's review): a live row that is suspended,
-    # disputed, restricted or in a status not known here outweighs any clean duplicate, so a clean row cannot carry a
-    # guardian past it. More rows than can be read is refused rather than judged on some of them. A row that has
-    # lapsed (revoked, expired) or is still pending does not block a later valid link, whatever markers it kept.
-    if len(links) > _LINK_ROWS_CAP or any(_link_blocks(link) for link in links):
-        return False
-    return any(minor_safety.guardian_link_stands(link, student=student, required_scope=scope) for link in links)
-
-
-_LINK_ROWS_CAP = 50
-
-
-_LAPSED_OR_PENDING = {"revoked", "expired", "pending"}
-_KNOWN_LINK_STATUSES = _LAPSED_OR_PENDING | {"active"}
+    # Fail closed per guardian and student: minor_safety.guardian_rows_stand, the rule the message resolver uses.
+    rows = await minor_safety.load_guardian_rows_for_student(db, student_profile_id=student_id, guardian_user_ids=[uid])
+    return minor_safety.guardian_rows_stand(rows, student=student, required_scope=scope)
 
 
 def _link_blocks(link: Dict[str, Any]) -> bool:
-    """A guardian link row that refuses the pair: suspended, disputed or restricted (by status or marker), or in a
-    status not known here. Only a row whose status is revoked, expired or pending has lapsed and never blocks: staff
-    may revoke a disputed link and link the guardian again, and the old row keeps its markers. A suspension or
-    dispute is a safety signal about the guardian, so it blocks even once the row's expiry date has passed (lead,
-    2 Nov 2026); a clean row past its date blocks nothing (guardian_link_stands refuses that row itself)."""
+    """A guardian link row that refuses the pair (minor_safety.guardian_link_row_blocks; read by
+    core/service_request_deletion.py)."""
     from core import minor_safety
-    status = str(link.get("status") or "").strip().lower()
-    if status in _LAPSED_OR_PENDING:
-        return False
-    if status not in _KNOWN_LINK_STATUSES:
-        return True
-    try:
-        restricted = bool(minor_safety._clean_scope_set(link.get("restricted_scopes"))
-                          or minor_safety._clean_id_list(link.get("restricted_workflows")))
-    except (TypeError, ValueError, AttributeError):
-        restricted = True
-    return bool(link.get("suspended_at")) or bool(link.get("suspended")) or bool(link.get("disputed")) or restricted
+    return minor_safety.guardian_link_row_blocks(link)
 
 
 async def _minor_owners(db, horse: Dict[str, Any], barn_id: str, *, adults: bool = True
