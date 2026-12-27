@@ -15,6 +15,7 @@ from test_participant_replies import open_draft, payload, private_file, url
 SWITCH = "provider_replies"
 OWNER = ("owner", "horse_owner")
 GUARDIAN = ("guardian", "parent")
+RIDER = ("rider", "rider")
 HELD = "A reply is unavailable in this conversation. Keep the private draft and review current access."
 
 
@@ -76,6 +77,30 @@ def stored(db):
     return db.messages.count_documents({replies.MARKER: True})
 
 
+def raced(client, monkeypatch, root, actor, request_id, change):
+    """A reply with ``change`` made after the transaction's own checks, before its fences."""
+    body = payload(client, actor, root, request_id)
+    original, changed = replies.attachment_rows, []
+
+    async def interleave(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if not changed:
+            changed.append(True)
+            change()
+        return result
+    monkeypatch.setattr(replies, "attachment_rows", interleave)
+    response = client.post(url(root) + "/replies", headers=headers(*actor), json=body)
+    monkeypatch.setattr(replies, "attachment_rows", original)
+    assert changed, "the change was never made"
+    return response
+
+
+def premium_on_a_plan_row(db):
+    db.users.update_one({"id": "vet"}, {"$unset": {"subscription_plan_code": "", "subscription_status": ""}})
+    db.subscriptions.insert_one({"id": "sub-vet", "owner_user_id": "vet", "plan_tier_code": "service_provider_premium",
+                                 "status": "active", "billing_provider": "stripe", "updated_at": "2026-12-01T00:00:00+00:00"})
+
+
 def test_switch_off_a_providers_message_stays_read_only(client, isolated_app_database, monkeypatch):
     monkeypatch.delenv("COMMS_FEATURES", raising=False)
     db = world(isolated_app_database)
@@ -108,11 +133,12 @@ def test_the_named_owner_replies_in_the_conversation_and_the_provider_reads_it_a
     items = {m["id"]: m for m in provider_list(client)}
     assert root in items and items[child["id"]]["horse_name"] == "Comet"
     assert {m["id"] for m in provider_list(client, horse_id="h1")} == {root, child["id"]}
-    # The rows the reply relied on were fenced in its transaction: the provider's account and their grant. The grant
-    # was put back as it was, so what a share of the horse's ledger shows is unchanged.
+    # The rows the reply relied on were fenced in its transaction: the provider's account, their grant and the horse.
+    # The grant and the horse were put back as they were, so what a share of the horse's ledger shows is unchanged.
     collection, identity = GRANTS[grant]
     assert db.users.find_one({"id": "vet"})[replies.SERIAL] == 1
     assert replies.SERIAL not in db[collection].find_one({"id": identity})
+    assert replies.SERIAL not in db.horses.find_one({"id": "h1"})
     # A co-owner the provider didn't write to never reads it, so can't reply.
     assert client.get(url(root), headers=headers("peer", "horse_owner")).status_code == 404
 
@@ -167,29 +193,26 @@ def test_a_reply_is_held_once_the_provider_may_no_longer_write_to_this_reader(cl
     assert stored(db) == 0
 
 
-@pytest.mark.parametrize("grant,change", [("assignment", "grant_ended"), ("ledger", "grant_ended"), ("assignment", "premium_lapsed")],
-                         ids=["assignment_ended", "ledger_ended", "premium_lapsed"])
-def test_a_provider_change_while_the_reply_is_stored_holds_it(client, isolated_app_database, monkeypatch, grant, change):
+# Each change lands after the transaction's own checks, before its fences: (the grant the world has, the change).
+RACES = {
+    "assignment_ended": ("assignment", lambda db: end_grant(db, "assignment")),
+    "ledger_ended": ("ledger", lambda db: end_grant(db, "ledger")),
+    "premium_lapsed": ("assignment", lambda db: db.users.update_one({"id": "vet"}, {"$set": {"subscription_status": "canceled"}})),
+    "owner_changed": ("assignment", lambda db: db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "peer", "secondary_owner_ids": []}})),
+}
+
+
+@pytest.mark.parametrize("race", list(RACES))
+def test_a_provider_change_while_the_reply_is_stored_holds_it(client, isolated_app_database, monkeypatch, race):
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    grant, change = RACES[race]
     db = world(isolated_app_database, grant=grant)
     root = from_provider(client)
-    body = payload(client, OWNER, root, "provider-reply-race")
-    original, changed = replies.attachment_rows, []
-
-    async def interleave(*args, **kwargs):
-        result = await original(*args, **kwargs)
-        if not changed:   # after the transaction's own checks, before its fences
-            changed.append(True)
-            if change == "grant_ended":
-                end_grant(db, grant)
-            else:
-                db.users.update_one({"id": "vet"}, {"$set": {"subscription_status": "canceled"}})
-        return result
-    monkeypatch.setattr(replies, "attachment_rows", interleave)
-    response = client.post(url(root) + "/replies", headers=headers(*OWNER), json=body)
-    assert changed and response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    response = raced(client, monkeypatch, root, OWNER, "provider-reply-race", lambda: change(db))
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
     assert stored(db) == 0
     assert db[GRANTS[grant][0]].count_documents({replies.SERIAL: {"$exists": True}}) == 0
+    assert db.horses.count_documents({replies.SERIAL: {"$exists": True}}) == 0
 
 
 def test_a_guardian_the_provider_wrote_to_in_a_minors_place_replies_while_that_rule_holds(client, isolated_app_database, monkeypatch):
@@ -202,6 +225,8 @@ def test_a_guardian_the_provider_wrote_to_in_a_minors_place_replies_while_that_r
     assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is True
     _, response = reply(client, root, GUARDIAN, "provider-reply-guardian")
     assert response.status_code == 201, response.text
+    # The guardian's link to the minor was fenced, and put back as it was.
+    assert replies.SERIAL not in db.guardian_links.find_one({"id": "link-guardian"})
     child = db.messages.find_one({"id": response.json()["result"]["id"]}, {"_id": 0})
     assert child["participant_user_ids"] == ["guardian", "vet"] and not child.get("student_profile_id")
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
@@ -209,6 +234,62 @@ def test_a_guardian_the_provider_wrote_to_in_a_minors_place_replies_while_that_r
     _, again = reply(client, root, GUARDIAN, "provider-reply-guardian-2")
     assert again.status_code == 409 and again.json()["detail"] == HELD, again.text
     assert stored(db) == 1
+
+
+def test_a_guardians_link_ended_while_the_reply_is_stored_holds_it(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", f"{SWITCH},minor_sender_policy")
+    db = world(isolated_app_database, owner="teen")
+    guardian_record(db)
+    root = from_provider(client, to="guardian")
+    response = raced(client, monkeypatch, root, GUARDIAN, "provider-reply-guardian-race",
+                     lambda: db.guardian_links.update_one({"id": "link-guardian"}, {"$set": {"status": "ended"}}))
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
+    assert db.guardian_links.count_documents({replies.SERIAL: {"$exists": True}}) == 0
+
+
+def test_a_guardian_who_trains_the_horse_is_held_while_the_provider_may_write_to_the_minor(client, isolated_app_database, monkeypatch):
+    # With the minor sender rule off, the provider writes to a minor owner directly and offers no guardian in their place;
+    # a guardian the provider may write to as the horse's trainer is no guardian here.
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database, owner="teen")
+    guardian_record(db)
+    db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "guardian"}})
+    root = from_provider(client, to="guardian")
+    assert opened(client, root, GUARDIAN)["capabilities"]["reply"] is False
+    _, response = reply(client, root, GUARDIAN, "provider-reply-trainer-guardian")
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
+
+
+def test_the_horses_trainer_the_provider_wrote_to_may_not_reply_here(client, isolated_app_database, monkeypatch):
+    # The provider may write to the horse's trainer and the barn's staff as well as its owners; a reply here is only an
+    # owner's, or a guardian's in a minor owner's place.
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database)
+    db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "rider"}})
+    root = from_provider(client, to="rider")
+    assert opened(client, root, RIDER)["capabilities"]["reply"] is False
+    _, response = reply(client, root, RIDER, "provider-reply-trainer")
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 0
+
+
+def test_premium_on_a_plan_row_is_fenced_and_left_as_it_was(client, isolated_app_database, monkeypatch):
+    # A provider's Premium may be on a plan row rather than their account (core/provider_entitlements).
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database)
+    premium_on_a_plan_row(db)
+    root = from_provider(client)
+    _, response = reply(client, root)
+    assert response.status_code == 201, response.text
+    assert replies.SERIAL not in db.subscriptions.find_one({"id": "sub-vet"})
+    # Canceled while a second reply is stored, the plan makes it try again, and it is held.
+    response = raced(client, monkeypatch, root, OWNER, "provider-reply-plan-race",
+                     lambda: db.subscriptions.update_one({"id": "sub-vet"}, {"$set": {"status": "canceled"}}))
+    assert response.status_code == 409 and response.json()["detail"] == HELD, response.text
+    assert stored(db) == 1
+    assert replies.SERIAL not in db.subscriptions.find_one({"id": "sub-vet"})
 
 
 def test_a_reply_to_a_provider_with_a_file_is_held_and_the_file_stays_unsent(client, isolated_app_database, monkeypatch):
@@ -297,6 +378,12 @@ def test_the_grant_rows_put_back_are_where_every_provider_grant_is_kept():
     from core import horse_ledger_grants as hlg
     assert provider_replies.GRANTS == {provider_replies.ASSIGNMENTS, hlg.COLLECTION}
     assert provider_replies.GRANTS == {collection for collection, _ in GRANTS.values()}
+
+
+def test_every_row_of_the_providers_side_the_reply_fences_is_put_back():
+    from core import minor_safety
+    assert provider_replies.GUARDIAN_LINKS == minor_safety.GUARDIAN_LINK_COLLECTION
+    assert provider_replies.PUT_BACK == provider_replies.GRANTS | {"horses", provider_replies.GUARDIAN_LINKS, provider_replies.PLANS}
 
 
 # The rule for which message may be answered, on stored shapes, with no database.

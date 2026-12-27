@@ -216,9 +216,12 @@ PATHS: Tuple[Dict[str, object], ...] = (
                    "sentence), never which grant or barn decided it"),
      "authority": ("as provider_horse_reads (G-096, decided 25 Dec 2026; COMMS_FEATURES=provider_replies); "
                    "provider_grants is read only to find the provider's grant rows for that horse in this barn, which "
-                   "the reply's transaction fences"),
-     "fields": ("of each grant only its id, horse id, barn id and source are used, in memory; the fence writes the reply "
-                "route's revision counter on those rows and on the provider's account row; the reply row carries the "
+                   "the reply's transaction fences with the horse's row, a guardian's links to a minor owner and the "
+                   "provider's Premium plan rows"),
+     "fields": ("of each grant only its id, horse id, barn id and source are used, in memory; of the horse only its "
+                "owners and barn; the fence writes the reply route's revision counter on the provider's account row, "
+                "and on each of those rows, where it takes it off again in the same transaction; the reply row "
+                "carries the "
                 "horse id and name the provider's own message already gave"),
      "purpose_recorded": "none",
      "standing": APPROVED_MANAGED_SHARING},

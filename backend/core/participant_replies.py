@@ -345,9 +345,10 @@ async def send(db,user,root_id,payload):
             seen.add(identity)
             changed=await db[collection].update_one({'_id':row['_id']},{'$inc':{SERIAL:1}},session=session)
             if changed.matched_count!=1:held()
-            if collection in provider_replies.GRANTS:
-                # G-096: the write above is what conflicts with the grant ending meanwhile. The row is put back as it
-                # was in this transaction, so a share of the horse's ledger, which shows it, never changes for a reply.
+            if collection in provider_replies.PUT_BACK:
+                # G-096: the write above is what conflicts with the provider's side changing meanwhile. The row is put
+                # back as it was in this transaction, so nothing that shows it (a share of the horse's ledger shows the
+                # grants) changes for a reply.
                 await db[collection].update_one({'_id':row['_id']},{'$unset':{SERIAL:''}},session=session)
         recipient=next((uid for uid in sorted(people) if uid!=user['id']),None)
         if not recipient:held()
