@@ -157,11 +157,13 @@ test("a saved inquiry takes its place in the queue's order: a high priority goes
   });
 
 test("a saved normal inquiry goes after the waiting high and normal ones, not at the top", async () => {
-  // The queue holds a high and a normal inquiry; a normal one saved now is recorded after both.
+  // The queue holds a high and a normal inquiry; a normal one saved now is recorded after both. Its id sorts before
+  // theirs, so only its later time puts it last, as the server's order (priority, then time, then id) does.
   serve({ detail: responses.detail });
   const later = new Date(Date.parse(nameOnlyRow.created_at) + 60000).toISOString();
-  const saved = { ...responses.interest_name_only, id: nameOnlyRow.id + "-later", contact_name: "Synthetic Later Inquiry",
+  const saved = { ...responses.interest_name_only, id: "sint_000000000000000000000000", contact_name: "Synthetic Later Inquiry",
     created_at: later };
+  expect(saved.id < nameOnlyRow.id && saved.id < fullRow.id).toBe(true);
   api.post.mockResolvedValue({ data: saved });
   await openForm();
   type("Contact name", saved.contact_name);
