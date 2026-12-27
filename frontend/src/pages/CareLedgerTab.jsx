@@ -1518,6 +1518,8 @@ export const sharedByLabel = (words) => {
 };
 
 function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExperience, callerExperience, onAddCheck, onAmend }) {
+  // FF-39-R003: asked for while the page is open online, so a check recorded after the signal drops is still saved.
+  useEffect(() => { prepareDailyCheckKey(horseId); }, [horseId]);
   const canAmend = (c) => MANAGEMENT_ROLES.has(role) || c?.checked_by_user_id === currentUserId;
   const EXP_RANK = { novice: 0, intermediate: 1, experienced: 2, advanced: 3 };
   const bypassesGate = MANAGEMENT_ROLES.has(role);

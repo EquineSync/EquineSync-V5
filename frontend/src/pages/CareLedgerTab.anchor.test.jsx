@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 if (!globalThis.crypto?.randomUUID) Object.defineProperty(globalThis, "crypto", { value: require("crypto").webcrypto, configurable: true });
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "staff", barn_id: "barn", role: "barn_manager" } }) }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => "barn" } }));
-jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {} }));
+jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), prepareDailyCheckKey: jest.fn(), subscribe: () => () => {} }));
 import { api } from "../lib/api";
 import CareLedgerTab from "./CareLedgerTab";
 

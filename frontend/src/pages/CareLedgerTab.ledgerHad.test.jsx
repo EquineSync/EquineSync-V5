@@ -8,7 +8,7 @@ const mockExecute = jest.fn();
 let mockEditor;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "mgr", barn_id: "barn", role: "barn_manager" } }) }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => "barn" } }));
-jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {} }));
+jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), prepareDailyCheckKey: jest.fn(), subscribe: () => () => {} }));
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: () => {
   if (!mockEditor) {
     mockEditor = { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {},
