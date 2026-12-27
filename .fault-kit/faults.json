@@ -1,0 +1,795 @@
+{
+ "head": "5a28d40161d67cec4b57304a28e27033e9ad0c9b",
+ "controls": [
+  {
+   "id": "C1-real",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "documents.chosen)",
+   "new": "[])",
+   "test": "sends",
+   "what": "real",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "   // MAX_ATTACHMENTS there",
+   "new": "   // MAX_ATTACHMENTS there (unchanged)",
+   "test": "five",
+   "what": "comment",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-import-that-exists",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "import { api, fmtDate } from \"../lib/api\";\n",
+   "new": "import { api, fmtDate } from \"../lib/api\";\nimport \"../lib/barnZones\";\n",
+   "test": "sends",
+   "what": "import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-import-that-does-not",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "import { api, fmtDate } from \"../lib/api\";\n",
+   "new": "import { api, fmtDate } from \"../lib/api\";\nimport \"../lib/no-such-module-c4\";\n",
+   "test": "sends",
+   "what": "import that does not",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "D1-the-chosen-documents-are-not-sent",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "...(documentIds.length ? {",
+   "new": "...(false ? {",
+   "test": "sends",
+   "what": "the chosen documents are not sent"
+  },
+  {
+   "id": "D2-a-request-with-none-sends-an-empty-list",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "...(documentIds.length ? {",
+   "new": "...(true ? {",
+   "test": "none",
+   "what": "a request with none sends an empty list"
+  },
+  {
+   "id": "D3-another-horse-s-document-is-offered",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "doc?.horse_id === horseId && ",
+   "new": "",
+   "test": "horse",
+   "what": "another horse s document is offered"
+  },
+  {
+   "id": "D4-a-document-filed-at-another-barn-is-offered",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "doc.barn_id === barnId",
+   "new": "true",
+   "test": "barn",
+   "what": "a document filed at another barn is offered"
+  },
+  {
+   "id": "D5-a-document-someone-else-uploaded-is-offered",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "doc.uploaded_by_user_id === userId && ",
+   "new": "",
+   "test": "else",
+   "what": "a document someone else uploaded is offered"
+  },
+  {
+   "id": "D6-an-unfinished-upload-is-offered",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "doc.status === \"uploaded\"",
+   "new": "doc.status !== \"declined\"",
+   "test": "pending",
+   "what": "an unfinished upload is offered"
+  },
+  {
+   "id": "D7-a-declined-document-is-offered",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "doc.status === \"uploaded\"",
+   "new": "doc.status !== \"upload_pending\"",
+   "test": "declined",
+   "what": "a declined document is offered"
+  },
+  {
+   "id": "D8-a-removed-document-is-offered",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": " && !doc.archived_at",
+   "new": "",
+   "test": "removed",
+   "what": "a removed document is offered"
+  },
+  {
+   "id": "D9-six-can-be-chosen",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "MAX_REQUEST_DOCUMENTS = 5;",
+   "new": "MAX_REQUEST_DOCUMENTS = 6;",
+   "test": "five",
+   "what": "six can be chosen"
+  },
+  {
+   "id": "D10-a-sixth-is-not-held-back",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "disabled={full && !chosen.includes(doc.id)}",
+   "new": "disabled={false}",
+   "test": "five",
+   "what": "a sixth is not held back"
+  },
+  {
+   "id": "D11-at-five-none-can-be-unchosen",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "disabled={full && !chosen.includes(doc.id)}",
+   "new": "disabled={full}",
+   "test": "five",
+   "what": "at five none can be unchosen"
+  },
+  {
+   "id": "D12-the-limit-is-not-said",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "{full && <p",
+   "new": "{false && <p",
+   "test": "five",
+   "what": "the limit is not said"
+  },
+  {
+   "id": "D13-unchoosing-does-nothing",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "was.chosen.filter((one) => one !== id)",
+   "new": "was.chosen",
+   "test": "sends",
+   "what": "unchoosing does nothing"
+  },
+  {
+   "id": "D14-a-choice-no-longer-shown-is-still-sent",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "was.chosen.filter((id) => items.some((doc) => doc.id === id))",
+   "new": "was.chosen",
+   "test": "refused_later",
+   "what": "a choice no longer shown is still sent"
+  },
+  {
+   "id": "D15-a-read-again-drops-every-choice",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "was.chosen.filter((id) => items.some((doc) => doc.id === id))",
+   "new": "[]",
+   "test": "refresh",
+   "what": "a read again drops every choice"
+  },
+  {
+   "id": "D16-a-reader-refused-403-sees-a-failure",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "[403, 404]",
+   "new": "[404]",
+   "test": "r403",
+   "what": "a reader refused 403 sees a failure"
+  },
+  {
+   "id": "D17-a-reader-refused-404-sees-a-failure",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "[403, 404]",
+   "new": "[403]",
+   "test": "r404",
+   "what": "a reader refused 404 sees a failure"
+  },
+  {
+   "id": "D18-a-failed-read-is-not-said",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "state: \"failed\", shown: true",
+   "new": "state: \"ready\", shown: true",
+   "test": "e500",
+   "what": "a failed read is not said"
+  },
+  {
+   "id": "D19-an-answer-that-is-no-list-reads-as-none",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "data.items.filter(",
+   "new": "(data.items || []).filter(",
+   "test": "nolist",
+   "what": "an answer that is no list reads as none"
+  },
+  {
+   "id": "D20-a-failed-refresh-drops-the-list",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "...was, state: \"failed\"",
+   "new": "...was, items: [], state: \"failed\"",
+   "test": "stale",
+   "what": "a failed refresh drops the list"
+  },
+  {
+   "id": "D21-a-failed-refresh-drops-the-choices",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "...was, state: \"failed\"",
+   "new": "...was, chosen: [], state: \"failed\"",
+   "test": "stale",
+   "what": "a failed refresh drops the choices"
+  },
+  {
+   "id": "D22-a-failed-refresh-reads-as-a-first-failure",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "{state === \"failed\" && <p role=\"alert\" className=\"text-sm\">{items.length",
+   "new": "{state === \"failed\" && <p role=\"alert\" className=\"text-sm\">{false",
+   "test": "stale",
+   "what": "a failed refresh reads as a first failure"
+  },
+  {
+   "id": "D23-one-who-can-t-add-is-shown-an-empty-picker",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "was.shown || mayAdd || items.length > 0",
+   "new": "true",
+   "test": "cannot_add",
+   "what": "one who can t add is shown an empty picker"
+  },
+  {
+   "id": "D24-an-owner-with-none-sees-no-picker",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "was.shown || mayAdd || items.length > 0",
+   "new": "was.shown || items.length > 0",
+   "test": "empty",
+   "what": "an owner with none sees no picker"
+  },
+  {
+   "id": "D25-the-picker-goes-when-a-refresh-is-refused",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "was.shown || mayAdd || items.length > 0",
+   "new": "mayAdd || items.length > 0",
+   "test": "refused_later",
+   "what": "the picker goes when a refresh is refused"
+  },
+  {
+   "id": "D26-the-picker-goes-on-the-second-refresh",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "was.shown || mayAdd || items.length > 0",
+   "new": "was.items.length > 0 || mayAdd || items.length > 0",
+   "test": "refused_later",
+   "what": "the picker goes on the second refresh"
+  },
+  {
+   "id": "D27-the-picker-goes-after-a-failure-and-a-refusal",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "state: \"failed\", shown: true",
+   "new": "state: \"failed\"",
+   "test": "fail_refused",
+   "what": "the picker goes after a failure and a refusal"
+  },
+  {
+   "id": "D28-one-who-can-t-add-is-told-they-can",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "{mayAdd && \" Ones",
+   "new": "{true && \" Ones",
+   "test": "cannot_later",
+   "what": "one who can t add is told they can"
+  },
+  {
+   "id": "D29-an-owner-is-not-told-what-can-be-attached",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "{mayAdd && \" Ones",
+   "new": "{false && \" Ones",
+   "test": "empty",
+   "what": "an owner is not told what can be attached"
+  },
+  {
+   "id": "D30-loading-is-not-said",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "{state === \"loading\" && <p",
+   "new": "{false && <p",
+   "test": "loading",
+   "what": "loading is not said"
+  },
+  {
+   "id": "D31-reading-again-is-not-said",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "setPicker((was) => ({ ...was, state: \"loading\" }));",
+   "new": "",
+   "test": "refresh",
+   "what": "reading again is not said"
+  },
+  {
+   "id": "D32-none-to-attach-is-said-while-loading",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "{state === \"ready\" && !items.length",
+   "new": "{!items.length",
+   "test": "loading",
+   "what": "none to attach is said while loading"
+  },
+  {
+   "id": "D33-none-to-attach-is-not-said",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "{state === \"ready\" && !items.length",
+   "new": "{false",
+   "test": "empty",
+   "what": "none to attach is not said"
+  },
+  {
+   "id": "D34-the-hint-shows-with-nothing-to-choose",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "{items.length > 0 && <p id={hintId}",
+   "new": "{<p id={hintId}",
+   "test": "empty",
+   "what": "the hint shows with nothing to choose"
+  },
+  {
+   "id": "D35-the-hint-is-not-tied-to-the-choices",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "aria-describedby={items.length ? hintId : undefined} ",
+   "new": "",
+   "test": "hint",
+   "what": "the hint is not tied to the choices"
+  },
+  {
+   "id": "D36-the-choices-name-a-hint-that-is-not-there",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "aria-describedby={items.length ? hintId : undefined}",
+   "new": "aria-describedby={hintId}",
+   "test": "empty",
+   "what": "the choices name a hint that is not there"
+  },
+  {
+   "id": "D37-the-kind-is-left-out",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "doc.kind_label !== doc.title && doc.kind_label, ",
+   "new": "",
+   "test": "words",
+   "what": "the kind is left out"
+  },
+  {
+   "id": "D38-the-date-is-left-out",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "doc.kind_label, date]",
+   "new": "doc.kind_label]",
+   "test": "words",
+   "what": "the date is left out"
+  },
+  {
+   "id": "D39-a-paper-with-no-issue-date-shows-none",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "doc.uploaded_at && `added ${fmtDate(doc.uploaded_at)}`",
+   "new": "null",
+   "test": "words",
+   "what": "a paper with no issue date shows none"
+  },
+  {
+   "id": "D40-a-paper-with-no-title-shows-no-kind",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "doc.kind_label !== doc.title && doc.kind_label",
+   "new": "doc.title && doc.kind_label !== doc.title && doc.kind_label",
+   "test": "words",
+   "what": "a paper with no title shows no kind"
+  },
+  {
+   "id": "D67-the-title-is-left-out",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "[doc.title, ",
+   "new": "[",
+   "test": "words",
+   "what": "the title is left out"
+  },
+  {
+   "id": "D41-every-paper-shows-its-file-name-and-a-number",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "same.length > 1 ?",
+   "new": "true ?",
+   "test": "names",
+   "what": "every paper shows its file name and a number"
+  },
+  {
+   "id": "D42-two-papers-read-the-same",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "same.length > 1 ?",
+   "new": "false ?",
+   "test": "names",
+   "what": "two papers read the same"
+  },
+  {
+   "id": "D43-a-missing-file-name-is-written-out",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "[one, items[index].filename].filter(Boolean).join(\", \")",
+   "new": "`${one}, ${items[index].filename}`",
+   "test": "numbers",
+   "what": "a missing file name is written out"
+  },
+  {
+   "id": "D44-the-numbers-start-at-nought",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "same.indexOf(index) + 1",
+   "new": "same.indexOf(index)",
+   "test": "numbers",
+   "what": "the numbers start at nought"
+  },
+  {
+   "id": "D45-refresh-reads-nothing",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "onClick={load}>Refresh",
+   "new": "onClick={() => {}}>Refresh",
+   "test": "refresh",
+   "what": "refresh reads nothing"
+  },
+  {
+   "id": "D46-the-refresh-button-goes-while-it-reads",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "    <button type=\"button\" className=\"btn-secondary min-h-11\" onClick={load}>Refresh Documents</button>",
+   "new": "    {state !== \"loading\" && <button type=\"button\" className=\"btn-secondary min-h-11\" onClick={load}>Refresh Documents</button>}",
+   "test": "refresh",
+   "what": "the refresh button goes while it reads"
+  },
+  {
+   "id": "D47-an-older-read-replaces-a-newer-one-s-answer",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "captured() && turn === latest.current",
+   "new": "captured()",
+   "test": "overlap",
+   "what": "an older read replaces a newer one s answer"
+  },
+  {
+   "id": "D48-an-older-read-s-failure-replaces-a-newer-answer",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "settle((was) => ({ ...was, state: \"failed\"",
+   "new": "setPicker((was) => ({ ...was, state: \"failed\"",
+   "test": "late_fail",
+   "what": "an older read s failure replaces a newer answer"
+  },
+  {
+   "id": "D49-a-document-taken-off-is-not-said",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "{takenOff && <p",
+   "new": "{false && <p",
+   "test": "taken_off",
+   "what": "a document taken off is not said"
+  },
+  {
+   "id": "D50-one-is-said-to-be-taken-off-when-none-was",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "was.takenOff || chosen.length < was.chosen.length",
+   "new": "was.chosen.length > 0",
+   "test": "still",
+   "what": "one is said to be taken off when none was"
+  },
+  {
+   "id": "D51-taken-off-stays-said-after-another-is-chosen",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "...was, takenOff: false, chosen:",
+   "new": "...was, chosen:",
+   "test": "taken_off",
+   "what": "taken off stays said after another is chosen"
+  },
+  {
+   "id": "D52-a-picker-never-shown-appears-on-an-unclear-send",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "documents.shown ? \"sent\" : \"off\"",
+   "new": "\"sent\"",
+   "test": "off_sent",
+   "what": "a picker never shown appears on an unclear send"
+  },
+  {
+   "id": "D53-an-unclear-send-still-says-send-without-them",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "documents.shown ? \"sent\" : \"off\"",
+   "new": "documents.shown ? documents.state : \"off\"",
+   "test": "without",
+   "what": "an unclear send still says send without them"
+  },
+  {
+   "id": "D54-a-late-read-changes-what-an-unclear-send-shows",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "documents={attempt ? attempt.documents : documents}",
+   "new": "documents={documents}",
+   "test": "as_sent",
+   "what": "a late read changes what an unclear send shows"
+  },
+  {
+   "id": "D55-every-refusal-reads-the-documents-again",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "setError(serverText(e, \"This request was not accepted. Nothing was recorded.\")); return; }",
+   "new": "setError(serverText(e, \"This request was not accepted. Nothing was recorded.\")); }",
+   "test": "other",
+   "what": "every refusal reads the documents again"
+  },
+  {
+   "id": "D56-a-refused-document-stays-on-the-list",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "        await documents.load();\n",
+   "new": "",
+   "test": "gone",
+   "what": "a refused document stays on the list"
+  },
+  {
+   "id": "D57-a-refusal-with-no-list-left-is-not-said",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "was.takenOff || chosen.length < was.chosen.length",
+   "new": "items.length > 0 && chosen.length < was.chosen.length",
+   "test": "unlisted",
+   "what": "a refusal with no list left is not said"
+  },
+  {
+   "id": "D58-the-refusal-waits-for-the-documents",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "        setError(\"A document you chose was not accepted",
+   "new": "        await documents.load();\n        setError(\"A document you chose was not accepted",
+   "test": "waits",
+   "what": "the refusal waits for the documents"
+  },
+  {
+   "id": "D59-the-form-can-t-be-closed-while-they-are-read",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "disabled={busy && Boolean(attempt)} onClick={onClose}",
+   "new": "disabled={busy} onClick={onClose}",
+   "test": "waits",
+   "what": "the form can t be closed while they are read"
+  },
+  {
+   "id": "D60-the-form-can-be-closed-while-a-request-is-checked",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "disabled={busy && Boolean(attempt)} onClick={onClose}",
+   "new": "onClick={onClose}",
+   "test": "checking",
+   "what": "the form can be closed while a request is checked"
+  },
+  {
+   "id": "D61-another-send-does-not-wait",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "        await documents.load();\n",
+   "new": "        documents.load();\n",
+   "test": "waits",
+   "what": "another send does not wait"
+  },
+  {
+   "id": "D62-a-failed-read-again-drops-the-choices",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "...was, state: \"failed\"",
+   "new": "...was, chosen: [], state: \"failed\"",
+   "test": "reread_fails",
+   "what": "a failed read again drops the choices"
+  },
+  {
+   "id": "D63-the-choices-stay-open-while-a-send-is-unclear",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "      <RequestDocuments documents={attempt ? attempt.documents : documents} />\n    </fieldset>\n",
+   "new": "    </fieldset>\n      <RequestDocuments documents={attempt ? attempt.documents : documents} />\n",
+   "test": "unclear",
+   "what": "the choices stay open while a send is unclear"
+  },
+  {
+   "id": "D64-a-document-taken-off-while-a-send-was-out-is-not-said",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "was.takenOff || chosen.length < was.chosen.length",
+   "new": "chosen.length < was.chosen.length",
+   "test": "said_later",
+   "what": "a document taken off while a send was out is not said"
+  },
+  {
+   "id": "D65-an-empty-picker-shows-on-an-early-unclear-send",
+   "file": "frontend/src/components/RequestDocuments.jsx",
+   "old": "documents.shown ? \"sent\" : \"off\"",
+   "new": "documents.state === \"off\" ? \"off\" : \"sent\"",
+   "test": "not_shown",
+   "what": "an empty picker shows on an early unclear send"
+  },
+  {
+   "id": "D66-a-second-unclear-send-can-be-sent-again-unchecked",
+   "file": "frontend/src/pages/OwnerCareLedger.jsx",
+   "old": "setAttempt({ ...next, checked: false });",
+   "new": "setAttempt({ checked: false, ...next });",
+   "test": "twice",
+   "what": "a second unclear send can be sent again unchecked"
+  }
+ ],
+ "tests": {
+  "sends": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "the chosen documents go with the request, and one unchosen again does not"
+  },
+  "none": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "with none chosen the request is what it was: it names no documents"
+  },
+  "else": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a document someone else uploaded is not offered"
+  },
+  "barn": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a document filed at another barn, before the horse moved is not offered"
+  },
+  "pending": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a document whose upload is not finished is not offered"
+  },
+  "declined": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a document the barn declined is not offered"
+  },
+  "removed": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a document that was removed is not offered"
+  },
+  "horse": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a document of another horse is not offered"
+  },
+  "five": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "five is the most: the others can't be chosen until one is unchosen"
+  },
+  "words": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "two papers with the same title are told apart by kind and date"
+  },
+  "names": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "papers that would read the same are told apart by their file names, and only those"
+  },
+  "numbers": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "papers whose file names match too, or have none, are numbered"
+  },
+  "hint": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "who sees a document is said beside the choices"
+  },
+  "empty": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "an owner with no document at all is told what can be attached, and can still send"
+  },
+  "cannot_add": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a reader who can list the documents but can't add any, and has none, sees no picker"
+  },
+  "r403": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a reader who can't list this horse's documents (403) sees no picker"
+  },
+  "r404": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a reader who can't list this horse's documents (404) sees no picker"
+  },
+  "e500": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "an error says the documents didn't load, and they can be read again"
+  },
+  "nolist": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "an answer that is no list says the documents didn't load, and they can be read again"
+  },
+  "loading": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "while they load, the form says so and can be sent"
+  },
+  "refresh": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a document added after the form opened shows on Refresh Documents, and what was typed and chosen stays"
+  },
+  "overlap": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "when two reads overlap, the newer one's answer stays, whichever comes back last"
+  },
+  "late_fail": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "an older read that fails late says nothing over a newer one's answer"
+  },
+  "taken_off": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a refresh that takes off a chosen document says so, until another is chosen"
+  },
+  "stale": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a refresh that fails keeps the list and the choices, and says they are from the last read"
+  },
+  "refused_later": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a refresh that is refused after documents showed says there are none, however often, and sends none"
+  },
+  "cannot_later": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a refresh that shows they can't add any now after documents showed says there are none, however often, and sends none"
+  },
+  "fail_refused": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a first read that fails, then is refused, says there are none and keeps the button"
+  },
+  "gone": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "after a refused send, the chosen documents that can't be attached any more are taken off, and the form says so"
+  },
+  "unlisted": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "when the documents can no longer be listed after a refusal, the form says the chosen ones were taken off"
+  },
+  "waits": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a refusal shows at once and the form can be closed; another send waits until the documents are read again"
+  },
+  "reread_fails": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "when the documents can't be read again after a refusal, the choices stay"
+  },
+  "still": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a refusal while every chosen document can still be attached keeps the choices, and says none was taken off"
+  },
+  "other": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "any other refusal reads no documents again and keeps the choices"
+  },
+  "unclear": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "an unclear send keeps its documents: they can't be changed, and a resend names the same ones"
+  },
+  "as_sent": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "while a send is unclear the form shows the documents as they were sent, whatever a late read says"
+  },
+  "without": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "nothing says the request can go without documents while a send is unclear"
+  },
+  "off_sent": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a reader who sees no picker sees none while a send is unclear either"
+  },
+  "said_later": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a document taken off while the request was out is still said once the request is refused"
+  },
+  "not_shown": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a request sent before the documents first showed names none, and shows no picker while it is unclear"
+  },
+  "twice": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "a request that is unclear again after a resend is checked again before another"
+  },
+  "checking": {
+   "runner": "jest",
+   "file": "src/components/RequestDocuments.test.jsx",
+   "name": "an unclear request can't be closed while it is being checked again"
+  }
+ },
+ "jest_files": [
+  "src/components/RequestDocuments.test.jsx"
+ ],
+ "pytest_files": []
+}
