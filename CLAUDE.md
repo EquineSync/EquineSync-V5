@@ -134,9 +134,10 @@ baseline records, or when the JUnit and pytest totals disagree (`evaluate` in
 the gate script). The gate is skipped on draft pull requests (job
 `backend-tests` in `.github/workflows/ci.yml`). A draft's pushes also get
 the source scans (`.github/workflows/on-demand-checks.yml`, chosen by
-`backend/scripts/ci_on_demand.py`), and the same workflow runs named test
-files or the whole suite on request; `backend/tests/README.md` has the
-commands. A shard cancelled by a newer
+`backend/scripts/ci_on_demand.py`), unless the draft conflicts with main:
+GitHub starts no pull-request run for it, so it gets no scans. The same
+workflow runs named test files or the whole suite on request;
+`backend/tests/README.md` has the commands. A shard cancelled by a newer
 push leaves its report missing, so that run's gate fails without any test
 having failed.
 
