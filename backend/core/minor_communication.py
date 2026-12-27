@@ -1123,8 +1123,8 @@ async def resolve_adult_wards(db: Any, *, barn_id: str, user_ids: Iterable[Any])
     messages go to them alone. Minors, unknown ages and anyone with no link at all are not listed: an unknown age
     stays on the minors' list.
     A link that has ended still lists the adult, with no guardian for it, as resolve_minor_recipients lists a minor;
-    each caller then checks a guardian's own link. For people resolve_minor_recipients doesn't list: the profile's own
-    age decides here, and the stricter reading of a person's other records is that function's."""
+    each caller then checks a guardian's own link. For people resolve_minor_recipients doesn't list: the record
+    _profile_of reads decides here, and the stricter reading of a person's other records is that function's."""
     ids = _clean_ids(user_ids)
     if not ids or not await _linked_to_a_guardian(db, ids):
         return []
@@ -1150,9 +1150,9 @@ async def resolve_adult_wards(db: Any, *, barn_id: str, user_ids: Iterable[Any])
 
 
 async def _profile_of(db: Any, *, barn_id: str, user_id: str) -> Optional[Dict[str, Any]]:
-    """The student profile behind a person, in the order _student_for_user reads one (the profile their account names,
-    then one that names them, then a rider row's), whatever age the account records for itself: an adult's account
-    often holds its own age and names no profile."""
+    """The record behind a person, whatever age the account records for itself (an adult's account often holds its own
+    age and names no profile): the profile their account names, as it records it, else what the barn records keep of
+    their age in every barn (_recorded_student_for_user), where a live row's stricter age can stand on a profile."""
     user_row = await _age_source(db, "users", {"id": user_id})
     if user_row and user_row.get("student_profile_id"):
         linked = await _age_source(db, STUDENT_PROFILE_COLLECTION, {"id": str(user_row["student_profile_id"])})

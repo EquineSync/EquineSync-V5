@@ -605,6 +605,17 @@ def test_with_an_age_on_the_account_a_profile_under_13_in_another_barn_stands_ov
     assert (resolved["rule"], resolved["student_profile_id"]) == ("guardian_only", "sp-there")
 
 
+def test_with_an_age_on_the_account_a_linked_profile_stating_under_13_beside_a_date_that_cant_be_read_reads_under_13():
+    """The account records 13 to 17 for itself and links sp-own, which states under 13 beside a date that can't be
+    read, so the profile alone reads unknown. The profile counts for the known minor it states (FF-04-R008, as
+    leasee_grants.known_minor reads it), and a profile is weighed against the one the login links by _stricter, as on
+    main, not by the gate's order, which is for a row: under 13 is stricter than unknown there, so the person reads
+    under 13 on sp-own, guardian only, never unknown."""
+    db = _login(_profile(_db(), "sp-own", "barn-1", **_NAMES, **_UNREADABLE_CHILD), role="rider",
+                minor_status="minor_13_to_17", student_profile_id="sp-own")
+    assert _read_from(db, "barn-1") == (("sp-own", "under_13"), ("guardian_only", "sp-own", ["guardian-sp-own"]))
+
+
 def test_a_live_rows_age_stands_over_the_linked_profile_though_another_profile_is_stricter():
     """The login links an adult profile and holds no age of its own. Its live row records 13 to 17, and another barn's
     profile says under 13. The row is weighed against the profile the login links, so its 13 to 17 stands, with that
@@ -612,7 +623,9 @@ def test_a_live_rows_age_stands_over_the_linked_profile_though_another_profile_i
     db = _login_world({"birthdate": _TEEN_BIRTHDATE, "minor_status": "minor_13_to_17"}, {"minor_status": "adult"})
     db.student_profiles.rows.append({"id": "sp-other", "barn_id": "barn-2", "user_id": "rider-row",
                                      "minor_status": "under_13"})
-    resolved = _resolved(db)["rider-row"]
+    found = _resolved(db)
+    assert "rider-row" in found, f"the rider is a minor recipient, not {found}"
+    resolved = found["rider-row"]
     assert (resolved["rule"], resolved["student_profile_id"], resolved["guardian_user_ids"]) == \
         ("guardian_copy", "sp-row", ["guardian-row"])
 
@@ -669,7 +682,9 @@ def _unlinked_world(record: dict, account_age: dict):
 
 def _read_from(db, barn_id: str):
     student = asyncio.run(mc._student_for_user(db, barn_id=barn_id, user_id="rider-row"))
-    [resolved] = asyncio.run(mc.resolve_minor_recipients(db, barn_id=barn_id, user_ids=["rider-row"]))
+    found = asyncio.run(mc.resolve_minor_recipients(db, barn_id=barn_id, user_ids=["rider-row"]))
+    assert len(found) == 1, f"the rider is one minor recipient from {barn_id}, not {found}"
+    [resolved] = found
     return ((student["id"], minor_status_for_student(student)),
             (resolved["rule"], resolved["student_profile_id"], resolved["guardian_user_ids"]))
 
@@ -1033,6 +1048,19 @@ def test_a_rows_age_goes_on_the_linked_profile_not_on_an_adult_one_behind_an_end
     next(row for row in db.student_profiles.rows if row["id"] == "sp-row").pop("minor_status")
     db.riders.rows.append({"id": "row-new", "barn_id": "barn-1", "user_id": "rider-row", **_TEEN_ROW})
     assert _read_from(db, barn) == (("sp-row", "minor_13_to_17"), ("guardian_copy", "sp-row", ["guardian-row"]))
+
+
+def test_another_barns_rows_under_13_is_read_on_the_persons_own_profile_here_not_on_the_one_that_row_links():
+    """The account records 13 to 17 for itself and links no profile. In barn-1 the person's own profile (sp-own,
+    archived, no age) is linked by their live row there, which records no age. In barn-2 a live row naming them states
+    under 13 beside a date that can't be read and links sp-through, a live profile that records no age and doesn't name
+    them. A profile read through a row counts beside the person's own only for a known minor it states, so sp-through is
+    never the profile the rows are weighed against. Asked from barn-1, the under 13 is then read on sp-own, barn-1's
+    record of the person, with barn-1's guardian, not on sp-through with barn-2's."""
+    db = _login(_profile(_db(), "sp-own", "barn-1", **_NAMES, **_ENDED), role="rider", minor_status="minor_13_to_17")
+    _row(db, "barn-1", **_NAMES, student_profile_id="sp-own")
+    _row(_profile(db, "sp-through", "barn-2"), "barn-2", **_NAMES, **_UNREADABLE_CHILD, student_profile_id="sp-through")
+    assert _read_from(db, "barn-1") == (("sp-own", "under_13"), ("guardian_only", "sp-own", ["guardian-sp-own"]))
 
 
 def test_an_adult_account_with_only_adult_records_stays_direct():
