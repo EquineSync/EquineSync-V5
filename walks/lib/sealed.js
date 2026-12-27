@@ -16,6 +16,8 @@ const ROUNDS = 600_000;
 const FOLDERS = ['screenshots', 'private'];
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 const MIN_KEY = 20;
+const TAG = 16;
+const HEADER = 8 + 16 + 12 + TAG;
 
 function keyFrom(passphrase, salt) {
   return crypto.pbkdf2Sync(passphrase, salt, ROUNDS, 32, 'sha256');
@@ -31,18 +33,21 @@ function seal(files, passphrase) {
   })));
   const salt = crypto.randomBytes(16);
   const nonce = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', keyFrom(passphrase, salt), nonce);
+  const cipher = crypto.createCipheriv('aes-256-gcm', keyFrom(passphrase, salt), nonce, { authTagLength: TAG });
   const body = Buffer.concat([cipher.update(plain), cipher.final()]);
   return Buffer.concat([MAGIC, salt, nonce, cipher.getAuthTag(), body]);
 }
 
 function open(sealed, passphrase) {
   if (!sealed.subarray(0, MAGIC.length).equals(MAGIC)) throw new Error('not a sealed walk evidence file');
+  // A file too short to hold the whole header (a cut tag above all) is refused
+  // before decrypting: the tag length is fixed, never read from the file.
+  if (sealed.length <= HEADER) throw new Error('the evidence key does not open this file, or the file was changed');
   let at = MAGIC.length;
   const salt = sealed.subarray(at, at += 16);
   const nonce = sealed.subarray(at, at += 12);
-  const tag = sealed.subarray(at, at += 16);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', keyFrom(passphrase || '', salt), nonce);
+  const tag = sealed.subarray(at, at += TAG);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', keyFrom(passphrase || '', salt), nonce, { authTagLength: TAG });
   decipher.setAuthTag(tag);
   let plain;
   try {

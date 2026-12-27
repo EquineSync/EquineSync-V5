@@ -9,13 +9,27 @@
 const STAGING_SITE = 'https://equine-sync-v5-git-main-equine-sync.vercel.app';
 const STAGING_API = 'https://equinesync-api-app-development.onrender.com';
 
-// Production lives under this domain. A walk never sends a request there: the
-// browser context aborts any request to it and the row fails (see guardContext).
+// Production lives under this domain. A walk never reaches it, in three ways:
+// the browser cannot resolve the domain at all (RESOLVER_RULE, a Chromium
+// switch the config passes, which also covers redirect hops and WebSockets),
+// the context aborts any request to it, and any request or WebSocket seen
+// going there fails the row (see guardContext).
 const PRODUCTION_DOMAIN = 'equine-sync.com';
 
-function isProductionHost(hostname) {
+function hostIsUnder(domain, hostname) {
   const host = String(hostname || '').toLowerCase().replace(/\.$/, '');
-  return host === PRODUCTION_DOMAIN || host.endsWith('.' + PRODUCTION_DOMAIN);
+  return host === domain || host.endsWith('.' + domain);
+}
+
+// Chromium's resolver answers "not found" for the domain and every subdomain.
+function resolverRule(domain) {
+  return `--host-resolver-rules=MAP ${domain} ~NOTFOUND, MAP *.${domain} ~NOTFOUND`;
+}
+
+const RESOLVER_RULE = resolverRule(PRODUCTION_DOMAIN);
+
+function isProductionHost(hostname) {
+  return hostIsUnder(PRODUCTION_DOMAIN, hostname);
 }
 
 // Refuse to start if the constants above were ever pointed at production.
@@ -55,13 +69,23 @@ function stagingProblem(release) {
   return null;
 }
 
-// Abort every request to a production host, and remember it so the row fails.
-async function guardContext(context, onBlocked) {
-  await context.route('**/*', async (route) => {
+// Abort every request to a blocked host, and remember any request or WebSocket
+// that went for one, so the row fails. A route handler sees only the first URL
+// of a redirect; the request event sees every hop.
+async function guardContext(context, onBlocked, isBlocked = isProductionHost) {
+  const seen = (url) => {
     let host = '';
-    try { host = new URL(route.request().url()).hostname; } catch (_) { /* not a URL we can read */ }
-    if (isProductionHost(host)) {
-      onBlocked(host);
+    try { host = new URL(url).hostname; } catch (_) { /* not a URL we can read */ }
+    if (!isBlocked(host)) return false;
+    onBlocked(host);
+    return true;
+  };
+  const watch = (page) => page.on('websocket', (socket) => seen(socket.url()));
+  context.on('request', (request) => seen(request.url()));
+  context.pages().forEach(watch);
+  context.on('page', watch);
+  await context.route('**/*', async (route) => {
+    if (seen(route.request().url())) {
       await route.abort('blockedbyclient');
       return;
     }
@@ -69,4 +93,7 @@ async function guardContext(context, onBlocked) {
   });
 }
 
-module.exports = { STAGING_SITE, STAGING_API, isProductionHost, readStagingRelease, stagingProblem, guardContext };
+module.exports = {
+  STAGING_SITE, STAGING_API, RESOLVER_RULE,
+  hostIsUnder, resolverRule, isProductionHost, readStagingRelease, stagingProblem, guardContext,
+};

@@ -23,13 +23,16 @@ function main(dir, out) {
   const rows = [...new Set([...expected, ...results.keys()])].map((run) => {
     const r = results.get(run);
     if (!r) return { run, row: run.split('.')[0], outcome: 'missing', steps_passed: 0, steps_total: 0, failure: null };
+    // A walk whose job died mid-run leaves a result that still says running:
+    // it did not finish, so it shows as incomplete, never as passed.
+    const outcome = r.outcome === 'pass' || r.outcome === 'fail' ? r.outcome : 'incomplete';
     return {
       run,
       row: r.row,
       leg: r.leg,
       person: r.person,
       evidence: r.evidence,
-      outcome: r.outcome,
+      outcome,
       steps_passed: r.steps_passed,
       steps_total: r.steps_total,
       failure: r.failure,

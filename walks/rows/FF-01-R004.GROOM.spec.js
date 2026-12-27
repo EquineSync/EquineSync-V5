@@ -18,7 +18,11 @@ walk({ row: 'FF-01-R004', person: 'GROOM' }, async ({ page, step, expect }) => {
     await page.goto('/horses');
     const card = page.locator('[data-testid^="horse-card-"]').first();
     await expect(card).toBeVisible();
-    const name = (await card.innerText()).split('\n').map((s) => s.trim()).find(Boolean) || '';
+    // The name line at the foot of the card (frontend/src/pages/Horses.jsx);
+    // the card's first text is its photo initial or its status pill.
+    const nameLine = card.locator('.bottom-3 .font-display').first();
+    await expect(nameLine).toBeVisible();
+    const name = (await nameLine.innerText()).trim();
     query = (name.split(/\s+/).find((word) => /^[A-Za-z]{3,}/.test(word)) || '').slice(0, 6);
     expect(query.length, 'a horse on /horses has a name to search for').toBeGreaterThanOrEqual(3);
     await page.goto('/today');

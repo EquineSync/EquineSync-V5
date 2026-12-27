@@ -9,6 +9,16 @@ The workflow is `.github/workflows/staging-walks.yml`. It runs only from
 `main`, by hand (Actions, Staging walks, Run workflow) or daily at 06:41 UTC.
 It never runs from a pull request.
 
+## Staging only
+
+The site and API are constants in `lib/staging.js`. Production is kept out
+three ways: Chromium is started unable to resolve the production domain or any
+subdomain of it (which also stops redirect hops and WebSockets), the browser
+context aborts any request to it, and any request or WebSocket seen going there
+fails the row. Specs send no requests of their own; the guard tests in
+`backend/tests/test_staging_walks_workflow.py` refuse an absolute URL or a
+request API in a spec.
+
 ## Walks and run ids
 
 A walk is one row walked by one person. A row whose clauses need several
@@ -28,7 +38,11 @@ One artifact per walk, `walk-row-<row>.<PERSON>`, with:
   redeployed mid-walk).
 - `evidence.sealed`: the row's screenshots and full failure text, encrypted
   with `WALK_EVIDENCE_KEY`. Logs and artifacts of a public repository are
-  public, so nothing a page showed is uploaded in the clear.
+  public, so nothing a page showed is uploaded in the clear. Even inside it,
+  the account's address and password are replaced by `<WALK_EMAIL>` and
+  `<WALK_PASSWORD>` before any note is written (Playwright's own call log
+  repeats a typed value), and the sign-in fields are blacked out in every
+  screenshot.
 
 And `walk-summary` with `summary.json`: every walk's outcome in one file. The
 run's summary page shows the same as a table.
@@ -51,7 +65,12 @@ WALK_EVIDENCE_KEY="$(<command that prints the stored key>)" node walks/open-evid
    - `WALK_EVIDENCE_KEY`, at least 20 characters.
 3. Each person's account is new and used only by these scripts: synthetic,
    no second factor, terms already agreed, onboarding finished, and the same
-   barn and records as the walk pack's hand walk reads.
+   barn and records as the walk pack's hand walk reads. The walks in this
+   folder also need: one open task assigned to the barn manager's script
+   account (FF-01-R003 C2 checks its due pill), at least one invoice the barn
+   manager can see (FF-32-R001), and at least one horse on the groom's Horses
+   page (FF-01-R004, FF-01-R010). A walk without its data fails and says what
+   is missing; it never passes on an empty list.
 
 ## Adding a row
 
@@ -76,6 +95,11 @@ WALK_EVIDENCE_KEY="$(<command that prints the stored key>)" node walks/open-evid
    would write on staging is not scripted here.
 3. Keep page text out of the spec: check test ids, headings and button
    labels, not people's names. The spec is public.
+4. A card that can fail to read shows a failed form ("Unavailable", a
+   "Checked" time with an alert). Wait for the card's answer, then refuse the
+   failed form: a read that failed must never pass.
+5. The guard tests refuse controls that save, send or agree, typing anywhere
+   but the search box, and any request a spec makes itself.
 
 ## Running locally
 

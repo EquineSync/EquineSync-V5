@@ -14,6 +14,7 @@ const path = require('path');
 const { test, expect } = require('@playwright/test');
 const { readStagingRelease, stagingProblem, guardContext } = require('./staging');
 const { registryEntry } = require('./registry');
+const { redact } = require('./redact');
 
 const RESULTS = path.resolve(__dirname, '..', 'results');
 const SCHEMA = 'equinesync-staging-walk/1';
@@ -28,17 +29,27 @@ class WalkFailure extends Error {
   }
 }
 
-// The first line of an error, with quoted text and long ids taken out, so a
-// message never repeats what a page or a secret said.
+// The first line of an error, with quoted text, addresses and long ids taken
+// out, so a message never repeats what a page or a secret said. Balanced
+// quotes become […]; from a quote left without its pair (an apostrophe, a
+// curly quote) to the end of the line is cut, since where it ends is unknown.
+const QUOTED = /"[^"\n]*"|`[^`\n]*`|\u201c[^\u201d\n]*\u201d/g;
+const ANY_QUOTE = /["'`\u2018\u2019\u201c\u201d]/;
+
 function summarize(error) {
-  if (error instanceof WalkFailure) return error.message.slice(0, 300);
-  const first = String((error && error.message) || error || 'unknown error')
+  if (error instanceof WalkFailure) return redact(error.message).slice(0, 300);
+  const first = redact(String((error && error.message) || error || 'unknown error'))
     .replace(/\u001b\[[0-9;]*m/g, '')
     .split('\n').map((line) => line.trim()).find(Boolean) || 'unknown error';
-  return first
-    .replace(/(["'`])(?:(?!\1).)*\1/g, '"…"')
-    .replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, ':id')
+  let text = first
     .replace(/https?:\/\/\S+/g, '<url>')
+    .replace(/[^\s@<>]+@[^\s@<>]+/g, '<email>')
+    .replace(QUOTED, '[…]');
+  const loose = text.search(ANY_QUOTE);
+  if (loose !== -1) text = `${text.slice(0, loose)}[…]`;
+  return text
+    .replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, ':id')
+    .replace(/\b\d{7,}\b/g, ':n')
     .slice(0, 200);
 }
 
@@ -49,12 +60,14 @@ function failureKind(error) {
   return 'error';
 }
 
-// A route with its ids masked and no query or fragment, which can carry tokens.
+// A route with no query or fragment (which can carry tokens), keeping only
+// segments that read as route words: lowercase letters and dashes. Any other
+// segment (an id, a number, a name with capitals) becomes :id.
 function maskedPath(url) {
   try {
     return new URL(url).pathname
       .split('/')
-      .map((part) => (/^[0-9a-f-]{16,}$/i.test(part) || /^[a-z]+_[0-9a-f]{8,}$/i.test(part) ? ':id' : part))
+      .map((part) => (part === '' || /^[a-z][a-z-]{0,39}$/.test(part) ? part : ':id'))
       .join('/');
   } catch (_) {
     return null;
@@ -118,8 +131,10 @@ class Recorder {
     writeJson(path.join(this.dir, 'result.json'), this.result);
   }
 
+  // The full error, for the sealed notes only, with the account's address and
+  // password taken out first.
   note(label, error) {
-    const text = `${new Date().toISOString()} ${label}\n${(error && error.stack) || error}\n\n`;
+    const text = `${new Date().toISOString()} ${label}\n${redact((error && error.stack) || error)}\n\n`;
     fs.appendFileSync(path.join(this.dir, 'private', 'failures.txt'), text);
   }
 
@@ -133,7 +148,10 @@ class Recorder {
     const name = `${this.result.run}__${String(entry.n).padStart(2, '0')}__${entry.id}.png`;
     const file = path.join(this.dir, 'screenshots', name);
     try {
-      await this.page.screenshot({ path: file, fullPage: true, timeout: 15_000 });
+      // The sign-in fields are blacked out, so a screenshot taken while the
+      // sign-in page is open never shows the address typed into it.
+      const mask = [this.page.getByTestId('login-email'), this.page.getByTestId('login-password')];
+      await this.page.screenshot({ path: file, fullPage: true, timeout: 15_000, mask });
       entry.screenshot = name;
       entry.screenshot_sha256 = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
     } catch (error) {

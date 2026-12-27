@@ -3,7 +3,7 @@
 'use strict';
 
 const { defineConfig } = require('@playwright/test');
-const { STAGING_SITE } = require('./lib/staging');
+const { STAGING_SITE, RESOLVER_RULE } = require('./lib/staging');
 
 module.exports = defineConfig({
   testDir: './rows',
@@ -28,6 +28,8 @@ module.exports = defineConfig({
     trace: 'off',
     video: 'off',
     serviceWorkers: 'block',
+    // The browser cannot resolve a production host (see lib/staging.js).
+    launchOptions: { args: [RESOLVER_RULE] },
     actionTimeout: 20_000,
     navigationTimeout: 60_000,
   },

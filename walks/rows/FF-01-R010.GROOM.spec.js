@@ -8,7 +8,12 @@
 
 const { walk } = require('../lib/walk');
 
-const OWN_HOME = /\/dashboard\/staff$/;
+// The groom's own home. "Go to your home" and a refused role home follow
+// resolvePostLoginPath (frontend/src/lib/roleLanding.js), which sends a groom
+// with no completed role intake to /role-intake/staff; that page shows the
+// groom's StaffHome (RoleIntake.jsx), not a form. An unknown address goes
+// through /dashboard, which gives /dashboard/staff. Both are the groom's own.
+const OWN_HOME = /\/(dashboard|role-intake)\/staff$/;
 
 walk({ row: 'FF-01-R010', person: 'GROOM' }, async ({ page, step, expect }) => {
   await step('C1', 'A horse that cannot be read says so and offers Try again, which then loads it', async () => {

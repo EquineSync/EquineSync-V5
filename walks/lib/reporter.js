@@ -5,6 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { redact } = require('./redact');
 
 const RESULTS = path.resolve(__dirname, '..', 'results');
 
@@ -34,7 +35,7 @@ class WalkReporter {
   onError(error) {
     // A load or config error (a spec that does not parse, a missing row). The
     // first line names the file; the rest can be long, so it is left out.
-    const first = String((error && error.message) || error).split('\n')[0].slice(0, 300);
+    const first = redact(String((error && error.message) || error)).split('\n')[0].slice(0, 300);
     console.log(`Walk error: ${first}`);
   }
 
