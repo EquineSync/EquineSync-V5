@@ -1,13 +1,13 @@
 import { api } from "./api";
 
-// Turning 18 (#1672): the product owner's wording of 26 December 2026. Shown before an adult rider with an active
-// guardian link at this barn accepts a billing responsibility or a trainer agreement (accepting here settles only this
-// barn's links), with the start date of what they accept, written as each screen already writes its dates. With no
-// start date, the first sentence ends without one. The second names no barn, and only a guardian who pays nothing
-// (rider_billing.guardian_stops).
+// Turning 18 (#1672): the words approved on 27 December 2026 (#2367, 8113098092). Shown before an adult rider with an
+// active guardian link at this barn accepts a billing responsibility or a trainer agreement (accepting here settles
+// only this barn's links), with the start date of what they accept, written as each screen already writes its dates.
+// The words cover that one bill, and a parent/guardian who pays nothing here (rider_billing.guardian_stops). Both
+// request models require a start date; without one, the first sentence ends without it.
 export function guardianAccessNoticeFor(startDate) {
-  const base = "If you accept, you affirm financial independence from your parent/guardian, and you will be solely responsible for all billing matters";
-  const oversight = "A parent/guardian who pays nothing for you will no longer oversee your account.";
+  const base = "If you accept, you affirm financial independence from your parent/guardian, and you will be responsible for paying this yourself";
+  const oversight = "A parent/guardian who pays nothing for you here will no longer oversee your account at this barn.";
   return startDate ? `${base} as of ${startDate}. ${oversight}` : `${base}. ${oversight}`;
 }
 
