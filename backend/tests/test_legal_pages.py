@@ -38,7 +38,8 @@ def _js_const(name: str) -> str:
 def test_page_versions_are_the_versions_the_backend_records_on_consent():
     assert _js_const("TERMS_VERSION") == rules.TERMS_VERSION
     assert _js_const("PRIVACY_VERSION") == rules.PRIVACY_VERSION
-    assert _js_const("LEGAL_REVIEW_STATUS") == "draft_pending_legal_review"
+    # "approved" only when a legal approval is recorded (docs/LEGAL_PAGES.md, Legal review gate).
+    assert _js_const("LEGAL_REVIEW_STATUS") == "not_recorded"
 
 
 def test_public_routes_and_signup_links_point_at_the_pages():
@@ -213,7 +214,7 @@ def test_the_react_pages_are_the_only_copies():
 def test_doc_records_the_versioning_rule_and_the_legal_review_gate():
     doc = DOC.read_text(encoding="utf-8")
     for needle in ("TERMS_VERSION", "PRIVACY_VERSION", "legalVersions.js", "core/signup_requirements.py",
-                   "draft_pending_legal_review", "legal review", "/terms", "/privacy"):
+                   "not_recorded", "Legal review gate", "/terms", "/privacy"):
         assert needle in doc, needle
 
 

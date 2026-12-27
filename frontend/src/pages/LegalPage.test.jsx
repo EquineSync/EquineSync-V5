@@ -8,8 +8,12 @@ import { LEGAL_DOCS } from "../lib/legalVersions";
 
 test.each(["terms", "privacy"])("the %s page shows its version alone, with no draft notice", (doc) => {
   render(<MemoryRouter><LegalPage doc={doc} /></MemoryRouter>);
-  expect(screen.getByRole("heading", { level: 1, name: LEGAL_DOCS[doc].title })).toBeInTheDocument();
-  expect(screen.getByTestId(`legal-${doc}-version`).textContent).toBe(`Version ${LEGAL_DOCS[doc].version}`);
+  const title = screen.getByRole("heading", { level: 1, name: LEGAL_DOCS[doc].title });
+  const version = screen.getByTestId(`legal-${doc}-version`);
+  expect(version.textContent).toBe(`Version ${LEGAL_DOCS[doc].version}`);
+  // Title, version, section 1, with nothing in between: a notice in any other words fails here.
+  expect(title.nextElementSibling).toBe(version);
+  expect(version.nextElementSibling.firstElementChild.textContent).toMatch(/^1\. /);
   expect(screen.queryByTestId(`legal-${doc}-draft-notice`)).toBeNull();
   expect(screen.getByTestId(`legal-${doc}`)).not.toHaveTextContent(/legal review|draft pending|binding version/i);
 });

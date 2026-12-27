@@ -6,9 +6,9 @@
 export const TERMS_VERSION = "2026-12-27";
 export const PRIVACY_VERSION = "2026-12-27";
 
-// Whether legal approval is recorded (docs/LEGAL_PAGES.md). No page shows it:
-// the draft notice came off both pages with version 2026-12-27.
-export const LEGAL_REVIEW_STATUS = "draft_pending_legal_review";
+// Whether a legal approval of the two texts is recorded: "not_recorded" or
+// "approved" (docs/LEGAL_PAGES.md, Legal review gate). No page shows it.
+export const LEGAL_REVIEW_STATUS = "not_recorded";
 
 export const LEGAL_DOCS = {
   terms: { path: "/terms", title: "Terms of Service", version: TERMS_VERSION },

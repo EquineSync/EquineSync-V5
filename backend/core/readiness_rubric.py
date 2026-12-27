@@ -124,13 +124,14 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     LineItem(
         "legal_pages_versioned_consent", A_ENROLL,
         "Public Terms and Privacy pages exist, the consent checkboxes link to them, and the page versions are the "
-        "versions recorded on the account; the text is a draft pending legal review.",
+        "versions recorded on the account; no legal review of the text is recorded, and the Privacy Policy doesn't give "
+        "the legal entity name and mailing address yet.",
         STATUS_GATED,
         (T("backend/tests/test_legal_pages.py::test_page_versions_are_the_versions_the_backend_records_on_consent"),
          T("backend/tests/test_legal_pages.py::test_pages_show_the_version_and_no_draft_notice_and_cover_the_register_windows"),
          D("docs/LEGAL_PAGES.md")),
-        ("Founder obtains legal review of the Terms and Privacy drafts.",
-         "Apply legal's text to frontend/src/pages/LegalPage.jsx.",
+        ("Founder obtains legal review of the Terms and Privacy Policy.",
+         "Apply legal's text, with the legal entity name and mailing address, to frontend/src/pages/LegalPage.jsx.",
          "Bump TERMS_VERSION and PRIVACY_VERSION in frontend/src/lib/legalVersions.js and core/signup_requirements.py.",
          "Set LEGAL_REVIEW_STATUS to approved, update the test pin, record the approval in the decisions log."),
         "founder",
