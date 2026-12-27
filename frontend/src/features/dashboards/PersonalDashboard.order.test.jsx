@@ -48,43 +48,43 @@ test.each(["owner", "guardian", "rider"])("on the %s home a saved order shows ex
   show(profile, { owner: hostile, guardian: hostile, rider: hostile, facility: ["alerts"] });
   expect([...shownOrder()].sort()).toEqual([...DEFAULTS[profile]].sort());
   expect(links()).toEqual(startingLinks);
-  expect(screen.queryByRole("button", { name: /Move Up|Move Down|Reset Order/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Move .+ (Up|Down)$|^Reset Order$/ })).toBeNull();
 });
 
 test("Arrange Cards shows each card's moves; a move is saved to the account and shown at once", async () => {
   show("owner");
-  expect(screen.queryByRole("button", { name: /^Move Up: / })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Move .+ Up$/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Arrange Cards" }));
-  expect(screen.getByRole("button", { name: "Move Up: My Horse" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Move Down: Messages" })).toBeDisabled();
-  const down = screen.getByRole("button", { name: "Move Down: My Horse" });
+  expect(screen.getByRole("button", { name: "Move My Horse Up" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Move Messages Down" })).toBeDisabled();
+  const down = screen.getByRole("button", { name: "Move My Horse Down" });
   down.focus();
   fireEvent.click(down);
   expect(shownOrder()).toEqual(["daily_care", "my_horse", "requests", "documents", "messages"]);
   await waitFor(() => expect(mockRefreshMe).toHaveBeenCalledTimes(1));
   expect(api.put).toHaveBeenCalledWith("/account/dashboard-order",
     { dashboard: "owner", order: ["daily_care", "my_horse", "requests", "documents", "messages"] });
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move Down: My Horse" }));   // focus stays with the card
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move My Horse Down" }));   // focus stays with the card
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("a card moved to the top hands the focus to its other button", async () => {
   show("rider");
   fireEvent.click(screen.getByRole("button", { name: "Arrange Cards" }));
-  const up = screen.getByRole("button", { name: "Move Up: Lessons" });
+  const up = screen.getByRole("button", { name: "Move Lessons Up" });
   up.focus();
   fireEvent.click(up);
   await waitFor(() => expect(api.put).toHaveBeenCalled());
   expect(shownOrder()[0]).toBe("lessons");
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move Down: Lessons" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move Lessons Down" }));
 });
 
 test("a failed save puts the cards back and says so", async () => {
   api.put.mockRejectedValue({ response: { status: 503 } });
   show("guardian", { guardian: ["requests"] });
   fireEvent.click(screen.getByRole("button", { name: "Arrange Cards" }));
-  fireEvent.click(screen.getByRole("button", { name: "Move Up: Rider Overview" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Your card order was not saved. Try again.");
+  fireEvent.click(screen.getByRole("button", { name: "Move Rider Overview Up" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your card order wasn't saved. Try again.");
   expect(shownOrder()).toEqual(["requests", "rider_overview", "schedule", "progress_notes", "documents"]);
   expect(mockRefreshMe).not.toHaveBeenCalled();
 });
@@ -117,7 +117,7 @@ test("Done puts the moves away; the order stays", async () => {
 test("another person signing in on the same device sees their own order, not the last person's", async () => {
   const view = show("owner", undefined, "first");
   fireEvent.click(screen.getByRole("button", { name: "Arrange Cards" }));
-  fireEvent.click(screen.getByRole("button", { name: "Move Down: My Horse" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move My Horse Down" }));
   await waitFor(() => expect(mockRefreshMe).toHaveBeenCalled());
   expect(shownOrder()[0]).toBe("daily_care");
   mockUser = { id: "second", role: "horse_owner", workspace: "barn", barn_id: "barn-1" };

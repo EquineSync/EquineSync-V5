@@ -142,12 +142,12 @@ export default function PersonalDashboard({ profile }) {
             <p className="mt-3 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
             {arranging && (
               <div className="mt-5 flex flex-wrap gap-2">
-                <button type="button" className="btn-secondary tap-44 text-sm" aria-label={`Move Up: ${title}`}
+                <button type="button" className="btn-secondary tap-44 text-sm" aria-label={`Move ${title} Up`}
                   ref={(el) => { moveButtons.current[`${key}:-1`] = el; }}
                   disabled={index === 0} onClick={() => move(key, -1)}>
                   Move Up
                 </button>
-                <button type="button" className="btn-secondary tap-44 text-sm" aria-label={`Move Down: ${title}`}
+                <button type="button" className="btn-secondary tap-44 text-sm" aria-label={`Move ${title} Down`}
                   ref={(el) => { moveButtons.current[`${key}:1`] = el; }}
                   disabled={index === order.ordered.length - 1} onClick={() => move(key, 1)}>
                   Move Down

@@ -18,7 +18,9 @@ from core import permissions
 from core.account_lifecycle import _ACCOUNT_EXPORT_FIELDS
 from core.auth import create_token
 from core.helpers import _user_safe
-from routes.account import DASHBOARD_ORDER_KINDS, build_router
+from typing import get_args
+
+from routes.account import DASHBOARD_CARDS, DASHBOARD_ORDER_KINDS, DashboardOrderBody, build_router
 
 BACKEND = Path(__file__).resolve().parents[1]
 ROLES = ("admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student", "horse_owner", "parent",
@@ -74,10 +76,32 @@ def _client(db, user):
 
 
 def test_the_arrangeable_dashboards_are_the_three_personal_homes_on_both_sides():
-    assert DASHBOARD_ORDER_KINDS == ("owner", "guardian", "rider")
+    assert DASHBOARD_ORDER_KINDS == ("owner", "guardian", "rider") == tuple(DASHBOARD_CARDS)
+    assert get_args(DashboardOrderBody.model_fields["dashboard"].annotation) == DASHBOARD_ORDER_KINDS
     screen = (BACKEND.parent / "frontend" / "src" / "lib" / "cardOrder.js").read_text(encoding="utf-8")
     listed = re.search(r"export const ARRANGEABLE_DASHBOARDS = \[([^\]]*)\];", screen)
     assert listed and tuple(re.findall(r'"([a-z_]+)"', listed.group(1))) == DASHBOARD_ORDER_KINDS
+
+
+def test_the_servers_cards_are_the_cards_each_dashboard_draws_in_their_starting_order():
+    """Q4 (27 Dec 2026): one table of each dashboard's card keys, the cards PersonalDashboard.jsx draws for it."""
+    page = (BACKEND.parent / "frontend" / "src" / "features" / "dashboards" / "PersonalDashboard.jsx").read_text(
+        encoding="utf-8")
+    for kind, cards in DASHBOARD_CARDS.items():
+        block = re.search(rf"\n  {kind}: \{{(.*?)\n  \}},", page, re.S)
+        assert block, kind
+        listed = block.group(1).split("cards: [", 1)[1]
+        assert tuple(re.findall(r'\n      \["([a-z_]+)", "', listed)) == cards, kind
+
+
+@pytest.mark.parametrize("kind", DASHBOARD_ORDER_KINDS)
+def test_every_card_of_a_dashboard_may_be_put_in_any_order(kind):
+    me = _person("order_all")
+    db = _DB([me])
+    order = list(reversed(DASHBOARD_CARDS[kind]))
+    saved = _client(db, me).put("/api/account/dashboard-order", json={"dashboard": kind, "order": order})
+    assert saved.status_code == 200, saved.text
+    assert me["dashboard_order"] == {kind: order}
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -116,6 +140,11 @@ def test_an_empty_order_puts_that_dashboard_back_to_its_starting_order():
     {"dashboard": "owner", "order": ["_hidden"]},
     {"dashboard": "owner", "order": ["x" * 41]},
     {"dashboard": "owner", "order": [f"card_{n}" for n in range(31)]},
+    {"dashboard": "owner", "order": ["lessons"]},                 # a card of another dashboard (Q4: only its own)
+    {"dashboard": "rider", "order": ["rider_overview"]},
+    {"dashboard": "guardian", "order": ["messages", "requests"]},
+    {"dashboard": "owner", "order": ["unknown_card"]},
+    {"dashboard": "owner", "order": [*DASHBOARD_CARDS["owner"], "lessons"]},   # more than the dashboard's cards
     {"dashboard": "owner", "order": [{"$ne": 1}]},
     {"dashboard": "owner", "order": [7]},
     {"dashboard": "owner", "order": "messages"},
@@ -128,6 +157,25 @@ def test_anything_else_is_refused_and_nothing_is_stored(body):
     db = _DB([me])
     assert _client(db, me).put("/api/account/dashboard-order", json=body).status_code == 422
     assert db.users.updates == [] and "dashboard_order" not in me
+
+
+def test_a_card_that_is_not_that_dashboards_is_refused_in_words():
+    me = _person("order_words")
+    db = _DB([me])
+    answer = _client(db, me).put("/api/account/dashboard-order", json={"dashboard": "owner", "order": ["goals"]})
+    assert answer.status_code == 422
+    assert [e["msg"] for e in answer.json()["detail"]] == ["Value error, Name only this dashboard's cards."]
+    assert db.users.updates == []
+
+
+def test_only_the_order_is_stored_and_a_field_an_old_server_does_not_know_is_ignored():
+    me = _person("order_extra")
+    db = _DB([me])
+    body = {"dashboard": "rider", "order": ["goals"], "pinned": ["lessons"], "role": "admin"}
+    saved = _client(db, me).put("/api/account/dashboard-order", json=body)
+    assert saved.status_code == 200, saved.text
+    assert db.users.updates == [{"$set": {"dashboard_order.rider": ["goals"]}}]
+    assert me["role"] == "horse_owner"
 
 
 def test_signed_out_is_refused_and_nothing_is_stored():
@@ -154,9 +202,13 @@ def test_a_saved_order_changes_no_capability_of_any_role(role):
     db = _DB([before])
     client = _client(db, before)
     for kind in DASHBOARD_ORDER_KINDS:
+        # A name that reads like a role or a capability is not a card, so it is refused and stores nothing (Q4).
         assert client.put("/api/account/dashboard-order", json={
-            "dashboard": kind, "order": ["admin", "barn_manage", "billing", "platform_admin", "super_admin"]}).status_code == 200
+            "dashboard": kind, "order": ["admin", "barn_manage", "billing", "platform_admin", "super_admin"]}).status_code == 422
+        assert client.put("/api/account/dashboard-order", json={
+            "dashboard": kind, "order": list(reversed(DASHBOARD_CARDS[kind]))}).status_code == 200
     after = db.users.rows[0]
+    assert set(after["dashboard_order"]) == set(DASHBOARD_ORDER_KINDS)
     plain = {k: v for k, v in after.items() if k != "dashboard_order"}
     assert plain == _person("order_caps", role)     # the save wrote nothing but the order
     for capability in permissions.CAPABILITIES:

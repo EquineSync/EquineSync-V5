@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from auth_security import revoke_all_user_refresh_tokens
 from core import audit
@@ -61,17 +61,27 @@ class AccountLookBody(BaseModel):
     look: Literal["blue-grey", "lagoon", "lilac"]
 
 
-# FF-01-R006 clause 4: the dashboards whose cards a person may put in their own order, the keys of
-# frontend/src/lib/cardOrder.js ARRANGEABLE_DASHBOARDS. The order is display only. The screen rearranges only the cards
-# the person's role already shows (orderCards ignores a key it doesn't render), and nothing on the server reads it, so
-# it never decides what anyone may see or do.
-DASHBOARD_ORDER_KINDS = ("owner", "guardian", "rider")
-DashboardCardKey = Annotated[str, StringConstraints(strict=True, pattern=r"^[a-z0-9][a-z0-9_]{0,39}$")]
+# FF-01-R006 clause 4: the dashboards whose cards a person may put in their own order, and each one's cards: the one
+# table the server checks an order against (Q4, 27 Dec 2026). The kinds are frontend/src/lib/cardOrder.js
+# ARRANGEABLE_DASHBOARDS and the keys are the cards features/dashboards/PersonalDashboard.jsx draws for each
+# (backend/tests/test_dashboard_card_order.py holds the three together). The order is display only. The screen
+# rearranges only the cards the person's role already shows (orderCards ignores a key it doesn't render), and nothing
+# on the server reads it, so it never decides what anyone may see or do.
+DASHBOARD_CARDS = {
+    "owner": ("my_horse", "daily_care", "requests", "documents", "messages"),
+    "guardian": ("rider_overview", "schedule", "progress_notes", "documents", "requests"),
+    "rider": ("schedule", "lessons", "goals", "documents", "messages"),
+}
+DASHBOARD_ORDER_KINDS = tuple(DASHBOARD_CARDS)
+DashboardCardKey = Annotated[str, StringConstraints(strict=True)]
 
 
 class DashboardOrderBody(BaseModel):
-    dashboard: Literal["owner", "guardian", "rider"]
-    order: List[DashboardCardKey] = Field(max_length=30)
+    # An unknown dashboard, a card that isn't that dashboard's or a card named twice is refused with 422, and nothing
+    # is stored. Only the order is stored: any other field is ignored, so a later app may add one without old servers
+    # refusing it.
+    dashboard: Literal["owner", "guardian", "rider"]   # DASHBOARD_CARDS's keys (the tests hold them together)
+    order: List[DashboardCardKey] = Field(max_length=max(len(cards) for cards in DASHBOARD_CARDS.values()))
 
     @field_validator("order")
     @classmethod
@@ -79,6 +89,12 @@ class DashboardOrderBody(BaseModel):
         if len(set(value)) != len(value):
             raise ValueError("Name each card once.")
         return value
+
+    @model_validator(mode="after")
+    def _only_this_dashboards_cards(self):
+        if not set(self.order) <= set(DASHBOARD_CARDS[self.dashboard]):
+            raise ValueError("Name only this dashboard's cards.")
+        return self
 
 
 class AccountDeleteBody(BaseModel):
