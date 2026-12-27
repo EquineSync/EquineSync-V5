@@ -401,8 +401,26 @@ def test_the_grant_rows_put_back_are_where_every_provider_grant_is_kept():
     assert provider_replies.GRANTS == {collection for collection, _ in GRANTS.values()}
 
 
-def test_every_row_of_the_providers_side_the_reply_fences_is_put_back():
-    assert provider_replies.PUT_BACK == provider_replies.GRANTS | {"horses", provider_replies.PLANS}
+@pytest.mark.parametrize("grant", sorted(GRANTS))
+def test_every_row_of_the_providers_side_the_reply_fences_is_put_back(client, isolated_app_database, monkeypatch, grant):
+    # Whatever the provider's side hands the reply to fence (core/provider_replies.standing) is put back as it was.
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db = world(isolated_app_database, grant=grant)
+    premium_on_a_plan_row(db)
+    root = from_provider(client)
+    real, fenced = provider_replies.standing, set()
+
+    async def watched(*args, **kwargs):
+        rows, token = await real(*args, **kwargs)
+        fenced.update((collection, row["_id"]) for collection, row in rows)
+        return rows, token
+    monkeypatch.setattr(provider_replies, "standing", watched)
+    _, response = reply(client, root)
+    assert response.status_code == 201, response.text
+    assert {collection for collection, _ in fenced} == {GRANTS[grant][0], "horses", provider_replies.PLANS}
+    for collection, identity in sorted(fenced, key=str):
+        assert collection in provider_replies.PUT_BACK, collection
+        assert replies.SERIAL not in db[collection].find_one({"_id": identity}), collection
 
 
 # The rule for which message may be answered, on stored shapes, with no database.
