@@ -174,8 +174,8 @@ async def in_a_minors_place(live, db, user: Dict[str, Any], context: Dict[str, A
     unexpired, undisputed, restricting nothing and granting communication (core/minor_safety.guardian_link_stands)."""
     from core import minor_sender_policy
     from core.minor_communication import fence_recipient_age_sources, resolve_minor_recipients
-    from core.minor_safety import (GUARDIAN_LINK_COLLECTION, STUDENT_PROFILE_COLLECTION, WORKFLOW_MESSAGING,
-                                   guardian_link_stands, workflow_scope)
+    from core.minor_safety import (AUTHORITY_SCOPE_COMMUNICATION, GUARDIAN_LINK_COLLECTION, STUDENT_PROFILE_COLLECTION,
+                                   guardian_link_stands)
     from core.participant_replies import held
     if not owners or await minor_sender_policy.may_message_minors(live, context["barn_id"], provider):
         held()
@@ -203,7 +203,7 @@ async def in_a_minors_place(live, db, user: Dict[str, Any], context: Dict[str, A
                                                              "guardian_user_id": user["id"]}).to_list(101)
             if not links or len(links) > 100 or any(not link.get("_id") for link in links):
                 held()
-            if not any(guardian_link_stands(link, student=students[0], required_scope=workflow_scope(WORKFLOW_MESSAGING))
+            if not any(guardian_link_stands(link, student=students[0], required_scope=AUTHORITY_SCOPE_COMMUNICATION)
                        for link in links):
                 held()
             rows.extend(PutBack((GUARDIAN_LINK_COLLECTION, link)) for link in links)
