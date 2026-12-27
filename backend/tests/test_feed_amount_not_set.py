@@ -24,7 +24,7 @@ A5 = "{} amount must be more than 0, or blank if not known."
 
 # ---------------------------------------------------------------- the ration line (A6)
 
-@pytest.mark.parametrize("amount", [None, 0, 0.0, -2], ids=repr)
+@pytest.mark.parametrize("amount", [None, 0, 0.0, -2], ids=["blank", "zero", "zero_float", "minus2"])
 def test_a_named_hay_with_no_amount_reads_amount_not_set(amount):
     assert ration_text({"hay_type": "Timothy", "hay_lbs": amount}) == "Timothy, amount not set"
 
@@ -36,7 +36,8 @@ def test_the_ration_line_names_each_feed_with_its_amount_or_says_it_is_not_set()
     assert ration_text({"hay_type": None, "hay_lbs": 0, "grain_type": None, "grain_lbs": 0}) == ""   # nothing named, nothing fed
 
 
-@pytest.mark.parametrize("value", [None, 0, -1, float("inf"), float("nan"), True, "5"], ids=repr)
+@pytest.mark.parametrize("value", [None, 0, -1, float("inf"), float("nan"), True, "5"],
+                         ids=["blank", "zero", "minus1", "inf", "nan", "true", "text"])
 def test_only_a_finite_number_above_0_is_a_set_amount(value):
     assert set_amount(value) is None
 
@@ -52,8 +53,8 @@ def test_a_blank_amount_is_not_set_rather_than_0():
     assert (body.hay_lbs, body.grain_lbs) == (None, None)
 
 
-@pytest.mark.parametrize("field, label", [("hay_lbs", "Hay (lbs)"), ("grain_lbs", "Grain (lbs)")])
-@pytest.mark.parametrize("value", [0, -1])
+@pytest.mark.parametrize("field, label", [("hay_lbs", "Hay (lbs)"), ("grain_lbs", "Grain (lbs)")], ids=["hay", "grain"])
+@pytest.mark.parametrize("value", [0, -1], ids=["zero", "minus1"])
 def test_the_route_refuses_an_amount_of_0_or_less_with_the_approved_words(field, label, value):
     db = FakeDb()
     response = _app(db).post("/feed-templates", json={"meal": "morning", "hay_type": "Timothy", field: value})
@@ -109,7 +110,7 @@ def test_a_named_feed_with_a_blank_amount_imports_as_not_set_and_the_preview_say
     assert (second["hay_lbs"], second["grain_lbs"]) == (7.0, None)
 
 
-@pytest.mark.parametrize("cell", ["0", "-3", "abc", "inf"])
+@pytest.mark.parametrize("cell", ["0", "-3", "abc", "inf"], ids=["zero", "minus3", "text", "inf"])
 def test_an_amount_that_is_not_more_than_0_is_refused(cell):
     db = FakeDb()
     preview = _preview(_app(db), "feed", f"meal,hay_type,hay_lbs,grain_type,grain_lbs\nmorning,Timothy,5,Sweet feed,{cell}\n")

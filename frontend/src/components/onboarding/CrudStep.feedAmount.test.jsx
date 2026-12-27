@@ -58,6 +58,7 @@ test("a named feed with its amount left blank is sent without an amount, never a
   render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
   await screen.findByText("None yet — add your first above.");
   change("feed_templates-meal", "morning"); change("feed_templates-hay_type", "Timothy");
+  change("feed_templates-hay_lbs", "5"); change("feed_templates-hay_lbs", "");   // typed, then cleared
   fireEvent.click(screen.getByTestId("feed_templates-add"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][1].data).toEqual({ meal: "morning", hay_type: "Timothy" });
