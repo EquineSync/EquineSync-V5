@@ -56,7 +56,9 @@ _log = logging.getLogger(__name__)
 WAITING = frozenset({"scheduled", "due", "overdue"})   # to do, and not started; the void routes store the last two
 # On an instruction's template: {feeding, or day: when the last change it was put right for was saved}.
 PUT_RIGHT = "hay_put_right"
-STOPPED_FOR = timedelta(days=7)   # how far back the sweep looks for what to finish (finish_stopped)
+# On a record of a hay feeding: what it said (``says``) when the days it bears on were last put right.
+SETTLED = "hay_day_settled_as"
+STOPPED_FOR = timedelta(days=7)   # how far back ``finish_stopped`` and ``unfinished`` look
 
 
 def _due(version: Mapping[str, Any], start: datetime, end: datetime) -> List[str]:
@@ -242,6 +244,24 @@ def recorded_status(row: Mapping[str, Any], records: List[Mapping[str, Any]]) ->
     return change.settled(row, "scheduled")
 
 
+def says(record: Mapping[str, Any]) -> str:
+    """What a record says of its feeding, as the day goes by it."""
+    return "withdrawn" if record.get("voided") else recorded_status({"status": "scheduled"}, [record])
+
+
+def owes_its_day(row: Mapping[str, Any], records: List[Mapping[str, Any]]) -> bool:
+    """Whether a day has still to be put right for that feeding's ``records``, withdrawn ones too: its status is not what
+    they say, or one was made, withdrawn or corrected since that day was put right for it. It never goes by how the day
+    stands, for a person may have put a feeding there since, and that stands. Not when the feeding is on the plan and
+    recorded, which is most of what is recorded: that alters nothing else on its day."""
+    if recorded_status(row, [r for r in records if not r.get("voided")]) != row["status"]:
+        return True
+    if row["status"] not in WAITING and row.get("cancel_reason") not in change.OURS:
+        return False
+    # One kept as a double was voided by nobody.
+    return any(r.get(SETTLED) != says(r) for r in records if r.get("voided_by_user_id") or not r.get("voided"))
+
+
 def off_with(given: Optional[Mapping[str, Any]], row: Mapping[str, Any], own: set) -> bool:
     """Whether this one is off, or is to be, for as long as the one ``given`` off the plan stands: as in ``decide``."""
     return bool(given) and (row["_id"] in own or row.get("cancel_reason") == change.FED_REASON)
@@ -278,16 +298,19 @@ def _scope(task: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 async def settle_day(db, task: Mapping[str, Any], session) -> None:
-    """Put each day of that feeding right (``_settle_once``) in the caller's transaction, for a caller who recorded
-    nothing: the missed-care sweep, which may come before the request that did has got that far, or after it stopped."""
-    await _settle_once(db, _scope(task), task["id"], None, session)
+    """Put that feeding's day right in the caller's transaction, if any feeding of its instruction still owes one
+    (``owes_its_day``). For a caller who recorded nothing: the missed-care sweep, which may come before the request that
+    did has got that far, or after it stopped."""
+    scope = _scope(task)
+    if await _owing(db, scope, w1.utc(task["scheduled_at"]), session):
+        await _settle_once(db, scope, task["id"], None, session)
 
 
 async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) -> Optional[str]:
     """Put each day of that feeding right (``_settle_once``), then write the event of each withdrawal of its records that
     has none. Called once one of its records, or its status, is written, and by a request that may be a resend, whose
-    first try stopped on the way. Nothing for any task but a feeding of a hay instruction. No day is touched when the
-    feeding is on the plan and recorded, and its status is what its records say: most of what is recorded.
+    first try stopped on the way. Nothing for any task but a feeding of a hay instruction, and no day is touched unless
+    it is owed (``owes_its_day``).
 
     The event is the last thing a withdrawal writes, so one without it was never finished. The answer is the id of the
     record such a one took, or None."""
@@ -310,8 +333,7 @@ async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) ->
 
     async def apply(session):
         return await _settle_once(db, scope, task["id"], actor_id, session)
-    if (row["status"] in WAITING or row.get("cancel_reason") in change.OURS
-            or recorded_status(row, [r for r in records if not r.get("voided")]) != row["status"]):
+    if owes_its_day(row, records):
         try:
             async with await db.client.start_session() as session:
                 await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
@@ -328,91 +350,83 @@ async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) ->
     return finished
 
 
-def _lately(tenant_id: str, now: datetime) -> Dict[str, Any]:
-    """The hay feedings due in the last ``STOPPED_FOR`` and the next two days, since one can be recorded ahead."""
-    return {"tenant_id": tenant_id, w1.MARKER: {"$type": "string"},   # as its index has it (care_w1_activation)
-            "scheduled_at": {"$gte": w1.stamp(now - STOPPED_FOR), "$lt": w1.stamp(now + timedelta(days=2))}}
+async def _records_of(db, scope: Mapping[str, Any], feedings, session=None) -> Dict[str, List[Dict[str, Any]]]:
+    """{feeding: its records}, withdrawn ones too, with what ``owes_its_day`` goes by."""
+    from core import care_task_outcomes as outcomes
+
+    records: Dict[str, List[Dict[str, Any]]] = {}
+    for record in await db.task_completions.find(
+            {"tenant_id": scope["tenant_id"], "barn_id": scope["barn_id"], "task_id": {"$in": sorted(feedings)}},
+            {"_id": 0, "id": 1, "task_id": 1, "voided": 1, "voided_by_user_id": 1, "outcome": 1, SETTLED: 1,
+             outcomes.PROGRESS_FIELD: 1}, session=session).to_list(None):
+        records.setdefault(record["task_id"], []).append(record)
+    return records
+
+
+async def _owing(db, scope: Dict[str, Any], at: datetime, session) -> List[str]:
+    """The feedings of one instruction that still owe a day, from ``STOPPED_FOR`` before ``at`` on, however far ahead."""
+    feedings = {f["id"]: f for f in await db.tasks.find(
+        {**scope, "scheduled_at": {"$gte": w1.stamp(at - STOPPED_FOR)}}, {"_id": 0, "payload": 0},
+        session=session).to_list(None)}
+    records = await _records_of(db, scope, feedings, session)
+    return [i for i, f in feedings.items() if owes_its_day(f, records.get(i, []))]
 
 
 async def unfinished(db, *, barn_id: str, binding_id: str, now: datetime, session) -> bool:
     """Whether a day of this instruction is still as a record, a withdrawal or a correction left it when it stopped on the
     way, as the caller's transaction reads it. A change saved then would be planned from that day, and could give it a
     second feeding once it is put right (G-142)."""
-    scope = {"tenant_id": w1.TENANT, "barn_id": barn_id, w1.MARKER: binding_id}
-    feedings = {f["id"]: f for f in await db.tasks.find(
-        {**_lately(w1.TENANT, now), **scope}, {"_id": 0, "payload": 0}, session=session).to_list(None)}
-    for task_id in await _may_have_stopped(db, w1.TENANT, barn_id, feedings, session):
-        if await _settle_once(db, scope, task_id, None, session, True):
-            return True
-    return False
+    return bool(await _owing(db, {"tenant_id": w1.TENANT, "barn_id": barn_id, w1.MARKER: binding_id}, now, session))
 
 
 async def finish_stopped(db, *, tenant_id: str, now: datetime, barn_id: Optional[str] = None,
                          binding_id: Optional[str] = None) -> List[Exception]:
     """Put right every day left as it was by a record, a withdrawal or a correction that stopped on the way (G-142), and
     write the event of such a withdrawal. The missed-care sweep calls this before it looks for what is owed: a feeding
-    brought back late may be missed by then. A change calls it for its own instruction, ``binding_id``, before it is
-    planned. What a record or a correction writes last, its own event among it, waits for that request to be sent again.
+    brought back late may be missed by then. It looks two days ahead, since one can be recorded early. A change calls it
+    for its own instruction, ``binding_id``, before it is planned, and has every day ahead looked at. What a record or a
+    correction writes last, its own event among it, waits for that request to be sent again.
 
     Returns what failed: left for the next sweep, and it stops no other."""
     from task_engine import TaskEngine
 
+    if not await db.care_instruction_selections.find_one({"tenant_id": tenant_id}, {"_id": 1}):
+        return []   # no hay instruction was ever saved, and the index the next read needs may not be there
     barns: Dict[str, Dict[str, Any]] = {}
     for feeding in await db.tasks.find({
-            **_lately(tenant_id, now), **({"barn_id": barn_id} if barn_id is not None else {}),
-            **({w1.MARKER: binding_id} if binding_id is not None else {})}, {"_id": 0, "payload": 0}).to_list(None):
+            "tenant_id": tenant_id, w1.MARKER: binding_id or {"$type": "string"},   # as its index has it
+            **({"barn_id": barn_id} if barn_id is not None else {}),
+            "scheduled_at": {"$gte": w1.stamp(now - STOPPED_FOR),
+                             **({} if binding_id else {"$lt": w1.stamp(now + timedelta(days=2))})}},
+            {"_id": 0, "payload": 0}).to_list(None):
         barns.setdefault(feeding["barn_id"], {})[feeding["id"]] = feeding
     failures: List[Exception] = []
     for barn, feedings in barns.items():
         try:
-            stopped = await _may_have_stopped(db, tenant_id, barn, feedings)
+            stopped = await _stopped(db, {"tenant_id": tenant_id, "barn_id": barn}, feedings)
         except Exception as error:
             _log.exception("care_hay_fed: what stopped in barn %s was not read", barn)
             failures.append(error)
             continue
         for task_id, person in stopped.items():
-            feeding = feedings[task_id]
             try:
-                # Only a withdrawal without its event is sure. Any other day is read first, so none is written again.
-                if person or await _settle_once(db, _scope(feeding), task_id, None, None, True):
-                    await settle(TaskEngine(db), feeding, actor_id=person)
+                await settle(TaskEngine(db), feedings[task_id], actor_id=person)
             except Exception as error:   # logged where it failed
                 failures.append(error)
     return failures
 
 
-async def _may_have_stopped(db, tenant_id: str, barn_id: str, feedings: Dict[str, Any],
-                            session=None) -> Dict[str, Optional[str]]:
-    """The feedings of one barn whose day may not be right, by what is stored of them, each with who withdrew its record
-    when that withdrawal has no event, which is the last thing it writes. The others are those
-
-    * whose status is not what their records say;
-    * recorded as given though a change had taken them off the plan: another may still be on it;
-    * whose record was corrected: one may be stood down for what it said before, or a change have planned nothing."""
-    from core import care_task_outcomes as outcomes
-    from task_engine import TaskEngine
-
-    here = {"tenant_id": tenant_id, "barn_id": barn_id}
-    records: Dict[str, List[Dict[str, Any]]] = {}
-    for record in await db.task_completions.find(
-            {**here, "task_id": {"$in": sorted(feedings)}},
-            {"_id": 0, "id": 1, "task_id": 1, "voided": 1, "voided_by_user_id": 1, "outcome": 1,
-             "correction_ids": 1, outcomes.PROGRESS_FIELD: 1}, session=session).to_list(None):
-        records.setdefault(record["task_id"], []).append(record)
-    live = {i: [r for r in rows if not r.get("voided")] for i, rows in records.items()}
-    fed = {i for i, rows in live.items() if any(
-        not r.get(outcomes.PROGRESS_FIELD) and TaskEngine._outcome_to_status(r.get("outcome")) == "completed"
-        for r in rows)}
-    found: Dict[str, Optional[str]] = {i: None for i, f in feedings.items() if (
-        i in fed and f.get("cancel_reason") in change.OURS
-        or any(r.get("correction_ids") for r in live.get(i, ()))
-        or recorded_status(f, live.get(i, [])) != f["status"])}
+async def _stopped(db, here: Dict[str, Any], feedings: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """The feedings of one barn that still owe a day (``owes_its_day``), or whose withdrawn record has no event, which is
+    the last thing a withdrawal writes; each with who withdrew that record."""
+    records = await _records_of(db, here, feedings)
+    found: Dict[str, Optional[str]] = {i: None for i, f in feedings.items() if owes_its_day(f, records.get(i, []))}
     # One kept as a double was voided by nobody, and has no event (settle).
-    withdrawn = {r["id"]: r for i in feedings for r in records.get(i, ()) if r.get("voided_by_user_id")}
+    withdrawn = {r["id"]: r for its in records.values() for r in its if r.get("voided_by_user_id")}
     told = {e["payload_snapshot"]["voided_completion_id"] for e in await db.task_events.find(
         {**here, "event_type": "task.voided", "task_id": {"$in": sorted({r["task_id"] for r in withdrawn.values()})},
          "payload_snapshot.voided_completion_id": {"$in": sorted(withdrawn)}},
-        {"_id": 0, "payload_snapshot.voided_completion_id": 1}, session=session).to_list(None)} if withdrawn else set()
+        {"_id": 0, "payload_snapshot.voided_completion_id": 1}).to_list(None)} if withdrawn else set()
     found.update({r["task_id"]: r["voided_by_user_id"] for i, r in withdrawn.items() if i not in told})
     return found
 
@@ -429,40 +443,44 @@ async def _tell_withdrawn(engine, feeding: Mapping[str, Any], record: Mapping[st
         pass   # the other one has written it
 
 
-async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Optional[str], session,
-                       look: bool = False) -> bool:
+async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Optional[str], session) -> None:
     """Put right the day that feeding is on, and first each it was on when a change found it that a record kept from it. A
-    person may have moved it since, and that change planned nothing in its place there either. ``look``: write nothing,
-    and say whether there is anything to write."""
+    person may have moved it since, and that change planned nothing in its place there either. Then say so on its records
+    (``SETTLED``), so that none is gone over again."""
     row = await db.tasks.find_one({**scope, "id": task_id}, session=session)
     if not row:
-        return False
+        return
     proofs = await db.care_assignment_proofs.find(scope, {"_id": 0, "held": 1}, session=session).to_list(None)
     found = [said["scheduled_at"] for p in proofs for said in p.get("held") or () if said["task_id"] == task_id]
     stands = w1.utc(row["scheduled_at"])
     for at in [*sorted({w1.utc(when) for when in found} - {stands}), stands]:
-        if await _settle_day_of(db, scope, row, at, actor_id, session, look) and look:
-            return True
-    return False
+        await _settle_day_of(db, scope, row, at, actor_id, session)
+    await _mark_settled(db, scope, [task_id], session)
+
+
+async def _mark_settled(db, scope: Dict[str, Any], feedings: List[str], session) -> None:
+    for its in (await _records_of(db, scope, feedings, session)).values():
+        for record in its:
+            if record.get(SETTLED) != says(record):
+                await db.task_completions.update_one({"id": record["id"], "barn_id": scope["barn_id"]},
+                                                     {"$set": {SETTLED: says(record)}}, session=session)
 
 
 async def _settle_day_of(db, scope: Dict[str, Any], row: Mapping[str, Any], at: datetime, actor_id: Optional[str],
-                         session, look: bool = False) -> Optional[bool]:
-    """Put right the day of ``at`` for the instruction of that feeding, which is or was on it then. ``look``: as above."""
+                         session) -> None:
+    """Put right the day of ``at`` for the instruction of that feeding, which is or was on it then."""
     from core import care_task_outcomes as outcomes
     from task_engine import TaskEngine
 
     now = w1.stamp(datetime.now(timezone.utc))
     # Written, not only read: every change of this instruction writes its template too, so one saved at this moment
     # and this can't both go by the day as it was.
-    its_template = {**scope, "id": row.get("template_id")}
-    template = await (
-        db.task_templates.find_one(its_template, session=session) if look else
-        db.task_templates.find_one_and_update(its_template, {"$set": {"updated_at": now}}, session=session))
+    template = await db.task_templates.find_one_and_update(
+        {**scope, "id": row.get("template_id")}, {"$set": {"updated_at": now}}, session=session)
     versions = {v["id"]: v for v in await db.care_instruction_versions.find(scope, session=session).to_list(None)}
     mine = versions.get(row.get("instruction_version_id"))
     if not template or not mine:
-        return None
+        return
     selection = await db.care_instruction_selections.find_one(scope, session=session) or {}
     intervals = selection.get("intervals") or []
 
@@ -493,8 +511,6 @@ async def _settle_day_of(db, scope: Dict[str, Any], row: Mapping[str, Any], at: 
     for feeding in here:
         status = recorded_status(feeding, [c for c in records if c["task_id"] == feeding["id"]])
         if status != feeding["status"]:   # written, so that the next change and every list go by it too
-            if look:
-                return True
             feeding["status"] = status
             await db.tasks.update_one({"_id": feeding["_id"]}, {"$set": {"status": status, "updated_at": now}},
                                       session=session)
@@ -529,17 +545,12 @@ async def _settle_day_of(db, scope: Dict[str, Any], row: Mapping[str, Any], at: 
         if r["_id"] in waited else r for r in read], saves, waited, first=first, live=live, versions=set(versions),
         on_day=on_day)
     given, steps = decide(rows, own, there)
-    done: Dict[str, str] = {}
     if first and not given:   # while one off the plan stands as given, the day waits on
         # Written also where that leaves a feeding as it is: a person may move it now, and no change has a second say in
         # it. One that a record of its own still keeps from a change waits on for that change.
-        done = dict.fromkeys([day.isoformat(), *(r["id"] for r in rows if r["_id"] in {*passed, *waited}
-                                                 and r["_id"] not in live)], saves[-1]["saved"])
-    if look:
-        return bool(steps) or not done.items() <= put_right.items()
-    if done:
+        done = [day.isoformat(), *(r["id"] for r in rows if r["_id"] in {*passed, *waited} and r["_id"] not in live)]
         await db.task_templates.update_one({**scope, "id": template["id"]}, {"$set": {
-            PUT_RIGHT: {**put_right, **done}}}, session=session)
+            PUT_RIGHT: {**put_right, **dict.fromkeys(done, saves[-1]["saved"])}}}, session=session)
     horse_id = template["feed_horse_id"]
     for how, moved, then in steps:
         if how == "create":

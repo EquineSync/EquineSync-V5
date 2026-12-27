@@ -1138,15 +1138,11 @@ def test_a_correction_applied_twice_at_once_puts_it_back_on_the_plan(client, mor
 
 
 def test_withdrawing_what_nobody_recorded_is_not_said_to_have_gone_through(client, morning, monkeypatch):
-    async def stops(*args):
-        raise RuntimeError("the server stopped here")
-    with monkeypatch.context() as patched:
-        patched.setattr(fed, "_settle_once", stops)
-        with pytest.raises(RuntimeError):
-            morning.record(client, morning.seven)
+    _day_not_put_right(monkeypatch, lambda: morning.record(client, morning.seven))
     assert morning.stands() == [GIVEN, TO_DO]
     morning.withdraw(client, morning.eight, expect=404)
-    assert morning.stands() == [GIVEN, FED]   # the day is put right all the same
+    assert morning.stands() == [GIVEN, TO_DO]   # and does nothing: it is 7:00 that stopped
+    assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.stands() == [GIVEN, FED]
 
 
 def test_one_moved_past_the_end_of_its_instruction_stays_off_once_its_record_is_withdrawn(client, morning):
@@ -2056,6 +2052,42 @@ def test_a_day_whose_records_were_written_whole_is_not_unfinished(client, mornin
     assert _unfinished(client, morning) is False
 
 
+def _put(client, morning, task_id, when):
+    """A person moves it, and confirms that another feeding is near."""
+    got = client.patch(f"/api/tasks/{task_id}", headers=morning.headers,
+                       json={"scheduled_at": when, "allow_schedule_conflict": True})
+    assert got.status_code == 200, got.text
+
+
+@pytest.mark.parametrize("since", ["nothing", "it_is_sent_again", "nobody_gives_it"])
+def test_a_feeding_that_a_person_puts_back_on_a_day_already_given_stays_work(client, morning, since):
+    """The 27th's 8:00 is moved to the 26th, the 27th's 7:00 is given from the old page, and 8:00 is put back on the 27th,
+    at 2:30. Nothing stopped: it is not taken off by a sweep, or when that record is sent again, and holds no change."""
+    old, theirs = morning.at(seven(27))["id"], morning.at(eight(27))["id"]
+    _put(client, morning, theirs, "2026-12-26T16:30:00+00:00")
+    morning.record(client, old)
+    _put(client, morning, theirs, "2026-12-27T20:30:00+00:00")
+    assert _unfinished(client, morning) is False
+    if since == "it_is_sent_again":
+        assert morning.record(client, old)["deduped"] is True
+    missed = _swept(client, "2026-12-28T12:00:00.000000Z" if since == "nobody_gives_it" else BEFORE_IT_CLOSED)
+    now = morning.task(theirs)
+    assert (now["status"], now.get("cancel_reason")) == ("scheduled", None)
+    assert (theirs in missed) is (since == "nobody_gives_it")
+
+
+def test_a_feeding_that_a_person_moved_here_stays_work_after_a_change_gave_it_its_hay(client, morning):
+    """The 25th's is on the 26th at 8:00 when the 26th's 7:00 is given from the old page. It stays, as a person put it
+    there. So it does once a change has given it the new hay: the record of 7:00 was dealt with before that."""
+    moved = morning.at(seven(25))["id"]
+    _moved(morning, moved, "2026-12-26T14:00:00+00:00")
+    morning.record(client, morning.seven)
+    morning.change_again(minutes=8, local_time="08:00", hay_type="Clover", hay_lbs=3.5)
+    assert (morning.task(moved)["status"], morning.task(moved)["payload"]["hay_type"]) == ("scheduled", "Clover")
+    assert _unfinished(client, morning) is False
+    assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.task(moved)["status"] == "scheduled"
+
+
 def test_a_change_finishes_what_stopped_of_its_own_instruction_only(client, morning, monkeypatch):
     _withdrawal_stopped(client, morning, monkeypatch, "before_its_day")
 
@@ -2071,14 +2103,14 @@ def test_one_barn_that_cannot_be_read_stops_no_other(client, morning, monkeypatc
     """Whichever is read first. The sweep still says that it failed."""
     eight_ = morning.db.tasks.find_one({"id": morning.eight})
     morning.db.tasks.insert_one({**eight_, "_id": "elsewhere", "id": "elsewhere", "barn_id": "another-barn"})
-    read, barns = fed._may_have_stopped, []
+    read, barns = fed._stopped, []
 
-    async def reads(db, tenant_id, barn_id, feedings):
-        barns.append(barn_id)
+    async def reads(db, here, feedings):
+        barns.append(here["barn_id"])
         if len(barns) == 1:
             raise RuntimeError("it could not be read")
-        return await read(db, tenant_id, barn_id, feedings)
-    monkeypatch.setattr(fed, "_may_have_stopped", reads)
+        return await read(db, here, feedings)
+    monkeypatch.setattr(fed, "_stopped", reads)
     with pytest.raises(RuntimeError):
         _swept(client, BEFORE_IT_CLOSED)
     assert sorted(barns) == sorted([BARN, "another-barn"])
@@ -2129,13 +2161,41 @@ def test_a_person_sweeping_their_own_barn_finishes_nothing_in_another(client, mo
     assert _swept(client, BEFORE_IT_CLOSED, barn_id=BARN) == [] and morning.stands()[1] == TO_DO
 
 
-@pytest.mark.parametrize("now, finished", [("2026-12-25T12:00:00.000000Z", True), ("2027-01-01T12:00:00.000000Z", True),
-                                           ("2027-01-03T12:00:00.000000Z", False)],
-                         ids=["the_day_before", "within_the_week", "after_it"])
-def test_the_sweep_looks_a_week_back_and_at_what_can_be_recorded_ahead(client, morning, monkeypatch, now, finished):
+@pytest.mark.parametrize("now, finished", [
+    ("2026-12-24T13:00:00.000000Z", False), ("2026-12-24T13:00:00.000001Z", True),    # two days before the 7:00
+    ("2027-01-02T13:00:00.000000Z", True), ("2027-01-02T13:00:00.000001Z", False)],   # a week after it
+    ids=["further_ahead", "two_days_ahead", "a_week_ago", "longer_ago"])
+def test_the_sweep_looks_a_week_back_and_two_days_ahead(client, morning, monkeypatch, now, finished):
     _withdrawal_stopped(client, morning, monkeypatch, "before_its_day")
     _swept(client, now)
     assert morning.stands()[1] == (TO_DO if finished else FED) and len(morning.voided()) == finished
+
+
+def test_a_change_looks_at_every_day_ahead(client, morning, monkeypatch):
+    """The 30th's 7:00 is recorded on the 26th by mistake, and the server stops as that is withdrawn. No sweep looks that
+    far ahead yet; a change of its instruction finds it, and finishes it."""
+    far, its_own = morning.at(seven(30))["id"], morning.at(eight(30))["id"]
+    morning.record(client, far)
+    _day_not_put_right(monkeypatch, lambda: morning.withdraw(client, far))
+    _swept(client, BEFORE_IT_CLOSED)
+    assert morning.task(its_own)["status"] == "cancelled" and _unfinished(client, morning) is True
+
+    async def finish():
+        from core.db import db as app_db
+        return await fed.finish_stopped(app_db, tenant_id="default", now=BEFORE_SEVEN, barn_id=BARN,
+                                        binding_id=morning.db.task_templates.find_one({})[w1.MARKER])
+    assert client.portal.call(finish) == [] and morning.task(its_own)["status"] == "scheduled"
+    assert _unfinished(client, morning) is False
+
+
+def test_nothing_is_looked_for_where_no_hay_instruction_was_ever_saved(client, morning, monkeypatch):
+    """The index that read needs comes with the switch, and tasks is a barn's largest collection."""
+    _withdrawal_stopped(client, morning, monkeypatch, "before_its_day")
+    kept = list(morning.db.care_instruction_selections.find({}))
+    morning.db.care_instruction_selections.delete_many({})
+    assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.stands()[1] == FED
+    morning.db.care_instruction_selections.insert_many(kept)
+    assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.stands()[1] == TO_DO
 
 
 @pytest.mark.parametrize("given_again", ["by_the_same", "by_another"])
@@ -2177,9 +2237,11 @@ def test_a_feeding_that_cannot_be_put_right_stops_no_other_tasks_miss(client, mo
              "status": "scheduled", "scheduled_at": "2026-12-26T14:30:00+00:00", "window_end": eight(DAY),
              "missed_at": None, "linked_horse_ids": [HORSE]}
     morning.db.tasks.insert_one(dict(other, _id="plain"))
+    _day_not_put_right(monkeypatch, lambda: morning.record(client, morning.seven))
+    assert morning.stands() == [GIVEN, TO_DO]
     _day_not_put_right(monkeypatch, lambda: _swept(client, AFTER_EIGHT))
     assert [m["task_id"] for m in morning.db.care_misses.find({})] == ["plain"]
-    assert sorted(_swept(client, AFTER_EIGHT)) == sorted(["plain", morning.eight])   # and the next sweep has the rest
+    assert _swept(client, AFTER_EIGHT) == ["plain"] and morning.stands() == [GIVEN, FED]   # and then the day is put right
 
 
 def test_one_already_open_when_the_change_was_saved_stays_as_it_was(client, morning):
