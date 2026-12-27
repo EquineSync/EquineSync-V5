@@ -851,3 +851,18 @@ class UnavailableSourceReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['command']['state'],'pending')
         self.assertEqual(sum(r['request_id']==body.request_id for r in collection.rows),1)
         self.assertFalse(self.owner_calls); self.assertFalse(self.db[a.CLAIMS].rows)
+
+
+def test_the_model_is_told_it_decides_no_settlement_and_no_action_against_a_person():
+    # FF-38-R008. Read from the request a preparation really sends, not from the source.
+    async def sent():
+        case = BridgeTests()
+        await case.asyncSetUp()
+        try:
+            await case.prepared()
+        finally:
+            await case.asyncTearDown()
+        return case.generations
+
+    (request,) = asyncio.run(sent())
+    assert 'Never decide billability, rates, payment, debt, settlement, or any action against a person.' in request['prompt']
