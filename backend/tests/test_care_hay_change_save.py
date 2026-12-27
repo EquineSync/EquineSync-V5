@@ -20,7 +20,7 @@ from core import care_instruction_reviews as reviews
 from core import care_instruction_versions as w1
 from core import care_w1_activation as activation
 from core import editor_commands as commands
-from core import feed_schedule, turnout_approvals
+from core import care_lifecycle, feed_schedule, in_app_notices, turnout_approvals
 from core.care_task_outcomes import PROGRESS_FIELD
 from tests.test_care_hay_change import _relisted
 from tests.test_care_w1_activation import (  # noqa: F401  (the fixture opens the writer and restores the registries)
@@ -263,6 +263,65 @@ def test_a_review_that_stopped_on_the_way_is_finished_at_the_next_read_and_the_s
         told = await db.notifications.find({"category": reviews.NOTICE_CATEGORY}).to_list(20)
         assert sorted((n["user_id"], n["event_type"].split(".")[1]) for n in told) == [
             ("groom", "review_needed"), ("manager", "urgent_change")]
+    _run(scenario)
+
+
+@pytest.mark.parametrize("finishes", ["the_next_read", "the_sweep"])
+@pytest.mark.parametrize("untold", ["groom", "manager"])
+def test_someone_whose_review_notice_was_not_written_is_told_at_the_next_try(
+        _require_mongo, monkeypatch, untold, finishes):
+    """The change is recorded and the groom's review open. Only one person's notice was lost, and nobody is told twice."""
+    async def scenario(db, call):
+        await db.users.insert_one({"id": "manager", "role": "barn_manager", "barn_id": BARN, "account_status": "active"})
+        _reviews(monkeypatch, on=False)
+        await _started(db, call)
+        await _given_to_the_groom(db)
+        _reviews(monkeypatch)
+        write = in_app_notices.insert_one
+
+        async def loses_one(db_, row, *args, **more):
+            if row["user_id"] == untold and row.get("category") == reviews.NOTICE_CATEGORY:
+                raise RuntimeError("the notice could not be written")
+            return await write(db_, row, *args, **more)
+
+        async def told():
+            return sorted([n["user_id"] for n in await db.notifications.find(
+                {"category": reviews.NOTICE_CATEGORY}).to_list(20)])
+        with monkeypatch.context() as patched:
+            patched.setattr(in_app_notices, "insert_one", loses_one)
+            saved = await _send(call, LEAD, (await _shown(call))["command"], "change-0001", urgent=True)
+        assert saved.json()["state"] == "completed", saved.text
+        assert await _asked(db) == ([("hay_instruction", True, "Losing weight")], [["groom"]])
+        assert await told() == [w for w in ("groom", "manager") if w != untold]
+        assert await db.care_hay_owner_notices.count_documents({"review": "owed"}) == 1
+        for _ in range(2):
+            if finishes == "the_sweep":
+                await care_lifecycle.sweep_missed_care(db, tenant_id="default")
+            else:
+                await _meal(call)
+            assert await told() == ["groom", "manager"]
+            assert await db.care_hay_owner_notices.count_documents({"review": "owed"}) == 0
+    _run(scenario)
+
+
+def test_two_saves_are_asked_about_in_the_order_they_were_made(_require_mongo, monkeypatch):
+    """The first one's review was not recorded at all. Asked about last, it would be the horse's current version."""
+    async def scenario(db, call):
+        _reviews(monkeypatch, on=False)
+        await _started(db, call)
+        await _given_to_the_groom(db)
+        _reviews(monkeypatch)
+
+        async def stopped(*args, **more):
+            raise RuntimeError("the server stopped here")
+        with monkeypatch.context() as patched:
+            patched.setattr(reviews, "record_change", stopped)
+            await _send(call, LEAD, (await _shown(call))["command"], "change-0001")
+        with monkeypatch.context() as patched:   # and the screen is not read in between
+            patched.setattr(notices, "settle_for_horse", lambda *a, **k: asyncio.sleep(0))
+            again = (await _shown(call, hay_lbs="4"))["command"]
+        await _send(call, LEAD, again, "change-0002", reason="Gaining again")
+        assert [why for _, _, why in (await _asked(db))[0]] == ["Losing weight", "Gaining again"]
     _run(scenario)
 
 
@@ -618,4 +677,8 @@ def test_the_lookups_have_their_indexes(_require_mongo):
         assert found and not found.get("unique")   # two saves of one meal are for the reader to tell apart, never refused here
         found = (await db.care_assignment_proofs.index_information()).get("care_w1_instruction_proofs_lookup")
         assert found and found["key"] == [("barn_id", 1), (w1.MARKER, 1)] and not found.get("unique")
+        found = (await db.task_events.index_information()).get("care_w1_task_events_lookup")
+        assert found and found["key"] == [("task_id", 1), ("event_type", 1)] and not found.get("unique")
+        found = (await db.care_hay_owner_notices.index_information()).get("care_w1_reviews_owed_lookup")
+        assert found and found["partialFilterExpression"] == {"review": "owed"} and not found.get("unique")
     _run(scenario)

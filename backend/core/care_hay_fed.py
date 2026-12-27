@@ -236,54 +236,77 @@ async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) ->
 
 
 async def finish_stopped(db, *, tenant_id: str, now: datetime, barn_id: Optional[str] = None) -> List[Exception]:
-    """Finish what stopped on the way (G-142), as sending it again would, so that the day's own feeding is work again.
-    The missed-care sweep calls this before it looks for what is owed: one brought back late may be missed by then. It
-    goes by what is stored for the hay feedings due in the last ``STOPPED_FOR`` and the next two days, since one can be
-    recorded ahead:
-
-    * a withdrawn record says who withdrew it and why, and has no event until that is finished;
-    * the event that stood a feeding down names the one that was given, and none of that one's records says so now: it
-      was withdrawn, or corrected. (Where the horse had its hay from yet another, the day stays as it is.)
+    """Put right every day left as it was by a record, a withdrawal or a correction that stopped on the way (G-142), and
+    write the event of such a withdrawal. The missed-care sweep calls this before it looks for what is owed: a feeding
+    brought back late may be missed by then. It goes over the hay feedings due in the last ``STOPPED_FOR`` and the next
+    two days, since one can be recorded ahead. What a record or a correction writes last, its own event among it, waits for
+    that request to be sent again.
 
     Returns what failed: left for the next sweep, and it stops no other."""
+    from task_engine import TaskEngine
+
+    barns: Dict[str, Dict[str, Any]] = {}
+    for feeding in await db.tasks.find({
+            "tenant_id": tenant_id, w1.MARKER: {"$type": "string"},   # as its index has it (care_w1_activation)
+            "scheduled_at": {"$gte": w1.stamp(now - STOPPED_FOR), "$lt": w1.stamp(now + timedelta(days=2))},
+            **({"barn_id": barn_id} if barn_id is not None else {})}, {"_id": 0, "payload": 0}).to_list(None):
+        barns.setdefault(feeding["barn_id"], {})[feeding["id"]] = feeding
+    failures: List[Exception] = []
+    for barn, feedings in barns.items():
+        try:
+            stopped = await _may_have_stopped(db, tenant_id, barn, feedings)
+        except Exception as error:
+            _log.exception("care_hay_fed: what stopped in barn %s was not read", barn)
+            failures.append(error)
+            continue
+        for task_id, person in stopped.items():
+            feeding = feedings[task_id]
+            try:
+                # Only a withdrawal without its event is sure. Any other day is read first, so none is written again.
+                if person or await _settle_once(db, _scope(feeding), task_id, None, None, True):
+                    await settle(TaskEngine(db), feeding, actor_id=person)
+            except Exception as error:   # logged where it failed
+                failures.append(error)
+    return failures
+
+
+async def _may_have_stopped(db, tenant_id: str, barn_id: str, feedings: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """The feedings of one barn whose day may not be right, by what is stored of them, each with who withdrew its record
+    when that withdrawal has no event, which is the last thing it writes. The others are those
+
+    * whose status is not what their records say;
+    * recorded as given though a change had taken them off the plan: another may still be on it;
+    * stood down for one that no longer counts as given."""
     from core import care_task_outcomes as outcomes
     from task_engine import TaskEngine
 
-    feedings = {f["id"]: f for f in await db.tasks.find({
-        "tenant_id": tenant_id, w1.MARKER: {"$exists": True},
-        "scheduled_at": {"$gte": w1.stamp(now - STOPPED_FOR), "$lt": w1.stamp(now + timedelta(days=2))},
-        **({"barn_id": barn_id} if barn_id is not None else {})},
-        {"_id": 0, "id": 1, "barn_id": 1, "status": 1, "cancel_reason": 1, w1.MARKER: 1}).to_list(None)}
-    if not feedings:
-        return []
-    down = [i for i, f in feedings.items()
-            if f.get("cancel_reason") == change.FED_REASON and f["status"] == "cancelled"]
+    here = {"tenant_id": tenant_id, "barn_id": barn_id}
+    down = [i for i, f in feedings.items() if f["status"] == "cancelled" and f.get("cancel_reason") == change.FED_REASON]
     given = {e["task_id"]: e["payload_snapshot"]["given_task_id"] for e in await db.task_events.find(
-        {"tenant_id": tenant_id, "event_type": change.EVENT_TYPE, "task_id": {"$in": down},
-         "payload_snapshot.status": "cancelled"}, {"_id": 0, "task_id": 1, "occurred_at": 1, "payload_snapshot": 1}
+        {**here, "event_type": change.EVENT_TYPE, "task_id": {"$in": down}, "payload_snapshot.status": "cancelled"},
+        {"_id": 0, "task_id": 1, "occurred_at": 1, "payload_snapshot": 1}
     ).sort("occurred_at", 1).to_list(None)} if down else {}   # the last that stood it down
-    records = await db.task_completions.find(
-        {"tenant_id": tenant_id, "task_id": {"$in": sorted({*feedings, *given.values()} - {None})}},
-        {"_id": 0, "id": 1, "task_id": 1, "voided": 1, "voided_by_user_id": 1, "outcome": 1, outcomes.PROGRESS_FIELD: 1}
-    ).to_list(None)
+    records: Dict[str, List[Dict[str, Any]]] = {}
+    for record in await db.task_completions.find(
+            {**here, "task_id": {"$in": sorted({*feedings, *given.values()} - {None})}},
+            {"_id": 0, "id": 1, "task_id": 1, "voided": 1, "voided_by_user_id": 1, "outcome": 1,
+             outcomes.PROGRESS_FIELD: 1}).to_list(None):
+        records.setdefault(record["task_id"], []).append(record)
+    live = {i: [r for r in rows if not r.get("voided")] for i, rows in records.items()}
+    fed = {i for i, rows in live.items() if any(
+        not r.get(outcomes.PROGRESS_FIELD) and TaskEngine._outcome_to_status(r.get("outcome")) == "completed"
+        for r in rows)}
+    found: Dict[str, Optional[str]] = {i: None for i, f in feedings.items() if (
+        i in fed and f.get("cancel_reason") in change.OURS or i in given and given[i] not in fed
+        or recorded_status(f, live.get(i, [])) != f["status"])}
     # One kept as a double was voided by nobody, and has no event (settle).
-    withdrawn = {r["id"]: r for r in records if r.get("voided_by_user_id") and r["task_id"] in feedings}
+    withdrawn = {r["id"]: r for i in feedings for r in records.get(i, ()) if r.get("voided_by_user_id")}
     told = {e["payload_snapshot"]["voided_completion_id"] for e in await db.task_events.find(
-        {"tenant_id": tenant_id, "event_type": "task.voided",
-         "task_id": {"$in": sorted({r["task_id"] for r in withdrawn.values()})},
+        {**here, "event_type": "task.voided", "task_id": {"$in": sorted({r["task_id"] for r in withdrawn.values()})},
          "payload_snapshot.voided_completion_id": {"$in": sorted(withdrawn)}},
         {"_id": 0, "payload_snapshot.voided_completion_id": 1}).to_list(None)} if withdrawn else set()
-    stopped = {r["task_id"]: r["voided_by_user_id"] for i, r in withdrawn.items() if i not in told}
-    fed = {r["task_id"] for r in records if not r.get("voided") and not r.get(outcomes.PROGRESS_FIELD)
-           and TaskEngine._outcome_to_status(r.get("outcome")) == "completed"}
-    stopped.update({i: None for i, by in given.items() if by not in fed and by not in stopped})
-    failures: List[Exception] = []
-    for task_id, person in stopped.items():
-        try:
-            await settle(TaskEngine(db), feedings[task_id], actor_id=person)
-        except Exception as error:   # logged where it failed
-            failures.append(error)
-    return failures
+    found.update({r["task_id"]: r["voided_by_user_id"] for i, r in withdrawn.items() if i not in told})
+    return found
 
 
 async def _tell_withdrawn(engine, feeding: Mapping[str, Any], record: Mapping[str, Any]) -> None:
@@ -298,7 +321,9 @@ async def _tell_withdrawn(engine, feeding: Mapping[str, Any], record: Mapping[st
         pass   # the other one has written it
 
 
-async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Optional[str], session) -> None:
+async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Optional[str], session,
+                       look: bool = False) -> Optional[bool]:
+    """Put right the day that feeding is on. ``look``: write nothing, and say whether there is anything to write."""
     from core import care_task_outcomes as outcomes
     from task_engine import TaskEngine
 
@@ -306,12 +331,13 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
     row = await db.tasks.find_one({**scope, "id": task_id}, session=session) or {}
     # Written, not only read: every change of this instruction writes its template too, so one saved at this moment
     # and this can't both go by the day as it was.
-    template = await db.task_templates.find_one_and_update(
-        {**scope, "id": row.get("template_id")}, {"$set": {"updated_at": now}}, session=session)
+    its_template = {**scope, "id": row.get("template_id")}
+    template = await (db.task_templates.find_one(its_template) if look else db.task_templates.find_one_and_update(
+        its_template, {"$set": {"updated_at": now}}, session=session))
     versions = {v["id"]: v for v in await db.care_instruction_versions.find(scope, session=session).to_list(None)}
     mine = versions.get(row.get("instruction_version_id"))
     if not template or not mine:
-        return
+        return None
     selection = await db.care_instruction_selections.find_one(scope, session=session) or {}
     intervals = selection.get("intervals") or []
 
@@ -334,6 +360,8 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
     for feeding in rows:
         status = recorded_status(feeding, [c for c in records if c["task_id"] == feeding["id"]])
         if status != feeding["status"]:   # written, so that the next change and every list go by it too
+            if look:
+                return True
             feeding["status"] = status
             await db.tasks.update_one({"_id": feeding["_id"]}, {"$set": {"status": status, "updated_at": now}},
                                       session=session)
@@ -381,6 +409,8 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
     its = [*(r for r in read if r["_id"] == planned), *filter(change.off_the_plan, there)]
     given, steps = decide(rows, set(dues), planned, its[0] if its else None, old=old,
                           over=frozenset(r["_id"] for r in rows if not in_force(r)), taken=bool(there))
+    if look:
+        return bool(steps)
     horse_id = template["feed_horse_id"]
     for how, moved in steps:
         by = name if how in {"create", "replace"} and name else in_force(moved) or name

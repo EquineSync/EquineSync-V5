@@ -11,7 +11,8 @@ instruction is in force whether or not it is written.
 
 The staff's review rides on the same row (``review``: "owed", "written", or "not_asked" when it asks nobody) and is
 finished apart from the notice: one that fails neither holds the other back nor repeats it. It goes first, since an
-urgent change keeps its workers from recording a feeding as done only once it is recorded.
+urgent change keeps its workers from recording a feeding as done only once it is recorded; and the missed-care sweep
+tries it again too (``ask_again``).
 """
 from __future__ import annotations
 
@@ -130,13 +131,17 @@ def _words(row, horse, version, before) -> tuple:
     return title, f"{who(most)} {now(_short(hay, max(room, 1)))}"[:200]
 
 
-async def _ask_staff(db, row: Mapping[str, Any], horse: Optional[Mapping[str, Any]], version) -> str:
+async def _ask_staff(db, row: Mapping[str, Any], horse: Optional[Mapping[str, Any]]) -> str:
     """Ask the horse's staff to review this save, once, and keep that it was done. Nobody is asked while reviews are
-    off, nor later about what was saved then; nor about a horse that has left this barn since, back again or not. A
+    off, nor later about a save this found then; nor about a horse that has left this barn since, back again or not. A
     failure leaves it owed and is logged, never raised: the save stands, and its notice is still to write."""
     from core import care_instruction_reviews as reviews
 
     try:
+        ids = [row.get("version_id"), row.get("before_version_id")]   # an end saves no version
+        found = {v["id"]: v for v in await db.care_instruction_versions.find(
+            {"id": {"$in": [i for i in ids if i]}, "barn_id": row["barn_id"]}, {"_id": 0}).to_list(None)}
+        version = next((found[i] for i in ids if i in found), None)
         gone = not horse or bool(horse.get("moved_at")) and w1.utc(horse["moved_at"]) > w1.utc(row["created_at"])
         asks = reviews.enabled() and not gone
         if asks:
@@ -154,6 +159,25 @@ async def _ask_staff(db, row: Mapping[str, Any], horse: Optional[Mapping[str, An
         return "owed"
 
 
+async def _ask_in_order(db, row: Mapping[str, Any], horse: Optional[Mapping[str, Any]]) -> str:
+    """Ask about this horse's earlier saves whose review is still owed, then about this one, and say how this one's
+    stands: what staff are asked about last is the horse's current version."""
+    owed = await db[OWED].find({"barn_id": row["barn_id"], "horse_id": row["horse_id"], "review": "owed",
+                                "created_at": {"$lt": row["created_at"]}}).sort("created_at", 1).to_list(None)
+    for earlier in owed:
+        await _ask_staff(db, earlier, horse)
+    return await _ask_staff(db, row, horse)
+
+
+async def ask_again(db, *, barn_id: Optional[str] = None) -> None:
+    """Ask the staff about each save whose review is still owed, the earliest first. Until then an urgent one keeps
+    nobody from recording a feeding as done, so the missed-care sweep does this too, and not only the next read."""
+    query = {"review": "owed", **({"barn_id": barn_id} if barn_id is not None else {})}
+    for row in await db[OWED].find(query).sort("created_at", 1).to_list(None):
+        horse = await db.horses.find_one({"id": row["horse_id"], "barn_id": row["barn_id"]}, {"_id": 0})
+        await _ask_staff(db, row, horse)
+
+
 async def settle(db, *, barn_id: str, receipt_id: str) -> Optional[Dict[str, Any]]:
     """Do what this save still owes. Returns the owed row as it now stands, or None when there is none."""
     row = await db[OWED].find_one({"_id": receipt_id, "barn_id": barn_id})
@@ -164,7 +188,7 @@ async def settle(db, *, barn_id: str, receipt_id: str) -> Optional[Dict[str, Any
                        else None for i in ids]
     horse = await db.horses.find_one({"id": row["horse_id"], "barn_id": barn_id}, {"_id": 0})
     if row.get("review") == "owed":
-        row["review"] = await _ask_staff(db, row, horse, version or before)
+        row["review"] = await _ask_in_order(db, row, horse)
     if row.get("state") == "written":
         return row
     if any(i and not found for i, found in zip(ids, (version, before))) or not (version or before):

@@ -362,6 +362,33 @@ def test_the_earlier_save_is_asked_about_first(monkeypatch):
     assert [a["source_id"] for a in asked] == [SAVE, "receipt-2"]
 
 
+def test_an_earlier_saves_owed_review_goes_before_a_new_saves_own(monkeypatch):
+    """The new save is settled by itself, and nobody has opened the horse's instructions in between."""
+    db, _ = _setup(monkeypatch)
+    _asks(monkeypatch, fails=True)
+    _owe(db)
+    first = db[notices.OWED].rows[0]
+    db[notices.OWED].rows.insert(0, {**first, "_id": "receipt-2", "id": "receipt-2", "created_at": _at(days=-8)})
+    asked = _asks(monkeypatch)
+    row = asyncio.run(notices.settle(db, barn_id=BARN, receipt_id="receipt-2"))
+    assert [a["source_id"] for a in asked] == [SAVE, "receipt-2"] and row["review"] == "written"
+    assert {r["review"] for r in db[notices.OWED].rows} == {"written"}
+
+
+@pytest.mark.parametrize("barn, finished", [(None, True), (BARN, True), ("other-barn", False)],
+                         ids=["every_barn", "this_barn", "another_barn"])
+def test_the_sweep_asks_about_each_save_whose_review_is_still_owed(monkeypatch, barn, finished):
+    """Nobody opened the horse's instructions, and the sender never checked."""
+    db, sent = _setup(monkeypatch)
+    _asks(monkeypatch, fails=True)
+    _owe(db, urgent=True, reason="Colic")
+    asked = _asks(monkeypatch)
+    for _ in range(2):
+        asyncio.run(notices.ask_again(db, barn_id=barn))
+        assert [a["source_id"] for a in asked] == ([SAVE] if finished else [])
+    assert _review(db) == ("written" if finished else "owed") and len(sent) == 1
+
+
 @pytest.mark.parametrize("state", ["owed", "written"])
 def test_how_many_were_told_and_never_whether_they_read_it(monkeypatch, state):
     db, _ = _setup(monkeypatch)

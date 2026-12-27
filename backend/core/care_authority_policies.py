@@ -176,7 +176,8 @@ def _record_in_scope(collection, row, *, action, actor_id, barn_id, horse_id, me
     if kind == "notice":
         return (row.get("horse_id") == horse_id and row.get("actor_id") == actor_id and row.get("state") == "owed"
                 and not row.get("told") and row.get("id") == row["_id"] and row.get("review") == "owed"
-                and type(row.get("urgent")) is bool and (action == CHANGE or not row["urgent"]))
+                and type(row.get("urgent")) is bool
+                and (action == CHANGE or not row["urgent"] and row.get("reason") is None))   # a new one gives neither
     return (row.get("action") in _AUDIT_ACTIONS[action] and row.get("resource_type") == "horse"
             and row.get("resource_id") == horse_id and row.get("actor_user_id") == actor_id)
 

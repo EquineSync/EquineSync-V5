@@ -296,10 +296,10 @@ def test_the_owner_notice_a_save_owes_is_staged_with_it(registries):
 @pytest.mark.parametrize("notice", [{"horse_id": "horse-2"}, {"barn_id": OTHER}, {"actor_id": "someone"},
                                     {"state": "written"}, {"told": ["owner-1"]}, {"_id": "another", "id": "another"},
                                     {"version_id": "ver-other"}, {"review": "written"}, {"urgent": True},
-                                    {"urgent": None}],
+                                    {"urgent": None}, {"reason": "Losing weight"}],
                          ids=["other_horse", "other_barn", "other_actor", "already_written", "already_told",
                               "another_saves_receipt", "a_version_this_save_does_not_stage", "already_reviewed",
-                              "a_new_one_marked_urgent", "no_mark_at_all"])
+                              "a_new_one_marked_urgent", "no_mark_at_all", "a_new_one_with_a_reason"])
 def test_an_owner_notice_that_is_not_this_saves_is_refused(registries, notice):
     async def body(w):
         operation = _operation("lead", "r1")

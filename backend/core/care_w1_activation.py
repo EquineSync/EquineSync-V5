@@ -100,6 +100,11 @@ LOOKUPS: Tuple[Tuple[str, Tuple[Tuple[str, int], ...], Dict[str, Any]], ...] = (
      {"name": "care_w1_meal_receipt_lookup"}),
     # Every save of one instruction (care_hay_fed, care_hay_view).
     ("care_assignment_proofs", (("barn_id", 1), (w1.MARKER, 1)), {"name": "care_w1_instruction_proofs_lookup"}),
+    # What the changes said of a day's feedings, and the events of withdrawals (care_hay_fed).
+    ("task_events", (("task_id", 1), ("event_type", 1)), {"name": "care_w1_task_events_lookup"}),
+    # The saves staff are still to be asked about (care_hay_notices.ask_again).
+    ("care_hay_owner_notices", (("created_at", 1),),
+     {"name": "care_w1_reviews_owed_lookup", "partialFilterExpression": {"review": "owed"}}),
 )
 
 # Reviewed participant evidence that no runtime check can observe. A missing

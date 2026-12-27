@@ -254,14 +254,16 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
     tenant; a person running it now sweeps only their own barn (barn_id). A
     write that fails is left to the next sweep, and the first such failure is
     raised once the rest is done. A withdrawal or a correction of a hay
-    feeding's record that stopped on the way is finished first (G-142), and one
-    that fails is left the same way. A failed claim, its re-check included, is
+    feeding's record that stopped on the way is finished first (G-142), and
+    staff are asked about each hay change whose review is still owed
+    (FF-08-R005). One that fails is left to the next sweep too, and neither
+    stops a miss. A failed claim, its re-check included, is
     counted with the failed claims, and a failed notice write, the writer's
     guardian-routing reads included (C47), with the failed writes. The
     writer's barn-name read fails open: the notice is written without the
     barn's name (core.in_app_notices._named). A failed read of the marks, the
-    misses, the owed tasks or what stopped, or of a batch's horses, members or
-    earlier notices, raises at once."""
+    misses or the owed tasks, or of a batch's horses, members or earlier
+    notices, raises at once."""
     now = now or _now()
     cutoff = _iso(now - timedelta(minutes=grace_minutes))
     query = {"tenant_id": tenant_id, "missed_at": None, "window_end": {"$lt": cutoff}, **_owed()}
@@ -292,8 +294,15 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
             except PyMongoError as error:
                 failures.append(error)
     # G-142: first, so that a feeding this makes work again is owed below if its window has closed.
-    from core import care_hay_fed
-    failures.extend(await care_hay_fed.finish_stopped(db, tenant_id=tenant_id, now=now, barn_id=barn_id))
+    from core import care_hay_fed, care_hay_notices
+    try:
+        failures.extend(await care_hay_fed.finish_stopped(db, tenant_id=tenant_id, now=now, barn_id=barn_id))
+    except Exception as error:   # one read for every barn's hay: it never stops another task's miss
+        failures.append(error)
+    try:   # FF-08-R005: an urgent hay change holds nobody until its review is written
+        await care_hay_notices.ask_again(db, barn_id=barn_id)
+    except Exception as error:
+        failures.append(error)
     rows = await db.tasks.find(query, {"_id": 0}).sort("scheduled_at", 1).to_list(2000)
     claimed: List[Dict[str, Any]] = []
     stamp = _iso(now)

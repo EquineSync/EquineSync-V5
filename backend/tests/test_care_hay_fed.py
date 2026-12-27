@@ -16,6 +16,7 @@ from pymongo.errors import OperationFailure
 import task_engine
 from core import care_hay_change as change
 from core import care_hay_fed as fed
+from core import care_hay_notices as notices
 from core import care_instruction_versions as w1
 from core import care_lifecycle
 from core import care_task_outcomes as outcomes
@@ -96,7 +97,10 @@ def test_it_comes_back_when_nothing_can_be_planned_unless_the_instruction_ended(
     assert _picked([WITHDRAWN, STOOD_DOWN], "nine", taken=True) == {"back": "eight"}
     assert _picked([WITHDRAWN, STOOD_DOWN, row("the-27ths", hour=20)], None) == {}
     assert _picked([WITHDRAWN, STOOD_DOWN, row("nine", "skipped", hour=15)], None) == {}
-    assert _picked([WITHDRAWN, STOOD_DOWN], "nine", elsewhere=row("nine", hour=20)) == {}   # a person moved it away
+    # A person had moved the one planned now to another day; this one was still to do when it was stood down.
+    assert _picked([WITHDRAWN, STOOD_DOWN], "nine", elsewhere=row("nine", hour=20)) == {"back": "eight"}
+    assert _picked([WITHDRAWN, {**STOOD_DOWN, "cancel_reason": change.CANCEL_REASON}], "nine",
+                   elsewhere=row("nine", hour=20)) == {}
     assert _picked([WITHDRAWN, {**STOOD_DOWN, "_id": "the-27ths"}], None) == {}
 
 
@@ -1531,6 +1535,32 @@ def test_the_sweep_finishes_a_correction_that_stopped_too(client, morning, monke
     assert morning.stands()[1] == TO_DO and bool(morning.task(morning.eight).get("missed_at")) == missed
 
 
+@pytest.mark.parametrize("stopped", ["a_record", "a_correction_to_given"])
+def test_the_sweep_takes_off_the_feeding_beside_one_given_when_that_stopped(client, morning, monkeypatch, stopped):
+    """7:00 is given from the old page, or is corrected to given, and the server stops before 8:00 comes off the plan."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    if stopped == "a_record":
+        _day_not_put_right(monkeypatch, lambda: morning.record(client, morning.seven))
+    else:
+        refused = morning.record(client, morning.seven, "refused")["completion"]["id"]
+        _day_not_put_right(monkeypatch, lambda: client.portal.call(
+            _correcting(morning.seven, refused, "done"), *_connection(morning)))
+    assert morning.stands() == [GIVEN, TO_DO]
+    assert _swept(client, BEFORE_IT_CLOSED) == [] and morning.stands() == [GIVEN, FED]
+
+
+@pytest.mark.parametrize("module, step", [(fed, "finish_stopped"), (notices, "ask_again")], ids=["stopped", "reviews"])
+def test_a_failed_read_of_every_barns_hay_stops_no_miss(client, morning, monkeypatch, module, step):
+    """Both go before the rest of the sweep, which still says that it failed."""
+    async def fails(*args, **more):
+        raise RuntimeError("the read failed")
+    with monkeypatch.context() as patched:
+        patched.setattr(module, step, fails)
+        with pytest.raises(RuntimeError):
+            _swept(client, AFTER_EIGHT)
+    assert [m["task_id"] for m in morning.db.care_misses.find({"scheduled_at": {"$gte": "2026-12-26"}})] == [morning.eight]
+
+
 def test_a_feeding_on_the_plan_whose_withdrawal_stopped_is_missed_too(client, morning, monkeypatch):
     """8:00 still reads as given, and the only record that says so is withdrawn."""
     morning.record(client, morning.eight)
@@ -1557,7 +1587,7 @@ def test_the_sweep_looks_a_week_back_and_at_what_can_be_recorded_ahead(client, m
 
 @pytest.mark.parametrize("given_again", ["by_the_same", "by_another"])
 def test_the_sweep_leaves_a_withdrawal_that_was_finished_and_a_record_that_stands(client, morning, monkeypatch, given_again):
-    """Nothing is looked at twice: neither is a day put right again nor its instruction written."""
+    """Nothing is written again: a hay change being saved then would find its instruction written, and be refused."""
     morning.record(client, morning.seven)
     morning.withdraw(client, morning.seven)
     if given_again == "by_another":   # one of the day before, moved to this morning and then replaced too
@@ -1567,12 +1597,12 @@ def test_the_sweep_leaves_a_withdrawal_that_was_finished_and_a_record_that_stand
         morning.record(client, other, key="given-after-all")
     else:
         morning.record(client, morning.seven, key="given-after-all")
-    looked = []
+    _swept(client, BEFORE_IT_CLOSED)   # the day before's is missed
 
-    async def looks(db, scope, task_id, *rest):
-        looked.append(task_id)
-    monkeypatch.setattr(fed, "_settle_once", looks)
-    assert _swept(client, BEFORE_IT_CLOSED) == [] and not {morning.seven, morning.eight} & set(looked)
+    def stored():
+        return [list(morning.db[name].find({}).sort("_id", 1)) for name in ("tasks", "task_templates", "task_events")]
+    before = stored()
+    assert _swept(client, BEFORE_IT_CLOSED) == [] and stored() == before
     assert morning.stands() == [GIVEN if given_again == "by_the_same" else REPLACED, FED]
 
 

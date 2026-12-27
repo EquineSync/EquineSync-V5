@@ -379,12 +379,14 @@ async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime]
 # ---------------- notices: in-app only ----------------
 
 async def _notify(db, *, key: str, event: str, horse: Mapping[str, Any], recipients: Iterable[str], title: str,
-                  summary: str, urgent: bool = False) -> int:
+                  summary: str, urgent: bool = False, missed: Optional[List[str]] = None) -> int:
     """One inbox notice per recipient and key (a retry writes nothing new). Never raises: the change it describes
     already stands, and the need is listed whether or not its notice was delivered. The review page is the
     frontend PR that follows this one; the switch stays off until it lands. ``urgent``: the change is urgent, which
-    the row says for phone notifications (a review notice for an urgent change is a safety push)."""
-    written = 0
+    the row says for phone notifications (a review notice for an urgent change is a safety push). ``missed``: whose
+    notice was not written is added to it, for a caller that tries again."""
+    written, recipients = 0, list(recipients)
+    left = set(recipients)
     try:
         stamp = _now().isoformat()
         from core import phone_notifications   # call time: harnesses stub core modules
@@ -400,13 +402,27 @@ async def _notify(db, *, key: str, event: str, horse: Mapping[str, Any], recipie
                     "link_label": "Review the change", "task_id": None, "subject_horse_ids": [horse["id"]],
                     "occurred_at": stamp, "read_at": None, "created_at": stamp, **flagged})
                 written += 1
+                left.discard(uid)
             except DuplicateKeyError:
+                left.discard(uid)
                 continue
             except Exception:  # noqa: BLE001 - logged; the next recipient is still told
                 _log.exception("Instruction review notice %s for %s to %s failed", event, key, uid)
     except Exception:  # noqa: BLE001 - logged; the need itself stands
         _log.exception("Instruction review notice %s for %s failed", event, key)
+    if missed is not None:
+        missed.extend(sorted(left))
     return written
+
+
+async def _ask(db, horse: Mapping[str, Any], change: Mapping[str, Any], workers: Iterable[str],
+               missed: Optional[List[str]] = None) -> int:
+    """Tell these workers that they have this change to review, each once."""
+    verb = "Urgent: care instructions changed" if change.get("urgent") else "Care instructions changed"
+    return await _notify(db, key=change["id"], event="review_needed", horse=horse, recipients=workers,
+                         title=f"{verb} for {horse.get('name') or 'a horse'}",
+                         summary=f"Review the new version ({_paths_label(change.get('paths') or [])}).",
+                         urgent=bool(change.get("urgent")), missed=missed)
 
 
 def _paths_label(paths: Iterable[str]) -> str:
@@ -666,11 +682,7 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
         await _apply_carry(db, horse, newest["version"])       # an urgent need superseded just now carries on
         told = []                                              # the newer change's own pass tells them
     if told:
-        verb = "Urgent: care instructions changed" if change.get("urgent") else "Care instructions changed"
-        await _notify(db, key=change["id"], event="review_needed", horse=horse, recipients=told,
-                      title=f"{verb} for {horse.get('name') or 'a horse'}",
-                      summary=f"Review the new version ({_paths_label(change.get('paths') or [])}).",
-                      urgent=bool(change.get("urgent")))
+        await _ask(db, horse, change, told)
     return {"opened": opened, "reopened": reopened, "unassigned": closed}
 
 
@@ -714,26 +726,27 @@ async def record_change(db, *, horse: Mapping[str, Any], actor: Mapping[str, Any
             "escalated": escalated, **counts}
 
 
-async def _tell_managers(db, horse: Mapping[str, Any], change: Mapping[str, Any]) -> int:
+async def _tell_managers(db, horse: Mapping[str, Any], change: Mapping[str, Any],
+                         missed: Optional[List[str]] = None) -> int:
     """Tell barn management of an urgent change, each once (_notify), but never whoever made it."""
     from core.barn_scope import BARN_MANAGEMENT_ROLES
     skip = _removed(horse) | {change.get("created_by")}
     managers = [u for u in await _role_holders(db, horse["barn_id"], sorted(BARN_MANAGEMENT_ROLES)) if u not in skip]
     return await _notify(db, key=change["id"], event="urgent_change", horse=horse, recipients=managers,
                          title=f"Urgent care instruction change for {horse.get('name') or 'a horse'}",
-                         summary=f"{_paths_label(change['paths'])}: {(change['reason'] or 'no reason given')[:150]}")
+                         summary=f"{_paths_label(change['paths'])}: {(change['reason'] or 'no reason given')[:150]}",
+                         missed=missed)
 
 
 async def record_once(db, *, horse: Mapping[str, Any], source: str, source_id: str, **change) -> None:
-    """``record_change`` for a source whose index allows one change per ``source_id``, called until it returns: a try
-    that stopped after the change was recorded is finished here, so its needs are open and management knows, each
-    once. The needs are the recorded change's own even when a later one has followed it: an urgent one unread carries
-    into that (``reconcile``)."""
+    """``record_change`` for a source whose index allows one change per ``source_id``, called until it returns: its
+    needs are then open, and each worker with one, and management for an urgent one, has been told once, whichever try
+    got how far. A notice that was not written raises. The needs are the recorded change's own even when a later one
+    has followed it: an urgent one unread carries into that (``reconcile``)."""
     made = {"source": source, "source_id": source_id}
     if not await db[CHANGES].find_one(made, {"_id": 1}):
         try:
             await record_change(db, horse=horse, source=source, source_id=source_id, **change)
-            return
         except DuplicateKeyError:   # another try recorded it meanwhile
             if not await db[CHANGES].find_one(made, {"_id": 1}):
                 raise   # another index refused it, and nothing was recorded
@@ -741,8 +754,14 @@ async def record_once(db, *, horse: Mapping[str, Any], source: str, source_id: s
     if stored:
         await _close_earlier_stay(db, horse, _now().isoformat())
         await reconcile(db, horse, change=stored)
+        needs = await db[REVIEWS].find({**_scope(horse), "change_id": stored["id"], "status": OPEN},
+                                       {"_id": 0, "worker_id": 1}).to_list(None)
+        missed: List[str] = []
+        await _ask(db, horse, stored, [n["worker_id"] for n in needs], missed)
         if stored["urgent"]:
-            await _tell_managers(db, horse, stored)
+            await _tell_managers(db, horse, stored, missed)
+        if missed:
+            raise RuntimeError(f"{len(missed)} notices of instruction change {stored['id']} were not written")
 
 
 async def after_write(db, **kwargs) -> Optional[Dict[str, Any]]:
