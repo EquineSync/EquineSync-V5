@@ -197,8 +197,9 @@ def mark(doc: Dict[str, Any], verdict: Optional[str]) -> None:
 async def after_write(db, row: Dict[str, Any]) -> List[str]:
     """After a held dose is stored: one in-app notice for each person in barn management and each vet holding a grant
     on the horse (C57's held record). The dose stands whatever happens here: nothing is raised, and a retry tells
-    whoever was missed and no one twice. Returns who was told."""
-    if (row.get("giver_hold") or {}).get("state") != OPEN or row.get("giver_check") != HELD:
+    whoever was missed and no one twice. Returns who was told. Nothing while the switch is off: a replay of a dose held
+    while it was on tells no one of a review that now answers 404."""
+    if not enabled() or (row.get("giver_hold") or {}).get("state") != OPEN or row.get("giver_check") != HELD:
         return []
     try:
         return await _tell(db, row)
@@ -244,8 +245,9 @@ async def _tell(db, row: Dict[str, Any]) -> List[str]:
 
 
 async def held_doses(db, scope: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The barn's doses waiting for review, oldest first, each with its horse, medicine and who recorded it."""
-    rows = await db.medication_logs.find({**scope, "giver_hold.state": OPEN}, {"_id": 0}) \
+    """The barn's doses waiting for review, oldest first, each with its horse, medicine and who recorded it. A voided
+    dose holds nothing to review (C59)."""
+    rows = await db.medication_logs.find({**scope, "giver_hold.state": OPEN, "status": {"$ne": "voided"}}, {"_id": 0}) \
         .sort("giver_hold.held_at", 1).to_list(200)
     horses = {h["id"]: h.get("name") for h in await db.horses.find(
         {"id": {"$in": sorted({r.get("horse_id") for r in rows if r.get("horse_id")})}},

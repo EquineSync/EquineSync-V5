@@ -681,6 +681,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Not found")
         return await medication_orders.quick_entry(db, user, horse_id)
 
+    async def _giver_hold_scope(user) -> Dict:
+        """The barn's held doses the reader may see. FD-27: none of a horse whose owner removed them, reached through
+        the dose's horse and, as on the medication log list, its medication."""
+        scope = barn_filter(user)
+        fenced = await fenced_horse_ids(db, user)
+        if fenced:
+            fenced_meds = [m["id"] for m in await db.medications.find(
+                barn_filter(user, {"horse_id": {"$in": fenced}}), {"_id": 0, "id": 1}).to_list(None)]
+            scope = {**scope, "horse_id": {"$nin": fenced}, "medication_id": {"$nin": fenced_meds}}
+        return scope
+
     @router.get("/care/giver-holds")
     async def list_giver_holds(user=Depends(get_current_user)):
         """C56 with C57: doses recorded by someone outside the order's givers, waiting for barn management's review
@@ -688,7 +699,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not medication_givers.enabled():
             raise HTTPException(404, "Not found")
         barn_scope.require_barn_management(user)
-        return {"items": await medication_givers.held_doses(db, barn_filter(user))}
+        return {"items": await medication_givers.held_doses(db, await _giver_hold_scope(user))}
 
     @router.post("/care/giver-holds/{log_id}/review")
     async def review_giver_hold(log_id: str, user=Depends(get_current_user)):
@@ -696,7 +707,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not medication_givers.enabled():
             raise HTTPException(404, "Not found")
         barn_scope.require_barn_management(user)
-        return clean(await medication_givers.review(db, barn_filter(user), log_id, user))
+        return clean(await medication_givers.review(db, await _giver_hold_scope(user), log_id, user))
 
     @router.get("/medication-logs")
     async def list_med_logs(medication_id: Optional[str] = None, user=Depends(get_current_user)):
