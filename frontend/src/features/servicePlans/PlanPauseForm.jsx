@@ -77,7 +77,7 @@ export default function PlanPauseForm({ form, setForm, minDate, canMoveEnd }) {
         <div className="max-w-xs">
           <label htmlFor="pause-end-days" className="block text-sm text-equine-ink mb-1">Days added to the term's end</label>
           <input id="pause-end-days" className={field} inputMode="numeric" value={form.end_days} onChange={set("end_days")} data-testid="pause-end-days" />
-          <p className="text-xs text-equine-inkMuted mt-1">0 keeps the end date as it is. Only a pause inside the term can move it.</p>
+          <p className="text-sm text-equine-inkMuted mt-1">0 keeps the end date as it is. Only a pause inside the term can move it.</p>
         </div>
       )}
       <div>

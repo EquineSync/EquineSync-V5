@@ -75,13 +75,13 @@ export default function PlanTermsFields({ form, setForm, idPrefix, minDate, lock
           <select id={id("category")} className={field} value={form.category} onChange={set("category")} disabled={lockCategory || lockTerms} data-testid={id("category")}>
             {CATEGORIES.map((value) => <option key={value} value={value}>{categoryLabel(value)}</option>)}
           </select>
-          {lockCategory && <p className="text-xs text-equine-inkMuted mt-1">A plan keeps its category. Offer a new plan for another kind of service.</p>}
+          {lockCategory && <p className="text-sm text-equine-inkMuted mt-1">A plan keeps its category. Offer a new plan for another kind of service.</p>}
         </div>
         <div>
           <label htmlFor={id("price")} className="block text-sm text-equine-ink mb-1">Price each time ($)</label>
           <input id={id("price")} className={field} inputMode="decimal" value={form.price} onChange={set("price")}
             disabled={Boolean(lockPrice) || lockTerms} data-testid={id("price")} />
-          {lockPrice && <p className="text-xs text-equine-inkMuted mt-1">{lockPrice}</p>}
+          {lockPrice && <p className="text-sm text-equine-inkMuted mt-1">{lockPrice}</p>}
         </div>
         <div>
           <label htmlFor={id("cadence")} className="block text-sm text-equine-ink mb-1">How often</label>
@@ -104,7 +104,7 @@ export default function PlanTermsFields({ form, setForm, idPrefix, minDate, lock
         <div>
           <label htmlFor={id("ends_on")} className="block text-sm text-equine-ink mb-1">Term ends (optional)</label>
           <input id={id("ends_on")} type="date" className={field} value={form.ends_on} onChange={set("ends_on")} data-testid={id("ends_on")} />
-          <p className="text-xs text-equine-inkMuted mt-1">Leave empty for a plan with no end date.</p>
+          <p className="text-sm text-equine-inkMuted mt-1">Leave empty for a plan with no end date.</p>
         </div>
       </div>
       <fieldset className="space-y-3">
