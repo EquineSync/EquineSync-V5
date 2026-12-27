@@ -4,7 +4,7 @@ jest.mock("./api", () => ({ api: { post: jest.fn(), patch: jest.fn() } }));
 
 import {webcrypto} from "crypto";
 import {TextEncoder, TextDecoder} from "util";
-import {TaskCompletionProtection, UNSAVED_INCIDENT, UNSAVED_TASKS} from "./taskCompletionProtection";
+import {TaskCompletionProtection, UNSAVED_INCIDENT, UNSAVED_TASKS, protectedKind} from "./taskCompletionProtection";
 import {importDraftKey} from "./protectedDraftJournal";
 import { api } from "./api";
 Object.defineProperty(globalThis, "crypto", {value: webcrypto, configurable: true});
@@ -155,6 +155,43 @@ test("a refusal an older app version recorded for an encrypted bulk completion d
   await wq.processQueue();
   await flush();
   expect(api.post).toHaveBeenCalledWith("/tasks/bulk-complete", expect.anything(), expect.anything());
+});
+
+test("a bulk completion with refused tasks keeps their count on the device, never the server's words", async () => {
+  api.post.mockResolvedValueOnce({ status: 200, data: { results: [{ task_id: "t1", ok: true, deduped: false },
+    { task_id: "t2", ok: false, error: "Stall 4 water low is not a known outcome" }], succeeded: 1, total: 2 } });
+  await bulk();
+  await flush(); await flush();
+  expect(wq.load()[0]).toMatchObject({ state: "failed", partial: true, failedTaskIds: ["t2"],
+    error: "1 of 2 tasks were not saved." });
+  expect(stored()).not.toContain("not a known outcome");
+});
+
+test("every kind the queue takes has its encrypted form: none is left to be stored readable", () => {
+  for (const kind of wq.WRITE_KINDS) expect(protectedKind(kind)).toEqual(expect.objectContaining({ adapter: expect.any(String) }));
+});
+
+// What an app older than this change stored: readable, and naming no barn.
+const legacy = (id, kind, path, body, meta) => {
+  store[`${wq.__queueStorageKeyForTests()}${id}`] = JSON.stringify({ type: "command", id, eventId: id, order: 1, item: {
+    id, kind, method: "post", path, body, meta, state: "queued", attempts: 0, nextAttemptAt: 0,
+    enqueuedAt: new Date().toISOString(), error: null } });
+};
+
+test("an incident report or bulk completion an older app stored readable is sealed in place under the barn's key, then sent",
+  async () => {
+  legacy("old-inc", "incident", "/incidents", { ...REPORT, client_write_id: "old-inc" }, { horse_id: "horse-a" });
+  legacy("old-bulk", "task_bulk_complete", "/tasks/bulk-complete",
+    { client_completion_id: "old-bulk", items: ITEMS, shared_note: "Stall 4 water low" }, { task_ids: ["t1", "t2"] });
+  api.post.mockResolvedValue({ data: { id: "inc-old", results: [{ task_id: "t1", ok: true }, { task_id: "t2", ok: true }] } });
+  await wq.processQueue();
+  for (let i = 0; i < 4; i += 1) await flush();
+  for (const text of ["Wrong wormer", "Ivermectin", "Stall 4 water low"]) expect(stored()).not.toContain(text);
+  expect(openKey).toHaveBeenCalledWith("barn", undefined, "care_editor_incident_queue");
+  expect(openKey).toHaveBeenCalledWith("barn", undefined, "care_editor_bulk_completion_queue");
+  expect(api.post).toHaveBeenCalledWith("/incidents", expect.objectContaining({ title: "Wrong wormer" }), expect.anything());
+  expect(api.post).toHaveBeenCalledWith("/tasks/bulk-complete", expect.objectContaining({ items: ITEMS }), expect.anything());
+  expect(wq.load().map((row) => [row.id, row.state])).toEqual([["old-inc", "synced"], ["old-bulk", "synced"]]);
 });
 
 test("the screens ask for their barn's queue key ahead of time, and only for a queue keyed by the barn", async () => {

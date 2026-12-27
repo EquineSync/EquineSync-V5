@@ -4,17 +4,19 @@ jest.mock("./api", () => ({ api: { post: jest.fn(), patch: jest.fn() } }));
 
 import {webcrypto} from "crypto";
 import {TextEncoder, TextDecoder} from "util";
-import {TaskCompletionProtection} from "./taskCompletionProtection";
+import {TaskCompletionProtection, UNSAVED_INCIDENT} from "./taskCompletionProtection";
 import {importDraftKey} from "./protectedDraftJournal";
 import { api } from "./api";
 Object.defineProperty(globalThis, "crypto", {value: webcrypto, configurable: true});
 globalThis.TextEncoder = TextEncoder;
 globalThis.TextDecoder = TextDecoder;
+// The fixture key for every subject (a task, a horse, a barn: FF-39-R003), the same in every tab.
+const fixtureKey = async function(subject) {
+  return {key: await importDraftKey(Buffer.alloc(32, 9).toString("base64")),
+    binding: {draft_id: "fixture-" + subject, user_id: this.userId, barn_id: this.barnId, subject_id: subject}};
+};
 beforeEach(() => {
-  jest.spyOn(TaskCompletionProtection.prototype, "openKey").mockImplementation(async function(taskId) {
-    return {key: await importDraftKey(Buffer.alloc(32, 9).toString("base64")),
-      binding: {draft_id: "fixture-" + taskId, user_id: this.userId, barn_id: this.barnId, subject_id: taskId}};
-  });
+  jest.spyOn(TaskCompletionProtection.prototype, "openKey").mockImplementation(fixtureKey);
 });
 afterEach(() => jest.restoreAllMocks());
 import * as wq from "./writeQueue";
@@ -36,13 +38,15 @@ beforeEach(() => {
 });
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
-// An event another tab writes later than anything this module has written:
-// the module's own order counter only ever grows by small steps.
+const settle = async () => { for (let i = 0; i < 4; i += 1) await flush(); };
+// An event another tab of this version writes later than anything this module has written: the module's own order
+// counter only ever grows by small steps. It carries the mark this version puts on what it records for an entry it
+// opened (FF-39-R003), so an encrypted entry counts it.
 let otherTabOrder = 4e15;
 const otherTabEvent = (id, change) => {
   otherTabOrder += 1e6;
   store[`${wq.__queueStorageKeyForTests()}other-tab-${otherTabOrder}`] = JSON.stringify({ type: "event", id, eventId: `other-tab-${otherTabOrder}`,
-    order: otherTabOrder, change: { ...wq.load().find((x) => x.id === id), ...change } });
+    order: otherTabOrder, openedCopy: true, change: { ...wq.load().find((x) => x.id === id), ...change } });
 };
 const httpError = (status, detail) => Object.assign(new Error(`HTTP ${status}`), { response: { status, data: { detail } } });
 
@@ -78,7 +82,7 @@ test("a queued write is never silently lost: unsent state shown, retried, surfac
 
 test("a queued write is idempotent on the client key across retries", async () => {
   api.post.mockRejectedValueOnce(new Error("network"));
-  const id = wq.enqueue("incident", { path: "/incidents", body: { type: "injury", title: "Cut" }, meta: {} });
+  const id = await wq.enqueue("incident", { path: "/incidents", body: { type: "injury", title: "Cut" }, meta: {} });
   await flush();
   const firstBody = api.post.mock.calls[0][1];
   expect(firstBody.client_write_id).toBe(id);
@@ -96,12 +100,13 @@ test("a held duplicate surfaces for review and is never a second record on the d
   api.post.mockResolvedValueOnce({ status: 202, data: { ok: false, conflict: true, code: "sync_conflict_review_required",
     sync_conflict_id: "sc_1", kind: "incident", existing_id: "inc_0", differences: ["description"] } });
   // FF-39-R003: a new medication note is not queued, so the held duplicate is an incident's.
-  const id = wq.enqueue("incident", { path: "/incidents", body: { type: "injury", title: "Cut", description: "Left fore" }, meta: { horse_id: "h1" } });
+  const id = await wq.enqueue("incident", { path: "/incidents", body: { type: "injury", title: "Cut", description: "Left fore" }, meta: { horse_id: "h1" } });
   await flush();
   const item = wq.load().find((x) => x.id === id);
   expect(item.state).toBe("held");
   expect(item.conflictId).toBe("sc_1");
-  expect(item.result.differences).toEqual(["description"]);
+  // Stored encrypted (FF-39-R003): which fields differ is not kept on the device, only the record it matches.
+  expect(item.result).toEqual({ existing_id: "inc_0" });
   expect(api.post).toHaveBeenCalledTimes(1);                // no retry of a held write
   await wq.processQueue();
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -128,8 +133,8 @@ test("task completions ride the same queue and keep their shape for Today", asyn
 
 test("failed storage never acknowledges a queued submission or starts a request", async () => {
   wq.__setStorageForTests(() => ({ getItem: () => "[]", setItem: () => { throw new Error("quota"); } }));
-  expect(() => wq.enqueue("incident", { path: "/incidents", body: { title: "keep me" } })).toThrow("quota");
-  // An encrypted daily check (FF-39-R003) says it was not saved, and nothing is sent either.
+  // Each, stored encrypted (FF-39-R003), says in its own words that it was not saved, and nothing is sent.
+  await expect(wq.enqueue("incident", { path: "/incidents", body: { title: "keep me" } })).rejects.toThrow(UNSAVED_INCIDENT);
   await expect(wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { notes: "keep me" },
     meta: { horse_id: "h1" } })).rejects.toThrow("This daily check was not saved");
   expect(api.post).not.toHaveBeenCalled();
@@ -137,7 +142,7 @@ test("failed storage never acknowledges a queued submission or starts a request"
 
 test("an unknown author or facility cannot load or replay another queue", async () => {
   api.post.mockRejectedValueOnce(new Error("offline"));
-  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "private" } });
+  const id = await wq.enqueue("incident", { path: "/incidents", body: { title: "private" } });
   await flush();
   const oldKey = wq.__queueStorageKeyForTests();
   wq.setWriteQueueContext({ id: "someone_else", barn_id: "barn" });
@@ -147,7 +152,7 @@ test("an unknown author or facility cannot load or replay another queue", async 
   expect(wq.load()).toEqual([]);
   await wq.processQueue();
   wq.setWriteQueueContext(null);
-  expect(() => wq.enqueue("incident", { path: "/incidents" })).toThrow();
+  await expect(wq.enqueue("incident", { path: "/incidents" })).rejects.toThrow();
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(Object.entries(store).some(([key, raw]) => key.startsWith(oldKey) && JSON.parse(raw).id === id)).toBe(true);
 });
@@ -165,17 +170,22 @@ test("an in-flight result cannot erase a second queued item", async () => {
   let finishFirst;
   api.post.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
   api.post.mockRejectedValueOnce(new Error("offline"));
-  const first = wq.enqueue("incident", { path: "/incidents", body: { title: "first" } });
-  const second = wq.enqueue("incident", { path: "/incidents", body: { title: "second" } });
+  const first = await wq.enqueue("incident", { path: "/incidents", body: { title: "first" } });
+  await flush();   // its send is in flight
+  const second = await wq.enqueue("incident", { path: "/incidents", body: { title: "second" } });
   finishFirst({ status: 200, data: { id: "first-record" } });
-  await flush();
+  await settle();
   expect(wq.load().map((item) => item.id)).toEqual([first, second]);
   expect(wq.load().find((item) => item.id === second).state).toBe("queued");
 });
 
 const secondTab = () => {
   let queue, transport;
-  jest.isolateModules(() => { queue = require("./writeQueue"); transport = require("./api").api; });
+  jest.isolateModules(() => {
+    queue = require("./writeQueue"); transport = require("./api").api;
+    // Its own copy of the key module, given the same fixture key: each tab opens what the other stored (FF-39-R003).
+    jest.spyOn(require("./taskCompletionProtection").TaskCompletionProtection.prototype, "openKey").mockImplementation(fixtureKey);
+  });
   queue.__setStorageForTests(storageAdapter);
   queue.setWriteQueueContext({ id: "author", barn_id: "barn" });
   return { queue, transport };
@@ -186,19 +196,21 @@ test("two tabs interleaving enqueue writes retain both immutable commands", asyn
   api.post.mockRejectedValue(new Error("offline"));
   other.transport.post.mockRejectedValue(new Error("offline"));
   let interleaved = false;
+  let otherSaved;
   const base = storageAdapter();
   wq.__setStorageForTests(() => ({ ...base,
     get length() { return base.length; },
     setItem: (key, raw) => {
       if (!interleaved && JSON.parse(raw).type === "command") {
         interleaved = true;
-        other.queue.enqueue("incident", { path: "/incidents", body: { client_write_id: "second-command", title: "second" } });
+        otherSaved = other.queue.enqueue("incident", { path: "/incidents", body: { client_write_id: "second-command", title: "second" } });
       }
       base.setItem(key, raw);
     },
   }));
-  wq.enqueue("incident", { path: "/incidents", body: { client_write_id: "first-command", title: "first" } });
-  await flush();
+  await wq.enqueue("incident", { path: "/incidents", body: { client_write_id: "first-command", title: "first" } });
+  await otherSaved;
+  await settle();
   expect(new Set(wq.load().map((item) => item.id))).toEqual(new Set(["first-command", "second-command"]));
   expect(new Set(other.queue.load().map((item) => item.id))).toEqual(new Set(["first-command", "second-command"]));
 });
@@ -207,7 +219,8 @@ test("a competing tab's late timeout cannot downgrade a confirmed receipt", asyn
   const other = secondTab();
   let failFirst;
   api.post.mockImplementationOnce(() => new Promise((resolve, reject) => { failFirst = reject; }));
-  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "same command" } });
+  const id = await wq.enqueue("incident", { path: "/incidents", body: { title: "same command" } });
+  await flush();   // its send is in flight
   other.transport.post.mockResolvedValueOnce({ status: 200, data: { id: "one-record", duplicate: true } });
   await other.queue.processQueue();
   failFirst(new Error("late timeout"));
@@ -217,9 +230,19 @@ test("a competing tab's late timeout cannot downgrade a confirmed receipt", asyn
 });
 
 test("a concurrent same-id different-body enqueue is held with both copies", async () => {
+  // Each tab seals its command before storing it (FF-39-R003), then reads and writes with nothing between. The other
+  // tab's record is stored in a store of its own first, then lands here in the instant between this tab's last read
+  // and its own write, as a second tab's write can.
   const other = secondTab();
+  const otherStore = {};
+  other.queue.__setStorageForTests(() => ({ get length() { return Object.keys(otherStore).length; },
+    key: (index) => Object.keys(otherStore)[index] ?? null, getItem: (key) => otherStore[key] ?? null,
+    setItem: (key, value) => { otherStore[key] = value; }, removeItem: (key) => { delete otherStore[key]; } }));
   let finishOther;
   other.transport.post.mockImplementationOnce(() => new Promise((resolve) => { finishOther = resolve; }));
+  await other.queue.enqueue("incident", { path: "/incidents", body: { client_write_id: "same-id", title: "second input" } });
+  await flush();   // the other tab's send is in flight
+  const [otherKey, otherRecord] = Object.entries(otherStore).find(([, raw]) => JSON.parse(raw).type === "command");
   api.post.mockRejectedValue(new Error("offline"));
   const base = storageAdapter();
   let interleaved = false;
@@ -227,14 +250,14 @@ test("a concurrent same-id different-body enqueue is held with both copies", asy
     setItem: (key, raw) => {
       if (!interleaved && JSON.parse(raw).type === "command") {
         interleaved = true;
-        other.queue.enqueue("incident", { path: "/incidents", body: { client_write_id: "same-id", title: "second input" } });
+        store[otherKey] = otherRecord;
       }
       base.setItem(key, raw);
     },
   }));
-  wq.enqueue("incident", { path: "/incidents", body: { client_write_id: "same-id", title: "first input" } });
+  await wq.enqueue("incident", { path: "/incidents", body: { client_write_id: "same-id", title: "first input" } });
   finishOther({ status: 200, data: { id: "one-record" } });
-  await flush();
+  await settle();
   expect(wq.load()[0]).toMatchObject({ state: "held" });
   expect(wq.load()[0].commandCopies).toHaveLength(2);
   expect(api.post.mock.calls.every((call) => call[1].title !== "first input")).toBe(true);
@@ -244,7 +267,8 @@ test("dismissal in another tab cannot be resurrected by an in-flight result", as
   const other = secondTab();
   let finish;
   api.post.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "discarded" } });
+  const id = await wq.enqueue("incident", { path: "/incidents", body: { title: "discarded" } });
+  await flush();   // its send is in flight
   other.queue.dismiss(id);
   finish({ status: 200, data: { id: "record" } });
   await flush();
@@ -255,7 +279,8 @@ test("dismissal in another tab cannot be resurrected by an in-flight result", as
 test("requests carry author and barn fences and late results stay in original context", async () => {
   let finish;
   api.post.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "author's work" } });
+  const id = await wq.enqueue("incident", { path: "/incidents", body: { title: "author's work" } });
+  await flush();   // its send is in flight
   expect(api.post.mock.calls[0][2]).toMatchObject({ _expectedUser: "author", _expectedBarn: "barn" });
   wq.setWriteQueueContext({ id: "replacement", barn_id: "barn" });
   finish({ status: 200, data: { id: "record" } });
@@ -265,10 +290,11 @@ test("requests carry author and barn fences and late results stay in original co
   expect(wq.load().find((row) => row.id === id).state).toBe("synced");
 });
 
-test("a storage write without matching readback cannot acknowledge handoff", () => {
+test("a storage write without matching readback cannot acknowledge handoff", async () => {
   const base = storageAdapter();
   wq.__setStorageForTests(() => ({ ...base, get length() { return base.length; }, setItem: () => {} }));
-  expect(() => wq.enqueue("incident", { path: "/incidents", body: { title: "stay here" } })).toThrow(/not be preserved/);
+  // Stored encrypted (FF-39-R003): the form is told, in the report's own words, that it was not saved.
+  await expect(wq.enqueue("incident", { path: "/incidents", body: { title: "stay here" } })).rejects.toThrow(UNSAVED_INCIDENT);
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -280,7 +306,7 @@ test("queue requires a real facility scope and retains prior work while scope is
   const persisted = { ...store };
   wq.setWriteQueueContext({ id: "author" });
   expect(wq.load()).toEqual([]);
-  expect(() => wq.enqueue("incident", { path: "/incidents", body: {} })).toThrow();
+  await expect(wq.enqueue("incident", { path: "/incidents", body: {} })).rejects.toThrow();
   await expect(wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: {}, meta: { horse_id: "h1" } })).rejects.toThrow();
   expect(store).toEqual(persisted);
   wq.setWriteQueueContext({ id: "author", primary_barn_id: "barn" });
@@ -384,7 +410,7 @@ test("a refusal by current authority is never retried automatically or by a bulk
 
 test("a refusal after a lost reply records that the earlier attempt may have been saved", async () => {
   api.post.mockRejectedValueOnce(new Error("network")).mockRejectedValueOnce(httpError(403, "Barn staff only"));
-  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "Cut" } });
+  const id = await wq.enqueue("incident", { path: "/incidents", body: { title: "Cut" } });
   await flush();
   wq.__setNextAttemptForTests(id, 0); await wq.processQueue();
   expect(wq.load().find((x) => x.id === id)).toMatchObject({ state: "failed", authorityDenied: true, outcomeUnknown: true });
@@ -392,8 +418,8 @@ test("a refusal after a lost reply records that the earlier attempt may have bee
 
 test("rejected input is not retried in bulk; an ended session is retried only for that item", async () => {
   api.post.mockRejectedValueOnce(httpError(422, "Title is required")).mockRejectedValueOnce(httpError(401, "Not authenticated"));
-  const rejected = wq.enqueue("incident", { path: "/incidents", body: { title: "" } }); await flush();
-  const signedOut = wq.enqueue("incident", { path: "/incidents", body: { title: "Cut" } }); await flush();
+  const rejected = await wq.enqueue("incident", { path: "/incidents", body: { title: "" } }); await flush();
+  const signedOut = await wq.enqueue("incident", { path: "/incidents", body: { title: "Cut" } }); await flush();
   expect(wq.isRetryEligible(wq.load().find((x) => x.id === rejected))).toBe(false);
   expect(wq.isRetryEligible(wq.load().find((x) => x.id === signedOut))).toBe(true);
   api.post.mockResolvedValueOnce({ status: 200, data: { id: "inc_1" } });
@@ -419,10 +445,11 @@ test("a bulk completion with refused tasks stays itemized instead of reading sav
   api.post.mockResolvedValueOnce({ status: 200, data: { results: [
     { task_id: "feed", ok: true, deduped: false }, { task_id: "water", ok: false, error: "Task not found" },
   ], succeeded: 1, total: 2 } });
-  const id = tasks.enqueueBulkComplete(["feed", "water", "hay"]); await flush();
+  const id = await tasks.enqueueBulkComplete(["feed", "water", "hay"]); await flush();
   const item = wq.load().find((x) => x.id === id);
   expect(item).toMatchObject({ state: "failed", partial: true, failedTaskIds: ["water", "hay"] });
-  expect(item.error).toMatch(/^2 of 3 tasks were not saved: Task not found/);
+  // Stored encrypted (FF-39-R003): the server's words may quote what was entered, so only the count is kept.
+  expect(item.error).toBe("2 of 3 tasks were not saved.");
   expect(wq.isRetryEligible(item)).toBe(false);
   expect(tasks.getPendingForTask("feed")).toEqual([]);
   expect(tasks.getPendingForTask("water")).toHaveLength(1);
@@ -445,8 +472,8 @@ test("a refused retry on the turnout receipt lane is not retryable again", async
 
 test("a refusal another tab recorded stops this tab's stale pass from resending", async () => {
   api.post.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
-  const slow = wq.enqueue("incident", { path: "/incidents", body: { title: "first" } }); await flush();
-  const other = wq.enqueue("incident", { path: "/incidents", body: { title: "second" } }); await flush();
+  const slow = await wq.enqueue("incident", { path: "/incidents", body: { title: "first" } }); await flush();
+  const other = await wq.enqueue("incident", { path: "/incidents", body: { title: "second" } }); await flush();
   expect(api.post).toHaveBeenCalledTimes(2);
   wq.__setNextAttemptForTests(slow, 0); wq.__setNextAttemptForTests(other, 0);
   let release; api.post.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
@@ -464,7 +491,7 @@ test("Today's task shape names only the refused tasks of a partly refused bulk",
   const tasks = require("./taskSync");
   api.post.mockResolvedValueOnce({ status: 200, data: { results: [{ task_id: "feed", ok: true }, { task_id: "water", ok: false, error: "Task not found" }] } });
   const seen = []; const unsub = tasks.subscribeSyncState((q) => seen.push(q));
-  tasks.enqueueBulkComplete(["feed", "water"]); await flush(); unsub();
+  await tasks.enqueueBulkComplete(["feed", "water"]); await flush(); unsub();
   const last = seen[seen.length - 1].find((x) => x.kind === "bulk");
   expect(last.state).toBe("failed"); expect(last.task_ids).toEqual(["water"]);
 });
@@ -481,7 +508,7 @@ test("checking the saved outcome of a refused turnout item never reopens a retry
 
 test("a send in flight when another tab records a refusal cannot put the item back on the ladder", async () => {
   let fail; api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
-  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "in flight" } }); await flush();
+  const id = await wq.enqueue("incident", { path: "/incidents", body: { title: "in flight" } }); await flush();
   otherTabEvent(id, { state: "failed", errorStatus: 403, authorityDenied: true });
   fail(new Error("network")); await flush(); await flush();
   expect(wq.load().find((x) => x.id === id)).toMatchObject({ state: "failed", authorityDenied: true });
@@ -491,8 +518,8 @@ test("a send in flight when another tab records a refusal cannot put the item ba
 
 test("a stale pass continues from the item's latest record, keeping another tab's backoff", async () => {
   api.post.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
-  const slow = wq.enqueue("incident", { path: "/incidents", body: { title: "first" } }); await flush();
-  const other = wq.enqueue("incident", { path: "/incidents", body: { title: "second" } }); await flush();
+  const slow = await wq.enqueue("incident", { path: "/incidents", body: { title: "first" } }); await flush();
+  const other = await wq.enqueue("incident", { path: "/incidents", body: { title: "second" } }); await flush();
   wq.__setNextAttemptForTests(slow, 0); wq.__setNextAttemptForTests(other, 0);
   let release; api.post.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
   const pass = wq.processQueue(); await flush();               // snapshot holds `other` as due now

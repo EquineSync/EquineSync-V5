@@ -119,9 +119,16 @@ test("agreeing makes only the work the hold refused due now", async () => {
 });
 
 // What an installed app or an open tab older than this change stored for the same answer: a refusal, kept until
-// dismissed. The current code knows it by the hold's exact words on a 403 (review H2). Shown on an incident, which the
-// queue stores readable: an older app's status counts for it, while one for an encrypted daily check would not.
-const INCIDENT = { path: "/incidents", body: { type: "injury", title: "Cut" }, meta: { horse_id: "h1" } };
+// dismissed. The current code knows it by the hold's exact words on a 403 (review H2). Shown on an incident that older
+// app queued readable (one this version queues is stored encrypted, FF-39-R003): the statuses that app recorded before
+// this version seals it in place keep counting, while its status for an entry this version sealed would not.
+const queuedByAnOlderBundle = (id) => {
+  store[`${wq.__queueStorageKeyForTests()}${id}`] = JSON.stringify({ type: "command", id, eventId: id, order: 1, item: {
+    id, kind: "incident", method: "post", path: "/incidents", body: { type: "injury", title: "Cut", client_write_id: id },
+    meta: { horse_id: "h1" }, state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: new Date().toISOString(),
+    error: null } });
+  return id;
+};
 let olderOrder = 4e15;
 const storedByAnOlderBundle = (id, change) => {
   olderOrder += 1e6;
@@ -130,27 +137,23 @@ const storedByAnOlderBundle = (id, change) => {
 };
 
 test("work an older app stored as refused by the hold can be retried, and goes when the person agrees", async () => {
-  api.post.mockRejectedValueOnce(new Error("network"));
-  const id = wq.enqueue("incident", INCIDENT);
-  await flush();
+  const id = queuedByAnOlderBundle("older-incident-1");
   storedByAnOlderBundle(id, { state: "failed", error: TERMS_HOLD_REFUSAL, errorStatus: 403, authorityDenied: true });
   expect(item(id).state).toBe("failed");
   expect(wq.isRetryEligible(item(id))).toBe(true);
   api.post.mockResolvedValueOnce({ status: 200, data: { ok: true, id: "hdcl_2" } });
   wq.resumeAfterTermsHold();
-  await flush(); await flush();
+  await flush(); await flush(); await flush();
   expect(item(id)).toMatchObject({ state: "synced" });
   expect(item(id).result.id).toBe("hdcl_2");
 });
 
 test("a real refusal an older app stored stays a refusal", async () => {
-  api.post.mockRejectedValueOnce(new Error("network"));
-  const id = wq.enqueue("incident", INCIDENT);
-  await flush();
+  const id = queuedByAnOlderBundle("older-incident-2");
   storedByAnOlderBundle(id, { state: "failed", error: "Insufficient role for incident reports.", errorStatus: 403, authorityDenied: true });
   expect(wq.isRetryEligible(item(id))).toBe(false);
   wq.resumeAfterTermsHold();
-  await flush();
+  await flush(); await flush();
   expect(item(id).state).toBe("failed");
-  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).not.toHaveBeenCalled();
 });

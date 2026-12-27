@@ -260,9 +260,16 @@ test("a hold found mid-session takes the page's place, an open dialog with it, a
   await waitFor(() => expect(screen.getByTestId("the-page")).toBeInTheDocument());
 });
 
-// Later than anything the queue wrote: its own order counter only grows, and by small steps. Shown on an incident, which
-// the queue stores readable: an older app's status counts for it, while one for an encrypted daily check would not.
-const INCIDENT = { path: "/incidents", body: { type: "injury", title: "Cut" }, meta: { horse_id: "h1" } };
+// Later than anything the queue wrote: its own order counter only grows, and by small steps. Shown on an incident that
+// older app queued readable (one this version queues is stored encrypted, FF-39-R003): the statuses that app recorded
+// before this version seals it in place keep counting, while its status for an entry this version sealed would not.
+const queuedByAnOlderApp = (id) => {
+  store[`${wq.__queueStorageKeyForTests()}${id}`] = JSON.stringify({ type: "command", id, eventId: id, order: 1, item: {
+    id, kind: "incident", method: "post", path: "/incidents", body: { type: "injury", title: "Cut", client_write_id: id },
+    meta: { horse_id: "h1" }, state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: new Date().toISOString(),
+    error: null } });
+  return id;
+};
 let olderAppOrder = 6e15;
 const storedByAnOlderApp = (id, change) => {
   olderAppOrder += 1e9;
@@ -273,9 +280,7 @@ const storedByAnOlderApp = (id, change) => {
 
 test("an app that opens with the account not held sends what an older app stored as refused by the hold", async () => {
   // The older app had no gate and said to agree on the web; once updated, this app never sees the hold lift.
-  api.post.mockRejectedValueOnce(new Error("network"));
-  const id = wq.enqueue("incident", INCIDENT);
-  await act(async () => { await wq.processQueue(); });
+  const id = queuedByAnOlderApp("older-incident-3");
   storedByAnOlderApp(id, { state: "failed", error: TERMS_HOLD_REFUSAL, errorStatus: 403, authorityDenied: true });
   api.post.mockResolvedValueOnce({ status: 200, data: { ok: true, id: "hdcl_3" } });
   open(AGREED);
@@ -283,14 +288,12 @@ test("an app that opens with the account not held sends what an older app stored
 });
 
 test("with the hold switch off the gate leaves the queue alone", async () => {
-  api.post.mockRejectedValueOnce(new Error("network"));
-  const id = wq.enqueue("incident", INCIDENT);
-  await act(async () => { await wq.processQueue(); });
+  const id = queuedByAnOlderApp("older-incident-4");
   storedByAnOlderApp(id, { state: "failed", error: TERMS_HOLD_REFUSAL, errorStatus: 403, authorityDenied: true });
   open({ state: "current", ...CURRENT });                                  // no "held": the hold switch is off
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
   expect(wq.load().find((x) => x.id === id).state).toBe("failed");
-  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test("agreeing lifts the gate at once, even when reading the account again fails, and the work goes", async () => {

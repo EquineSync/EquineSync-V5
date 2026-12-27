@@ -265,8 +265,9 @@ test("a check an older app version stored readable keeps the refusal it already 
 
 test("an entry a newer app version stored encrypted, of a kind this version cannot open, is kept and never sent", async () => {
   const prefix = wq.__queueStorageKeyForTests();
-  store[`${prefix}newer-1`] = JSON.stringify({ type: "command", id: "inc-1", eventId: "newer-1", order: 1, item: {
-    id: "inc-1", kind: "incident", enqueuedAt: new Date().toISOString(), meta: {},
+  // Every kind this version queues has its encrypted form (FF-39-R003); a medication log it only reads has none.
+  store[`${prefix}newer-1`] = JSON.stringify({ type: "command", id: "ml-1", eventId: "newer-1", order: 1, item: {
+    id: "ml-1", kind: "medication_log", enqueuedAt: new Date().toISOString(), meta: {},
     protectedBody: { draft_id: "d-1", revision: 1, nonce_b64: "AAAA", ciphertext_b64: "AAAA" },
     state: "queued", attempts: 0, nextAttemptAt: 0 } });
   api.post.mockResolvedValue({ data: { id: "dc-1" } });
@@ -274,13 +275,13 @@ test("an entry a newer app version stored encrypted, of a kind this version cann
   await flush(); await flush();
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith("/horse-ledger/horse-a/daily-checks", expect.anything(), expect.anything());
-  const entry = wq.load().find((row) => row.id === "inc-1");
-  expect(entry).toMatchObject({ kind: "incident", state: "queued" });
+  const entry = wq.load().find((row) => row.id === "ml-1");
+  expect(entry).toMatchObject({ kind: "medication_log", state: "queued" });
   // Nor is it offered for a retry here, so no status is recorded for it.
   expect(wq.isRetryEligible(entry)).toBe(false);
   wq.retryFailed();
   await flush();
-  const events = Object.values(store).map((raw) => JSON.parse(raw)).filter((row) => row.type === "event" && row.id === "inc-1");
+  const events = Object.values(store).map((raw) => JSON.parse(raw)).filter((row) => row.type === "event" && row.id === "ml-1");
   expect(events).toHaveLength(0);
 });
 

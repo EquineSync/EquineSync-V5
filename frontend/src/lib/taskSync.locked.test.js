@@ -602,7 +602,7 @@ test("a key request that is never answered for a stored outcome does not hold th
   await tick();
   await eventually(() => expect(queue.load()[0]).toMatchObject({id, state: "queued", keyWait: true, keyStatus: null}));
   expect(JSON.stringify(localStorage)).toBe(stored);
-  queue.enqueue("incident", {path: "/incidents", body: {client_write_id: "fixture-incident", summary: "fictional"}});
+  await queue.enqueue("incident", {path: "/incidents", body: {client_write_id: "fixture-incident", title: "fictional"}});
   await eventually(() => expect(sent.map(row => row.path)).toEqual([ROUTE, "/incidents"]));
   expect(queue.load().find(item => item.id === id)).toMatchObject({state: "queued", keyWait: true});
 });

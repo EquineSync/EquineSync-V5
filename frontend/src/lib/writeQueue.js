@@ -308,9 +308,12 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
   if (item.protectedBody) {
     delete change.path;
     delete change.method;
-    // A server error may quote input. Keep its outcome/status and safe UI wording.
-    if (change.error && change.state !== "held" && !change.termsHold) change.error = change.errorStatus
-      ? `The server returned HTTP ${change.errorStatus}.` : "Waiting for a connection.";
+    // A server error may quote input. Keep its outcome/status and safe UI wording: for a batch's refused tasks, their
+    // count (FF-39-R003).
+    if (change.error && change.state !== "held" && !change.termsHold) change.error = change.partial
+      && Array.isArray(change.failedTaskIds) && Array.isArray(item.body?.items)
+      ? `${change.failedTaskIds.length} of ${item.body.items.length} tasks were not saved.`
+      : change.errorStatus ? `The server returned HTTP ${change.errorStatus}.` : "Waiting for a connection.";
     if (change.result?.differences) change.result = {existing_id: change.result.existing_id};
   }
   const opened = openedOnlyStatus(item) && protectedKind(item.kind) ? {[OPENED_COPY]: true} : {};
@@ -331,8 +334,10 @@ async function prepareStoredTask(id, context) {
     } else {
       // Historical, already accepted inputs may predate today's producer schema.
       // Seal the *original* body and replace only this immutable command record.
+      // An incident report or bulk completion stored before FF-39-R003 names no barn: it is this queue's own.
+      if (barnQueueKind(item.kind)) item = {...item, meta: {...item.meta, barn_id: context.barnId}};
       // A daily check stored before FF-39-R003 names its check in its path alone.
-      if (!protectedTaskAction(item.kind)) {
+      else if (!protectedTaskAction(item.kind)) {
         const ids = storedDailyCheckIds(item);
         item = ids && ids.horse_id === item.meta?.horse_id ? {...item, meta: {...item.meta, ...ids}} : null;
       }
@@ -521,7 +526,9 @@ export const retired = (id) => {
  * `queued_at` are stamped onto the body unless the caller already set the id.
  */
 export const enqueue = (kind, { method = "post", path, body = {}, meta: given = {} }) => {
-  if (!WRITE_KINDS.includes(kind)) throw new Error(`writeQueue: unknown kind ${kind}`);
+  // FF-39-R003: every kind the queue takes is stored encrypted. One without its row in the protection table is refused,
+  // never stored readable.
+  if (!WRITE_KINDS.includes(kind) || !protectedKind(kind)) throw new Error(`writeQueue: unknown kind ${kind}`);
   // FF-39-R003: a barn's queue (an incident report, a bulk completion) is keyed by the barn this queue belongs to.
   const meta = barnQueueKind(kind) ? { ...given, barn_id: currentContext?.barnId } : given;
   const client_write_id = body.client_write_id || body.client_completion_id || newClientWriteId();
@@ -532,26 +539,15 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta: given = 
     id: client_write_id, kind, method, path, body: stamped, meta,
     state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: new Date().toISOString(), error: null,
   };
-  if (protectedKind(kind)) {
-    const context = currentContext;
-    if (!context) return Promise.reject(new Error(unsavedFor(kind)));
-    // Encrypt/commit in capture order. A slower per-task key must not let a
-    // subsequent click send first. One failed save never blocks the next.
-    // A daily check that was not saved says so in its own words (FF-39-R003).
-    const saved = (context.committing || Promise.resolve()).then(() => enqueueProtectedTask(item, context))
-      .catch(error => { if (error?.message === UNSAVED_TASK) error.message = unsavedFor(kind); throw error; });
-    context.committing = saved.catch(() => {});
-    return saved;
-  }
-  const existing = load().find((entry) => entry.id === item.id);
-  if (existing) {
-    if (commandSignature(existing) !== commandSignature(item) || existing.commandCopies) throw differentInput();
-    return existing.id;
-  }
-  if (records().some((r) => r.id === item.id && r.type === "dismiss")) throw retiredSubmission();
-  append({ type: "command", id: item.id, item });
-  processQueue().catch(() => {});
-  return item.id;
+  const context = currentContext;
+  if (!context) return Promise.reject(new Error(unsavedFor(kind)));
+  // Encrypt/commit in capture order. A slower per-task key must not let a
+  // subsequent click send first. One failed save never blocks the next.
+  // Each kind that was not saved says so in its own words (FF-39-R003).
+  const saved = (context.committing || Promise.resolve()).then(() => enqueueProtectedTask(item, context))
+    .catch(error => { if (error?.message === UNSAVED_TASK) error.message = unsavedFor(kind); throw error; });
+  context.committing = saved.catch(() => {});
+  return saved;
 };
 
 // The two refusals a form can act on. A daily check stored encrypted (FF-39-R003) keeps them, code and words,
