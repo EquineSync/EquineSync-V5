@@ -197,8 +197,9 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                           "status": live[one] if live.get(one) in {"completed", "skipped"} else "cancelled",
                           "superseded_by_version_id": version and version["id"]}
         # A save asks for one off the plan that someone wrote on or recorded to be put right first. This one was saved.
-        back = [r["_id"] for r in out["reopen"]] + [one for one, when in found.items() if w1.stamp(w1.utc(when)) in out["hold"]
-                                                    and there[one].get("cancel_reason") in change.OURS]
+        back = [r["_id"] for r in out["reopen"]] + [
+            one for one, when in found.items()
+            if w1.stamp(w1.utc(when)) in out["hold"] and there[one].get("cancel_reason") in change.OURS]
         here = {one for one, r in there.items() if on_day(found[one]) or on_day(r["scheduled_at"])}   # by then, or by now
         on += [one for one in back if one in here]
         for when in filter(on_day, out["create"]):
@@ -426,12 +427,11 @@ async def _settle_day_of(db, scope: Dict[str, Any], row: Mapping[str, Any], at: 
         if r["_id"] in waited else r for r in read], [s for s in saves if first and s["saved"] >= first], waited,
         live=live, versions=set(versions), on_day=on_day)
     given, steps = decide(rows, own, there)
-    # Written also where that leaves a feeding as it is: a person may move it now, and no change has a second say in it.
-    # What a record of its own still keeps from a change waits on, and while one off the plan stands as given, so do the
-    # day and its own feedings.
-    done = [r["id"] for r in rows if waited.get(r["_id"]) and r["_id"] not in live and not off_with(given, r, own)]
-    done += [day.isoformat(), *(r["id"] for r in rows if r["_id"] in passed)] if first and not given else []
-    if done:
+    if first and not given:   # while one off the plan stands as given, the day waits on
+        # Written also where that leaves a feeding as it is: a person may move it now, and no change has a second say in
+        # it. What a record of its own still keeps from a change waits on.
+        done = [day.isoformat(),
+                *(r["id"] for r in rows if r["_id"] in passed or r["_id"] in waited and r["_id"] not in live)]
         await db.task_templates.update_one({**scope, "id": template["id"]}, {"$set": {
             PUT_RIGHT: {**put_right, **dict.fromkeys(done, saves[-1]["saved"])}}}, session=session)
     horse_id = template["feed_horse_id"]

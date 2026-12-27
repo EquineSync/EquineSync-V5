@@ -2271,6 +2271,32 @@ def test_nor_about_another_days_while_today_was_given(client, morning):
     assert (morning.task(moved)["status"], morning.task(moved)["payload"]["hay_type"]) == ("scheduled", "Alfalfa")
 
 
+def test_one_a_change_left_open_is_still_the_only_one_after_the_next(client, morning):
+    """8:00 is given by mistake and open when the hay goes to 11:00, so it stays with its hay once that is withdrawn. The
+    next change, to 10:00, finds it open and plans nothing. Nor does it once 7:00, off the plan, is refused."""
+    morning.record(client, morning.eight)
+    morning.change_again(minutes=42, local_time="11:00", hay_type="Brome", hay_lbs=2.5)
+    morning.withdraw(client, morning.eight)
+    morning.change_again(minutes=75, local_time="10:00", hay_type="Clover", hay_lbs=2)
+    assert set(morning.today(client)) == {morning.eight} and morning.task(morning.eight)["payload"]["hay_type"] == "Alfalfa"
+    morning.record(client, morning.seven, "refused", key="once-more")
+    assert {one for one, status in morning.today(client).items() if status != "skipped"} == {morning.eight}
+    assert morning.task(morning.eight)["payload"]["hay_type"] == "Alfalfa"
+
+
+def test_one_an_end_left_open_stays_when_another_mistake_is_withdrawn(client, morning):
+    """7:00 is given by mistake. At 6:53 the hay changes to Brome at 7:00, open from 6:30, and at 6:58 the instruction is
+    ended. Without the mistake that end had left the Brome. So it still does once a mistaken 8:00 is withdrawn too."""
+    morning.record(client, morning.seven)
+    morning.change_again(minutes=3, local_time="07:00", hay_type="Brome", hay_lbs=2.5)
+    morning.change_again(minutes=8, ends=True)
+    morning.withdraw(client, morning.seven)
+    assert set(morning.today(client)) == {morning.seven} and morning.task(morning.seven)["payload"]["hay_type"] == "Brome"
+    morning.record(client, morning.eight, key="once-more")
+    morning.withdraw(client, morning.eight)
+    assert set(morning.today(client)) == {morning.seven} and morning.task(morning.seven)["payload"]["hay_type"] == "Brome"
+
+
 def test_a_change_its_own_record_kept_from_one_is_asked_once_no_record_of_it_stands(client, morning, monkeypatch):
     """7:00 is recorded by mistake, and a part of 8:00 while the hay changes to Brome, which is withdrawn. The next change
     finds 8:00 open, and it is refused. Without the 7:00 it is still refused. Without that too, it has the Brome."""
