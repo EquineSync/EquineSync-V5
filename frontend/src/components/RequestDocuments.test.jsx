@@ -200,6 +200,17 @@ test("a document added after the form opened shows on Refresh Documents, and wha
   expect(button).toHaveFocus();
 });
 
+test("when two reads overlap, the newer one's answer stays, whichever comes back last", async () => {
+  await openForm();
+  const answers = []; documents = () => new Promise((resolve) => answers.push(resolve));
+  refresh(); refresh();
+  await act(async () => answers[1](listed(doc("a"), doc("newer"))));
+  await act(async () => answers[0](listed(doc("a"), doc("b"))));
+  expect(box(/Paper newer/)).toBeInTheDocument();
+  expect(boxes()).toHaveLength(2);
+  expect(within(picker()).queryByRole("status")).not.toBeInTheDocument();
+});
+
 test("a refresh that fails keeps the list and the choices, and says they are from the last read", async () => {
   await openForm();
   fireEvent.click(box(/Paper a/));

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
 
 // FF-11-R002: the documents a care request names (attachment_document_ids). The server refuses a whole request when one
@@ -14,9 +14,11 @@ const mayAttach = (doc, { horseId, barnId, userId }) => doc?.horse_id === horseI
 export function useRequestDocuments(horseId, { user, barnId, capture, requestConfig }) {
   const [read, setRead] = useState({ state: "loading", items: [] });
   const [chosen, setChosen] = useState([]);
+  const latest = useRef(0);
   const userId = user?.id;
   const load = useCallback(async () => {
-    const current = capture();
+    const captured = capture(), turn = ++latest.current;
+    const current = () => captured() && turn === latest.current;   // an older read never replaces a newer one's answer
     let items = [], mayAdd = false;
     setRead((was) => ({ ...was, state: "loading" }));
     try {
