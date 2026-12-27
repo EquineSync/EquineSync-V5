@@ -1149,13 +1149,14 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
     } catch (e) {
       if (!current()) return;
       if (refused(e)) {
-        // A chosen document can stop being one to attach after the list was read: the list is read again before another send.
-        const now = e.response.data?.detail?.code === DOCUMENT_REFUSED ? await documents.load() : null;
-        if (!current()) return;
-        const gone = now && next.body.attachment_document_ids?.some((one) => !now.some((doc) => doc.id === one));
         setAttempt(null);
-        setError(gone ? "A document you chose can't be attached any more, so it was taken off. Nothing was recorded. Check your request and send it again."
-          : serverText(e, "This request was not accepted. Nothing was recorded."));
+        setError(serverText(e, "This request was not accepted. Nothing was recorded."));
+        if (e.response.data?.detail?.code !== DOCUMENT_REFUSED) return;
+        // A chosen document stopped being one to attach after the list was read: read it again before another send.
+        const now = await documents.load();
+        if (current() && now && next.body.attachment_document_ids.some((one) => !now.some((doc) => doc.id === one))) {
+          setError("One or more documents you chose can't be attached any more, so they were taken off. Nothing was recorded. Check your request and send it again.");
+        }
       } else setError("We couldn't confirm that the barn received this request. Check it before sending it again; it is never sent again on its own.");
     } finally { if (current()) { gate.current = false; setBusy(false); } }
   };
@@ -1269,7 +1270,7 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
       {!attempt && <button type="submit" className="btn-primary min-h-11" disabled={busy || scope.locked}>Send request</button>}
       {attempt && <button type="button" className="btn-primary min-h-11" disabled={busy || scope.locked} onClick={check}>{busy ? "Working…" : "Check this request"}</button>}
       {attempt?.checked && <button type="button" className="btn-secondary min-h-11" disabled={busy || scope.locked} onClick={resend}>Send it again</button>}
-      {(!attempt || attempt.checked) && <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={onClose}>Close</button>}
+      {(!attempt || attempt.checked) && <button type="button" className="btn-secondary min-h-11" disabled={busy && Boolean(attempt)} onClick={onClose}>Close</button>}
     </div>
   </form>;
 }
