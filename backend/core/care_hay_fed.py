@@ -195,8 +195,13 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                 later.add(one)   # off the plan by then, with no record on it, whatever became of it since
                 row.update(status="cancelled", cancel_reason=change.CANCEL_REASON, notes=said["noted"],
                            community_review_state=None)
-            elif one not in acting and row.get("status") == "scheduled":
-                row = {**row, "status": "due"}   # where a person or that change itself put it: there it stays
+            elif one not in acting:
+                # Where a person or that change itself put it, there it stays: where that change found it, else where the
+                # next one to list it did, else where it is now.
+                row = {**row, "scheduled_at": next((s["found"][row["id"]]["scheduled_at"] for s in saves
+                                                    if s["saved"] >= save["saved"] and row.get("id") in s["found"]),
+                                                   row["scheduled_at"]),
+                       "status": "due" if row.get("status") == "scheduled" else row.get("status")}
             asked.append(row)
         found = {row["_id"]: row["scheduled_at"] for row in asked}
         out = change.replan(asked, save["wanted"], now=save["saved"], versions=versions, live=set(live) - later,

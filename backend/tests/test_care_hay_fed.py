@@ -2657,6 +2657,32 @@ def test_a_day_one_was_moved_from_is_put_right_once_that_one_has_no_record(clien
     assert _still_to_give(morning) == []
 
 
+def test_one_moved_here_from_another_day_keeps_the_hay_of_the_last_change(client, morning):
+    """7:00 is given by mistake, and the hay goes to 9:00, then to 8:00 twice. A person moves the 27th's 8:00 to 7:30 on the
+    26th. With 7:00 withdrawn it still has the hay of the last change: that one found it on the plan again."""
+    theirs = morning.at(eight(27))["id"]
+    morning.record(client, morning.seven)
+    for minutes, hour, hay in ((45, "09:00", "Brome"), (48, "08:00", "Clover"), (52, "08:00", "Orchard")):
+        morning.change_again(minutes=minutes, local_time=hour, hay_type=hay, hay_lbs=1.5, window_minutes_before=0)
+    _moved(morning, theirs, "2026-12-26T13:30:00+00:00")
+    morning.withdraw(client, morning.seven)
+    assert _hay(morning, theirs) == ("scheduled", None, "Orchard")
+
+
+def test_one_moved_here_since_does_not_fill_the_day_for_the_changes_before(client, morning):
+    """7:00 is given by mistake, the hay goes to 7:00, open two hours before, and then back to 8:00. A person moves the
+    27th's 8:00 to 9:30 on the 26th. With 7:00 withdrawn, the 26th has what the first of the two would have left open: 7:00.
+    The 27th's was on the 27th when the second found it."""
+    theirs = morning.at(eight(27))["id"]
+    morning.record(client, morning.seven)
+    morning.change_again(minutes=5, local_time="07:00", hay_type="Brome", hay_lbs=1.5, window_minutes_before=120)
+    morning.change_again(minutes=8, local_time="08:00", hay_type="Clover", hay_lbs=1.5, window_minutes_before=0)
+    _moved(morning, theirs, "2026-12-26T15:30:00+00:00")
+    morning.withdraw(client, morning.seven)
+    assert _hay(morning, morning.seven) == ("scheduled", None, "Brome")
+    assert sorted(_still_to_give(morning)) == ["13:00", "15:30"] and _hay(morning, theirs) == ("scheduled", None, "Clover")
+
+
 def test_one_on_the_plan_at_the_change_before_opened_as_that_hay_says(client, morning):
     """A person has moved the 27th's 8:00 to 9:30 on the 26th, and 8:00 is given by mistake. At 7:00 the hay goes to 6:30,
     open two hours before, and takes 9:30 off. 9:30 is refused by mistake, and at 7:40 the hay goes to 10:00. Without the
