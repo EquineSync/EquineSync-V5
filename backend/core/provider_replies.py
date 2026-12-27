@@ -1,7 +1,6 @@
-"""G-096 (decided 25 Dec 2026), behind ``COMMS_FEATURES=provider_replies``: an owner replies in the inbox to a message
-a service provider sent them about their horse. The reply stays in that conversation, under the rules the provider's own
-send has, and only where the provider will read it. A guardian for a minor owner replies too once a later change opens
-it, before the switch is on; until then a guardian's reply is held.
+"""G-096 (decided 25 Dec 2026), behind ``COMMS_FEATURES=provider_replies``: an owner, or a guardian for a minor owner,
+replies in the inbox to a message a service provider sent them about their horse. The reply stays in that conversation,
+under the rules the provider's own send has, and only where the provider will read it.
 
 core/participant_replies.authority holds every message about a horse or from a provider. With the switch on, this opens
 one kind: a provider's own message (core/participant_inbox.provider_sent) about a horse, sent to this reader alone. The
@@ -16,17 +15,22 @@ The provider has no membership here. Instead, for the reply to be stored, the pr
 
 * still hold Premium messaging, which their messages list needs, so the reply is never stored where they can't read it;
 * still be able to write to this reader about this horse now (core/provider_messaging.recipients_for_horse): a current
-  grant for the horse in this barn, and the reader still an owner of it. The provider may write to the horse's trainer
-  and the barn's staff too, and to a guardian in a minor owner's place, but a reply here is only an owner's for now: a
-  guardian's standing also rests on the minor's age records and protected reports, which the later change fences.
+  grant for the horse in this barn, and the reader still an owner of it, or a guardian the provider writes to in a minor
+  owner's place (C47: a provider never messages a minor). The provider may write to the horse's trainer and the barn's
+  staff too, but a reply here is only an owner's or such a guardian's.
 
 The rows this relies on are fenced in the reply's transaction with the others it relies on: the grant rows, the horse's
-row (its owners) and the provider's Premium plan rows. A change to any of them while the reply is stored makes it try
-again, and be held if it no longer may. Each of these rows is then put back as it
-was in the same transaction (core/participant_replies.send): the fence's write is what conflicts, and nothing is left on
-the row. A share of the horse's ledger shows the grant rows, so it reads the same before and after a reply, its reviewed
-version included. In the send's own check the provider's standing is read from the database itself and the rows to
-fence through the reply's snapshot; the open view, which the send runs too, reads both through the store it is given.
+row (its owners) and the provider's Premium plan rows, and for a guardian the rows their standing rests on
+(in_a_minors_place below): the minor's age records, their student profile and the guardian's links to it. A change to
+any of them while the reply is stored makes it try again, and be held if it no longer may. Each of these rows is a
+PutBack, put back as it was in the same transaction (core/participant_replies.send): the fence's write is what
+conflicts, and nothing is left on the row. A share of the horse's ledger shows the grant rows, so it reads the same before and after a reply, its reviewed
+version included. A protected report naming the guardian is a new row, which no row's fence can catch: the reply writes
+the fence such a report writes for its student when it is filed (a ReportFence), so a report filed while the reply is
+stored makes it try again, and be held. In the send's own check the provider's standing is read from the database itself
+and the rows to fence, with a guardian's standing, through the reply's snapshot. Whether the provider may message minors
+is read from the database itself too: a change there only widens who the provider may write to. The open view, which
+the send runs too, reads all of it through the store it is given.
 
 A reply to a provider carries no files. A provider opens a message's files only in their own barn, so a file on such a
 reply would never reach them; files to providers are a later feature. Anything held answers the reply route's own
@@ -46,8 +50,24 @@ ASSIGNMENTS = "horse_provider_assignments"
 GRANTS = frozenset({ASSIGNMENTS, "horse_access_grants"})
 # The plan rows a provider's Premium is read from as well as their account (core/provider_entitlements).
 PLANS = "subscriptions"
-# Every row the reply fences for the provider's side, each put back after its fence: none of them changes for a reply.
-PUT_BACK = GRANTS | {"horses", PLANS}
+# The fence a protected report naming a guardian writes for its student (core/safeguarding.advance_admission_fence).
+REPORT_FENCES = "student_guardian_admission_fences"
+
+
+class PutBack(tuple):
+    """(collection, row): a row the reply fences for the provider's side, then puts back as it was in the same
+    transaction (core/participant_replies.send). None of these rows changes for a reply."""
+
+
+class ReportFence(tuple):
+    """(REPORT_FENCES, {"barn_id", "student_profile_id"}): written by the reply as a protected report naming a guardian
+    of this student writes it when it is filed (core/safeguarding.advance_admission_fence)."""
+
+
+def put_back(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The update that puts a fenced row back as the reply's snapshot read it."""
+    from core.participant_replies import SERIAL
+    return {"$set": {SERIAL: row[SERIAL]}} if SERIAL in row else {"$unset": {SERIAL: ""}}
 
 
 def enabled() -> bool:
@@ -109,10 +129,10 @@ async def standing(live, db, user: Dict[str, Any], context: Dict[str, Any], root
     horses = await db.horses.find({"id": horse_id}).to_list(2)
     if len(horses) != 1 or not horses[0].get("_id") or horses[0].get("barn_id") != context["barn_id"]:
         held()
-    fenced: List[Tuple[str, Dict[str, Any]]] = [("horses", horses[0])]
+    fenced: List[Tuple[str, Dict[str, Any]]] = [PutBack(("horses", horses[0]))]
     owners = owner_user_ids(horses[0])
     if user["id"] not in owners:
-        held()
+        fenced.extend(await in_a_minors_place(live, db, user, context, provider, owners))
     # A block between the reader and the provider holds the reply, so Reply isn't offered. A block made while the reply
     # is stored writes the reader's contact gate, which the send writes too (core/contact_blocks), so the send tries
     # again, and is held here.
@@ -131,11 +151,70 @@ async def standing(live, db, user: Dict[str, Any], context: Dict[str, Any], root
         found = await db[collection].find({"id": identity}).to_list(2) if isinstance(identity, str) and identity else []
         if len(found) != 1 or not found[0].get("_id"):
             held()
-        rows.append((collection, found[0]))
+        rows.append(PutBack((collection, found[0])))
     token = [provider["id"], entitlements.get("plan_code"), [[collection, row["id"]] for collection, row in rows]]
     # Premium is read from the provider's plan rows as well as their account, which the reply fences as a person's.
     plans = await db[PLANS].find({"owner_user_id": provider["id"], "plan_tier_code": PROVIDER_PREMIUM_PLAN}).to_list(51)
     if len(plans) > 50 or any(not plan.get("_id") for plan in plans):
         held()
-    return fenced + rows + [(PLANS, plan) for plan in plans], token
+    return fenced + rows + [PutBack((PLANS, plan)) for plan in plans], token
+
+
+async def in_a_minors_place(live, db, user: Dict[str, Any], context: Dict[str, Any], provider: Dict[str, Any],
+                            owners: List[str]) -> List[Tuple[str, Dict[str, Any]]]:
+    """A guardian's standing to reply in a minor owner's place, and what it rests on, to fence. ``db`` is the store the
+    reply reads through (its snapshot in the send), so the standing is read where its rows are fenced.
+
+    core/provider_messaging.recipients_for_horse offers a guardian in a minor owner's place only to a provider who may
+    not message minors (C47), so a guardian is no one's stand-in here while the provider may message the minor. For each
+    minor owner the reader stands in for (core/minor_communication.resolve_minor_recipients, which also leaves out a
+    guardian a protected report withholds): the age records the resolver found (fence_recipient_age_sources), the minor's
+    student profile and the reader's links to it, each a PutBack, and the student's ReportFence. The reader's links are
+    judged together, as core/care_item_instructions.guardian_stands_for_minor judges them: none may block
+    (care_item_instructions._link_blocks: suspended, disputed, restricted or in a status not known there; a revoked,
+    expired or pending row never blocks), and one must stand for messaging, as the inbox's own reads of a minor's
+    conversation ask (core/participant_inbox): active, unexpired, undisputed, restricting nothing and granting
+    communication (core/minor_safety.guardian_link_stands)."""
+    from core import minor_sender_policy
+    from core.care_item_instructions import _link_blocks
+    from core.minor_communication import fence_recipient_age_sources, resolve_minor_recipients
+    from core.minor_safety import (AUTHORITY_SCOPE_COMMUNICATION, GUARDIAN_LINK_COLLECTION, STUDENT_PROFILE_COLLECTION,
+                                   guardian_link_stands)
+    from core.participant_replies import held
+    if not owners or await minor_sender_policy.may_message_minors(live, context["barn_id"], provider):
+        held()
+    rows: List[Tuple[str, Dict[str, Any]]] = []
+    for owner in sorted(set(owners)):
+        sources: List[Tuple[str, Dict[str, Any]]] = []
+
+        async def found(_store, collection, row, sources=sources):
+            if not row.get("_id"):
+                held()
+            sources.append(PutBack((collection, row)))
+        with fence_recipient_age_sources(db, found):
+            items = await resolve_minor_recipients(db, barn_id=context["barn_id"], user_ids=[owner])
+        profiles = sorted({str(item.get("student_profile_id") or "") for item in items
+                           if user["id"] in (item.get("guardian_user_ids") or [])} - {""})
+        if not profiles:
+            continue   # an adult owner, or a minor the reader doesn't stand in for
+        rows.extend(sources)
+        for profile in profiles:
+            students = await db[STUDENT_PROFILE_COLLECTION].find({"id": profile}).to_list(2)
+            if len(students) != 1 or not students[0].get("_id") or not students[0].get("barn_id"):
+                held()
+            rows.append(PutBack((STUDENT_PROFILE_COLLECTION, students[0])))
+            links = await db[GUARDIAN_LINK_COLLECTION].find({"student_profile_id": profile,
+                                                             "guardian_user_id": user["id"]}).to_list(101)
+            if not links or len(links) > 100 or any(not link.get("_id") for link in links):
+                held()
+            if any(_link_blocks(link) for link in links):
+                held()
+            if not any(guardian_link_stands(link, student=students[0], required_scope=AUTHORITY_SCOPE_COMMUNICATION)
+                       for link in links):
+                held()
+            rows.extend(PutBack((GUARDIAN_LINK_COLLECTION, link)) for link in links)
+            rows.append(ReportFence((REPORT_FENCES, {"barn_id": students[0]["barn_id"], "student_profile_id": profile})))
+    if not rows:
+        held()
+    return rows
 
