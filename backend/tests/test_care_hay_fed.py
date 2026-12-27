@@ -1874,6 +1874,20 @@ def test_the_sweep_records_the_miss_when_its_window_closed_meanwhile(client, mor
     assert morning.db.notifications.count_documents({"miss_ids": care_lifecycle.miss_id(morning.eight)}) == 1
 
 
+def test_the_sweep_writes_the_event_of_a_withdrawal_that_stopped_just_before_it(client, morning, monkeypatch):
+    """Its day is right already, so it holds no change."""
+    morning.record(client, morning.seven)
+
+    async def stops(*args):
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as patched:
+        patched.setattr(fed, "_tell_withdrawn", stops)
+        with pytest.raises(RuntimeError):
+            morning.withdraw(client, morning.seven)
+    assert morning.stands() == [REPLACED, TO_DO] and morning.voided() == [] and _unfinished(client, morning) is False
+    assert _swept(client, BEFORE_IT_CLOSED) == [] and len(morning.voided()) == 1 and morning.stands() == [REPLACED, TO_DO]
+
+
 @pytest.mark.parametrize("first", ["the_resend", "the_sweep"])
 def test_a_withdrawal_finished_twice_does_nothing_twice(client, morning, monkeypatch, first):
     _withdrawal_stopped(client, morning, monkeypatch, "before_its_day")
@@ -2059,10 +2073,11 @@ def _put(client, morning, task_id, when):
     assert got.status_code == 200, got.text
 
 
-@pytest.mark.parametrize("since", ["nothing", "it_is_sent_again", "nobody_gives_it"])
+@pytest.mark.parametrize("since", ["nothing", "it_is_sent_again", "another_device_sends_it", "nobody_gives_it"])
 def test_a_feeding_that_a_person_puts_back_on_a_day_already_given_stays_work(client, morning, since):
     """The 27th's 8:00 is moved to the 26th, the 27th's 7:00 is given from the old page, and 8:00 is put back on the 27th,
-    at 2:30. Nothing stopped: it is not taken off by a sweep, or when that record is sent again, and holds no change."""
+    at 2:30. Nothing stopped: it is not taken off by a sweep, or when that record is sent again or kept as a double, and holds
+    no change."""
     old, theirs = morning.at(seven(27))["id"], morning.at(eight(27))["id"]
     _put(client, morning, theirs, "2026-12-26T16:30:00+00:00")
     morning.record(client, old)
@@ -2070,6 +2085,11 @@ def test_a_feeding_that_a_person_puts_back_on_a_day_already_given_stays_work(cli
     assert _unfinished(client, morning) is False
     if since == "it_is_sent_again":
         assert morning.record(client, old)["deduped"] is True
+    if since == "another_device_sends_it":   # kept as the task engine keeps a double: voided, by nobody
+        given = morning.db.task_completions.find_one({"task_id": old}, {"_id": 0, fed.SETTLED: 0})
+        morning.db.task_completions.insert_one({**given, "id": "the-double", "client_completion_id": "another-device",
+                                                "voided": True})
+        assert _unfinished(client, morning) is False
     missed = _swept(client, "2026-12-28T12:00:00.000000Z" if since == "nobody_gives_it" else BEFORE_IT_CLOSED)
     now = morning.task(theirs)
     assert (now["status"], now.get("cancel_reason")) == ("scheduled", None)

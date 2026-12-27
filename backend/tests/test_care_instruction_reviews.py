@@ -479,6 +479,8 @@ def test_a_hay_change_from_an_earlier_stay_asks_nobody_after_the_horse_is_back(d
     recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1")
     new = joins(db)
     assert asked(db, 2) == held(db, new, *USERS) == set() and listed(db, new) == []
+    task(db, "t_new", user=new)   # and who works it now is asked about the later change alone
+    assert listed(db, new) == [(2, False, [2])] and held(db, new, *USERS) == set()
 
 
 def test_a_try_that_stopped_before_it_closed_an_earlier_stays_needs_closes_them_at_the_next(db, on, monkeypatch):
@@ -530,6 +532,14 @@ def test_someone_who_joins_after_a_hay_change_and_the_next_one_reads_both(db, on
     assert db.care_instruction_reviews.find_one({"worker_id": new, "version": 2})["reviewed_versions"] == [2, 1]
 
 
+def test_someone_who_joins_is_shown_each_meals_hay(db, on):
+    task(db, "t_nobody")
+    recorded(db, urgent=True)
+    recorded(db, source_id="save-2", meal="evening")
+    recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1")
+    assert listed(db, joins(db)) == [(3, True, [3, 2, 1])]
+
+
 def test_someone_who_joins_is_not_shown_hay_that_was_changed_again(db, on):
     task(db, "t_nobody")
     recorded(db, urgent=True)
@@ -551,6 +561,7 @@ def test_someone_who_joins_and_makes_the_next_change_is_held_by_the_urgent_hay_b
     recorded(db, urgent=True)
     new = joins(db)
     recorded(db, "care_plan_change", by=new, source_id="plan-1")
+    assert new in asked(db, 2)   # at once, not at the next read
     assert held(db, new) == {new} and listed(db, new) == [(2, True, [2, 1])]
 
 
