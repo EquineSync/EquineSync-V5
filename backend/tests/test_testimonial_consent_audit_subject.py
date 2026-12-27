@@ -10,8 +10,12 @@ A data fix, with no new switch: the routes answer 404 while the feature's own sw
 """
 from __future__ import annotations
 
+import pytest
+
 from routes.testimonial_consents import ReasonIn
 from test_testimonial_consents import ADULT, KID, MINE, PARENT, STAFF, URL, ask, enabled, h, seed, sign  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("enabled")   # PROVIDER_FEATURES=testimonial_consents, as in that file
 
 
 def _subjects(db, action):
@@ -20,14 +24,14 @@ def _subjects(db, action):
             for row in db.audit_log.find({"action": f"testimonial_consent.{action}"}).sort("ts", 1)]
 
 
-def test_the_person_signing_is_named_on_the_signed_row(client, isolated_app_database, enabled):
+def test_the_person_signing_is_named_on_the_signed_row(client, isolated_app_database):
     db = seed(isolated_app_database)
     row = ask(client).json()
     assert sign(client, row, ADULT).status_code == 200
     assert _subjects(db, "signed") == [ADULT]
 
 
-def test_a_minor_and_their_guardian_each_write_a_signed_row_naming_the_minor(client, isolated_app_database, enabled):
+def test_a_minor_and_their_guardian_each_write_a_signed_row_naming_the_minor(client, isolated_app_database):
     db = seed(isolated_app_database)
     row = ask(client, subject=KID).json()
     assert sign(client, row, KID).status_code == 200
@@ -37,7 +41,7 @@ def test_a_minor_and_their_guardian_each_write_a_signed_row_naming_the_minor(cli
     assert [(r["actor_user_id"], r["metadata"].get("subject_user_id")) for r in signed] == [(KID, KID), (PARENT, KID)]
 
 
-def test_a_decline_names_the_person(client, isolated_app_database, enabled):
+def test_a_decline_names_the_person(client, isolated_app_database):
     db = seed(isolated_app_database)
     row = ask(client).json()
     declined = client.post(f"{MINE}/{row['id']}/decline", headers=h(ADULT),
@@ -46,7 +50,7 @@ def test_a_decline_names_the_person(client, isolated_app_database, enabled):
     assert _subjects(db, "declined") == [ADULT]
 
 
-def test_a_revocation_by_the_person_or_a_guardian_names_the_person_it_is_about(client, isolated_app_database, enabled):
+def test_a_revocation_by_the_person_or_a_guardian_names_the_person_it_is_about(client, isolated_app_database):
     db = seed(isolated_app_database)
     adult = ask(client).json()
     sign(client, adult, ADULT)
@@ -58,7 +62,7 @@ def test_a_revocation_by_the_person_or_a_guardian_names_the_person_it_is_about(c
     assert _subjects(db, "revoked") == [ADULT, KID]
 
 
-def test_staff_rows_still_name_the_person(client, isolated_app_database, enabled):
+def test_staff_rows_still_name_the_person(client, isolated_app_database):
     db = seed(isolated_app_database)
     first = ask(client).json()
     second = ask(client, testimonial="Second ask.").json()
@@ -70,7 +74,7 @@ def test_staff_rows_still_name_the_person(client, isolated_app_database, enabled
         [ADULT, ADULT], [ADULT], [ADULT])
 
 
-def test_the_partys_answer_still_names_no_one(client, isolated_app_database, enabled):
+def test_the_partys_answer_still_names_no_one(client, isolated_app_database):
     seed(isolated_app_database)
     row = ask(client).json()
     done = sign(client, row, ADULT).json()
