@@ -5,6 +5,7 @@ this reader about this horse. Off, a provider's message stays read only, as befo
 the provider's message is sent by the provider's own route."""
 import pytest
 
+from core import message_notices
 from core import participant_replies as replies
 from core import provider_replies
 from core.auth import create_token
@@ -134,8 +135,10 @@ def test_the_provider_is_told_of_the_reply_in_the_app(client, isolated_app_datab
     _, response = reply(client, root)
     assert response.status_code == 201, response.text
     assert response.json()["notification"] == {"status": "emitted"}
-    told = list(db.notifications.find({"event_type": "message.received", "conversation_id": root}, {"_id": 0}))
-    assert [b["user_id"] for b in told] == ["vet"]
+    event = db.task_events.find_one({"id": message_notices.event_id(response.json()["result"]["id"])}, {"_id": 0})
+    assert event["recipient_user_ids"] == ["vet"] and event["payload_snapshot"]["conversation_id"] == root
+    told = list(db.notifications.find({"event_type": "message.received", "user_id": "vet"}, {"_id": 0}))
+    assert [b["conversation_id"] for b in told] == [root]
 
 
 @pytest.mark.parametrize("change", ["grant_ended", "premium_lapsed", "no_longer_owner", "provider_age_unknown"])
