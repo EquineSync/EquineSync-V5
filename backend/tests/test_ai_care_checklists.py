@@ -464,7 +464,7 @@ def span(**changes):
     return {'kind': 'unclear', 'source_ids': ['legacy:feeding'], 'span': {**ON_SCOOPS, **changes}}
 
 
-DROPPED_FINDINGS = [
+WRONG_FINDINGS = [
     ('a-sentence-beside-it', {**GOOD, 'note': 'Give her 7 mL.'}),
     ('a-question-beside-it', {**GOOD, 'question': 'Is 7 mL right?'}),
     ('a-number-beside-it', {**GOOD, 'dose': 7}),
@@ -543,8 +543,15 @@ RULE_OF = {
 }
 
 
+# G-171: a span that points at the wrong place costs only its highlight; any other wrong finding is dropped.
+POINTED_WRONG = {'span_source', 'span_field', 'span_offsets', 'span_bounds'}
+HIGHLIGHT_ONLY = [(name, finding) for name, finding in WRONG_FINDINGS if RULE_OF[name] in POINTED_WRONG]
+DROPPED_FINDINGS = [(name, finding) for name, finding in WRONG_FINDINGS if RULE_OF[name] not in POINTED_WRONG]
+
+
 def test_every_dropped_finding_has_its_rule():
-    assert set(RULE_OF) == {name for name, _ in DROPPED_FINDINGS}
+    assert set(RULE_OF) == {name for name, _ in WRONG_FINDINGS}
+    assert len(HIGHLIGHT_ONLY) == 18 and len(DROPPED_FINDINGS) == 29
 
 
 @pytest.mark.parametrize('name,finding', DROPPED_FINDINGS, ids=[name for name, _ in DROPPED_FINDINGS])
@@ -554,6 +561,31 @@ def test_a_finding_with_anything_but_a_kind_selected_ids_and_offsets_is_dropped(
     assert checked['findings'] == [GOOD_SHOWN, GOOD_SHOWN] and checked['findings_dropped'] == 1
     assert checked['dropped'] == {RULE_OF[name]: 1}
     assert '7 mL' not in json.dumps(checked)
+
+
+@pytest.mark.parametrize('name,finding', HIGHLIGHT_ONLY, ids=[name for name, _ in HIGHLIGHT_ONLY])
+def test_a_finding_whose_span_points_at_the_wrong_place_is_kept_without_its_highlight(name, finding):
+    """G-171: on the staging walk a conflict finding's span pointed at a number, and its sentence never showed. A span
+    that points at the wrong place costs only the highlight, and is still counted under its rule."""
+    checked = care.checked_answer({'items': [], 'findings': [GOOD, finding, GOOD]}, SENT, SENT)
+    kept = {'kind': finding['kind'], 'source_ids': finding['source_ids'],
+            'sources': [SENT[key] for key in finding['source_ids']], 'span': None}
+    assert checked['findings'] == [GOOD_SHOWN, kept, GOOD_SHOWN] and checked['findings_dropped'] == 0
+    assert checked['dropped'] == {RULE_OF[name]: 1}
+    assert '7 mL' not in json.dumps(checked)
+
+
+def test_a_conflict_whose_span_is_on_a_number_reaches_the_screen_with_its_sources(monkeypatch):
+    """G-171, as walked on staging: two instructions that disagree, and a span on the recorded amount."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    on_amount = {'source_id': 'profile:feeding', 'field': 'amount_value', 'start': 0, 'end': 1}
+    db, actor, extractor, c = pointing_setup({'items': [{'source_ids': BOTH}],
+                                              'findings': [{'kind': 'conflict', 'source_ids': BOTH, 'span': on_amount}]})
+    job, view, body = prepare(c)
+    proposal = view['proposal']
+    feeding, legacy = (next(row for row in view['original']['sources'] if row['id'] == key) for key in BOTH)
+    assert proposal['findings'] == [{'kind': 'conflict', 'source_ids': BOTH, 'sources': [feeding, legacy], 'span': None}]
+    assert proposal['answer_checked'] is True and proposal['findings_not_shown'] is False
 
 
 @pytest.mark.parametrize('finding,shown', [
@@ -714,8 +746,8 @@ def test_each_run_logs_what_was_dropped_and_by_which_rule_with_no_text_from_the_
     everything_answered(c, job, body)
     c.get(ROOT + '/jobs/' + job['id'])
     [line] = checklist_logs(caplog)
-    assert line == ('care checklist answer checked: job=%s items_kept=1 items_dropped=2 findings_kept=3 '
-                    'findings_dropped=4 dropped_by_rule={"finding_kind": 1, "finding_shape": 2, "item_ids": 1, '
+    assert line == ('care checklist answer checked: job=%s items_kept=1 items_dropped=2 findings_kept=4 '
+                    'findings_dropped=3 dropped_by_rule={"finding_kind": 1, "finding_shape": 2, "item_ids": 1, '
                     '"item_shape": 1, "span_bounds": 1}' % job['id'])
     assert MODEL not in line and 'mL' not in line
 

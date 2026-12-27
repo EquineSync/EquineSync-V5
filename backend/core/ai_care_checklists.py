@@ -298,15 +298,20 @@ def horse_words(horse_name):
 #   Offsets count characters (code points), as the screen does.
 # What is kept is built from the server's own values: a selected source's id, a kind from KINDS, whole numbers. A span
 # that checks out against the text sent but not against the text shown (a young rider's name withheld, a note replaced
-# by the marker) keeps its finding, without the highlight. Each drop has a rule's name (answer_keys, item_ids,
-# finding_kind, span_bounds and the rest, below), and each run logs one line with how many were dropped by each rule and
-# no text from the answer (lead, #1700, 28 Nov 17:40Z). The screen labels a span's field from its own table.
+# by the marker) keeps its finding, without the highlight. So does a span that points at the wrong place (G-171): a
+# source the finding does not cite, a field that is not text, offsets that are not whole numbers or fall outside the
+# text. A span of the wrong shape (a key of its own, a missing key, words or a list) still drops its finding. Each drop
+# has a rule's name (answer_keys, item_ids, finding_kind, span_bounds and the rest, below), and each run logs one line
+# with how many were dropped, the highlights a finding kept without counted under their rules too, and no text from
+# the answer (lead, #1700, 28 Nov 17:40Z). The screen labels a span's field from its own table.
 KINDS = ('conflict', 'unclear', 'missing_detail')
 _IDS_FOR_KIND = {'conflict': 2, 'unclear': 1, 'missing_detail': 1}
 _ANSWER_KEYS = frozenset({'items', 'findings'})
 _ITEM_KEYS = frozenset({'source_ids'})
 _FINDING_KEYS = frozenset({'kind', 'source_ids', 'span'})
 _SPAN_KEYS = frozenset({'source_id', 'field', 'start', 'end'})
+# A span that fails one of these points at the wrong place: its finding is kept without the highlight (G-171).
+_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_offsets', 'span_bounds'})
 MOST_ENTRIES = 30
 MOST_IDS = 8   # as many as a selection holds
 SPAN_LONGEST = 200
@@ -358,9 +363,10 @@ def _finding(row, sent, shown):
     if ids is None:
         return None, 'finding_ids'
     span, rule = (None, None) if row.get('span') is None else _span(row['span'], ids, sent, shown)
-    if rule:
+    if rule and rule not in _POINTED_WRONG:
         return None, rule
-    return {'kind': kind, 'source_ids': ids, 'sources': [shown.get(key, sent[key]) for key in ids], 'span': span}, None
+    # A span that points at the wrong place costs only its highlight; its rule is still counted.
+    return {'kind': kind, 'source_ids': ids, 'sources': [shown.get(key, sent[key]) for key in ids], 'span': span}, rule
 
 
 def _item(row, sent, shown):
@@ -390,7 +396,8 @@ def answer_problem(answer):
 
 def checked_answer(answer, sent, shown):
     """The model's answer, checked: its items and findings as the server's own values, how many of each were dropped,
-    and how many by each rule; None when its shape is wrong as a whole. ``sent`` and ``shown`` map a selected source's
+    and how many by each rule (a highlight a finding kept without counts under its rule too); None when its shape is
+    wrong as a whole. ``sent`` and ``shown`` map a selected source's
     id to the source as sent to the model and as the screen shows it."""
     if answer_problem(answer):
         return None
@@ -402,7 +409,7 @@ def checked_answer(answer, sent, shown):
             value, rule = check(row, sent, shown)
             if rule:
                 dropped[rule] = dropped.get(rule, 0) + 1
-            else:
+            if value is not None:
                 out.append(value)
         return out
 
