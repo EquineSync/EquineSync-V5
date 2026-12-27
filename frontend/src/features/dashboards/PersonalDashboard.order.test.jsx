@@ -30,7 +30,12 @@ const show = (profile, dashboardOrder, id = `u-${profile}`) => {
 
 beforeEach(() => {
   api.put.mockReset().mockResolvedValue({ data: {} });
-  mockRefreshMe.mockReset().mockResolvedValue({});
+  // As AuthContext's refreshMe does: the account is read again, so the user now carries the order just saved.
+  mockRefreshMe.mockReset().mockImplementation(async () => {
+    const [, body] = api.put.mock.calls[api.put.mock.calls.length - 1];
+    mockUser = { ...mockUser, dashboard_order: { ...(mockUser.dashboard_order || {}), [body.dashboard]: body.order } };
+    return mockUser;
+  });
 });
 
 test("a saved order puts the person's cards in that order, the rest after in their starting place", () => {
@@ -65,6 +70,30 @@ test("Arrange Cards shows each card's moves; a move is saved to the account and 
   expect(api.put).toHaveBeenCalledWith("/account/dashboard-order",
     { dashboard: "owner", order: ["daily_care", "my_horse", "requests", "documents", "messages"] });
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move My Horse Down" }));   // focus stays with the card
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("an order saved later on another device shows here once the account is read again", async () => {
+  const view = show("owner");
+  fireEvent.click(screen.getByRole("button", { name: "Arrange Cards" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move My Horse Down" }));
+  await waitFor(() => expect(mockRefreshMe).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  expect(shownOrder()).toEqual(["daily_care", "my_horse", "requests", "documents", "messages"]);
+  // The same person puts Messages first on another device, and this device reads the account again.
+  mockUser = { ...mockUser, dashboard_order: { owner: ["messages"] } };
+  await act(async () => { view.rerender(<MemoryRouter><PersonalDashboard profile="owner" /></MemoryRouter>); });
+  expect(shownOrder()).toEqual(["messages", "my_horse", "daily_care", "requests", "documents"]);
+});
+
+test("when the account can't be read again after a save, the order just saved stays on screen", async () => {
+  mockRefreshMe.mockResolvedValue(null);
+  show("owner");
+  fireEvent.click(screen.getByRole("button", { name: "Arrange Cards" }));
+  fireEvent.click(screen.getByRole("button", { name: "Move My Horse Down" }));
+  await waitFor(() => expect(mockRefreshMe).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  expect(shownOrder()).toEqual(["daily_care", "my_horse", "requests", "documents", "messages"]);
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -109,7 +138,7 @@ test("Done puts the moves away; the order stays", async () => {
   show("rider", { rider: ["goals"] });
   fireEvent.click(screen.getByRole("button", { name: "Arrange Cards" }));
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
-  expect(screen.queryByRole("button", { name: /^Move (Up|Down): / })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Move .+ (Up|Down)$/ })).toBeNull();
   expect(within(screen.getByTestId("arrange-cards-bar")).getByRole("button", { name: "Arrange Cards" })).toBeInTheDocument();
   expect(shownOrder()[0]).toBe("goals");
 });

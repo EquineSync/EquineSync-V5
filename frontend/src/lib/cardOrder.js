@@ -51,7 +51,11 @@ export function useCardOrder(dashboard, cards) {
     setShown(next); setSaving(true); setFailed(false);
     try {
       await api.put("/account/dashboard-order", { dashboard, order: next });
-      await refreshMe?.();
+      // The account answered with the order it keeps: the screen follows it from now on, so an order the person
+      // saves later on another device shows here once the account is read again. With no answer (refreshMe gives
+      // null), the screen keeps the order just saved.
+      const fresh = await refreshMe?.();
+      if (fresh && live.current) setShown(null);
     } catch {
       if (live.current) { setShown(before); setFailed(true); }
     } finally {
