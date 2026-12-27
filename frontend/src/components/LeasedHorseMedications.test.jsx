@@ -76,7 +76,7 @@ test('a failed read says so and can be tried again',async()=>{
     return Promise.reject(err(404));
   });
   show();
-  fireEvent.click(await screen.findByRole('button',{name:'Try loading medications again'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Try Loading Medications Again'}));
   expect(await screen.findByTestId('lessee-medication-m1')).toBeInTheDocument();
 });
 

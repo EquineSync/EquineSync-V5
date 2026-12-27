@@ -14,7 +14,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { SERVICE_PROVIDER_ROLES } from "../lib/roleLanding";
 import { isNativeShell, STORE_BILLING_UNAVAILABLE_NOTE } from "../lib/nativeShell";
 import { storeBillingAvailable } from "../native/storeBilling";
-import { checkoutableCycles, formatCents, priceCentsForCycle, CYCLE_SENTENCE, CYCLE_SUFFIX } from "../lib/subscriptionBilling";
+import { checkoutableCycles, formatCents, priceCentsForCycle, CYCLE_BUTTON, CYCLE_SUFFIX } from "../lib/subscriptionBilling";
 
 export const PROVIDER_PLAN = "service_provider_premium";
 // Where a provider chooses the Provider plan (the sidebar's "My Membership").
@@ -172,7 +172,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
                   aria-describedby={`${describedBy}-price-${cycle} ${describedBy}-terms-${cycle}`}
                   className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
                 >
-                  {busyAction === `checkout:${PROVIDER_PLAN}:${cycle}` ? "Opening…" : `Continue to ${CYCLE_SENTENCE[cycle]} payment`}
+                  {busyAction === `checkout:${PROVIDER_PLAN}:${cycle}` ? "Opening…" : `Continue to ${CYCLE_BUTTON[cycle]} Payment`}
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
                 {price != null && (

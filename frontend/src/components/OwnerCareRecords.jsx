@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { fmtDateTime } from "../lib/api";
 import useCareRead from "../hooks/useCareRead";
+import { SHARED_TASK, SHARED_TASK_NOTE } from "../lib/sharedTaskNote";
 
 // Founder, 31 Oct 2026 15:21Z: owners see every care item on their horse. The barn's daily checks and alerts,
 // as recorded: what was checked, the status staff recorded, when. A list the server does not offer (403/404) is left
@@ -74,9 +75,11 @@ function Section({ title, testid, state, reload, empty, more, children, level = 
 
 const Field = ({ name, children }) => <span><span className="sr-only">{name}: </span>{children}</span>;
 
-// Notes as written (founder Q3), or the review placeholder. Only strings are shown.
+// Notes as written (founder Q3), the review placeholder, or a task shared with another family's horse (G-067).
+// Only strings are shown.
 function Notes({ row, texts }) {
   if (row.notes_state === "under_review") return <p className="basis-full text-equine-inkMuted italic" data-testid="owner-note-under-review">{UNDER_REVIEW}</p>;
+  if (row.notes_state === SHARED_TASK) return <p className="basis-full text-equine-inkMuted" data-testid="owner-note-shared-task">{SHARED_TASK_NOTE}</p>;
   const shown = texts.filter(([, value]) => typeof value === "string" && value.trim());
   if (!shown.length) return null;
   return <div className="basis-full space-y-0.5" data-testid="owner-note">

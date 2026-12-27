@@ -131,7 +131,7 @@ export default function ExpenseCorrectionSheet({ record, fields, onSubmit, onClo
           <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
             <button type="button" onClick={onClose} disabled={saving} className="btn-secondary tap-44" data-testid="expense-correct-cancel">Cancel</button>
             <button type="submit" disabled={!ready || saving} className="btn-primary tap-44 disabled:opacity-60" data-testid="expense-correct-submit">
-              {saving ? "Saving…" : "Save correction"}
+              {saving ? "Saving…" : "Save Correction"}
             </button>
           </div>
         </form>

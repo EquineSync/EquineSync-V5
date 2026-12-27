@@ -21,6 +21,7 @@ import copy
 import hmac
 import contextvars
 import hashlib
+import html
 import logging
 import inspect
 import os
@@ -533,6 +534,11 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
     if conversation_id:
         # FF-28-R001: the bell opens this conversation (core/notification_links).
         doc["conversation_id"] = conversation_id
+    from core import restock_notices
+    if restock_notices.is_restock_event(event.get("event_type")) and event.get("barn_id"):
+        # FF-24-R003: the request's barn, so a reader who works there as a second barn reads which barn it is
+        # (in_app_notices._named).
+        doc["barn_id"] = event["barn_id"]
     if _ledger_on():
         # Keyed by _id (unique by definition), so concurrent upserts cannot
         # both insert; readers project _id away and use the same value as id.
@@ -592,6 +598,10 @@ def _summarize(event: dict, title: Optional[str] = None) -> str:
     if et == "message.received":
         # FF-28-R001: the subject, never the body.
         return snap.get("subject") or title
+    from core import restock_notices   # call time: harnesses stub core modules
+    if restock_notices.is_restock_event(et):
+        # FF-24-R003: the stored sentence with the reason as written.
+        return snap.get("summary") or title
     return title
 
 
@@ -622,7 +632,14 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
             words = await scope.words_for(db, event, stands_for if stands_for is not None else [recipient_user_id])
             if not words["full"]:
                 summary = _summarize(event, title=words["title"])
+        from core import restock_notices
+        restock = restock_notices.is_restock_event(event.get("event_type"))
+        if restock:
+            # FF-24-R003: a guardian's copy says whose request it was ("For {first name}: "), as their bell copy does.
+            summary = await restock_notices.for_guardian(db, summary, _EMAIL_SCOPE.get(), recipient_user_id)
         subject = f"EquineSync · {summary}"
+        # FF-24-R003: a restock notice carries a reason someone typed; in the email it reads as text.
+        shown = html.escape(summary, quote=False) if restock else summary
         body_text = f"Hi {user.get('full_name','there')},\n\n{summary}\n\n— EquineSync"
         # Use the existing render+send pipeline; fall back to plain text body.
         # mailer.send is a coroutine function; until 20 Sep 2026 this call was
@@ -633,7 +650,7 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
             subject=subject,
             html=email_look.message(
                 f"<p>Hi {user.get('full_name','there')},</p>"
-                f"<p>{summary}</p>"
+                f"<p>{shown}</p>"
                 f"<p>— {email_look.WORDMARK}</p>"
             ),
             text=body_text,
@@ -787,6 +804,11 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
         from core import message_notices
         still = set(await message_notices.current_readers(db, event))
         return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
+    from core import restock_notices
+    if restock_notices.is_restock_event(event.get("event_type")):
+        # FF-24-R003: the requester only, while still a member of that barn who may raise requests, never the
+        # person who made the decision.
+        return sorted(set(await restock_notices.current_recipients(db, event)) - {actor})
     if not barn_id:
         # No barn, no audience: without one the queries below would reach admins and owners of every barn.
         # The count shows whether any writer sends such events (3 Nov 2026).
@@ -879,6 +901,13 @@ async def _dispatch_event(db, event: dict, mailer):
             rules = prefs.get("inbox_rules") or {}
             inbox_ok = bool(prefs.get("inbox_enabled")) and (et not in rules or _rule_matches(rules, et, cat))
             email_ok = False
+        from core import restock_notices
+        if restock_notices.is_restock_event(et):
+            # FF-24-R003: the bell and an email, on by default (stored settings predate this event type); a
+            # person's own rule for it, if they have one, still decides, and email_enabled off means no email.
+            inbox_rules, email_rules = prefs.get("inbox_rules") or {}, prefs.get("email_rules") or {}
+            inbox_ok = bool(prefs.get("inbox_enabled")) and (et not in inbox_rules or _rule_matches(inbox_rules, et, cat))
+            email_ok = bool(prefs.get("email_enabled")) and (et not in email_rules or _rule_matches(email_rules, et, cat))
         if et == "owner_update.published":
             # FF-29-R009: the owner's cadence decides, not the category rules.
             from core import owner_update_email as oue
@@ -895,9 +924,22 @@ async def _dispatch_event(db, event: dict, mailer):
                 await db.task_events.update_one({"id": event["id"]}, {"$pull": {oue.EACH_EMAILED: uid}})
         delivered_now = False
         if inbox_ok and not event.get("inbox_delivered_at"):
-            await _deliver_inbox(db, uid, event)
-            channels_used.append("inbox")
-            delivered_now = True
+            if restock_notices.is_restock_event(et) and await restock_notices.bell_restricted(db, event, uid):
+                # FF-24-R003: a guardian's contact restriction on the person who decided holds the bell as it holds
+                # the email (resolve_delivery_recipients, below); the ledger keeps why, as it does for the email.
+                if _ledger_on():
+                    from core.minor_communication import HELD_CONTACT_RESTRICTION
+                    await db[DELIVERY_COLLECTION].update_one(
+                        {"_id": _delivery_key(event["id"], uid, "inbox")}, {"$setOnInsert": {
+                            "event_id": event["id"], "user_id": uid, "channel": "inbox", "state": EMAIL_HELD,
+                            "reason": HELD_CONTACT_RESTRICTION, "created_at": _iso(_now())}}, upsert=True)
+            else:
+                from core import in_app_notices
+                # The decider is no one's guardian copy (restock_notices.decider names them only for a restock event).
+                with in_app_notices.told_already(restock_notices.decider(event)):
+                    await _deliver_inbox(db, uid, event)
+                channels_used.append("inbox")
+                delivered_now = True
         if et == "message.received" and (delivered_now or not inbox_ok):
             # FF-28-R009: "notified" only for a bell written in this pass, "turned
             # off" only when their settings said so (a re-dispatch after the bells
@@ -936,7 +978,17 @@ async def _dispatch_event(db, event: dict, mailer):
         if event.get("actor_user_id"):
             actor = await db.users.find_one({"id": event["actor_user_id"]}, {"_id": 0, "id": 1, "barn_id": 1,
                                                                              "role": 1, "minor_status": 1})
-        if event.get("event_type") == "owner_update.published":
+        from core import restock_notices
+        if restock_notices.is_restock_event(event.get("event_type")):
+            # FF-24-R003: words a manager wrote to the requester, not a schedule or system notice on the
+            # allowlist, so the minor rules apply in full (a 13 to 17 requester's guardians are copied).
+            resolution = await resolve_delivery_recipients(
+                db, channel="email", recipient_user_ids=email_wanted,
+                source={"kind": "task_event", "id": event.get("id")},
+                template=restock_notices.EMAIL_TEMPLATE, actor_user=restock_notices.at_request_barn(actor, event),
+                already_told=restock_notices.decider(event),   # the decider is no one's guardian copy
+            )
+        elif event.get("event_type") == "owner_update.published":
             # FF-29-R009: an owner update is not a schedule or system notice,
             # so it is not on the founder's allowlist: the minor rules apply in
             # full (a 13 to 17 owner's guardians are copied).
@@ -1066,9 +1118,11 @@ async def dispatch_claimed(db, ev: dict, mailer=None) -> None:
         )
         if attempts >= MAX_DISPATCH_ATTEMPTS:
             # Cap reached — finalise so we don't loop forever. An email
-            # still waiting for quiet hours will not be sent; say so.
+            # still waiting for quiet hours will not be sent; say so. Email
+            # only: a phone push for the event's notice has its own outcome
+            # (core/phone_notifications, FF-29-R011).
             await db[DELIVERY_COLLECTION].update_many(
-                {"event_id": ev["id"], "state": EMAIL_DEFERRED},
+                {"event_id": ev["id"], "channel": "email", "state": EMAIL_DEFERRED},
                 {"$set": {"state": EMAIL_NOT_SENT, "closed_reason": "dispatch_failed", "updated_at": _iso(_now())}})
             await db.task_events.update_one(
                 {"id": ev["id"]},
@@ -1132,7 +1186,34 @@ async def drain_once(db, mailer=None) -> int:
     return claimed
 
 
-async def start_dispatcher(db, mailer=None):
+async def _phone_pass(db) -> None:
+    """Phone notifications PR 1 (COMMS_FEATURES=phone_notifications): one pass of the phone sender. It runs in a loop
+    of its own (_phone_loop), so a slow or stuck email drain never holds a safety push back; a failure in it is
+    logged and the loop goes on."""
+    from core import phone_notifications as phone   # call time: harnesses stub core modules
+    if not phone.enabled():
+        return
+    try:
+        await phone.send_pass(db)
+    except Exception:
+        logger.exception("Phone notification pass failed")
+
+
+def _loop_interval(poll_seconds: float) -> float:
+    """The phone loop's wait between passes: NOTIFY_POLL_SECONDS (10 by default), and never more than a minute while
+    the phone sender is on (its safety pushes go on the next pass at any hour)."""
+    from core import phone_notifications as phone
+    return phone.pass_interval_seconds(poll_seconds) if phone.enabled() else poll_seconds
+
+
+async def _phone_loop(db, sleep, poll_seconds: float) -> None:
+    """The phone sender's own loop beside the email drain. With the switch off each round does nothing."""
+    while True:
+        await _phone_pass(db)
+        await sleep(_loop_interval(poll_seconds))
+
+
+async def start_dispatcher(db, mailer=None, *, sleep=None, poll_seconds=None):
     """Background loop. Cancelable via task cancellation.
 
     ``ensure_indexes`` is best-effort here, matching the fail-open posture
@@ -1142,20 +1223,34 @@ async def start_dispatcher(db, mailer=None):
     here raised out of the coroutine before ``while True`` was ever
     reached, permanently killing the dispatcher task with no restart and
     no alert -- notifications just silently stopped.
+
+    ``sleep`` and ``poll_seconds`` exist for tests; production passes neither.
     """
     try:
         await ensure_indexes(db)
     except Exception:
         logger.exception("Could not create notification indexes; dispatcher starting anyway")
-    await asyncio.sleep(8)  # let server settle after startup
-    while True:
+    sleep = sleep or asyncio.sleep
+    poll = POLL_INTERVAL_SECONDS if poll_seconds is None else poll_seconds
+    await sleep(8)  # let server settle after startup
+    # Phone notifications PR 1: the phone pass keeps its own time (at most a minute apart), whatever the drain does.
+    phone_loop = asyncio.create_task(_phone_loop(db, sleep, poll))
+    try:
+        while True:
+            try:
+                n = await drain_once(db, mailer)
+                if n:
+                    logger.info("Notifications: dispatched %d events", n)
+            except Exception:
+                logger.exception("Notification loop failed")
+            await sleep(poll)
+    finally:
+        # Cancelled (or stopped for any reason): the phone loop stops with it; the supervisor starts both again.
+        phone_loop.cancel()
         try:
-            n = await drain_once(db, mailer)
-            if n:
-                logger.info("Notifications: dispatched %d events", n)
-        except Exception:
-            logger.exception("Notification loop failed")
-        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+            await phone_loop
+        except (asyncio.CancelledError, Exception):   # its cancellation, or how it ended: the dispatcher's stands
+            pass
 
 
 NOTIFICATION_ID_INDEX = "notifications_id_unique"
@@ -1190,9 +1285,13 @@ async def ensure_indexes(db):
     await db.sms_delivery_events.create_index([("phone_hash", 1), ("created_at", -1)])
     # B30: barn management's delivery ledger (core/delivery_ledger_view) reads a page of task events by barn, newest
     # first, then those events' rows. Each is guarded on its own: one refused never stops another, or those after.
+    # Phone notifications PR 1: the phone sender reads recent notices by event type and time, and its pushes waiting
+    # for quiet hours by channel, state and time (core/phone_notifications); each push's own row is keyed by _id.
     for collection, keys in (("notifications", [("event_id", 1)]),
                              (DELIVERY_COLLECTION, [("event_id", 1), ("channel", 1)]),
-                             ("task_events", [("barn_id", 1), ("occurred_at", -1)])):
+                             ("task_events", [("barn_id", 1), ("occurred_at", -1)]),
+                             ("notifications", [("event_type", 1), ("created_at", 1)]),
+                             (DELIVERY_COLLECTION, [("channel", 1), ("state", 1), ("until", 1)])):
         try:
             await db[collection].create_index(keys)
         except Exception:
@@ -1435,6 +1534,39 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             await db.notification_preferences.update_one({"user_id": user["id"]}, update, upsert=True)
         return {**oue.choice(await _get_user_prefs(db, user["id"])), "options": list(oue.CADENCES),
                 "daily_digest_available": oue.DAILY_DIGEST_AVAILABLE}
+
+    # Phone notifications PR 1 (COMMS_FEATURES=phone_notifications): which same-day changes reach this person's
+    # phone. The safety class always does and is never stored (core/phone_notifications). Not there while it is off.
+    @router.get("/notifications/phone")
+    async def get_phone(user=Depends(get_current_user)):
+        from core import phone_notifications as phone
+        if not phone.enabled():
+            raise HTTPException(404, "Not found")
+        return phone.view(await _get_user_prefs(db, user["id"]))
+
+    @router.put("/notifications/phone")
+    async def put_phone(request: Request, user=Depends(get_current_user)):
+        from core import phone_notifications as phone
+        if not phone.enabled():
+            raise HTTPException(404, "Not found")
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(422, phone.UNKNOWN_CHOICE)
+        try:
+            changes = phone.parse_update(body)
+        except phone.SafetyLocked:
+            raise HTTPException(400, phone.SAFETY_REFUSAL)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        # Only what was sent, each choice by its own path (FF-29-R006, as the preferences save below writes only its
+        # own fields, and never this one): no save here undoes another screen's change, or a STOP.
+        await db.notification_preferences.update_one(
+            {"user_id": user["id"]},
+            {"$set": {**{f"phone.same_day.{event}": on for event, on in changes.items()},
+                      "phone.updated_at": _iso(_now())},
+             "$setOnInsert": {"user_id": user["id"]}}, upsert=True)
+        return phone.view(await _get_user_prefs(db, user["id"]))
 
     @router.get("/notifications/preferences")
     async def get_prefs(user=Depends(get_current_user)):
@@ -1729,10 +1861,12 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         # role is horse_owner and their platform role is super_admin, so the
         # platform roles may fire it as well as a barn's admin or manager. It
         # only ever sends to the caller's own registered device.
+        from core.logging_config import mark_platform_gated
         from core.permissions import has_platform_role
         if user.get("role") not in ("admin", "barn_manager"):
             if not has_platform_role(user, "super_admin", "platform_admin"):
                 raise HTTPException(403, "Admin/Manager or platform role only")
+            mark_platform_gated()  # role passed: this request's unnamed audit rows, refusals too, go to the platform
             # P01-D (D-03; R-465-02): when the authority comes from the platform
             # role, the request must be on a privileged session. No step-up: the
             # proof goes only to the caller's own registered device

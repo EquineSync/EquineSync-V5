@@ -30,7 +30,7 @@ function show(props = {}) {
 }
 
 const form = (name = "Ada") => screen.findByRole("form", { name: `Lesson horses for ${name}` });
-const save = () => screen.getByRole("button", { name: "Save lesson horses" });
+const save = () => screen.getByRole("button", { name: "Save Lesson Horses" });
 const optIn = (name = "Ada") => screen.getByRole("checkbox", { name: `Let ${name}'s family select a lesson horse` });
 
 beforeEach(() => {
@@ -242,7 +242,7 @@ test("a list that cannot be loaded says so and can be retried", async () => {
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("could not be loaded");
   rows.r1 = row({ version: 1 });
-  await user.click(within(alert).getByRole("button", { name: "Try again" }));
+  await user.click(within(alert).getByRole("button", { name: "Try Again" }));
   await form();
 });
 

@@ -249,7 +249,7 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices", re
       {billingError && (
         <div className="py-6 text-center text-sm" role="alert" data-testid="owner-billing-error">
           <p className="text-equine-clay">We couldn&apos;t load your invoices. Your balance is unavailable.</p>
-          <button type="button" className="btn-secondary mt-3" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>Try again</button>
+          <button type="button" className="btn-secondary mt-3" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>Try Again</button>
         </div>
       )}
 

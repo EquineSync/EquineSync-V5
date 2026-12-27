@@ -80,7 +80,7 @@ test("without a photo block the profile card's photo is the same markup as befor
 test("with a block for an editor the card offers the control", async () => {
   serve({ "h-1": () => horse("h-1", "Bella", { photo_url: null, photo: BLOCK }) });
   mount();
-  expect(await screen.findByRole("button", { name: "Add photo" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Add Photo" })).toBeInTheDocument();
   expect(screen.getByRole("img", { name: "No photo of Bella" })).toBeInTheDocument();
 });
 
@@ -95,11 +95,11 @@ test("a save reads the horse again, so the card shows the saved photo and offers
     return { data: { photo: {} } };
   });
   mount();
-  await screen.findByRole("button", { name: "Add photo" });
+  await screen.findByRole("button", { name: "Add Photo" });
   fireEvent.change(screen.getByTestId("horse-photo-file"), { target: { files: [new File(["x"], "a.jpg")] } });
   fireEvent.click(await screen.findByRole("checkbox", { name: STATEMENT.text }));
-  fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
-  expect(await screen.findByRole("button", { name: "Replace photo" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Save Photo" }));
+  expect(await screen.findByRole("button", { name: "Replace Photo" })).toBeInTheDocument();
   expect(screen.getByRole("img", { name: "Bella" })).toHaveAttribute("src", "https://store/new");
   expect(api.get.mock.calls.filter(([url]) => url === "/horses/h-1")).toHaveLength(2);
 });
@@ -114,10 +114,10 @@ test("a save that finishes after another horse was opened leaves that horse's pa
     ? Promise.resolve({ data: { media_id: "m-1", uploads: { display: {}, thumb: {} } } })
     : new Promise((resolve) => { finishConfirm = () => resolve({ data: { photo: {} } }); })));
   mount();
-  await screen.findByRole("button", { name: "Add photo" });
+  await screen.findByRole("button", { name: "Add Photo" });
   fireEvent.change(screen.getByTestId("horse-photo-file"), { target: { files: [new File(["x"], "a.jpg")] } });
   fireEvent.click(await screen.findByRole("checkbox", { name: STATEMENT.text }));
-  fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Photo" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h-1/photo/m-1/confirm"));
 
   fireEvent.click(screen.getByRole("link", { name: "Open Dancer" }));

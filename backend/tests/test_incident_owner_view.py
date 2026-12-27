@@ -20,10 +20,13 @@ BARN = "barn_oiv"
 USERS = {"owner_c": "horse_owner", "coowner_c": "horse_owner", "lessee_c": "rider", "rider_c": "rider",
          "parent_c": "parent", "kid_c": "horse_owner", "reporter_x": "horse_owner", "owner_x": "horse_owner",
          "manager_c": "barn_manager", "groom_c": "groom"}
+# The lists the production IncidentDetail.jsx reads, kept empty so an older copy of the app never breaks on a missing
+# one (#1700 8031586656: it reads emergency_contacts.length with no guard).
+OLD_APP_LISTS = {"escalations", "evidence", "emergency_contacts", "escalation_levels", "safety_stops"}
 OWNER_KEYS = {"id", "horse_id", "horse_name", "type", "title", "description", "severity", "occurred_at", "status",
-              "follow_up", "resolution", "resolved_at", "loose_horse", "medication_error"}
+              "follow_up", "resolution", "resolved_at", "loose_horse", "medication_error"} | OLD_APP_LISTS
 REPORTER_KEYS = {"id", "horse_id", "horse_name", "type", "title", "description", "severity", "occurred_at", "status",
-                 "loose_horse", "medication_error"}
+                 "loose_horse", "medication_error"} | OLD_APP_LISTS
 STAFF_WORDS = ("Owner phoned at home", "Mia Manager", "Rex Reporter", "SECRET-STAFF-NOTE", "reporter_x", "manager_c")
 
 
@@ -145,8 +148,15 @@ def test_nobody_but_staff_reads_the_working_file_or_a_person_s_name(client, worl
         for word in STAFF_WORDS:
             assert word not in read.text, (who, path, word)
         for row in (read.json() if isinstance(read.json(), list) else [read.json()]):
-            assert not {"escalations", "evidence", "emergency_contacts", "reported_by", "reported_by_user_id",
-                        "escalation_level", "resolved_by_name", "safety_stops"} & set(row), (who, path, row)
+            assert not {"reported_by", "reported_by_user_id", "escalation_level", "resolved_by_name"} & set(row), (
+                who, path, row)
+            assert all(row.get(key) == [] for key in OLD_APP_LISTS & set(row)), (who, path, row)
+
+
+@pytest.mark.parametrize("who,incident", [("owner_c", "inc_med"), ("rider_c", "inc_loose"), ("reporter_x", "inc_med")])
+def test_an_older_app_copy_gets_every_list_it_reads_and_each_is_empty(client, world, who, incident):
+    row = client.get(f"/api/incidents/{incident}", headers=h(who)).json()
+    assert {key: row.get(key, "missing") for key in sorted(OLD_APP_LISTS)} == {key: [] for key in sorted(OLD_APP_LISTS)}
 
 
 def test_a_reader_who_only_reported_it_reads_less(client, world):

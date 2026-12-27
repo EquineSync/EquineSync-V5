@@ -55,7 +55,7 @@ test("a 500 on the list read is not treated as off: it says so and can be tried 
   show({ [LIST]: () => answer() });
   expect(await screen.findByText("Owner care requests could not be loaded. Try again in a moment.")).toBeInTheDocument();
   answer = async () => ({ data: { items: [request()] } });
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
   expect(await row()).toHaveTextContent("Half ration while on box rest");
 });
 
@@ -66,8 +66,8 @@ test.each([["a groom", { role: "groom" }, ledger()], ["an owner", { role: "horse
     await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horse-ledger/h1", expect.anything()));
     await act(async () => {});
     expect(screen.queryByTestId("horse-ledger-section-care_owner_requests")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Cancel request" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Message the person who asked" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel Request" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Message the Person Who Asked" })).not.toBeInTheDocument();
     expect(api.get.mock.calls.some(([url]) => url === LIST)).toBe(false);
   });
 
@@ -76,35 +76,35 @@ test("the horse's trainer reads the list and gets the barn actions", async () =>
   show({ [LIST]: () => ({ data: { items: [request()] } }) });
   const item = await row();
   expect(within(item).getByText(/by Olive Owner/)).toBeInTheDocument();
-  expect(within(item).getByRole("button", { name: "Cancel request" })).toBeInTheDocument();
-  expect(within(item).getByRole("button", { name: "Message the person who asked" })).toBeInTheDocument();
+  expect(within(item).getByRole("button", { name: "Cancel Request" })).toBeInTheDocument();
+  expect(within(item).getByRole("button", { name: "Message the Person Who Asked" })).toBeInTheDocument();
 });
 
 test("cancelling needs a reason: none sends nothing; with one it posts only the reason and shows it", async () => {
   show({ [LIST]: () => ({ data: { items: [request()] } }) });
   const item = await row();
-  fireEvent.click(within(item).getByRole("button", { name: "Cancel request" }));
-  fireEvent.click(within(item).getByRole("button", { name: "Cancel the request" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Cancel Request" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Cancel the Request" }));
   expect(within(item).getByRole("alert")).toHaveTextContent("A reason is required to cancel a request.");
   expect(api.post).not.toHaveBeenCalled();
   fireEvent.change(within(item).getByRole("textbox", { name: /Reason/ }), { target: { value: "  The vet advised against it.  " } });
   api.post.mockResolvedValueOnce({ data: { replayed: false, request: request({ status: "cancelled",
     closed: { status: "cancelled", at: "2026-11-02T10:00:00+00:00", by: { user_id: "mgr-1", name: "Mia Manager" }, reason: "The vet advised against it." } }) } });
-  fireEvent.click(within(item).getByRole("button", { name: "Cancel the request" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Cancel the Request" }));
   await waitFor(() => expect(screen.getByTestId("care-request-status-cor_1")).toHaveTextContent("Cancelled"));
   expect(api.post).toHaveBeenCalledWith("/horses/h1/care-requests/cor_1/cancel", { reason: "The vet advised against it." },
     expect.objectContaining({ _expectedUser: "mgr-1", _expectedBarn: "barn" }));
   expect(screen.getByTestId("care-request-cancelled-cor_1")).toHaveTextContent("Reason: The vet advised against it.");
-  expect(within(item).queryByRole("button", { name: "Cancel request" })).not.toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "Cancel Request" })).not.toBeInTheDocument();
 });
 
 test("a refused cancel shows the server's words", async () => {
   show({ [LIST]: () => ({ data: { items: [request()] } }) });
   const item = await row();
-  fireEvent.click(within(item).getByRole("button", { name: "Cancel request" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Cancel Request" }));
   fireEvent.change(within(item).getByRole("textbox", { name: /Reason/ }), { target: { value: "No longer needed" } });
   api.post.mockRejectedValueOnce(failure(409, { code: "care_request_closed", message: "This request is already withdrawn; nothing changed." }));
-  fireEvent.click(within(item).getByRole("button", { name: "Cancel the request" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Cancel the Request" }));
   expect(await within(item).findByRole("alert")).toHaveTextContent("This request is already withdrawn; nothing changed.");
 });
 
@@ -115,20 +115,20 @@ test("the end review needs an outcome and a note, and posts them", async () => {
   const item = await row();
   expect(screen.getByTestId("care-request-review-required-cor_1")).toHaveTextContent("Review required");
   expect(within(item).getByText(ENDED_NOTE)).toBeInTheDocument();
-  fireEvent.click(within(item).getByRole("button", { name: "Record the end review" }));
-  fireEvent.click(within(item).getByRole("button", { name: "Record the review" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Record the End Review" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Record the Review" }));
   expect(within(item).getByRole("alert")).toHaveTextContent("Choose what followed the end of the dates.");
   fireEvent.click(within(item).getByRole("radio", { name: "No change is needed" }));
-  fireEvent.click(within(item).getByRole("button", { name: "Record the review" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Record the Review" }));
   expect(within(item).getByRole("alert")).toHaveTextContent("A note is required.");
   expect(api.post).not.toHaveBeenCalled();
   fireEvent.change(within(item).getByRole("textbox", { name: /Note/ }), { target: { value: "Back on the usual ration." } });
   api.post.mockResolvedValueOnce({ data: { replayed: false, request: { ...ended, temporary_state: { ...ended.temporary_state, review_required: false,
     end_review: { outcome: "no_change", note: "Back on the usual ration.", at: "2026-11-26T09:00:00+00:00", by: { user_id: "mgr-1", name: "Mia Manager" } } } } } });
-  fireEvent.click(within(item).getByRole("button", { name: "Record the review" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Record the Review" }));
   expect(await screen.findByTestId("care-request-end-review-cor_1")).toHaveTextContent("Mia Manager reviewed the end: no change is needed.");
   expect(api.post).toHaveBeenCalledWith("/horses/h1/care-requests/cor_1/end-review", { outcome: "no_change", note: "Back on the usual ration." }, expect.anything());
-  expect(within(item).queryByRole("button", { name: "Record the end review" })).not.toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "Record the End Review" })).not.toBeInTheDocument();
 });
 
 const DRAFT = { care_owner_request_id: "cor_1", horse_id: "h1", subject: "Care request (care change) for Comet", recipient_context_version: "v1",
@@ -139,26 +139,26 @@ const DRAFT = { care_owner_request_id: "cor_1", horse_id: "h1", subject: "Care r
 test("messaging the person who asked: the draft's suggested contact is chosen, and an unclear send is checked before any resend", async () => {
   show({ [LIST]: () => ({ data: { items: [request()] } }), "/horses/h1/care-requests/cor_1/messages/draft": () => ({ data: DRAFT }) });
   const item = await row();
-  fireEvent.click(within(item).getByRole("button", { name: "Message the person who asked" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Message the Person Who Asked" }));
   expect(await within(item).findByText(`Subject: ${DRAFT.subject}`)).toBeInTheDocument();
   expect(within(item).getByRole("checkbox", { name: /Olive Owner/ })).toBeChecked();
   expect(within(item).getByRole("checkbox", { name: /Tess Trainer/ })).not.toBeChecked();
-  fireEvent.click(within(item).getByRole("button", { name: "Send message" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Send Message" }));
   expect(within(item).getByRole("alert")).toHaveTextContent("Write the message before sending.");
   fireEvent.change(within(item).getByRole("textbox", { name: "Message" }), { target: { value: "Friday works for the change." } });
   api.post.mockRejectedValueOnce(new Error("Network Error"));
-  fireEvent.click(within(item).getByRole("button", { name: "Send message" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Send Message" }));
   expect(await within(item).findByText(/couldn't confirm the message was sent/)).toBeInTheDocument();
   const [path, sent] = api.post.mock.calls[0];
   expect(path).toBe("/horses/h1/care-requests/cor_1/messages");
   expect(sent).toEqual({ selected_recipient_ids: ["owner-1"], recipient_context_version: "v1", body: "Friday works for the change.", request_id: expect.any(String) });
-  expect(within(item).queryByRole("button", { name: "Send it again" })).not.toBeInTheDocument();
-  fireEvent.click(within(item).getByRole("button", { name: "Check the message" }));
+  expect(within(item).queryByRole("button", { name: "Send It Again" })).not.toBeInTheDocument();
+  fireEvent.click(within(item).getByRole("button", { name: "Check the Message" }));
   expect(await within(item).findByText(/No send was recorded with this reference yet/)).toBeInTheDocument();
   expect(api.get).toHaveBeenCalledWith(`/messages/send-receipts/${sent.request_id}`, expect.anything());
   expect(api.post).toHaveBeenCalledTimes(1);   // never sent again on its own
   api.post.mockResolvedValueOnce({ data: { id: "msg-1", subject: DRAFT.subject } });
-  fireEvent.click(within(item).getByRole("button", { name: "Send it again" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Send It Again" }));
   expect(await within(item).findByText("Message sent.")).toBeInTheDocument();
   expect(api.post.mock.calls[1][1]).toEqual(sent);   // the same request_id: a replay, never a second message
 });
@@ -166,13 +166,13 @@ test("messaging the person who asked: the draft's suggested contact is chosen, a
 test("a message receipt that says completed finishes the send with no second post", async () => {
   show({ [LIST]: () => ({ data: { items: [request()] } }), "/horses/h1/care-requests/cor_1/messages/draft": () => ({ data: DRAFT }) });
   const item = await row();
-  fireEvent.click(within(item).getByRole("button", { name: "Message the person who asked" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Message the Person Who Asked" }));
   fireEvent.change(await within(item).findByRole("textbox", { name: "Message" }), { target: { value: "Noted." } });
   api.post.mockRejectedValueOnce(failure(503));
-  fireEvent.click(within(item).getByRole("button", { name: "Send message" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Send Message" }));
   expect(await within(item).findByText(/couldn't confirm the message was sent/)).toBeInTheDocument();
   routes[`/messages/send-receipts/${api.post.mock.calls[0][1].request_id}`] = () => ({ data: { state: "completed", result: { id: "msg-1" } } });
-  fireEvent.click(within(item).getByRole("button", { name: "Check the message" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Check the Message" }));
   expect(await within(item).findByText("Message sent.")).toBeInTheDocument();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
@@ -195,9 +195,9 @@ test("a late cancel answer after a lock is not applied, and a second click sends
   api.post.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
   const view = render(<CareOwnerRequestsSection horseId="h1" />);
   const item = await row();
-  fireEvent.click(within(item).getByRole("button", { name: "Cancel request" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Cancel Request" }));
   fireEvent.change(within(item).getByRole("textbox", { name: /Reason/ }), { target: { value: "No longer needed" } });
-  fireEvent.click(within(item).getByRole("button", { name: "Cancel the request" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Cancel the Request" }));
   fireEvent.submit(within(item).getByRole("form", { name: "Cancel this request" }));
   expect(api.post).toHaveBeenCalledTimes(1);
   mockActor = { ...mockActor, id: "mgr-2" };
@@ -211,10 +211,10 @@ test("a late cancel answer after a lock is not applied, and a second click sends
 const PENDING = { state: "pending", message: "The send outcome is not yet confirmed." };
 const DECLINED = { state: "rejected", message: "The send was declined. Review the current recipient and guardian requirements before sending again." };
 async function unclearSend(item, words = "Friday works.") {
-  fireEvent.click(within(item).getByRole("button", { name: "Message the person who asked" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Message the Person Who Asked" }));
   fireEvent.change(await within(item).findByRole("textbox", { name: "Message" }), { target: { value: words } });
   api.post.mockRejectedValueOnce(new Error("Network Error"));
-  fireEvent.click(within(item).getByRole("button", { name: "Send message" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Send Message" }));
   await within(item).findByText(/couldn't confirm the message was sent/);
   return api.post.mock.calls[0][1].request_id;
 }
@@ -224,15 +224,15 @@ test("a receipt that is still pending offers Check again and Close, and closing 
   const item = await row();
   const id = await unclearSend(item);
   routes[`/messages/send-receipts/${id}`] = () => ({ data: PENDING });
-  fireEvent.click(within(item).getByRole("button", { name: "Check the message" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Check the Message" }));
   expect(await within(item).findByRole("alert")).toHaveTextContent(/^The send outcome is not yet confirmed\.$/);
-  expect(within(item).getByRole("button", { name: "Check the message" })).toBeInTheDocument();
-  expect(within(item).queryByRole("button", { name: "Send it again" })).not.toBeInTheDocument();
+  expect(within(item).getByRole("button", { name: "Check the Message" })).toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "Send It Again" })).not.toBeInTheDocument();
   // The request's messages can be read beside the open panel: that is where a send that went shows.
-  expect(within(item).getByRole("button", { name: "Messages about this request" })).toBeInTheDocument();
+  expect(within(item).getByRole("button", { name: "Messages About This Request" })).toBeInTheDocument();
   fireEvent.click(within(item).getByRole("button", { name: "Close" }));
   expect(within(item).getByRole("status")).toHaveTextContent(
-    "The last message may have been sent. Open Messages about this request to see what was sent before writing again.");
+    "The last message may have been sent. Open Messages About This Request to see what was sent before writing again.");
   expect(within(item).queryByRole("form", { name: "Message the person who asked" })).not.toBeInTheDocument();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
@@ -242,10 +242,10 @@ test("a declined receipt shows the server's words and lets a new message be writ
   const item = await row();
   const id = await unclearSend(item);
   routes[`/messages/send-receipts/${id}`] = () => ({ data: DECLINED });
-  fireEvent.click(within(item).getByRole("button", { name: "Check the message" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Check the Message" }));
   expect(await within(item).findByRole("alert")).toHaveTextContent(DECLINED.message);
-  expect(within(item).getByRole("button", { name: "Send message" })).toBeInTheDocument();
-  expect(within(item).queryByRole("button", { name: "Check the message" })).not.toBeInTheDocument();
+  expect(within(item).getByRole("button", { name: "Send Message" })).toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "Check the Message" })).not.toBeInTheDocument();
   fireEvent.click(within(item).getByRole("button", { name: "Close" }));
   expect(within(item).queryByRole("status")).not.toBeInTheDocument();   // nothing is left unclear
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -256,11 +256,11 @@ test("a 409 for changed contacts shows the server's words and reads the draft's 
   let reads = 0;
   show({ [LIST]: () => ({ data: { items: [request()] } }), "/horses/h1/care-requests/cor_1/messages/draft": () => ({ data: drafts[Math.min(reads++, 1)] }) });
   const item = await row();
-  fireEvent.click(within(item).getByRole("button", { name: "Message the person who asked" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Message the Person Who Asked" }));
   fireEvent.change(await within(item).findByRole("textbox", { name: "Message" }), { target: { value: "Friday works." } });
   fireEvent.click(within(item).getByRole("checkbox", { name: /Tess Trainer/ }));
   api.post.mockRejectedValueOnce(failure(409, "Care contacts changed. Review the current recipients before sending; your draft remains held."));
-  fireEvent.click(within(item).getByRole("button", { name: "Send message" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Send Message" }));
   expect(await within(item).findByRole("alert")).toHaveTextContent(
     "Care contacts changed. Review the current recipients before sending; your draft remains held.");
   await waitFor(() => expect(within(item).queryByRole("checkbox", { name: /Tess Trainer/ })).not.toBeInTheDocument());
@@ -268,7 +268,7 @@ test("a 409 for changed contacts shows the server's words and reads the draft's 
   expect(within(item).getByRole("checkbox", { name: /Olive Owner/ })).toBeChecked();
   expect(within(item).getByRole("textbox", { name: "Message" })).toHaveValue("Friday works.");   // the words are kept
   api.post.mockResolvedValueOnce({ data: { id: "msg-1", subject: DRAFT.subject } });
-  fireEvent.click(within(item).getByRole("button", { name: "Send message" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Send Message" }));
   expect(await within(item).findByText("Message sent.")).toBeInTheDocument();
   expect(api.post.mock.calls[1][1]).toEqual(expect.objectContaining({ selected_recipient_ids: ["owner-1"], recipient_context_version: "v2" }));
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);   // a refused send stored nothing
@@ -281,11 +281,11 @@ test("messages about a lessee's request: the control stays, and the server's 409
     "/horses/h1/care-requests/cor_1/messages/draft": () => Promise.reject(failure(409, held)) });
   const item = await row();
   expect(within(item).getByText(/by Lee Lessee, as the horse's lessee/)).toBeInTheDocument();
-  fireEvent.click(within(item).getByRole("button", { name: "Message the person who asked" }));
+  fireEvent.click(within(item).getByRole("button", { name: "Message the Person Who Asked" }));
   expect(await within(item).findByRole("alert")).toHaveTextContent(held.message);
-  expect(within(item).queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();   // asking again gets the same answer
-  expect(within(item).queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "Try Again" })).not.toBeInTheDocument();   // asking again gets the same answer
+  expect(within(item).queryByRole("button", { name: "Send Message" })).not.toBeInTheDocument();
   fireEvent.click(within(item).getByRole("button", { name: "Close" }));
-  expect(within(item).getByRole("button", { name: "Message the person who asked" })).toBeInTheDocument();
+  expect(within(item).getByRole("button", { name: "Message the Person Who Asked" })).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });

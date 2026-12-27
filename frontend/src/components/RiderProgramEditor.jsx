@@ -38,7 +38,7 @@ function Editor({ programs, starters, refresh, onExpiry }) {
     <fieldset disabled={command.blocked} className="space-y-3">
       {!dirty && starters.map(starter => <button type="button" className="btn-secondary" key={starter.id + "/" + starter.version}
         onClick={() => command.save("/rider-programs/copy-starter", { expected_version: 0, starter_id: starter.id, starter_version: starter.version })}>
-        Copy {starter.name} · version {starter.version}</button>)}
+        Copy {starter.name} · Version {starter.version}</button>)}
       <label>Program to edit <select value={selected} disabled={dirty} onChange={e => choose(e.target.value)}>
         <option value="">New custom program</option>
         {programs.map(p => <option key={p.program_id} value={p.program_id}>{p.definition.name} · revision {p.revision}</option>)}
@@ -56,18 +56,18 @@ function Editor({ programs, starters, refresh, onExpiry }) {
             <label>Step {j + 1} name <input required maxLength={160} value={s.name} onChange={e => update({ name: e.target.value })} /></label>
             <label>Step {j + 1} category <select value={s.category} onChange={e => update({ category: e.target.value })}>
               {Object.entries(categories).map(([k, v]) => <option value={k} key={k}>{v}</option>)}</select></label>
-            {j > 0 && <button type="button" onClick={() => editLevel(i, { ...item, steps: earlier(item.steps, j) })}>Move step {j + 1} earlier</button>}
-            <button type="button" disabled={item.steps.length === 1} onClick={() => editLevel(i, { ...item, steps: item.steps.filter(x => x.id !== s.id) })}>Remove step {j + 1}</button>
+            {j > 0 && <button type="button" onClick={() => editLevel(i, { ...item, steps: earlier(item.steps, j) })}>Move Step {j + 1} Earlier</button>}
+            <button type="button" disabled={item.steps.length === 1} onClick={() => editLevel(i, { ...item, steps: item.steps.filter(x => x.id !== s.id) })}>Remove Step {j + 1}</button>
           </div>;
         })}
-        <button className="btn-secondary" type="button" disabled={item.steps.length >= 40} onClick={() => editLevel(i, { ...item, steps: [...item.steps, step("riding")] })}>Add step</button>{" "}
-        {i > 0 && <button type="button" onClick={() => edit({ ...draft, levels: earlier(draft.levels, i) })}>Move level {i + 1} earlier</button>}
-        <button type="button" disabled={draft.levels.length === 1} onClick={() => edit({ ...draft, levels: draft.levels.filter(l => l.id !== item.id) })}>Remove level {i + 1}</button>
+        <button className="btn-secondary" type="button" disabled={item.steps.length >= 40} onClick={() => editLevel(i, { ...item, steps: [...item.steps, step("riding")] })}>Add Step</button>{" "}
+        {i > 0 && <button type="button" onClick={() => edit({ ...draft, levels: earlier(draft.levels, i) })}>Move Level {i + 1} Earlier</button>}
+        <button type="button" disabled={draft.levels.length === 1} onClick={() => edit({ ...draft, levels: draft.levels.filter(l => l.id !== item.id) })}>Remove Level {i + 1}</button>
       </fieldset>)}
-      <button className="btn-secondary" type="button" disabled={draft.levels.length >= 20} onClick={() => edit({ ...draft, levels: [...draft.levels, level()] })}>Add level</button>
+      <button className="btn-secondary" type="button" disabled={draft.levels.length >= 20} onClick={() => edit({ ...draft, levels: [...draft.levels, level()] })}>Add Level</button>
       {dirty && <p role="status">Unsaved changes</p>}
-      <button className="btn-primary" disabled={!dirty}>Save program revision</button>{" "}
-      {dirty && <button type="button" onClick={() => choose(selected)}>Discard changes</button>}
+      <button className="btn-primary" disabled={!dirty}>Save Program Revision</button>{" "}
+      {dirty && <button type="button" onClick={() => choose(selected)}>Discard Changes</button>}
     </fieldset>
     <ProgramCommandStatus command={command} refresh={refresh} />
   </form>;

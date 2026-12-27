@@ -113,7 +113,7 @@ test("a list that couldn't be read says so, and can be read again", async () => 
   api.get.mockRejectedValueOnce(refused(503)).mockResolvedValueOnce(listed([block()]));
   await show();
   expect(screen.getByRole("alert")).toHaveTextContent("Your blocked list couldn't be loaded.");
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Try again" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Try Again" })); });
   expect(row("Pat Peer")).toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
@@ -165,7 +165,7 @@ test("a confirmed unblock takes its row away even when the list can't be read ag
   expect(screen.queryByRole("listitem", { name: "Pat Peer" })).not.toBeInTheDocument();
   expect(screen.getByText("Pat Peer is unblocked.")).toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent("Your blocked list couldn't be loaded.");
-  const retry = screen.queryByRole("button", { name: "Try again" });
+  const retry = screen.queryByRole("button", { name: "Try Again" });
   expect(retry).toBeInTheDocument();
   await act(async () => { fireEvent.click(retry); });
   expect(api.get).toHaveBeenCalledTimes(3);

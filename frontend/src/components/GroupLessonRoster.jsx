@@ -46,7 +46,7 @@ export default function GroupLessonRoster({ opening, requestConfig, capture }) {
     return () => { active = false; };
   }, [open, valid, key, capture, requestConfig, opening, date]);
 
-  if (!open) return <button className="btn-secondary mt-3" type="button" onClick={() => setOpen(true)}>View roster</button>;
+  if (!open) return <button className="btn-secondary mt-3" type="button" onClick={() => setOpen(true)}>View Roster</button>;
   const shown = valid && result?.key === key ? result : null;
   const roster = shown?.roster;
   return <section className="mt-3 border-t border-equine-hairline pt-3" aria-label="Group roster">
@@ -55,8 +55,8 @@ export default function GroupLessonRoster({ opening, requestConfig, capture }) {
         <input className="block mt-1" type="date" min={opening.valid_from} max={opening.valid_to || undefined}
           value={date} onChange={event => { setResult(null); setDate(event.target.value); }} />
       </label>
-      {valid && <button className="btn-secondary" type="button" onClick={() => setReload(n => n + 1)}>Refresh roster</button>}
-      <button className="underline" type="button" onClick={() => { setResult(null); setOpen(false); }}>Close roster</button>
+      {valid && <button className="btn-secondary" type="button" onClick={() => setReload(n => n + 1)}>Refresh Roster</button>}
+      <button className="underline" type="button" onClick={() => { setResult(null); setOpen(false); }}>Close Roster</button>
     </div>
     {date && !valid && <p role="alert">Choose a date when this opening runs.</p>}
     {valid && !shown && <p role="status">Loading roster…</p>}

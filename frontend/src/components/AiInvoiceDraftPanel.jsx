@@ -82,7 +82,7 @@ function Availability({ onCreated, onOpenDraft, facilityLabel }) {
     {capability?.available ? (open ? <Workspace key={`${workspace.recordId}:${workspace.revision}`} recordId={workspace.recordId}
       onSwitch={(recordId) => setWorkspace((old) => ({ recordId, revision: old.revision + 1 }))}
       onCreated={onCreated} onOpenDraft={onOpenDraft} facilityLabel={facilityLabel} /> :
-      <button type="button" className="btn-secondary mt-3" onClick={() => setOpen(true)}>Open AI draft preparation</button>) :
+      <button type="button" className="btn-secondary mt-3" onClick={() => setOpen(true)}>Open AI Draft Preparation</button>) :
       <p className="text-sm mt-2">{capability ? capability.reason || "This optional facility billing lane is unavailable. Manual Billing remains available; trainer program and delegated draft workspaces are separate." : "Checking availability…"}
         {capability?.manual_path === "/billing" && <> <Link to="/billing">Use manual Billing</Link></>}</p>}
     {capability && !capability.available && capability.recovery_available && <RecoveryView onOpenDraft={onOpenDraft} />}
@@ -136,12 +136,12 @@ function RecoveryView({ onOpenDraft }) {
       const total = units ? units.length : row.unit_count;
       return <li key={row.id} className="rounded border border-equine-hairline p-2">
         <p>{row.service_from} through {row.service_through} · {saved} of {total} saved as drafts</p>
-        <button type="button" className="btn-secondary mt-1" onClick={() => check(row.id)}>Check saved drafts</button>
+        <button type="button" className="btn-secondary mt-1" onClick={() => check(row.id)}>Check Saved Drafts</button>
         {rowStatus[row.id] && <p role="status">{rowStatus[row.id]}</p>}
         {units && <ul className="mt-1">{units.map((unit) => <li key={unit.id}>
           {unit.evidence?.label || "Service"} · {UNIT_STATE[unit.state] || unit.state}
           {unit.state === "completed" && unit.outcome?.invoice_id && <> · {onOpenDraft ?
-            <button type="button" className="underline" onClick={() => open(row.id, unit.outcome.invoice_id)}>{unit.outcome.invoice_number || "Open draft"}</button> :
+            <button type="button" className="underline" onClick={() => open(row.id, unit.outcome.invoice_id)}>{unit.outcome.invoice_number || "Open Draft"}</button> :
             unit.outcome.invoice_number}</>}
           {unit.state === "outcome_unknown" && <> · Use manual Billing to look for this draft before creating another.</>}
         </li>)}</ul>}
@@ -392,18 +392,18 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel, recordId, onSwitch }
   return <div className="mt-4 space-y-4">
     <RecoveryStatus recovery={recovery} />
     <div className="space-y-2" aria-label="Private preparation navigation">
-      <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={findPreparations}>Find my preparations</button>
-      {draft.preparationId && <button type="button" className="btn-secondary ml-2" disabled={disabled || unresolved()} onClick={() => switchPreparation("new")}>Start another preparation</button>}
+      <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={findPreparations}>Find My Preparations</button>
+      {draft.preparationId && <button type="button" className="btn-secondary ml-2" disabled={disabled || unresolved()} onClick={() => switchPreparation("new")}>Start Another Preparation</button>}
       <p className="text-sm">Switching keeps private input and saved draft references. Unresolved requests must be checked first. A new preparation requires a fresh source choice; any unfinished new input is restored.</p>
       {recent && <div><p>Up to 50 recent preparations you can currently access.</p>{recent.length === 0 && <p>No current preparations.</p>}
         <ul>{recent.map((row) => <li key={row.id}>{row.service_from} through {row.service_through} · {row.completed_count} of {row.unit_count} drafts saved · {String(row.state).replaceAll("_", " ")} · Reference {row.id.slice(-8)}
-          <button type="button" className="btn-secondary ml-2" disabled={disabled || unresolved() || row.id === draft.preparationId} onClick={() => switchPreparation(row.id)}>Resume preparation {row.service_from} through {row.service_through}</button>
+          <button type="button" className="btn-secondary ml-2" disabled={disabled || unresolved() || row.id === draft.preparationId} onClick={() => switchPreparation(row.id)}>Resume Preparation {row.service_from} Through {row.service_through}</button>
         </li>)}</ul></div>}
     </div>
     <p className="text-sm">AI suggests descriptions and questions only. Recorded service and configured prices do not prove billability or an agreed rate. Included or previously billed services cannot be adopted here.</p>
     {status && <p role="status" className="text-sm">{status}</p>}
     {draft.pendingConfirmation && <div className="rounded border p-3"><p>A {draft.pendingConfirmation.action} request is retained. Missing or pending receipts stay held.</p>
-      <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={checkReceipt}>Check original request receipt</button></div>}
+      <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={checkReceipt}>Check Original Request Receipt</button></div>}
     {!draft.preparationId && <fieldset disabled={disabled} className="space-y-3">
       <legend className="font-semibold">Choose payer and service period</legend>
       <label className="block">Adult payer<select className="input block" value={draft.scope.payer_assignment_id || draft.scope.owner_id} onChange={(event) => choosePayer(event.target.value)}>
@@ -414,13 +414,13 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel, recordId, onSwitch }
       </select></label>
       <label>Service from<input className="input block" type="date" value={draft.scope.service_from} onChange={(event) => changeScope({ service_from: event.target.value })} /></label>
       <label>Service through<input className="input block" type="date" value={draft.scope.service_through} onChange={(event) => changeScope({ service_through: event.target.value })} /></label>
-      <button type="button" className="btn-secondary" disabled={!scopeReady()} onClick={loadContext}>Load service context</button>
+      <button type="button" className="btn-secondary" disabled={!scopeReady()} onClick={loadContext}>Load Service Context</button>
       {sources.map((source) => <div className="rounded border p-3" key={source.key}><Evidence evidence={source} payerLabel={payerLabel} facilityLabel={facilityLabel} />
         <label><input type="checkbox" disabled={!!source.flags?.length || (!draft.sourceSelection.includes(source.key) && draft.sourceSelection.length >= 20)} checked={draft.sourceSelection.includes(source.key)} onChange={(event) => put({ ...raw.current, sourceSelection: event.target.checked ? [...raw.current.sourceSelection, source.key] : raw.current.sourceSelection.filter((id) => id !== source.key) })} /> Select {source.label}</label>
       </div>)}
-      <button type="button" className="btn-primary" disabled={!draft.sourceSelection.length} onClick={prepare}>Prepare private suggestions</button>
+      <button type="button" className="btn-primary" disabled={!draft.sourceSelection.length} onClick={prepare}>Prepare Private Suggestions</button>
     </fieldset>}
-    {draft.preparationId && <div><button type="button" className="btn-secondary" disabled={disabled} onClick={refresh}>Reload current preparation</button>
+    {draft.preparationId && <div><button type="button" className="btn-secondary" disabled={disabled} onClick={refresh}>Reload Current Preparation</button>
       <p className="text-sm">Preparation reference: {draft.preparationId.slice(-8)}</p>
       <p className="text-sm">Reviewing a restored or refreshed preparation requires fresh confirmation. Raw edits remain private until an explicit review.</p></div>}
     {preparation && <>
@@ -438,7 +438,7 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel, recordId, onSwitch }
           <div className="text-sm"><strong>Private AI suggestion</strong><p>{unit.suggestion?.description}</p><ul>{unit.suggestion?.questions?.map((question, index) => <li key={index}>{question}</li>)}</ul></div>
           {unit.outcome && <p>Draft outcome: {unit.outcome.state.replaceAll("_", " ")}{unit.outcome.reason ? ` · ${unit.outcome.reason.replaceAll("_", " ")}` : ""}
             {unit.outcome.invoice_id && <> · {unit.outcome.invoice_number || "Saved invoice"} (created as an unsent draft)
-              {onOpenDraft ? <> · <button type="button" className="underline" disabled={busy} onClick={() => openDraft(unit.outcome.invoice_id)}>Open draft {unit.outcome.invoice_number || "in Billing"}</button></> :
+              {onOpenDraft ? <> · <button type="button" className="underline" disabled={busy} onClick={() => openDraft(unit.outcome.invoice_id)}>Open Draft {unit.outcome.invoice_number || "in Billing"}</button></> :
                 <> · Find this draft under {payerLabel} in All Invoices after reloading Billing.</>}</>}</p>}
           <div className="text-sm" aria-label="Reviewed line amount">
             <p>Line amount (USD): {amountNeedsReview ? "Needs review" : invoiceMoney(money.cents)}</p>
@@ -458,7 +458,7 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel, recordId, onSwitch }
             {[["description", "Description", 500], ["quantity", "Quantity", 30], ["unit", "Unit", 40], ["unit_amount", "Agreed unit rate (USD)", 30], ["rate_source_reference", "Agreed-rate source", 500], ["review_note", "Review note", 1000]].map(([key, label, maxLength]) =>
               <label className="block" key={key}>{label}<input className="input block" value={line[key]} maxLength={maxLength} onChange={(event) => edit(unit.id, key, event.target.value)} /></label>)}
             <label className="block"><input type="checkbox" checked={line.billability_confirmed} onChange={(event) => edit(unit.id, "billability_confirmed", event.target.checked)} /> I reviewed this service’s billability and agreed rate.</label>
-            <button type="button" className="btn-secondary" disabled={!readyLine(line) || (line.disposition === "reviewed" && !!evidence?.flags?.length)} onClick={() => saveReview(unit)}>Save private review</button>
+            <button type="button" className="btn-secondary" disabled={!readyLine(line) || (line.disposition === "reviewed" && !!evidence?.flags?.length)} onClick={() => saveReview(unit)}>Save Private Review</button>
           </fieldset>}
           <label className="block"><input type="checkbox" disabled={disabled || !eligible(unit)} checked={draft.selected.includes(unit.id)} onChange={(event) => { put({ ...raw.current, selected: event.target.checked ? [...raw.current.selected, unit.id] : raw.current.selected.filter((id) => id !== unit.id) }); setConfirmed(false); }} /> Select this reviewed unit for an unsent invoice draft</label>
         </section>;
@@ -469,7 +469,7 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel, recordId, onSwitch }
         <label>Draft due date (optional)<input type="date" className="input block" value={draft.dueDate} onChange={(event) => { put({ ...raw.current, dueDate: event.target.value }); setConfirmed(false); }} /></label>
         <p>{draft.selected.length} selected unit(s). Each creates one separate unsent invoice draft. Nothing is sent or paid.</p>
         <label className="block"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /> I confirm these exact reviewed units as unsent drafts.</label>
-        <button type="button" className="btn-primary" disabled={!confirmed || !draft.selected.length || !validDate(draft.issueDate) || (Boolean(draft.dueDate) && !validDate(draft.dueDate))} onClick={confirm}>Save selected unsent drafts</button>
+        <button type="button" className="btn-primary" disabled={!confirmed || !draft.selected.length || !validDate(draft.issueDate) || (Boolean(draft.dueDate) && !validDate(draft.dueDate))} onClick={confirm}>Save Selected Unsent Drafts</button>
       </fieldset>
     </>}
   </div>;

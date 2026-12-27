@@ -140,7 +140,7 @@ test.each([
   expect(screen.queryByText(/USD 300|Former vet|Private instructions/)).toBeNull();
   expect(screen.queryByText(/^authorized$/i)).toBeNull();
   expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Set authorization" }));
+  fireEvent.click(screen.getByRole("button", { name: "Set Authorization" }));
   expect(screen.getByTestId("emergency-authorization-amount")).toHaveValue("");
 });
 
@@ -161,7 +161,7 @@ test("with the switch on, a setter no longer named reads as such, and nothing se
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No Authorization Record on file");
   expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
   expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
-  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Set authorization");
+  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Set Authorization");
 });
 
 // FF-10-R009: a failed read says the authorization may still be on file; a refusal or the editor's own context change
@@ -424,4 +424,29 @@ test("a lapsed authorization offers the procedure approvals to the new owner wit
     alternate_contact: ALTERNATE });
   expect(lapsed).toEqual(expect.objectContaining({ procedures_offered: true }));
   for (const key of ["approvers", "insurance", "alternate_contact"]) expect(lapsed).not.toHaveProperty(key);
+});
+
+// The lead's 8022975030 on #1588: the owner's own instructions travel with the procedure approvals.
+test("the owner adds a wait, an after-care plan and other instructions, and staff read them back", async () => {
+  api.get.mockResolvedValue({ data: { ...proceduresOn, approvers: ["owner"] } });
+  const { unmount } = render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("emergency-authorization-edit"));
+  fireEvent.change(screen.getByTestId("emergency-authorization-euthanasia_if_unreachable"), { target: { value: "permitted" } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-euthanasia_wait_minutes"), { target: { value: "60" } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-aftercare_plan"), { target: { value: "Cremation; ashes to the owner." } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-other_instructions"), { target: { value: "Keep the pony with her." } });
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
+  expect(mockCareExecute.mock.calls[0][1]).toEqual(expect.objectContaining({
+    euthanasia_if_unreachable: "permitted", euthanasia_wait_minutes: "60",
+    aftercare_plan: "Cremation; ashes to the owner.", other_instructions: "Keep the pony with her.",
+  }));
+  unmount();
+  api.get.mockResolvedValue({ data: { ...onFile, can_edit: false, euthanasia_if_unreachable: "permitted", euthanasia_wait_minutes: 60,
+    aftercare_plan: "Cremation; ashes to the owner.", other_instructions: "Keep the pony with her." } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-procedure-euthanasia")).toHaveTextContent("no sooner than 1 hour after the first attempt to reach the owner");
+  expect(screen.getByTestId("emergency-authorization-procedure-aftercare")).toHaveTextContent("Cremation; ashes to the owner.");
+  expect(screen.getByTestId("emergency-authorization-procedure-other")).toHaveTextContent("Keep the pony with her.");
 });

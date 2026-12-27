@@ -10,6 +10,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import TrainerPackagesShop from "./TrainerPackagesShop";
+import { creditLine } from "./PackageCreditHistory";
 import LessonPackages from "../pages/LessonPackages";
 
 // The API's `price` is the Package Price (proceeds plus the 7% platform
@@ -230,4 +231,20 @@ test("the lesson packages page explains shared lesson credits once in its subtit
   const heading = screen.getByRole("heading", { level: 1, name: "Lesson Packages" });
   expect(within(heading.parentElement).getByText(rule, { exact: false })).toBeVisible();
   expect(screen.getAllByText(rule, { exact: false })).toHaveLength(1);
+});
+
+// FF-14-R007 (a): a family reads, on each of its purchases, the lesson each credit was used on and any credit given back.
+test("each purchase opens its credit history on the barn's clock", async () => {
+  const uses = [{ lesson_id: "l1", kind: "lesson", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null, returned_to: null }];
+  api.get.mockImplementation((url) => {
+    if (url === "/trainer-packages") return Promise.resolve({ data: [pkg] });
+    if (url === "/trainer-package-purchases") return Promise.resolve({ data: [
+      { id: "tpp_h", package_name: "Ten lessons", price: 481.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 9, barn_timezone: "America/Denver", credit_uses: uses }] });
+    return Promise.resolve({ data: [] });
+  });
+  render(<TrainerPackagesShop />);
+  const history = await screen.findByTestId("shop-purchase-history-tpp_h");
+  expect(within(screen.getByTestId("shop-purchase-tpp_h")).getByTestId("shop-purchase-history-tpp_h")).toBe(history);
+  await userEvent.click(within(history).getByRole("button", { name: "Credit History" }));
+  expect(within(history).getByRole("listitem")).toHaveTextContent(creditLine(uses[0], "America/Denver"));
 });

@@ -488,6 +488,86 @@ def test_adult_notifies_personal_login_even_when_another_authorized_account_enro
     assert recipients(db, replacement) == ["rider_a", "trainer_g"]
 
 
+def past_18(db, guardian="stranger_g"):
+    """Ada is an adult, and this guardian is still linked to her from before she turned 18."""
+    db.guardian_links.insert_one({"id": "gl_ada", "barn_id": gt.BARN, "guardian_user_id": guardian, "student_profile_id": "s_a",
+                                  "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+
+
+@pytest.mark.parametrize("own_login", [True, False])
+def test_an_adult_riders_guardian_who_enrolled_them_still_gets_them_the_place(client, db, full, own_login):
+    """The rider's own notice is what gives them the place; without a login of their own, their guardian's does."""
+    past_18(db)
+    if not own_login:
+        db.student_profiles.update_one({"id": "s_a"}, {"$unset": {"linked_user_id": ""}})
+    entry = gt.ok(wt.enroll(client, full, user="stranger_g"))
+    gt.ok(staff_cancel(client, active(db, "r_b")))
+    replacement = active(db, "r_a")
+    assert replacement and replacement["group_waitlist_entry_id"] == entry["id"]
+    assert recipients(db, replacement) == (["rider_a"] if own_login else []) + ["stranger_g", "trainer_g"]
+
+
+@pytest.mark.parametrize("enrolled_by,taken_over", [("stranger_g", False), ("stranger_g", True), ("guardian_a", True)],
+                         ids=["before_takeover", "after_takeover", "enrolled_by_the_stopped_guardian"])
+def test_a_guardian_who_stopped_at_the_billing_takeover_never_gets_an_adult_rider_the_place(
+        client, db, full, monkeypatch, enrolled_by, taken_over):
+    """Ada's own login can't be told: it was suspended. A guardian who still acts for her gets her the place. Once she has
+    taken over the billing that guardian doesn't, and the next family gets it: when the account holder, who may still act
+    for her, enrolled her, and when the guardian did before stopping."""
+    monkeypatch.setitem(gt.ROLES, "guardian_a", "parent")
+    parent = db.users.find_one({"id": "stranger_g"}, {"_id": 0})
+    db.users.insert_one({**parent, "id": "guardian_a", "email": "guardian_a@example.test"})
+    past_18(db, "guardian_a")
+    db.riders.update_one({"id": "r_a"}, {"$set": {"account_user_id": "stranger_g"}})
+    first = gt.ok(wt.enroll(client, full, user=enrolled_by))
+    second = ward_waits(client, db, full)
+    if taken_over:
+        db.billing_responsibilities.insert_one({
+            "id": "br_ada", "barn_id": gt.BARN, "payer_user_id": "rider_a", "rider_id": "r_a", "student_profile_id": None,
+            "horse_id": None, "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01",
+            "effective_through": None})
+    db.users.update_one({"id": "rider_a"}, {"$set": {"account_status": "suspended"}})
+    gt.ok(staff_cancel(client, active(db, "r_b")))
+    rider, entry = ("r_m", second) if taken_over else ("r_a", first)
+    assert gt.booked(db) == sorted(["r_c", rider])
+    assert active(db, rider)["group_waitlist_entry_id"] == entry["id"]
+    told = db.notifications.count_documents({"user_id": "guardian_a", "event_type": "lesson.booked"})
+    assert told == (0 if taken_over else 1)
+
+
+@pytest.mark.parametrize("enrolled_by", ["rider_a", "stranger_g"])
+def test_while_who_pays_cannot_be_read_an_adult_rider_never_loses_the_place(client, db, full, monkeypatch, enrolled_by):
+    """The rider's own enrollment is filled at once, and their guardian is told later. A guardian's enrollment can't be
+    checked yet, so it keeps its turn: the next family doesn't get the place."""
+    from pymongo.errors import AutoReconnect
+    from core import lesson_group_vacancies, lesson_notices, rider_billing
+    import server
+
+    async def unread(*args, **kwargs):
+        raise AutoReconnect("synthetic outage")
+    past_18(db)
+    entry = gt.ok(wt.enroll(client, full, user=enrolled_by))
+    ward_waits(client, db, full)
+    original = active(db, "r_b")
+    with monkeypatch.context() as down:
+        down.setattr(rider_billing, "accepted_payers", unread)
+        gt.ok(staff_cancel(client, original))
+        booked = active(db, "r_a")
+        assert bool(booked) is (enrolled_by == "rider_a") and active(db, "r_m") is None
+        if booked:
+            assert recipients(db, booked) == ["rider_a", "trainer_g"]
+            assert [owed["op"] for owed in booked["notice_outbox"]] == ["booked"]
+            told = db.lesson_notice_deliveries.find_one({"_id": f"{booked['id']}:booked:{booked['id']}"})["sent"]
+            assert told == {"rider_a": "rider", "trainer_g": "trainer"}  # recorded as told, though no guardian is yet
+        else:
+            assert db.lessons.find_one({"id": original["id"]})["group_waitlist_promotion_pending"] is True
+    assert client.portal.call(lesson_group_vacancies.sweep, server.db, server.operations_router) == 0
+    client.portal.call(lesson_notices.sweep, server.db)
+    replacement = active(db, "r_a")
+    assert replacement["group_waitlist_entry_id"] == entry["id"]
+    assert recipients(db, replacement) == ["rider_a", "stranger_g", "trainer_g"] and replacement["notice_outbox"] == []
+
+
 def test_withheld_guardian_and_teen_alone_do_not_qualify_for_automatic_booking(client, db, full):
     first = ward_waits(client, db, full)
     second = gt.ok(wt.enroll(client, full))
