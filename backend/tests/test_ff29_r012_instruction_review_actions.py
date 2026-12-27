@@ -431,7 +431,7 @@ def test_the_one_notice_helper_follows_the_switch(on_mongo, monkeypatch):
 # ---------------- end to end, with Care's own writers, notices and review ----------------
 # The care-profile writer runs in the real app (Care records the change, opens the needs and sends the notices); the
 # notices are read through the real notifications route; the review runs through Care's router.
-from tests.test_care_instruction_reviews import (PROFILE, db, h, run, task, urgent)  # noqa: E402,F401  (db is a fixture)
+from tests.test_care_instruction_reviews import (PROFILE, db, h, review_now, run, task, urgent)  # noqa: E402,F401  (db is a fixture)
 
 
 @pytest.fixture
@@ -463,6 +463,50 @@ def test_with_cares_own_records_v1_stops_waiting_when_v2_lands_and_reviewing_v2_
         assert r.status_code == 200, r.text
     run(db, review)
     assert waiting_for(client, "groom_a") == []
+
+
+def listed_for(client, uid):
+    r = client.get("/api/notifications?view=all", headers=h(uid))
+    assert r.status_code == 200, r.text
+    return {n["event_id"]: n.get("action_needed") for n in r.json()["items"] if n["event_type"] == REVIEW_NEEDED}
+
+
+def test_with_cares_own_records_a_reviewed_v1_stays_historical_and_only_unreviewed_v2_waits(client, care_on, db):
+    """FF-29-AC012: V1 read and acknowledged, then V2 materially changes the required action; Refresh Action needed.
+    V1's receipt stays historical, V2's action is present, nothing acknowledges V2 for the reader, and no care
+    completion is written. The V1-history check that the Q8 answer (7118317563) makes the condition for switching
+    ``instruction_review_actions`` on. Care's records only; no Care file is changed."""
+    task(db, "t_a", user="groom_a")
+    assert client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"amount": "3 qt"}}).status_code == 200
+    v1 = db.care_instruction_changes.find_one({"version": 1})["id"]
+    review_now(db, "groom_a", 1)
+    receipt = db.care_instruction_reviews.find_one({"worker_id": "groom_a", "version": 1}, {"_id": 0})
+    assert receipt["status"] == "reviewed" and receipt["reviewed_at"] and len(receipt["review_digest"]) == 64
+    assert waiting_for(client, "groom_a") == []
+
+    assert client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"amount": "4 qt"}}).status_code == 200
+    v2 = db.care_instruction_changes.find_one({"version": 2})["id"]
+
+    # Refresh Action needed: V2's notice waits, and V1's is still listed as information only.
+    assert waiting_for(client, "groom_a") == [(REVIEW_NEEDED, v2)]
+    assert listed_for(client, "groom_a") == {v1: False, v2: True}
+    # V1's receipt is historical: its row is exactly as the review left it, never superseded or reopened by V2.
+    assert db.care_instruction_reviews.find_one({"worker_id": "groom_a", "version": 1}, {"_id": 0}) == receipt
+    # V2 is not acknowledged for the reader: its need is open and nothing reviewed it.
+    fresh = db.care_instruction_reviews.find_one({"worker_id": "groom_a", "version": 2})
+    assert (fresh["status"], fresh["reviewed_at"], fresh["review_digest"]) == ("open", None, None)
+    assert db.audit_log.count_documents({"action": "care.instruction_review.reviewed"}) == 1
+    # No care completion is written for the reader, and the task stays as it was.
+    assert db.task_completions.count_documents({}) == 0
+    assert db.tasks.find_one({"id": "t_a"})["status"] == "scheduled"
+
+    async def mine(as_, mdb):
+        r = await as_("groom_a", "get", "/api/care/instruction-reviews/mine")
+        assert r.status_code == 200, r.text
+        return r.json()["items"]
+    [item] = run(db, mine)
+    # Care's own list asks for V2, and shows only the change since the reader's V1 review.
+    assert (item["version"], [c["version"] for c in item["changes"]]) == (2, [2])
 
 
 def test_with_cares_own_records_an_urgent_change_waits_for_the_worker_and_not_the_manager_told_of_it(client, care_on, db):
