@@ -1,0 +1,139 @@
+{
+ "head": "5ac01d2d5c7e1f6419fad9a537fa3b5df0a3f4a6",
+ "tests": {
+  "stores": {
+   "runner": "pytest",
+   "file": "backend/tests/test_legacy_review_approve_active.py",
+   "name": "test_the_legacy_approve_stores_active_as_the_portal_does"
+  },
+  "again": {
+   "runner": "pytest",
+   "file": "backend/tests/test_legacy_review_approve_active.py",
+   "name": "test_a_second_approve_is_refused_as_already_decided"
+  },
+  "messages": {
+   "runner": "pytest",
+   "file": "backend/tests/test_legacy_review_approve_active.py",
+   "name": "test_an_account_approved_there_is_let_into_its_messages"
+  },
+  "history": {
+   "runner": "pytest",
+   "file": "backend/tests/test_legacy_review_approve_active.py",
+   "name": "test_the_history_lists_every_decided_account_whichever_route_decided_it"
+  },
+  "earlier": {
+   "runner": "pytest",
+   "file": "backend/tests/test_legacy_review_approve_active.py",
+   "name": "test_the_history_still_lists_an_account_stored_as_approved_before_this_fix"
+  }
+ },
+ "controls": [
+  {
+   "id": "S1-server-comment",
+   "what": "control: a comment",
+   "file": "backend/routes/admin_review.py",
+   "old": "_REVIEW_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")\n",
+   "new": "_REVIEW_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")  # a comment and nothing else\n",
+   "test": "stores",
+   "expect": "passed"
+  },
+  {
+   "id": "S2-server-syntax",
+   "what": "control: a syntax break at module level, in a module the test file imports at collection",
+   "file": "backend/routes/admin_review.py",
+   "old": "_REVIEW_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")\n",
+   "new": "_REVIEW_ROLES = (\"super_admin\", \"platform_admin\", \"support_admin\")\n)\n",
+   "test": "stores",
+   "expect": "not run"
+  },
+  {
+   "id": "S3-server-real",
+   "what": "control: a real fault (the approve stores approved again)",
+   "file": "backend/routes/admin_review.py",
+   "old": "            \"role_status\": \"active\",\n",
+   "new": "            \"role_status\": \"approved\",\n",
+   "test": "stores",
+   "expect": "caught"
+  },
+  {
+   "id": "S5-server-broken-import",
+   "what": "control: an import that does not exist, in a module the test file imports at collection",
+   "file": "backend/routes/admin_review.py",
+   "old": "from core import audit\n",
+   "new": "from core import audit\nimport _equinesync_no_such_module\n",
+   "test": "stores",
+   "expect": "not run"
+  },
+  {
+   "id": "S6-server-real-import",
+   "what": "control: an import that exists",
+   "file": "backend/routes/admin_review.py",
+   "old": "from core import audit\n",
+   "new": "from core import audit\nimport string  # unused\n",
+   "test": "stores",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "R1-approved-again",
+   "what": "the approve stores approved: the owner is refused their messages",
+   "file": "backend/routes/admin_review.py",
+   "old": "            \"role_status\": \"active\",\n",
+   "new": "            \"role_status\": \"approved\",\n",
+   "test": "messages"
+  },
+  {
+   "id": "R2-approved-409",
+   "what": "the approve stores approved: the second approve's 409 names it",
+   "file": "backend/routes/admin_review.py",
+   "old": "            \"role_status\": \"active\",\n",
+   "new": "            \"role_status\": \"approved\",\n",
+   "test": "again"
+  },
+  {
+   "id": "R3-history-by-status",
+   "what": "the history lists by the old statuses: an account the portal approved is missing",
+   "file": "backend/routes/admin_review.py",
+   "old": "            {\"review_decided_at\": {\"$exists\": True, \"$ne\": None},\n",
+   "new": "            {\"role_status\": {\"$in\": [\"approved\", \"rejected\"]},\n",
+   "test": "history"
+  },
+  {
+   "id": "R4-history-every-active",
+   "what": "the history lists every active account, decided or not",
+   "file": "backend/routes/admin_review.py",
+   "old": "            {\"review_decided_at\": {\"$exists\": True, \"$ne\": None},\n",
+   "new": "            {\"role_status\": {\"$in\": [\"approved\", \"active\", \"rejected\"]},\n",
+   "test": "history"
+  },
+  {
+   "id": "R5-history-drops-earlier",
+   "what": "the history leaves out an account stored as approved earlier",
+   "file": "backend/routes/admin_review.py",
+   "old": "            {\"review_decided_at\": {\"$exists\": True, \"$ne\": None},\n",
+   "new": "            {\"review_decided_at\": {\"$exists\": True, \"$ne\": None}, \"role_status\": {\"$in\": [\"active\", \"rejected\"]},\n",
+   "test": "earlier"
+  },
+  {
+   "id": "R6-decision-renamed",
+   "what": "the decision row records the status, not the decision",
+   "file": "backend/routes/admin_review.py",
+   "old": "            \"decision\": \"approved\",\n",
+   "new": "            \"decision\": \"active\",\n",
+   "test": "stores"
+  },
+  {
+   "id": "R7-decider-dropped",
+   "what": "the approve no longer records who decided",
+   "file": "backend/routes/admin_review.py",
+   "old": "        update = {\n            \"role_status\": \"active\",\n            \"review_decided_at\": _now_iso(),\n            \"review_decided_by\": user[\"id\"],\n",
+   "new": "        update = {\n            \"role_status\": \"active\",\n            \"review_decided_at\": _now_iso(),\n",
+   "test": "stores"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_legacy_review_approve_active.py"
+ ],
+ "jest_files": []
+}
