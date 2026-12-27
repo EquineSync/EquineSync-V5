@@ -135,7 +135,7 @@ def test_a_reference_names_a_subscription_by_its_admin_ref_and_drops_any_other_i
                "after": {"resource_type": "medication_log", "id": "log-9", "fields": ["voided"]}}
     row = _detail(client, world, _write(world, context=context))
     assert _part(row, "before") == {"resource_type": "subscription", "fields": ["status"],
-                                        "resource": {"kind": "subscription", "admin_ref": _admin_ref("as", sub["_id"])}}
+                                    "resource": {"kind": "subscription", "admin_ref": _admin_ref("as", sub["_id"])}}
     assert _part(row, "after") == {"resource_type": "medication_log", "fields": ["voided"]}
     assert "log-9" not in str(row)
 
@@ -145,7 +145,7 @@ def test_on_behalf_of_stays_with_the_operator(client, world, monkeypatch):
     context = {**TYPED, "on_behalf_of": {"kind": "user", "id": "kid-1"}}
     row = _detail(client, world, _write(world, context=context))
     assert _part(row, "operator") == {"user_id": "drawer-support", "role": "admin", "platform_role": "support_admin",
-                                          "on_behalf_of": {"kind": "user", "id": "kid-1"}}
+                                      "on_behalf_of": {"kind": "user", "id": "kid-1"}}
 
 
 @pytest.mark.parametrize("uid", ["drawer-auditor", "drawer-support"])
