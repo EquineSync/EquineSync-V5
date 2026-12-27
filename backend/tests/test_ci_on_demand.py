@@ -110,6 +110,42 @@ def test_named_component_files_are_held_to_the_commit(tmp_path):
             od.frontend_files(bad, root)
 
 
+def test_a_backend_name_is_a_test_file_under_backend_tests_and_nothing_else():
+    for name in ("backend/tests/test_a.py", "backend/tests/test_ci_on_demand.py",
+                 "backend/tests/some-folder/deeper_1/test_a_2.py"):
+        assert od._BACKEND_FILE.fullmatch(name), name
+    for name in ("backend/tests/conftest.py", "backend/tests/helpers.py", "backend/tests/sub/notatest.py",
+                 "backend/tests/../scripts/test_a.py", "backend/tests/./test_a.py", "backend/tests//test_a.py",
+                 "backend/tests/test_a.py::test_one", "backend/tests/test_a.pyc", "backend/tests/test-a.py",
+                 "backend/tests/test_a.py;", "backend/tests/test_$(id).py", "backend/tests/-k/test_a.py/",
+                 "/backend/tests/test_a.py", "x/backend/tests/test_a.py", "backend/scripts/test_a.py",
+                 "backend/tests/test_.py", "backend/tests/test_a.py\n", "--collect-only"):
+        assert not od._BACKEND_FILE.fullmatch(name), name
+
+
+def test_a_component_name_is_a_test_file_under_frontend_src_and_nothing_else():
+    for name in ("frontend/src/App.test.js", "frontend/src/pages/Today.test.jsx",
+                 "frontend/src/components/today/TaskCard.corrections.test.jsx"):
+        assert od._FRONTEND_FILE.fullmatch(name), name
+    for name in ("frontend/src/pages/Today.jsx", "frontend/src/../package.test.js", "frontend/src/.hidden/a.test.js",
+                 "frontend/src/pages/-u.test.js", "frontend/src/pages/a.test.ts", "frontend/src/a.test.js;",
+                 "frontend/src/pages/a b.test.js", "frontend/a.test.js", "/frontend/src/a.test.js",
+                 "frontend/src//a.test.js", "frontend/src/a.test.jsx.snap", "--watchAll"):
+        assert not od._FRONTEND_FILE.fullmatch(name), name
+
+
+def test_an_output_value_with_a_line_break_is_refused(tmp_path):
+    # GITHUB_OUTPUT is one `key=value` a line: a value holding a line break would write a second output.
+    out = tmp_path / "out.txt"
+    od._write_outputs(out, {"backend": "scans", "backend_matrix": {"include": [{"part": 1}]}})
+    assert out.read_text(encoding="utf-8") == 'backend=scans\nbackend_matrix={"include":[{"part":1}]}\n'
+    for bad in ("a\nfrontend=all", "a\rfrontend=all", "a\r\nfrontend=all"):
+        target = tmp_path / "refused.txt"
+        with pytest.raises(od.Refused):
+            od._write_outputs(target, {"backend_files": bad})
+        assert "frontend=all" not in (target.read_text(encoding="utf-8") if target.exists() else "")
+
+
 def test_every_test_file_in_the_repository_can_be_named():
     backend = cs.test_files(ROOT)
     assert backend and all(od._BACKEND_FILE.fullmatch(name) for name in backend)
@@ -220,7 +256,11 @@ def test_it_starts_on_a_draft_push_or_by_hand_and_only_drafts_get_scans():
     workflow = _workflow()
     triggers = _triggers(workflow)
     assert set(triggers) == {"pull_request", "workflow_dispatch"}
-    assert set(triggers["pull_request"]["types"]) == {"opened", "synchronize", "reopened"}
+    # ready_for_review: that run's jobs are all skipped, and it cancels the scans of the same pull request.
+    assert set(triggers["pull_request"]["types"]) == {"opened", "synchronize", "reopened", "ready_for_review"}
+    assert workflow["concurrency"]["cancel-in-progress"] is True
+    group = workflow["concurrency"]["group"]
+    assert "${{ github.event_name }}-${{ github.ref }}" in group and "pull_request.draft" not in group
     assert set(triggers["workflow_dispatch"]["inputs"]) == {"backend", "backend_files", "frontend", "frontend_files"}
     assert tuple(triggers["workflow_dispatch"]["inputs"]["backend"]["options"]) == od.BACKEND_KINDS
     assert tuple(triggers["workflow_dispatch"]["inputs"]["frontend"]["options"]) == od.FRONTEND_KINDS

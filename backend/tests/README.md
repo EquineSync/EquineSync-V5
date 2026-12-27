@@ -78,7 +78,10 @@ runs chosen tests on GitHub's runners in the meantime. None of its jobs is a
 required check, and it changes nothing that `ci.yml` runs.
 
 **Every push to a draft** runs the source scans: the backend test files that
-read files they do not own. `backend/scripts/ci_on_demand.py` chooses them: a
+read files they do not own. One exception: a draft that conflicts with main
+gets no scans, because GitHub starts no pull-request run for it until the
+conflict is gone. Marking a draft ready cancels scans still running, since
+CI's full run takes over. `backend/scripts/ci_on_demand.py` chooses them: a
 file that walks the tree (`rglob`, `glob`, `os.walk`, `iterdir` and the like), a file named
 in its `ALSO` list, and, only when the change touches `frontend/`, a file that
 reads frontend source. These are the tests a run of the files near a change

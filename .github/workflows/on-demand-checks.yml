@@ -11,7 +11,10 @@ name: Draft and on-demand checks
 #   A push to a draft pull request   runs the source scans, with nothing to ask for: the backend test files
 #                                    that read files they do not own (backend/scripts/ci_on_demand.py says
 #                                    which, and why). They are the tests a run of the files near a change
-#                                    does not reach. A pull request that is not a draft gets nothing here.
+#                                    does not reach. A pull request that is not a draft gets nothing here,
+#                                    and marking a draft ready stops its scans (see `on:` below). A draft
+#                                    that conflicts with main gets no run at all: GitHub starts no
+#                                    pull-request run until the conflict is gone.
 #
 #   By hand (workflow_dispatch)      runs what the inputs name, on the branch the run is started on:
 #                                      gh workflow run on-demand-checks.yml --ref <branch> \
@@ -39,8 +42,10 @@ run-name: >-
       || format('On demand: {0} (backend {1}, frontend {2})', github.ref_name, inputs.backend, inputs.frontend) }}
 
 on:
+  # ready_for_review starts a run whose jobs are all skipped (plan runs for drafts only). It is in the same
+  # concurrency group as the draft's scans, so it cancels any still running when CI's full run takes over.
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       backend:
