@@ -401,6 +401,48 @@ test("while a send is unclear the form shows the documents as they were sent, wh
   expect(within(picker()).queryByRole("alert")).not.toBeInTheDocument();
 });
 
+test("a document taken off while the request was out is still said once the request is refused", async () => {
+  await openForm();
+  fireEvent.click(box(/Paper a/)); fireEvent.click(box(/Paper b/));
+  let answer, refuse; documents = () => new Promise((resolve) => { answer = resolve; });
+  refresh();
+  api.post.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+  send();
+  await act(async () => answer(listed(doc("b"))));
+  documents = () => listed(doc("b"));
+  await act(async () => refuse(failure(422, REFUSED)));
+  await waitFor(() => expect(reads()).toHaveLength(3));
+  await readDone();
+  expect(within(picker()).getByRole("alert")).toHaveTextContent(TAKEN_OFF);
+  expect(boxes()).toHaveLength(1);
+  expect(box(/Paper b/)).toBeChecked();
+});
+
+test("a request sent before the documents first showed names none, and shows no picker while it is unclear", async () => {
+  documents = () => new Promise(() => {});
+  await openForm({ loaded: false });
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  send();
+  expect(await screen.findByRole("button", { name: "Check this request" })).toBeEnabled();
+  expect(sent()).not.toHaveProperty("attachment_document_ids");
+  expect(screen.queryByText("Documents to attach (optional)")).not.toBeInTheDocument();
+});
+
+test("a request that is unclear again after a resend is checked again before another", async () => {
+  await openForm();
+  const read = api.get.getMockImplementation();
+  api.get.mockImplementation(async (path) => (path.includes("/receipts/") ? { data: { state: "unknown" } } : read(path)));
+  api.post.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(new Error("Network Error"));
+  send();
+  fireEvent.click(await screen.findByRole("button", { name: "Check this request" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send it again" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Check this request" })).toBeEnabled());
+  expect(screen.queryByRole("button", { name: "Send it again" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
+  expect(sent(1)).toEqual(sent(0));
+});
+
 test("nothing says the request can go without documents while a send is unclear", async () => {
   documents = () => Promise.reject(failure(500));
   await openForm();

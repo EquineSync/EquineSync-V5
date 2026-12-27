@@ -3,14 +3,16 @@ import { api, fmtDate } from "../lib/api";
 
 // FF-11-R002: the documents a care request names (attachment_document_ids). The server refuses a whole request when one
 // of them breaks its rule (backend/core/care_owner_requests.py _clean), so only those that meet it are offered: this
-// horse's, filed in this barn, uploaded by the person asking, with the upload finished and not removed or declined.
+// horse's, filed in this barn, uploaded by the person asking, with the upload finished and not removed, declined or
+// revoked.
 export const MAX_REQUEST_DOCUMENTS = 5;   // MAX_ATTACHMENTS there
 export const DOCUMENT_REFUSED = "care_request_bad_attachment";
 const mayAttach = (doc, { horseId, barnId, userId }) => doc?.horse_id === horseId && doc.barn_id === barnId
   && doc.uploaded_by_user_id === userId && doc.status === "uploaded" && !doc.archived_at;
 
-// `items` and `chosen` change together, so nothing is chosen that the person can't see. `takenOff`: the newest read took
-// off something chosen. `shown`: a read has answered with something to say, so the picker stays from then on.
+// `items` and `chosen` change together, so nothing is chosen that the person can't see. `takenOff`: a read took off
+// something chosen, said until they choose again. `shown`: a read has ended with something to say (a failure too), so
+// the picker stays from then on.
 export function useRequestDocuments(horseId, { user, barnId, capture, requestConfig }) {
   const [picker, setPicker] = useState({ state: "loading", items: [], chosen: [], mayAdd: false, takenOff: false, shown: false });
   const latest = useRef(0);
@@ -31,7 +33,7 @@ export function useRequestDocuments(horseId, { user, barnId, capture, requestCon
       const chosen = was.chosen.filter((id) => items.some((doc) => doc.id === id));
       // Someone with none to attach who can't list or add documents here is shown nothing about them.
       const shown = was.shown || mayAdd || items.length > 0;
-      return { state: shown ? "ready" : "off", items, chosen, mayAdd, takenOff: chosen.length < was.chosen.length, shown };
+      return { state: shown ? "ready" : "off", items, chosen, mayAdd, takenOff: was.takenOff || chosen.length < was.chosen.length, shown };
     });
   }, [horseId, barnId, userId, capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
@@ -40,7 +42,7 @@ export function useRequestDocuments(horseId, { user, barnId, capture, requestCon
 }
 
 // The picker as a request was sent with it: shown until the barn's answer is known, whatever a later read says.
-export const asSent = (documents) => (documents.state === "off" ? documents : { ...documents, state: "sent" });
+export const asSent = (documents) => ({ ...documents, state: documents.shown ? "sent" : "off" });
 
 // Two papers of one kind often share a title, so each also says its kind and a date. Those that still read the same get
 // their file names, and those that match even then are numbered.
