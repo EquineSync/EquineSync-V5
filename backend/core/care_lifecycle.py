@@ -2,10 +2,10 @@
 -017 missed care).
 
 Missed care: the task engine derives "overdue" on read and nothing records that a horse's care was missed or tells
-anyone. The sweep (run from the materialize loop) stamps `missed_at` on a live task, or on one outside turnout
-cancelled under its plan's delete stamp after its window had closed (G-092; a closed one whose record is voided after
-the delete is cancelled under it too, unless the plan was brought back first, G-129), once its window has closed plus
-a grace period, writes one `care_misses` row per task, and puts an inbox notification in front of barn management
+anyone. The sweep (run from the materialize loop) stamps `missed_at` on a live task, or on one outside turnout cancelled
+under its plan's delete stamp whose window had closed by the stamp's moment (G-092; a closed one whose record is voided
+after the delete is cancelled under it too, unless the plan was brought back first, G-129), once its window has closed
+plus a grace period, writes one `care_misses` row per task, and puts an inbox notification in front of barn management
 (admin, barn owner, barn manager) and each horse's assigned trainer (C79), never anyone the horse's owner removed
 (FD-27). Barn management or a trainer acknowledges a miss with what was done about it.
 
@@ -35,9 +35,11 @@ from pymongo.write_concern import WriteConcern
 # The statuses of a task not yet closed or cancelled. The missed-care sweep checks and claims these, and deleting a
 # plan cancels these (G-092): one list for both.
 LIVE_TASK_STATUSES = ["scheduled", "due", "overdue", "in_progress"]
-# G-092: deleting a plan (task_engine.delete_template) stamps here the moment on each instance not cancelled and not
-# yet stamped, and cancels each live one under it. A closed one keeps its status until a void of its record cancels
-# it, and loses the stamp if the plan is brought back (G-129, clear_plan_deleted_stamp).
+# G-092: deleting a plan (task_engine.delete_template) stamps here the moment on each instance not cancelled and not yet
+# stamped, and cancels each live one under it. A closed one then stays closed until a void of its record cancels it,
+# with two exceptions not yet handled (G-130): a turnout one's void reopens it, and so can a correction of its record to
+# partial, where core.care_task_outcomes.correct allows one. If the plan is brought back, every one not cancelled loses
+# the stamp (G-129, clear_plan_deleted_stamp), and a void then reopens it as on any running plan.
 PLAN_DELETED_FIELD = "plan_deleted_at"
 MISS_GRACE_MINUTES = 60
 # G-122: a miss whose notices are not all written has a row in care_miss_notices_owed (its id, barn, tenant and
@@ -98,12 +100,12 @@ def _assigned_trainer(horse: Dict[str, Any]) -> Optional[str]:
 
 
 def _owed() -> Dict[str, Any]:
-    """The tasks a miss can be recorded for: live ones, and (G-092) one cancelled under its plan's delete stamp after its
-    window had closed (by the delete, or by a void of its record after it, G-129), which is owed as a live one is. A
-    closing record moves a task out of both. A cancelled task with no delete stamp never matches the second: in $expr a
-    missing field compares below any string, so below every window end. Turnout is left out of the second: its own rule
-    refuses a record on a cancelled task (core/turnout_recording.py), so none could close it. Its categories are the set
-    that rule reads."""
+    """The tasks a miss can be recorded for: live ones, and (G-092) one cancelled under its plan's delete stamp, by the
+    delete or by a void of its record after it (G-129), whose window had closed by the stamp's moment, which is owed as
+    a live one is. A closing record moves a task out of both. A cancelled task with no delete stamp never matches the
+    second: in $expr a missing field compares below any string, so below every window end. Turnout is left out of the
+    second: its own rule refuses a record on a cancelled task (core/turnout_recording.py), so none could close it. Its
+    categories are the set that rule reads."""
     from core.recovery_turnout import CATEGORIES as TURNOUT_CATEGORIES
     return {"$or": [
         {"status": {"$in": LIVE_TASK_STATUSES}},
@@ -116,9 +118,9 @@ async def clear_plan_deleted_stamp(db, *, tenant_id: str, barn_id: str, template
     """G-129: a deleted plan brought back runs again (an edit, task_engine.update_template, or a meal switched on,
     feed_schedule.set_horse_meal), so its instances not cancelled lose the delete stamp, and a void of a closed one's
     record reopens it, as on any running plan. A cancelled one keeps the stamp: bringing the plan back reopens nothing,
-    and the sweep still owes one whose window had closed by the delete. Only the stamp is written: a closed task's
-    updated_at reads as the day it was recorded, so moving it would count its people as working the horse again.
-    Nothing orders this against a delete of the same plan at the same moment: the stamps then stand as whichever
+    and the sweep still owes one outside turnout whose window had closed by the delete. Only the stamp is written: a
+    closed task's updated_at reads as the day it was recorded, so moving it would count its people as working the horse
+    again. Nothing orders this against a delete of the same plan at the same moment: the stamps then stand as whichever
     request wrote them last."""
     await db.tasks.update_many(
         {"tenant_id": tenant_id, "barn_id": barn_id, "template_id": template_id,

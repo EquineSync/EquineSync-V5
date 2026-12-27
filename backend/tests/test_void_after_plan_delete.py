@@ -1,10 +1,12 @@
-"""G-129: a withdrawn care record never reopens a task its plan's deletion has ended.
+"""G-129: outside turnout, a withdrawn care record never reopens a task its plan's deletion has ended.
 
-Deleting a plan (G-092) cancels its live tasks and stamps each with the moment, and the missed-care sweep still owes
-one whose window had closed by then. A task already closed was left closed and unstamped, so a later void of its
-record set a live status from the clock: the task came back on a plan that no longer exists, and the sweep owed it
-whenever its window had closed, even after the deletion. A void that lands after the deletion now ends the task as a
-void that landed before it does: cancelled, under the deletion's stamp, unless the plan has been brought back since.
+Deleting a plan (G-092) cancels its live tasks and stamps each with the moment, and the missed-care sweep still owes one
+outside turnout whose window had closed by then. A task already closed was left closed and unstamped, so a later void of
+its record set a live status from the clock: the task came back on a plan that no longer exists, and the sweep owed it
+whenever its window had closed, even after the deletion. Outside turnout, a void that lands after the deletion now ends
+the task as a void that landed before it does: cancelled, under the deletion's stamp, unless the plan has been brought
+back since. A turnout task's void still reopens it, and a correction of another task's record to partial, where one is
+allowed, can reopen that task too (G-130).
 Runs on test_community_help's fake database, with no MongoDB.
 """
 import asyncio
@@ -244,7 +246,7 @@ def test_the_missed_care_sweep_never_counts_a_task_voided_after_its_plans_deleti
 
 def test_guard_the_missed_care_sweep_still_counts_a_task_voided_after_its_plans_deletion_past_its_window(monkeypatch):
     """Passes on main. Catches a task left closed when its only record is withdrawn after the deletion: its window had
-    closed by the deletion, so the dose is missed, as G-092 has it when the void comes first."""
+    closed by the deletion, so the task is missed, as G-092 has it when the void comes first."""
     db = _db()   # its window closed before the plan is deleted
     _record(db, "groom-plan-0110")
     _delete_plan(db)
@@ -258,7 +260,7 @@ def test_guard_the_missed_care_sweep_still_counts_a_task_voided_after_its_plans_
 def test_guard_the_missed_care_sweep_never_counts_a_task_a_horse_merge_cancelled_before_its_plans_deletion(
         monkeypatch):
     """Passes on main. Catches a deletion that stamps a task cancelled otherwise: the sweep owes a stamped cancelled
-    task whose window had closed, so it would count one nobody owes."""
+    task outside turnout whose window had closed by the stamp's moment, so it would count one nobody owes."""
     db = _db(status="cancelled", cancel_reason=same_work.REASON, duplicate_of="tpl-kept")   # as a merge ends it
 
     _delete_plan(db)

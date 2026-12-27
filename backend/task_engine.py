@@ -1242,10 +1242,10 @@ class TaskEngine:
                                  barn_id: str, *, resend: bool = False) -> None:
         """After a void, the task's status from what still stands, then the void's event, written once (G-102).
 
-        A task that still carries its plan's deletion stamp (G-092) is not reopened: it is cancelled under that stamp, as
-        the deletion cancels one a void reopened before it, and the missed-care sweep owes it only if its window had
-        closed by then (G-129). A hay feeding's (FF-08-R003) is finished by core/care_hay_fed.settle: its status and its
-        day's other feedings, then the event."""
+        A task that still carries its plan's deletion stamp (G-092), and that this would give a live status, is
+        cancelled under that stamp instead, as the deletion cancels one a void reopened before it, and the missed-care
+        sweep owes it only if its window had closed by the stamp's moment (G-129). A hay feeding's (FF-08-R003) is
+        finished by core/care_hay_fed.settle: its status and its day's other feedings, then the event."""
         from core import care_hay_fed, care_task_outcomes
         from core.care_hay_change import as_read, settled
         from core.care_lifecycle import PLAN_DELETED_FIELD
@@ -1255,7 +1255,9 @@ class TaskEngine:
         if not task:
             return
         # revert task status to overdue/due based on time. A resend never reopens a task closed again since, nor one
-        # its plan's deletion cancelled since (G-092): the first attempt left it as it was before the void, or reopened.
+        # its plan's deletion cancelled since (G-092): the first attempt left it as it was before the void, reopened it,
+        # or cancelled it, under its plan's deletion stamp (G-129) or as a hay feeding off the plan
+        # (care_hay_change.settled).
         if not (resend and await self.db.task_completions.find_one(
                 {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0, "id": 1})):
             new_status = self._derive_status({**task, "status": "scheduled"})
@@ -1266,9 +1268,10 @@ class TaskEngine:
             scope = {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id, **as_read(task)}
             # Both writes miss when a revival of the plan clears the stamp between them; on a resend once the task is
             # cancelled with no stamp, which nothing here changes; and when a hay feeding is no longer on or off the
-            # plan as it was read (care_hay_fed.settle below goes by what is stored). In the first case a second round
-            # runs both writes again: the task reopens, or is cancelled if a deletion has stamped it since, so it is not
-            # left closed with its record withdrawn. Two such changes inside one void are not covered (G-132).
+            # plan as it was read (care_hay_fed.settle below goes by what is stored). When both miss, they run once
+            # more, in order: in the first case the task then reopens, or is cancelled if a deletion has stamped it
+            # since, so it is not left closed with its record withdrawn. Two such changes inside one void are not
+            # covered (G-132).
             for _round in range(2):
                 moved = await self.db.tasks.update_one(
                     {**scope, PLAN_DELETED_FIELD: {"$exists": False},
@@ -1492,11 +1495,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # record on a cancelled task.
         # G-129: first, every instance not cancelled and not yet stamped takes the stamp, with its status unchanged. A
         # closed one stays closed, so a void of its record later ends it as this ends a live one
-        # (TaskEngine._settle_after_void), unless the plan is brought back first. One a record closes between these two
-        # writes is stamped already. A repeated delete moves no closed one's stamp; the cancel below stamps each live
-        # one with its own moment. Only the stamp is written: a closed task's updated_at reads as the day it was
-        # recorded (core.care_instruction_reviews._worked). One cancelled otherwise is left unstamped: the sweep would
-        # owe it.
+        # (TaskEngine._settle_after_void), unless the plan is brought back first. Not yet a turnout one, whose void
+        # reopens it (core.turnout_recording.void); and a correction of a record to partial, where
+        # core.care_task_outcomes.correct allows one, can reopen the task too (_settle_status there): G-130. One a
+        # record closes between these two writes is stamped already. A repeated delete moves no closed one's stamp; the
+        # cancel below stamps each live one with its own moment. Only the stamp is written: a closed task's updated_at
+        # reads as the day it was recorded (core.care_instruction_reviews._worked). One already cancelled is not stamped
+        # here, so the sweep's rule for a cancelled task matches it only if an earlier deletion of this plan stamped it
+        # (core.care_lifecycle._owed).
         from core.care_lifecycle import LIVE_TASK_STATUSES, PLAN_DELETED_FIELD
         stamp = iso(now_utc())
         await db.tasks.update_many(
