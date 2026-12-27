@@ -1,0 +1,747 @@
+{
+ "head": "135011ea44e7a9746455ca29bc2d31c58c6ab2d8",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/core/training_events.py",
+   "old": "    if not _reads_by_role(user) and await riders_acted_for(db, user):\n        return\n",
+   "new": "    if not _reads_by_role(user):\n        return\n",
+   "test": "nolink",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a docstring reworded",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    their login's role. A link's authority covers every event at the barn; only a consent names one.",
+   "new": "    their login's role. A link's authority is for every event at the barn; only a consent names one.",
+   "test": "same",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "\nPOLICY_VERSION = \"event-signup-v1\"\n",
+   "new": "\nfrom core import no_such_module_planted  # noqa\nPOLICY_VERSION = \"event-signup-v1\"\n",
+   "test": "same",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "\nPOLICY_VERSION = \"event-signup-v1\"\n",
+   "new": "\nimport re as _kit_unused  # noqa\nPOLICY_VERSION = \"event-signup-v1\"\n",
+   "test": "same",
+   "expect": "passed"
+  },
+  {
+   "id": "C5-a-syntax-break",
+   "what": "control: a syntax break at module level, in the same place as C3",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "\nPOLICY_VERSION = \"event-signup-v1\"\n",
+   "new": "\n)  # planted\nPOLICY_VERSION = \"event-signup-v1\"\n",
+   "test": "same",
+   "expect": "not run"
+  },
+  {
+   "id": "C6-screen-real",
+   "what": "control: a real screen fault (F49's)",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "actsFor={TRAINING_EVENT_ROLES.includes(user?.role) ? undefined : switches.actsFor}",
+   "new": "actsFor={undefined}",
+   "test": "s_ask",
+   "expect": "caught"
+  },
+  {
+   "id": "C7-screen-comment",
+   "what": "control: a screen comment reworded",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "// actsFor: the riders to offer, given for a login whose role's own rider list isn't theirs to ask for",
+   "new": "// actsFor: the riders offered, given for a login whose role's own rider list isn't theirs to ask for",
+   "test": "s_ask",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-page-ignores-the-link",
+   "what": "a login of any role is let in with no link at all",
+   "file": "backend/core/training_events.py",
+   "old": "    if not _reads_by_role(user) and await riders_acted_for(db, user):\n        return\n",
+   "new": "    if not _reads_by_role(user):\n        return\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F2-page-knows-no-link",
+   "what": "a guardian whose role opens no event page is refused, as before",
+   "file": "backend/core/training_events.py",
+   "old": "    if not _reads_by_role(user) and await riders_acted_for(db, user):\n        return\n",
+   "new": "",
+   "test": "same"
+  },
+  {
+   "id": "F3-page-names-a-role",
+   "what": "only a barn owner's link counts, so a veterinarian's is refused",
+   "file": "backend/core/training_events.py",
+   "old": "    if not _reads_by_role(user) and await riders_acted_for(db, user):\n        return\n",
+   "new": "    if not _reads_by_role(user) and user.get(\"role\") == \"barn_owner\" and await riders_acted_for(db, user):\n        return\n",
+   "test": "same_vet"
+  },
+  {
+   "id": "F4-link-opens-the-staff-view",
+   "what": "a guardian lent training rights gets the staff view",
+   "file": "backend/core/training_events.py",
+   "old": "    if is_staff(user) and not _reads_by_role(user):\n        return []\n",
+   "new": "",
+   "test": "lent"
+  },
+  {
+   "id": "F5-any-link-counts",
+   "what": "a link for lessons only opens the event pages",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    theirs = [sid for sid, student in linked.items() if await still_guarded(db, user, \"\", student, guardian_user_id=uid)]\n",
+   "new": "    theirs = list(linked)\n",
+   "test": "lessons"
+  },
+  {
+   "id": "F6-an-ended-link-counts",
+   "what": "a link that has ended still opens the pages",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    linked = {row[\"student\"][\"id\"]: row[\"student\"]\n              for row in await load_verified_guardian_linked_students(db, barn_id=barn, guardian_user_id=uid)}\n    if not linked or uid not in await barn_principals(db, barn, [uid]):\n        return []\n    theirs = [sid for sid, student in linked.items() if await still_guarded(db, user, \"\", student, guardian_user_id=uid)]\n",
+   "new": "    theirs = [row[\"student_profile_id\"] async for row in db.guardian_links.find({\"barn_id\": barn, \"guardian_user_id\": uid})]\n",
+   "test": "ended"
+  },
+  {
+   "id": "F7-a-closed-account-counts",
+   "what": "a login whose account is closed still decides for the rider",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    if not linked or uid not in await barn_principals(db, barn, [uid]):\n",
+   "new": "    if not linked:\n",
+   "test": "gone"
+  },
+  {
+   "id": "F8-a-past-member-counts",
+   "what": "a login that has moved to another barn still decides for the rider",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    if not linked or uid not in await barn_principals(db, barn, [uid]):\n",
+   "new": "    if not linked:\n",
+   "test": "moved"
+  },
+  {
+   "id": "F9-every-linked-rider",
+   "what": "a login let in by one rider's link also sees riders it is linked to for lessons or billed for",
+   "file": "backend/core/training_events.py",
+   "old": "    if not _reads_by_role(user):\n        return {rider[\"id\"]",
+   "new": "    if False:\n        return {rider[\"id\"]",
+   "test": "one"
+  },
+  {
+   "id": "F10-every-rider-here",
+   "what": "a login let in by one rider's link sees every rider with a profile at the barn",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "{\"$in\": theirs}",
+   "new": "{\"$ne\": None} if theirs else {\"$in\": []}",
+   "test": "one"
+  },
+  {
+   "id": "F11-another-barns-link-counts",
+   "what": "a guardian link at another barn, for a rider there, counts at this one",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    linked = {row[\"student\"][\"id\"]: row[\"student\"]\n              for row in await load_verified_guardian_linked_students(db, barn_id=barn, guardian_user_id=uid)}\n    if not linked or uid not in await barn_principals(db, barn, [uid]):\n        return []\n    theirs = [sid for sid, student in linked.items() if await still_guarded(db, user, \"\", student, guardian_user_id=uid)]\n    riders = db.riders.find(barn_filter(user, {\"student_profile_id\": {\"$in\": theirs}}), {\"_id\": 0, \"id\": 1, \"full_name\": 1})\n",
+   "new": "    theirs = [row[\"student_profile_id\"] async for row in db.guardian_links.find({\"guardian_user_id\": uid, \"status\": \"active\", \"authority_scopes\": \"EVENT_SIGNUP\"})]\n    riders = db.riders.find({\"student_profile_id\": {\"$in\": theirs}}, {\"_id\": 0, \"id\": 1, \"full_name\": 1})\n",
+   "test": "elsewhere"
+  },
+  {
+   "id": "F12-review-counts-only-parents",
+   "what": "an adult rider's request stops waiting for a guardian whose login isn't a parent's",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    for uid in await barn_principals(db, barn, linked):\n        if await _still_acts(",
+   "new": "    for uid in [i for i, p in (await barn_principals(db, barn, linked)).items() if p.get(\"role\") == \"parent\"]:\n        if await _still_acts(",
+   "test": "waits"
+  },
+  {
+   "id": "F13-review-counts-an-ended-link",
+   "what": "an adult rider's request goes on waiting for a guardian whose link has ended",
+   "file": "backend/core/training_event_guardians.py",
+   "old": "    for uid in await barn_principals(db, barn, linked):\n        if await _still_acts(",
+   "new": "    for uid in await barn_principals(db, barn, [r[\"guardian_user_id\"] async for r in db.guardian_links.find({\"barn_id\": barn, \"student_profile_id\": student[\"id\"]})]):\n        if True or await _still_acts(",
+   "test": "stops"
+  },
+  {
+   "id": "F14-estimate-skips-the-payer-check",
+   "what": "the estimate shows a rider's costs to a guardian who doesn't pay",
+   "file": "backend/core/training_event_costs.py",
+   "old": "    mine = await adult_payer_riders(db, user, event[\"id\"])\n",
+   "new": "    mine = sorted(await te._own_rider_ids(db, user))\n",
+   "test": "payer"
+  },
+  {
+   "id": "F15-limit-skips-the-payer-check",
+   "what": "a guardian who doesn't pay may set the rider's spending limit",
+   "file": "backend/core/training_event_costs.py",
+   "old": "        if rider_id not in await adult_payer_riders(db, user, event[\"id\"]):\n",
+   "new": "        if rider_id not in await te._own_rider_ids(db, user):\n",
+   "test": "payer"
+  },
+  {
+   "id": "F16-bare-estimate",
+   "what": "the estimate isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_event_costs.py",
+   "old": "async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:\n    from core import finance_features, training_shared_allocations as allocations\n\n    te = _te()\n    await te.require_family_read(db, user)\n",
+   "new": "async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:\n    from core import finance_features, training_shared_allocations as allocations\n\n    te = _te()\n    te.require_family_read(db, user)\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F17-bare-limit",
+   "what": "setting a spending limit isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_event_costs.py",
+   "old": "    \"\"\"The adult's private maximum for their rider's party, optionally shared.\"\"\"\n    te = _te()\n    await te.require_family_read(db, user)\n",
+   "new": "    \"\"\"The adult's private maximum for their rider's party, optionally shared.\"\"\"\n    te = _te()\n    te.require_family_read(db, user)\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F18-bare-duties",
+   "what": "the duties isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_event_duties.py",
+   "old": "async def duties_view(db, user, event_id: str) -> Dict[str, Any]:\n    te = _te()\n    await te.require_family_read(db, user)\n",
+   "new": "async def duties_view(db, user, event_id: str) -> Dict[str, Any]:\n    te = _te()\n    te.require_family_read(db, user)\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F19-bare-duty-step",
+   "what": "an attendance or a duty's outcome isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_event_duties.py",
+   "old": "        await te.require_family_read(db, user)\n",
+   "new": "        te.require_family_read(db, user)\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F20-bare-itinerary",
+   "what": "the itinerary isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_event_itinerary.py",
+   "old": "    te = _te()\n    await te.require_family_read(db, user)\n",
+   "new": "    te = _te()\n    te.require_family_read(db, user)\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F21-bare-transport",
+   "what": "transport and stabling isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_event_logistics.py",
+   "old": "    te = _te()\n    await te.require_family_read(db, user)\n",
+   "new": "    te = _te()\n    te.require_family_read(db, user)\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F22-bare-results",
+   "what": "the results isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_event_results.py",
+   "old": "    te = _te()\n    await te.require_family_read(db, user)\n",
+   "new": "    te = _te()\n    te.require_family_read(db, user)\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F23-bare-list",
+   "what": "the list isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_events.py",
+   "old": "async def list_events(db, user) -> List[Dict[str, Any]]:\n    await require_family_read(db, user)\n",
+   "new": "async def list_events(db, user) -> List[Dict[str, Any]]:\n    require_family_read(db, user)\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F24-bare-event",
+   "what": "the event page isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_events.py",
+   "old": "async def get_event(db, user, event_id: str) -> Dict[str, Any]:\n    await require_family_read(db, user)\n",
+   "new": "async def get_event(db, user, event_id: str) -> Dict[str, Any]:\n    require_family_read(db, user)\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F25-bare-request",
+   "what": "asking to enter isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_events.py",
+   "old": "    await require_family_read(db, user)\n    request_id = request_id_of(body.get(\"request_id\"))\n",
+   "new": "    require_family_read(db, user)\n    request_id = request_id_of(body.get(\"request_id\"))\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F26-bare-review",
+   "what": "the guardian's review isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_events.py",
+   "old": "    await require_family_read(db, user)\n    decision = _choice(body.get(\"decision\")",
+   "new": "    require_family_read(db, user)\n    decision = _choice(body.get(\"decision\")",
+   "test": "nolink"
+  },
+  {
+   "id": "F27-bare-documents",
+   "what": "the documents isn't refused: its check is called and never awaited",
+   "file": "backend/core/training_events.py",
+   "old": "    await require_family_read(db, user)\n    event = await _event(db, user, _id(event_id, \"event_id\"))\n",
+   "new": "    require_family_read(db, user)\n    event = await _event(db, user, _id(event_id, \"event_id\"))\n",
+   "test": "nolink"
+  },
+  {
+   "id": "F28-app-is-told-nothing",
+   "what": "the app isn't told which riders the login acts for",
+   "file": "backend/routes/training_events.py",
+   "old": "acts_for=await te.riders_acted_for(db, user) if on else None",
+   "new": "acts_for=None",
+   "test": "told"
+  },
+  {
+   "id": "F29-app-is-told-while-off",
+   "what": "the app is told of riders while events are switched off",
+   "file": "backend/routes/training_events.py",
+   "old": "acts_for=await te.riders_acted_for(db, user) if on else None",
+   "new": "acts_for=await te.riders_acted_for(db, user)",
+   "test": "told"
+  },
+  {
+   "id": "F30-route-list",
+   "what": "the list route still asks only the login's role",
+   "file": "frontend/src/App.js",
+   "old": "<TrainingEventPage><TrainingEventsList /></TrainingEventPage>",
+   "new": "permit(<TrainingEventsList />, TRAINING_EVENT_ROLES)",
+   "test": "p_list"
+  },
+  {
+   "id": "F31-route-event",
+   "what": "the event route still asks only the login's role",
+   "file": "frontend/src/App.js",
+   "old": "<TrainingEventPage><TrainingEventDetail /></TrainingEventPage>",
+   "new": "permit(<TrainingEventDetail />, TRAINING_EVENT_ROLES)",
+   "test": "p_event"
+  },
+  {
+   "id": "F32-route-duties",
+   "what": "the duties route still asks only the login's role",
+   "file": "frontend/src/App.js",
+   "old": "<TrainingEventPage><TrainingEventDutiesResults section=\"duties\" /></TrainingEventPage>",
+   "new": "permit(<TrainingEventDutiesResults section=\"duties\" />, TRAINING_EVENT_ROLES)",
+   "test": "p_duties"
+  },
+  {
+   "id": "F33-route-results",
+   "what": "the results route still asks only the login's role",
+   "file": "frontend/src/App.js",
+   "old": "<TrainingEventPage><TrainingEventDutiesResults section=\"results\" /></TrainingEventPage>",
+   "new": "permit(<TrainingEventDutiesResults section=\"results\" />, TRAINING_EVENT_ROLES)",
+   "test": "p_results"
+  },
+  {
+   "id": "F34-route-transport",
+   "what": "the transport route still asks only the login's role",
+   "file": "frontend/src/App.js",
+   "old": "<TrainingEventPage><TrainingEventTravel section=\"transport\" /></TrainingEventPage>",
+   "new": "permit(<TrainingEventTravel section=\"transport\" />, TRAINING_EVENT_ROLES)",
+   "test": "p_transport"
+  },
+  {
+   "id": "F35-route-costs",
+   "what": "the costs route still asks only the login's role",
+   "file": "frontend/src/App.js",
+   "old": "<TrainingEventPage><TrainingEventTravel section=\"costs\" /></TrainingEventPage>",
+   "new": "permit(<TrainingEventTravel section=\"costs\" />, TRAINING_EVENT_ROLES)",
+   "test": "p_costs"
+  },
+  {
+   "id": "F36-route-itinerary",
+   "what": "the itinerary route still asks only the login's role",
+   "file": "frontend/src/App.js",
+   "old": "<TrainingEventPage><TrainingEventTravel section=\"itinerary\" /></TrainingEventPage>",
+   "new": "permit(<TrainingEventTravel section=\"itinerary\" />, TRAINING_EVENT_ROLES)",
+   "test": "p_itinerary"
+  },
+  {
+   "id": "F37-route-lets-everyone-in",
+   "what": "any login opens the event pages",
+   "file": "frontend/src/App.js",
+   "old": "  if (byRole || opensTrainingEvents(user, answer)) return children;\n",
+   "new": "  if (byRole || answer?.available) return children;\n",
+   "test": "s_none"
+  },
+  {
+   "id": "F38-route-refuses-too-soon",
+   "what": "the page is refused before the server has answered",
+   "file": "frontend/src/App.js",
+   "old": "  if (answer === null) return <p role=\"status\">Loading\u2026</p>;\n  if (!answer.failed)",
+   "new": "  if (!answer?.failed)",
+   "test": "s_wait"
+  },
+  {
+   "id": "F39-failed-read-is-a-refusal",
+   "what": "when the server can't be reached the page is refused",
+   "file": "frontend/src/App.js",
+   "old": "  if (!answer.failed) return <Forbidden />;\n",
+   "new": "  return <Forbidden />;\n",
+   "test": "s_failed"
+  },
+  {
+   "id": "F40-try-again-asks-nobody",
+   "what": "Try Again doesn't ask the server again",
+   "file": "frontend/src/App.js",
+   "old": "setAttempt((n) => n + 1)",
+   "new": "setAttempt((n) => n)",
+   "test": "s_failed"
+  },
+  {
+   "id": "F41-one-render-of-anothers-answer",
+   "what": "the next person's first render uses the last person's answer",
+   "file": "frontend/src/lib/trainingEventsCapability.js",
+   "old": "held && held.who === who && held.attempt === attempt",
+   "new": "held && held.attempt === attempt",
+   "test": "s_render"
+  },
+  {
+   "id": "F42-menu-for-everyone",
+   "what": "every login has the menu entry",
+   "file": "frontend/src/components/useSidebarNavigation.js",
+   "old": "opensTrainingEvents(user, useTrainingEventCapabilities(Boolean(user)))",
+   "new": "useTrainingEventCapabilities(Boolean(user))?.available",
+   "test": "s_none"
+  },
+  {
+   "id": "F43-menu-by-role-only",
+   "what": "a guardian whose role opens no event page has no menu entry",
+   "file": "frontend/src/components/useSidebarNavigation.js",
+   "old": "opensTrainingEvents(user, useTrainingEventCapabilities(Boolean(user)))",
+   "new": "opensTrainingEvents(user, useTrainingEventCapabilities([\"admin\", \"barn_manager\", \"trainer\", \"horse_owner\", \"parent\", \"rider\"].includes(user?.role)))",
+   "test": "s_menu"
+  },
+  {
+   "id": "F44-shown-while-off",
+   "what": "the pages open for a guardian while events are switched off",
+   "file": "frontend/src/lib/trainingEventsCapability.js",
+   "old": "  answer?.available === true && (TRAINING_EVENT_ROLES.includes(user?.role) || answer.actsFor.length > 0);",
+   "new": "  answer && (TRAINING_EVENT_ROLES.includes(user?.role) || answer.actsFor.length > 0);",
+   "test": "s_off"
+  },
+  {
+   "id": "F45-parents-need-a-link",
+   "what": "a parent login that acts for nobody loses its menu entry",
+   "file": "frontend/src/lib/trainingEventsCapability.js",
+   "old": "  answer?.available === true && (TRAINING_EVENT_ROLES.includes(user?.role) || answer.actsFor.length > 0);",
+   "new": "  answer?.available === true && answer.actsFor.length > 0;",
+   "test": "s_role"
+  },
+  {
+   "id": "F46-an-old-server-breaks-it",
+   "what": "an answer that names no riders is an error, not nobody",
+   "file": "frontend/src/lib/trainingEventsCapability.js",
+   "old": "Array.isArray(data.acts_for) ? data.acts_for : []",
+   "new": "data.acts_for.slice()",
+   "test": "s_role"
+  },
+  {
+   "id": "F47-answer-passes-to-the-next-person",
+   "what": "one person's riders are kept for whoever signs in next",
+   "file": "frontend/src/lib/trainingEventsCapability.js",
+   "old": "  if (pendingFor !== who) { pending = null; pendingFor = who; }\n",
+   "new": "",
+   "test": "s_next"
+  },
+  {
+   "id": "F48-answer-outlives-sign-out",
+   "what": "the answer is kept after sign-out",
+   "file": "frontend/src/lib/trainingEventsCapability.js",
+   "old": "registerRecoveryLifecycle({ seal: async () => resetTrainingEventsAvailable() });\n",
+   "new": "",
+   "test": "s_out"
+  },
+  {
+   "id": "F49-form-offers-the-barns-list",
+   "what": "a barn owner is offered every rider at the barn",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "actsFor={TRAINING_EVENT_ROLES.includes(user?.role) ? undefined : switches.actsFor}",
+   "new": "actsFor={undefined}",
+   "test": "s_ask"
+  },
+  {
+   "id": "F50-form-asks-parents-for-the-new-list",
+   "what": "a rider's own form no longer offers the riders it did",
+   "file": "frontend/src/pages/TrainingEvents.jsx",
+   "old": "actsFor={TRAINING_EVENT_ROLES.includes(user?.role) ? undefined : switches.actsFor}",
+   "new": "actsFor={switches.actsFor}",
+   "test": "s_parent"
+  }
+ ],
+ "tests": {
+  "same": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_each_page_answers_a_guardian_of_any_role_as_it_answers_a_parent[keeper_gl]"
+  },
+  "same_vet": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_each_page_answers_a_guardian_of_any_role_as_it_answers_a_parent[vet_gl]"
+  },
+  "nolink": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_without_a_guardian_link_every_page_refuses_as_it_did[keeper_gl]"
+  },
+  "ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_a_link_that_does_not_decide_events_now_opens_nothing[keeper_gl-ended]"
+  },
+  "lessons": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_a_link_that_does_not_decide_events_now_opens_nothing[keeper_gl-lessons-only]"
+  },
+  "one": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_a_link_to_one_rider_never_opens_anothers_pages"
+  },
+  "lent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_training_rights_lent_to_a_guardian_do_not_open_the_staff_view"
+  },
+  "gone": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_the_riders_a_login_decides_for_are_a_current_members[account-deleted]"
+  },
+  "moved": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_the_riders_a_login_decides_for_are_a_current_members[at-another-barn]"
+  },
+  "payer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_a_guardian_of_any_role_who_does_not_pay_sees_no_costs"
+  },
+  "waits": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_an_adult_riders_request_waits_for_a_guardian_of_any_role_who_opens_it_and_reviews_it[keeper_gl]"
+  },
+  "stops": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_when_that_guardians_link_ends_the_request_stops_waiting_and_the_page_refuses[keeper_gl]"
+  },
+  "elsewhere": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_a_link_at_another_barn_names_nobody_here_and_opens_nothing"
+  },
+  "told": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_event_guardian_logins.py",
+   "name": "test_the_app_is_told_which_riders_this_login_acts_for"
+  },
+  "s_menu": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "a barn_owner who acts for a rider has the menu entry once and opens the events"
+  },
+  "s_none": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "a barn_owner who acts for no rider has no menu entry and is refused the page"
+  },
+  "s_failed": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "a failed read is no refusal: the page says so, and asking again opens it"
+  },
+  "s_render": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "while one person's answer is on screen, the next person signed in is asked about first"
+  },
+  "s_wait": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "nothing is refused or shown until the server has answered"
+  },
+  "s_off": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "{\"available\":false,\"acts_for\":[{\"id\":\"r-tia\",\"full_name\":\"Tia\"}]} opens nothing for another login: events off"
+  },
+  "s_role": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "a parent has the events as before, acting for a rider or not"
+  },
+  "s_next": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "one person's riders never open the events for the next person to sign in"
+  },
+  "s_out": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "the answer is forgotten at sign-out, so the same person is asked about again"
+  },
+  "s_ask": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEvents.test.jsx",
+   "name": "a barn_owner asks to enter only the riders they act for"
+  },
+  "s_parent": {
+   "runner": "jest",
+   "file": "src/pages/TrainingEvents.test.jsx",
+   "name": "a participant asks to enter; the request holds no place and names no horse unless chosen"
+  },
+  "p_list": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "a guardian's login opens , and the same login without a rider does not"
+  },
+  "p_event": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "a guardian's login opens /e1, and the same login without a rider does not"
+  },
+  "p_duties": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "a guardian's login opens /e1/duties, and the same login without a rider does not"
+  },
+  "p_results": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "a guardian's login opens /e1/results, and the same login without a rider does not"
+  },
+  "p_transport": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "a guardian's login opens /e1/transport, and the same login without a rider does not"
+  },
+  "p_costs": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "a guardian's login opens /e1/costs, and the same login without a rider does not"
+  },
+  "p_itinerary": {
+   "runner": "jest",
+   "file": "src/App.trainingEvents.test.jsx",
+   "name": "a guardian's login opens /e1/itinerary, and the same login without a rider does not"
+  }
+ },
+ "jest_files": [
+  "src/App.horseShell.test.jsx",
+  "src/App.trainingEvents.test.jsx",
+  "src/components/AppShell.aiEntry.test.jsx",
+  "src/components/AppShell.dunningReadOnly.test.jsx",
+  "src/components/AppShell.freePeriodReadOnly.test.jsx",
+  "src/components/AppShell.guardianTermsLook.test.jsx",
+  "src/components/AppShell.look.test.jsx",
+  "src/components/AppShell.mobileNavigation.test.jsx",
+  "src/components/AppShell.pageGuard.test.jsx",
+  "src/components/AppShell.paymentRequired.test.jsx",
+  "src/components/AppShell.search.test.jsx",
+  "src/components/AppShell.searchCategories.test.jsx",
+  "src/components/AppShell.searchContextTruth.test.jsx",
+  "src/components/AppShell.searchReturn.browserBack.test.jsx",
+  "src/components/AppShell.searchReturn.realBack.test.jsx",
+  "src/components/AppShell.searchReturn.test.jsx",
+  "src/components/AppShell.searchTruth.test.jsx",
+  "src/components/AppShell.setupEntry.test.jsx",
+  "src/components/AppShell.termsReminder.test.jsx",
+  "src/components/BirthdateRequiredStep.test.jsx",
+  "src/components/Sidebar.careHelp.test.jsx",
+  "src/components/Sidebar.messagesViews.test.jsx",
+  "src/components/Sidebar.riderAssessments.test.jsx",
+  "src/components/Sidebar.riderPractice.test.jsx",
+  "src/components/Sidebar.sections.test.jsx",
+  "src/components/Sidebar.selection.test.jsx",
+  "src/components/TrainingEntry.reachability.test.jsx",
+  "src/lib/roleNavigation.financialDashboard.test.jsx",
+  "src/lib/roleNavigation.titleCase.test.js",
+  "src/pages/CareGroupVisits.test.jsx",
+  "src/pages/CareInstructionReviews.test.jsx",
+  "src/pages/CareNeedHelp.test.jsx",
+  "src/pages/HorseStays.test.jsx",
+  "src/pages/Maintenance.test.jsx",
+  "src/pages/ReviewQueue.test.jsx",
+  "src/pages/RiderProfiles.scope.test.jsx",
+  "src/pages/ServiceOpeningOffers.stepLinks.test.jsx",
+  "src/pages/TrainingEventDutiesResultsEntry.test.jsx",
+  "src/pages/TrainingEventPanels.test.jsx",
+  "src/pages/TrainingEventTravelEntry.test.jsx",
+  "src/pages/TrainingEvents.test.jsx",
+  "src/pages/TrainingSharedAllocation.test.jsx",
+  "src/pages/TrainingWeek.entryAudience.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ai_minor_linked_names.py",
+  "backend/tests/test_assessment_correction_completion.py",
+  "backend/tests/test_assessment_lapsed_delivery_recovery.py",
+  "backend/tests/test_assessment_legacy_notice_bookkeeping.py",
+  "backend/tests/test_assessment_notice_origins.py",
+  "backend/tests/test_assessment_receipt_continuity.py",
+  "backend/tests/test_assessment_reinstatement_ordering.py",
+  "backend/tests/test_assessment_saved_receipt_bookkeeping.py",
+  "backend/tests/test_assessment_signature_followup.py",
+  "backend/tests/test_break_glass.py",
+  "backend/tests/test_broadcast_bell_links.py",
+  "backend/tests/test_budget_share_rider_trainer.py",
+  "backend/tests/test_build_next_13j_role_first_login_matrix.py",
+  "backend/tests/test_build_next_16c_frontend_route_separation.py",
+  "backend/tests/test_build_next_17a_launch_trust_route_taxonomy.py",
+  "backend/tests/test_build_next_17b_role_intake_split.py",
+  "backend/tests/test_build_next_17c_role_journey_launch_trust_evidence.py",
+  "backend/tests/test_build_next_17d_role_journey_cleanup.py",
+  "backend/tests/test_build_next_2_mobile_readiness.py",
+  "backend/tests/test_co_owner_standing_reads.py",
+  "backend/tests/test_community_help.py",
+  "backend/tests/test_digest_adult_owners.py",
+  "backend/tests/test_equinesync_admin_console.py",
+  "backend/tests/test_event_estimate_expiry.py",
+  "backend/tests/test_event_estimate_review.py",
+  "backend/tests/test_guardian_access_past_18.py",
+  "backend/tests/test_landing_horse_passport_copy.py",
+  "backend/tests/test_legal_pages.py",
+  "backend/tests/test_monthly_pass_zone_notice.py",
+  "backend/tests/test_notification_links.py",
+  "backend/tests/test_paywall_gate.py",
+  "backend/tests/test_paywall_read_gate.py",
+  "backend/tests/test_platform_role_isolation.py",
+  "backend/tests/test_provider_credentials.py",
+  "backend/tests/test_provider_practice_payee.py",
+  "backend/tests/test_provider_visits_screen_contract.py",
+  "backend/tests/test_provider_word_sharing.py",
+  "backend/tests/test_reactivate_releases_held_notices.py",
+  "backend/tests/test_restock_notices.py",
+  "backend/tests/test_rf17_feature_shell_ux_truth.py",
+  "backend/tests/test_rf4_feature_completion_certification.py",
+  "backend/tests/test_rf5_web_enrollment_account_health.py",
+  "backend/tests/test_rider_assessment_family.py",
+  "backend/tests/test_rider_history_compare.py",
+  "backend/tests/test_role_scoping_audit_batch1.py",
+  "backend/tests/test_safeguarding_decision_recovery.py",
+  "backend/tests/test_safeguarding_release_ordering.py",
+  "backend/tests/test_safeguarding_superseded_release.py",
+  "backend/tests/test_sample_barn_packs.py",
+  "backend/tests/test_trainer_busy_elsewhere.py",
+  "backend/tests/test_trainer_invoice_payments.py",
+  "backend/tests/test_trainer_packages_frontend_wiring.py",
+  "backend/tests/test_training_event_costs.py",
+  "backend/tests/test_training_event_documents.py",
+  "backend/tests/test_training_event_duties.py",
+  "backend/tests/test_training_event_guardian_logins.py",
+  "backend/tests/test_training_event_guardian_routing.py",
+  "backend/tests/test_training_event_itinerary.py",
+  "backend/tests/test_training_event_logistics.py",
+  "backend/tests/test_training_event_results.py",
+  "backend/tests/test_training_event_ride_times.py",
+  "backend/tests/test_training_event_withdrawals.py",
+  "backend/tests/test_training_events_core.py",
+  "backend/tests/test_training_member_checks.py",
+  "backend/tests/test_training_plan_trainer_fields.py",
+  "backend/tests/test_training_shared_allocations.py",
+  "backend/tests/test_trust_workflow_tw0_tw1.py",
+  "backend/tests/test_trust_workflow_tw10.py"
+ ]
+}
