@@ -133,8 +133,9 @@ def _words(row, horse, version, before) -> tuple:
 
 async def _ask_staff(db, row: Mapping[str, Any], horse: Optional[Mapping[str, Any]]) -> str:
     """Ask the horse's staff to review this save, once, and keep that it was done. Nobody is asked while reviews are
-    off, nor later about a save this found then; nor about a horse that has left this barn since, back again or not. A
-    failure leaves it owed and is logged, never raised: the save stands, and its notice is still to write."""
+    off, nor later about a save this found then, unless its change was recorded before they went off; nor about a horse
+    that has left this barn since, back again or not. A failure leaves it owed and is logged, never raised: the save
+    stands, and its notice is still to write."""
     from core import care_instruction_reviews as reviews
 
     try:
@@ -215,7 +216,7 @@ async def _record(db, receipt_id: str, *, people: List[str], written: set) -> Di
 
 async def settle_for_horse(db, *, barn_id: str, horse_id: str) -> None:
     """Try again what this horse's saves still owe, the earliest first, so staff are asked about them in that order. A
-    failure leaves them owed, and is logged: a merge waits on a notice."""
+    failure leaves them owed, and is logged: a merge waits on both."""
     for row in await db[OWED].find({"barn_id": barn_id, "horse_id": horse_id,
                                     "$or": [{"state": "owed"}, {"review": "owed"}]},
                                    {"_id": 0, "id": 1, "created_at": 1}).sort("created_at", 1).to_list(None):

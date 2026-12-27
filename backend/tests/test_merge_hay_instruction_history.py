@@ -8,7 +8,8 @@
   switched off, first.
 - Versions and owner-notice records follow the instruction head (core/horse_merge_registry.FOLLOWS_HEAD): they move
   when the history moves and stay with it when it stays.
-- A notice a version still owes is sent before any merge, and the merge waits only while one can't be.
+- A notice a version still owes is sent before any merge, and its staff asked to review it. The merge waits only while
+  one of the two can't be done.
 Real application and test database, through the merge routes, as test_merge_care_plan_unit.py does.
 """
 from __future__ import annotations
@@ -22,6 +23,8 @@ from tests.test_merge_care_plan_unit import BARN, _change, _merge, _preview, _se
 from tests.test_merge_care_plan_unit import switched_on  # noqa: F401  (the switches it needs)
 
 HAY = ("care_instruction_versions", "care_hay_owner_notices")
+REVIEW_OWED = ("The other profile's staff haven't yet been asked to review a hay instruction. Try the merge again in a few "
+               "minutes.")
 
 
 def _versioned(db, horse="h_dup"):
@@ -467,6 +470,23 @@ def test_a_staff_review_still_owed_is_asked_for_before_a_merge_that_would_leave_
     assert (asked["horse_id"], asked["source_id"], asked["urgent"], asked["reason"]) == ("h_dup", "rcpt_1", True, "Colic")
 
 
+def test_a_staff_review_that_still_cannot_be_asked_for_holds_the_merge(client, isolated_app_database, monkeypatch):
+    from core import care_instruction_reviews
+
+    async def fails(*args, **given):
+        raise RuntimeError("no answer")
+    db = isolated_app_database
+    _seed(db)
+    _saved_instruction(db)
+    _versioned_notice_only(db)
+    db.care_hay_owner_notices.update_one({}, {"$set": {"state": "written", "review": "owed", "urgent": False}})
+    with monkeypatch.context() as patched:
+        patched.setattr(care_instruction_reviews, "record_once", fails)
+        assert _refused(client, _preview(client)) == [("hay_review_owed", REVIEW_OWED)]
+        assert db.care_hay_owner_notices.find_one({})["review"] == "owed"
+    assert _merge(client, _preview(client)["version"])["state"] == "completed"   # asked for by now
+
+
 def test_a_notice_still_owed_holds_a_merge_that_would_leave_it_behind(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
@@ -481,9 +501,15 @@ def test_a_notice_still_owed_holds_a_merge_that_would_leave_it_behind(client, is
     assert db.care_hay_owner_notices.find_one({"version_id": "hv_1"})["horse_id"] == "h_dup"
 
 
-def test_a_notice_owed_since_the_merge_was_checked_still_holds_it(client, isolated_app_database, monkeypatch):
+@pytest.mark.parametrize("owes,code,message", [
+    ({}, "hay_notice_owed", "The other profile's owners haven't yet been told about a hay instruction. Try the merge "
+                            "again once that notice has been sent."),
+    ({"state": "written", "review": "owed", "urgent": True}, "hay_review_owed", REVIEW_OWED)],
+    ids=["its_owners_a_notice", "its_staff_a_review"])
+def test_what_a_hay_save_owes_since_the_merge_was_checked_still_holds_it(client, isolated_app_database, monkeypatch, owes,
+                                                                         code, message):
     """G-140. A hay instruction is saved for the duplicate alone once both checks have passed, and the server has not
-    told its owners yet. The merge reads it again as it is made, and sends nothing itself."""
+    told its owners, or asked its staff, yet. The merge reads it again as it is made, and sends nothing itself."""
     from core import care_hay_notices, horse_merge_preview
     db = isolated_app_database
     _seed(db)
@@ -494,6 +520,8 @@ def test_a_notice_owed_since_the_merge_was_checked_still_holds_it(client, isolat
         found = await built(*args, **given)
         _saved_instruction(db)
         _versioned_notice_only(db)
+        if owes:
+            db.care_hay_owner_notices.update_one({}, {"$set": owes})
         monkeypatch.setattr(care_hay_notices, "settle_for_horse", sends)   # what is sent from here on
         return found
 
@@ -504,10 +532,9 @@ def test_a_notice_owed_since_the_merge_was_checked_still_holds_it(client, isolat
                        json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
     assert made.status_code == 409, made.text
     detail = made.json()["detail"]
-    assert (detail["code"], [r["code"] for r in detail["refused"]]) == ("horse_merge_refused", ["hay_notice_owed"])
-    assert detail["message"] == ("The other profile's owners haven't yet been told about a hay instruction. Try the "
-                                 "merge again once that notice has been sent.")
-    assert sent == [] and db.care_hay_owner_notices.find_one({})["state"] == "owed"
+    assert (detail["code"], [r["code"] for r in detail["refused"]]) == ("horse_merge_refused", [code])
+    assert detail["message"] == message
+    assert sent == [] and "owed" in db.care_hay_owner_notices.find_one({}).values()
     assert db.horses.find_one({"id": "h_dup"}).get("lifecycle_state") != "merged"
     assert db.horse_merges.count_documents({}) == 0
 

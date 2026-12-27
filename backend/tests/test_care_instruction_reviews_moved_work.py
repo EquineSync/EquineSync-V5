@@ -366,6 +366,29 @@ def test_a_worker_reassigned_onto_a_moved_task_is_asked_and_held(client, on, mov
     assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
 
 
+def test_a_moved_task_assigned_to_nobody_asks_all_staff_about_the_old_profiles_hay(client, on, moves, db):
+    """Also someone who was not there when the hay changed, nor when the profiles were merged."""
+    async def hay_changed():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            horse = await mongo[db.name].horses.find_one({"id": "h_dup"}, {"_id": 0})
+            await cir.record_once(mongo[db.name], horse=horse, actor={"id": "mgr_b"}, source="hay_instruction",
+                                  source_id="save-1", paths=["hay.morning"], urgent=True)
+        finally:
+            mongo.close()
+    kept_has_a_plan(db)
+    task(db, "t_nobody", None)
+    db.users.update_one({"id": "groom_b"}, {"$set": {"account_status": "suspended"}})
+    asyncio.run(hay_changed())
+    assert need(db, "h_dup", "groom_a")["status"] == "open" and need(db, "h_dup", "groom_b") is None
+    merge(client)
+    db.users.update_one({"id": "groom_b"}, {"$set": {"account_status": "active"}})
+    assert held_on(complete(client, "groom_b", "t_nobody")) == ["h_dup"]
+    assert mine(db, "groom_b")["h_dup"]["urgent"] is True
+    assert review(db, "groom_b", "h_dup", 1)[0] == 200
+    assert complete(client, "groom_b", "t_nobody").status_code == 200
+
+
 def test_a_chain_holds_on_each_profile_it_came_from(client, on, moves, db):
     db.horses.insert_one({"id": "h_third", "barn_id": BARN, "name": "Comet", "status": "active"})
     kept_has_a_plan(db)

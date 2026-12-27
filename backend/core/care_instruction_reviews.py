@@ -367,13 +367,15 @@ async def _asks_everyone(db, horse: Mapping[str, Any], change: Optional[Mapping[
 
 
 async def _unread_everyones(db, barn_id: str, worker_id: Any) -> List[str]:
-    """The horses in this barn with a change from one of ``UNASSIGNED_COUNTS_AS_EVERYONES`` that this worker has not
-    reviewed at its version or later: it may ask them though no task names them (``settle`` decides)."""
+    """The horses in this barn with a change from one of ``UNASSIGNED_COUNTS_AS_EVERYONES``, not made by this worker,
+    that they have not reviewed at its version or later: it may ask them though no task names them (``settle``
+    decides)."""
     async def latest(collection: str, query: Mapping[str, Any]) -> Dict[str, int]:
         return {r["_id"]: r["version"] for r in await db[collection].aggregate([
             {"$match": {"barn_id": barn_id, **query}},
             {"$group": {"_id": "$horse_id", "version": {"$max": "$version"}}}]).to_list(None)}
-    changed = await latest(CHANGES, {"source": {"$in": sorted(UNASSIGNED_COUNTS_AS_EVERYONES)}})
+    changed = await latest(CHANGES, {"source": {"$in": sorted(UNASSIGNED_COUNTS_AS_EVERYONES)},
+                                     "created_by": {"$ne": worker_id}})
     read = await latest(REVIEWS, {"worker_id": worker_id, "status": REVIEWED}) if changed else {}
     return sorted(h for h, version in changed.items() if isinstance(h, str) and read.get(h, 0) < version)
 
@@ -492,6 +494,16 @@ def _need_id(change_id: str, worker_id: str) -> str:
     moves needs by rewriting their horse (core/horse_merge_run), and the profile it left can number a fresh version 1,
     so a horse-and-version id would be shared by the moved need and the new one (the lead's blocker, 14 Nov 2026)."""
     return "cir_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{change_id}|{worker_id}").hex
+
+
+def _need(horse: Mapping[str, Any], change: Mapping[str, Any], worker_id: str, at: str) -> Dict[str, Any]:
+    """This worker's open need for this change."""
+    return {"id": _need_id(change["id"], worker_id), **_scope(horse),
+            "worker_id": worker_id, "version": change["version"], "change_id": change["id"], "status": OPEN,
+            "urgent": bool(change.get("urgent")), "urgent_carried": False,
+            "urgent_since": change["created_at"] if change.get("urgent") else None,
+            "opened_at": at, "closed_at": None,
+            "reviewed_at": None, "review_digest": None, "superseded_by_version": None}
 
 
 def _digest(changes: Iterable[Mapping[str, Any]]) -> str:
@@ -679,6 +691,35 @@ async def _apply_carry(db, horse: Mapping[str, Any], version: int) -> None:
                                          {"$set": {"urgent_since": since}})
 
 
+async def _owe_everyones(db, horse: Mapping[str, Any], change: Mapping[str, Any], workers: Iterable[str],
+                         at: str) -> None:
+    """Give each of these workers of ``change`` a need for each change from one of ``UNASSIGNED_COUNTS_AS_EVERYONES`` it
+    follows and they have none for, superseded by ``change``: they joined since, or the pass that opens its needs
+    stopped. Reviewing ``change`` counts as reviewing those too, so it must show them (``_shown_changes``), and carry
+    one that is urgent (``_carriers``). The newest for the same paths counts, unless ``change`` is one of those
+    changes too and for the same paths; and never one that the worker made."""
+    newest = await db[CHANGES].aggregate([
+        {"$match": {**_scope(horse), **_this_stay(horse), "source": {"$in": sorted(UNASSIGNED_COUNTS_AS_EVERYONES)},
+                    "version": {"$lt": change["version"]}}},
+        {"$group": {"_id": "$paths", "version": {"$max": "$version"}}}]).to_list(None)
+    again = change["paths"] if change.get("source") in UNASSIGNED_COUNTS_AS_EVERYONES else None
+    versions = sorted(r["version"] for r in newest if r["_id"] != again)
+    if not versions:
+        return
+    workers = sorted(workers)
+    have = {(r["worker_id"], r["version"]) for r in await db[REVIEWS].find(
+        {**_scope(horse), "version": {"$in": versions}, "worker_id": {"$in": workers}},
+        {"_id": 0, "worker_id": 1, "version": 1}).to_list(None)}
+    for earlier in await db[CHANGES].find({**_scope(horse), "version": {"$in": versions}}, {"_id": 0}).to_list(None):
+        for uid in workers:
+            if uid != earlier.get("created_by") and (uid, earlier["version"]) not in have:
+                try:
+                    await db[REVIEWS].insert_one({**_need(horse, earlier, uid, at), "status": SUPERSEDED,
+                                                  "closed_at": at, "superseded_by_version": change["version"]})
+                except DuplicateKeyError:
+                    continue   # another reader gave it
+
+
 async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = None,
                     change: Optional[Mapping[str, Any]] = None) -> Dict[str, int]:
     """Bring the current version's needs in line with who works the horse now: open one for each affected worker
@@ -690,10 +731,12 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
     if not change:
         return {"opened": 0, "reopened": 0, "unassigned": 0}
     version, at = change["version"], (now or _now()).isoformat()
-    await _supersede_stale(db, horse, version, at)   # before the carry is read, so an earlier open need counts
+    workers = set(await affected_workers(db, horse, now, change))
+    # Both before the carry is read, so an earlier open need counts, and one a worker never had.
+    await _supersede_stale(db, horse, version, at)
+    await _owe_everyones(db, horse, change, workers, at)
     carriers = await _carriers(db, horse, version)
     # The author is not asked about their own change, unless an urgent change they had not read carries into it.
-    workers = set(await affected_workers(db, horse, now, change))
     workers -= {change.get("created_by")} - set(carriers)
     rows = {r["worker_id"]: r for r in await db[REVIEWS].find(
         {**_scope(horse), "version": version}, {"_id": 0}).to_list(None)}
@@ -703,13 +746,7 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
         row = rows.get(uid)
         if row is None:
             try:
-                await db[REVIEWS].insert_one({
-                    "id": _need_id(change["id"], uid), **_scope(horse),
-                    "worker_id": uid, "version": version, "change_id": change["id"], "status": OPEN,
-                    "urgent": bool(change.get("urgent")), "urgent_carried": False,
-                    "urgent_since": change["created_at"] if change.get("urgent") else None,
-                    "opened_at": at, "closed_at": None,
-                    "reviewed_at": None, "review_digest": None, "superseded_by_version": None})
+                await db[REVIEWS].insert_one(_need(horse, change, uid, at))
                 opened += 1
                 told.append(uid)
             except DuplicateKeyError:
@@ -794,10 +831,10 @@ async def _tell_managers(db, horse: Mapping[str, Any], change: Mapping[str, Any]
 
 
 async def record_once(db, *, horse: Mapping[str, Any], source: str, source_id: str, **change) -> None:
-    """``record_change`` for a source whose index allows one change per ``source_id``, called until it returns: its
-    needs are then open, and each worker with one, and management for an urgent one, has been told once, whichever try
-    got how far. A notice that was not written raises. The needs are the recorded change's own even when a later one
-    has followed it: an urgent one unread carries into that (``reconcile``)."""
+    """``record_change`` for a source whose index allows one change per ``source_id``, called until it returns: it has
+    then asked each of its workers, and told each who has not read it since, and management for an urgent one, once,
+    whichever try got how far. A notice that was not written raises. All of it is the recorded change's own even when a
+    later one has followed it: an urgent one unread carries into that (``reconcile``)."""
     made = {"source": source, "source_id": source_id}
     if not await db[CHANGES].find_one(made, {"_id": 1}):
         try:
@@ -809,10 +846,13 @@ async def record_once(db, *, horse: Mapping[str, Any], source: str, source_id: s
     if stored:
         await _close_earlier_stay(db, horse, _now().isoformat())
         await reconcile(db, horse, change=stored)
-        needs = await db[REVIEWS].find({**_scope(horse), "change_id": stored["id"], "status": OPEN},
-                                       {"_id": 0, "worker_id": 1}).to_list(None)
+        asked = set(await db[REVIEWS].distinct("worker_id", {**_scope(horse), "change_id": stored["id"],
+                                                             "status": {"$in": [OPEN, SUPERSEDED]}}))
+        read = await db[REVIEWS].distinct("worker_id", {**_scope(horse), "status": REVIEWED,
+                                                        "version": {"$gte": stored["version"]}})
+        unread = asked.intersection(await affected_workers(db, horse, change=stored)) - set(read)
         missed: List[str] = []
-        await _ask(db, horse, stored, [n["worker_id"] for n in needs], missed)
+        await _ask(db, horse, stored, sorted(unread), missed)
         if stored["urgent"]:
             await _tell_managers(db, horse, stored, missed)
         if missed:

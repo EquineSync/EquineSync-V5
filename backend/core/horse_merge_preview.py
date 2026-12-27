@@ -179,22 +179,24 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
     refused.extend(await same_work.care_bound_refusals(db, barn_id=barn_id, source=source_id, target=target_id))
     # What a hay save still owes is done before the merge: the owners' notice and the staff's review are owed whatever the
     # merge does, one left behind would never be read again (core/care_hay_notices.settle_for_horse reads by horse), and
-    # one moved across would read as the kept horse's. The merge waits only while a notice still can't be written.
+    # one moved across would read as the kept horse's. The merge waits only while one of the two can't be done.
     from core import care_hay_notices
     await care_hay_notices.settle_for_horse(db, barn_id=barn_id, horse_id=source_id)
-    refused.extend(await hay_notice_owed_now(db, barn_id, source_id))
+    refused.extend(await hay_save_owes_now(db, barn_id, source_id))
     return refused
 
 
-async def hay_notice_owed_now(db, barn_id: str, source_id: str, session=None) -> List[Dict[str, str]]:
-    """The refusal while a hay instruction of the other profile owes its owners a notice, else none. It sends nothing,
-    so the merge's own transaction can read it again (G-140)."""
+async def hay_save_owes_now(db, barn_id: str, source_id: str, session=None) -> List[Dict[str, str]]:
+    """A refusal while a hay instruction of the other profile owes its owners a notice, and one while it owes its staff
+    a review. It sends nothing, so the merge's own transaction can read it again (G-140)."""
     from core import care_hay_notices
-    owed = await db[care_hay_notices.OWED].find_one({"barn_id": barn_id, "horse_id": source_id, "state": "owed"},
-                                                    {"_id": 1}, session=session)
-    return [{"code": "hay_notice_owed", "message": "The other profile's owners haven't yet been told about a hay "
-                                                   "instruction. Try the merge again once that notice has been "
-                                                   "sent."}] if owed else []
+    owes = {"state": ("hay_notice_owed", "The other profile's owners haven't yet been told about a hay instruction. Try "
+                                         "the merge again once that notice has been sent."),
+            "review": ("hay_review_owed", "The other profile's staff haven't yet been asked to review a hay instruction. "
+                                          "Try the merge again in a few minutes.")}
+    return [{"code": code, "message": message} for what, (code, message) in owes.items()
+            if await db[care_hay_notices.OWED].find_one({"barn_id": barn_id, "horse_id": source_id, what: "owed"},
+                                                        {"_id": 1}, session=session)]
 
 
 async def _count_all(db, collection: str, barn_id: str, horse_id: str) -> int:

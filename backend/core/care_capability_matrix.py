@@ -171,7 +171,8 @@ ACTIONS: Tuple[Action, ...] = (
            switched_writers=("registered_editor_command_receipts", "care_instruction_bindings",
                              "care_instruction_versions", "care_instruction_selections", "task_templates", "tasks",
                              "task_events", "care_assignment_proofs", "audit_log", "notifications",
-                             "care_hay_owner_notices"),
+                             "care_hay_owner_notices", "care_instruction_heads", "care_instruction_changes",
+                             "care_instruction_reviews"),
            on_note="Test horses only: a change or an end is refused before its claim until new saves open, and an "
                    "ended assignment still holds moves, ownership transfers and meal retirement for that horse and "
                    "barn. It plans at most 14 days without extension."),

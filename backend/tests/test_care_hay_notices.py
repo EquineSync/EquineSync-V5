@@ -305,6 +305,25 @@ def test_an_end_asks_about_the_meal_whose_hay_ended(monkeypatch):
     assert [(a["paths"], a["urgent"]) for a in asked] == [(["hay.morning"], True)]
 
 
+def test_a_meals_own_dots_do_not_read_as_a_paths(monkeypatch):
+    """A path is a section and a field, with a dot between."""
+    db, _ = _setup(monkeypatch)
+    db.care_instruction_versions.rows[0]["source"]["content"]["meal"] = "a.m. hay"
+    asked = _asks(monkeypatch)
+    _owe(db)
+    assert asked[0]["paths"] == ["hay.am hay"]
+
+
+def test_a_try_that_read_the_save_earlier_leaves_a_review_written_since(monkeypatch):
+    """Reviews went off in between."""
+    db, _ = _setup(monkeypatch)
+    _asks(monkeypatch)
+    _owe(db)
+    row, horse = {**db[notices.OWED].rows[0], "review": "owed"}, db.horses.rows[0]   # as that try read it
+    monkeypatch.setenv(reviews.ENV, "false")
+    assert asyncio.run(notices._ask_staff(db, row, horse)) == "not_asked" and _review(db) == "written"
+
+
 def test_with_reviews_off_nobody_is_asked_then_or_once_they_are_on(monkeypatch):
     db, sent = _setup(monkeypatch)
     asked = _asks(monkeypatch, on=False)

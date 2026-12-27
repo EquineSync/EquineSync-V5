@@ -336,10 +336,10 @@ def with_reviews(db, act):
     return asyncio.run(go())
 
 
-def recorded(db, source="hay_instruction", *, urgent=False, by="mgr_cir", source_id="save-1"):
+def recorded(db, source="hay_instruction", *, urgent=False, by="mgr_cir", source_id="save-1", meal="morning", paths=None):
     async def act(mdb):
-        change = dict(horse=await mdb.horses.find_one({"id": "h_comet"}, {"_id": 0}), source=source,
-                      source_id=source_id, actor={"id": by}, paths=["hay.morning" if source == "hay_instruction" else "feeding.amount"],
+        change = dict(horse=await mdb.horses.find_one({"id": "h_comet"}, {"_id": 0}), source=source, source_id=source_id,
+                      actor={"id": by}, paths=paths or [f"hay.{meal}" if source == "hay_instruction" else "feeding.amount"],
                       urgent=urgent)
         await (cir.record_once if source == "hay_instruction" else cir.record_change)(mdb, **change)
     with_reviews(db, act)
@@ -363,9 +363,29 @@ def held(db, *people):
     return with_reviews(db, act)
 
 
+def _reader(uid):
+    return {"id": uid, "role": USERS.get(uid, "groom"), "barn_id": BARN}
+
+
 def read_it(db, uid, version):
-    reader = {"id": uid, "role": USERS[uid], "barn_id": BARN}
-    with_reviews(db, lambda mdb: cir.review(mdb, reader, BARN, "h_comet", version))
+    with_reviews(db, lambda mdb: cir.review(mdb, _reader(uid), BARN, "h_comet", version))
+
+
+def joins(db, uid="groom_new"):
+    db.users.insert_one({**_reader(uid), "email": f"{uid}@example.test", "account_status": "active", "role_status": "active"})
+    return uid
+
+
+def listed(db, uid):
+    """[(version, urgent, [the version of each change it shows])] of this person's list."""
+    items = with_reviews(db, lambda mdb: cir.mine(mdb, _reader(uid), BARN))["items"]
+    return [(i["version"], i["urgent"], [c["version"] for c in i["changes"]]) for i in items if i["horse_id"] == "h_comet"]
+
+
+def told_of(db, version):
+    change = db.care_instruction_changes.find_one({"horse_id": "h_comet", "version": version})
+    return {n["user_id"] for n in db.notifications.find({"event_id": change["id"],
+                                                         "event_type": f"{cir.NOTICE_CATEGORY}.review_needed"})}
 
 
 def taken_off(db, tid, *, user=None, due=None, reason=None):
@@ -414,8 +434,9 @@ def test_someone_the_owner_removed_is_neither_asked_nor_held(db, on):
 
 @pytest.mark.parametrize("feeding, who", [
     ({"user": "groom_a"}, {"groom_a"}), ({}, STAFF), ({"user": "groom_a", "reason": "Horse shows today"}, set()),
-    ({"user": "groom_a", "due": at(days=-2)}, set()), ({"user": "groom_a", "due": at(days=9)}, set())],
-    ids=["its_persons", "nobodys", "cancelled_by_the_barn", "two_days_ago", "beyond_the_window"])
+    ({"user": "groom_a", "due": at(hours=-20)}, {"groom_a"}), ({"user": "groom_a", "due": at(days=-2)}, set()),
+    ({"user": "groom_a", "due": at(days=9)}, set())],
+    ids=["its_persons", "nobodys", "cancelled_by_the_barn", "in_the_last_day", "two_days_ago", "beyond_the_window"])
 def test_a_feeding_a_hay_change_took_off_is_still_its_persons_work(db, on, feeding, who):
     """It can be recorded all the same, from a page opened earlier."""
     taken_off(db, "t_off", **feeding)
@@ -441,13 +462,125 @@ def test_an_unread_hay_change_is_asked_about_again_when_another_change_follows_i
     assert asked(db, 3) == STAFF - {"groom_a", "admin_cir", "groom_b"}
 
 
+def test_reading_an_older_hay_change_is_not_reading_the_newest(db, on):
+    task(db, "t_nobody")
+    recorded(db)
+    read_it(db, "groom_a", 1)
+    recorded(db, source_id="save-2")
+    read_it(db, "groom_b", 2)
+    recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1")
+    assert asked(db, 3) == STAFF - {"groom_b", "admin_cir"}
+
+
+def test_a_hay_change_from_an_earlier_stay_asks_nobody_after_the_horse_is_back(db, on):
+    task(db, "t_nobody")
+    recorded(db, urgent=True)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"moved_at": at()}})
+    recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1")
+    new = joins(db)
+    assert asked(db, 2) == held(db, new, *USERS) == set() and listed(db, new) == []
+
+
+def test_a_try_that_stopped_before_it_closed_an_earlier_stays_needs_closes_them_at_the_next(db, on, monkeypatch):
+    task(db, "t_a", user="groom_a")
+    recorded(db)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"moved_at": at()}})
+    real = cir._close_earlier_stay
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("the server stopped here")
+    monkeypatch.setattr(cir, "_close_earlier_stay", stops)
+    with pytest.raises(RuntimeError):
+        recorded(db, source_id="save-2")
+    monkeypatch.setattr(cir, "_close_earlier_stay", real)
+    recorded(db, source_id="save-2")
+    assert needs(db) == {("groom_a", 1): "unassigned", ("groom_a", 2): "open"}
+
+
+def test_a_hay_change_is_looked_for_in_everyones_list_but_its_makers_and_its_readers(db, on):
+    """Each horse it names there is settled at every read of the list."""
+    def looked_for(uid):
+        return with_reviews(db, lambda mdb: cir._unread_everyones(mdb, BARN, uid))
+    task(db, "t_nobody")
+    recorded(db)
+    read_it(db, "groom_a", 1)
+    assert [looked_for(uid) for uid in ("mgr_cir", "groom_a", "groom_b")] == [[], [], ["h_comet"]]
+    recorded(db, by="groom_b", source_id="save-2")
+    assert [looked_for(uid) for uid in ("mgr_cir", "groom_a", "groom_b")] == [["h_comet"]] * 3   # groom_b: the first
+
+
 def test_someone_who_joins_after_a_hay_change_finds_it_in_their_list(db, on):
     task(db, "t_nobody")
     recorded(db, urgent=True)
-    new = {"id": "groom_new", "role": "groom", "barn_id": BARN}
-    db.users.insert_one({**new, "email": "groom_new@example.test", "account_status": "active", "role_status": "active"})
-    items = with_reviews(db, lambda mdb: cir.mine(mdb, new, BARN))["items"]
-    assert [(i["horse_id"], i["version"], i["urgent"]) for i in items] == [("h_comet", 1, True)]
+    assert listed(db, joins(db)) == [(1, True, [1])]
+
+
+@pytest.mark.parametrize("is_urgent", [False, True], ids=["ordinary", "urgent"])
+@pytest.mark.parametrize("then", ["care_plan_change", "hay_instruction"], ids=["a_care_plan", "another_meals_hay"])
+def test_someone_who_joins_after_a_hay_change_and_the_next_one_reads_both(db, on, then, is_urgent):
+    """Reading the next one counts as reading the hay change, so it is shown with it, and holds them when it is urgent."""
+    task(db, "t_nobody")
+    recorded(db, urgent=is_urgent)
+    recorded(db, then, by="admin_cir", source_id="next", meal="evening")
+    new = joins(db)
+    assert listed(db, new) == [(2, is_urgent, [2, 1])]
+    assert held(db, new) == ({new} if is_urgent else set())
+    read_it(db, new, 2)
+    assert held(db, new) == set() and listed(db, new) == []
+    assert db.care_instruction_reviews.find_one({"worker_id": new, "version": 2})["reviewed_versions"] == [2, 1]
+
+
+def test_someone_who_joins_is_not_shown_hay_that_was_changed_again(db, on):
+    task(db, "t_nobody")
+    recorded(db, urgent=True)
+    recorded(db, by="admin_cir", source_id="save-2")
+    new = joins(db)
+    assert listed(db, new) == [(2, False, [2])] and held(db, new) == set()
+
+
+def test_only_another_hay_change_takes_the_place_of_one(db, on):
+    """Whatever paths a change of another kind names."""
+    task(db, "t_nobody")
+    recorded(db, urgent=True)
+    recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1", paths=["hay.morning"])
+    assert listed(db, joins(db)) == [(2, True, [2, 1])]
+
+
+def test_someone_who_joins_and_makes_the_next_change_is_held_by_the_urgent_hay_before_it(db, on):
+    task(db, "t_nobody")
+    recorded(db, urgent=True)
+    new = joins(db)
+    recorded(db, "care_plan_change", by=new, source_id="plan-1")
+    assert held(db, new) == {new} and listed(db, new) == [(2, True, [2, 1])]
+
+
+def test_whoever_changed_the_hay_is_not_held_by_it_when_another_change_follows(db, on):
+    task(db, "t_nobody")
+    task(db, "t_theirs", user="mgr_cir")
+    recorded(db, urgent=True)
+    recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1")
+    assert held(db, "mgr_cir") == set() and listed(db, "mgr_cir") == [(2, False, [2])]
+
+
+def test_a_hay_change_that_stopped_before_it_asked_is_read_with_the_one_that_follows(db, on, monkeypatch):
+    """Whoever has not read it by the next try is still told that it is urgent."""
+    task(db, "t_nobody")
+    real = cir.reconcile
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("the server stopped here")
+    monkeypatch.setattr(cir, "reconcile", stops)
+    with pytest.raises(RuntimeError):
+        recorded(db, urgent=True)
+    monkeypatch.setattr(cir, "reconcile", real)
+    recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1")
+    assert held(db, "groom_a", "groom_b") == {"groom_a", "groom_b"} and listed(db, "groom_a") == [(2, True, [2, 1])]
+    assert told_of(db, 1) == set()
+    read_it(db, "groom_a", 2)
+    db.users.update_one({"id": "groom_far"}, {"$set": {"account_status": "suspended"}})
+    recorded(db, urgent=True)
+    assert held(db, "groom_a", "groom_b") == {"groom_b"} and listed(db, "groom_a") == []
+    assert told_of(db, 1) == STAFF - {"groom_a", "groom_far"}
 
 
 # ---------------- C65: an urgent version holds "done" ----------------

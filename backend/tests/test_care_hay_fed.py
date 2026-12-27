@@ -2146,6 +2146,17 @@ def test_a_failed_read_of_every_barns_hay_stops_no_miss(client, morning, monkeyp
     assert [m["task_id"] for m in morning.db.care_misses.find({"scheduled_at": {"$gte": "2026-12-26"}})] == [morning.eight]
 
 
+def test_a_person_sweeping_their_own_barn_asks_about_no_other_barns_hay(client, morning, monkeypatch):
+    asked = []
+
+    async def ask_again(db, *, barn_id=None):
+        asked.append(barn_id)
+    monkeypatch.setattr(notices, "ask_again", ask_again)
+    _swept(client, AFTER_EIGHT, barn_id=BARN)
+    _swept(client, AFTER_EIGHT)
+    assert asked == [BARN, None]
+
+
 def test_a_feeding_on_the_plan_whose_withdrawal_stopped_is_missed_too(client, morning, monkeypatch):
     """8:00 still reads as given, and the only record that says so is withdrawn."""
     morning.record(client, morning.eight)
