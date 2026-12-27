@@ -136,7 +136,7 @@ function WaitlistWorkspace() {
       ) : records.length === 0 ? (
         <Empty>
           <ClipboardList strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No prospects waiting</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No prospects waiting</div>
           {canManage && <>
             <div className="text-sm text-equine-inkMuted mb-4">Add the first inquiry and keep the pipeline visible.</div>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2 min-h-[44px]" data-testid="waitlist-empty-add">

@@ -17,7 +17,7 @@ import { Sparkles, AlertTriangle } from "lucide-react";
 
 const KIND_LABEL = {
   horses: "Horses",
-  users:  "Staff users",
+  users:  "Staff Users",
 };
 
 function _resolveMeter(usage, kind) {

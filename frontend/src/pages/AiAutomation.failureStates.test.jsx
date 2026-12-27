@@ -81,5 +81,5 @@ test("a not-configured refusal is definite: no held request, Create stays a new 
   await userEvent.type(await screen.findByTestId("ai-draft-source-text"), "Hay 10 bales");
   await userEvent.click(screen.getByTestId("ai-draft-create"));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("not configured here")));
-  expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Create draft extraction");
+  expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Create Draft Extraction");
 });

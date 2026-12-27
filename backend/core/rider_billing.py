@@ -24,8 +24,9 @@ UNREADABLE = "Your access to this rider could not be checked. Try again."
 
 
 class WhoPaysUnreadable(HTTPException):
-    """Who pays for an adult rider can't be read, so whether a guardian still acts for them isn't known. The person
-    asking is refused; a notice to them waits."""
+    """Who pays for an adult rider can't be read, so whether a guardian still acts for them isn't known. Someone
+    reading or acting as that guardian is refused, never answered as if they had stopped. A notice to them waits, and
+    an event's entries still load with that rider's request as it is stored."""
 
     def __init__(self):
         super().__init__(503, UNREADABLE)

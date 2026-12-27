@@ -7,6 +7,15 @@
    "name": "Trainer"
   }
  },
+ "blocked_provider": {
+  "block": {
+   "blocked_at": "2026-12-25T09:00:00.000000+00:00",
+   "id": "cb_5b1e0c2a9d7f4e3b8a6c1d2e3f405162",
+   "in_effect": true,
+   "name": "Val Vet"
+  },
+  "provider": true
+ },
  "conversation_blocked": {
   "capabilities": {
    "acknowledge": false,

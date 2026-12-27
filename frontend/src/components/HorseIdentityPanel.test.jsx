@@ -381,7 +381,7 @@ test("FF-06-R007: a passport whose microchip number couldn't be asked of the own
   await userEvent.click(await screen.findByTestId("horse-passport-edit"));
   await userEvent.type(screen.getByTestId("horse-passport-input-microchip_number"), "1");
   await userEvent.click(screen.getByTestId("horse-passport-save"));
-  await waitFor(() => expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the owner."));
+  await waitFor(() => expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the Owner."));
   expect(toast.warning).toHaveBeenCalledTimes(1);   // said once
   expect(toast.success).not.toHaveBeenCalledWith("Passport recorded");
 });
@@ -395,7 +395,7 @@ test("FF-06-R007: a passport save whose answer is recovered from its receipt aft
   await screen.findByTestId("horse-passport-edit");
   // The save's answer was lost; the receipt check completes it through the same callback as a direct answer.
   await act(async () => { await mockEditors.passport.onSuccess({ id: "p1", identity_request: { state: "not_asked", reason: "horse_changed" } }, "save"); });
-  expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the owner.");
+  expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the Owner.");
   expect(toast.warning).toHaveBeenCalledTimes(1);
 });
 
@@ -421,6 +421,6 @@ test("FF-06-R007: a passport whose microchip number differs from the uploader's 
   await userEvent.click(await screen.findByTestId("horse-passport-edit"));
   await userEvent.type(screen.getByTestId("horse-passport-input-microchip_number"), "2");
   await userEvent.click(screen.getByTestId("horse-passport-save"));
-  await waitFor(() => expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number wasn't sent to the owner, because your earlier request to change the microchip number is still waiting for a decision. To send this one, withdraw that request, then enter the number as the Microchip number in the form above and choose Send to the owner."));
+  await waitFor(() => expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number wasn't sent to the owner, because your earlier request to change the microchip number is still waiting for a decision. To send this one, withdraw that request, then enter the number as the Microchip number in the form above and choose Send to the Owner."));
   expect(toast.success).not.toHaveBeenCalledWith("Passport recorded");
 });

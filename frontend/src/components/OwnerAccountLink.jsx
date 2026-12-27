@@ -29,7 +29,7 @@ export default function OwnerAccountLink({ ownerId }) {
     ? "Invitation sent."
     : d.sent === "unknown"   // R1: the provider may have taken it; a new invitation would end this link
       ? "The invitation was made, but we couldn't confirm the email went. Ask the owner whether it arrived before sending a new one."
-      : "The invitation was made, but the email didn't send. Send a new invitation to try again.");
+      : "The invitation was made, but the email didn't send. Send a New Invitation to try again.");
   return (
     <div className="mt-3 pt-3 border-t border-equine-hairline text-sm space-y-1" data-testid={`owner-account-${ownerId}`}>
       {link.linked_user_id
@@ -46,8 +46,8 @@ export default function OwnerAccountLink({ ownerId }) {
           : <p className="text-equine-inkMuted">Not linked to an EquineSync account.</p>}
       <div className="flex gap-2 flex-wrap">
         {elsewhere ? null : link.linked_user_id
-          ? <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act("unlink", (d) => d.message || "Link removed.")} data-testid={`owner-account-unlink-${ownerId}`}>Undo link</button>
-          : <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act("invitations", sentNote)} data-testid={`owner-account-invite-${ownerId}`}>{link.invitation ? "Send a new invitation" : "Invite to EquineSync"}</button>}
+          ? <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act("unlink", (d) => d.message || "Link removed.")} data-testid={`owner-account-unlink-${ownerId}`}>Undo Link</button>
+          : <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act("invitations", sentNote)} data-testid={`owner-account-invite-${ownerId}`}>{link.invitation ? "Send a New Invitation" : "Invite to EquineSync"}</button>}
       </div>
       {note && <p role="status" className="text-equine-inkMuted">{note}</p>}
       {error && <p role="alert" data-testid={`owner-account-error-${ownerId}`}>{error}</p>}

@@ -145,7 +145,7 @@ test("21n: the barn sees no Approve on a trainer's old request, only why, and ca
   expect(await screen.findByTestId("barn-join-not-approvable-r3")).toHaveTextContent("Barns add trainers by invitation. Invite this trainer by email instead.");
   expect(screen.queryByTestId("barn-join-approve-r3")).not.toBeInTheDocument();
   await userEvent.click(screen.getByTestId("barn-join-decline-r3"));
-  await userEvent.click(screen.getByRole("button", { name: "Confirm decline" }));
+  await userEvent.click(screen.getByRole("button", { name: "Confirm Decline" }));
   await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("decline", { reason: null, confirmed: true }));
 });
 
