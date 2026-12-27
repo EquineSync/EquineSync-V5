@@ -18,15 +18,16 @@ const page = new DOMParser().parseFromString(read(PUBLIC, "index.html"), "text/h
 const flat = (text) => text.replace(/\s+/g, " ").trim();
 
 // A look's colour is written as channels, "42 42 50", so that a class can fade it. The reference shows it as "#2A2A32".
-const hex = (channels) => {
-  if (!/^\d+ \d+ \d+$/.test(channels)) throw new Error(`"${channels}" is not a colour's three channels`);
+const hex = (name, channels) => {
+  if (!/^\d+ \d+ \d+$/.test(channels)) throw new Error(`${name} is "${channels}", not a colour's three channels`);
   return `#${channels.split(" ").map((n) => Number(n).toString(16).padStart(2, "0")).join("").toUpperCase()}`;
 };
 
 const TYPE = /^(font(-.+)?|line-height|letter-spacing|text-transform)$/;
 const TYPE_THEME = ["fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight"];
-// A class in an @apply line that sets type, once what comes before it (a screen size, a state, a "!") is off.
-const setsType = (name) => /^(es-|font-|leading-|tracking-|text-(xs|sm|base|lg|\d?xl)(\/|$)|(text-)?\[)|(case|italic|nums|capitalize)$/
+// A class in an @apply line that sets type, once what comes before it (a screen size, a state, a "!") is off: one of
+// Tailwind's, or one of the stylesheet's own that carries a type rule.
+const setsType = (name) => /^((es|label|btn|pill|status|font|leading|tracking)(-|$)|text-(xs|sm|base|lg|\d?xl)(\/|$)|(text-)?\[)|(case|italic|nums|capitalize)$/
   .test(name.split(/:(?![^[]*\])/).pop().replace(/^!/, ""));
 
 // Where a line of CSS applies: its selector, after the @layer, @media or @container around it.
@@ -52,7 +53,7 @@ const readCss = (text) => {
       hold("rules", node, "@import", node.params);
     } else if (node.name === "apply") {
       const classes = node.params.split(/\s+/).filter(setsType).join(" ");
-      if (classes) hold("rules", node, "@apply", classes);
+      if (classes) hold("rules", node, "@apply", classes + (/!important$/.test(node.params) ? " !important" : ""));
     }
   });
   return found;
@@ -66,7 +67,7 @@ const split = (inLook) => Object.entries(css.variables).filter(([place]) => LOOK
 const colour = (value) => {
   if (typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, inner]) => [name, colour(inner)]));
   const [, look, channels] = value.match(/^rgb\(var\((--look-[A-Za-z]+), (\d+ \d+ \d+)\) \/ <alpha-value>\)$/) || [];
-  return look ? { hex: hex(channels), look } : value;
+  return look ? { hex: hex(look, channels), look } : value;
 };
 
 // The same places in the same order: of two rules that both apply, the app draws the later one.
@@ -77,7 +78,7 @@ const expectPlaces = (app, held) => {
 
 test("the colour names a screen can use are the reference's", () => {
   expect(Object.keys(theme)).toEqual(["extend"]); // a theme.colors beside it would replace Tailwind's own colours
-  expect(Object.keys(theme.extend).filter((name) => /color|fill|stroke/i.test(name))).toEqual(["colors"]); // nor a textColor
+  expect(Object.keys(theme.extend).filter((name) => /color|^(fill|stroke)$/i.test(name))).toEqual(["colors"]); // nor a textColor
   expect(colour(theme.extend.colors)).toStrictEqual(reference.colours);
 });
 
@@ -87,7 +88,7 @@ test("every variable in the stylesheet is the reference's", () => {
 
 test("the looks a person can choose, the one they start with and each one's colours are the reference's", () => {
   const colours = Object.fromEntries(split(true).map(([place, set]) => [place.match(LOOK_BLOCK)[1],
-    Object.fromEntries(Object.entries(set).map(([name, value]) => [name, name.startsWith("--look-") ? hex(value) : value]))]));
+    Object.fromEntries(Object.entries(set).map(([name, value]) => [name, name.startsWith("--look-") ? hex(name, value) : value]))]));
   expect({ start: DEFAULT_LOOK, choices: LOOKS, colours }).toStrictEqual(reference.looks);
 });
 

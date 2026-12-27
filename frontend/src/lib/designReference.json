@@ -1,6 +1,6 @@
 {
   "name": "EquineSync design reference",
-  "about": "One reference for what the app draws: its colours, its three looks, its type rules and its font files (FF-47-R009). The app does not read this file: designReference.test.js reads the files the app does use and fails when they differ from it. docs/brand/brand-colors.json is the approved brand palette, for logos, print and marketing.",
+  "about": "One reference for what the app draws: its colours, its three looks, its type rules and its font files (FF-47-R009). The app does not read this file: designReference.test.js reads the files the app does use and fails when they differ from it. docs/brand/brand-colors.json is the approved brand palette.",
   "toRead": "Variables and type rules are listed by where they apply: the CSS layer, any media query, then the selector. A colour written { hex, look } is one a look can change: hex is drawn where no look is on, and look names the setting each look gives its own value under looks.colours. The --look- settings are shown here as hex; index.css writes them as three channels (184 174 207), and a hex there would not draw.",
   "toChange": "Edit the app and this file in the same pull request, and only for an approved change. The test names each value that differs.",
   "sources": {
@@ -10,7 +10,7 @@
     "typography": "frontend/tailwind.config.js and frontend/src/index.css",
     "fonts": "frontend/public/index.html and frontend/public/fonts/typography"
   },
-  "notHeld": "Spacing, corner sizes, motion, focus and control states and how screens fit narrow widths, except where index.css sets one as a variable, such as --radius. Colours written straight into a CSS rule. Colours and type written straight into a screen.",
+  "notHeld": "Spacing, corner sizes, motion, focus and control states and how screens fit narrow widths, except where index.css sets one as a variable, such as --radius. Colours written straight into a CSS rule. Letter spacing, line height and case set in a stylesheet other than index.css. Colours and type written straight into a screen.",
   "colours": {
     "equine": {
       "black": { "hex": "#F7F5FA", "look": "--look-black" },
