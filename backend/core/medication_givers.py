@@ -194,12 +194,19 @@ def mark(doc: Dict[str, Any], verdict: Optional[str]) -> None:
         doc["giver_hold"] = {"state": OPEN, "held_at": _now()}
 
 
+def for_reader(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A dose as a reader who isn't barn staff reads it: marked held (giver_check), never who reviewed it or when. The
+    review is barn management's."""
+    return {k: v for k, v in row.items() if k != "giver_hold"}
+
+
 async def after_write(db, row: Dict[str, Any]) -> List[str]:
     """After a held dose is stored: one in-app notice for each person in barn management and each vet holding a grant
     on the horse (C57's held record). The dose stands whatever happens here: nothing is raised, and a retry tells
     whoever was missed and no one twice. Returns who was told. Nothing while the switch is off: a replay of a dose held
     while it was on tells no one of a review that now answers 404."""
-    if not enabled() or (row.get("giver_hold") or {}).get("state") != OPEN or row.get("giver_check") != HELD:
+    if (not enabled() or (row.get("giver_hold") or {}).get("state") != OPEN or row.get("giver_check") != HELD
+            or row.get("status") == "voided"):   # a voided dose holds nothing to review (C59)
         return []
     try:
         return await _tell(db, row)
@@ -268,12 +275,13 @@ async def review(db, scope: Dict[str, Any], log_id: str, user: Dict[str, Any]) -
     from core import audit
     now = _now()
     done = await db.medication_logs.update_one(
-        {**scope, "id": log_id, "giver_hold.state": OPEN},
+        {**scope, "id": log_id, "giver_hold.state": OPEN, "status": {"$ne": "voided"}},
         {"$set": {"giver_hold.state": REVIEWED, "giver_hold.reviewed_by": user["id"],
                   "giver_hold.reviewed_at": now}})
     row = await db.medication_logs.find_one({**scope, "id": log_id}, {"_id": 0})
-    if not row or not isinstance(row.get("giver_hold"), dict):
-        raise HTTPException(404, "Medication log not found")
+    hold = row.get("giver_hold") if row else None
+    if not isinstance(hold, dict) or (row.get("status") == "voided" and hold.get("state") == OPEN):
+        raise HTTPException(404, "Medication log not found")   # never held, or voided before anyone reviewed it
     if done.modified_count:
         await audit.record(action="medication_log.giver_hold_reviewed", user=user, barn_id=row.get("barn_id"),
                            resource_type="medication_log", resource_id=log_id,

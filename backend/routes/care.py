@@ -302,10 +302,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     def _med_log_for_reader(row: Dict, user) -> Dict:
         """How a record changed is for barn staff and the owner side (founder, 31 Oct 2026; FD-28; see list_med_logs). Anyone
-        else who reads the record, such as a provider, a rider or a lessee, reads it as it stands."""
+        else who reads the record, such as a provider, a rider or a lessee, reads it as it stands. A held dose's review
+        is barn management's (C56): anyone else reads it marked held, without the review."""
         if barn_scope.is_barn_staff(user):
             return row
-        return {k: v for k, v in row.items() if k not in ("corrections", "void_reason")}
+        return {k: v for k, v in row.items() if k not in ("corrections", "void_reason", "giver_hold")}
 
     async def _owner_side_medication_ids(user, meds: List[Dict]) -> set:
         """Of these medications, those on a horse this person speaks for: riding or leasing it doesn't make them one."""
@@ -731,7 +732,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             rows = await list_collection(
                 "medication_logs", barn_filter(user, {"medication_id": medication_id or {"$in": ids}}), sort_field="scheduled_time")
             owner_side = await _owner_side_medication_ids(user, own_meds)
-            return [row if row.get("medication_id") in owner_side else _med_log_for_reader(row, user) for row in rows]
+            return [medication_givers.for_reader(row) if row.get("medication_id") in owner_side
+                    else _med_log_for_reader(row, user) for row in rows]
         # Phase 6C: optional barn-scoped medication_id filter (parity with the
         # horse_id filter on the other care lists). A foreign/unknown id simply
         # returns an empty array (barn_filter scopes it) — no 404, no leak.

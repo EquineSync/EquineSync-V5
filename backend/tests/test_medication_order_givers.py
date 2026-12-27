@@ -37,7 +37,8 @@ def barn(client, isolated_app_database, monkeypatch):   # after the client, whic
         _person("closed_groom", "groom", minor_status="adult", account_status="closed"),
         _person("suspended_groom", "groom", minor_status="adult", role_status="suspended"),
         _person("elsewhere_manager", "barn_manager", minor_status="adult", barn_id="barn_c103_b"),
-        _person("vet", "veterinarian", minor_status="adult", barn_id=None)])
+        _person("vet", "veterinarian", minor_status="adult", barn_id=None),
+        _person("rider_a", "rider", minor_status="adult")])
     db.horses.update_one({"id": "h_adult"},
                          {"$set": {"trainer_id": "coach", "removed_custodian_user_ids": ["removed_manager"]}})
     return db
@@ -272,9 +273,8 @@ def test_a_queued_dose_whose_giver_no_longer_qualifies_when_it_syncs_is_held_not
 def test_a_queued_dose_from_someone_the_owner_removed_meets_the_fence_first(client, barn):
     """FD-27 answers before the giver check: the person may not reach the horse at all, so nothing is stored.
     (An open question for the Care and Safety lead against Q16; this pins what the code does today.)"""
-    order = _order(client, givers=["groom"]).json()
-    barn.horses.update_one({"id": "h_adult"}, {"$set": {"removed_custodian_user_ids": ["groom"]}})
-    refused = _dose(client, order["id"], "groom", "groom", **_queued())
+    order = _order(client).json()
+    refused = _dose(client, order["id"], "removed_manager", "barn_manager", **_queued())   # removed from h_adult
     assert (refused.status_code, refused.json()["detail"]) == (404, "Medication not found")
     assert barn.medication_logs.count_documents({"medication_id": order["id"]}) == 0
 
@@ -396,6 +396,17 @@ def test_a_held_dose_is_recorded_even_when_its_notice_cannot_be_written(client, 
     assert barn.notifications.count_documents({"event_type": givers.NOTICE_EVENT}) == 0
 
 
+def test_a_held_dose_is_recorded_even_when_no_one_can_be_found_to_tell(client, barn, monkeypatch):
+    from core import barn_members
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("members unreadable")
+    monkeypatch.setattr(barn_members, "member_ids", broken)
+    order = _order(client).json()
+    _held_ok(client, barn, _dose(client, order["id"], "groom", "groom"), "groom")
+    assert barn.notifications.count_documents({"event_type": givers.NOTICE_EVENT}) == 0
+
+
 @pytest.mark.parametrize("uid", ["elsewhere_manager", "removed_manager"])
 def test_management_elsewhere_or_removed_from_the_horse_cannot_see_or_review_its_hold(client, barn, uid):
     order = _order(client).json()
@@ -415,6 +426,41 @@ def test_a_voided_held_dose_leaves_the_review_list(client, barn):
     voided = client.post(f"/api/medication-logs/{row['id']}/void", headers=manager, json={"reason": "Wrong horse"})
     assert voided.status_code == 200, voided.text
     assert client.get("/api/care/giver-holds", headers=manager).json()["items"] == []
+    late = client.post(f"/api/care/giver-holds/{row['id']}/review", headers=manager)
+    assert (late.status_code, late.json()["detail"]) == (404, "Medication log not found")
+    assert barn.medication_logs.find_one({"id": row["id"]})["giver_hold"]["state"] == givers.OPEN
+
+
+def test_a_replay_of_a_voided_held_dose_tells_no_one(client, barn):
+    order = _order(client).json()
+    queued = _queued()
+    row = _held_ok(client, barn, _dose(client, order["id"], "groom", "groom", **queued), "groom")
+    manager = _headers("manager", "barn_manager")
+    assert client.post(f"/api/medication-logs/{row['id']}/void", headers=manager,
+                       json={"reason": "Wrong horse"}).status_code == 200
+    barn.notifications.delete_many({"event_type": givers.NOTICE_EVENT})
+    assert _dose(client, order["id"], "groom", "groom", **queued).status_code == 200
+    assert barn.notifications.count_documents({"event_type": givers.NOTICE_EVENT}) == 0
+
+
+def test_readers_who_arent_barn_staff_see_the_dose_held_but_not_its_review(client, barn):
+    order = _order(client).json()
+    row = _held_ok(client, barn, _dose(client, order["id"], "groom", "groom"), "groom")
+    manager = _headers("manager", "barn_manager")
+    assert client.post(f"/api/care/giver-holds/{row['id']}/review", headers=manager).status_code == 200
+    barn.horses.update_one({"id": "h_adult"}, {"$set": {"rider_user_ids": ["rider_a"]}})
+    params = {"medication_id": order["id"]}
+    for uid, role in (("adult", "horse_owner"), ("rider_a", "rider")):   # the owner side; a rider of the horse
+        rows = client.get("/api/medication-logs", headers=_headers(uid, role), params=params)
+        assert rows.status_code == 200, rows.text
+        [mine] = [r for r in rows.json() if r["id"] == row["id"]]
+        assert mine["giver_check"] == givers.HELD and "giver_hold" not in mine and "reviewed_by" not in rows.text
+    summary = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("adult", "horse_owner"))
+    assert summary.status_code == 200, summary.text
+    [logged] = [r for r in summary.json()["health"]["medication_logs_30d"] if r["id"] == row["id"]]
+    assert logged["giver_check"] == givers.HELD and "giver_hold" not in logged
+    staff = client.get("/api/medication-logs", headers=manager, params=params).json()
+    assert [r["giver_hold"]["reviewed_by"] for r in staff if r["id"] == row["id"]] == ["manager"]
 
 
 def test_a_held_dose_written_before_the_hold_was_reviewed_counts_once(client, barn):
