@@ -1,0 +1,1029 @@
+{
+ "head": "f5b84abe4039cf1a8f17024d78a5b36aab6806c4",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return max((record for record in found if ranks[id(record)][0] is not None), key=lambda record: ranks[id(record)])\n",
+   "new": "    return next(record for record in found if ranks[id(record)][0] is not None)\n",
+   "test": "n02",
+   "what": "control: a real fault (R03's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/core/minor_communication.py",
+   "old": "    speaking = live or ([] if profile else rows)\n",
+   "new": "    speaking = live or ([] if profile else rows)  # unchanged\n",
+   "test": "n03",
+   "what": "control: a comment (RN1)",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-server-real-import",
+   "what": "control: an import that exists",
+   "file": "backend/core/minor_communication.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string as _unused_string  # noqa: F401\n",
+   "test": "n02",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/minor_communication.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_g011_no_such_module  # noqa: F401\n",
+   "test": "n02",
+   "what": "control: an import that does not exist (RI1), below the __future__ line",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/core/minor_communication.py",
+   "old": "def _minor_status_from_age(age: Any) -> str:\n",
+   "new": "def _minor_status_from_age(age: Any) -> str\n",
+   "test": "n02",
+   "what": "a syntax break in a module loaded at start",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "R01_profile_links_unread",
+   "file": "backend/core/minor_communication.py",
+   "old": "        rows += await _age_sources(db, \"riders\", {\"student_profile_id\": own_id})\n",
+   "new": "        rows += []\n",
+   "test": "n01",
+   "what": "rows linking the login's own profile are not read"
+  },
+  {
+   "id": "R02_first_row_only",
+   "file": "backend/core/minor_communication.py",
+   "old": "    for rider in speaking:\n",
+   "new": "    for rider in speaking[:1]:\n",
+   "test": "n02",
+   "what": "only the first live row is read"
+  },
+  {
+   "id": "R03_first_record_wins",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return max((record for record in found if ranks[id(record)][0] is not None), key=lambda record: ranks[id(record)])\n",
+   "new": "    return next(record for record in found if ranks[id(record)][0] is not None)\n",
+   "test": "n02",
+   "what": "the first known record wins, not the strictest"
+  },
+  {
+   "id": "R04_ended_rows_speak_beside_a_profile",
+   "file": "backend/core/minor_communication.py",
+   "old": "    speaking = live or ([] if profile else rows)\n",
+   "new": "    speaking = rows\n",
+   "test": "n03",
+   "what": "ended rows speak beside a profile"
+  },
+  {
+   "id": "R05_gate_reads_an_ended_row",
+   "file": "backend/core/minor_communication.py",
+   "old": "            return _with_row_status(linked, _row_recorded_status(rider)) if is_live_record(rider) else linked\n",
+   "new": "            return _with_row_status(linked, _row_recorded_status(rider))\n",
+   "test": "n04",
+   "what": "the message gate reads an ended row's age"
+  },
+  {
+   "id": "R06_no_profile_ended_rows_silent",
+   "file": "backend/core/minor_communication.py",
+   "old": " or ([] if profile else rows)\n",
+   "new": " or []\n",
+   "test": "n05",
+   "what": "with no profile and nothing live, ended rows say nothing"
+  },
+  {
+   "id": "R07_unreadable_date_erases_status",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return stored if read == MINOR_STATUS_UNKNOWN and stored in _KNOWN_MINOR else read\n",
+   "new": "    return read\n",
+   "test": "n06",
+   "what": "an unreadable date erases a recorded minor status"
+  },
+  {
+   "id": "R08_any_known_minor_stands",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return _GATE_ORDER[row_status] > _GATE_ORDER.get(normalize_minor_status(profile_status), unknown)\n",
+   "new": "    return True\n",
+   "test": "n07",
+   "what": "any known minor on a row stands over the profile"
+  },
+  {
+   "id": "R09_unknown_row_stands",
+   "file": "backend/core/minor_communication.py",
+   "old": "    if row_status not in _KNOWN_MINOR:\n        return False\n",
+   "new": "    if row_status == MINOR_STATUS_ADULT:\n        return False\n",
+   "test": "n08",
+   "what": "an unknown row age stands over a known adult"
+  },
+  {
+   "id": "R10_first_profile_not_strictest",
+   "file": "backend/core/minor_communication.py",
+   "old": "        profile = reads_on = _strictest_known(profiles + behind, barn_id, stated=not known_minor_only)\n",
+   "new": "        profile = reads_on = (profiles + behind)[0] if profiles + behind else None\n",
+   "test": "n09",
+   "what": "the first profile found, not the strictest"
+  },
+  {
+   "id": "R11_unlinked_row_read_alone",
+   "file": "backend/core/minor_communication.py",
+   "old": "            read = _with_row_status(reads_on, _row_recorded_status(rider))\n",
+   "new": "            read = await _student_from_rider_row(db, barn_id=rider.get(\"barn_id\") or barn_id, rider=rider)\n",
+   "test": "n10",
+   "what": "an unlinked row read alone, losing the profile's id and guardians"
+  },
+  {
+   "id": "R12_gate_keeps_first_read",
+   "file": "backend/core/minor_communication.py",
+   "old": "                students[index] = student\n",
+   "new": "                pass\n",
+   "test": "n11",
+   "what": "the message gate keeps its first read"
+  },
+  {
+   "id": "R13_date_basis_kept",
+   "file": "backend/core/minor_communication.py",
+   "old": "    out = {key: value for key, value in record.items() if key != AGE_BASIS_FIELD}\n",
+   "new": "    out = dict(record)\n",
+   "test": "n12",
+   "what": "the profile's date basis kept beside the row's status"
+  },
+  {
+   "id": "R14_row_birthdate_unread",
+   "file": "backend/core/minor_communication.py",
+   "old": "    read = minor_status_for_student({\"birthdate\": rider.get(\"birthdate\"), \"minor_status\": stored})\n",
+   "new": "    read = minor_status_for_student({\"birthdate\": None, \"minor_status\": stored})\n",
+   "test": "n13",
+   "what": "the row's date of birth not read"
+  },
+  {
+   "id": "R15_other_barn_age_not_applied_here",
+   "file": "backend/core/minor_communication.py",
+   "old": "    moved = _with_status(identity, minor_status_for_student(winner))\n",
+   "new": "    moved = dict(winner)\n",
+   "test": "n14",
+   "what": "another barn's row age not applied to this barn's record"
+  },
+  {
+   "id": "R16_ended_winner_moved",
+   "file": "backend/core/minor_communication.py",
+   "old": " or not live or not is_live_record(winner):\n",
+   "new": " or not live:\n",
+   "test": "n15",
+   "what": "an ended winner carried onto this barn's record"
+  },
+  {
+   "id": "R24_no_live_row_winner_moved",
+   "file": "backend/core/minor_communication.py",
+   "old": " or not live or not is_live_record(winner):\n",
+   "new": " or not is_live_record(winner):\n",
+   "test": "n16",
+   "what": "with no live row, the winner carried onto this barn's record"
+  },
+  {
+   "id": "R25_ended_rows_first_found",
+   "file": "backend/core/minor_communication.py",
+   "old": "    winner = _strictest_known((read for read in reads if not profile or _recorded_minor_is_stricter(read, beside)\n                               or reads_on is not profile and _records_what_is_stated(read, beside)),\n                              barn_id, stated=not known_minor_only)\n",
+   "new": "    winner = (reads[0] if reads and not live else None) or _strictest_known((read for read in reads if not profile or _recorded_minor_is_stricter(read, beside)\n                               or reads_on is not profile and _records_what_is_stated(read, beside)),\n                              barn_id, stated=not known_minor_only)\n",
+   "test": "n17",
+   "what": "with no live row, the first record found decides, not the strictest"
+  },
+  {
+   "id": "R26_own_profile_unread",
+   "file": "backend/core/minor_communication.py",
+   "old": "        profiles.append(await _age_source(db, STUDENT_PROFILE_COLLECTION, {\"id\": str(profile_id)}) or {})\n",
+   "new": "        profiles.append({})\n",
+   "test": "n18",
+   "what": "the login's own profile is not read unless it names the login"
+  },
+  {
+   "id": "R17_profiles_by_gate_order",
+   "file": "backend/core/minor_communication.py",
+   "old": "    if from_row:\n        return _recorded_minor_is_stricter(recorded, linked)\n",
+   "new": "    if True:\n        return _recorded_minor_is_stricter(recorded, linked)\n",
+   "test": "n19",
+   "what": "profiles weighed by the gate's order"
+  },
+  {
+   "id": "R27_rows_against_strictest",
+   "file": "backend/core/minor_communication.py",
+   "old": "        recorded, from_row = await _weighed_records(db, **records, linked_only=True)\n",
+   "new": "        recorded, from_row = await _weighed_records(db, **records, linked_only=False)\n",
+   "test": "n20",
+   "what": "with no age on the account, rows weighed against the strictest profile, not the linked one"
+  },
+  {
+   "id": "R28_row_brings_its_profiles_age",
+   "file": "backend/core/minor_communication.py",
+   "old": "        if profile and (on_own or not linked_id):\n",
+   "new": "        if profile and not linked_id:\n",
+   "test": "n21",
+   "what": "with no age on the account, a row linking another profile brings that profile's age"
+  },
+  {
+   "id": "R29_profile_stands_with_no_account_age",
+   "file": "backend/core/minor_communication.py",
+   "old": "        recorded, from_row = await _weighed_records(db, **records, linked_only=True)\n        return recorded if from_row and _recorded_stands(recorded, from_row, linked) else linked\n",
+   "new": "        recorded, from_row = await _weighed_records(db, **records, linked_only=False)\n        return recorded if _recorded_stands(recorded, from_row, linked) else linked\n",
+   "test": "n22",
+   "what": "with no age on the account, another profile stands over the linked one (the head before G-011 ruling (A))"
+  },
+  {
+   "id": "R30_identity_step_with_linked_only",
+   "file": "backend/core/minor_communication.py",
+   "old": "    if on_own or winner.get(\"barn_id\") == barn_id or not live",
+   "new": "    if winner.get(\"barn_id\") == barn_id or not live",
+   "test": "n23",
+   "what": "with no age on the account, a row's age that wins moves onto another profile in the asking barn"
+  },
+  {
+   "id": "R31_unreadable_date_drops_the_moved_age",
+   "file": "backend/core/minor_communication.py",
+   "old": "        moved.pop(\"birthdate\", None)\n",
+   "new": "        pass\n",
+   "test": "n24",
+   "what": "with an age on the account, a row's minor age moved onto a record whose date can't be read reads unknown and is dropped"
+  },
+  {
+   "id": "R32_branch_i_does_not_ask_for_a_known_minor",
+   "file": "backend/core/minor_communication.py",
+   "old": "        recorded, from_row = await _weighed_records(db, **records, known_minor_only=True)\n",
+   "new": "        recorded, from_row = await _weighed_records(db, **records, known_minor_only=False)\n",
+   "test": "n25",
+   "what": "the account-age branch doesn't ask for the known minor, so the same unknown is dropped"
+  },
+  {
+   "id": "R33_unknown_swapped_with_no_account_age",
+   "file": "backend/core/minor_communication.py",
+   "old": "    if known_minor_only and minor_status_for_student(winner) in _KNOWN_MINOR",
+   "new": "    if minor_status_for_student(winner) in _KNOWN_MINOR",
+   "test": "n26",
+   "what": "with no age on the account and no linked profile, an unknown on this barn's record is swapped for the row's age"
+  },
+  {
+   "id": "R34_ended_profile_loosens",
+   "file": "backend/core/minor_communication.py",
+   "old": "    if not any(is_live_record(record) for record in found) \\\n            or all(is_live_record(record) for record in found + reached):\n        return student\n",
+   "new": "    if True:\n        return student\n",
+   "test": "n27",
+   "what": "the answer with every record always stands: no second weighing of the live records"
+  },
+  {
+   "id": "R35_ended_profile_behind_a_live_row_loosens",
+   "file": "backend/core/minor_communication.py",
+   "old": "    if not linked or is_live_record(linked):\n        return row\n",
+   "new": "    if True:\n        return row\n",
+   "test": "n28",
+   "what": "in the live weighing, a live row still reads the ended profile it links"
+  },
+  {
+   "id": "R36_live_rows_own_age_silent_on_an_ended_profile",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return {key: value for key, value in row.items() if key != \"student_profile_id\"}\n",
+   "new": "    return {key: value for key, value in row.items()\n            if key not in (\"student_profile_id\", \"age\", \"birthdate\", \"minor_status\")}\n",
+   "test": "n29",
+   "what": "a live row's own age is dropped when the profile it links has ended"
+  },
+  {
+   "id": "R37_ended_profiles_never_tighten",
+   "file": "backend/core/minor_communication.py",
+   "old": "        return student if with_ended > without else standing\n",
+   "new": "        return standing\n",
+   "test": "n30",
+   "what": "the live records' answer always stands, so an ended record never tightens"
+  },
+  {
+   "id": "R38_account_answer_not_weighed_again",
+   "file": "backend/core/minor_communication.py",
+   "old": "        if _recorded_stands(recorded, from_row, linked) or _recorded_minor_is_stricter(recorded, student):\n",
+   "new": "        if _recorded_stands(recorded, from_row, linked):\n",
+   "test": "n31",
+   "what": "with an age on the account, a stated minor isn't weighed against the account's answer"
+  },
+  {
+   "id": "R39_any_known_minor_replaces_the_account_answer",
+   "file": "backend/core/minor_communication.py",
+   "old": " or _recorded_minor_is_stricter(recorded, student):\n",
+   "new": " or (recorded and minor_status_for_student(recorded) in _KNOWN_MINOR):\n",
+   "test": "n32",
+   "what": "with an age on the account, any known minor replaces a stricter answer"
+  },
+  {
+   "id": "R40_profiles_unreadable_date_erases_its_minor_status",
+   "file": "backend/core/minor_communication.py",
+   "old": "        profiles = [_as_stated_minor(found) for found in profiles]\n",
+   "new": "        pass\n",
+   "test": "n33",
+   "what": "with an age on the account, a profile's unreadable date erases its minor status"
+  },
+  {
+   "id": "R41_rows_stated_minor_unread",
+   "file": "backend/core/minor_communication.py",
+   "old": "        reads = [_with_stated_minor(read, rider, typed_age_counts) for read, rider in zip(reads, live)]\n",
+   "new": "",
+   "test": "n34",
+   "what": "with an age on the account, the minor a live row states is unread where its read is unknown"
+  },
+  {
+   "id": "R42_no_age_profile_silences_a_row",
+   "file": "backend/core/minor_communication.py",
+   "old": "    beside = None if known_minor_only and profile and minor_status_for_student(profile) not in _KNOWN_AGE_RANK \\\n        else profile\n",
+   "new": "    beside = profile\n",
+   "test": "n35",
+   "what": "with an age on the account, a profile with no age silences a row"
+  },
+  {
+   "id": "R43_typed_age_never_counts",
+   "file": "backend/core/minor_communication.py",
+   "old": "    if status == MINOR_STATUS_UNKNOWN and typed_age_counts:\n",
+   "new": "    if False:\n",
+   "test": "n36",
+   "what": "with an age on the account, a typed age never counts"
+  },
+  {
+   "id": "R44_typed_age_always_counts",
+   "file": "backend/core/minor_communication.py",
+   "old": "    if status == MINOR_STATUS_UNKNOWN and typed_age_counts:\n",
+   "new": "    if status == MINOR_STATUS_UNKNOWN:\n",
+   "test": "n37",
+   "what": "with an age on the account, a typed age counts beside a live recorded age"
+  },
+  {
+   "id": "R45_ended_adult_silences_a_typed_age",
+   "file": "backend/core/minor_communication.py",
+   "old": "        typed_age_counts = not any(is_live_record(found) and minor",
+   "new": "        typed_age_counts = not any(minor",
+   "test": "n38",
+   "what": "an ended profile's adult age silences a typed age"
+  },
+  {
+   "id": "R46_ended_adult_read_kept",
+   "file": "backend/core/minor_communication.py",
+   "old": "(said == MINOR_STATUS_ADULT and is_live_record(read))",
+   "new": "said == MINOR_STATUS_ADULT",
+   "test": "n39",
+   "what": "an ended profile's adult age, read through a live row, silences its typed age"
+  },
+  {
+   "id": "R47_live_profile_behind_an_ended_row_unread",
+   "file": "backend/core/minor_communication.py",
+   "old": "        profile = reads_on = _strictest_known(profiles + behind, barn_id, stated=not known_minor_only)\n",
+   "new": "        profile = reads_on = _strictest_known(profiles, barn_id, stated=not known_minor_only)\n",
+   "test": "n40",
+   "what": "a live profile behind an ended row is unread"
+  },
+  {
+   "id": "R48_ended_profile_behind_an_ended_row_counts",
+   "file": "backend/core/minor_communication.py",
+   "old": "for one in found if one and is_live_record(one))",
+   "new": "for one in found if one)",
+   "test": "n41",
+   "what": "an ended profile behind an ended row counts"
+  },
+  {
+   "id": "R49_adult_profile_behind_an_ended_row_counts",
+   "file": "backend/core/minor_communication.py",
+   "old": "                      if minor_status_for_student(stated) in _KNOWN_MINOR]\n",
+   "new": "                      ]\n",
+   "test": "n42",
+   "what": "an adult profile behind an ended row takes a row's age from the linked one"
+  },
+  {
+   "id": "R50_stated_minor_keeps_its_unreadable_date",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return {key: value for key, value in record.items() if key not in (\"birthdate\", AGE_BASIS_FIELD)}\n",
+   "new": "    return record\n",
+   "test": "n43",
+   "what": "a stated minor keeps the date that can't be read, so it reads unknown"
+  },
+  {
+   "id": "R51_rows_stated_minor_keeps_an_unreadable_date",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return _as_stated_minor(_with_status(read, status))\n",
+   "new": "    return _with_status(read, status)\n",
+   "test": "n44",
+   "what": "a row's stated minor keeps the record's unreadable date, so it reads unknown"
+  },
+  {
+   "id": "R18_tie_to_other_barn",
+   "file": "backend/core/minor_communication.py",
+   "old": "                   key=lambda record: (record.get(\"barn_id\") != barn_id, str(record.get(\"id\") or \"\"),\n",
+   "new": "                   key=lambda record: (record.get(\"barn_id\") == barn_id, str(record.get(\"id\") or \"\"),\n",
+   "test": "n45",
+   "what": "a tie goes to the other barn"
+  },
+  {
+   "id": "R19_insert_order_decides",
+   "file": "backend/core/minor_communication.py",
+   "old": "    found = sorted((record for record in records if record),\n                   key=lambda record: (record.get(\"barn_id\") != barn_id, str(record.get(\"id\") or \"\"),\n                                       str(record.get(\"barn_id\") or \"\")))\n",
+   "new": "    found = [record for record in records if record]\n",
+   "test": "n46",
+   "what": "the order rows were written in decides"
+  },
+  {
+   "id": "R20_own_profile_not_preferred",
+   "file": "backend/core/minor_communication.py",
+   "old": "    identity = next((found for found in here if profile_id and found.get(\"id\") == str(profile_id)), None) \\\n        or _strictest_known(here, barn_id) \\\n",
+   "new": "    identity = _strictest_known(here, barn_id) \\\n",
+   "test": "n47",
+   "what": "the login's own profile here not preferred as identity"
+  },
+  {
+   "id": "R21_no_identity_through_rows",
+   "file": "backend/core/minor_communication.py",
+   "old": "        or _strictest_known(here, barn_id) \\\n        or _strictest_known((read for read in reads if read and read.get(\"barn_id\") == barn_id), barn_id)\n",
+   "new": "        or _strictest_known(here, barn_id)\n",
+   "test": "n48",
+   "what": "no identity read through this barn's rows"
+  },
+  {
+   "id": "R22_missing_age_on_first_row",
+   "file": "backend/core/missing_ages.py",
+   "old": "    row = next((row for row in found if is_live_record(row)), found[0] if found else None)\n",
+   "new": "    row = found[0] if found else None\n",
+   "test": "n49",
+   "what": "a missing age asked for on the first row, live or not"
+  },
+  {
+   "id": "R23_no_cap",
+   "file": "backend/core/minor_communication.py",
+   "old": "    rows = await coll.find(query, {\"password_hash\": 0} if fenced else {\"_id\": 0}).to_list(20)\n",
+   "new": "    rows = await coll.find(query, {\"password_hash\": 0} if fenced else {\"_id\": 0}).to_list(None)\n",
+   "test": "n50",
+   "what": "no cap on records read"
+  },
+  {
+   "id": "R52_tie_reads_every_record",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return standing if on_live else student\n",
+   "new": "    return student\n",
+   "test": "n51",
+   "what": "on a tie, the answer with every record is read, so an ended profile's guardians are copied"
+  },
+  {
+   "id": "R53_tie_reads_the_live_stand_in",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return standing if on_live else student\n",
+   "new": "    return standing\n",
+   "test": "n52",
+   "what": "on a tie, the live records' answer is read though they name no profile"
+  },
+  {
+   "id": "R54_account_under_13_replaced",
+   "file": "backend/core/minor_communication.py",
+   "old": "            if not _known_minor_is_stricter(student, answer):\n",
+   "new": "            if True:\n",
+   "test": "n53",
+   "what": "the account's own under-13 date is replaced by a 13 to 17 record's"
+  },
+  {
+   "id": "R55_adult_date_settles_the_unknown",
+   "file": "backend/core/minor_communication.py",
+   "old": "        student.pop(\"birthdate\")\n",
+   "new": "        pass\n",
+   "test": "n54",
+   "what": "an adult's date on a record settles an account marked unknown as an adult"
+  },
+  {
+   "id": "R56_basis_kept_without_its_date",
+   "file": "backend/core/minor_communication.py",
+   "old": "return {key: value for key, value in record.items() if key not in (\"birthdate\", AGE_BASIS_FIELD)}",
+   "new": "return {key: value for key, value in record.items() if key != \"birthdate\"}",
+   "test": "n55",
+   "what": "a stated minor drops its unreadable date but keeps the basis that rests on it"
+  },
+  {
+   "id": "R58_a_read_through_a_row_is_a_live_record",
+   "file": "backend/core/minor_communication.py",
+   "old": "    if not any(is_live_record(record) for record in found) \\\n",
+   "new": "    if not any(is_live_record(record) for record in found + reached) \\\n",
+   "test": "n56",
+   "what": "a profile read through a row, or a stand-in built from one, counts as a live record of the person"
+  },
+  {
+   "id": "R59_a_tie_reads_any_id_but_a_rows",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return standing if on_live else student\n",
+   "new": "    return standing if standing and not str(standing.get(\"id\") or \"\").startswith(_ROW_STAND_IN) else student\n",
+   "test": "n57",
+   "what": "on a tie, the live answer is read on any id but a row's stand-in, though no live profile has it"
+  },
+  {
+   "id": "R60_an_ended_profile_reached_through_a_row_is_unseen",
+   "file": "backend/core/minor_communication.py",
+   "old": "            or all(is_live_record(record) for record in found + reached):\n",
+   "new": "            or all(is_live_record(record) for record in found):\n",
+   "test": "n28",
+   "what": "an ended profile reached only through a live row doesn't set off the live weighing"
+  },
+  {
+   "id": "R61_the_live_weighings_reads_unseen",
+   "file": "backend/core/minor_communication.py",
+   "old": "live_only=True,\n                                      reached=reached)\n",
+   "new": "live_only=True)\n",
+   "test": "n58",
+   "what": "on a tie, a live profile that only the live weighing reads isn't among the profiles it may be read on"
+  },
+  {
+   "id": "R62_a_stated_minor_is_weighed_as_unknown",
+   "file": "backend/core/minor_communication.py",
+   "old": "    ranks = {id(record): (_KNOWN_AGE_RANK.get(minor_status_for_student(_as_stated_minor(record) if stated else record)),\n",
+   "new": "    ranks = {id(record): (_KNOWN_AGE_RANK.get(minor_status_for_student(record)),\n",
+   "test": "n59",
+   "what": "a record that states a minor beside a date that can't be read is weighed as unknown, so an adult's age outweighs it"
+  },
+  {
+   "id": "R65_a_stated_minor_wins_a_tie_with_one_that_reads_it",
+   "file": "backend/core/minor_communication.py",
+   "old": "                          minor_status_for_student(record) in _KNOWN_AGE_RANK) for record in found}\n",
+   "new": "                          False) for record in found}\n",
+   "test": "n61",
+   "what": "on a tie, a record that only states a minor beside a date that can't be read stands over one that reads it"
+  },
+  {
+   "id": "R67_a_row_is_read_on_a_profile_that_only_states_its_minor",
+   "file": "backend/core/minor_communication.py",
+   "old": "                reads_on = reading\n",
+   "new": "                pass\n",
+   "test": "n63",
+   "what": "a row that links no profile is read on a profile that only states its minor, so the row's age reads unknown there"
+  },
+  {
+   "id": "R68_a_row_recording_the_stated_age_never_stands",
+   "file": "backend/core/minor_communication.py",
+   "old": "                               or reads_on is not profile and _records_what_is_stated(read, beside)),\n",
+   "new": "                               ),\n",
+   "test": "n63",
+   "what": "a row recording the minor another profile only states never stands over it"
+  },
+  {
+   "id": "R69_the_same_age_is_not_a_tie",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return bool(stated) and status in _KNOWN_MINOR and _KNOWN_AGE_RANK[status] >= _KNOWN_AGE_RANK[stated]\n",
+   "new": "    return bool(stated) and status in _KNOWN_MINOR and _KNOWN_AGE_RANK[status] > _KNOWN_AGE_RANK[stated]\n",
+   "test": "n63",
+   "what": "the same age, recorded and stated, is not taken as a tie"
+  },
+  {
+   "id": "R70_an_answer_that_only_states_under_13_outranks_one_that_reads_it",
+   "file": "backend/core/minor_communication.py",
+   "old": "    if with_ended != without and not _same_rule_as_under_13(student, standing):\n",
+   "new": "    if with_ended != without:\n",
+   "test": "n64",
+   "what": "an answer that only states under 13 outranks one that reads under 13, so a guardian-less stand-in holds the message"
+  },
+  {
+   "id": "R71_a_moved_age_forgets_the_minor_the_winner_states",
+   "file": "backend/core/minor_communication.py",
+   "old": "            moved = carried\n",
+   "new": "            pass\n",
+   "test": "n65",
+   "what": "an age moved onto this barn's record forgets the minor the winning record states"
+  },
+  {
+   "id": "R72_a_profile_a_row_links_stands_on_a_stated_tie_with_no_profile_reading_an_age",
+   "file": "backend/core/minor_communication.py",
+   "old": "                               or reads_on is not profile and _records_what_is_stated(read, beside)),\n",
+   "new": "                               or not known_minor_only and _records_what_is_stated(read, beside)),\n",
+   "test": "n66",
+   "what": "with no profile reading an age, a profile a row links stands over a stated minor"
+  },
+  {
+   "id": "R73_a_tie_is_read_on_a_profile_that_cant_be_found",
+   "file": "backend/core/minor_communication.py",
+   "old": " and not isinstance(record, _MissingProfile)\n",
+   "new": "\n",
+   "test": "n67",
+   "what": "a tie is read on a stand-in for a linked profile that can't be found, which has no guardians"
+  },
+  {
+   "id": "R74_a_stated_13_to_17_outranks_a_recorded_under_13",
+   "file": "backend/core/minor_communication.py",
+   "old": "    return any(_only_states(a) and b and minor_status_for_student(b) == MINOR_STATUS_UNDER_13\n",
+   "new": "    return any(_only_states(a) == MINOR_STATUS_UNDER_13 and b and minor_status_for_student(b) == MINOR_STATUS_UNDER_13\n",
+   "test": "n68",
+   "what": "an answer that only states 13 to 17 outranks one that reads under 13, so a guardian-less stand-in holds the message"
+  },
+  {
+   "id": "R75_a_live_profile_a_row_links_is_no_tie_read_with_an_age_on_the_account",
+   "file": "backend/core/minor_communication.py",
+   "old": "            if reached is not None:\n                reached += behind   # live profiles read through a row: a tie may be read on them\n",
+   "new": "",
+   "test": "n69",
+   "what": "with an age on the account, a live profile a row links is not among those a tie may be read on, so an ended profile's guardian is reached"
+  },
+  {
+   "id": "R76_a_stand_in_borrows_the_live_profile_it_shares_an_id_with",
+   "file": "backend/core/minor_communication.py",
+   "old": "    on_live = standing and (str(standing.get(\"id\") or \"\"), standing.get(\"barn_id\")) in live_profiles\n",
+   "new": "    on_live = standing and str(standing.get(\"id\") or \"\") in {key[0] for key in live_profiles}\n",
+   "test": "n70",
+   "what": "a tie may be read on a stand-in that shares its id with a live profile in another barn, so the message is held"
+  },
+  {
+   "id": "R63_a_rows_stand_in_forgets_the_minor_it_states",
+   "file": "backend/core/minor_communication.py",
+   "old": "                read = {**read, \"minor_status\": stated}\n",
+   "new": "                pass\n",
+   "test": "n71",
+   "what": "a row's stand-in forgets the minor the row states where its date can't be read, so an adult's row outweighs it"
+  },
+  {
+   "id": "R57_ended_linked_profile_in_the_live_weighing",
+   "file": "backend/core/minor_communication.py",
+   "old": "        if live_only and linked and not is_live_record(linked):\n",
+   "new": "        if False:\n",
+   "test": "n72",
+   "what": "in the live weighing, an ended profile the login links is still read"
+  }
+ ],
+ "tests": {
+  "n01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_row_linked_to_the_logins_profile_only_is_read_for_the_login"
+  },
+  "n02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_the_strictest_age_recorded_on_any_row_wins"
+  },
+  "n03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_ended_row_says_nothing_over_a_live_profile[False]"
+  },
+  "n04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_the_messaging_gate_lets_an_ended_row_beside_its_adult_profile_say_nothing"
+  },
+  "n05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_with_no_profile_and_no_live_row_an_ended_row_still_speaks"
+  },
+  "n06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_minor_status_on_a_row_stands_when_its_date_of_birth_cannot_be_read[03/14/2011-minor_13_to_17-guardian_copy]"
+  },
+  "n07": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_row_linking_no_profile_never_loosens_the_under_13_profile_the_login_links"
+  },
+  "n08": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_login_row_with_no_age_leaves_the_linked_adult_profile_an_adult"
+  },
+  "n09": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_the_strictest_profile_naming_the_login_is_its_barn_record_whichever_is_found_first"
+  },
+  "n10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_row_linking_no_profile_that_records_a_minor_keeps_the_profiles_id_and_guardians"
+  },
+  "n11": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_the_messaging_gate_keeps_the_stricter_read_of_a_profile_its_rider_row_names"
+  },
+  "n12": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_the_profiles_date_basis_does_not_relax_the_rows_under_13"
+  },
+  "n13": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_date_of_birth_on_a_row_counts_beside_its_profile_without_a_status"
+  },
+  "n14": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_age_from_another_barns_row_is_applied_to_this_barns_profile_and_its_guardians"
+  },
+  "n15": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_live_row_linking_an_ended_profile_in_another_barn_keeps_its_age_there"
+  },
+  "n16": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_with_no_live_row_an_ended_winner_in_another_barn_stands_as_it_is_read"
+  },
+  "n17": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_with_no_live_row_an_ended_adult_row_beside_an_ended_row_with_no_age_reads_adult[True]"
+  },
+  "n18": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_with_an_age_on_the_account_a_rows_age_from_another_barn_lands_on_the_profile_the_login_links"
+  },
+  "n19": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_with_an_age_on_the_account_a_linked_profile_stating_under_13_beside_a_date_that_cant_be_read_reads_under_13"
+  },
+  "n20": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_live_rows_age_stands_over_the_linked_profile_though_another_profile_is_stricter"
+  },
+  "n21": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_stricter_profile_in_another_barn_is_read_as_it_is_but_never_stands_over_the_linked_profile"
+  },
+  "n22": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_another_profile_naming_the_login_never_stands_over_the_profile_it_links[True]"
+  },
+  "n23": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_asked_from_the_other_profiles_barn_the_live_rows_age_stays_on_the_linked_profile[an_unreadable_date]"
+  },
+  "n24": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_with_an_age_on_the_account_a_rows_minor_age_on_a_record_whose_date_cant_be_read_still_stands[the_profile_it_links-barn-2]"
+  },
+  "n25": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_with_an_age_on_the_account_a_rows_minor_age_on_a_record_whose_date_cant_be_read_still_stands[no_linked_profile-barn-2]"
+  },
+  "n26": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_with_no_age_on_the_account_and_no_linked_profile_a_date_here_that_cant_be_read_stays_unknown[barn-2]"
+  },
+  "n27": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_archived_profile_never_loosens_a_live_profile_with_no_age[adult-barn-1]"
+  },
+  "n28": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_archived_profile_behind_a_live_row_never_loosens_a_live_row_with_no_age[True]"
+  },
+  "n29": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_age_a_live_row_records_itself_speaks_though_the_profile_it_links_is_archived[adult-True]"
+  },
+  "n30": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_archived_13_to_17_profile_still_tightens_a_live_adult_one"
+  },
+  "n31": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_accounts_own_adult_age_never_hides_a_minor_a_live_record_states[a_linked_profile_with_no_age_and_a_row-barn-1]"
+  },
+  "n32": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_linked_profile_marked_unknown_stays_guardian_only_beside_an_adult_status_with_no_date[barn-1]"
+  },
+  "n33": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_accounts_own_adult_age_never_hides_a_minor_a_live_record_states[a_profile_with_an_unreadable_date-barn-1]"
+  },
+  "n34": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_accounts_own_adult_age_never_hides_a_minor_a_live_record_states[a_row_with_an_unreadable_date-barn-1]"
+  },
+  "n35": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_accounts_own_adult_age_never_hides_a_minor_a_live_record_states[a_linked_profile_with_no_age_and_a_row-barn-2]"
+  },
+  "n36": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_accounts_own_adult_age_never_hides_a_minor_a_live_record_states[a_linked_profile_with_no_age_and_a_typed_age-barn-1]"
+  },
+  "n37": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_typed_age_on_a_row_whose_own_profile_has_no_age_does_not_refuse_an_adult_another_live_profile_records"
+  },
+  "n38": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_accounts_own_adult_age_never_hides_a_minor_a_live_record_states[an_archived_adult_linked_profile_and_a_typed_age-barn-1]"
+  },
+  "n39": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_accounts_own_adult_age_never_hides_a_minor_a_live_record_states[an_archived_adult_linked_profile_and_a_typed_age-barn-2]"
+  },
+  "n40": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_accounts_own_adult_age_never_hides_a_minor_a_live_record_states[a_live_profile_behind_an_ended_row-barn-1]"
+  },
+  "n41": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_ended_profile_behind_an_ended_row_says_nothing"
+  },
+  "n42": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_another_barns_rows_under_13_is_read_on_the_persons_own_profile_here_not_on_the_one_that_row_links"
+  },
+  "n43": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_accounts_own_adult_age_never_hides_a_minor_a_live_record_states[a_row_with_an_unreadable_date-barn-2]"
+  },
+  "n44": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_accounts_own_adult_age_never_hides_a_minor_a_live_record_states[a_childs_row_with_an_unreadable_date-barn-1]"
+  },
+  "n45": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_on_a_tie_this_barns_record_stands_over_another_barns"
+  },
+  "n46": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_the_order_two_rows_in_this_barn_were_written_in_never_decides[True]"
+  },
+  "n47": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_the_logins_own_profile_here_carries_an_age_from_another_barn"
+  },
+  "n48": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_age_from_another_barns_row_goes_on_the_profile_this_barns_row_links"
+  },
+  "n49": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_missing_age_is_asked_for_on_the_live_row_the_messages_read"
+  },
+  "n50": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_at_most_20_records_are_read_for_each_query"
+  },
+  "n51": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_archived_profile_never_takes_the_persons_identity[adult-barn-1-barn-2-barn-2]"
+  },
+  "n52": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_archived_profile_is_read_where_the_live_records_name_none"
+  },
+  "n53": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_accounts_own_under_13_date_is_not_replaced_by_a_13_to_17_record"
+  },
+  "n54": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_account_marked_unknown_never_turns_a_recorded_minor_into_an_adult[unknown]"
+  },
+  "n55": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_unreadable_date_takes_its_basis_with_it"
+  },
+  "n56": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_rider_account_whose_only_row_is_archived_reads_that_rows_age[13_to_17]"
+  },
+  "n57": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_with_an_age_on_the_account_a_live_row_with_no_age_keeps_the_linked_archived_profiles_guardian"
+  },
+  "n58": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_on_a_tie_a_live_profile_only_the_live_records_reach_is_read"
+  },
+  "n59": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_profile_stating_under_13_beside_a_date_that_cant_be_read_is_never_outweighed_by_an_adult_profile"
+  },
+  "n61": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_on_a_tie_the_row_that_reads_the_age_stands_over_one_that_only_states_it"
+  },
+  "n63": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_row_recording_the_age_another_profile_only_states_is_read_on_the_profile_that_reads_an_age[under_13-live]"
+  },
+  "n64": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_live_row_that_only_states_under_13_never_holds_what_the_ended_profile_delivers"
+  },
+  "n65": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_an_age_a_row_only_states_is_applied_to_this_barns_record_as_stated"
+  },
+  "n66": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_with_no_profile_reading_an_age_a_profile_a_row_links_never_stands_over_a_stated_minor[13_to_17-x_13_to_17-live]"
+  },
+  "n67": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_tie_is_never_read_on_a_profile_that_cant_be_found[no_age-absent]"
+  },
+  "n68": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_live_row_that_only_states_13_to_17_never_holds_what_an_ended_under_13_delivers"
+  },
+  "n69": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_tie_is_read_on_the_live_profile_a_row_links_in_another_barn[barn-3-adult_account]"
+  },
+  "n70": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_stand_in_never_borrows_the_live_profile_it_shares_an_id_with[barn-1-read0]"
+  },
+  "n71": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_a_row_stating_under_13_beside_a_date_that_cant_be_read_is_never_outweighed_by_an_adult_row[live_rows-adult_status]"
+  },
+  "n72": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_row_age_stricter.py",
+   "name": "test_taking_the_archived_records_away_never_makes_the_answer_stricter[links_the_first-True]"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_rider_row_age_stricter.py",
+  "backend/tests/test_emergency_care_clause_routes.py",
+  "backend/tests/test_minor_messaging_rules.py",
+  "backend/tests/test_leasee_grants.py",
+  "backend/tests/test_known_minor_live_records.py",
+  "backend/tests/test_barn_age_corrections.py",
+  "backend/tests/test_barn_age_correction_records.py",
+  "backend/tests/test_cgp006_iwp0002_guardian_minor_safeguarding.py",
+  "backend/tests/test_emergency_vet_lists.py",
+  "backend/tests/test_horse_documents_minor_owner.py",
+  "backend/tests/test_adulthood_transition.py",
+  "backend/tests/test_birthdate_corrections.py",
+  "backend/tests/test_care_health_review_grant.py",
+  "backend/tests/test_event_estimate_review.py",
+  "backend/tests/test_ff04_r008_unknown_age_riders.py",
+  "backend/tests/test_ff28_r008_contact_blocks.py",
+  "backend/tests/test_lesson_group_promotion.py",
+  "backend/tests/test_minor_login_never_asks.py",
+  "backend/tests/test_provider_dormancy.py",
+  "backend/tests/test_rider_assessment_family.py",
+  "backend/tests/test_rider_assessments.py",
+  "backend/tests/test_rider_directory_authority.py",
+  "backend/tests/test_support_rider_age_round_seven.py",
+  "backend/tests/test_transfer_late_notices_and_ended_access.py",
+  "backend/tests/test_ff28_r008_current_contact_replies.py",
+  "backend/tests/test_ff30_r009_agreement_amendments.py",
+  "backend/tests/test_ff30_r009_minor_amendments.py",
+  "backend/tests/test_guardian_envelopes.py",
+  "backend/tests/test_docusign_sending.py",
+  "backend/tests/test_paperwork_review.py"
+ ]
+}
