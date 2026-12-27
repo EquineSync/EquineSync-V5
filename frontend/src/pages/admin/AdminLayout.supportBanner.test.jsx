@@ -34,7 +34,7 @@ const PLATFORM = { id: "es-platform", role: "horse_owner", platform_role: "super
 const ENDS = "2026-12-24T15:40:00+00:00";
 const HEALTHY = { status: "ok", audit: { degraded: false, failures_in_window: 0, window_seconds: 600 } };
 const draft = { ready: true, status: "ready", preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true), guardLeave: (f) => f() };
-const shownTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+const shownTime = (iso, timeZone) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short", timeZone });
 
 // Every page under the admin layout in App.js, read from the route table itself so a page added later is covered.
 const ADMIN_PAGES = (() => {
@@ -145,6 +145,16 @@ test("midnight starts the next day: an end at 12:00 AM names its day", () => {
   expect(sessionEndsText(end, now)).toBe(`Session ends Saturday at ${shownTime(end)}`);
   expect(sessionEndsText(new Date(2026, 11, 25, 23, 59, 30).toISOString(), now))
     .toBe(`Session ends at ${shownTime(new Date(2026, 11, 25, 23, 59, 30).toISOString())}`);
+});
+
+test("the days compared are the operator's local days, not UTC days", () => {
+  const zone = "America/Chicago";   // UTC-6 in December
+  // 5:00 PM and 7:00 PM CST on Thursday: the same day in Chicago, though 7:00 PM CST is already Friday in UTC.
+  expect(sessionEndsText("2026-12-25T01:00:00Z", new Date("2026-12-24T23:00:00Z"), zone))
+    .toBe(`Session ends at ${shownTime("2026-12-25T01:00:00Z", zone)}`);
+  // 11:30 PM CST Thursday to 12:30 AM CST Friday: one UTC day (05:30Z and 06:30Z), but the next day in Chicago.
+  expect(sessionEndsText("2026-12-25T06:30:00Z", new Date("2026-12-25T05:30:00Z"), zone))
+    .toBe(`Session ends Friday at ${shownTime("2026-12-25T06:30:00Z", zone)}`);
 });
 
 test("until the server has said, the banner says it does not know the end time", async () => {

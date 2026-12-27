@@ -37,14 +37,16 @@ export function useSupportSubject(subject) {
 export const ASSIST_PATH = "/admin/portal/assist";
 export const isAssistPath = (pathname) => pathname === ASSIST_PATH || Boolean(pathname?.startsWith(`${ASSIST_PATH}/`));
 
-export const localTimeWithZone = (iso) =>
-  new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+export const localTimeWithZone = (iso, timeZone) =>
+  new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short", timeZone });
 
-// Both days are the operator's local days, the same zone the time is shown in.
-export const sessionEndsText = (iso, now = new Date()) => {
+// Both days are the operator's local days, in the zone the time is shown in. On screen `timeZone` is unset (the
+// browser's zone); a test passes one so the comparison is checked in a zone other than the test runner's.
+const localDay = (date, timeZone) => date.toLocaleDateString([], { year: "numeric", month: "numeric", day: "numeric", timeZone });
+export const sessionEndsText = (iso, now = new Date(), timeZone = undefined) => {
   const end = new Date(iso);
-  const day = end.toDateString() === now.toDateString() ? "" : `${end.toLocaleDateString([], { weekday: "long" })} `;
-  return `Session ends ${day}at ${localTimeWithZone(iso)}`;
+  const day = localDay(end, timeZone) === localDay(now, timeZone) ? "" : `${end.toLocaleDateString([], { weekday: "long", timeZone })} `;
+  return `Session ends ${day}at ${localTimeWithZone(iso, timeZone)}`;
 };
 
 function EndsAt({ session, checking, readFailedAt }) {
