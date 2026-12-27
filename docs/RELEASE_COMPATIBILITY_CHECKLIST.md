@@ -13,6 +13,13 @@ This prospective checklist records the evidence the release owner must bind to a
 8. Record source implementation/review, synthetic tests, CI, deployment, provider-live proof and canonical acceptance separately. An exact approval does not transfer to changed code; review the relevant delta. Historical successful deployments remain historical evidence. The stopped Finance profile qualification remains consumed/blocked and separate.
 
 
+**The per-release record (FF-44-R005).** `backend/scripts/release_record.py` builds one release's record from git and an evidence file the release owner fills in: both exact commits and trees, the dependency lock hashes at each, the switch tokens the candidate adds or removes and every changed line that touches a switch, configuration names added or removed (never values), and startup, index, migration and backfill changes. It checks each item-1 binding and reads HOLD, naming each missing one, until all are present. It refuses unknown evidence keys and any value shaped like a secret. It is run by hand and is read-only: nothing in `deploy.yml` or `render.yaml` calls it. A complete record authorizes nothing; the approval it cites does.
+
+```bash
+python backend/scripts/release_record.py --candidate <candidate sha> --fallback <fallback sha> \
+  --evidence release-evidence.json --out release-record.json --markdown release-record.md
+```
+
 FF-44-R001/AC001 and FF-44-R005/AC005 remain separate governed acceptance obligations. The presence of this checklist or a passing workflow is not their execution evidence. Coordinate restoration with `STAGING_REHEARSAL_RUNBOOK.md`; keep unverified assertions explicit.
 
 **Re-enabling group lessons after a rollback.** Families cannot access waitlists while `group_lessons` is off. Staff can still substitute riders on previously booked lessons. Before re-enabling:
