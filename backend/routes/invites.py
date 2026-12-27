@@ -67,6 +67,28 @@ def hash_token(t: str) -> str:
     return hashlib.sha256(t.encode("utf-8")).hexdigest()
 
 
+# FF-04-R001 (IDENTITY_FEATURES=invite_checks, off by default): the checks GET /invites names on a pending row.
+REMAINING_CHECKS_FEATURE = "invite_checks"
+REMAINING_BIRTHDATE, REMAINING_TERMS, REMAINING_GUARDIAN = "birthdate", "terms", "guardian"
+REMAINING_EXPIRED = "expired"
+
+
+def remaining_checks_enabled(env: Optional[Dict[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get("IDENTITY_FEATURES") or ""
+    return REMAINING_CHECKS_FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def _as_aware(value: Any) -> Optional[datetime]:
+    """A stored ISO time as an aware UTC time, or None for anything else (a row with no deadline names none)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
 def new_token_pair() -> tuple[str, str]:
     raw = secrets.token_urlsafe(32)
     return raw, hash_token(raw)
@@ -124,6 +146,38 @@ def build_router(
             require_setup_role(user)
             return barn_filter(user, {"id": invite_id})
 
+        async def _add_remaining_checks(rows) -> None:
+            """FF-04-R001 (IDENTITY_FEATURES=invite_checks): each pending row's ``remaining_checks``, what still stands
+            between it and the invitee's joining, read from what the accept itself asks (the lead, #1672 8128195438):
+            a date of birth for a new account (``birthdate_required``), the agreement (``account_terms``), a parent or
+            guardian's agreement (``awaiting_guardian``, set above with ``guardian_first_joins``), and a link past its
+            deadline. A row that isn't pending carries none."""
+            from core import signup_birthdate
+            from core import signup_requirements as signup_rules
+            pending = [r for r in rows if r.get("status") == "pending"]
+            if not pending:
+                return
+            asks_birthdate = signup_birthdate.enabled()
+            known = set()
+            if asks_birthdate:
+                emails = sorted({r["email"] for r in pending if r.get("email")})
+                known = {u["email"] for u in await db.users.find(
+                    {"email": {"$in": emails}}, {"_id": 0, "email": 1}).to_list(len(emails) or 1)}
+            asks_terms = signup_rules.account_terms_enabled()
+            now = _now_utc()
+            for row in pending:
+                checks = []
+                if asks_birthdate and row.get("email") not in known:
+                    checks.append(REMAINING_BIRTHDATE)
+                if asks_terms:
+                    checks.append(REMAINING_TERMS)
+                if row.get("awaiting_guardian") is True:
+                    checks.append(REMAINING_GUARDIAN)
+                deadline = _as_aware(row.get("expires_at"))
+                if deadline is not None and deadline <= now:
+                    checks.append(REMAINING_EXPIRED)
+                row["remaining_checks"] = checks
+
         @router.get("")
         async def list_invites_full(user=Depends(get_current_user)):
             if _is_trainer(user):  # a trainer sees the invitations they sent
@@ -145,6 +199,8 @@ def build_router(
                 waiting = await guardian_first_joins.awaiting_ids(db, guardian_first_joins.BARN_INVITE, rows)
                 for row in rows:
                     row["awaiting_guardian"] = row.get("id") in waiting
+            if remaining_checks_enabled():
+                await _add_remaining_checks(rows)   # FF-04-R001
             return rows
 
         @router.post("")
