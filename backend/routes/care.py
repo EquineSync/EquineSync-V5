@@ -413,18 +413,27 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         }
         if exclude_log_id:
             query["id"] = {"$ne": exclude_log_id}
-        overlaps = [
-            _medication_log_conflict_row(row)
-            for row in await db.medication_logs.find(
-                query,
-                {"_id": 0},
-            ).sort("scheduled_time", 1).to_list(25)
-        ]
-        return classify_schedule_conflict(
+        rows = await db.medication_logs.find(query, {"_id": 0}).sort("scheduled_time", 1).to_list(25)
+        # C56 with FD-27: a dose held from a person whose access to the horse ended never blocks another dose for its
+        # slot. It is noted on that dose ("noted"), so barn management sees both.
+        held_apart = [_medication_log_conflict_row(row) for row in rows if medication_givers.held_after_access_ended(row)]
+        overlaps = [_medication_log_conflict_row(row) for row in rows if not medication_givers.held_after_access_ended(row)]
+        verdict = classify_schedule_conflict(
             overlaps=overlaps,
             allow_override=allow_override,
             reason="medication_schedule_overlap",
         )
+        if held_apart:
+            verdict["noted"] = classify_schedule_conflict(overlaps=held_apart, allow_override=False,
+                                                          reason="medication_schedule_overlap")
+        return verdict
+
+    def _overlap_on_record(conflict: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """What a dose stored for a slot notes of the other doses there: an overlap that would block it, accepted;
+        else the doses held from a person whose access ended; else nothing."""
+        if conflict["state"] != "clear":
+            return {k: v for k, v in conflict.items() if k != "noted"}
+        return conflict.get("noted")
 
     def _provider_medication_log_filter(meds: List[Dict]) -> Dict:
         clauses = [
@@ -790,26 +799,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                       queued_at=body.queued_at, scheduled_time=body.scheduled_time)
             doc = {**sent, "status": status, "id": new_id(), "horse_id": med.get("horse_id"),
                    "completed_by": user["id"], "completed_at": _iso(_now_utc())}
-            medication_givers.mark(doc, medication_givers.HELD)
+            medication_givers.mark(doc, medication_givers.HELD, after_access_ended=True)
             stamp_barn(user, doc)
-            for attempt in (1, 2):
-                # Another dose for the slot is noted on this one, never a reason to lose it: management sees both.
-                conflict = await _classify_medication_log_conflict(
-                    barn_id=med["barn_id"], medication_id=body.medication_id, scheduled_time=body.scheduled_time,
-                    allow_override=False)
-                doc.pop(MED_OCCURRENCE_FIELD, None)
-                if conflict["state"] != "clear":
-                    doc.update(schedule_conflict_state=conflict["state"], schedule_conflict_details=conflict)
-                elif await care_task_outcomes.ensure_med_occurrence_index(db):
-                    doc[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], body.medication_id, body.scheduled_time)
-                try:
-                    await db.medication_logs.update_one(key, {"$setOnInsert": doc}, upsert=True)
-                    break
-                except DuplicateKeyError:
-                    if await db.medication_logs.find_one(key, {"_id": 1}):
-                        break   # the same send landed first: its receipt, below
-                    if attempt == 2:
-                        raise
+            # It holds no slot (never the occurrence key), so it never blocks another giver's dose. Every other dose
+            # for the slot is noted on it, never a reason to lose it: management sees both.
+            conflict = await _classify_medication_log_conflict(
+                barn_id=med["barn_id"], medication_id=body.medication_id, scheduled_time=body.scheduled_time,
+                allow_override=False)
+            others = conflict["overlaps"] + (conflict.get("noted") or {}).get("overlaps", [])
+            if others:
+                noted = classify_schedule_conflict(overlaps=others, allow_override=False,
+                                                   reason="medication_schedule_overlap")
+                doc.update(schedule_conflict_state=noted["state"], schedule_conflict_details=noted)
+            try:
+                await db.medication_logs.update_one(key, {"$setOnInsert": doc}, upsert=True)
+            except DuplicateKeyError:
+                if not await db.medication_logs.find_one(key, {"_id": 1}):
+                    raise
+                # the same send landed first: its receipt, below
             row = await db.medication_logs.find_one(key, {"_id": 0})
             if row.get("id") != doc["id"]:
                 _fr.require_replay_author(row, "completed_by", user)
@@ -896,10 +903,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         medication_givers.mark(doc, await medication_givers.check_at_recording(db, med, user["id"]))
         if not is_provider_user(user):
             stamp_barn(user, doc)
-        if conflict["state"] != "clear":
-            doc["schedule_conflict_state"] = conflict["state"]
-            doc["schedule_conflict_details"] = conflict
-        elif doc["status"] != "voided" and await care_task_outcomes.ensure_med_occurrence_index(db):
+        noted = _overlap_on_record(conflict)
+        if noted:
+            doc["schedule_conflict_state"] = noted["state"]
+            doc["schedule_conflict_details"] = noted
+        if conflict["state"] == "clear" and doc["status"] != "voided" and \
+                await care_task_outcomes.ensure_med_occurrence_index(db):
             doc[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], body.medication_id, body.scheduled_time)
         async def lost_the_dose():
             """Someone took this dose between the overlap check and the write."""
@@ -961,13 +970,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             )
             if conflict["requires_review"]:
                 raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
-            if conflict["state"] != "clear":
-                updates["schedule_conflict_state"] = conflict["state"]
-                updates["schedule_conflict_details"] = conflict
-                unset[MED_OCCURRENCE_FIELD] = ""
+            noted = _overlap_on_record(conflict)
+            if noted:
+                updates["schedule_conflict_state"] = noted["state"]
+                updates["schedule_conflict_details"] = noted
             else:
                 unset["schedule_conflict_state"] = ""
                 unset["schedule_conflict_details"] = ""
+            if conflict["state"] != "clear" or medication_givers.held_after_access_ended(existing):
+                unset[MED_OCCURRENCE_FIELD] = ""   # a dose held from a person whose access ended holds no slot
+            else:
                 if await care_task_outcomes.ensure_med_occurrence_index(db):
                     updates[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], existing.get("medication_id"),
                                                                     incoming["scheduled_time"])

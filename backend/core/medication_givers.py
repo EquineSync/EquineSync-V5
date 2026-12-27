@@ -20,7 +20,8 @@ checked again when the dose is recorded. With the switch on:
 * A held dose counts as given wherever doses are read: it is the same dose record, marked, never hidden.
 * A dose queued before the person's access to the horse ended (FD-27; the main lead and the Care and Safety lead,
   27 Dec 2026) is recorded and held the same way (``queued_before_access_ended``), though they may no longer reach
-  the horse. They get back their own receipt only, are never told, and never see the review. Anything else after
+  the horse. They get back their own receipt only, are never told, and never see the review. Such a dose holds no
+  slot: it never blocks another giver's dose for the same time, which is recorded with it noted. Anything else after
   their access ended meets the fence's 404 as before, with nothing stored.
 
 The dose writes this reaches are the ones that name an order: POST /api/medication-logs with its queued replay, and the
@@ -189,13 +190,27 @@ async def check_at_recording(db, order: Dict[str, Any], person_id: Any) -> Optio
     return HELD
 
 
-def mark(doc: Dict[str, Any], verdict: Optional[str]) -> None:
+# On the hold of a dose recorded after its giver's access to the horse ended (queued_before_access_ended): such a
+# dose never blocks another giver's dose for its slot, before or after its review (the Care and Safety lead, 27 Dec
+# 2026). Staff only, as the whole hold is.
+AFTER_ACCESS_ENDED = "recorded_after_access_ended"
+
+
+def mark(doc: Dict[str, Any], verdict: Optional[str], after_access_ended: bool = False) -> None:
     """Writes the check's answer on a dose about to be stored; a held dose opens its review."""
     if not verdict:
         return
     doc["giver_check"] = verdict
     if verdict == HELD:
         doc["giver_hold"] = {"state": OPEN, "held_at": _now()}
+        if after_access_ended:
+            doc["giver_hold"][AFTER_ACCESS_ENDED] = True
+
+
+def held_after_access_ended(row: Dict[str, Any]) -> bool:
+    """A dose recorded after its giver's access to the horse ended: it holds no slot (mark)."""
+    hold = row.get("giver_hold")
+    return isinstance(hold, dict) and hold.get(AFTER_ACCESS_ENDED) is True
 
 
 def _instant(value: Any, zoned: bool = False) -> Optional[datetime]:
