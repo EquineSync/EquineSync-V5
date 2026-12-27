@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from core import care_instruction_reviews as cir
@@ -318,6 +318,136 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
     assert "cir.record_change(" in merge_run and "REVIEWS" not in merge_run
     hay = (BACKEND / "core/care_hay_notices.py").read_text()
     assert "reviews.record_once(" in hay and "REVIEWS" not in hay and "record_change(" not in hay
+
+
+# ---------------- a task assigned to nobody (a hay instruction's feedings are made so) ----------------
+
+STAFF = {"admin_cir", "trainer_cir", "groom_a", "groom_b", "groom_far"}   # but its author, and the suspended one
+
+
+def with_reviews(db, act):
+    """``act`` on the same real database, as the services call the module."""
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await act(mongo[db.name])
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+def recorded(db, source="hay_instruction", *, urgent=False, by="mgr_cir", source_id="save-1"):
+    async def act(mdb):
+        change = dict(horse=await mdb.horses.find_one({"id": "h_comet"}, {"_id": 0}), source=source,
+                      source_id=source_id, actor={"id": by}, paths=["hay.morning" if source == "hay_instruction" else "feeding.amount"],
+                      urgent=urgent)
+        await (cir.record_once if source == "hay_instruction" else cir.record_change)(mdb, **change)
+    with_reviews(db, act)
+
+
+def asked(db, version):
+    return {worker for (worker, v), status in needs(db, version).items() if status == "open"}
+
+
+def held(db, *people):
+    """Those of these people who are kept from recording the horse's care as done."""
+    async def act(mdb):
+        out = set()
+        for uid in people:
+            try:
+                await cir.require_reviewed(mdb, {"id": uid, "role": USERS.get(uid, "groom")}, BARN, ["h_comet"])
+            except HTTPException as refused:
+                assert refused.detail["code"] == "instruction_review_required"
+                out.add(uid)
+        return out
+    return with_reviews(db, act)
+
+
+def read_it(db, uid, version):
+    reader = {"id": uid, "role": USERS[uid], "barn_id": BARN}
+    with_reviews(db, lambda mdb: cir.review(mdb, reader, BARN, "h_comet", version))
+
+
+def taken_off(db, tid, *, user=None, due=None, reason=None):
+    from core import care_hay_change as change
+    from core.care_instruction_versions import MARKER
+    task(db, tid, user=user, due=due, status="cancelled")
+    db.tasks.update_one({"id": tid}, {"$set": {"cancel_reason": reason or change.END_REASON, MARKER: "binding-1"}})
+
+
+@pytest.mark.parametrize("is_urgent", [False, True], ids=["ordinary", "urgent"])
+def test_a_hay_change_asks_all_current_staff_while_a_task_is_assigned_to_nobody(db, on, is_urgent):
+    """And holds them only when it is urgent, each until they have read it."""
+    task(db, "t_nobody")
+    recorded(db, urgent=is_urgent)
+    assert asked(db, 1) == (STAFF if is_urgent or cir.UNASSIGNED_ASKS_ON_EVERY_SAVE else set())
+    assert held(db, *USERS) == (STAFF if is_urgent else set())
+    if is_urgent:
+        read_it(db, "groom_a", 1)
+        assert held(db, *USERS) == STAFF - {"groom_a"}
+
+
+def test_a_hay_change_asks_only_those_on_its_tasks_when_every_one_is_assigned(db, on):
+    task(db, "t_a", user="groom_a")
+    task(db, "t_grooms", role="trainer")
+    task(db, "t_duke", horse="h_duke")
+    recorded(db, urgent=True)
+    assert asked(db, 1) == held(db, *USERS) == {"groom_a", "trainer_cir"}
+
+
+@pytest.mark.parametrize("source", sorted(set(cir.SOURCES) - {"hay_instruction"}))
+def test_any_other_change_asks_nobody_about_a_task_assigned_to_nobody(db, on, source):
+    """The list is written out, not read from UNASSIGNED_COUNTS_AS_EVERYONES, so adding a source there fails here."""
+    task(db, "t_nobody")
+    task(db, "t_b", user="groom_b")
+    recorded(db, source, urgent=True)
+    assert asked(db, 1) == held(db, *USERS) == {"groom_b"}
+
+
+def test_someone_the_owner_removed_is_neither_asked_nor_held(db, on):
+    from core.horse_scope import REMOVED_FIELD
+    db.horses.update_one({"id": "h_comet"}, {"$set": {REMOVED_FIELD: ["trainer_cir"]}})
+    task(db, "t_nobody")
+    recorded(db, urgent=True)
+    assert asked(db, 1) == held(db, *USERS) == STAFF - {"trainer_cir"}
+
+
+@pytest.mark.parametrize("feeding, who", [
+    ({"user": "groom_a"}, {"groom_a"}), ({}, STAFF), ({"user": "groom_a", "reason": "Horse shows today"}, set()),
+    ({"user": "groom_a", "due": at(days=-2)}, set()), ({"user": "groom_a", "due": at(days=9)}, set())],
+    ids=["its_persons", "nobodys", "cancelled_by_the_barn", "two_days_ago", "beyond_the_window"])
+def test_a_feeding_a_hay_change_took_off_is_still_its_persons_work(db, on, feeding, who):
+    """It can be recorded all the same, from a page opened earlier."""
+    taken_off(db, "t_off", **feeding)
+    recorded(db, urgent=True)
+    assert asked(db, 1) == held(db, *USERS) == who
+
+
+def test_a_feeding_taken_off_makes_nobody_a_worker_for_another_change(db, on):
+    taken_off(db, "t_off", user="groom_a")
+    recorded(db, "care_plan_change", urgent=True)
+    assert asked(db, 1) == held(db, *USERS) == set()
+
+
+def test_an_unread_hay_change_is_asked_about_again_when_another_change_follows_it(db, on):
+    """That change by itself asks nobody about a task assigned to nobody, and it supersedes every need for the hay."""
+    task(db, "t_nobody")
+    recorded(db, urgent=not cir.UNASSIGNED_ASKS_ON_EVERY_SAVE)
+    read_it(db, "groom_a", 1)
+    recorded(db, "care_plan_change", by="admin_cir", source_id="plan-1")
+    assert asked(db, 2) == STAFF - {"groom_a", "admin_cir"}   # who read it, and who made the new one
+    read_it(db, "groom_b", 2)
+    recorded(db, "care_plan_change", by="admin_cir", source_id="plan-2")
+    assert asked(db, 3) == STAFF - {"groom_a", "admin_cir", "groom_b"}
+
+
+def test_someone_who_joins_after_a_hay_change_finds_it_in_their_list(db, on):
+    task(db, "t_nobody")
+    recorded(db, urgent=True)
+    new = {"id": "groom_new", "role": "groom", "barn_id": BARN}
+    db.users.insert_one({**new, "email": "groom_new@example.test", "account_status": "active", "role_status": "active"})
+    items = with_reviews(db, lambda mdb: cir.mine(mdb, new, BARN))["items"]
+    assert [(i["horse_id"], i["version"], i["urgent"]) for i in items] == [("h_comet", 1, True)]
 
 
 # ---------------- C65: an urgent version holds "done" ----------------

@@ -59,6 +59,12 @@ def off_the_plan(task: Mapping[str, Any]) -> bool:
     return task.get("status") == "cancelled" and task.get("cancel_reason") in OURS
 
 
+def taken_off_between(since: str, until: str) -> Dict[str, Any]:
+    """The query for the feedings ``off_the_plan`` that are due then."""
+    return {w1.MARKER: {"$type": "string"}, "status": "cancelled", "cancel_reason": {"$in": sorted(OURS)},
+            "scheduled_at": {"$gte": since, "$lte": until}}
+
+
 def settled(task: Mapping[str, Any], status: str) -> str:
     """The status a task is left with when a record of it is withdrawn or corrected. A feeding this writer took off the
     plan, recorded from a page not read again since, is done, skipped or off the plan again: never work to do."""

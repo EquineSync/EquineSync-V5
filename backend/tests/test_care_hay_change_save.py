@@ -218,6 +218,25 @@ def test_an_urgent_change_holds_a_feeding_left_on_the_old_hay_until_its_worker_h
     _run(scenario)
 
 
+@pytest.mark.parametrize("assigned", ["to_the_groom", "to_nobody"])
+def test_an_urgent_end_holds_who_could_record_a_feeding_it_took_off(_require_mongo, monkeypatch, assigned):
+    """No feeding is left on the plan. One can be recorded all the same, from a page opened earlier."""
+    async def scenario(db, call):
+        _reviews(monkeypatch)
+        await _started(db, call)
+        if assigned == "to_the_groom":
+            await _given_to_the_groom(db)
+        end = (await _shown(call, ends=True, start=_day(2)))["command"]
+        assert (await _send(call, LEAD, end, "end-00001", reason="Colic", urgent=True)).json()["state"] == "completed"
+        gone = await _tasks(db)
+        assert {t["status"] for t in gone} == {"cancelled"}
+        assert (await _asked(db))[1][-1] == ["groom"] and await _held(db, gone[0]["_id"]) is True
+        current = await db.care_instruction_changes.find_one({}, sort=[("version", -1)])
+        await reviews.review(db, GROOM, BARN, HORSE, current["version"])
+        assert await _held(db, gone[0]["_id"]) is False
+    _run(scenario)
+
+
 def test_with_reviews_off_a_save_works_and_asks_nobody(_require_mongo, monkeypatch):
     async def scenario(db, call):
         _reviews(monkeypatch, on=False)

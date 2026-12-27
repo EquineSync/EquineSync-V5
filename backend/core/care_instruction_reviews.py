@@ -12,7 +12,10 @@ to review the new version, one need per worker per version (lead rulings of
   instructions; anything else, including a field added later, is material.
 - Who: the assignee of each open task for the horse due in the next
   ``WINDOW_DAYS`` days, and the current staff holding a role such a task is
-  assigned to; never the person who made the change. Someone assigned later
+  assigned to; never the person who made the change. For a change from one of
+  ``UNASSIGNED_COUNTS_AS_EVERYONES``, a task assigned to nobody counts as the
+  work of all the barn's current staff, and so does one the change took off
+  the plan, or of the person it was assigned to. Someone assigned later
   is given the open need the next time it is read; someone no longer on
   those tasks before reviewing has their need closed as ``unassigned``, never
   as reviewed. An urgent change is the exception for the hold (below): it
@@ -99,6 +102,11 @@ SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall
            "stall_rest_restrictions",   # FF-10-R007: a revised stall-rest restriction
            "hay_instruction",           # FF-08-R003: a versioned hay instruction set, changed or ended (record_once)
            "merge_care_plan")           # a merge brought a care plan across without a history current here (core/horse_merge_run)
+# The sources whose changes ask all of the barn's current staff while one of the horse's tasks is assigned to nobody. A
+# hay instruction's feedings always are, unless someone assigns them. Any other change asks nobody about such a task.
+UNASSIGNED_COUNTS_AS_EVERYONES = frozenset({"hay_instruction"})
+# Whether an ordinary change from one of those does so, or only an urgent one.
+UNASSIGNED_ASKS_ON_EVERY_SAVE = True
 # Descriptive care-profile fields that are not instructions anyone carries out.
 NOT_MATERIAL: Mapping[str, frozenset] = {
     "riding_training": frozenset({"discipline", "current_level", "goals_short_term", "goals_long_term",
@@ -347,11 +355,41 @@ async def _my_moved_work(db, barn_id: str, who: List[Dict[str, Any]], now: datet
     return {source: sorted(ids) for source, ids in out.items()}
 
 
-async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime] = None) -> List[str]:
+async def _asks_everyone(db, horse: Mapping[str, Any], change: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The newest change of the horse's current stay, up to ``change``, from one of ``UNASSIGNED_COUNTS_AS_EVERYONES``:
+    ``change`` itself, or an earlier one that it superseded. None when there is none."""
+    if not change or change.get("source") in UNASSIGNED_COUNTS_AS_EVERYONES:
+        return dict(change) if change else None
+    rows = await db[CHANGES].find(
+        {**_scope(horse), **_this_stay(horse), "source": {"$in": sorted(UNASSIGNED_COUNTS_AS_EVERYONES)},
+         "version": {"$lt": change["version"]}}, {"_id": 0}).sort("version", -1).limit(1).to_list(1)
+    return rows[0] if rows else None
+
+
+async def _unread_everyones(db, barn_id: str, worker_id: Any) -> List[str]:
+    """The horses in this barn with a change from one of ``UNASSIGNED_COUNTS_AS_EVERYONES`` that this worker has not
+    reviewed at its version or later: it may ask them though no task names them (``settle`` decides)."""
+    async def latest(collection: str, query: Mapping[str, Any]) -> Dict[str, int]:
+        return {r["_id"]: r["version"] for r in await db[collection].aggregate([
+            {"$match": {"barn_id": barn_id, **query}},
+            {"$group": {"_id": "$horse_id", "version": {"$max": "$version"}}}]).to_list(None)}
+    changed = await latest(CHANGES, {"source": {"$in": sorted(UNASSIGNED_COUNTS_AS_EVERYONES)}})
+    read = await latest(REVIEWS, {"worker_id": worker_id, "status": REVIEWED}) if changed else {}
+    return sorted(h for h, version in changed.items() if isinstance(h, str) and read.get(h, 0) < version)
+
+
+async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime] = None,
+                           change: Optional[Mapping[str, Any]] = None) -> List[str]:
     """Current staff of the horse's barn on its open tasks due within the window: each task's assignee, and the
     current holders of a role a task is assigned to. On a merged profile, also those on work a merge moved off it
     (design B), at any due date. A suspended or departed person, or a custodian the owner removed from the horse,
-    is never asked."""
+    is never asked.
+
+    ``change``: what they are to review. When it comes from one of ``UNASSIGNED_COUNTS_AS_EVERYONES``, a feeding a hay
+    change took off the plan is still its person's work, from a day before it was due (it can be recorded from a page
+    opened earlier); and a task of either kind that is assigned to nobody is the work of all the barn's current staff,
+    for an ordinary change only with ``UNASSIGNED_ASKS_ON_EVERY_SAVE``. A later change of another kind supersedes their
+    needs, so it asks those of them again who had not read the earlier one, but for its author."""
     from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
     barn_id, now = horse["barn_id"], now or _now()
     queries = [{"tenant_id": TASKS_TENANT, "linked_horse_ids": horse["id"], "barn_id": barn_id, **_worked(now),
@@ -360,18 +398,35 @@ async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime]
         moved = await _moved_work(db, horse, now)
         if moved:
             queries.append(moved)
-    # One pass, assignees and roles gathered in the database, not a capped read of tasks: moved work has no due-date
-    # window, so a horse can have far more matching tasks than any cap, and a worker left out would be closed as
-    # unassigned. Each branch leads with the tenant, as every tasks index does.
-    found_rows = await db.tasks.aggregate([
-        {"$match": queries[0] if len(queries) == 1 else {"$or": queries}},
-        {"$group": {"_id": None, "people": {"$addToSet": "$assignee_user_id"}, "roles": {"$addToSet": "$assignee_role"}}},
-    ]).to_list(1)
-    seen = found_rows[0] if found_rows else {}
-    people = sorted(p for p in seen.get("people") or [] if isinstance(p, str))
-    roles = sorted({r for r in seen.get("roles") or [] if isinstance(r, str) and r in STAFF_ASSIGNMENT_TARGET_ROLES})
-    found = (await _current_people(db, barn_id, people, STAFF_ASSIGNMENT_TARGET_ROLES)
-             + await _role_holders(db, barn_id, roles))
+
+    async def on_them(matching: List[Dict[str, Any]], everyone: bool) -> List[str]:
+        # One pass, assignees and roles gathered in the database, not a capped read of tasks: moved work has no due-date
+        # window, so a horse can have far more matching tasks than any cap, and a worker left out would be closed as
+        # unassigned. Each branch leads with the tenant, as every tasks index does.
+        rows = await db.tasks.aggregate([
+            {"$match": matching[0] if len(matching) == 1 else {"$or": matching}},
+            {"$group": {"_id": None, "people": {"$addToSet": "$assignee_user_id"},
+                        "roles": {"$addToSet": "$assignee_role"},
+                        "nobodys": {"$max": {"$and": [{"$eq": [{"$ifNull": [f"$assignee_{who}", None]}, None]}
+                                                      for who in ("user_id", "role")]}}}},
+        ]).to_list(1)
+        seen = rows[0] if rows else {}
+        people = sorted(p for p in seen.get("people") or [] if isinstance(p, str))
+        roles = sorted(STAFF_ASSIGNMENT_TARGET_ROLES if everyone and seen.get("nobodys") else {
+            r for r in seen.get("roles") or [] if isinstance(r, str) and r in STAFF_ASSIGNMENT_TARGET_ROLES})
+        return (await _current_people(db, barn_id, people, STAFF_ASSIGNMENT_TARGET_ROLES)
+                + await _role_holders(db, barn_id, roles))
+    found = await on_them(queries, False)
+    asks = await _asks_everyone(db, horse, change)
+    if asks:
+        from core.care_hay_change import taken_off_between
+        off = taken_off_between((now - RECORDED_GRACE).isoformat(), (now + timedelta(days=WINDOW_DAYS)).isoformat())
+        more = await on_them([*queries, {"tenant_id": TASKS_TENANT, "linked_horse_ids": horse["id"], "barn_id": barn_id,
+                                         **off}], bool(asks.get("urgent")) or UNASSIGNED_ASKS_ON_EVERY_SAVE)
+        read = set() if asks["version"] == change["version"] else {asks.get("created_by")} | set(
+            await db[REVIEWS].distinct("worker_id", {**_needs_this_stay(horse), "status": REVIEWED,
+                                                     "version": {"$gte": asks["version"]}}))
+        found += [uid for uid in more if uid not in read]
     removed = _removed(horse)
     return [uid for uid in dict.fromkeys(found) if uid not in removed]
 
@@ -638,7 +693,7 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
     await _supersede_stale(db, horse, version, at)   # before the carry is read, so an earlier open need counts
     carriers = await _carriers(db, horse, version)
     # The author is not asked about their own change, unless an urgent change they had not read carries into it.
-    workers = set(await affected_workers(db, horse, now))
+    workers = set(await affected_workers(db, horse, now, change))
     workers -= {change.get("created_by")} - set(carriers)
     rows = {r["worker_id"]: r for r in await db[REVIEWS].find(
         {**_scope(horse), "version": version}, {"_id": 0}).to_list(None)}
@@ -887,8 +942,8 @@ async def mine(db, user: Mapping[str, Any], barn_id: str, now: Optional[datetime
     owed_on = await db[REVIEWS].distinct("horse_id", {"worker_id": uid, "barn_id": barn_id, "urgent": True,
                                                       "status": {"$in": [SUPERSEDED, UNASSIGNED]}})
     worked, came_from = await _my_horse_ids(db, user, barn_id, now)
-    horse_ids = list(dict.fromkeys([r["horse_id"] for r in held] + worked
-                                   + [h for h in owed_on if isinstance(h, str)]))
+    horse_ids = list(dict.fromkeys([r["horse_id"] for r in held] + worked + [h for h in owed_on if isinstance(h, str)]
+                                   + await _unread_everyones(db, barn_id, uid)))
     horses = {h["id"]: h for h in await db.horses.find(_horse_query(user, barn_id, {"id": {"$in": horse_ids}}),
                                                         _HORSE_FIELDS).to_list(None)}
     gone = sorted({r["horse_id"] for r in held} - set(horses))
