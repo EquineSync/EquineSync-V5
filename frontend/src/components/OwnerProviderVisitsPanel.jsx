@@ -29,10 +29,10 @@ function VisitRow({ horseId, visit, busy, saving, notice, disputes, onShare, onS
   useEffect(() => { if (!choice?.can_share) setAsking(false); }, [choice?.can_share]);   // no longer on offer
   const [tone, label] = STATE[visit.state] || ["neutral", visit.state];
   return (
-    <li className="border-t border-equine-silver/10 pt-3 first:border-t-0 first:pt-0" data-testid={`owner-visit-${visit.id}`}>
+    <li className="border-t border-equine-inkMuted/10 pt-3 first:border-t-0 first:pt-0" data-testid={`owner-visit-${visit.id}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
-          <div className="text-equine-ivory break-words">{visit.service}</div>
+          <div className="text-equine-ink break-words">{visit.service}</div>
           <div className="text-sm text-equine-inkMuted break-words">
             {[visitBy(visit), CATEGORY_LABEL[visit.category] || visit.category, visit.visit_mode === "virtual" ? "Virtual" : null,
               timingLabel(visit.timing)].filter(Boolean).join(" · ")}
@@ -41,7 +41,7 @@ function VisitRow({ horseId, visit, busy, saving, notice, disputes, onShare, onS
         <StatusPill tone={tone}>{label}</StatusPill>
       </div>
       {result && (
-        <div className="mt-2 space-y-0.5 text-sm text-equine-ivory">
+        <div className="mt-2 space-y-0.5 text-sm text-equine-ink">
           {result.outcome !== "completed" && <div>{OUTCOME_LABEL[result.outcome] || result.outcome}</div>}
           {result.performed_on && <div className="text-sm text-equine-inkMuted">Done {dayLabel(result.performed_on)}</div>}
           {result.service_performed && <div className="break-words">{result.service_performed}</div>}
@@ -61,7 +61,7 @@ function VisitRow({ horseId, visit, busy, saving, notice, disputes, onShare, onS
       )}
       {choice?.can_share && asking && (
         <div className="mt-2 space-y-2" data-testid={`owner-visit-confirm-${visit.id}`}>
-          <p className="text-sm text-equine-ivory">The barn's Care Ledger for this horse will show what was done, what's still to do and the notes above. The provider is told, and you can stop sharing at any time.</p>
+          <p className="text-sm text-equine-ink">The barn's Care Ledger for this horse will show what was done, what's still to do and the notes above. The provider is told, and you can stop sharing at any time.</p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onShare(horseId, visit)) setAsking(false); }} data-testid={`owner-visit-share-yes-${visit.id}`}>{saving ? "Saving..." : "Yes, share it"}</button>
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(false); onClear(); }}>Not now</button>
@@ -182,15 +182,15 @@ export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
   // A notice's link lands here, so a failed read says so; anyone else just doesn't get the panel yet.
   if (failed && !ready && landing !== null) {
     return (
-      <section id="provider-visits" data-testid="owner-provider-visits-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
-        <p className="text-sm text-equine-ivory">Provider visits could not be loaded.</p>
+      <section id="provider-visits" data-testid="owner-provider-visits-failed" className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4">
+        <p className="text-sm text-equine-ink">Provider visits could not be loaded.</p>
         <button type="button" className="btn-secondary mt-2" onClick={retry(load)}>Try again</button>
       </section>
     );
   }
   if (!ready) return null;
   return (
-    <section ref={panel} id="provider-visits" data-testid="owner-provider-visits" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
+    <section ref={panel} id="provider-visits" data-testid="owner-provider-visits" className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 scroll-mt-20">
       <div ref={title} tabIndex={-1} className="label-eyebrow mb-2">Provider Visits</div>
       {failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="owner-visits-stale">

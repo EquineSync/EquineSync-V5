@@ -135,7 +135,7 @@ const TRANSFER_BLOCKED_CATEGORIES = [
 const Pill = ({ status }) => (
   <span
     data-testid={`owner-request-row-status-${status}`}
-    className="text-sm tracking-[0.06em] uppercase px-2 py-0.5 rounded border border-equine-silver/25 text-equine-inkMuted"
+    className="text-sm tracking-[0.06em] uppercase px-2 py-0.5 rounded border border-equine-inkMuted/25 text-equine-inkMuted"
   >
     {STATUS_LABELS[status] || status}
   </span>
@@ -150,27 +150,27 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
   return (
     <section
       data-testid="owner-training-summary"
-      className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+      className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4"
     >
       <div className="label-eyebrow mb-3">Training & Lessons</div>
       <div className="grid gap-3">
         {lessons.map((lesson) => (
-          <div key={lesson.id} data-testid={`owner-training-lesson-${lesson.id}`} className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3">
-            <div className="text-sm text-equine-silver/85">Lesson scheduled</div>
+          <div key={lesson.id} data-testid={`owner-training-lesson-${lesson.id}`} className="rounded border border-equine-inkMuted/10 bg-equine-inkMuted/5 p-3">
+            <div className="text-sm text-equine-inkMuted/85">Lesson scheduled</div>
             <div className="text-sm text-equine-inkMuted mt-1">
               {[lesson.start_time ? `${fmtDate(lesson.start_time)} ${fmtTime(lesson.start_time)}` : null, lesson.trainer_name, lesson.focus].filter(Boolean).join(" · ")}
             </div>
           </div>
         ))}
         {training.map((row) => (
-          <div key={row.id} data-testid={`owner-training-log-${row.id}`} className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3">
+          <div key={row.id} data-testid={`owner-training-log-${row.id}`} className="rounded border border-equine-inkMuted/10 bg-equine-inkMuted/5 p-3">
             {row.cancelled === true && (
               <div className="text-sm text-equine-clay mb-1" data-testid={`owner-training-log-cancelled-${row.id}`}>
                 <span>Cancelled</span>
                 {row.cancelled_at && <> · <time dateTime={row.cancelled_at}>{/^\d{4}-\d{2}-\d{2}$/.test(row.cancelled_at) ? fmtDate(row.cancelled_at) : fmtDateTime(row.cancelled_at)}</time></>}
               </div>
             )}
-            <div className="text-sm text-equine-silver/85">
+            <div className="text-sm text-equine-inkMuted/85">
               {[row.discipline || "Training update", row.date].filter(Boolean).join(" · ")}
             </div>
             <div className="text-sm text-equine-inkMuted mt-1">
@@ -184,8 +184,8 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
           </div>
         ))}
         {plans.map((plan) => (
-          <div key={plan.id} data-testid={`owner-training-plan-${plan.id}`} className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3">
-            <div className="text-sm text-equine-silver/85">{plan.goal || "Training plan"}</div>
+          <div key={plan.id} data-testid={`owner-training-plan-${plan.id}`} className="rounded border border-equine-inkMuted/10 bg-equine-inkMuted/5 p-3">
+            <div className="text-sm text-equine-inkMuted/85">{plan.goal || "Training plan"}</div>
             <div className="text-sm text-equine-inkMuted mt-1">
               {[plan.status, plan.trainer_name].filter(Boolean).join(" · ")}
             </div>
@@ -341,7 +341,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         {originIsHome ? backLabel : "Back"}</Link>
       <header className="space-y-2">
         <div className="label-eyebrow">{purpose ? "This Horse" : "Care Ledger"}</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This Horse's Care"}</Link></h1>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-inkMuted"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This Horse's Care"}</Link></h1>
       {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={() => { refetch(); setPassportRead((n) => n + 1); }} />}
       {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
       <ArrivalEntryLink horseId={horseId} />
@@ -372,7 +372,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <HorseVisitPrepPanel horseId={horseId} testid="owner-visit-prep" />
       {/* FF-13-R001 (D1): the horse's training programs; the owner side accepts or declines a proposal and may end one.
           Below the provider visits so it never moves their landing; hidden while programs are off. */}
-      <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mt-4 empty:hidden">
+      <section className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 mt-4 empty:hidden">
         <TrainingEnrollmentsPanel horseId={horseId} />
       </section>
       {!staffPreview && <TrainingWeekPanel horseId={horseId} user={user} scope={scope} ownerView />}
@@ -382,12 +382,12 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         data-testid="owner-care-status"
         data-status={data.care_status}
         data-state={data.care_state?.state}
-        className="rounded-lg border border-equine-silver/15 bg-equine-black/40 p-5"
+        className="rounded-lg border border-equine-inkMuted/15 bg-equine-black/40 p-5"
       >
         <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted mb-1">
           {statusCopy.label}
         </div>
-        <div className="text-[15px] text-equine-silver/90">{statusCopy.message}</div>
+        <div className="text-[15px] text-equine-inkMuted/90">{statusCopy.message}</div>
       </section>
 
       {/* summary cards */}
@@ -396,10 +396,10 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
           <div
             key={c.key}
             data-testid={`owner-summary-card-${c.key}`}
-            className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+            className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4"
           >
             <div className="label-eyebrow">{c.label}</div>
-            <div className="text-sm text-equine-silver/80 mt-2">{c.message}</div>
+            <div className="text-sm text-equine-inkMuted/80 mt-2">{c.message}</div>
           </div>
         ))}
       </section>
@@ -457,7 +457,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         type="button"
         onClick={() => setDrawerOpen(true)}
         data-testid="owner-request-ask-button"
-        className="min-h-11 w-full sm:w-auto text-sm tracking-[0.06em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-5 py-2.5 rounded"
+        className="min-h-11 w-full sm:w-auto text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/30 bg-equine-inkMuted/10 hover:bg-equine-inkMuted/20 text-equine-inkMuted px-5 py-2.5 rounded"
       >
         Ask the barn
       </button>}
@@ -477,14 +477,14 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <CarePlanChangesPanel horseId={horseId} ownerView />
 
       {/* FF-07-R001: everyone this horse is related to, in one read (hidden unless the viewer may see it) */}
-      <section id="relationships" data-testid="owner-relationships-section" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden">
+      <section id="relationships" data-testid="owner-relationships-section" className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 empty:hidden">
         <HorseRelationshipsPanel horseId={horseId} showUnavailable={askedFor("relationships")} showFailure />
       </section>
 
       {/* FD-2026-09-09-08: leasee access, owner oversight (hidden unless the viewer may see it) */}
       <section
         data-testid="owner-leasee-access-section"
-        className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden"
+        className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 empty:hidden"
       >
         <LeaseeGrantsPanel horseId={horseId} />
         {/* FF-07-R002 slice R: the lessee's planned rides (hidden while the feature is off) */}
@@ -497,7 +497,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <section
         id="ledger-access"
         data-testid="owner-ledger-access-section"
-        className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden"
+        className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 empty:hidden"
       >
         <HorseLedgerAccessPanel key={accessRead} horseId={horseId} showUnavailable={askedFor("ledger-access", "share-passport")}
           showFailure startShare={askedFor("share-passport") ? location.key : null} shareOpened={shareOpened} onCanShare={setCanShare}
@@ -544,12 +544,12 @@ function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
   return (
     <section
       data-testid="horse-passport-transfer-panel"
-      className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+      className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4"
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="min-w-0">
           <div className="label-eyebrow">Horse Passport</div>
-          <div className="text-sm text-equine-silver/80 mt-2">
+          <div className="text-sm text-equine-inkMuted/80 mt-2">
             Transfer safe passport contents when ownership changes.
           </div>
         </div>
@@ -557,7 +557,7 @@ function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
           <Link
             to={`/horse-transfers?horse_id=${encodeURIComponent(horseId)}`}
             data-testid="horse-passport-transfer-pending-link"
-            className="min-h-11 inline-flex items-center justify-center text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded"
+            className="min-h-11 inline-flex items-center justify-center text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-inkMuted/10 px-4 py-2 rounded"
           >
             Pending
           </Link>
@@ -565,7 +565,7 @@ function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
             type="button"
             onClick={onOpenTransfer}
             data-testid="horse-passport-transfer-start"
-            className="min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded"
+            className="min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/30 bg-equine-inkMuted/10 hover:bg-equine-inkMuted/20 text-equine-inkMuted px-4 py-2 rounded"
           >
             Start Transfer
           </button>}
@@ -651,11 +651,11 @@ function PassportTransferDrawer({ horseId, onClose }) {
   return (
     <div className="fixed inset-0 z-50 flex items-stretch justify-end" data-testid="horse-passport-transfer-drawer">
       <div className="flex-1 bg-equine-black/70 backdrop-blur-sm" onClick={() => editor.guardLeave(onClose)} />
-      <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
-        <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
+      <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-inkMuted/15 flex flex-col">
+        <header className="shrink-0 px-5 py-4 border-b border-equine-inkMuted/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="label-eyebrow text-equine-inkMuted">Horse Passport</div>
-            <div className="text-[18px] font-serif text-equine-silver mt-1">Ownership Transfer</div>
+            <div className="text-[18px] font-serif text-equine-inkMuted mt-1">Ownership Transfer</div>
           </div>
           <button
             type="button"
@@ -663,7 +663,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
             disabled={saving || editor.disabled}
             aria-label="Close"
             data-testid="horse-passport-transfer-close"
-            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 disabled:opacity-40"
+            className="min-h-11 min-w-11 rounded border border-equine-inkMuted/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-inkMuted/10 disabled:opacity-40"
           >
             ×
           </button>
@@ -678,7 +678,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
               onChange={(e) => setNewOwnerUserId(e.target.value)}
               disabled={(Boolean(created)) || editor.busy || editor.pending || editor.locked}
               data-testid="horse-passport-transfer-new-owner"
-              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none disabled:opacity-60"
+              className="min-h-11 w-full bg-equine-black/60 border border-equine-inkMuted/15 rounded px-3 py-2 text-sm text-equine-inkMuted focus:border-equine-inkMuted/35 outline-none disabled:opacity-60"
             />
           </label>
           <label className="block">
@@ -688,7 +688,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
               onChange={(e) => setDestinationBarnId(e.target.value)}
               disabled={(Boolean(created)) || editor.busy || editor.pending || editor.locked}
               data-testid="horse-passport-transfer-destination-barn"
-              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none disabled:opacity-60"
+              className="min-h-11 w-full bg-equine-black/60 border border-equine-inkMuted/15 rounded px-3 py-2 text-sm text-equine-inkMuted focus:border-equine-inkMuted/35 outline-none disabled:opacity-60"
             />
           </label>
           <div>
@@ -697,7 +697,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
               {TRANSFER_SAFE_CATEGORIES.map((category) => (
                 <label
                   key={category.value}
-                  className="flex items-center gap-3 rounded border border-equine-silver/10 bg-equine-silver/5 px-3 py-2"
+                  className="flex items-center gap-3 rounded border border-equine-inkMuted/10 bg-equine-inkMuted/5 px-3 py-2"
                 >
                   <input
                     type="checkbox"
@@ -706,7 +706,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
                     disabled={(Boolean(created)) || editor.busy || editor.pending || editor.locked}
                     data-testid={`horse-passport-transfer-category-${category.value}`}
                   />
-                  <span className="text-sm text-equine-silver/85">{category.label}</span>
+                  <span className="text-sm text-equine-inkMuted/85">{category.label}</span>
                 </label>
               ))}
             </div>
@@ -718,7 +718,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
                 <span
                   key={label}
                   data-testid={`horse-passport-transfer-blocked-${label.toLowerCase().replaceAll(" ", "-")}`}
-                  className="text-sm border border-equine-silver/10 bg-equine-silver/5 text-equine-inkMuted rounded px-2 py-1"
+                  className="text-sm border border-equine-inkMuted/10 bg-equine-inkMuted/5 text-equine-inkMuted rounded px-2 py-1"
                 >
                   {label}
                 </span>
@@ -728,7 +728,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
           {preview ? (
             <section
               data-testid="horse-passport-transfer-preview"
-              className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3"
+              className="rounded border border-equine-inkMuted/10 bg-equine-inkMuted/5 p-3"
             >
               <div className="label-eyebrow mb-2">Export Preview</div>
               <div className="text-sm text-equine-inkMuted">
@@ -742,13 +742,13 @@ function PassportTransferDrawer({ horseId, onClose }) {
           {error ? (
             <div
               data-testid="horse-passport-transfer-error"
-              className="text-sm text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
+              className="text-sm text-equine-inkMuted border border-equine-inkMuted/30 bg-equine-inkMuted/5 px-3 py-2 rounded"
             >
               {error}
             </div>
           ) : null}
         </div>
-        <footer className="shrink-0 px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-equine-silver/10 flex justify-end gap-2">
+        <footer className="shrink-0 px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-equine-inkMuted/10 flex justify-end gap-2">
           {created ? (
             <button
               type="button"
@@ -765,7 +765,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
             onClick={created ? onClose : createTransfer}
             disabled={saving || editor.disabled}
             data-testid="horse-passport-transfer-submit"
-            className="min-h-11 text-sm tracking-[0.06em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
+            className="min-h-11 text-sm tracking-[0.06em] uppercase bg-equine-inkMuted/15 hover:bg-equine-inkMuted/25 text-equine-inkMuted border border-equine-inkMuted/25 px-5 py-2 rounded disabled:opacity-40"
           >
             {saving ? "Working…" : created ? "Done" : "Create Preview"}
           </button>
@@ -845,11 +845,11 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
   return (
     <div className="fixed inset-0 z-50 flex items-stretch justify-end" data-testid="owner-request-drawer">
       <div className="flex-1 bg-equine-black/70 backdrop-blur-sm" onClick={close} />
-      <div onKeyDown={(event) => { if (event.key === "Escape") close(); }} className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
-        <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
+      <div onKeyDown={(event) => { if (event.key === "Escape") close(); }} className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-inkMuted/15 flex flex-col">
+        <header className="shrink-0 px-5 py-4 border-b border-equine-inkMuted/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="label-eyebrow text-equine-inkMuted">Ask the Barn</div>
-            <div className="text-[18px] font-serif text-equine-silver mt-1">New Request</div>
+            <div className="text-[18px] font-serif text-equine-inkMuted mt-1">New Request</div>
           </div>
           <button
             type="button"
@@ -857,7 +857,7 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
             disabled={saving || locked || !recovery.ready}
             aria-label="Close"
             data-testid="owner-request-drawer-close"
-            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 disabled:opacity-40"
+            className="min-h-11 min-w-11 rounded border border-equine-inkMuted/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-inkMuted/10 disabled:opacity-40"
           >
             ×
           </button>
@@ -872,7 +872,7 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
               value={type}
               onChange={(e) => setType(e.target.value)}
               data-testid="owner-request-drawer-type"
-              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none"
+              className="min-h-11 w-full bg-equine-black/60 border border-equine-inkMuted/15 rounded px-3 py-2 text-sm text-equine-inkMuted focus:border-equine-inkMuted/35 outline-none"
             >
               {typeOptions.map((r) => (
                 <option key={r.value} value={r.value} data-testid={`owner-request-drawer-type-${r.value}`}>{r.label}</option>
@@ -889,7 +889,7 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
               value={contact}
               onChange={(e) => setContact(e.target.value)}
               data-testid="owner-request-drawer-contact"
-              className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none"
+              className="min-h-11 w-full bg-equine-black/60 border border-equine-inkMuted/15 rounded px-3 py-2 text-sm text-equine-inkMuted focus:border-equine-inkMuted/35 outline-none"
             >
               {CONTACT_OPTIONS.map((c) => (
                 <option key={c.value} value={c.value} data-testid={`owner-request-drawer-contact-${c.value}`}>{c.label}</option>
@@ -904,7 +904,7 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
               onChange={(e) => setMessage(e.target.value)}
               maxLength={1000}
               data-testid="owner-request-drawer-message"
-              className="w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none resize-y"
+              className="w-full bg-equine-black/60 border border-equine-inkMuted/15 rounded px-3 py-2 text-sm text-equine-inkMuted focus:border-equine-inkMuted/35 outline-none resize-y"
             />
             <div className="text-sm text-equine-inkMuted mt-1">{message.length}/1000</div>
           </label>
@@ -912,13 +912,13 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
           {error ? (
             <div
               data-testid="owner-request-error"
-              className="text-sm text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
+              className="text-sm text-equine-inkMuted border border-equine-inkMuted/30 bg-equine-inkMuted/5 px-3 py-2 rounded"
             >
               {error}
             </div>
           ) : null}
         </div>
-        <footer className="shrink-0 px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-equine-silver/10 flex justify-end gap-2">
+        <footer className="shrink-0 px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-equine-inkMuted/10 flex justify-end gap-2">
           <button
             type="button"
             onClick={close}
@@ -933,7 +933,7 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
             onClick={save}
             disabled={saving || locked || !recovery.ready || retired}
             data-testid="owner-request-submit"
-            className="min-h-11 text-sm tracking-[0.06em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
+            className="min-h-11 text-sm tracking-[0.06em] uppercase bg-equine-inkMuted/15 hover:bg-equine-inkMuted/25 text-equine-inkMuted border border-equine-inkMuted/25 px-5 py-2 rounded disabled:opacity-40"
           >
             {saving ? "Working…" : submission ? "Check saved request" : "Send"}
           </button>

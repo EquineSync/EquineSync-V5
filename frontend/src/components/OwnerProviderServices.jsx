@@ -227,7 +227,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const ready = choice === CUSTOM ? form.custom_title.trim() && form.details.trim() : Boolean(chosen);
 
   return (
-    <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4" data-testid="owner-provider-services">
+    <section className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4" data-testid="owner-provider-services">
       {asking && (
         <>
         <div className="label-eyebrow mb-2" data-testid="owner-provider-services-ask">Request a Service</div>
@@ -253,7 +253,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
         )}
         {shown?.data && (
           <div className="mt-3 space-y-3" data-testid="owner-provider-menu">
-            <p className="text-sm text-equine-ivory break-words">
+            <p className="text-sm text-equine-ink break-words">
               Sold and provided by {providerName}, who reviews each request.
             </p>
             {services.length === 0 && (
@@ -261,16 +261,16 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
             )}
             <ul className="space-y-3">
               {services.map((service) => (
-                <li key={service.id} className="rounded border border-equine-silver/10 p-3" data-testid={`owner-provider-service-${service.id}`}>
-                  <div className="text-equine-ivory break-words">{service.name}</div>
+                <li key={service.id} className="rounded border border-equine-inkMuted/10 p-3" data-testid={`owner-provider-service-${service.id}`}>
+                  <div className="text-equine-ink break-words">{service.name}</div>
                   <div className="text-sm text-equine-inkMuted break-words">
                     {[LOCATION_LABEL[service.location_type] || service.location_type, priceLabel(service)].filter(Boolean).join(" · ")}
                   </div>
-                  {service.description && <p className="text-sm text-equine-ivory mt-1 whitespace-pre-wrap break-words">{service.description}</p>}
+                  {service.description && <p className="text-sm text-equine-ink mt-1 whitespace-pre-wrap break-words">{service.description}</p>}
                   {service.terms && (
                     <div className="mt-1 text-sm text-equine-inkMuted">
                       <div>Terms{service.terms_version ? ` (version ${service.terms_version})` : ""}</div>
-                      <p className="whitespace-pre-wrap break-words text-equine-ivory">{service.terms}</p>
+                      <p className="whitespace-pre-wrap break-words text-equine-ink">{service.terms}</p>
                     </div>
                   )}
                   {service.agreement_link && (
@@ -289,8 +289,8 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
               </div>
             )}
             {choice && (choice === CUSTOM || chosen) && (
-              <form onSubmit={send} className="space-y-2 rounded border border-equine-silver/10 p-3" data-testid="owner-provider-request-form">
-                <div className="text-sm text-equine-ivory break-words">
+              <form onSubmit={send} className="space-y-2 rounded border border-equine-inkMuted/10 p-3" data-testid="owner-provider-request-form">
+                <div className="text-sm text-equine-ink break-words">
                   {choice === CUSTOM ? `A custom request to ${providerName}` : `Ask ${providerName} for ${chosen.name}`}
                 </div>
                 <fieldset disabled={sending} className="space-y-2">
@@ -330,10 +330,10 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
             {mine.map((row) => {
               const [tone, label] = CLIENT_STATUS[row.status] || ["neutral", row.status];
               return (
-                <li key={row.id} className="border-t border-equine-silver/10 pt-3 first:border-t-0 first:pt-0" data-testid={`owner-provider-request-${row.id}`}>
+                <li key={row.id} className="border-t border-equine-inkMuted/10 pt-3 first:border-t-0 first:pt-0" data-testid={`owner-provider-request-${row.id}`}>
                   <div className="flex items-start justify-between gap-3 flex-wrap">
                     <div className="min-w-0">
-                      <div className="text-equine-ivory break-words">{requestTitle(row)}{!row.service && " (custom request)"}</div>
+                      <div className="text-equine-ink break-words">{requestTitle(row)}{!row.service && " (custom request)"}</div>
                       <div className="text-sm text-equine-inkMuted break-words">
                         {[row.provider_name, row.created_at ? `Sent ${fmtDate(row.created_at)}` : null,
                           row.service ? priceLabel(row.service) : null,
@@ -342,8 +342,8 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
                     </div>
                     <StatusPill tone={tone}>{label}</StatusPill>
                   </div>
-                  {row.details && <p className="mt-1 text-sm text-equine-ivory whitespace-pre-wrap break-words">{row.details}</p>}
-                  {row.decision?.note && <p className="mt-1 text-sm text-equine-ivory break-words">Provider&apos;s note: {row.decision.note}</p>}
+                  {row.details && <p className="mt-1 text-sm text-equine-ink whitespace-pre-wrap break-words">{row.details}</p>}
+                  {row.decision?.note && <p className="mt-1 text-sm text-equine-ink break-words">Provider&apos;s note: {row.decision.note}</p>}
                   {rowNotice?.id === row.id && <p className="mt-1 text-sm text-equine-clay break-words" role="status" data-testid="owner-provider-request-row-notice">{rowNotice.text}</p>}
                   {row.status === WAITING && (
                     <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => withdraw(row)} data-testid={`owner-provider-request-withdraw-${row.id}`}>

@@ -11,7 +11,7 @@ import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 const STATUS = {
   awaiting_owner: "Waiting for the owner", awaiting_destination: "Waiting for the new barn",
   awaiting_new_trainer: "Waiting for the new trainer", awaiting_release: "Waiting for the current trainer",
@@ -48,7 +48,7 @@ function MoveRow({ move, onSaved, minor }) {
       {form.verb==="decline" && <div><label>Reason (optional)<input disabled={editor.busy || editor.pending || editor.locked} value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})} className={input} /></label><button type="button" disabled={editor.disabled} onClick={()=>editor.execute("decline",{reason:form.reason.trim()||null})}>Confirm decline</button><button type="button" onClick={()=>editor.guardLeave(()=>setForm({...form,verb:""}))}>Keep open</button></div>}
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <div className="text-[15px] text-equine-ivory">{move.horse_name || "Horse"} <span className="text-equine-inkMuted">{where}</span></div>
+          <div className="text-[15px] text-equine-ink">{move.horse_name || "Horse"} <span className="text-equine-inkMuted">{where}</span></div>
           <div className="text-sm text-equine-inkMuted mt-0.5">Started {fmtDate(move.created_at)} by {move.initiated_by_name}{move.note ? ` · ${move.note}` : ""}{move.decline_reason ? ` · ${move.decline_reason}` : ""}</div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -132,14 +132,14 @@ export default function HorseMoves() {
 
       {waiting.length > 0 && (
         <Card className="mb-6 !border-equine-amber/40" data-testid="horse-moves-waiting">
-          <h3 className="font-display text-2xl text-equine-ivory">Waiting on you</h3>
+          <h3 className="font-display text-2xl text-equine-ink">Waiting on you</h3>
           {waiting.map((m) => <MoveRow key={m.id} move={m} onSaved={load} minor={minor} />)}
         </Card>
       )}
 
       <CareEditorStatus editor={editor} /><Card data-testid="horse-moves-start">
         {minor && <p className="text-sm text-equine-inkMuted mb-2" data-testid="horse-moves-minor">A minor can't start a move. Ask your guardian or the barn.</p>}
-        <fieldset disabled={minor || busy || editor.busy || editor.pending || editor.locked}><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ArrowRightLeft className="w-5 h-5 text-equine-lilac" /> Start a move</h3>
+        <fieldset disabled={minor || busy || editor.busy || editor.pending || editor.locked}><h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><ArrowRightLeft className="w-5 h-5 text-equine-lilac" /> Start a move</h3>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
           <label className="block"><div className="label-eyebrow mb-1.5">Horse</div>
             <select disabled={editor.busy || editor.pending || editor.locked} value={horseId} onChange={(e) => {setTrainerId("");setHorseId(e.target.value);}} className={input} data-testid="horse-moves-horse">
@@ -162,7 +162,7 @@ export default function HorseMoves() {
             </form>
             {barns && barns.length === 0 && <div className="text-sm text-equine-inkMuted mt-2" data-testid="horse-moves-none">No barn found by that name. A barn has to be on EquineSync to receive a horse.</div>}
             {barns && barns.map((b) => (
-              <label key={b.id} className="flex items-center gap-2.5 py-2 text-[15px] text-equine-ivory" data-testid={`horse-moves-barn-${b.id}`}>
+              <label key={b.id} className="flex items-center gap-2.5 py-2 text-[15px] text-equine-ink" data-testid={`horse-moves-barn-${b.id}`}>
                 <input disabled={editor.busy || editor.pending || editor.locked} type="radio" name="destination" checked={barn?.id === b.id} onChange={() => setBarn(b)} /> {b.name}
               </label>
             ))}
@@ -186,7 +186,7 @@ export default function HorseMoves() {
       </Card>
 
       <Card className="mt-6" data-testid="horse-moves-list">
-        <h3 className="font-display text-2xl text-equine-ivory">Moves</h3>
+        <h3 className="font-display text-2xl text-equine-ink">Moves</h3>
         {rest.length === 0 && <div className="text-sm text-equine-inkMuted mt-3" data-testid="horse-moves-empty">No moves yet.</div>}
         {rest.map((m) => <MoveRow key={m.id} move={m} onSaved={load} minor={minor} />)}
       </Card>

@@ -485,7 +485,7 @@ function MobileWorkspace() {
 }
 
 const Metric = ({ label, value, caption, icon: Icon }) => (
-  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-4">
     <div className="flex items-start justify-between gap-3">
       <div>
         <div className="label-eyebrow-muted mb-2">{label}</div>
@@ -516,7 +516,7 @@ const QueueRow = ({ row, local, onSync, onArchive }) => {
 };
 
 const SoftEmpty = ({ icon: Icon, text }) => (
-  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-sm text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-equine-surface/45 py-8 text-center text-sm text-equine-inkMuted">
     <Icon className="w-6 h-6 mx-auto mb-2 text-equine-lilac" />
     {text}
   </div>

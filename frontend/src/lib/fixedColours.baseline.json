@@ -1,15 +1,9 @@
 {
- "App.js": {
-  "name": 1
- },
  "components/AccountShell.jsx": {
   "name": 6
  },
  "components/BarnSwitcher.jsx": {
   "white": 1
- },
- "components/DelegationCard.jsx": {
-  "name": 5
  },
  "components/ExpenseArchiveSheet.jsx": {
   "name": 1
@@ -34,10 +28,6 @@
  "components/Logo.jsx": {
   "hex": 9
  },
- "components/LookFirstChoice.jsx": {
-  "white": 1,
-  "name": 1
- },
  "components/MfaCard.jsx": {
   "white": 1
  },
@@ -46,12 +36,6 @@
  },
  "components/OwnerDigestCard.jsx": {
   "white": 1
- },
- "components/OwnerProviderServices.jsx": {
-  "name": 12
- },
- "components/OwnerProviderVisitsPanel.jsx": {
-  "name": 7
  },
  "components/Primitives.jsx": {
   "name": 1
@@ -65,9 +49,6 @@
  "components/RiderBirthdatePrompt.jsx": {
   "white": 1,
   "name": 1
- },
- "components/dashboard/AssignedToYouCard.jsx": {
-  "name": 2
  },
  "components/landing/DeviceFrame.jsx": {
   "white": 5,
@@ -102,9 +83,6 @@
  "pages/Enrollment.jsx": {
   "name": 7
  },
- "pages/HorseMoves.jsx": {
-  "name": 6
- },
  "pages/HorseProfile.jsx": {
   "name": 13
  },
@@ -123,17 +101,13 @@
   "name": 17
  },
  "pages/MobileReadiness.jsx": {
-  "white": 9
- },
- "pages/MyLessons.jsx": {
-  "white": 1
+  "white": 7
  },
  "pages/OurStory.jsx": {
   "name": 6
  },
  "pages/OwnerCareLedger.jsx": {
-  "white": 1,
-  "name": 78
+  "white": 1
  },
  "pages/OwnerPortal.jsx": {
   "name": 1
