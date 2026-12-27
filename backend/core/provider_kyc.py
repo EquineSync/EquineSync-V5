@@ -282,7 +282,7 @@ def eligibility_view(user_row: Optional[Dict[str, Any]], *, now: Optional[dateti
     else:
         status = effective_status(elig, now) if elig else ONBOARDING
     hold = elig.get("admin_hold") if status == ADMIN_HOLD else None
-    return {
+    view = {
         "status": status,
         "stripe_status": elig.get("stripe_status") or (NOT_STARTED if status == NOT_STARTED else status),
         "reasons": list(elig.get("reasons") or []),
@@ -299,6 +299,14 @@ def eligibility_view(user_row: Optional[Dict[str, Any]], *, now: Optional[dateti
                        if hold else None),
         "stripe_snapshot_at": elig.get("stripe_snapshot_at"),
     }
+    # FF-33-R004 PR 2 (Q9 on #1670; FINANCE_FEATURES=payee_continuity): the status in words, for the Payouts panel.
+    # Off, the read is as before, with no ``words``.
+    from core import finance_features, payee_status_words
+    if finance_features.enabled(finance_features.PAYEE_CONTINUITY):
+        words = payee_status_words.words_for(view, disabled_reason=elig.get("disabled_reason"))
+        if words is not None:
+            view["words"] = words
+    return view
 
 
 def onboarding_link_type(user_row: Optional[Dict[str, Any]]) -> str:
