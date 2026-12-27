@@ -4,11 +4,12 @@ import { api } from "./api";
 // active guardian link at this barn accepts a billing responsibility or a trainer agreement (accepting here settles
 // only this barn's links), with the start date of what they accept, written as each screen already writes its dates.
 // The words cover that one bill, and a parent/guardian who pays nothing here (rider_billing.guardian_stops). Both
-// request models require a start date; without one, the first sentence ends without it.
+// request models require a start date. Without one there is no line (8113345820): an undated sentence has no approved
+// words, so this gives null and the screens render no note. Accepting never waits on it.
 export function guardianAccessNoticeFor(startDate) {
   const base = "If you accept, you affirm financial independence from your parent/guardian, and you will be responsible for paying this yourself";
   const oversight = "A parent/guardian who pays nothing for you here will no longer oversee your account at this barn.";
-  return startDate ? `${base} as of ${startDate}. ${oversight}` : `${base}. ${oversight}`;
+  return startDate ? `${base} as of ${startDate}. ${oversight}` : null;
 }
 
 // The server says when the line is true of today's code (the switch is on, and this login is such a rider).

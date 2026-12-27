@@ -298,12 +298,13 @@ function Workspace({ user, barnId }) {
           const canReviewAgain = attempt?.reviewAfterReload && attempt.revision === row.revision
             && attempt.comparisonVersion === row.current_version;
           const reviewing = withdrawal?.agreementId === row.id && withdrawal.version === v.version;
+          const notice = guardianNotice ? guardianAccessNoticeFor(v.effective_from) : null;
           return <div key={v.version} className="border-t mt-3 pt-3">
             <p>Version {v.version}: {v.status} · {v.beneficiary_name}</p>
             {row.current_version === v.version && <p>The proposal follows version {v.version}.</p>}
             <AgreementTerms v={v} ratesOn={data.group_lesson_rates === true} />
             {v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <>
-              {guardianNotice && <p className="text-sm" role="note">{guardianAccessNoticeFor(v.effective_from)}</p>}
+              {notice && <p className="text-sm" role="note">{notice}</p>}
               <label><input type="checkbox" checked={Boolean(checks[key])} onChange={(e) => setChecks((s) => ({ ...s, [key]: e.target.checked }))} /> I reviewed this exact version and am ready to respond.</label>
               <div className="flex gap-2 mt-2">
                 <button disabled={busy || !checks[key] || !v.pricing_disclosure?.hash} onClick={() => respond(row, v, true)} className="btn-primary">Accept responsibility</button>

@@ -14,6 +14,7 @@ import BillingAgeConfirmation, { validBillingAgeEligibility } from "../component
 import { guardianAccessNoticeFor, readGuardianAccessNotice } from "../lib/guardianAccessNotice";
 
 function ResponsibilityReview({ row, onAccepted, guardianNotice }) {
+  const notice = guardianNotice ? guardianAccessNoticeFor(row.effective_from) : null;
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -37,7 +38,7 @@ function ResponsibilityReview({ row, onAccepted, guardianNotice }) {
     <p>Agreement: {row.source_reference} · Version {row.source_version}</p>
     <p className="whitespace-pre-wrap my-3">{row.reviewed_terms}</p>
     <p className="text-sm">Accepting records your responsibility for these services. It does not make a payment or give access to another person&apos;s bills.</p>
-    {guardianNotice && <p className="text-sm mt-2" role="note">{guardianAccessNoticeFor(row.effective_from)}</p>}
+    {notice && <p className="text-sm mt-2" role="note">{notice}</p>}
     <label className="block my-3"><input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} disabled={busy} /> I have reviewed and accept this financial responsibility.</label>
     <button className="btn-primary" disabled={!checked || busy || scope.locked} onClick={accept}>{busy ? "Confirming…" : "Accept Responsibility"}</button>
     {error && <p role="alert" className="mt-3">{error}</p>}
