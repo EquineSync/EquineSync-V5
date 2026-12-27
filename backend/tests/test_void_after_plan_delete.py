@@ -105,7 +105,7 @@ def _sweep(monkeypatch, db, now):
     """The tasks the missed-care sweep would record as missed at `now`. Its claim is watched and writes nothing."""
     claimed = []
 
-    async def claim(_db, task, _tenant, _stamp):
+    async def claim(_db, task, _tenant, _stamp, _cutoff):
         claimed.append(task["id"])
         return None
 
