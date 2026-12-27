@@ -70,7 +70,11 @@ def test_a_feeding_before_the_change_or_already_open_stays_as_it_is():
 
 
 def counted(out):
-    return {row["_id"]: (when, left) for row, when, left in out["counted"]}
+    return {row["_id"]: when for row, when in out["counted"]}
+
+
+def held(out):
+    return {row["_id"]: (recorded, noted) for row, recorded, noted in out["held"]}
 
 
 def test_a_feeding_left_as_it_is_at_one_of_the_new_times_is_named_with_that_time():
@@ -80,36 +84,51 @@ def test_a_feeding_left_as_it_is_at_one_of_the_new_times_is_named_with_that_time
     out = plan([task(24, 16), opened, noted, task(27, 15, status="completed"), task(29, 13)],
                [at(25, 13), at(26, 14), at(27, 13), at(28, 13), at(29, 13)])
     assert ids(out["keep"]) == ["t-24-16", "t-25-13", "t-27-15", "t-28-13"] and ids(out["update"]) == ["t-29-13"]
-    assert counted(out) == {"t-25-13": (at(25, 13), False), "t-28-13": (at(26, 14), True)}   # True: for the note alone
+    assert counted(out) == {"t-25-13": at(25, 13), "t-28-13": at(26, 14)}
 
 
 def test_a_moved_feeding_with_a_note_is_named_where_it_stands():
     """The new version has the time it was planned for, so this is where that feeding is now."""
     moved = {**task(26, 16), "_id": "t-26-13", "notes": "Soak it"}
-    assert counted(plan([moved], [at(26, 13), at(27, 13)])) == {"t-26-13": (at(26, 16), True)}
-    withdrawn = {k: v for k, v in moved.items() if k != "notes"}
-    assert counted(plan([withdrawn], [at(26, 13)], recorded=["t-26-13"])) == {"t-26-13": (at(26, 16), True)}
-    # One a record keeps is named too, but it is that record that keeps it, not what staff wrote on it.
-    assert counted(plan([withdrawn], [at(26, 13)], live=["t-26-13"])) == {"t-26-13": (at(26, 16), False)}
-    assert counted(plan([moved], [at(26, 13)], live=["t-26-13"])) == {"t-26-13": (at(26, 16), True)}
+    assert counted(plan([moved], [at(26, 13), at(27, 13)])) == {"t-26-13": at(26, 16)}
+    plain = {k: v for k, v in moved.items() if k != "notes"}
+    assert counted(plan([plain], [at(26, 13)], recorded=["t-26-13"])) == {"t-26-13": at(26, 16)}
+    assert counted(plan([plain], [at(26, 13)], live=["t-26-13"])) == {"t-26-13": at(26, 16)}
     assert counted(plan([moved], [at(26, 14), at(27, 13)])) == {}   # its time is gone: it is taken off
     assert counted(plan([moved], [at(26, 13), at(27, 13)], until=at(26, 15))) == {}   # moved past the last day
 
 
-def test_one_stood_down_for_a_day_already_given_is_named_as_if_it_were_work():
-    given = task(26, 12, status="completed", cancel_reason=change.CANCEL_REASON)
+def test_each_feeding_a_record_keeps_as_it_is_is_named():
+    """Whatever the change would have made of it: once that record is withdrawn, it is asked what that is."""
+    given = task(26, 12, status="completed", cancel_reason=change.CANCEL_REASON)   # off the plan
     down = task(26, 13, status="cancelled", cancel_reason=change.FED_REASON)
+    for new in ([at(26, 13)], [at(26, 14)], []):
+        assert held(plan([given, down], new, given=["t-26-12"])) == {"t-26-12": (True, False), "t-26-13": (False, False)}
+    # One of its own keeps it, the status said yet or not. One withdrawn since, or taken off, or not given, doesn't.
+    assert held(plan([task(26, 13)], [at(26, 13)], live=["t-26-13"])) == {"t-26-13": (True, False)}
+    for status in ("completed", "skipped", "in_progress"):
+        assert held(plan([task(26, 13, status=status)], [])) == {"t-26-13": (True, False)}
+    assert held(plan([task(26, 13)], [], recorded=["t-26-13"])) == {}
+    for reason in (change.CANCEL_REASON, change.END_REASON):
+        assert held(plan([task(26, 13, status="cancelled", cancel_reason=reason)], [at(26, 13)])) == {}
+        assert held(plan([task(26, 13, status="skipped", cancel_reason=reason)], [], live=["t-26-13"])) == {}
+    assert held(plan([task(26, 13, status="cancelled", cancel_reason=None)], [])) == {}   # the barn cancelled it
 
-    def named(row, new, *more):
-        return counted(plan([given, row, *more], new, given=["t-26-12"]))
-    assert named(down, [at(26, 13)]) == {"t-26-13": (at(26, 13), False)}
-    assert named({**down, "notes": "Soak it"}, [at(26, 13)]) == {"t-26-13": (at(26, 13), False)}   # it would get its hay
-    moved = {**down, "scheduled_at": at(26, 16)}
-    assert named(moved, [at(26, 13)]) == {"t-26-13": (at(26, 16), False)}
-    assert named({**moved, "notes": "Soak it"}, [at(26, 13)]) == {"t-26-13": (at(26, 16), True)}
-    assert named(down, [at(26, 14)]) == {}   # it would have been taken off
-    assert named({**down, "cancel_reason": change.CANCEL_REASON}, [at(26, 13)]) == {}
-    assert named(down, [at(26, 13)], {**task(26, 13), "_id": "t-28-13"}) == {}   # another stands for that time
+
+def test_what_staff_did_on_a_feeding_a_record_keeps_is_named_with_it():
+    down = task(26, 13, status="cancelled", cancel_reason=change.FED_REASON)
+    assert held(plan([{**down, "notes": "Soak it"}], [])) == {"t-26-13": (False, True)}
+    assert held(plan([{**down, "community_review_state": "pending"}], [])) == {"t-26-13": (False, True)}
+    # A record withdrawn before this change counts as something done on it. The one that keeps it now is not.
+    assert held(plan([down], [], recorded=["t-26-13"])) == {"t-26-13": (False, True)}
+    assert held(plan([task(26, 13)], [], live=["t-26-13"])) == {"t-26-13": (True, False)}
+    assert held(plan([{**task(26, 13), "notes": "Soak it"}], [], live=["t-26-13"])) == {"t-26-13": (True, True)}
+
+
+def test_feedings_are_named_from_the_start_of_the_first_day_on():
+    """The day a change starts on is asked as a whole: an earlier feeding of it can be what fed the horse."""
+    rows = [task(day, hour, status="completed") for day, hour in ((25, 5), (25, 6), (25, 14), (26, 13))]
+    assert sorted(held(plan(rows, [], start=at(25, 18)))) == ["t-25-14", "t-25-6", "t-26-13"]   # midnight is at 6:00
 
 
 @pytest.mark.parametrize("extra,live", [
