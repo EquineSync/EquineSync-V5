@@ -56,7 +56,7 @@ test.each([
   mockUser = user ? { id: "u1", barn_id: "barn-a", ...user } : null;
   setup(<AiWorkflowPanel guidedMigration />);
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/inbox/gmail/capabilities"));
-  expect(screen.getByRole("heading", { name: "Migrate your existing records with AI" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Migrate Your Existing Records With AI" })).toBeInTheDocument();
   expect(screen.queryByTestId("migration-manual-import")).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Open Bulk Import" })).not.toBeInTheDocument();
   expect(screen.queryByText(/Bulk Import loads a CSV/)).not.toBeInTheDocument();
@@ -65,7 +65,7 @@ test.each([
 test("the plain workflows panel on the AI Assistant page carries no link to Bulk Import", async () => {
   mockUser = { id: "u1", role: "barn_owner", barn_id: "barn-a" };
   setup(<AiWorkflowPanel />);
-  expect(screen.getByRole("heading", { name: "Review several sources together" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Review Several Sources Together" })).toBeInTheDocument();
   expect(screen.queryByTestId("migration-manual-import")).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Open Bulk Import" })).not.toBeInTheDocument();
   expect(api.get).not.toHaveBeenCalled();
@@ -95,5 +95,5 @@ test("the supplied-file guidance stays as it was: the manual link adds to it and
     "Upload PNG, JPEG, WebP, PDF or CSV, or paste text. Export spreadsheets as CSV; native Excel, Numbers and OpenDocument files are not supported here.");
   expect(screen.getByText(/^Start with the records you have/)).toBeInTheDocument();
   expect(screen.getByText(/^Inbox search is unavailable here/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Open private workflows" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Open Private Workflows" })).toBeInTheDocument();
 });

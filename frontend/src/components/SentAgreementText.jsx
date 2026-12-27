@@ -141,7 +141,7 @@ export default function SentAgreementText({ doc }) {
       </button>
       <div id={regionId} role="region" hidden={!open}
         aria-label={`The agreement you were sent: ${doc.display_name || "Agreement"}`}
-        className="mt-3 rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-3">
+        className="mt-3 rounded-lg border border-equine-hairline bg-equine-surface/70 p-3 space-y-3">
         {loading && <div className="text-sm text-equine-inkMuted">Loading the agreement…</div>}
         {error && <div role="alert" className="text-sm text-equine-clay">{error}</div>}
         {copy && (
@@ -161,7 +161,7 @@ export default function SentAgreementText({ doc }) {
               </div>
             )}
             <div tabIndex={0} aria-label="Agreement text"
-              className="whitespace-pre-wrap break-words max-h-96 overflow-y-auto rounded-md border border-equine-hairline bg-white p-3 text-[15px] leading-relaxed text-equine-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
+              className="whitespace-pre-wrap break-words max-h-96 overflow-y-auto rounded-md border border-equine-hairline bg-equine-surface p-3 text-[15px] leading-relaxed text-equine-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
               {copy.text}
             </div>
             <div className="text-sm text-equine-inkMuted">
