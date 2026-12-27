@@ -74,7 +74,7 @@ export function FamilySettings({ family, choice, onChange, disabled, onPreview, 
     set({ columns: { ...choice.columns, [source.key]: (source.permitted_columns || []).filter((c) => next.includes(c)) } });
   };
   return <details className="mt-3 rounded-lg border border-equine-hairline p-3">
-    <summary className="cursor-pointer text-sm font-semibold text-equine-ink">Report settings</summary>
+    <summary className="cursor-pointer text-sm font-semibold text-equine-ink">Report Settings</summary>
     <fieldset className="mt-2" disabled={disabled}>
       <legend className="text-sm text-equine-ink">View</legend>
       {VIEWS.map(([value, label]) => <label key={value} className="mr-4 text-sm">

@@ -464,7 +464,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
           )}
           {past.length > 0 && (
             <details className="mt-3">
-              <summary className={`text-sm ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
+              <summary className={`text-sm ${muted} cursor-pointer`}>Ended Access ({past.length})</summary>
               <ul className="space-y-2 mt-2">{past.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: false })}</React.Fragment>)}</ul>
             </details>
           )}

@@ -211,11 +211,11 @@ export default function AmendmentDecision({ doc, onDecided, onOutcome }) {
                 <p className="text-sm text-equine-ink">These texts are too long, or differ in more than 400 lines, to compare line by line here. Read both in full below.</p>
               )}
               <details>
-                <summary className="cursor-pointer text-sm text-equine-ink min-h-11">{change.by_guardian ? "The text signed" : "The text you signed"} (version {change.before?.version})</summary>
+                <summary className="cursor-pointer text-sm text-equine-ink min-h-11">{change.by_guardian ? "The Text Signed" : "The Text You Signed"} (Version {change.before?.version})</summary>
                 <pre className="whitespace-pre-wrap text-sm text-equine-ink">{change.before?.text}</pre>
               </details>
               <details>
-                <summary className="cursor-pointer text-sm text-equine-ink min-h-11">The proposed text (version {change.after?.version})</summary>
+                <summary className="cursor-pointer text-sm text-equine-ink min-h-11">The Proposed Text (Version {change.after?.version})</summary>
                 <pre className="whitespace-pre-wrap text-sm text-equine-ink">{change.after?.text}</pre>
               </details>
               {change.approvable !== false && <p className="text-sm text-equine-ink">

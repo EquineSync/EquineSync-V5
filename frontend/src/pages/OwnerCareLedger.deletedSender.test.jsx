@@ -67,5 +67,5 @@ test("a lessee's request relayed to the owner shows as withdrawn and from a dele
   expect(within(cleared).getByText(/^Withdrawn /)).toBeInTheDocument();
   expect(within(cleared).queryByRole("button")).not.toBeInTheDocument();
   expect(within(own).queryByTestId("care-request-sender-deleted-cor_1")).not.toBeInTheDocument();
-  expect(within(own).getByRole("button", { name: "Withdraw request" })).toBeInTheDocument();
+  expect(within(own).getByRole("button", { name: "Withdraw Request" })).toBeInTheDocument();
 });

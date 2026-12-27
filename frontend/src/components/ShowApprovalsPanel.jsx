@@ -207,7 +207,7 @@ export default function ShowApprovalsPanel({ horseId, className = "" }) {
       {open.length > 0 && <ul className="space-y-2" data-testid="show-approvals-open">{open.map(row)}</ul>}
       {closed.length > 0 && (
         <details className="mt-3 text-sm">
-          <summary>Earlier requests ({closed.length})</summary>
+          <summary>Earlier Requests ({closed.length})</summary>
           <ul className="space-y-2 mt-2" data-testid="show-approvals-closed">{closed.map(row)}</ul>
         </details>
       )}

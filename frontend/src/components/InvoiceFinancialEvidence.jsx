@@ -16,7 +16,7 @@ function Proof({ evidence }) {
     {evidence.record?.status && <p>Invoice state at action: {readable(evidence.record.status)}{evidence.record.invoice_number ? ` · ${evidence.record.invoice_number}` : ""}</p>}
     <p>Source time: {time(evidence.times?.source_at)} · Effective or receipt date: {time(evidence.times?.effective_at)} · Recorded: {time(evidence.times?.recorded_at)}</p>
     {!!evidence.missing?.length && <p>Some attribution or reviewed-source details were not recorded.</p>}
-    <details><summary>Attribution and source references</summary><dl>
+    <details><summary>Attribution and Source References</summary><dl>
       <dt>Actor reference</dt><dd>{evidence.actor?.id || "Not recorded"}</dd>
       <dt>Facility / payer references</dt><dd>{evidence.authority?.barn_id || "Not recorded"} / {evidence.authority?.owner_id || "Not recorded"}</dd>
       <dt>Operation reference</dt><dd>{evidence.operation_id || "Not recorded"}</dd>
@@ -82,10 +82,10 @@ export default function InvoiceFinancialEvidence({ invoiceId, contextKey, captur
         <p>Verification: {readable(row.first_delivery?.authenticity)} · Provider-created: {time(row.first_delivery?.source_created)} · First received: {time(row.first_delivery?.received_at)}</p>
         {row.historical_integrity_unavailable && <p>Original provider integrity evidence was not recorded.</p>}
         {row.last_delivery_matches_first === false && <p>Latest delivery content differs from the original recorded content.</p>}
-        <details><summary>Event and integrity references</summary><p>{row.id} · {row.object_id}</p><p>{row.first_delivery?.raw_sha256 || "Original digest not recorded"}</p></details>
+        <details><summary>Event and Integrity References</summary><p>{row.id} · {row.object_id}</p><p>{row.first_delivery?.raw_sha256 || "Original digest not recorded"}</p></details>
       </li>)}</ul>
       <h5>Recorded Action History</h5><ul>{data.audit_events.map((row, i) => <li key={row.id || i}>{readable(row.action)} · {readable(row.outcome)} · {readable(row.actor_role)} · {time(row.ts)}</li>)}</ul>
-      <details><summary>Registered review references</summary><ul>{data.registered_commands.map((row, i) => <li key={row.request_id || i}>{readable(row.action)} · {readable(row.state)} · Role at action: {readable(row.actor?.role)}<p>Request: {row.request_id} · Reviewed base: {row.base_version || "Not recorded"}</p></li>)}</ul></details>
+      <details><summary>Registered Review References</summary><ul>{data.registered_commands.map((row, i) => <li key={row.request_id || i}>{readable(row.action)} · {readable(row.state)} · Role at action: {readable(row.actor?.role)}<p>Request: {row.request_id} · Reviewed base: {row.base_version || "Not recorded"}</p></li>)}</ul></details>
     </>}
   </section>;
 }

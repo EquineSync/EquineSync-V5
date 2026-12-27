@@ -319,6 +319,6 @@ test("a report shows the words it was made against where the server sends them, 
   // The trainer is told what the family still sees of an archived item.
   expect(screen.getByText("The family's list doesn't show these items. Their earlier reports still show the words they were made against.")).toBeInTheDocument();
   // The words come before the photo control they give context to.
-  const control = within(screen.getByTestId("practice-report-reworded")).getByText("Private attachment");
+  const control = within(screen.getByTestId("practice-report-reworded")).getByText("Private Attachment");
   expect(note("reworded").compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

@@ -187,7 +187,7 @@ function Item({ media, item, reports, busy, change, reload, setNotice, requestCo
       Drafted with AI and confirmed.{item.ai_sources?.length ? ` From: ${item.ai_sources.map((source) => source.label).join("; ")}` : ""}
     </p>}
     {item.earlier_versions?.length > 0 && <details className="text-sm mt-1">
-      <summary>Earlier wording</summary>
+      <summary>Earlier Wording</summary>
       <ul className="list-disc pl-5">{item.earlier_versions.map((old) => <li key={old.text_version}>{old.text}</li>)}</ul>
     </details>}
     {reports.length > 0 && <ul className="mt-2">{reports.map((report) => <Report media={media} key={report.id} report={report} reload={reload} setNotice={setNotice} requestConfig={requestConfig}

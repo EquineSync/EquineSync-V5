@@ -338,7 +338,7 @@ export const ROLES = {
             title: "Your horse's record",
             points: [
               "Health information and documents for each horse", // /my-horses/health
-              "Questions and care requests to the barn", // /my-horses/requests ("Ask the barn")
+              "Questions and care requests to the barn", // /my-horses/requests ("Ask the Barn")
               "Moving a horse, or transferring one to a new owner", // /horse-moves, /horse-transfers
             ],
           },

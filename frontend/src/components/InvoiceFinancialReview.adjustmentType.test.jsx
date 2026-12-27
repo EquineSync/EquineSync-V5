@@ -144,7 +144,7 @@ test("a ledger-less invoice saves its historical reconciliation with its own con
   await userEvent.type(form().getByLabelText("Reason"), "Reconcile the paid legacy invoice");
   expect(await screen.findByRole("alert")).toHaveTextContent("needs explicit source reconciliation");
   expect(confirm()).toBeDisabled();  // a single adjustment still needs its preview
-  await userEvent.click(screen.getByText("Reconcile historical allocations"));
+  await userEvent.click(screen.getByText("Reconcile Historical Allocations"));
   await userEvent.click(screen.getByRole("button", { name: "Add to Historical Allocations" }));
   const legacy = screen.getByLabelText("I reviewed these historical allocations and their exact supporting records.");
   await userEvent.click(legacy);

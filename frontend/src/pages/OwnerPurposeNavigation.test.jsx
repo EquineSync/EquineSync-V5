@@ -164,7 +164,7 @@ test('requests returned empty is qualified recent content and still uses the exi
   api.get.mockResolvedValue({data:{...data(),recent_owner_requests:[]}});render(detail('requests'));
   expect(await screen.findByText(/No recent care requests were returned/)).toBeInTheDocument();
   expect(screen.getByText(/up to 10 recent/)).toBeInTheDocument();
-  expect(screen.getByTestId('owner-request-ask-button')).toHaveTextContent('Ask the barn');
+  expect(screen.getByTestId('owner-request-ask-button')).toHaveTextContent('Ask the Barn');
   expect(api.post).not.toHaveBeenCalled();
 });
 test.each([['parent','parent'],['horse_owner','horse_owner']])('the heading doesn\'t call the horse theirs for %s',async(_,role)=>{

@@ -32,7 +32,7 @@ function RecordedMoves({ history }) {
     /(?:Z|[+-]\d{2}:\d{2})$/i.test(move.at) && Number.isFinite(Date.parse(move.at)));
   return <div className="mt-2 text-sm text-equine-inkMuted">
     {moves.length === 0 ? <p>No dated turnout start or finish recorded.</p> :
-      <details><summary>Recorded turnout moves ({moves.length})</summary>
+      <details><summary>Recorded Turnout Moves ({moves.length})</summary>
         <ul>{moves.map((move, i) => <li key={i}>
           {move.to === "active" ? "Turnout started" : "Turnout finished"} · {typeof move.pasture === "string" && move.pasture.trim() ? move.pasture : "Pasture unrecorded"} · {typeof move.by_name === "string" && move.by_name.trim() ? move.by_name : "Recorder unrecorded"} · <time dateTime={move.at}>{new Date(move.at).toLocaleString()}</time>
         </li>)}</ul>

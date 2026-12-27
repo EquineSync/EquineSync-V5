@@ -64,7 +64,7 @@ test('an unresolved existing request survives purpose navigation and checks its 
  fireEvent.click(screen.getByTestId('owner-request-submit'));await screen.findAllByText(/request outcome needs confirmation/i);
  const original=api.post.mock.calls[0][1].request_id;
  await leaveAndReturn();
- expect(screen.getByTestId('owner-request-submit')).toHaveTextContent('Check saved request');
+ expect(screen.getByTestId('owner-request-submit')).toHaveTextContent('Check Saved Request');
  api.get.mockResolvedValueOnce({data:{state:'unknown'}});
  fireEvent.click(screen.getByTestId('owner-request-submit'));
  await waitFor(()=>expect(api.get).toHaveBeenCalledWith(`/horse-ledger/horse/owner-service-requests/create-receipts/${encodeURIComponent(original)}`,expect.objectContaining({_expectedUser:'owner',_expectedBarn:'barn'})));
