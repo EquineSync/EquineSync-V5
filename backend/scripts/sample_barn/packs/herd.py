@@ -140,7 +140,8 @@ def own_templates(feed) -> Dict[str, Dict[str, Any]]:
     """The feed templates of a horse whose feed the cast gives, one per
     meal: the hay, what that meal is, and the supplements, each where the
     feed template has a text field for it. No weight is sent: the file
-    gives none, and the app then reads the text out as written."""
+    gives none, so the app reads each feed out by name with its amount
+    not set (FF-05-R002-A)."""
     supplements = ", ".join(feed.supplements)
     return {meal: {"meal": meal, "hay_type": feed.hay, "grain_type": getattr(feed, meal),
                    **({"supplements": supplements} if supplements else {})} for meal in MEALS}

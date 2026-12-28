@@ -4,7 +4,8 @@ evidence/certificate/hash, not a local button or generic callback". Lead FQ-1 an
 
 On only with both COMMS_FEATURES=docusign_signed_copies and signature_webhook_gate. The check runs from the gated
 webhook path, so either switch alone changes nothing. In F1b, lease start and guardian consent wait for it, and the
-signers and the people the founder named (SC-2) can open the copy.
+signers and the people the founder named (SC-2) can open the copy. An agreement's approved change waits for it too,
+and an agreement is amended only once its own copy is verified.
 
 ``signed_copy`` on a document request:
 - pending: to be checked at ``next_at``. A completed event marks it, then a check runs; the hourly retry takes the rest.
@@ -87,6 +88,30 @@ def _whole_check() -> float:
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     return (comms_features.enabled(FEATURE, env)
             and comms_features.enabled(comms_features.SIGNATURE_WEBHOOK_GATE, env))
+
+
+async def rests_on_verified_copy(db, request_doc: Dict[str, Any]) -> bool:
+    """FF-30-R006: with the switch on, what rests on a signed agreement waits for a verified signed copy: a lease's start
+    (core/lease_agreements), and a change to an agreement (core/agreement_amendments), by this one rule. The copy is the
+    request's own, or for a minor's agreement the counted guardian copy's. A minor's request is never sent itself
+    (resolve_signers refuses it: minor_goes_to_guardians), so its counted guardian copy is the only one it rests on.
+    Off, always true."""
+    return not enabled() or await copy_state(db, request_doc) == VERIFIED
+
+
+async def copy_state(db, request_doc: Dict[str, Any]) -> Optional[str]:
+    """Where the signed copy a request rests on stands (see rests_on_verified_copy): None when none is recorded yet."""
+    own = (request_doc.get(FIELD) or {}).get("state")
+    if own == VERIFIED:
+        return own
+    from core import guardian_envelopes
+    row_id = (request_doc.get(guardian_envelopes.CONSENT_FIELD) or {}).get("row_id")
+    if not row_id:
+        return own
+    counted = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+        {"id": row_id, "barn_id": request_doc.get("barn_id"), guardian_envelopes.PARENT_FIELD: request_doc.get("id")},
+        {"_id": 0, FIELD: 1})
+    return ((counted or {}).get(FIELD) or {}).get("state")
 
 
 def key_for(kind: str, barn_id: str, request_id: str, sha256: str) -> str:
@@ -870,6 +895,7 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
     if len(rows) < limit:
         follow_ups = requests_.find({
             "_id": {"$nin": [r["_id"] for r in rows]}, f"{FIELD}.state": {"$in": list(FINAL)},
+            "local_status": {"$ne": "voided"},   # nothing waits on an adult's change staff ended (agreement_amendments)
             f"{FIELD}.{FOLLOWED_UP}": {"$exists": False},
             "$or": [{f"{FIELD}.follow_up_next_at": {"$exists": False}}, {f"{FIELD}.follow_up_next_at": {"$lte": at.isoformat()}}],
         })
