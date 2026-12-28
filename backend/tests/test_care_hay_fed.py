@@ -556,13 +556,20 @@ class Morning:
             elif collection == "task_events" and rows[-1]["event_type"] == change.EVENT_TYPE:
                 self.db[collection].insert_one(rows[-1])
 
+    def _goes_on(self):
+        """A second after whatever came last: each record and withdrawal has its own moment, and the day is put right then."""
+        now = self.now = max(self.now, task_engine.now_utc()) + timedelta(seconds=1)
+        task_engine.now_utc = lambda: now   # the ``morning`` fixture puts the real one back
+
     def record(self, client, task_id, outcome="done", key="from-the-stall", expect=200):
+        self._goes_on()
         made = client.post(f"/api/tasks/{task_id}/complete", headers=self.headers, json={
             "client_completion_id": key, "outcome": outcome, "notes": "Recorded at the stall"})
         assert made.status_code == expect, made.text[:300]
         return made.json()
 
     def withdraw(self, client, task_id, expect=200, **more):
+        self._goes_on()
         gone = client.post(f"/api/tasks/{task_id}/void", headers=self.headers, json={"reason": "wrong horse", **more})
         assert gone.status_code == expect, gone.text[:300]
         return gone.json()
@@ -3109,7 +3116,7 @@ def test_a_second_mistake_withdrawn_asks_every_change_again(client, morning, out
 def _play(client, morning, monkeypatch, acts, mistaken):
     """What today has once ``acts`` are done, still to give or given: [(time, hay, status)]. A feeding goes by the time it
     was planned for: "8:00", or "8:00/27" for another day's. The ``mistake`` and its being ``undone`` are left out unless
-    ``mistaken``. Every act is a second after the one before it, and the first after a change is a minute after that."""
+    ``mistaken``. Every act has its own moment, and the first after a change is a minute after that."""
     clock, ids, records, last = ZoneInfo(ZONE), {}, {}, morning.now
 
     def at(when):
@@ -3127,7 +3134,7 @@ def _play(client, morning, monkeypatch, acts, mistaken):
                 ids[name(task["scheduled_at"])] = task["id"]
         if act in {"mistake", "undone"} and not mistaken:
             continue
-        morning.now = last + timedelta(minutes=1, seconds=n)
+        morning.now = last + timedelta(minutes=1, seconds=2 * n)
         monkeypatch.setattr(task_engine, "now_utc", lambda at=morning.now: at)
         if act == "change":
             minutes, time, hay, opens, *first_day = said
@@ -3141,6 +3148,8 @@ def _play(client, morning, monkeypatch, acts, mistaken):
             _moved(morning, ids[said[0]], at(said[1]))
         elif act in {"record", "mistake"}:
             records[said[0]] = morning.record(client, ids[said[0]], said[1], key=f"record-{n}")["completion"]["id"]
+        elif act == "written":
+            morning.db.tasks.update_one({"id": ids[said[0]]}, {"$set": said[1]})
         elif act == "double":   # a second person's record, while the first one stands
             assert morning.record(client, ids[said[0]], said[1], key=f"record-{n}")["completion"]["id"] == records[said[0]]
         elif act == "correct":
@@ -3162,6 +3171,30 @@ ORDERS = {
         ("move", "8:00/28", "9:15"), ("record", "8:00", "refused"), ("mistake", "8:00/28", "refused"),
         ("change", 3, "08:00", "Brome", 120), ("change", 13, "09:00", "Clover", 0), ("withdraw", "8:00"),
         ("move", "8:00", "13:00/29"), ("change", 16, "09:00", "Orchard", 0, 27), ("undone", "8:00/28")], []),
+    # What staff wrote on one after three changes is nothing that any of them found, also on one that they never kept.
+    "a_note_since_three_changes": ([
+        ("mistake", "8:00", "refused"), ("change", 5, "07:00", "Brome", 0), ("change", 8, "08:00", "Clover", 120),
+        ("move", "8:00/27", "9:30"), ("change", 12, "08:00", "Orchard", 0), ("written", "8:00/27", {"notes": "Soak it"}),
+        ("undone", "8:00")], [("8:00", "Clover", "scheduled"), ("9:30", "Orchard", "scheduled")]),
+    "a_report_since_three_changes": ([
+        ("mistake", "8:00", "refused"), ("change", 5, "07:00", "Brome", 0), ("change", 8, "08:00", "Clover", 120),
+        ("move", "8:00/27", "9:30"), ("change", 12, "08:00", "Orchard", 0),
+        ("written", "8:00/27", {"community_review_state": "pending"}), ("undone", "8:00")],
+        [("8:00", "Clover", "scheduled"), ("9:30", "Orchard", "scheduled")]),
+    # Tomorrow's, which the change brought back there, and which a person has brought here since, is not the day's last.
+    "one_with_a_day_of_its_own_is_not_the_last_of_this_one": ([
+        ("record", "7:00", "done"), ("mistake", "8:00", "done"), ("change", 25, "07:00", "Brome", 0), ("withdraw", "7:00"),
+        ("move", "7:00/27", "9:30"), ("undone", "8:00")],
+        [("8:00", "Brome", "scheduled"), ("9:30", "Brome", "scheduled")]),
+    # Nor is one that is off the plan for good, though a person has moved it here.
+    "nor_is_one_off_the_plan_brought_here_since": ([
+        ("record", "8:00/27", "refused"), ("record", "7:00", "done"), ("mistake", "8:00", "refused"),
+        ("change", 25, "07:00", "Brome", 240), ("withdraw", "7:00"), ("move", "8:00/27", "15:00"), ("withdraw", "8:00/27"),
+        ("undone", "8:00")], [("8:00", "Brome", "scheduled")]),
+    "nor_is_one_the_change_gave_its_hay_there": ([
+        ("move", "8:00/27", "7:00/27"), ("record", "7:00", "done"), ("mistake", "8:00", "refused"),
+        ("change", 25, "07:00", "Brome", 30), ("withdraw", "7:00"), ("move", "8:00/27", "9:30"), ("undone", "8:00")],
+        [("8:00", "Brome", "scheduled"), ("9:30", "Brome", "scheduled")]),
     # One that would have been open by the second change, had the first not taken it off.
     "open_by_the_second_change": ([
         ("move", "8:00/27", "9:15"), ("record", "8:00/27", "refused"), ("mistake", "8:00", "refused"),
