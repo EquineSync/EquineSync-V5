@@ -9,8 +9,8 @@ afterEach(() => { onLine = true; });
 
 test("the words are exactly as approved", () => {
   expect(ONLINE_REQUIRED_LABEL).toBe("Online required");
-  expect(ONLINE_REQUIRED).toBe("This needs a connection. It's turned off until you're back online.");
-  expect(NOT_SENT_OFFLINE).toBe("This needs a connection, so it wasn't sent. Try again once you're back online.");
+  expect(ONLINE_REQUIRED).toBe("This needs a connection. It is turned off until you are connected.");
+  expect(NOT_SENT_OFFLINE).toBe("This needs a connection, so it was not sent. Press it again once you are connected.");
 });
 
 test("only a press that left with no connection and got no answer was never sent", () => {
