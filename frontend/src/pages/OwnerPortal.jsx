@@ -152,13 +152,13 @@ function OwnerPortalWorkspace() {
       {/* ───── Daily Digest (owner only) ───────────────────────────────── */}
       {isOwner && <OwnerDigestCard />}
 
-      {/* ───── Updates from your barn (owner only) — Phase 7C-1 ─────────── */}
+      {/* ───── Updates From Your Barn (owner only) — Phase 7C-1 ─────────── */}
       {isOwner && <OwnerUpdatesFeed horses={horses} />}
 
-      {/* ───── Looking ahead (owner only) — Phase 7D-2 ──────────────────── */}
+      {/* ───── Looking Ahead (owner only) — Phase 7D-2 ──────────────────── */}
       {isOwner && <OwnerUpcomingCard />}
 
-      {/* ───── Provider requests (FD-2026-09-28-38 item 3): approve or decline ── */}
+      {/* ───── Provider Requests (FD-2026-09-28-38 item 3): approve or decline ── */}
       {isOwner && <OwnerClientRequestsCard className="mb-8" />}
 
       {/* ───── Care schedules (FD-2026-09-28-38 item 4): reminders under the provider's name ── */}
@@ -285,7 +285,7 @@ function OwnerPortalWorkspace() {
       {/* ───── Concierge form + request log ───────────────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-1">
-          <h2 className="font-display text-2xl mb-4 text-equine-ink">Request a service</h2>
+          <h2 className="font-display text-2xl mb-4 text-equine-ink">Request a Service</h2>
           <OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={submit} className="space-y-3" data-testid="sr-form">
             <select
               required
@@ -365,7 +365,7 @@ function OwnerPortalWorkspace() {
         </Card>
 
         <Card className="lg:col-span-2">
-          <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent updates & requests</h2>{canDecide&&<><OperationalRecoveryStatus editor={decisionEditor}/>{decisionEditor.sourceError&&<p role="alert">{decisionEditor.sourceError}</p>}</>}
+          <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent Updates & Requests</h2>{canDecide&&<><OperationalRecoveryStatus editor={decisionEditor}/>{decisionEditor.sourceError&&<p role="alert">{decisionEditor.sourceError}</p>}</>}
           {requests.length === 0 && (
             <div className="text-sm text-equine-inkMuted py-6 text-center">
               No requests yet.
@@ -443,7 +443,7 @@ function OwnerPortalWorkspace() {
           onClick={(e) => { if (e.target === e.currentTarget) decisionEditor.guardLeave(()=>setDeclineVisible(false)); }}
         >
           <div className="bg-equine-card border border-equine-hairline rounded-2xl shadow-xl max-w-md w-full p-6">
-            <div className="uppercase tracking-[0.06em] text-sm text-equine-inkMuted mb-1">Decline request</div>
+            <div className="uppercase tracking-[0.06em] text-sm text-equine-inkMuted mb-1">Decline Request</div>
             <h3 className="font-display text-xl text-equine-ink mb-1">
               {declineRequest ? (
                 <>{declineRequest.horse_name || "Horse"} · <span className="capitalize">{(declineRequest.type || declineRequest.request_type || "request").replace(/_/g, " ")}</span></>
@@ -476,7 +476,7 @@ function OwnerPortalWorkspace() {
                 disabled={decisionEditor.disabled || !canDecline}
                 className="btn-primary !py-2 !px-4 text-sm disabled:opacity-60"
               >
-                {submittingDecline ? "Declining…" : "Decline request"}
+                {submittingDecline ? "Declining…" : "Decline Request"}
               </button>
             </div>
           </div>

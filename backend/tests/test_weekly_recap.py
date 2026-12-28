@@ -104,7 +104,7 @@ def test_render_weekly_html_contains_calm_eyebrow_and_section():
     assert "Weekly Recap" in html
     assert "This week at the barn" in html
     assert "Halo" in html
-    assert "Looking ahead" in html
+    assert "Looking Ahead" in html
     assert "2 upcoming care appointments" in html
 
 

@@ -34,8 +34,8 @@ export const AGREE_HELD_SIGN_OUT_FAILED = "Could not sign out. Please try again.
 // portal as the billing page; the plans come from the deletion check, which the hold allows. The portal opens a plan
 // of the person's own with scope "own", and otherwise the barn they are standing in, for its management only; so a
 // barn plan gets its control only when the check says it opens here, and a plan that can't be opened says where to go.
-export const AGREE_HELD_PLAN = "Manage or cancel your plan";
-export const AGREE_HELD_BARN_PLAN = "Manage or cancel your barn's plan";
+export const AGREE_HELD_PLAN = "Manage or Cancel Your Plan";
+export const AGREE_HELD_BARN_PLAN = "Manage or Cancel Your Barn's Plan";
 export const HELD_PLAN_UNAVAILABLE =
   "Your plan can't be cancelled in the app right now. Email support@equine-sync.com to cancel it.";
 export const HELD_BARN_PLAN_ELSEWHERE =

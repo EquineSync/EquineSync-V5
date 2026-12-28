@@ -6,7 +6,7 @@ import { Logo } from "./Logo";
 import { useLook } from "../lib/looks";
 
 /**
- * Phase 7C-1 — owner-facing "Updates from your barn" feed.
+ * Phase 7C-1 — owner-facing "Updates From Your Barn" feed.
  *
  * Read-only. The backend (`GET /api/owner-updates`) already scopes a
  * horse_owner to ONLY their own horses' `published` + `owner_facing`
@@ -53,7 +53,7 @@ export default function OwnerUpdatesFeed({ horses = [] }) {
           <Megaphone strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
         </div>
         <div>
-          <h2 className="font-display text-2xl text-equine-ink">Updates from your barn</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Updates From Your Barn</h2>
           <div className="text-sm text-equine-inkMuted">
             Notes your barn team has chosen to share with you.
           </div>
