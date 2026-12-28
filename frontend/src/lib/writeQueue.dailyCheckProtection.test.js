@@ -58,6 +58,10 @@ test("a queued daily check is stored encrypted: nothing it says, nor its label, 
   expect(record.item).toMatchObject({ kind: "daily_check", id: "cw-1", meta: { horse_id: "horse-a" } });
   expect(Object.keys(record.item.meta)).toEqual(["horse_id"]);
   expect(record.item.body).toBeUndefined();
+  // Nor its route: a tab still running an app version from before encrypted checks cannot open it, and sends it with
+  // what the record names. With no path or method stored, that send reaches no daily-check route and writes nothing.
+  expect(record.item).not.toHaveProperty("path");
+  expect(record.item).not.toHaveProperty("method");
   expect(record.item.protectedBody.ciphertext_b64).toEqual(expect.any(String));
   // This tab still reads it, with its label, from memory.
   expect(wq.load()[0]).toMatchObject({ kind: "daily_check", meta: { horse_id: "horse-a", label: "Feed check" },
@@ -105,6 +109,8 @@ test("an amendment is stored encrypted and sent as a PATCH to its own check", as
   await amend();
   const record = Object.values(store).map((raw) => JSON.parse(raw)).find((row) => row.type === "command");
   expect(record.item.meta).toEqual({ horse_id: "horse-a", check_id: "check-1" });
+  // An older app tab's send of it cannot reach the check it amends: no body, path or method is stored.
+  for (const field of ["body", "path", "method"]) expect(record.item).not.toHaveProperty(field);
   expect(stored()).not.toContain("Cool again");
   await flush(); await flush();
   expect(api.patch).toHaveBeenCalledWith("/horse-ledger/horse-a/daily-checks/check-1",
