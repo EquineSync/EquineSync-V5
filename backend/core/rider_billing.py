@@ -13,7 +13,7 @@ A read that fails raises; it is never an answer.
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, Dict, Set
+from typing import Any, Dict, Optional, Set
 
 
 async def _live_rows(db, barn_id: str, student: Dict[str, Any], **match) -> list:
@@ -21,6 +21,20 @@ async def _live_rows(db, barn_id: str, student: Dict[str, Any], **match) -> list
     rows = await db.riders.find({"barn_id": barn_id, "student_profile_id": student["id"], **match},
                                 {"_id": 0, "id": 1, "deleted_at": 1, "archived_at": 1, "status": 1}).to_list(length=None)
     return [row for row in rows if is_live_record(row)]
+
+
+def _bill_names(row: Dict[str, Any], logins: Set[str], riders: Set[str], student: Dict[str, Any]) -> bool:
+    """Whether a billing responsibility is for this rider. With no subject named it covers the payer's own services:
+    for the rider, that is this rider."""
+    from core import billing_responsibility as br
+    their_own = row["payer_user_id"] in logins and not any(row.get(field) for field in br.SUBJECT_FIELDS)
+    return their_own or row.get("rider_id") in riders or row.get("student_profile_id") == student["id"]
+
+
+def _version_names(version: Dict[str, Any], riders: Set[str], student: Dict[str, Any]) -> bool:
+    """Whether a trainer agreement's version is for this rider."""
+    kind, named = version["beneficiary"]["kind"], version["beneficiary"]["id"]
+    return (kind == "rider" and named in riders) or (kind == "student" and named == student["id"])
 
 
 async def accepted_payers(db, barn_id: str, student: Dict[str, Any]) -> Set[str]:
@@ -32,9 +46,7 @@ async def accepted_payers(db, barn_id: str, student: Dict[str, Any]) -> Set[str]
     for row in await db[br.COLLECTION].find({"barn_id": barn_id, "status": "active", "$or": [
             {"rider_id": {"$in": sorted(riders)}}, {"student_profile_id": student["id"]},
             {"payer_user_id": {"$in": sorted(logins)}}]}, {"_id": 0}).to_list(length=None):
-        # With no subject named it covers the payer's own services: for the rider, that is this rider.
-        their_own = row["payer_user_id"] in logins and not any(row.get(field) for field in br.SUBJECT_FIELDS)
-        if br._active(row) and (their_own or row.get("rider_id") in riders or row.get("student_profile_id") == student["id"]):
+        if br._active(row) and _bill_names(row, logins, riders, student):
             payers.add(row["payer_user_id"])
     for agreement in await db[tba.AGREEMENTS].find({
             "barn_id": barn_id, "status": "active", "versions.beneficiary.id": {"$in": sorted(riders | {student["id"]})}},
@@ -42,13 +54,28 @@ async def accepted_payers(db, barn_id: str, student: Dict[str, Any]) -> Set[str]
         version = tba.version_at(agreement, date.today().isoformat())
         if not version:
             continue
-        kind, named = version["beneficiary"]["kind"], version["beneficiary"]["id"]
         # The acceptance trainer_billing_authority.resolve_binding asks for: by the payer, of these exact terms.
-        if ((kind == "rider" and named in riders) or (kind == "student" and named == student["id"])) and \
+        if _version_names(version, riders, student) and \
                 version.get("accepted_by") == version["payer_user_id"] and \
                 version.get("accepted_source_hash") == version.get("source_hash"):
             payers.add(version["payer_user_id"])
     return payers
+
+
+async def would_take_over(db, barn_id: str, student: Dict[str, Any], *, bill: Optional[Dict[str, Any]] = None,
+                          version: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether accepting this pending item, once it is current, counts as the rider taking over their own billing, as
+    ``accepted_payers`` and ``taken_over`` count it: its payer is one of the rider's own logins, and it is for this
+    rider. A bill for a horse or for another rider isn't, so accepting it ends no guardian link (#2367, 8143254977)."""
+    from core import adulthood
+    item = bill if bill is not None else version
+    if item is None:
+        return False
+    logins = set(await adulthood.rider_user_ids(db, student))
+    if item.get("payer_user_id") not in logins:
+        return False
+    riders = {row["id"] for row in await _live_rows(db, barn_id, student)}
+    return _bill_names(item, logins, riders, student) if bill is not None else _version_names(item, riders, student)
 
 
 async def taken_over(db, barn_id: str, student: Dict[str, Any]) -> bool:

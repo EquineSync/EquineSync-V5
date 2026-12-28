@@ -207,18 +207,51 @@ async def after_acceptance(db, *, barn_id: Optional[str], payer_user_id: Optiona
                          payer_user_id)
 
 
-async def notice_applies(db, *, user_id: Optional[str], barn_id: Optional[str]) -> bool:
-    """Whether the acceptance screens show this login the financial-independence line before it accepts here (the
-    product owner's wording of 26 December 2026). The words name no barn, but accepting here settles only this barn's
-    links (after_acceptance), so the line shows only where it's true: while the switch is on, for an adult rider's login
-    with an active guardian link at this barn. A parent accepting is no login of the rider's, so is never shown it."""
+async def _pending_item(db, *, user_id: str, barn_id: str, responsibility_id: Optional[str],
+                        agreement_id: Optional[str], version: Optional[int]) -> Optional[Dict[str, Any]]:
+    """The item a notice read names, if it is this login's own pending item at this barn: a billing responsibility
+    (``{"bill": row}``) or a trainer agreement's version (``{"version": v}``). Anything else, a missing one included,
+    is None, so every such read answers alike."""
+    from core import billing_responsibility as br, trainer_billing_authority as tba
+    if responsibility_id and not agreement_id:
+        row = await db[br.COLLECTION].find_one({"id": responsibility_id, "barn_id": barn_id, "payer_user_id": user_id,
+                                                "status": "pending"}, {"_id": 0})
+        return {"bill": row} if row else None
+    if agreement_id and not responsibility_id and isinstance(version, int):
+        agreement = await db[tba.AGREEMENTS].find_one({"id": agreement_id, "barn_id": barn_id, "status": "active"},
+                                                      {"_id": 0}) or {}
+        found = next((v for v in agreement.get("versions") or [] if v.get("version") == version
+                      and v.get("payer_user_id") == user_id and v.get("status") == "pending"), None)
+        return {"version": found} if found else None
+    return None
+
+
+async def notice_applies(db, *, user_id: Optional[str], barn_id: Optional[str], responsibility_id: Optional[str] = None,
+                         agreement_id: Optional[str] = None, version: Optional[int] = None) -> bool:
+    """Whether the acceptance screens show this login the financial-independence line before it accepts here (the words
+    approved on 27 December 2026, #2367 8113098092). Only where they're true: while the switch is on, for an adult
+    rider's login with an active guardian link at this barn, since accepting here settles only this barn's links
+    (after_acceptance). A parent accepting is no login of the rider's, so is never shown it.
+
+    A read that names the item being accepted (a responsibility's id, or an agreement and version; the Care and Safety
+    lead on #2367, 8143254977) is answered for that item: true only for this login's own pending item whose acceptance
+    counts as the rider's own takeover (rider_billing.would_take_over). Any other item, or one that doesn't exist,
+    answers false. A read that names no item answers by login and barn, as before, for an app from before."""
     if not enabled() or not user_id or not barn_id:
         return False
+    from core import rider_billing
     from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
+    item = None
+    if responsibility_id or agreement_id:
+        item = await _pending_item(db, user_id=user_id, barn_id=barn_id, responsibility_id=responsibility_id,
+                                   agreement_id=agreement_id, version=version)
+        if item is None:
+            return False
     for profile in await _profiles_of(db, user_id):
         if _adult(profile) and await db[GUARDIAN_LINK_COLLECTION].find_one(
                 {"student_profile_id": profile["id"], "barn_id": barn_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 1}):
-            return True
+            if item is None or await rider_billing.would_take_over(db, barn_id, profile, **item):
+                return True
     return False
 
 

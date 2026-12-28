@@ -109,7 +109,9 @@ function MyBillsWorkspace() {
           if (!Array.isArray(data)) throw new Error("Invalid responsibility response");
           reviews = data.filter((r) => r.status === "pending");
         }
-        const guardianNotice = reviews.length ? await readGuardianAccessNotice(requestConfig) : false;
+        // Each card's own item is read (#2367, 8143254977); each read waits at most NOTICE_TIMEOUT_MS, then counts as failed.
+        const notices = await Promise.all(reviews.map((r) => readGuardianAccessNotice(requestConfig, { responsibilityId: r.id })));
+        const guardianNotice = Object.fromEntries(reviews.map((r, i) => [r.id, notices[i]]));
         if (current()) setResult({ context, caps, reviews, eligibility, eligibilityError, guardianNotice });
       } catch { if (current()) setResult({ context, eligibility, eligibilityError, error: true }); }
     };
@@ -145,7 +147,7 @@ function MyBillsWorkspace() {
       <button type="button" className="btn-secondary mt-3" onClick={() => setAttempt((value) => value + 1)}>Check Eligibility Again</button>
     </section>}
     {current?.caps?.manage_invoices && <Link className="btn-secondary inline-block mb-5" to="/billing">Manage Invoices</Link>}
-    {current?.reviews?.map((row) => <ResponsibilityReview key={`${context}:${row.id}:${row.version}`} row={row} onAccepted={accepted} guardianNotice={current.guardianNotice === true} />)}
+    {current?.reviews?.map((row) => <ResponsibilityReview key={`${context}:${row.id}:${row.version}`} row={row} onAccepted={accepted} guardianNotice={current.guardianNotice?.[row.id] === true} />)}
     {current?.caps?.my_bills && <React.Fragment key={`${context}:${attempt}`}>
       <OwnerBillingCard endpoint="/billing/my-invoices" requestedInvoiceId={otherFacility ? null : requestedInvoice} />
       <OwnerProviderInvoicesCard endpoint="/billing/my-provider-invoices" />
