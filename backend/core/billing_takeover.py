@@ -235,15 +235,15 @@ async def notice_applies(db, *, user_id: Optional[str], barn_id: Optional[str], 
 
     A read that names the item being accepted (a responsibility's id, or an agreement and version; the Care and Safety
     lead on #2367, 8143254977) is answered for that item: true only for this login's own pending item (_pending_item)
-    that is for this rider (rider_billing.covers_rider), so accepting it is the rider's own takeover. Any other item,
-    or one that doesn't exist, answers false. A read that names no item answers by login and barn, as before, for an
-    app from before."""
+    that, once accepted, is counted as the rider's own takeover, today or from its start date
+    (rider_billing.counted_once_accepted). Any other item, a missing one, or a read naming only part of an item,
+    answers false. A read that names nothing answers by login and barn, as before, for an app from before."""
     if not enabled() or not user_id or not barn_id:
         return False
     from core import rider_billing
     from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
     item = None
-    if responsibility_id or agreement_id:
+    if responsibility_id is not None or agreement_id is not None or version is not None:
         item = await _pending_item(db, user_id=user_id, barn_id=barn_id, responsibility_id=responsibility_id,
                                    agreement_id=agreement_id, version=version)
         if item is None:
@@ -251,7 +251,7 @@ async def notice_applies(db, *, user_id: Optional[str], barn_id: Optional[str], 
     for profile in await _profiles_of(db, user_id):
         if _adult(profile) and await db[GUARDIAN_LINK_COLLECTION].find_one(
                 {"student_profile_id": profile["id"], "barn_id": barn_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 1}):
-            if item is None or await rider_billing.covers_rider(db, barn_id, profile, **item):
+            if item is None or await rider_billing.counted_once_accepted(db, barn_id, profile, **item):
                 return True
     return False
 

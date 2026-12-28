@@ -62,13 +62,24 @@ async def accepted_payers(db, barn_id: str, student: Dict[str, Any]) -> Set[str]
     return payers
 
 
-async def covers_rider(db, barn_id: str, student: Dict[str, Any], *, bill: Optional[Dict[str, Any]] = None,
-                       version: Optional[Dict[str, Any]] = None) -> bool:
-    """Whether this billing responsibility or trainer version is for this rider, as ``accepted_payers`` counts it. A
-    bill for a horse or for another rider isn't (#2367, 8143254977). Whose it is to accept is the caller's to check:
-    with one of the rider's own logins as its payer, accepting it is the rider's own takeover (``taken_over``)."""
+def _not_ended(item: Dict[str, Any]) -> bool:
+    """Whether a bill's or version's end date, if it has one, is today or later. ``br._active`` and ``tba.version_at``
+    count one only from its start date to its end date, so one whose end has passed is never counted."""
+    through = item.get("effective_through")
+    return not through or date.today().isoformat() <= through
+
+
+async def counted_once_accepted(db, barn_id: str, student: Dict[str, Any], *, bill: Optional[Dict[str, Any]] = None,
+                                version: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether this pending billing responsibility or trainer version, once accepted, is one ``accepted_payers``
+    counts for this rider: it is for this rider (a bill for a horse or for another rider isn't; #2367, 8143254977),
+    and its end date hasn't passed. One current today is counted at acceptance (billing_takeover.after_acceptance);
+    one starting later is counted from its start date, and the hourly sweep settles the rider then. Whose it is to
+    accept is the caller's to check: with one of the rider's own logins as its payer, accepting it is the rider's own
+    takeover (``taken_over``)."""
     from core import adulthood
-    if bill is None and version is None:
+    item = bill if bill is not None else version
+    if item is None or not _not_ended(item):
         return False
     riders = {row["id"] for row in await _live_rows(db, barn_id, student)}
     if bill is not None:

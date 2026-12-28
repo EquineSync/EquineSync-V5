@@ -26,7 +26,7 @@ export async function readGuardianAccessNotice(requestConfig, item) {
   const late = new Promise((resolve) => { timer = setTimeout(() => resolve(false), NOTICE_TIMEOUT_MS); });
   const read = Promise.resolve()
     .then(() => api.get("/billing/guardian-access-notice", { ...requestConfig, ...(params ? { params } : {}), timeout: NOTICE_TIMEOUT_MS }))
-    .then(({ data }) => data?.show === true, () => false);
+    .then((answer) => answer?.data?.show === true, () => false);
   try {
     return await Promise.race([read, late]);
   } finally {
