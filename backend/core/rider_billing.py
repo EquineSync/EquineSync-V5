@@ -62,20 +62,18 @@ async def accepted_payers(db, barn_id: str, student: Dict[str, Any]) -> Set[str]
     return payers
 
 
-async def would_take_over(db, barn_id: str, student: Dict[str, Any], *, bill: Optional[Dict[str, Any]] = None,
-                          version: Optional[Dict[str, Any]] = None) -> bool:
-    """Whether accepting this pending item, once it is current, counts as the rider taking over their own billing, as
-    ``accepted_payers`` and ``taken_over`` count it: its payer is one of the rider's own logins, and it is for this
-    rider. A bill for a horse or for another rider isn't, so accepting it ends no guardian link (#2367, 8143254977)."""
+async def covers_rider(db, barn_id: str, student: Dict[str, Any], *, bill: Optional[Dict[str, Any]] = None,
+                       version: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether this billing responsibility or trainer version is for this rider, as ``accepted_payers`` counts it. A
+    bill for a horse or for another rider isn't (#2367, 8143254977). Whose it is to accept is the caller's to check:
+    with one of the rider's own logins as its payer, accepting it is the rider's own takeover (``taken_over``)."""
     from core import adulthood
-    item = bill if bill is not None else version
-    if item is None:
-        return False
-    logins = set(await adulthood.rider_user_ids(db, student))
-    if item.get("payer_user_id") not in logins:
+    if bill is None and version is None:
         return False
     riders = {row["id"] for row in await _live_rows(db, barn_id, student)}
-    return _bill_names(item, logins, riders, student) if bill is not None else _version_names(item, riders, student)
+    if bill is not None:
+        return _bill_names(bill, set(await adulthood.rider_user_ids(db, student)), riders, student)
+    return _version_names(version, riders, student)
 
 
 async def taken_over(db, barn_id: str, student: Dict[str, Any]) -> bool:
