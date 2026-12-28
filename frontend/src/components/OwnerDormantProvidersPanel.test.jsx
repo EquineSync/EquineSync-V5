@@ -120,7 +120,7 @@ test("not now closes the question with nothing sent", async () => {
   serve();
   show();
   fireEvent.click(await screen.findByTestId(`owner-dormant-end-${ID}`));
-  fireEvent.click(screen.getByText("Not now"));
+  fireEvent.click(screen.getByText("Not Now"));
   expect(screen.queryByTestId(`owner-dormant-confirm-${ID}`)).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -187,7 +187,7 @@ test("a failed read says so where a notice's link lands, and can be tried again"
   expect(await screen.findByTestId("owner-dormant-failed")).toHaveTextContent("couldn't be loaded");
   expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalledTimes(1);   // the notice's reader sees it
   serve();
-  fireEvent.click(screen.getByText("Try again"));
+  fireEvent.click(screen.getByText("Try Again"));
   expect(await screen.findByTestId("owner-dormant")).toBeInTheDocument();
 });
 
@@ -199,7 +199,7 @@ test("a read that fails after ending says the page may be out of date", async ()
   api.get.mockRejectedValueOnce(new Error("Network Error"));
   fireEvent.click(screen.getByTestId(`owner-dormant-yes-${ID}`));
   expect(await screen.findByTestId("owner-dormant-stale")).toHaveTextContent("out of date");
-  fireEvent.click(screen.getByText("Try again"));
+  fireEvent.click(screen.getByText("Try Again"));
   await waitFor(() => expect(screen.queryByTestId("owner-dormant-stale")).toBeNull());
 });
 

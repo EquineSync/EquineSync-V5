@@ -61,11 +61,13 @@ export const formatCents = (cents) => {
 export const BILLING_CYCLES = ["monthly", "six_month", "annual"];
 export const CYCLE_MONTHS = { monthly: 1, six_month: 6, annual: 12 };
 export const CYCLE_LABEL = { monthly: "Monthly", six_month: "6 months", annual: "Annual" };
-// Sentence-start form: "Six-month cycle", "Annual unavailable".
+// Sentence-start form: "Six-month cycle", "Annual cycle".
 export const CYCLE_TITLE = { monthly: "Monthly", six_month: "Six-month", annual: "Annual" };
 // Short suffix after a price: "$149.99 / mo", "$749.99 / 6 mo", "$1,499 / yr".
 export const CYCLE_SUFFIX = { monthly: "/ mo", six_month: "/ 6 mo", annual: "/ yr" };
 export const CYCLE_SENTENCE = { monthly: "monthly", six_month: "six-month", annual: "annual" };
+// In a button's label: "Switch to Six-Month", "Continue to Monthly Payment".
+export const CYCLE_BUTTON = { monthly: "Monthly", six_month: "Six-Month", annual: "Annual" };
 
 export const priceCentsForCycle = (plan, cycle) => {
   const v = plan?.[`${cycle}_price_cents`];
@@ -189,7 +191,7 @@ export const daysUntil = (iso) => {
 // Stripe Price ID for the cycle on the backend. When false, `/api/subscriptions/
 // checkout` raises HTTP 500 ("missing a Stripe Price for cycle=…"). The UI
 // must disable any CTA that would otherwise hit that 500 and surface a
-// "Billing setup pending" message instead. Contact-sales plans
+// "Billing Setup Pending" message instead. Contact-sales plans
 // are always considered un-checkoutable here — those use mailto. With no
 // cycle given: whether any cycle is checkoutable.
 export const isPlanCheckoutable = (plan, cycle) => {

@@ -3,9 +3,10 @@ import { api, fmtDate } from "../lib/api";
 import { Card } from "./Primitives";
 import { Megaphone } from "lucide-react";
 import { Logo } from "./Logo";
+import { useLook } from "../lib/looks";
 
 /**
- * Phase 7C-1 — owner-facing "Updates from your barn" feed.
+ * Phase 7C-1 — owner-facing "Updates From Your Barn" feed.
  *
  * Read-only. The backend (`GET /api/owner-updates`) already scopes a
  * horse_owner to ONLY their own horses' `published` + `owner_facing`
@@ -33,6 +34,7 @@ const groupByDay = (items) => {
 };
 
 export default function OwnerUpdatesFeed({ horses = [] }) {
+  const look = useLook();
   const [items, setItems] = useState(null);
 
   useEffect(() => {
@@ -51,7 +53,7 @@ export default function OwnerUpdatesFeed({ horses = [] }) {
           <Megaphone strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
         </div>
         <div>
-          <h2 className="font-display text-2xl text-equine-ink">Updates from your barn</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Updates From Your Barn</h2>
           <div className="text-sm text-equine-inkMuted">
             Notes your barn team has chosen to share with you.
           </div>
@@ -66,7 +68,7 @@ export default function OwnerUpdatesFeed({ horses = [] }) {
 
       {items !== null && items.length === 0 && (
         <div className="py-10 text-center" data-testid="owner-updates-empty">
-          <div className="opacity-60 flex justify-center mb-2"><Logo variant="icon" size={80} /></div>
+          <div className="opacity-60 flex justify-center mb-2"><Logo variant="icon" size={80} circuits={look} /></div>
           <div className="text-[15px] text-equine-ink">No new updates from the barn just yet.</div>
           <div className="text-sm text-equine-inkMuted mt-1">
             When your team shares a note about your horse, it will appear here.

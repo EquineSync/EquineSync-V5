@@ -26,7 +26,7 @@ beforeEach(() => {
   useProtectedDraft.mockReturnValue({ snapshot: { status: "ready" }, isReady: true, canSubmit: true });
   api.get.mockResolvedValue(response());
 });
-const clickOpen = () => fireEvent.click(screen.getByRole("button", { name: "View original source" }));
+const clickOpen = () => fireEvent.click(screen.getByRole("button", { name: "View Original Source" }));
 
 test("explicit read fetches exact original source and renders escaped text without storage or mutations", async () => {
   const storage = jest.spyOn(Storage.prototype, "setItem");
@@ -42,13 +42,13 @@ test("rapid duplicate clicks issue one read; close ignores its late result", asy
   const pending = deferred(); api.get.mockReturnValue(pending.promise);
   render(<AiOriginalSource {...props} />); clickOpen(); clickOpen();
   expect(api.get).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole("button", { name: "Close original source" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close Original Source" }));
   await act(async () => pending.resolve(response()));
   expect(screen.queryByLabelText("Original input text")).not.toBeInTheDocument();
 });
 test("close clears already displayed text and a later open requires another explicit read", async () => {
   render(<AiOriginalSource {...props} />); clickOpen(); await screen.findByLabelText("Original input text");
-  fireEvent.click(screen.getByRole("button", { name: "Close original source" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close Original Source" }));
   expect(screen.queryByLabelText("Original input text")).not.toBeInTheDocument(); expect(api.get).toHaveBeenCalledTimes(1);
   clickOpen(); await screen.findByLabelText("Original input text"); expect(api.get).toHaveBeenCalledTimes(2);
 });
@@ -69,14 +69,14 @@ test("recovery lock clears original text and refuses reads", async () => {
   const { rerender } = render(<AiOriginalSource {...props} />); clickOpen(); await screen.findByLabelText("Original input text");
   rerender(<AiOriginalSource {...props} locked />);
   expect(screen.queryByLabelText("Original input text")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "View original source" })).toBeDisabled(); clickOpen(); expect(api.get).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "View Original Source" })).toBeDisabled(); clickOpen(); expect(api.get).toHaveBeenCalledTimes(1);
 });
 test.each([401, 403, 404])("access %s clears text and stays disabled within current context", async (status) => {
   render(<AiOriginalSource {...props} />); clickOpen(); await screen.findByLabelText("Original input text");
   api.get.mockRejectedValue({ response: { status, data: { detail: "private server detail" } } }); clickOpen();
   await screen.findByText(/Original source access is unavailable/);
   expect(screen.queryByLabelText("Original input text")).not.toBeInTheDocument(); expect(screen.queryByText("private server detail")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "View original source" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "View Original Source" })).toBeDisabled();
 });
 test("legacy unavailable result is truthful and does not claim retained original text", async () => {
   api.get.mockRejectedValue({ response: { status: 409, data: { detail: { code: "ai_original_source_unavailable" } } } });
@@ -99,12 +99,12 @@ test("page keeps source readable for saved jobs and per-job recovery lock clears
     if (path.endsWith("/original-source")) return response();
     throw new Error("unexpected API read");
   });
-  render(<AiAutomation />); await screen.findByRole("button", { name: "View original source" }); clickOpen();
+  render(<AiAutomation />); await screen.findByRole("button", { name: "View Original Source" }); clickOpen();
   await screen.findByLabelText("Original input text");
   const recovery = useProtectedDraft.mock.calls.map(([options]) => options).find((options) => options.adapter === "ai_review");
   act(() => recovery.onLock());
   const card = screen.getByTestId("ai-draft-job-job-1");
   expect(within(card).queryByLabelText("Original input text")).not.toBeInTheDocument();
-  expect(within(card).getByRole("button", { name: "View original source" })).toBeDisabled();
+  expect(within(card).getByRole("button", { name: "View Original Source" })).toBeDisabled();
   expect(api.post).not.toHaveBeenCalled();
 });

@@ -48,6 +48,21 @@ async function openRecord() {
 }
 beforeEach(() => { api.get.mockReset(); api.post.mockReset(); });
 
+test("R002 a ride its rider added shows as a ride with its length, never its rider, and the week asks for rides", async () => {
+  const shown = "A ride shows here only if its rider added it from their own device, on a day the program runs.";
+  serve({ weekRead: () => ok({ ...week, limits: [week.limits[0], shown], days: [
+    { ...days[0], sessions: [{ kind: "ride_entry", id: "rre_1", duration_min: 60, counts_toward_review: true }] },
+    { ...days[1], sessions: [{ kind: "ride_entry", id: "rre_2", duration_min: null, rider_name: "Hidden rider",
+      counts_toward_review: true }] }, ...days.slice(2)] }) });
+  mount({ role: "horse_owner", id: "owner1" });
+  expect(await screen.findByText("A ride · 60 min")).toBeVisible();
+  expect(screen.getByText(shown)).toBeVisible();
+  // No length is said as none; a stray field is never read out.
+  expect(screen.getAllByText(/^A ride( · \d+ min)?$/).map(node => node.textContent)).toEqual(["A ride · 60 min", "A ride"]);
+  expect(screen.queryByText(/Hidden rider|Recorded session/)).toBeNull();
+  expect(api.get).toHaveBeenCalledWith("/horses/h1/training-week", { ...scope.requestConfig, params: { rides: "shown" } });
+});
+
 test("R002 lists the server's barn-local days and records, preserves limits and redacts other trainers", async () => {
   const review = "More than one session is recorded for this day; a person should check it.";
   serve({ weekRead: () => ok({ ...week, truncated: true, days: [{ ...days[0], review,
@@ -57,7 +72,7 @@ test("R002 lists the server's barn-local days and records, preserves limits and 
   // The current week renders nothing until it is read, so a refused read never flashes a loading line.
   expect(container).toBeEmptyDOMElement();
   expect(await screen.findByText(review)).toBeVisible();
-  expect(api.get).toHaveBeenCalledWith("/horses/h1/training-week", scope.requestConfig);
+  expect(api.get).toHaveBeenCalledWith("/horses/h1/training-week", { ...scope.requestConfig, params: { rides: "shown" } });
   for (const line of ["Planned ride", "Jordan", "Dressage", "Another trainer’s session", ...week.limits]) {
     expect(screen.queryByText(line, { exact: false })).toBeVisible();
   }
@@ -73,7 +88,7 @@ test("R002 server flags alone prompt review, including when multiple rows are pr
   expect(screen.queryByText(/person should check|review overlap|overwork/i)).toBeNull();
   click("Previous week");
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horses/h1/training-week",
-    { ...scope.requestConfig, params: { week_of: "2026-11-16" } }));
+    { ...scope.requestConfig, params: { week_of: "2026-11-16", rides: "shown" } }));
 });
 
 // Lets the refused read settle: every pending promise callback runs before a timer does.
@@ -82,7 +97,7 @@ test.each(["groom", "working_student"])("R002 shows nothing to a %s on the horse
   serve({ weekRead: () => rejected(404) });
   const { container } = mount({ ...session, role });
   await settle();
-  expect(api.get.mock.calls).toEqual([["/horses/h1/training-week", scope.requestConfig]]);
+  expect(api.get.mock.calls).toEqual([["/horses/h1/training-week", { ...scope.requestConfig, params: { rides: "shown" } }]]);
   expect(container).toBeEmptyDOMElement();
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -231,7 +246,7 @@ test("selecting another horse drops an outstanding week and never restores its p
   await waitFor(() => expect(finish).toBeDefined());
   page.rerender(<TrainingWeekPanel horseId="h2" user={session} scope={scope} />);
   await settle();
-  expect(api.get).toHaveBeenCalledWith("/horses/h2/training-week", scope.requestConfig);
+  expect(api.get).toHaveBeenCalledWith("/horses/h2/training-week", { ...scope.requestConfig, params: { rides: "shown" } });
   await act(async () => finish({ data: week }));
   expect(screen.queryByText(/planned ride/i)).toBeNull();
   expect(page.container).toBeEmptyDOMElement();

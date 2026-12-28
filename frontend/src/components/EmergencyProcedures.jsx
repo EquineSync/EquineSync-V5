@@ -4,14 +4,16 @@
 // the barn's owner, manager and trainers, and the alternate contact.
 import React from "react";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[15px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-[15px]";
 
 export const APPROVER_ROLES = [["owner", "Barn Owner"], ["manager", "Barn Manager"], ["trainers", "Trainers"]];
 const ROLE_WORDS = { owner: "owner", manager: "manager", trainers: "trainers" };
 export const SURGERY = [["allowed", "Allowed"], ["not_allowed", "Not Allowed"], ["after_reaching_owner", "Only After Reaching the Owner"]];
 export const EUTHANASIA = [["permitted", "Permitted"], ["not_permitted", "Not Permitted"]];
 export const PROCEDURE_KEYS = ["approvers", "surgery_or_referral", "referral_hospital", "transport", "insurance",
-  "alternate_contact", "euthanasia_if_unreachable", "drug_reactions"];
+  "alternate_contact", "euthanasia_if_unreachable", "drug_reactions", "euthanasia_wait_minutes", "aftercare_plan",
+  "other_instructions"];
+export const WAIT_LIMIT = 240;   // minutes, as backend/core/emergency_procedures.WAIT_LIMIT
 const PARTS = {
   referral_hospital: [["name", "Name"], ["phone", "Phone"]],
   insurance: [["insurer", "Insurer"], ["policy_number", "Policy Number"], ["emergency_phone", "Emergency Line"]],
@@ -44,14 +46,28 @@ export const surgeryLine = (a) => ({
 const unreachable = (a) => (a?.alternate_contact?.name
   ? "neither the owner nor the alternate contact can be reached after reasonable efforts"
   : "the owner can't be reached after reasonable efforts");
+// The lead's 8022975030 on #1588: the owner's wait only ever adds a condition, and only to "Permitted".
+export const waitWords = (minutes) => {
+  const unit = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const hours = Math.floor(minutes / 60), rest = minutes % 60;
+  return [hours ? unit(hours, "hour") : null, rest ? unit(rest, "minute") : null].filter(Boolean).join(" ");
+};
+const waitCondition = (a) => {
+  const minutes = Number(a?.euthanasia_wait_minutes) || 0;
+  if (minutes <= 0) return ".";
+  const reached = a?.alternate_contact?.name ? "the owner or the alternate contact is" : "the owner is";
+  return `, and no sooner than ${waitWords(minutes)} after the first attempt to reach the owner. If ${reached} reached `
+    + "during the wait, they decide. The wait applies only to euthanasia; other emergency care can go ahead.";
+};
 export const euthanasiaLine = (a) => ({
   permitted: "Permitted only if the attending veterinarian determines in writing that it is necessary to end severe "
-    + `suffering, and ${unreachable(a)}.`,
+    + `suffering, and ${unreachable(a)}${waitCondition(a)}`,
   not_permitted: "Not permitted without the owner's consent.",
 }[a?.euthanasia_if_unreachable] || null);
 
-// The stored items, as staff and the owner read them.
-export function ProceduresView({ data }) {
+// The stored items, as staff and the owner read them: on the card, and on the incident page (IncidentDetail), which
+// gives its own test id and spacing. Nothing renders when there is nothing to show.
+export function ProceduresView({ data, testid = "emergency-authorization-procedures", className = "mt-2" }) {
   if (!data?.set) return null;
   const who = approversLine(data);
   const rows = [
@@ -61,12 +77,15 @@ export function ProceduresView({ data }) {
     ["insurance", "Insurance", data.insurance && partsLine(data.insurance, "insurance")],
     ["alternate", "Alternate Contact", data.alternate_contact && partsLine(data.alternate_contact, "alternate_contact")],
     ["euthanasia", "Humane Euthanasia", euthanasiaLine(data)],
+    // Shown whenever stored, whatever the choice: an after-care plan matters however a horse dies.
+    ["aftercare", "After-Care Plan", data.aftercare_plan],
+    ["other", "Other Instructions", data.other_instructions],
     ["reactions", "Drug Reactions", data.drug_reactions],
   ].filter(([, , text]) => text);
   if (!who && !rows.length) return null;
   return (
-    <div className="mt-2" data-testid="emergency-authorization-procedures">
-      {who && <div className="text-equine-ivory" data-testid="emergency-authorization-approvers">{who}</div>}
+    <div className={className} data-testid={testid}>
+      {who && <div className="text-equine-ink" data-testid="emergency-authorization-approvers">{who}</div>}
       {rows.map(([id, title, text]) => (
         <div key={id} className="text-equine-inkMuted mt-1" data-testid={`emergency-authorization-procedure-${id}`}>
           <span className="label-eyebrow mr-1">{title}:</span>{text}
@@ -83,6 +102,9 @@ export const procedureForm = (data) => ({
   euthanasia_if_unreachable: data?.euthanasia_if_unreachable || "",
   transport: data?.transport || "",
   drug_reactions: data?.drug_reactions || "",
+  euthanasia_wait_minutes: data?.euthanasia_wait_minutes ? String(data.euthanasia_wait_minutes) : "",
+  aftercare_plan: data?.aftercare_plan || "",
+  other_instructions: data?.other_instructions || "",
   ...Object.fromEntries(Object.entries(PARTS).map(([field, parts]) => [field,
     Object.fromEntries(parts.map(([k]) => [k, data?.[field]?.[k] || ""]))])),
 });
@@ -123,12 +145,12 @@ export function ProceduresFields({ form, setForm, disabled }) {
   );
   return (
     <fieldset className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="emergency-authorization-procedures-form">
-      <legend className="font-semibold text-equine-ivory mb-1">Procedure Approvals</legend>
+      <legend className="font-semibold text-equine-ink mb-1">Procedure Approvals</legend>
       <div className="md:col-span-2">
         <div className="label-eyebrow mb-1.5">Who May Approve Up to Your Amount</div>
         <div className="flex flex-wrap gap-4">
           {APPROVER_ROLES.map(([role, text]) => (
-            <label key={role} className="flex items-center gap-2 text-[15px] text-equine-ivory">
+            <label key={role} className="flex items-center gap-2 text-[15px] text-equine-ink">
               <input disabled={disabled} type="checkbox" checked={roles.includes(role)} onChange={() => toggle(role)}
                 data-testid={`emergency-authorization-approver-${role}`} /> {text}
             </label>
@@ -144,6 +166,23 @@ export function ProceduresFields({ form, setForm, disabled }) {
         "Permitted only if the attending veterinarian determines in writing that it is necessary to end severe "
         + "suffering, and neither you nor your alternate contact, if you name one, can be reached. If not stated, it is not "
         + "permitted.")}
+      {form.euthanasia_if_unreachable === "permitted" && (
+        <label className="block">
+          <div className="label-eyebrow mb-1.5">Wait Before Euthanasia (Minutes)</div>
+          <input disabled={disabled} type="number" min={0} max={WAIT_LIMIT} step={1} inputMode="numeric"
+            value={form.euthanasia_wait_minutes || ""} onChange={(e) => setForm({ ...form, euthanasia_wait_minutes: e.target.value })}
+            data-testid="emergency-authorization-euthanasia_wait_minutes" className={input} />
+          <div className="text-sm text-equine-inkMuted mt-1" data-testid="emergency-authorization-euthanasia_wait_minutes-hint">
+            {`Euthanasia waits at least this long after the first attempt to reach you, even if no one can be reached sooner, and whoever is reached meanwhile decides. Leave it empty or 0 for no extra wait. At most ${WAIT_LIMIT} minutes.`}
+          </div>
+        </label>
+      )}
+      <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">After-Care Plan</div>
+        <textarea disabled={disabled} rows={2} maxLength={1000} value={form.aftercare_plan || ""} onChange={(e) => setForm({ ...form, aftercare_plan: e.target.value })}
+          placeholder="What should happen afterwards, and who to call" data-testid="emergency-authorization-aftercare_plan" className={input} /></label>
+      <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Other Instructions</div>
+        <textarea disabled={disabled} rows={2} maxLength={1000} value={form.other_instructions || ""} onChange={(e) => setForm({ ...form, other_instructions: e.target.value })}
+          placeholder="Anything else you want the vet and staff to follow" data-testid="emergency-authorization-other_instructions" className={input} /></label>
       {parts("referral_hospital", "Referral Hospital")}
       <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Transport</div>
         <textarea disabled={disabled} rows={2} maxLength={300} value={form.transport || ""} onChange={(e) => setForm({ ...form, transport: e.target.value })}

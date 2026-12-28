@@ -21,7 +21,7 @@ function wire(requestsData) {
   });
 }
 const show = async () => { await act(async () => { render(<FormsSignatures />); }); };
-const requestFields = () => sheets["Create document request"].fields.map(field => field.key);
+const requestFields = () => sheets["Create Document Request"].fields.map(field => field.key);
 const row = (extra = {}) => ({ id: "r1", display_name: "Agreement r1", status: "draft", minor_status: "adult", ...extra });
 
 beforeEach(() => { jest.clearAllMocks(); Object.keys(sheets).forEach(key => delete sheets[key]); });
@@ -37,7 +37,7 @@ test("switched off, the request form has no purpose or due date", async () => {
 test("switched on, the form asks for a purpose and a due date that isn't the expiry", async () => {
   wire({ requests: [row()], owner_contexts_enabled: true });
   await show();
-  const fields = sheets["Create document request"].fields;
+  const fields = sheets["Create Document Request"].fields;
   const keys = fields.map(field => field.key);
   expect(keys.indexOf("purpose")).toBeGreaterThan(keys.indexOf("expires_at"));
   expect(fields.find(field => field.key === "purpose").label).toBe("Purpose (shown to the signer)");
@@ -51,14 +51,14 @@ const drafted = { template_id: "t1", purpose: "Winter board", due_at: "2026-11-2
 test("switched on, the purpose and due date are sent", async () => {
   wire({ requests: [], owner_contexts_enabled: true });
   await show();
-  expect(sheets["Create document request"].transform(drafted)).toEqual(
+  expect(sheets["Create Document Request"].transform(drafted)).toEqual(
     { template_id: "t1", purpose: "Winter board", due_at: "2026-11-20", guardian_user_ids: [] });
 });
 
 test("switched off, a purpose or due date restored from a draft is not sent", async () => {
   wire({ requests: [] });
   await show();
-  expect(sheets["Create document request"].transform(drafted)).toEqual({ template_id: "t1", guardian_user_ids: [] });
+  expect(sheets["Create Document Request"].transform(drafted)).toEqual({ template_id: "t1", guardian_user_ids: [] });
 });
 
 test("a request's row shows its purpose and due date", async () => {

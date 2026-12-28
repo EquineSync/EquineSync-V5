@@ -101,12 +101,12 @@ test("unknown creation and restored pending request use GET-only reconciliation 
   api.post.mockRejectedValueOnce(new Error("response lost"));
   const view = await openForm(); change("new-invoice-service_from", "2026-09-01"); change("new-invoice-service_through", "2026-09-30");
   fireEvent.click(screen.getByTestId("new-invoice-submit"));
-  await screen.findByRole("button", { name: "Check invoice creation" });
+  await screen.findByRole("button", { name: "Check Invoice Creation" });
   await waitFor(() => expect(preserve).toHaveBeenCalled());
   const original = api.post.mock.calls[0][1]; restored = preserve.mock.calls.at(-1)[0];
   expect(restored.pendingCreate.body.service_from).toBe("2026-09-01");
   view.unmount(); render(<MemoryRouter><Billing /></MemoryRouter>);
-  fireEvent.click(await screen.findByRole("button", { name: "Check invoice creation" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Check Invoice Creation" }));
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(`/invoices/create-receipts/${encodeURIComponent(original.request_id)}`));
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(currentRecovery.value.pendingCreate.body).toEqual(restored.pendingCreate.body);

@@ -24,12 +24,12 @@ beforeEach(() => {
     : Promise.reject({ response: { status: 404 } })));
 });
 
-test("a failed read of the prescriptions says so, and Try again reads them again", async () => {
+test("a failed read of the prescriptions says so, and Try Again reads them again", async () => {
   await act(async () => { render(<Medications />); });
   expect(screen.getByTestId("med-prescriptions-failed")).toHaveTextContent("Active prescriptions could not be loaded");
   expect(screen.queryByText("No active medication templates.")).toBeNull();
   templatesDown = false;
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Try again" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Try Again" })); });
   expect(screen.queryByTestId("med-prescriptions-failed")).toBeNull();
   expect(screen.getByText(/All horses · Bute/)).toBeInTheDocument();
 });
@@ -48,5 +48,5 @@ test("a refusal of the prescriptions is said in neutral words, with nothing to t
   expect(screen.getByTestId("med-prescriptions-refused")).toHaveTextContent(/^Active prescriptions aren't available to you\.$/);
   expect(screen.queryByText("No active medication templates.")).toBeNull();
   expect(screen.queryByText(/connection/)).toBeNull();
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
 });

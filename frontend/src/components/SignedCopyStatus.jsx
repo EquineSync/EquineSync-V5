@@ -19,8 +19,8 @@ export const CANNOT_OPEN = "This signed copy can't be opened right now. Try agai
 // The server's one refusal: this person may no longer open it, or it is no longer the kept copy. No reason is named.
 export const NOT_AVAILABLE = "This signed copy is no longer available.";
 const PARTS = [
-  { part: "document", label: "Download the signed agreement (PDF)", stem: "signed-agreement" },
-  { part: "certificate", label: "Download the signing certificate (PDF)", stem: "signing-certificate" },
+  { part: "document", label: "Download the Signed Agreement (PDF)", stem: "signed-agreement" },
+  { part: "certificate", label: "Download the Signing Certificate (PDF)", stem: "signing-certificate" },
 ];
 
 export const signedCopyPath = (doc, side) => (side === "staff"

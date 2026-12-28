@@ -77,7 +77,7 @@ export default function PayrollRulesCard() {
 
   return (
     <Card hover={false} className="mb-6" data-testid="payroll-rules">
-      <div className="label-eyebrow-muted mb-3">Pay rules and overtime</div>
+      <div className="label-eyebrow-muted mb-3">Pay Rules and Overtime</div>
       <div className="flex flex-wrap gap-2 items-end mb-3">
         {/* The date first: choosing it shows the rules in force then, which the fields that follow change. */}
         {caps.can_set && <>
@@ -114,7 +114,7 @@ export default function PayrollRulesCard() {
           </select>
         </label>
         {caps.can_set && <>
-          <button type="button" className="btn-secondary" disabled={busy} onClick={save}>Save pay rules</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={save}>Save Pay Rules</button>
         </>}
       </div>
       <div className="text-sm text-equine-inkMuted mb-3" data-testid="payroll-rules-effective">
@@ -128,7 +128,7 @@ export default function PayrollRulesCard() {
         <label className="text-sm text-equine-inkMuted">To
           <input type="date" className="input block" required value={period.end_date} onChange={(e) => setPeriod({ ...period, end_date: e.target.value })} />
         </label>
-        <button type="submit" className="btn-primary">Compute hours</button>
+        <button type="submit" className="btn-primary">Compute Hours</button>
       </form>
       {summary && (
         <div data-testid="payroll-summary">

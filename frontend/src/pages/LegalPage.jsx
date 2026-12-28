@@ -1,7 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { Logo } from "../components/Logo";
-import { LEGAL_DOCS, LEGAL_REVIEW_STATUS } from "../lib/legalVersions";
+import { LEGAL_DOCS } from "../lib/legalVersions";
 
 // Public Terms of Service and Privacy Policy pages, the only copies: the
 // web serves these routes at www.equine-sync.com/terms and /privacy, the
@@ -10,10 +10,8 @@ import { LEGAL_DOCS, LEGAL_REVIEW_STATUS } from "../lib/legalVersions";
 // against the account at sign-up (core/signup_requirements.py). The privacy
 // text is structured to answer the Apple App Privacy label and Google Play
 // Data safety questions and keeps the SMS opt-in language carriers require.
-// The text is a draft pending legal review and says so until the founder
-// records legal approval.
-
-const DRAFT_NOTICE = "Draft pending legal review. This text describes how EquineSync is built to operate today; it becomes the binding version once legal review is recorded and the version below changes.";
+// The version shown is the text people agree to; docs/LEGAL_PAGES.md has the
+// rule for changing it.
 
 const TERMS_SECTIONS = [
   ["1. Who we are and what this covers", [
@@ -55,7 +53,7 @@ const TERMS_SECTIONS = [
 const PRIVACY_SECTIONS = [
   ["1. Who we are and what this policy covers", [
     "EquineSync is a barn, horse, and care operations platform for horse owners, trainers, barn teams, service providers, riders, and guardians. This policy covers the EquineSync web app at www.equine-sync.com, the EquineSync apps for iOS and Android, and the EquineSync API, together \"the service\".",
-    "EquineSync is the data controller for the personal data described here. Contact: support@equine-sync.com. The legal entity name and mailing address are recorded when legal review of this policy is completed.",
+    "EquineSync is the data controller for the personal data described here. Contact: support@equine-sync.com.",
     "This policy is written to answer the questions the Apple App Store privacy labels and the Google Play Data safety form ask: what we collect, why, whether it is linked to you, whether it is shared, whether it is used to track you, how it is protected, how long it is kept, and how you delete it.",
   ]],
   ["2. Information we collect", [
@@ -101,13 +99,13 @@ const PRIVACY_SECTIONS = [
     "If you believe a child's data was collected without a guardian's involvement, contact support@equine-sync.com and we will delete it.",
   ]],
   ["9. How long we keep it", [
-    "While your account is active, its records stay. You can download your records from Settings, Your data. Download them before you delete your account; afterwards, email support@equine-sync.com. When you ask to delete your account, unless a legal hold covers it, your name, email address, phone number and password, and the photo on your account, are removed from it at once and you can no longer sign in (the photo's stored image file is not yet deleted). Your account record keeps your date of birth, location and sign-up answers; removing them 90 days after deletion is being built and is not yet switched on. Soft-deleted records can be restored by an admin for 30 days. A legal hold stops an account being deleted, and stops the later clean-up of the records it covers, until it is lifted. Backups of our database are kept for up to a year: daily copies for 7 days, weekly copies for 4 weeks, monthly copies for 12 months and one yearly copy.",
+    "While your account is active, its records stay. You can download your records from Settings, Your Data. Download them before you delete your account; afterwards, email support@equine-sync.com. When you ask to delete your account, unless a legal hold covers it, your name, email address, phone number and password, and the photo on your account, are removed from it at once and you can no longer sign in (the photo's stored image file is not yet deleted). Your account record keeps your date of birth, location and sign-up answers; removing them 90 days after deletion is being built and is not yet switched on. Soft-deleted records can be restored by an admin for 30 days. A legal hold stops an account being deleted, and stops the later clean-up of the records it covers, until it is lifted. Backups of our database are kept for up to a year: daily copies for 7 days, weekly copies for 4 weeks, monthly copies for 12 months and one yearly copy.",
     "If you are a barn's contact and delete your account, we also remove your email address from that barn's record in Attio soon afterwards. Demo requests stay in Attio until we no longer need them or you ask us to delete them at support@equine-sync.com.",
     "Audit and billing records (the audit log, billing ledgers, consent and attestation records, signed forms) are kept for seven years as legal records, as are the tax records payouts require. Crash reports in Sentry are kept for 90 days.",
-    "Records about a horse that belong to a facility or to another owner are not deleted when your account is; they stay with the facility or owner who holds them. A facility's own records, such as its client and rider records, shifts, tasks, time clock entries, training plans, signed forms and its change log, stay with the facility too. What these records say about you, such as your name and contact details, stays on them, except for what is listed as removed in Settings, Your data, Delete account.",
+    "Records about a horse that belong to a facility or to another owner are not deleted when your account is; they stay with the facility or owner who holds them. A facility's own records, such as its client and rider records, shifts, tasks, time clock entries, training plans, signed forms and its change log, stay with the facility too. What these records say about you, such as your name and contact details, stays on them, except for what is listed as removed in Settings, Your Data, Delete Account.",
   ]],
   ["10. Deleting your account", [
-    "You can delete your account yourself, in the app and on the web, from Settings, Your data, Delete account. Deletion is also available by emailing support@equine-sync.com from the address on the account; we acknowledge deletion requests within 5 business days. In-app subscriptions bought through the App Store or Google Play must be cancelled in that store as well, because the store manages them.",
+    "You can delete your account yourself, in the app and on the web, from Settings, Your Data, Delete Account. Deletion is also available by emailing support@equine-sync.com from the address on the account; we acknowledge deletion requests within 5 business days. In-app subscriptions bought through the App Store or Google Play must be cancelled in that store as well, because the store manages them.",
     "Deleting your account removes your name, email address, phone number, password and photo from your account at once and ends your sign-in. If a legal hold covers your account, it can't be deleted until the hold is lifted; ask again once it is lifted, or contact support@equine-sync.com with questions. Section 9 says what stays, for how long, and what a legal hold does. Download your records before you delete; afterwards, email support@equine-sync.com. Legal and audit records are kept as described above.",
   ]],
   ["11. Your choices and rights", [
@@ -124,7 +122,7 @@ const PRIVACY_SECTIONS = [
     "When this policy changes, the version stamp on this page changes and you are asked to accept the new version at your next sign-in. Sign-up consent records the version accepted. The current version is always at www.equine-sync.com/privacy.",
   ]],
   ["15. Contact", [
-    "Privacy questions and requests: support@equine-sync.com. Website: www.equine-sync.com. The legal entity name and mailing address are added here when legal review is recorded.",
+    "Privacy questions and requests: support@equine-sync.com. Website: www.equine-sync.com.",
   ]],
 ];
 
@@ -137,7 +135,6 @@ export default function LegalPage({ doc }) {
   const meta = LEGAL_DOCS[doc] || LEGAL_DOCS.terms;
   const sections = doc === "privacy" ? PRIVACY_SECTIONS : TERMS_SECTIONS;
   const other = doc === "privacy" ? LEGAL_DOCS.terms : LEGAL_DOCS.privacy;
-  const isDraft = LEGAL_REVIEW_STATUS !== "approved";
 
   return (
     <div className="min-h-screen w-full bg-equine-black text-equine-ink" data-testid={`legal-${doc}`}>
@@ -155,14 +152,7 @@ export default function LegalPage({ doc }) {
         <h1 className="font-display text-4xl mb-3">{meta.title}</h1>
         <div className="text-sm text-equine-inkMuted mb-8" data-testid={`legal-${doc}-version`}>
           Version {meta.version}
-          {isDraft ? " · Draft pending legal review" : ""}
         </div>
-
-        {isDraft && (
-          <div className="rounded-lg border border-dashed border-equine-lilac bg-equine-soft px-5 py-4 text-sm text-equine-ink mb-10" data-testid={`legal-${doc}-draft-notice`}>
-            {DRAFT_NOTICE}
-          </div>
-        )}
 
         <div className="space-y-8">
           {sections.map(([heading, paragraphs]) => (

@@ -13,13 +13,13 @@ const show = (component, user = person) => { useAuth.mockReturnValue({ user }); 
 test.each([["trainer", "trainer"], ["barn_owner", "barn-owner"], ["parent", "guardian"], ["horse_owner", "owner"], ["rider", "rider"], ["barn_manager", "manager"], ["groom", "staff"]])("%s opens only its existing role profile", (role, path) => {
   show(<MyProfile />, { ...person, role });
   expect(screen.getByRole("heading", { name: "My Profile" })).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Open role profile" })).toHaveAttribute("href", `/role-intake/${path}`);
+  expect(screen.getByRole("link", { name: "Open Role Profile" })).toHaveAttribute("href", `/role-intake/${path}`);
   expect(screen.getByText(person.email)).toBeInTheDocument();
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
 });
 test("a role without an editor shows honest availability", () => {
   show(<MyProfile />, { ...person, role: "service_provider" });
-  expect(screen.queryByRole("link", { name: "Open role profile" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Open Role Profile" })).not.toBeInTheDocument();
   expect(screen.getByText(/separate role profile editor is not available/)).toBeInTheDocument();
 });
 test("Account reuses security and the authorized subscription route", () => {
@@ -27,20 +27,20 @@ test("Account reuses security and the authorized subscription route", () => {
   expect(screen.getByRole("heading", { name: "Account" })).toBeInTheDocument();
   expect(screen.getByTestId("sessions-card")).toBeInTheDocument();
   expect(screen.getByTestId("mfa-card")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Manage EquineSync subscription" })).toHaveAttribute("href", "/billing/subscription");
+  expect(screen.getByRole("link", { name: "Manage EquineSync Subscription" })).toHaveAttribute("href", "/billing/subscription");
 });
 // 13 Nov 2026: a role that can hold a plan of its own reaches its own My Membership page; the server shows only that plan.
 test.each(["trainer", "service_provider", "veterinarian", "farrier"])("Account links %s to their own subscription", (role) => {
   show(<Account />, { ...person, role });
-  expect(screen.getByRole("link", { name: "Manage EquineSync subscription" })).toHaveAttribute("href", "/billing/subscription");
+  expect(screen.getByRole("link", { name: "Manage EquineSync Subscription" })).toHaveAttribute("href", "/billing/subscription");
 });
 test("Account links an adult rider to their own subscription", () => {
   show(<Account />, { ...person, role: "rider", minor_status: "adult" });
-  expect(screen.getByRole("link", { name: "Manage EquineSync subscription" })).toHaveAttribute("href", "/billing/subscription");
+  expect(screen.getByRole("link", { name: "Manage EquineSync Subscription" })).toHaveAttribute("href", "/billing/subscription");
 });
 test.each(["parent", "groom", "working_student"])("Account does not broaden %s subscription privileges", (role) => {
   show(<Account />, { ...person, role });
-  expect(screen.queryByRole("link", { name: "Manage EquineSync subscription" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Manage EquineSync Subscription" })).not.toBeInTheDocument();
   expect(screen.getByText(/Subscription management is not available/)).toBeInTheDocument();
 });
 test.each([
@@ -51,7 +51,7 @@ test.each([
   const { minor_status: _dropped, birthdate: _also, ...ageless } = person;
   show(<Account />, { ...ageless, role: "rider", ...age });
   expect(screen.queryByTestId("account-subscription")).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Manage EquineSync subscription" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Manage EquineSync Subscription" })).not.toBeInTheDocument();
 });
 test.each(["minor_13_to_17", "under_13", "unknown"])("%s cannot see subscriptions even with an eligible role", (minor_status) => {
   show(<Account />, { ...person, role: "horse_owner", minor_status });

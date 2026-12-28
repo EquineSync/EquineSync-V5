@@ -25,9 +25,9 @@ test("saves a setup with several items and where each is kept", async () => {
   fireEvent.change(screen.getByLabelText("Setup name"), { target: { value: "Dressage" } });
   fireEvent.change(screen.getByLabelText("Item 1"), { target: { value: "Dressage saddle" } });
   fireEvent.change(screen.getByLabelText("Where item 1 is kept"), { target: { value: "Rack 1" } });
-  fireEvent.click(screen.getByText("Add item"));
+  fireEvent.click(screen.getByText("Add Item"));
   fireEvent.change(screen.getByLabelText("Item 2"), { target: { value: "Bridle" } });
-  fireEvent.click(screen.getByText("Save setup"));
+  fireEvent.click(screen.getByText("Save Setup"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/tack-setups", expect.objectContaining({ horse_id: "h1", name: "Dressage",
     items: [{ label: "Dressage saddle", storage: "Rack 1", adjustment_notes: null }, { label: "Bridle", storage: null, adjustment_notes: null }] })));
 });

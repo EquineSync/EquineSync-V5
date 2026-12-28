@@ -64,7 +64,7 @@ test.each(["key", "storage"])("the mounted dose form retains its entered outcome
   fireEvent.click(form.getByRole("radio", {name: "Partial"}));
   fireEvent.change(form.getByLabelText("Amount actually given"), {target: {value: "1 g"}});
   fireEvent.change(form.getByLabelText("Why"), {target: {value: "Fictional observation"}});
-  fireEvent.click(form.getByRole("button", {name: "Save dose"}));
+  fireEvent.click(form.getByRole("button", {name: "Save Dose"}));
   expect(await form.findByRole("alert")).toHaveTextContent(/not saved|unsaved/i);
   expect(form.getByRole("radio", {name: "Partial"})).toBeChecked();
   expect(form.getByLabelText("Amount actually given")).toHaveValue("1 g");
@@ -87,7 +87,7 @@ test.each(["key", "storage"])("the mounted refused-dose form keeps its reason wh
   const form = within(screen.getByTestId("med-record-form-dose"));
   fireEvent.click(form.getByRole("radio", {name: "Refused"}));
   fireEvent.change(form.getByLabelText("Why"), {target: {value: "Fictional refusal reason"}});
-  fireEvent.click(form.getByRole("button", {name: "Save dose"}));
+  fireEvent.click(form.getByRole("button", {name: "Save Dose"}));
   expect(await form.findByRole("alert")).toHaveTextContent(/not saved|unsaved/i);
   expect(form.getByRole("radio", {name: "Refused"})).toBeChecked();
   expect(form.getByLabelText("Why")).toHaveValue("Fictional refusal reason");

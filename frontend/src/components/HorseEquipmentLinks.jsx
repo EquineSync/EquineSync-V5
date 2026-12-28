@@ -56,7 +56,7 @@ export default function HorseEquipmentLinks({ horseId, equipment = [] }) {
         const link = links[eq.id];
         return (
           <div key={eq.id} className="flex items-center gap-2 flex-wrap text-sm" data-testid={`horse-equipment-link-${eq.id}`}>
-            <span className="text-equine-silver">{eq.label || eq.category}:</span>
+            <span className="text-equine-inkMuted">{eq.label || eq.category}:</span>
             {link ? (link.available
               ? <span>{link.item.name} · {label(link.item.category)} · {link.item.condition ? label(link.item.condition) : "condition not recorded"}</span>
               : <span className="text-equine-inkMuted">linked item no longer available here</span>)

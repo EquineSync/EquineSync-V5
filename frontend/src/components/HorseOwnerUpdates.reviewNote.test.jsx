@@ -1,4 +1,4 @@
-// FF-11-R005 (j): "Request changes" asks the reviewer for "an optional note for the author", and the server keeps it on
+// FF-11-R005 (j): "Request Changes" asks the reviewer for "an optional note for the author", and the server keeps it on
 // the update it returns to draft (routes/owner_updates.py request_changes). The horse's updates list shows that note on
 // the draft, where its author edits and resubmits it. Submitting, publishing and archiving keep the stored note
 // (only a send-back rewrites it), so an update that is no longer a draft shows no old note.

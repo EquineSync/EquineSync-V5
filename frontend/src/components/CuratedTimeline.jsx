@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { activeBarn, parseDate } from "../lib/api";
 import { invoiceDollars } from "../lib/invoiceFinancialProjection";
 import { useAuth } from "../context/AuthContext";
@@ -7,6 +8,7 @@ import {
   UtensilsCrossed, Pill, Hammer, Stethoscope, Activity, Sparkles, Calendar,
   Trees, BedDouble, Circle,
 } from "lucide-react";
+import { SHARED_TASK, SHARED_TASK_NOTE } from "../lib/sharedTaskNote";
 
 const CATEGORY_META = {
   feed:        { label: "Feeding",    icon: UtensilsCrossed },
@@ -69,10 +71,23 @@ const phrase = (ev) => {
   return `${title} ${verb}`;
 };
 
+// FF-06-R003 (Q7): who did it and who recorded it, where the server names them (staff, and the owner side). One person
+// reads "By A"; two read "Done by A · Recorded by B"; no person on record (the system) reads nothing.
+const named = (value) => (typeof value === "string" && value.trim() ? value.trim() : null);
+const peopleLine = (people) => {
+  if (!people || typeof people !== "object") return null;
+  const by = named(people.by), done = named(people.done_by), saved = named(people.recorded_by);
+  if (done && saved) return `Done by ${done} · Recorded by ${saved}`;
+  if (by || done) return `By ${by || done}`;
+  return saved ? `Recorded by ${saved}` : null;
+};
+
 /** Returns small grey footnote lines underneath the headline. */
 const detailsFor = (ev) => {
   const snap = ev.payload_snapshot || {};
   const lines = [];
+  const people = peopleLine(ev.people);
+  if (people) lines.push(people);
   if (snap.vet_name) lines.push(`with ${snap.vet_name}`);
   if (snap.farrier_name) lines.push(`with ${snap.farrier_name}`);
   if (snap.cost && snap.cost > 0) lines.push(invoiceDollars(snap.cost));   // cents included, as on the invoice
@@ -80,6 +95,7 @@ const detailsFor = (ev) => {
   if (followUp) lines.push(`next due ${followUp}`);
   if (snap.notes) lines.push(snap.notes);
   if (ev.notes_state === "under_review") lines.push(UNDER_REVIEW);  // owner transparency T4
+  if (ev.notes_state === SHARED_TASK) lines.push(SHARED_TASK_NOTE);  // G-067
   return lines;
 };
 
@@ -137,13 +153,13 @@ const wholeDate = (value) => !value || value >= "1900";
  * `owner_view=true` for explicit signal. Owner transparency T4 (founder Q1-Q4, 31 Oct 2026 18:21Z): where the
  * server offers notes, "Show notes" asks for them; one the barn is still reviewing says so.
  */
-export default function CuratedTimeline({ horseId, limit = 40, ownerView = true }) {
+export default function CuratedTimeline({ horseId, limit = 40, ownerView = true, recordLink }) {
   const { user } = useAuth() || {};
   const barn = activeBarn.get() || user?.barn_id || user?.primary_barn_id;
-  return <ScopedTimeline key={JSON.stringify([horseId,limit,ownerView,user?.id,barn,user?.role,user?.platform_role])} horseId={horseId} limit={limit} ownerView={ownerView}/>;
+  return <ScopedTimeline key={JSON.stringify([horseId,limit,ownerView,user?.id,barn,user?.role,user?.platform_role])} horseId={horseId} limit={limit} ownerView={ownerView} recordLink={recordLink}/>;
 }
 
-function ScopedTimeline({horseId,limit,ownerView}) {
+function ScopedTimeline({horseId,limit,ownerView,recordLink}) {
   const [items, setItems] = useState(null);
   const [failed,setFailed] = useState(false);
   const [offered,setOffered] = useState(false);
@@ -207,12 +223,12 @@ function ScopedTimeline({horseId,limit,ownerView}) {
       </div>
     </div>
   );
-  else body = <TimelineDays items={items} offered={offered} showNotes={showNotes} toggleNotes={toggleNotes} more={more} zone={zone} />;
+  else body = <TimelineDays items={items} offered={offered} showNotes={showNotes} toggleNotes={toggleNotes} more={more} zone={zone} recordLink={recordLink} />;
 
   return <div>{dateFilter}{body}</div>;
 }
 
-function TimelineDays({items,offered,showNotes,toggleNotes,more,zone}) {
+function TimelineDays({items,offered,showNotes,toggleNotes,more,zone,recordLink}) {
   const days = groupByDay(items, zone);
 
   return (
@@ -235,6 +251,8 @@ function TimelineDays({items,offered,showNotes,toggleNotes,more,zone}) {
             {dayItems.map((ev) => {
               const meta = CATEGORY_META[ev.category] || { label: "Update", icon: Sparkles };
               const Icon = meta.icon;
+              // FF-06-R003 (Q8): where this page shows the record to this reader, the page says (never a refusal).
+              const opens = typeof recordLink === "function" ? recordLink(ev) : null;
               return (
                 <li key={ev.id} className="relative">
                   <span className="absolute -left-[27px] top-1.5 w-3.5 h-3.5 rounded-full bg-equine-card border-2 border-equine-lavender" />
@@ -254,6 +272,8 @@ function TimelineDays({items,offered,showNotes,toggleNotes,more,zone}) {
                             </React.Fragment>
                           ))}
                         </div>
+                        {typeof opens === "string" && opens && <Link to={opens} data-testid="timeline-open-record"
+                          className="inline-block mt-1 py-1 text-sm text-equine-deepIce underline underline-offset-4">Open Record</Link>}
                       </div>
                     </div>
                   </div>

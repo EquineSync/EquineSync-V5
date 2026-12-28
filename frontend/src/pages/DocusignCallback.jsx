@@ -21,8 +21,8 @@ export default function DocusignCallback() {
   return (
     <div data-testid="docusign-callback-page" className="pb-20 lg:pb-8 max-w-3xl">
       <PageHeader
-        eyebrow="Document signing"
-        title="DocuSign connection received"
+        eyebrow="Document Signing"
+        title="DocuSign Connection Received"
         subtitle="EquineSync received the DocuSign handoff. The integration can now be verified from the backend without showing credentials in the browser."
       />
 
@@ -40,7 +40,7 @@ export default function DocusignCallback() {
           <div className="flex-1 min-w-[220px]">
             <div className="flex items-center gap-2 flex-wrap mb-2">
               <div className="font-display text-2xl text-equine-ink">
-                {error ? "Consent needs attention" : hasConsentSignal ? "Consent handoff captured" : "Callback route is ready"}
+                {error ? "Consent Needs Attention" : hasConsentSignal ? "Consent Handoff Captured" : "Callback Route Is Ready"}
               </div>
               <StatusPill tone={error ? "warning" : "success"} dot>
                 {error ? "Attention" : "Ready"}
@@ -81,14 +81,14 @@ export default function DocusignCallback() {
             data-testid="docusign-callback-go-integrations"
             className="inline-flex items-center gap-1.5 text-sm tracking-wide font-medium px-4 py-2 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover transition-colors"
           >
-            Review integrations <ArrowRight className="w-3.5 h-3.5" />
+            Review Integrations <ArrowRight className="w-3.5 h-3.5" />
           </Link>
           <Link
             to="/forms-signatures"
             data-testid="docusign-callback-go-forms"
             className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full border border-equine-graphite/40 text-equine-ink hover:border-equine-lavenderDeep/40 hover:underline transition-colors"
           >
-            Forms and signatures
+            Forms and Signatures
           </Link>
         </div>
       </Card>

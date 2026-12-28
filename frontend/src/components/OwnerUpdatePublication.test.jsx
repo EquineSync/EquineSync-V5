@@ -11,8 +11,8 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "mgr"
 jest.mock("../hooks/useOwnerUpdateRecoveryContexts", () => () => ({ items: [] }));
 jest.mock("./OwnerUpdateEditors", () => ({
   OwnerUpdateEditor: ({ update, onSuccess }) => (update ? <button data-testid={`mock-edit-save-${update.id}`} onClick={onSuccess}>Save edit</button> : null),
-  // A stand-in with the real control's test id: the queue lists a row with its Request changes (finding 6).
-  ReviewNoteEditor: ({ update }) => <button data-testid={`review-request-changes-${update.id}`}>Request changes</button> }));
+  // A stand-in with the real control's test id: the queue lists a row with its Request Changes (finding 6).
+  ReviewNoteEditor: ({ update }) => <button data-testid={`review-request-changes-${update.id}`}>Request Changes</button> }));
 jest.mock("./CitedSummary", () => ({ __esModule: true, default: () => null, useSummaryOffered: () => false }));
 jest.mock("../lib/recoveryLifecycle", () => ({ registerRecoveryLifecycle: () => () => {} }));
 jest.mock("../lib/ownerNeeded", () => ({ withMergedHorses: (config) => config }));
@@ -438,8 +438,8 @@ test("item 4: a draft this person may not publish offers no Publish, and one the
 });
 
 // The review of this successor, finding 6: sending an update back needs only the review capability, so a row this
-// person may not approve stays listed with Request changes, and only Approve follows the server's may_publish.
-test("item 4: the review queue offers Approve only on the updates this person may approve, and keeps Request changes", async () => {
+// person may not approve stays listed with Request Changes, and only Approve follows the server's may_publish.
+test("item 4: the review queue offers Approve only on the updates this person may approve, and keeps Request Changes", async () => {
   serve([{ ...DRAFT, status: "pending_review", author_user_id: "tr", may_publish: false },
     { ...OTHER, status: "pending_review", author_user_id: "tr", may_publish: true }]);
   render(<MemoryRouter><ReviewQueue /></MemoryRouter>);

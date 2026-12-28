@@ -3,7 +3,7 @@
 The sign-up consent checkboxes (FD-06) link to public /terms and /privacy
 pages; the version each page shows is the version core/signup_requirements.py
 records on the account at sign-up, so the two are pinned to each other. The
-text is a draft pending legal review and the pages say so.
+pages show no draft notice (since version 2026-12-27).
 """
 from __future__ import annotations
 
@@ -38,7 +38,8 @@ def _js_const(name: str) -> str:
 def test_page_versions_are_the_versions_the_backend_records_on_consent():
     assert _js_const("TERMS_VERSION") == rules.TERMS_VERSION
     assert _js_const("PRIVACY_VERSION") == rules.PRIVACY_VERSION
-    assert _js_const("LEGAL_REVIEW_STATUS") == "draft_pending_legal_review"
+    # "approved" only when a legal approval is recorded (docs/LEGAL_PAGES.md, Legal review gate).
+    assert _js_const("LEGAL_REVIEW_STATUS") == "not_recorded"
 
 
 def test_public_routes_and_signup_links_point_at_the_pages():
@@ -55,11 +56,13 @@ def test_public_routes_and_signup_links_point_at_the_pages():
     assert signup.count('target="_blank" rel="noopener noreferrer"') >= 2
 
 
-def test_pages_show_the_version_and_the_draft_status_and_cover_the_register_windows():
+def test_pages_show_the_version_and_no_draft_notice_and_cover_the_register_windows():
     page = PAGE.read_text(encoding="utf-8")
-    for needle in ("Draft pending legal review", "Version {meta.version}", 'data-testid={`legal-${doc}-version`}',
-                   "TERMS_SECTIONS", "PRIVACY_SECTIONS", "LEGAL_REVIEW_STATUS"):
+    for needle in ("Version {meta.version}", 'data-testid={`legal-${doc}-version`}', "TERMS_SECTIONS", "PRIVACY_SECTIONS"):
         assert needle in page, needle
+    # People agree to this text, so nothing on either page may call it a draft or unfinished.
+    for gone in ("legal review", "draft pending", "draft-notice", "legal_review_status"):
+        assert gone not in page.lower(), gone
     # The privacy text states the decided retention windows (register §2) and
     # the minor communication posture, and never claims things that are not built.
     for needle in ("Download them before you delete your account; afterwards, email support@equine-sync.com",
@@ -111,7 +114,7 @@ def test_privacy_policy_answers_the_store_forms_and_keeps_the_carrier_language()
         "does not knowingly create an account for a child under 13", "guardian-only messaging under 13, guardian copy from 13 to 17",
         # retention and deletion
         "Backups of our database are kept for up to a year", "daily copies for 7 days, weekly copies for 4 weeks, monthly copies for 12 months and one yearly copy", "(the photo's stored image file is not yet deleted)", "When you ask to delete your account, unless a legal hold covers it, your name", "If a legal hold covers your account, it can't be deleted until the hold is lifted; ask again once it is lifted, or contact support@equine-sync.com with questions.", "Crash reports in Sentry are kept for 90 days",
-        "10. Deleting your account", "Settings, Your data, Delete account", "acknowledge deletion requests within 5 business days",
+        "10. Deleting your account", "Settings, Your Data, Delete Account", "acknowledge deletion requests within 5 business days",
         # rights, security, transfers
         "data portability", "encrypted in transit", "processed in the United States",
     ):
@@ -153,7 +156,7 @@ def test_the_privacy_policy_says_a_facilitys_own_records_keep_a_persons_details(
     for needle in ("A facility's own records, such as its client and rider records, shifts, tasks, time clock entries, "
                    "training plans, signed forms and its change log, stay with the facility too.",
                    "What these records say about you, such as your name and contact details, stays on them, except for "
-                   "what is listed as removed in Settings, Your data, Delete account."):
+                   "what is listed as removed in Settings, Your Data, Delete Account."):
         assert needle in keep, needle
     assert ("Deleting your account removes your name, email address, phone number, password and photo from your account "
             "at once and ends your sign-in.") in deleting
@@ -211,7 +214,7 @@ def test_the_react_pages_are_the_only_copies():
 def test_doc_records_the_versioning_rule_and_the_legal_review_gate():
     doc = DOC.read_text(encoding="utf-8")
     for needle in ("TERMS_VERSION", "PRIVACY_VERSION", "legalVersions.js", "core/signup_requirements.py",
-                   "draft_pending_legal_review", "legal review", "/terms", "/privacy"):
+                   "not_recorded", "Legal review gate", "/terms", "/privacy"):
         assert needle in doc, needle
 
 

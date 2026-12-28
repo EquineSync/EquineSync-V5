@@ -651,7 +651,9 @@ def test_only_these_files_name_the_collection_so_no_training_reader_or_ai_draft_
     allowed = {"core/rider_ride_entries.py", "core/rider_health.py", "core/account_lifecycle.py",
                "routes/rider_health.py", "tests/test_ff48_r005_ride_entries.py",
                "core/horse_merge_registry.py",   # classifies it for a horse merge (STAYS); reads nothing
-               "core/horse_merge_preview.py"}    # counts staying entries for the person merging, as the log shows them
+               "core/horse_merge_preview.py",    # counts staying entries for the person merging, as the log shows them
+               "core/training_program_week.py",  # FF-13-R002 C2: a ride's day and length on a program week, log readers only
+               "tests/test_training_program_week_rides.py"}  # FF-13-R002 C2: seeds entries for the week's ride tests
     found = set()
     for path in BACKEND.rglob("*.py"):
         rel = path.relative_to(BACKEND).as_posix()

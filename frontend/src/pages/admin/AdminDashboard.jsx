@@ -80,7 +80,7 @@ export default function AdminDashboard() {
 
       {meErr && (
         <div
-          className="mb-6 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
+          className="mb-6 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
           data-testid="admin-dashboard-error"
         >
           {meErr}
@@ -102,7 +102,7 @@ export default function AdminDashboard() {
 
       {/* Access summary — useful for QA + reviewers, harmless */}
       <div
-        className="mt-8 rounded-xl border border-equinesync-graphite/10 bg-white p-5"
+        className="mt-8 rounded-xl border border-equinesync-graphite/10 bg-equine-surface p-5"
         data-testid="admin-access-summary"
       >
         <div className="text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 font-medium">
