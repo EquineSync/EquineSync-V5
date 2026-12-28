@@ -89,6 +89,16 @@ RUNS_COLLECTION = "retention_runs"
 
 HOLD_ACTIVE = "active"
 HOLD_LIFTED = "lifted"
+# FF-43-R003 PR 2: the portal's hold screen (a list for every role that reads holds; place and lift for the roles the
+# routes admit), behind IDENTITY_FEATURES=legal_hold_screen. The routes answer as before either way; with the switch
+# on, the list also says what this reader may do there (routes/retention.list_holds).
+HOLD_SCREEN_ENV = "IDENTITY_FEATURES"
+HOLD_SCREEN_FEATURE = "legal_hold_screen"
+
+
+def hold_screen_enabled(env=None) -> bool:
+    raw = (env if env is not None else os.environ).get(HOLD_SCREEN_ENV) or ""
+    return HOLD_SCREEN_FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
 
 MODE_DRY_RUN = "dry_run"
 MODE_APPLY = "apply"

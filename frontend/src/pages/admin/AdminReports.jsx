@@ -20,6 +20,7 @@ import { api, API, tokens, parseDate } from "../../lib/api";
 import { EXPORT_WORDS, adminReadError, detailText } from "../../lib/adminErrorText";
 import AdminPilotScorecard from "./AdminPilotScorecard";
 import { TestimonialConsentsEntry } from "./AdminTestimonialConsents";
+import { LegalHoldsEntry } from "./AdminLegalHolds";
 
 const WINDOWS = [
   { id: "7d", label: "Last 7 days" },
@@ -388,6 +389,8 @@ export default function AdminReports() {
           answers, and only to the platform roles that route admits. */}
       <AdminPilotScorecard />
       <TestimonialConsentsEntry />
+      {/* FF-43-R003 PR 2: shows only while IDENTITY_FEATURES names legal_hold_screen (the list then serves `screen`). */}
+      <LegalHoldsEntry />
     </div>
   );
 }

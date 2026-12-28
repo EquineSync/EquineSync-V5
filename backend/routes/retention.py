@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 from core import admin_action_claims as claims
 from core import audit, platform_authority, privileged_session, retention
 from core.audit_route import AuditedRoute, remember_user
-from core.permissions import require_platform_role
+from core.permissions import has_platform_role, require_platform_role
 
 _APPLY_ROLES = ("super_admin", "platform_admin")
 _RUN_KEY = "POST /api/admin/retention/run"
@@ -173,7 +173,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         require_platform_role(user, *platform_authority.roles("GET /api/admin/retention/legal-holds"))  # FF-42-R001 H1
         if status not in (None, retention.HOLD_ACTIVE, retention.HOLD_LIFTED):
             raise HTTPException(400, "status must be active or lifted")
-        return {"holds": await retention.list_legal_holds(db, status=status)}
+        answer: Dict[str, Any] = {"holds": await retention.list_legal_holds(db, status=status)}
+        if retention.hold_screen_enabled():
+            # FF-43-R003 PR 2: what this reader may do on the hold screen, as the two routes below decide it.
+            answer["screen"] = {"can_place": has_platform_role(user, *_HOLD_PLACE_ROLES),
+                                "can_lift": has_platform_role(user, *_HOLD_LIFT_ROLES)}
+        return answer
 
     @router.post("/legal-holds", status_code=201)
     async def place_hold(body: HoldIn, request: Request, user=Depends(get_current_user)):

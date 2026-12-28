@@ -179,6 +179,7 @@ import AdminLogin from "./pages/admin/AdminLogin";
 import AdminLoginVerify from "./pages/admin/AdminLoginVerify";
 import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
 import AdminTestimonialConsents from "./pages/admin/AdminTestimonialConsents";
+import AdminLegalHolds from "./pages/admin/AdminLegalHolds";
 import BarnAccess from "./pages/BarnAccess";
 import HorseMoves from "./pages/HorseMoves";
 import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
@@ -416,6 +417,8 @@ function App() {
               <Route path="monitoring-proof" element={<AdminMonitoringProof />} />
               {/* FF-45-R005: reached from Reports once the list answers (404 while PROVIDER_FEATURES omits testimonial_consents). */}
               <Route path="testimonial-consents" element={<AdminTestimonialConsents />} />
+              {/* FF-43-R003 PR 2: reached from Reports while IDENTITY_FEATURES names legal_hold_screen. */}
+              <Route path="legal-holds" element={<AdminLegalHolds />} />
             </Route>
             {/* Admin-7B — dedicated admin login route. Uses existing
                 /api/auth/login under the hood; no separate admin auth
