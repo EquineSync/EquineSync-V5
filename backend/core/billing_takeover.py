@@ -213,11 +213,11 @@ async def _pending_item(db, *, user_id: str, barn_id: str, responsibility_id: Op
     (``{"bill": row}``) or a trainer agreement's version (``{"version": v}``). Anything else, a missing one included,
     is None, so every such read answers alike."""
     from core import billing_responsibility as br, trainer_billing_authority as tba
-    if responsibility_id and not agreement_id:
+    if responsibility_id and agreement_id is None and version is None:
         row = await db[br.COLLECTION].find_one({"id": responsibility_id, "barn_id": barn_id, "payer_user_id": user_id,
                                                 "status": "pending"}, {"_id": 0})
         return {"bill": row} if row else None
-    if agreement_id and not responsibility_id and isinstance(version, int):
+    if agreement_id and responsibility_id is None and isinstance(version, int):
         agreement = await db[tba.AGREEMENTS].find_one({"id": agreement_id, "barn_id": barn_id, "status": "active"},
                                                       {"_id": 0}) or {}
         found = next((v for v in agreement.get("versions") or [] if v.get("version") == version

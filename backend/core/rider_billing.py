@@ -74,9 +74,9 @@ async def counted_once_accepted(db, barn_id: str, student: Dict[str, Any], *, bi
     """Whether this pending billing responsibility or trainer version, once accepted, is one ``accepted_payers``
     counts for this rider: it is for this rider (a bill for a horse or for another rider isn't; #2367, 8143254977),
     and its end date hasn't passed. One current today is counted at acceptance (billing_takeover.after_acceptance);
-    one starting later is counted from its start date, and the hourly sweep settles the rider then. Whose it is to
-    accept is the caller's to check: with one of the rider's own logins as its payer, accepting it is the rider's own
-    takeover (``taken_over``)."""
+    one starting later is counted from its start date, and the rider is settled at a later pass of the sweep (hourly,
+    a batch of riders at a time, those asked longest ago first). Whose it is to accept is the caller's to check: with
+    one of the rider's own logins as its payer, accepting it is the rider's own takeover (``taken_over``)."""
     from core import adulthood
     item = bill if bill is not None else version
     if item is None or not _not_ended(item):
