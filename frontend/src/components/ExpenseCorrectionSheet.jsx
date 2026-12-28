@@ -82,7 +82,7 @@ export default function ExpenseCorrectionSheet({ record, fields, onSubmit, onClo
         <div className="sticky top-0 z-10 bg-equine-card/95 backdrop-blur-md border-b border-equine-hairline px-6 py-5 flex items-start justify-between gap-3">
           <div>
             <div className="label-eyebrow mb-1">Financial</div>
-            <h2 id="expense-correct-title" className="font-display text-2xl text-equine-ink">Correct expense</h2>
+            <h2 id="expense-correct-title" className="font-display text-2xl text-equine-ink">Correct Expense</h2>
           </div>
           <button type="button" onClick={onClose} disabled={saving} aria-label="Close" data-testid="expense-correct-close"
             className="text-equine-inkMuted hover:text-equine-ink p-1.5 rounded-md tap-44">

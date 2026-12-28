@@ -363,7 +363,7 @@ test("when the plan itself cannot be read, a manager sees the error and nothing 
 
 test("when the plan itself cannot be read, nothing unread is shown as if it had been read", async () => {
   // The lead's review of R-1c (17 Nov 2026). With the account's billing not read, the page showed usage meters at
-  // zero, an empty "Change plan" section, and "Available after your first subscription checkout.": three statements
+  // zero, an empty "Change Plan" section, and "Available after your first subscription checkout.": three statements
   // about an account it knew nothing of. It shows the error, and none of them.
   mockUser = person("barn_manager");
   api.get.mockImplementation((path) => (path === "/subscriptions/me"
@@ -373,7 +373,7 @@ test("when the plan itself cannot be read, nothing unread is shown as if it had 
   expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Service unavailable");
   expect(screen.queryByTestId("subscription-usage-grid")).toBeNull();
   expect(screen.queryByTestId("subscription-plan-grid")).toBeNull();
-  expect(screen.queryByText("Change plan")).toBeNull();
+  expect(screen.queryByText(/change plan/i)).toBeNull();
   expect(screen.queryByText("Available after your first subscription checkout.")).toBeNull();
 });
 
@@ -443,7 +443,7 @@ test("an expired checkout on a person's own account offers a new checkout for th
   serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "incomplete_expired" }), account: OWN } });
   await show();
   const card = screen.getByTestId("subscription-resume-card");
-  expect(card).toHaveTextContent("Your checkout expired");
+  expect(card).toHaveTextContent("Your Checkout Expired");
   expect(card).toHaveTextContent("Pick a cycle to start a new checkout for the same plan.");
   expect(card.textContent).not.toMatch(/another plan|resume|membership/i);
 });
@@ -721,7 +721,7 @@ describe("a plan chosen at sign-up and never paid for", () => {
 });
 
 
-// Lead, 14 Nov 2026. "Change plan" opened a second Stripe Checkout beside a plan in force, and both billed. Until the
+// Lead, 14 Nov 2026. "Change Plan" opened a second Stripe Checkout beside a plan in force, and both billed. Until the
 // founder decides how a change of plan works, the page offers no Checkout button there, and says what can be done.
 describe("a paid Stripe plan in force", () => {
   test.each(["active", "trialing", "past_due"])("with a %s plan there is no plan grid, and the note says what can be done", async (status) => {

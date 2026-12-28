@@ -268,6 +268,13 @@ async def user_safe_with_context(db, user: dict) -> dict:
         safe["purchase_orders"] = await inventory_operations.holds_purchase_orders(db, user)
     except Exception:  # a menu entry; its own page and routes still check
         safe["purchase_orders"] = False
+    # G-151: the capabilities delegated to this person right now, which the app's can() reads, so a sign-in's own
+    # response carries them as /auth/me does. /auth/me's user already has them from its dependency, so it isn't read
+    # twice. Read at the barn resolve_barn_id gives, the barn whose role this reports. The non-strict read: a store
+    # that can't answer grants nothing and doesn't stop the sign-in.
+    if "delegated_capabilities" not in user:
+        from core.delegation import active_delegated_capabilities
+        safe["delegated_capabilities"] = await active_delegated_capabilities(db, user)
     role = (safe.get("role") or "").strip().lower()
     # The Settings account card shows the barn's name, falling back to its id;
     # the response never carried the name, so production showed the id.
