@@ -1,0 +1,207 @@
+{
+ "head": "b40c467ec89115f381bb86ec1159acf2390a4a91",
+ "controls": [
+  {
+   "id": "S1-a-comment-changes-nothing",
+   "file": "backend/core/signup_requirements.py",
+   "old": "PRIVACY_VERSION = \"2026-12-28\"\n",
+   "new": "PRIVACY_VERSION = \"2026-12-28\"\n# kit self-test: this line changes nothing\n",
+   "test": "the-current-versions-are-published-and-no-version-is-dropped-published",
+   "expect": "passed",
+   "what": "a comment changes nothing"
+  },
+  {
+   "id": "S2-a-broken-import-at-the-top-of-the-module",
+   "file": "backend/core/signup_requirements.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport kit_selftest_no_such_module  # noqa: F401\n",
+   "test": "the-current-versions-are-published-and-no-version-is-dropped-published",
+   "expect": "not run",
+   "what": "a broken import at the top of the module"
+  },
+  {
+   "id": "S3-an-import-that-exists",
+   "file": "backend/core/signup_requirements.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport json  # noqa: F401\n",
+   "test": "the-current-versions-are-published-and-no-version-is-dropped-published",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "S4-a-real-fault-P1s-edit",
+   "file": "backend/core/signup_requirements.py",
+   "old": "\"2026-12-27\", \"2026-12-28\")",
+   "new": "\"2026-12-28\")",
+   "test": "the-current-versions-are-published-and-no-version-is-dropped-published",
+   "expect": "caught",
+   "what": "a real fault P1s edit"
+  },
+  {
+   "id": "S5-a-syntax-break-at-module-level",
+   "file": "backend/core/signup_requirements.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\ndef broken(:\n",
+   "test": "the-current-versions-are-published-and-no-version-is-dropped-published",
+   "expect": "not run",
+   "what": "a syntax break at module level"
+  }
+ ],
+ "faults": [
+  {
+   "id": "P1-the-published-list-drops-2026-12-27",
+   "file": "backend/core/signup_requirements.py",
+   "old": "\"2026-12-27\", \"2026-12-28\")",
+   "new": "\"2026-12-28\")",
+   "test": "the-current-versions-are-published-and-no-version-is-dropped-published",
+   "what": "the published list drops 2026 12 27"
+  },
+  {
+   "id": "P2-the-published-list-lacks-the-new-date",
+   "file": "backend/core/signup_requirements.py",
+   "old": "\"2026-12-27\", \"2026-12-28\")",
+   "new": "\"2026-12-27\")",
+   "test": "the-current-versions-are-published-and-no-version-is-dropped-published",
+   "what": "the published list lacks the new date"
+  },
+  {
+   "id": "P3-frontend-and-backend-versions-differ",
+   "file": "frontend/src/lib/legalVersions.js",
+   "old": "PRIVACY_VERSION = \"2026-12-28\"",
+   "new": "PRIVACY_VERSION = \"2026-12-27\"",
+   "test": "page-versions-are-the-versions-the-backend-records-on-consent",
+   "what": "frontend and backend versions differ"
+  },
+  {
+   "id": "P4-a-family-gets-every-days-lessons",
+   "file": "backend/routes/operations.py",
+   "old": "row for row in rows if _on_local_day(row[\"start_time\"], local_day, zone)]",
+   "new": "row for row in rows]",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "a family gets every days lessons"
+  },
+  {
+   "id": "P5-barn-staff-get-every-days-lessons",
+   "file": "backend/routes/operations.py",
+   "old": "if _on_local_day(row.get(\"start_time\"), local_day, zone):\n                        rows.append(row)",
+   "new": "if True:\n                        rows.append(row)",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "barn staff get every days lessons"
+  },
+  {
+   "id": "P6-the-lessons-tool-asks-for-no-day",
+   "file": "backend/core/assistant/tools.py",
+   "old": "query_params={\"day\": DATE}",
+   "new": "query_params={}",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "the lessons tool asks for no day"
+  },
+  {
+   "id": "P7-the-page-says-lessons-with-no-day",
+   "file": "frontend/src/pages/LegalPage.jsx",
+   "old": "and the lessons on a given day.",
+   "new": "and the lessons.",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "the page says lessons with no day"
+  },
+  {
+   "id": "P8-the-page-no-longer-names-the-provider-asked-about",
+   "file": "frontend/src/pages/LegalPage.jsx",
+   "old": "the chat names its AI provider, Anthropic, and asks",
+   "new": "the chat asks",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "the page no longer names the provider asked about"
+  },
+  {
+   "id": "P9-a-question-goes-out-without-permission",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "if not permission.given(user):",
+   "new": "if False:",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "a question goes out without permission"
+  },
+  {
+   "id": "P10-more-earlier-messages-are-sent-than-the-page-says",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "MAX_EARLIER_TURNS = 10\n",
+   "new": "MAX_EARLIER_TURNS = 20\n",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "more earlier messages are sent than the page says"
+  },
+  {
+   "id": "P11-reports-stay-after-the-account-is-deleted",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "await db.assistant_answer_reports.delete_many({\"user_id\": uid})",
+   "new": "pass",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "reports stay after the account is deleted"
+  },
+  {
+   "id": "P12-the-clean-up-is-on-and-the-page-says-it-is-not",
+   "file": "render.yaml",
+   "old": "- key: RETENTION_JOB_APPLY\n        value: \"false\"",
+   "new": "- key: RETENTION_JOB_APPLY\n        value: \"true\"",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "the clean up is on and the page says it is not"
+  },
+  {
+   "id": "P13-the-store-answer-says-not-collected",
+   "file": "docs/LEGAL_PAGES.md",
+   "old": "Collected, not shared",
+   "new": "Not collected",
+   "test": "the-store-answers-cover-the-ai-assistant",
+   "what": "the store answer says not collected"
+  },
+  {
+   "id": "P14-the-withdraw-button-is-renamed",
+   "file": "frontend/src/components/assistant/assistantNames.js",
+   "old": "\"Withdraw Permission\"",
+   "new": "\"Withdraw\"",
+   "test": "the-store-answers-cover-the-ai-assistant",
+   "what": "the withdraw button is renamed"
+  },
+  {
+   "id": "P15-a-lesson-gives-one-more-field",
+   "file": "backend/core/assistant/tools.py",
+   "old": "\"cancelled\", \"status\", \"outcome\"),",
+   "new": "\"cancelled\", \"status\", \"outcome\", \"notes\"),",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "a lesson gives one more field"
+  },
+  {
+   "id": "P16-the-feed-tool-gives-one-more-field",
+   "file": "backend/core/assistant/tools.py",
+   "old": "fields=(\"horse_id\", \"feed_plan\", \"meals\"),",
+   "new": "fields=(\"horse_id\", \"feed_plan\", \"meals\", \"allergies\"),",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "the feed tool gives one more field"
+  }
+ ],
+ "tests": {
+  "the-current-versions-are-published-and-no-version-is-dropped-published": {
+   "runner": "pytest",
+   "file": "backend/tests/test_signup_shown_versions.py",
+   "name": "test_the_current_versions_are_published_and_no_version_is_dropped[PUBLISHED_PRIVACY_VERSIONS-history1-PRIVACY_VERSION]"
+  },
+  "page-versions-are-the-versions-the-backend-records-on-consent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_legal_pages.py",
+   "name": "test_page_versions_are_the_versions_the_backend_records_on_consent"
+  },
+  "the-privacy-policy-describes-the-ai-assistant-as-built": {
+   "runner": "pytest",
+   "file": "backend/tests/test_legal_pages.py",
+   "name": "test_the_privacy_policy_describes_the_ai_assistant_as_built"
+  },
+  "the-store-answers-cover-the-ai-assistant": {
+   "runner": "pytest",
+   "file": "backend/tests/test_legal_pages.py",
+   "name": "test_the_store_answers_cover_the_ai_assistant"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_signup_shown_versions.py",
+  "backend/tests/test_legal_pages.py"
+ ]
+}
