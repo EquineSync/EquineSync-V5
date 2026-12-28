@@ -1182,3 +1182,22 @@ def test_a_horse_on_another_hay_with_the_same_amount_of_its_own_keeps_its_feedin
     assert response.status_code == 200, response.text
     assert next(t for t in db.tasks.rows if t["id"] == "moved")["payload"]["hay_lbs"] is None
     assert response.json()["feedings_filled"] == 0
+
+
+def test_a_save_that_leaves_another_amount_marked_sends_no_empty_unset(monkeypatch):
+    """Review finding 6: MongoDB before 5.0 refuses an update whose $unset is empty. Saving hay while a stopped save's
+    grain stays marked, with the amount it replaces, keeps both marks, so its last write has nothing to unset."""
+    _no_audit(monkeypatch)
+    db = _db(grain_type="sweet feed", **{MARK: {"grain_lbs": 7}, REPLACES: {"grain_lbs": [50]}})
+    client = _client(MANAGER, db)
+    meals, updates = db.feed_templates, []
+    write = meals.update_one
+
+    async def recorded(query, update, **options):
+        updates.append(update)
+        return await write(query, update, **options)
+    monkeypatch.setattr(meals, "update_one", recorded)
+    assert _add(client, hay_lbs=5).status_code == 200
+    assert _meal(db)["hay_lbs"] == 5
+    assert _meal(db).get(MARK) == {"grain_lbs": 7} and _meal(db).get(REPLACES) == {"grain_lbs": [50]}
+    assert [u for u in updates if "$unset" in u and not u["$unset"]] == []

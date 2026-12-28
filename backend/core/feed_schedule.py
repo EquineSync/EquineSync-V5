@@ -511,7 +511,8 @@ async def add_meal_amounts(db, *, barn_id: str, feed_template_id: str, amounts: 
             op["$set"][AMOUNT_FILL_REPLACES] = rest_replaced
         else:
             unset[AMOUNT_FILL_REPLACES] = ""
-        op["$unset"] = unset
+        if unset:   # MongoDB before 5.0 refuses an empty $unset
+            op["$unset"] = unset
         written = await db.feed_templates.update_one(
             {**scope, **as_read, AMOUNT_FILL: carrying, AMOUNT_FILL_REPLACES: replaces_now or None}, op)
         if written.matched_count != 1:
@@ -538,7 +539,8 @@ def _replaced_filter(field: str, replaces: Tuple[Any, ...], amount: Any) -> List
 
 
 async def change_meal_amounts(db, *, barn_id: str, feed_template_id: str, amounts: Dict[str, float],
-                              actor_id: Optional[str], progress: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                              shown: Dict[str, float], actor_id: Optional[str],
+                              progress: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """G-174 (words approved 28 Dec 2026, card Q56 E1 to E6): a barn manager changes a meal amount that is set.
 
     Each horse's feed template of this meal that names the same feed and still has the meal's old amount takes the new
@@ -547,7 +549,9 @@ async def change_meal_amounts(db, *, barn_id: str, feed_template_id: str, amount
     window not yet open) and still has the old amount takes the new one where it is, so it shows from the next feeding
     (decision 2); a feeding already due, or that a person gave another amount, keeps what it has, and the rest of every
     feeding is kept. Only a meal fully saved changes: a meal an Add Amount save left part way is refused (decision 5),
-    and so is a meal a care instruction manages (A11), before anything is written. As Add Amount, the meal is marked
+    and so is a meal a care instruction manages (A11), before anything is written. `shown` is each amount as the
+    form showed it: a meal changed since then is refused, so a correction made meanwhile is not overwritten unseen.
+    As Add Amount, the meal is marked
     first with the change and takes the new amount last, so saving again finishes a change that stopped part way, with
     the amount saved then; a horse switched on meanwhile takes the new amount. The meal's history gets one entry for
     each amount changed: who changed it, when, the old amount and the new one."""
@@ -564,6 +568,8 @@ async def change_meal_amounts(db, *, barn_id: str, feed_template_id: str, amount
         if not meal.get(_type_of(field)) or set_amount(meal.get(field)) is None:
             raise HTTPException(422, "This editor cannot change those fields.")
         old, before = meal[field], pending.get(field) or {}
+        if shown.get(field) != old:
+            raise FieldConflict()   # the meal changed since its form showed it: this change is not made over that one
         if before and before.get("from") != old:
             raise FieldConflict()
         if amount == old and not before:

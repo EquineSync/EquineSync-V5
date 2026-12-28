@@ -79,7 +79,7 @@ test("only the changed amount is sent to Change Amount, and the change is announ
   fireEvent.click(save());
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith(CHANGED));
   expect(api.put).toHaveBeenCalledTimes(1);
-  expect(api.put.mock.calls[0].slice(0, 2)).toEqual(["/feed-templates/f1/amount-change", { hay_lbs: 5 }]);
+  expect(api.put.mock.calls[0].slice(0, 2)).toEqual(["/feed-templates/f1/amount-change", { hay_lbs: 5, shown: { hay_lbs: 50 } }]);
   expect(await screen.findByText("morning · 5 lb Timothy · 3 lb sweet feed")).toBeInTheDocument();
   expect(screen.queryByTestId("feed_templates-amount-form-f1")).not.toBeInTheDocument();
   await waitFor(() => expect(screen.getByTestId("feed_templates-change-amount-f1")).toHaveFocus());
@@ -180,7 +180,43 @@ test("a change that stopped part way can be saved with the amount shown, which f
   expect(save()).toBeEnabled();
   fireEvent.click(save());
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith(CHANGED));
-  expect(api.put.mock.calls[0][1]).toEqual({ hay_lbs: 50 });
+  expect(api.put.mock.calls[0][1]).toEqual({ hay_lbs: 50, shown: { hay_lbs: 50 } });
+});
+
+test("the change is sent with the amounts the form showed when it opened, even after the list reloads", async () => {
+  rows = [SET_BOTH];
+  api.post.mockImplementation(() => {
+    rows = [{ ...SET_BOTH, hay_lbs: 45 }, { id: "f2", meal: "evening", hay_type: "Orchard", hay_lbs: 2, grain_type: null, grain_lbs: null }];
+    return Promise.resolve({ data: { state: "completed", result: { id: "f2" } } });
+  });
+  api.put.mockResolvedValue({ data: { id: "f1" } });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  await openChange();
+  change("feed_templates-amount-hay_lbs", "5");
+  change("feed_templates-meal", "evening"); change("feed_templates-hay_type", "Orchard"); change("feed_templates-hay_lbs", "2");
+  fireEvent.click(screen.getByTestId("feed_templates-add"));   // adding a meal reloads the list under the open form
+  expect(await screen.findByText("morning · 45 lb Timothy · 3 lb sweet feed")).toBeInTheDocument();
+  fireEvent.click(save());
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+  expect(api.put.mock.calls[0][1]).toEqual({ hay_lbs: 5, shown: { hay_lbs: 50 } });
+});
+
+test("after the meal changed meanwhile, a field nobody changed shows the meal's amount and is not sent", async () => {
+  rows = [SET_BOTH];
+  api.put.mockImplementationOnce(() => {
+    rows = [{ ...SET_BOTH, hay_lbs: 45, grain_lbs: 4 }];   // changed by someone else while this was saving
+    return Promise.reject({ response: { status: 409, data: { detail: STALE } } });
+  }).mockResolvedValueOnce({ data: { id: "f1" } });
+  render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
+  await openChange();
+  change("feed_templates-amount-hay_lbs", "5");
+  fireEvent.click(save());
+  expect(await form().findByRole("alert")).toHaveTextContent(STALE);
+  await waitFor(() => expect(screen.getByTestId("feed_templates-amount-grain_lbs")).toHaveValue("4"));
+  expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveValue("5");
+  fireEvent.click(save());
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2));
+  expect(api.put.mock.calls[1][1]).toEqual({ hay_lbs: 5, shown: { hay_lbs: 45 } });
 });
 
 test("other setup lists offer no Change Amount", async () => {

@@ -149,12 +149,20 @@ class FeedAmountsIn(BaseModel):
     grain_lbs: Optional[FiniteFloat] = None
 
 
-class FeedAmountChangeIn(BaseModel):
-    """G-174: the amounts Change Amount sets on a saved meal. One left out is not changed; one sent blank is refused, as
-    a set amount cannot be cleared (card Q56 decision 3)."""
+class FeedAmountsShownIn(BaseModel):
+    """G-174: each amount as the Change Amount form showed it, so a meal changed since then is refused."""
     model_config = ConfigDict(extra="forbid")
     hay_lbs: Optional[FiniteFloat] = None
     grain_lbs: Optional[FiniteFloat] = None
+
+
+class FeedAmountChangeIn(BaseModel):
+    """G-174: the amounts Change Amount sets on a saved meal, with each as its form showed it. One left out is not
+    changed; one sent blank is refused, as a set amount cannot be cleared (card Q56 decision 3)."""
+    model_config = ConfigDict(extra="forbid")
+    hay_lbs: Optional[FiniteFloat] = None
+    grain_lbs: Optional[FiniteFloat] = None
+    shown: FeedAmountsShownIn
 
 
 def changed_amount_refusal(body: FeedAmountChangeIn) -> Optional[str]:
@@ -825,15 +833,17 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         refusal = changed_amount_refusal(body)
         if refusal:
             raise HTTPException(422, refusal)
-        amounts = body.model_dump(exclude_none=True)
+        amounts = body.model_dump(exclude_none=True, exclude={"shown"})
         if not amounts:
             raise HTTPException(422, "Review the required setup fields.")
         from core import feed_schedule as fs
+        shown = body.shown.model_dump(exclude_none=True)
         progress: Dict[str, Any] = {}
         finished = False
         try:
             result = await fs.change_meal_amounts(db, barn_id=resolve_barn_id(user), feed_template_id=tid,
-                                                  amounts=amounts, actor_id=user.get("id"), progress=progress)
+                                                  amounts=amounts, shown=shown, actor_id=user.get("id"),
+                                                  progress=progress)
             finished = True
         finally:
             # One row for every change that wrote anything, finished or stopped part way, with each old amount and

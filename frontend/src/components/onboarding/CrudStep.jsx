@@ -28,11 +28,14 @@ const AMOUNT_CHANGE = "amount_change_pending";
 const setAmounts = (r) => r[AMOUNT_FILL] ? [] : AMOUNT_FIELDS.filter(([key]) => r[key.replace("_lbs", "_type")] && isSetFeedAmount(r[key]));
 const CHANGE_NOTE = "Horses on this meal change to the new amount, except a horse with its own amount. Feed tasks change from the next feeding.";
 const AMOUNT_CHANGED = "Amount changed. It shows on this meal's feed tasks from the next feeding.";
-// A field that differs from the meal's amount, a blank one included; or one a change that stopped part way is carrying.
-const changes = (r, key, typed) => {
+// The amount typed is the one the form showed; a blank is never the same.
+const same = (typed, shown) => {
   const value = String(typed ?? "").trim();
-  return Boolean(r[AMOUNT_CHANGE]?.[key]) || !value || Number(value) !== r[key];
+  return value !== "" && Number(value) === shown;
 };
+// A field that differs from the amount the form showed, a blank one included; or one a change that stopped part way is
+// carrying.
+const changes = (r, key, typed, shown) => Boolean(r[AMOUNT_CHANGE]?.[key]) || !same(typed, shown);
 // The server's words, or the client's own for a request it never sent or refused on its return; never a transport message.
 const amountFailure = (failure) => refusal(failure, null)
   || ((failure?.notSent || failure?.refusedOnReturn) && typeof failure.message === "string" && failure.message)
@@ -122,6 +125,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
   const [amountFor, setAmountFor] = useState(null);
   const [amountMode, setAmountMode] = useState("add");   // "change" for Change Amount (G-174)
   const [amountForm, setAmountForm] = useState({});
+  const [amountShown, setAmountShown] = useState({});   // each amount as Change Amount's form showed it (G-174)
   const [amountError, setAmountError] = useState("");
   const [amountBusy, setAmountBusy] = useState(false);
   const amountGate = useRef(false);
@@ -192,10 +196,12 @@ const CrudStep = ({ kind, onAnyChange }) => {
     setAmountFor(it.id); setAmountMode("add"); setAmountError(""); amountRefocus.current = false;
     setAmountForm(carriedAmounts(it));
   };
-  // Change Amount's form opens filled in with each set amount (card Q56 E2).
+  // Change Amount's form opens filled in with each set amount (card Q56 E2), which it keeps as the amounts it showed.
   const openChange = (it) => {
     setAmountFor(it.id); setAmountMode("change"); setAmountError(""); amountRefocus.current = false;
-    setAmountForm(Object.fromEntries(cfg.changeAmounts(it).map(([key]) => [key, String(it[key])])));
+    const shown = Object.fromEntries(cfg.changeAmounts(it).map(([key]) => [key, it[key]]));
+    setAmountShown(shown);
+    setAmountForm(Object.fromEntries(Object.entries(shown).map(([key, amount]) => [key, String(amount)])));
   };
   const formFields = (it) => (amountMode === "change" ? cfg.changeAmounts?.(it) : cfg.amounts?.(it)) || [];
   const closeAmount = (it) => {
@@ -205,7 +211,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
   };
   // Save Amount stays off until a field differs from the amount shown (Change Amount), or one is filled in (Add Amount).
   const amountReady = (it) => amountMode === "change"
-    ? cfg.changeAmounts(it).some(([key]) => changes(it, key, amountForm[key]))
+    ? cfg.changeAmounts(it).some(([key]) => changes(it, key, amountForm[key], amountShown[key]))
     : cfg.amounts(it).some(([key]) => String(amountForm[key] ?? "").trim());
   const saveAmount = async (e, it) => {
     e.preventDefault();
@@ -219,13 +225,16 @@ const CrudStep = ({ kind, onAnyChange }) => {
       if (!Number.isFinite(Number(value))) { setAmountError(`${label} must be a number`); return; }
       // Card Q28 A3's words, or Q56 E5's for a set amount, which cannot be cleared; the server refuses the same.
       if (Number(value) <= 0) { setAmountError(changing ? `${label} must be more than 0.` : `${label} must be more than 0. Leave it blank if you don't know the amount yet.`); return; }
-      if (changing && !changes(it, key, value)) continue;   // the amount as it is is not sent
+      if (changing && !changes(it, key, value, amountShown[key])) continue;   // the amount as shown is not sent
       payload[key] = Number(value);
     }
     if (!Object.keys(payload).length) return;
+    // Change Amount sends each amount as its form showed it, so a meal changed since then is refused.
+    const shown = amountShown;
+    const body = changing ? { ...payload, shown: Object.fromEntries(Object.keys(payload).map(key => [key, shown[key]])) } : payload;
     amountGate.current = true; setAmountBusy(true); setAmountError(""); const current = capture();
     try {
-      await api.put(`${cfg.endpoint}/${it.id}/${changing ? "amount-change" : "amounts"}`, payload, requestConfig);
+      await api.put(`${cfg.endpoint}/${it.id}/${changing ? "amount-change" : "amounts"}`, body, requestConfig);
       if (!current()) return;
       toast.success(changing ? AMOUNT_CHANGED : AMOUNT_SAVED);
       await load();
@@ -239,6 +248,13 @@ const CrudStep = ({ kind, onAnyChange }) => {
         const now = list?.find?.(row => row.id === it.id);
         // The form stays, with what was typed, while its meal still has an amount it can save.
         if (current() && list && !(now && formFields(now).length)) { closeAmount(it); toast.error(message); }
+        else if (current() && changing && now) {
+          // Change Amount's form then shows the meal as it is: an amount nobody changed takes the meal's, what was
+          // typed stays, and saving again changes the meal from the amounts it has now.
+          setAmountForm(typed => Object.fromEntries(cfg.changeAmounts(now).map(([key]) => [key,
+            typed[key] == null || same(typed[key], shown[key]) ? String(now[key]) : typed[key]])));
+          setAmountShown(Object.fromEntries(cfg.changeAmounts(now).map(([key]) => [key, now[key]])));
+        }
       }
     } finally { if (current()) { amountGate.current = false; setAmountBusy(false); } }
   };

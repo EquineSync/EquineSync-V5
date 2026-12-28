@@ -34,8 +34,13 @@ def _meal(db):
     return db.feed_templates.rows[0]
 
 
-def _change(client, **amounts):
-    return client.put("/api/feed-templates/meal-am/amount-change", json=amounts)
+def _change(client, shown=None, **amounts):
+    """Change Amount as the screen sends it: with the amounts its form showed, read from the list unless given."""
+    if shown is None:
+        listed = client.get("/api/feed-templates")
+        meal = next((m for m in listed.json() if m.get("id") == "meal-am"), {}) if listed.status_code == 200 else {}
+        shown = {f: meal.get(f) for f in amounts if f in ("hay_lbs", "grain_lbs")}
+    return client.put("/api/feed-templates/meal-am/amount-change", json={**amounts, "shown": shown})
 
 
 def _recorded(monkeypatch):
@@ -301,3 +306,29 @@ def test_a_horse_switched_on_from_the_meal_as_it_was_before_a_change_finished_ta
 
     assert _template(db, "horse-3")["payload_defaults"]["hay_lbs"] == 5
     assert all(t["payload"]["hay_lbs"] == 5 for t in _upcoming(db, "horse-3"))
+
+
+def test_a_form_opened_before_another_change_is_refused_and_the_newer_amount_stays(monkeypatch):
+    """Review finding 1: a change carries the amounts its form showed. A form opened at 50 before another manager
+    changed the meal to 5 is refused with the conflict's words, whether it saves another amount or the meal's own, and
+    5 stays on the meal and its horse, with one history entry and one audit row."""
+    rows = _recorded(monkeypatch)
+    db, client = _fifty(monkeypatch, "horse-1")
+    assert _change(client, hay_lbs=5).status_code == 200
+    for typed in (6, 5):
+        response = _change(client, shown={"hay_lbs": 50}, hay_lbs=typed)
+        assert response.status_code == 409 and _message(response) == STALE, typed
+    assert _meal(db)["hay_lbs"] == 5 and _template(db, "horse-1")["payload_defaults"]["hay_lbs"] == 5
+    assert [(h["from"], h["to"]) for h in _meal(db).get(HISTORY, [])] == [(50, 5)]
+    assert CHANGE not in _meal(db) and len(rows) == 1
+
+
+def test_a_change_without_the_amount_its_form_showed_is_refused_and_nothing_changes(monkeypatch):
+    _no_audit(monkeypatch)
+    db, client = _fifty(monkeypatch, "horse-1")
+    before = copy.deepcopy((db.feed_templates.rows, db.task_templates.rows, db.tasks.rows))
+    url = "/api/feed-templates/meal-am/amount-change"
+    for body, status in (({"hay_lbs": 5}, 422), ({"hay_lbs": 5, "shown": {}}, 409),
+                         ({"hay_lbs": 5, "shown": {"grain_lbs": 50}}, 409)):
+        assert client.put(url, json=body).status_code == status, body
+    assert (db.feed_templates.rows, db.task_templates.rows, db.tasks.rows) == before
