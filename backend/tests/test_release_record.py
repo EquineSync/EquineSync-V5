@@ -219,6 +219,35 @@ def test_an_inherited_git_dir_does_not_point_the_fixtures_at_another_repository(
     assert _git(other, "ls-files") == "kept.txt"
 
 
+def test_the_owner_s_diff_prefix_setting_does_not_hide_changed_switch_lines(repo):
+    """diff.noprefix in the repository's own config drops the a/ and b/ headers the record reads: the record
+    must still find the changed switch use, and still hold without its state and its read."""
+    later = _commit(repo["path"], {
+        "backend/core/elsewhere.py": 'from core import demo_features\nON = demo_features.enabled("kept")\n',
+    }, "use an existing switch somewhere new")
+    _git(repo["path"], "config", "diff.noprefix", "true")
+    _git(repo["path"], "config", "diff.mnemonicPrefix", "true")
+    facts = rr.git_facts(repo["git"], later, repo["candidate"])
+    assert facts["switch_lines"] == {"backend/core/elsewhere.py": 1}
+    assert facts["switch_uses_changed"] == {"DEMO_FEATURES": ["kept"]}
+    record = rr.build_record(facts, _evidence(later, repo["candidate"]))
+    assert record["verdict"] == rr.HOLD
+    assert "evidence.switches.DEMO_FEATURES.kept (on or off)" in _held(record)[
+        "changed_capability_switches_and_authorized_state"]
+
+
+def test_a_lock_file_that_is_there_but_cannot_be_read_is_an_error_not_absent(repo):
+    def unreadable(args, raw=False):
+        if args[:1] == ["show"] and args[1] == f"{repo['fallback']}:backend/requirements.txt":
+            raise rr.GitError("git show: fatal: unable to read", 128)
+        return repo["git"](args, raw=raw)
+    with pytest.raises(rr.RecordError, match="unable to read"):
+        rr.git_facts(unreadable, repo["candidate"], repo["fallback"])
+    # A path the tree does not hold is still simply absent.
+    facts = rr.git_facts(repo["git"], repo["candidate"], repo["fallback"])
+    assert facts["fallback"]["dependencies"]["package-lock.json"] is None
+
+
 def test_a_lock_file_is_hashed_as_its_stored_bytes(repo):
     import hashlib
     body = "fastapi==1.2\r\n# café\r\n".encode("utf-8")
@@ -385,7 +414,11 @@ def test_a_delta_with_no_startup_effects_needs_no_review_for_them(repo):
     ("https://api.example.invalid/api/health/ready", None),
     ("https://api.example.invalid/api/health/ready/", None),
     ("https://[", "is not a URL"),
-], ids=["missing", "http", "credentials", "query", "liveness", "exact", "trailing_slash", "unparseable"])
+    ("https://api.example.invalid:bad/api/health/ready", "has an invalid port"),
+    ("https://api.example.invalid:99999/api/health/ready", "has an invalid port"),
+    ("https://api.example.invalid:8443/api/health/ready", None),
+], ids=["missing", "http", "credentials", "query", "liveness", "exact", "trailing_slash", "unparseable",
+        "port_not_a_number", "port_out_of_range", "port_valid"])
 def test_the_readiness_url_is_exact_and_credential_free(url, problem):
     assert rr.readiness_url_problem(url) == problem
 
@@ -397,6 +430,18 @@ def test_an_unknown_evidence_key_is_refused(repo):
     evidence["backend"]["api_key"] = "x"
     allowed = r"evidence.backend: 1 unknown key\(s\); the keys allowed here are deploy_id, release_commit, artifact_sha256"
     with pytest.raises(rr.RecordError, match=allowed):
+        rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), evidence)
+
+
+def test_an_unknown_compatibility_result_is_refused_without_repeating_it(repo):
+    evidence = _evidence(repo["candidate"], repo["fallback"])
+    evidence["fallback"]["compatibility"]["queue_identity" + "_typo"] = "pass"
+    with pytest.raises(rr.RecordError, match=r"evidence.fallback.compatibility: 1 unknown key\(s\)") as refused:
+        rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), evidence)
+    assert "_typo" not in str(refused.value)
+    evidence["fallback"]["compatibility"] = {k: "pass" for k in rr.COMPATIBILITY}
+    evidence["fallback"]["compatibility"]["capability_flags"] = True
+    with pytest.raises(rr.RecordError, match="evidence.fallback.compatibility.capability_flags: expected str"):
         rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), evidence)
 
 
@@ -477,6 +522,29 @@ def test_the_command_refuses_secret_evidence_and_writes_nothing(repo, tmp_path, 
     assert "looks like a secret" in err and "zzzz" not in err
 
 
+def test_a_failed_rerun_leaves_no_earlier_record_at_its_paths(repo, tmp_path, capsys):
+    out, md, ev = tmp_path / "record.json", tmp_path / "record.md", tmp_path / "evidence.json"
+    ev.write_text(json.dumps(_evidence(repo["candidate"], repo["fallback"])))
+    args = ["--candidate", repo["candidate"], "--fallback", repo["fallback"], "--out", str(out), "--markdown", str(md)]
+    assert rr.main([*args, "--evidence", str(ev)], git=repo["git"]) == 0
+    assert out.exists() and md.exists()
+    ev.write_text("{not json")
+    assert rr.main([*args, "--evidence", str(ev)], git=repo["git"]) == 1
+    assert not out.exists() and not md.exists()
+    assert not list(tmp_path.glob("*.partial-*"))
+    assert f"removed {out}" in capsys.readouterr().err
+
+
+def test_the_markdown_names_the_json_record_it_was_written_with(repo, tmp_path):
+    import hashlib
+    out, md, ev = tmp_path / "record.json", tmp_path / "record.md", tmp_path / "evidence.json"
+    ev.write_text(json.dumps(_evidence(repo["candidate"], repo["fallback"])))
+    assert rr.main(["--candidate", repo["candidate"], "--fallback", repo["fallback"], "--evidence", str(ev),
+                    "--out", str(out), "--markdown", str(md)], git=repo["git"]) == 0
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    assert f"JSON record sha256: `{digest}`" in md.read_text()
+
+
 def test_the_command_reports_an_unknown_commit_as_an_error(repo, tmp_path):
     assert rr.main(["--candidate", "f" * 40, "--fallback", repo["fallback"], "--out", str(tmp_path / "r.json")],
                    git=repo["git"]) == 1
@@ -503,6 +571,10 @@ def test_the_checklist_says_what_the_record_checks_and_no_more():
     assert "each artifact's deploy id, served commit and sha256" in para
     assert "the migration and index versions" in para
     assert "matches a fixed list of shapes, so remove secrets before writing the evidence" in para
+    assert "So the owner reads the whole diff for switch changes" in para
+    assert "So the owner reads the whole diff for startup, migration and backfill effects" in para
+    assert "It cannot tell whether the link is an approval, so the owner confirms that it is." in para
+    assert "A run that fails removes the files it was asked to write" in para
 
 
 def test_nothing_runs_the_record_on_a_deploy():

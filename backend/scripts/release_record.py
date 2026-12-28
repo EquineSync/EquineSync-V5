@@ -101,7 +101,8 @@ EVIDENCE_KEYS: Mapping[str, Any] = {
     "migrations": {"versions": list, "not_applicable": str},
     # the previous compatible build: its deploy ids, the commit each served, its test and compatibility
     "fallback": {"backend_deploy_id": str, "frontend_deployment_id": str, "backend_release_commit": str,
-                 "frontend_version_commit": str, "test": str, "compatibility": dict},
+                 "frontend_version_commit": str, "test": str,
+                 "compatibility": {k: str for k in COMPATIBILITY}},
     "switches": dict,                   # {"<FAMILY>_FEATURES": {"<token>": "on" | "off"}}
     "switch_lines_reviewed": list,      # each file in switch_lines whose changed switch lines were read
     "tests": list,                      # links to the selected test runs
@@ -185,8 +186,13 @@ def commit_identity(git: Git, ref: str) -> Dict[str, str]:
 def dependency_preimages(git: Git, sha: str) -> Dict[str, Optional[str]]:
     out: Dict[str, Optional[str]] = {}
     for path in DEPENDENCY_FILES:
-        body = _try(git, ["show", f"{sha}:{path}"], raw=True)    # the stored bytes, CRLF and all
-        out[path] = hashlib.sha256(body).hexdigest() if body is not None else None
+        # Absent only when the commit's tree has no such path. A path that is there but cannot be read is an
+        # error, never "absent": the fallback's preimages are not bound, so a false absent would pass.
+        if not git(["ls-tree", "-z", sha, "--", path]):
+            out[path] = None
+            continue
+        body = git(["show", f"{sha}:{path}"], raw=True)    # the stored bytes, CRLF and all
+        out[path] = hashlib.sha256(body).hexdigest()
     return out
 
 
@@ -311,7 +317,10 @@ def git_facts(git: Git, candidate_ref: str, fallback_ref: str) -> Dict[str, Any]
         if added or removed:
             switches[family] = {"added": added, "removed": removed}
     conf_before, conf_after = config_names(git, f), config_names(git, c)
-    diff = git(["diff", "--unified=0", "--no-color", f, c, "--", "backend", "frontend/src",
+    # The prefixes are fixed here: _changed_lines reads a/ and b/ headers, and the owner's diff.noprefix or
+    # diff.mnemonicPrefix would otherwise empty switch_lines and switch_uses_changed without a word.
+    diff = git(["diff", "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", f, c,
+                "--", "backend", "frontend/src",
                 ":!backend/tests", ":!*.test.js", ":!*.test.jsx"])
     used = {}
     for family, tokens in sorted(switch_uses(diff).items()):
@@ -398,9 +407,19 @@ def _split(text: str) -> Any:
         return None
 
 
+def _port_ok(parts: Any) -> bool:
+    """``urlsplit`` checks the port only when ``.port`` is read: ``:bad`` and ``:99999`` raise there."""
+    try:
+        parts.port
+    except ValueError:
+        return False
+    return True
+
+
 def _link(value: Any) -> bool:
     parts = _split(_text(value))
-    return parts is not None and parts.scheme == "https" and bool(parts.netloc) and "@" not in parts.netloc
+    return (parts is not None and parts.scheme == "https" and bool(parts.netloc) and "@" not in parts.netloc
+            and _port_ok(parts))
 
 
 def readiness_url_problem(url: str) -> Optional[str]:
@@ -412,6 +431,8 @@ def readiness_url_problem(url: str) -> Optional[str]:
         return "is not a URL"
     if parts.scheme != "https" or not parts.hostname:
         return "not an https URL"
+    if not _port_ok(parts):
+        return "has an invalid port"
     if parts.username or parts.password or "@" in parts.netloc:
         return "carries credentials"
     if parts.query or parts.fragment:
@@ -559,7 +580,9 @@ def build_record(facts: Mapping[str, Any], evidence: Optional[Mapping[str, Any]]
     }
 
 
-def render_markdown(record: Mapping[str, Any]) -> str:
+def render_markdown(record: Mapping[str, Any], record_sha256: Optional[str] = None) -> str:
+    """The record as Markdown. ``record_sha256`` is the digest of the JSON record written beside it, so a
+    reader can tell that the two files came from the same run."""
     c, f = record["candidate"], record["fallback"]
     approval = (record.get("evidence") or {}).get("approval") or {}
     lines = [
@@ -568,6 +591,8 @@ def render_markdown(record: Mapping[str, Any]) -> str:
         f"**Verdict: {record['verdict']}.** A complete record authorizes nothing; the approval it cites does.",
         "",
         f"Approval cited: {_text(approval.get('link')) or 'none given'}",
+        "",
+        f"JSON record sha256: `{record_sha256 or 'not written'}`",
         "",
         "| | Candidate | Fallback |",
         "| --- | --- | --- |",
@@ -608,6 +633,19 @@ def render_markdown(record: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _clear_outputs(outputs: Sequence[Path]) -> None:
+    """After a failed run, remove what it was asked to write, and any partial file, so that no record from an
+    earlier run is left at those paths to stand in for this one."""
+    for path in outputs:
+        for leftover in [path, *path.parent.glob(f"{path.name}.partial-*")]:
+            try:
+                leftover.unlink()
+                print(f"release_record: removed {leftover}, so no earlier record stands in for this run",
+                      file=sys.stderr)
+            except FileNotFoundError:
+                pass
+
+
 def main(argv: Optional[Sequence[str]] = None, git: Optional[Git] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--candidate", required=True, help="the candidate commit (or a ref to it)")
@@ -616,19 +654,28 @@ def main(argv: Optional[Sequence[str]] = None, git: Optional[Git] = None) -> int
     parser.add_argument("--out", help="write the record's JSON here (default: stdout)")
     parser.add_argument("--markdown", help="also write the record as Markdown here")
     args = parser.parse_args(argv)
+    outputs = [Path(p) for p in (args.out, args.markdown) if p]
     try:
         evidence = json.loads(Path(args.evidence).read_text(encoding="utf-8")) if args.evidence else None
         record = build_record(git_facts(git or repo_git(), args.candidate, args.fallback), evidence)
+        text = json.dumps(record, indent=2, sort_keys=True) + "\n"
+        markdown = render_markdown(record, hashlib.sha256(text.encode("utf-8")).hexdigest())
+        # Both files are written beside their targets first and moved into place only once both are
+        # written, so a failure part way leaves no file from this run and none from an earlier one.
+        staged = []
+        for path, body in ((args.out, text), (args.markdown, markdown)):
+            if path:
+                partial = Path(f"{path}.partial-{os.getpid()}")
+                partial.write_text(body, encoding="utf-8")
+                staged.append((partial, Path(path)))
+        for partial, path in staged:
+            os.replace(partial, path)
     except (RecordError, OSError, json.JSONDecodeError) as exc:
         print(f"release_record: {exc}", file=sys.stderr)
+        _clear_outputs(outputs)
         return 1
-    text = json.dumps(record, indent=2, sort_keys=True) + "\n"
-    if args.out:
-        Path(args.out).write_text(text, encoding="utf-8")
-    else:
+    if not args.out:
         sys.stdout.write(text)
-    if args.markdown:
-        Path(args.markdown).write_text(render_markdown(record), encoding="utf-8")
     for name in record["held_bindings"]:
         print(f"HOLD: {name}", file=sys.stderr)
     return 0 if record["verdict"] == COMPLETE else 3
