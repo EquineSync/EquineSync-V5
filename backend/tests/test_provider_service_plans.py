@@ -252,6 +252,99 @@ def test_a_reduced_charge_states_its_price(client, isolated_app_database, enable
     assert client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=body).status_code == 200
 
 
+# --- Q10 (approved 28 Dec 2026): a reduced charge is lower than the plan's price on the pause's start date -------
+
+NOT_BELOW = "A reduced charge must be lower than the plan's price when the pause starts."
+NO_LONGER_BELOW = ("The plan's price when this pause starts is no longer above its reduced charge. "
+                   "Propose the pause again.")
+
+
+def reduced(start, back, cents):
+    return {"starts_on": day(start), "expected_return_on": day(back),
+            "effects": {"charges": "reduced", "visits": "skipped", "reduced_price_cents": cents}}
+
+
+def untouched(db, plan_id):
+    """What a refused pause write leaves as it was: the plan (its pauses and revision), the notices and the audit."""
+    return (db.provider_service_plans.find_one({"id": plan_id}, {"_id": 0}), db.notifications.count_documents({}),
+            db.audit_log.count_documents({}))
+
+
+def test_a_reduced_charge_as_high_as_the_price_is_refused_and_one_cent_lower_is_agreed(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client).json()).json()                         # 9000 from day 7
+    before = untouched(db, plan["id"])
+    for cents in (9000, 9001):
+        refused = client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=reduced(20, 50, cents))
+        assert refused.status_code == 422 and refused.json()["detail"] == NOT_BELOW
+    assert untouched(db, plan["id"]) == before                                   # nothing written, nobody told
+    made = client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=reduced(20, 50, 8999))
+    assert made.status_code == 200, made.text
+    pause = made.json()["pauses"][0]
+    assert pause["effects"]["reduced_price_cents"] == 8999
+    agreed = client.post(f"{BASE}/{plan['id']}/pauses/{pause['id']}/decision", headers=h(FARRIER),
+                         json={"accept": True, "effects_hash": pause["effects_hash"]})
+    assert agreed.status_code == 200 and agreed.json()["pauses"][0]["status"] == "accepted"
+
+
+def test_the_price_checked_is_the_one_in_force_on_the_pause_start_date(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    plan = accept_v(client, offer(client, effective_from=day(0)).json()).json()   # 9000 from today
+    raised = client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
+                         json={"terms": {**TERMS, "price_cents": 9900}, "effective_from": day(30)})
+    assert raised.status_code == 200, raised.text
+    assert accept_v(client, raised.json(), number=2).status_code == 200           # 9900 from day 30
+    early = client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=reduced(10, 20, 9500))
+    assert early.status_code == 422 and early.json()["detail"] == NOT_BELOW       # 9000 governs day 10
+    later = client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=reduced(35, 50, 9500))
+    assert later.status_code == 200, later.text                                  # 9900 governs day 35, not today's 9000
+
+
+def test_in_a_month_to_month_continuation_the_continuation_price_is_checked(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cont = {"continuation": "month_to_month", "continuation_terms": {"price_cents": 7000, "notice_days": 30}}
+    plan = accept_v(client, offer(client, effective_from=day(0), ends_on=day(30), **cont).json()).json()
+    refused = client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=reduced(40, 60, 8000))
+    assert refused.status_code == 422 and refused.json()["detail"] == NOT_BELOW   # below 9000, not below 7000
+    assert billing(db, plan["id"], day(40))["price_cents"] == 7000               # the price the check used bills
+    made = client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=reduced(40, 60, 6999))
+    assert made.status_code == 200, made.text
+
+
+def test_days_a_pause_added_to_the_term_move_when_the_continuation_price_applies():
+    from core import provider_service_plans as sp
+    term = {"number": 1, "status": "accepted", "effective_from": "2027-01-01", "ends_on": "2027-01-31",
+            "continuation": "month_to_month", "terms": dict(TERMS),
+            "continuation_terms": {"price_cents": 7000, "notice_days": 30}}
+    returned = {"id": "pause_a", "status": "returned", "version": 1, "starts_on": "2027-01-05",
+                "expected_return_on": "2027-01-10", "returned_on": "2027-01-10", "end_date_effect_days": 10,
+                "effects": {"charges": "paused", "visits": "skipped"}}
+    plan = {"id": "plan_a", "versions": [term], "pauses": [returned]}
+    assert sp._price_on(plan, term, "2027-02-10") == 9000                       # the term now ends 10 Feb
+    assert sp._price_on(plan, term, "2027-02-11") == 7000
+    pause = {"starts_on": "2027-02-10", "effects": {"charges": "reduced", "visits": "skipped",
+                                                    "reduced_price_cents": 8000}}
+    assert sp._reduced_not_below(plan, pause) is False
+    assert sp._reduced_not_below(plan, {**pause, "starts_on": "2027-02-11"}) is True
+
+
+def test_accepting_a_pause_checks_its_reduced_charge_against_the_price_again(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = accept_v(client, offer(client, effective_from=day(0)).json()).json()   # 9000 from today
+    pause = client.post(f"{BASE}/{plan['id']}/pauses", headers=h(OWNER), json=reduced(20, 50, 8500)).json()["pauses"][0]
+    lowered = client.post(f"{BASE}/{plan['id']}/versions", headers=h(FARRIER),
+                          json={"terms": {**TERMS, "price_cents": 8500}, "effective_from": day(10)})
+    assert accept_v(client, lowered.json(), number=2).status_code == 200          # 8500 from day 10, while it waits
+    before = untouched(db, plan["id"])
+    decide = f"{BASE}/{plan['id']}/pauses/{pause['id']}/decision"
+    refused = client.post(decide, headers=h(FARRIER), json={"accept": True, "effects_hash": pause["effects_hash"]})
+    assert refused.status_code == 409 and refused.json()["detail"] == NO_LONGER_BELOW
+    assert untouched(db, plan["id"]) == before
+    declined = client.post(decide, headers=h(FARRIER), json={"accept": False, "effects_hash": pause["effects_hash"]})
+    assert declined.status_code == 200 and declined.json()["pauses"][0]["status"] == "declined"
+
+
 def test_the_refusal_for_a_horse_with_no_adult_owner_says_nothing_about_ages(
         client, isolated_app_database, enabled):
     seed(isolated_app_database)

@@ -124,3 +124,27 @@ export const daysBetween = (from, to) => {
   const [a, b] = [from, to].map((iso) => { const [y, m, d] = String(iso).split("-").map(Number); return Date.UTC(y, m - 1, d); });
   return Math.round((b - a) / 86400000);
 };
+
+// The version in force on a day (agreement_lifecycle.governing_version): of the accepted versions whose date has come,
+// the one agreed last.
+export const governingOn = (plan, on) => accepted(plan).filter((v) => v.effective_from <= on)
+  .reduce((best, v) => (!best || v.number > best.number ? v : best), null);
+// A version's end, moved by the days its agreed pauses (accepted or returned) added (agreement_lifecycle.effective_end).
+export const effectiveEnd = (plan, version) => {
+  if (!version?.ends_on) return null;
+  const added = (plan?.pauses || [])
+    .filter((p) => ["accepted", "returned"].includes(p.status) && p.version === version.number)
+    .reduce((sum, p) => sum + (Number(p.end_date_effect_days) || 0), 0);
+  return plusDays(version.ends_on, added);
+};
+// The price invoices charge on a day (core/provider_service_plans._price_on), which a pause's reduced charge must be
+// lower than: the continuation's price once past the end with month-to-month, else the term's. Null when nothing
+// governs that day.
+export const priceOn = (plan, on) => {
+  const version = governingOn(plan, on);
+  if (!version) return null;
+  const end = effectiveEnd(plan, version);
+  const continuing = Boolean(end) && on > end && version.continuation === "month_to_month";
+  const price = continuing ? version.continuation_terms?.price_cents : version.terms?.price_cents;
+  return Number.isInteger(price) ? price : null;
+};

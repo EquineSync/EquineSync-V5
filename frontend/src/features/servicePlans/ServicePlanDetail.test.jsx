@@ -301,6 +301,45 @@ describe("a pause", () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  // Q10: a reduced charge is lower than the plan's price on the pause's start date, here as on the server.
+  test("a reduced charge as high as the plan's price when the pause starts is refused here and nothing is sent", async () => {
+    const plan = R.accepted;
+    const price = plan.versions[0].terms.price_cents;
+    served(plan);
+    show("owner", plan);
+    fireEvent.click(await screen.findByTestId("service-plan-propose-pause"));
+    expect(screen.getByTestId("pause-starts")).toHaveValue(plan.versions[0].effective_from);
+    fireEvent.click(screen.getByTestId("pause-charges-reduced"));
+    fireEvent.change(screen.getByTestId("pause-reduced"), { target: { value: (price / 100).toFixed(2) } });
+    fireEvent.click(screen.getByTestId("service-plan-pause-send"));
+    expect(screen.getByTestId("service-plan-error")).toHaveTextContent(
+      `The reduced charge must be lower than ${cents(price)}, the plan's price when the pause starts.`);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("the server's refusal of a reduced charge says its words and keeps the form open", async () => {
+    served(R.accepted);
+    api.post.mockImplementationOnce(() => fail(422, "A reduced charge must be lower than the plan's price when the pause starts."));
+    show("owner", R.accepted);
+    fireEvent.click(await screen.findByTestId("service-plan-propose-pause"));
+    fireEvent.click(screen.getByTestId("pause-charges-reduced"));
+    fireEvent.change(screen.getByTestId("pause-reduced"), { target: { value: "45" } });
+    fireEvent.click(screen.getByTestId("service-plan-pause-send"));
+    expect(await screen.findByTestId("service-plan-error")).toHaveTextContent("A reduced charge must be lower than the plan's price when the pause starts.");
+    expect(screen.queryByTestId("service-plan-pause-form")).not.toBeNull();
+  });
+
+  test("an accept refused because the price came down to the reduced charge says so and reads the plan again", async () => {
+    const plan = R.pause_provider;
+    served(plan, { 2: R.compare_renewal });
+    api.post.mockImplementationOnce(() => fail(409, "The plan's price when this pause starts is no longer above its reduced charge. Propose the pause again."));
+    show("provider", plan);
+    const card = await screen.findByTestId("service-plan-pause-proposal");
+    fireEvent.click(within(card).getByTestId("service-plan-pause-accept"));
+    expect(await screen.findByTestId("service-plan-error")).toHaveTextContent("The plan's price when this pause starts is no longer above its reduced charge. Propose the pause again.");
+    await waitFor(() => expect(plansRead(plan)).toBe(2));
+  });
+
   test("the provider reads what the pause does and accepts it as shown", async () => {
     const plan = R.pause_provider;
     served(plan, { 2: R.compare_renewal });

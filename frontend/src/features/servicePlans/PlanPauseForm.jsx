@@ -1,5 +1,5 @@
 import React from "react";
-import { CHARGES, CHARGES_LABEL, VISITS, VISITS_LABEL, toCents } from "../../lib/servicePlans";
+import { CHARGES, CHARGES_LABEL, VISITS, VISITS_LABEL, cents, priceOn, toCents } from "../../lib/servicePlans";
 
 // FF-46-R006 (QR-106): an agreed temporary pause states its dates and expected return, what happens to charges (and a
 // reduced charge's own price) and to the scheduled visits (core/provider_service_plans.PAUSE_FIELDS). It never freezes
@@ -9,11 +9,15 @@ export const EMPTY_PAUSE = {
   starts_on: "", expected_return_on: "", charges: "continue", reduced_price: "", visits: "skipped", note: "", end_days: "0",
 };
 
-export const pauseProblem = (form, today) => {
+// A reduced charge is lower than the plan's price on the pause's start date, as the server checks it (Q10). With no
+// version in force that day the screen leaves the dates to the server, which refuses them.
+export const pauseProblem = (form, today, plan) => {
   if (!form.starts_on || !form.expected_return_on) return "Choose when the pause starts and when services are expected back.";
   if (today && form.starts_on < today) return "A pause starts today or later.";
   if (form.expected_return_on <= form.starts_on) return "The expected return is after the pause starts.";
   if (form.charges === "reduced" && toCents(form.reduced_price) === null) return "Enter the reduced charge in dollars.";
+  const price = form.charges === "reduced" ? priceOn(plan, form.starts_on) : null;
+  if (price !== null && toCents(form.reduced_price) >= price) return `The reduced charge must be lower than ${cents(price)}, the plan's price when the pause starts.`;
   if (form.note.length > 500) return "Keep the note to 500 characters.";
   if (!/^\d{1,3}$/.test(String(form.end_days).trim()) || Number(form.end_days) > 366) return "Enter the days added to the term's end as a whole number, up to 366.";
   return null;
