@@ -105,7 +105,7 @@ def test_every_change_goes_into_the_meals_history_with_who_when_the_old_amount_a
     assert _change(client, hay_lbs=5).status_code == 200
     assert _change(client, hay_lbs=6, grain_lbs=3).status_code == 200
 
-    history = _meal(db)[HISTORY]
+    history = _meal(db).get(HISTORY, [])   # an absent history fails the assert below, not a KeyError
     assert [(h["field"], h["from"], h["to"], h["by"]) for h in history] == [
         ("hay_lbs", 50, 5, MANAGER["id"]), ("hay_lbs", 5, 6, MANAGER["id"]), ("grain_lbs", 2, 3, MANAGER["id"])]
     assert all(isinstance(h["at"], str) and h["at"] for h in history)
@@ -238,7 +238,8 @@ def test_a_change_that_stops_part_way_is_finished_by_saving_again_with_any_amoun
     first = _change(client, hay_lbs=500)
 
     assert first.status_code == 409 and _message(first) == STALE
-    assert _meal(db)["hay_lbs"] == 50 and _meal(db)[CHANGE] == {"hay_lbs": {"from": 50, "to": 500, "replaces": [50]}}
+    assert _meal(db)["hay_lbs"] == 50
+    assert _meal(db).get(CHANGE) == {"hay_lbs": {"from": 50, "to": 500, "replaces": [50]}}
     assert [_template(db, h)["payload_defaults"]["hay_lbs"] for h in ("horse-1", "horse-2")] == [500, 50]
     assert HISTORY not in _meal(db)   # the history has only changes that finished
     undo()
@@ -250,8 +251,8 @@ def test_a_change_that_stops_part_way_is_finished_by_saving_again_with_any_amoun
     for horse_id in ("horse-1", "horse-2"):
         assert all(t["payload"]["hay_lbs"] == 5 for t in _upcoming(db, horse_id))
     assert _meal(db)["hay_lbs"] == 5 and CHANGE not in _meal(db)
-    assert [(h["from"], h["to"]) for h in _meal(db)[HISTORY]] == [(50, 5)]
-    assert [(r["outcome"], r["metadata"]["finished"], r["metadata"]["changed"]) for r in rows] == [
+    assert [(h["from"], h["to"]) for h in _meal(db).get(HISTORY, [])] == [(50, 5)]
+    assert [(r["outcome"], r["metadata"].get("finished"), r["metadata"].get("changed")) for r in rows] == [
         ("failed", False, {"hay_lbs": {"from": 50, "to": 500}}), ("success", True, {"hay_lbs": {"from": 50, "to": 5}})]
 
 
