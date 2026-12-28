@@ -1,0 +1,1050 @@
+{
+ "head": "b82e4e6106a555e8edb03a73432d7148e78b5436",
+ "tests": {
+  "t01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_an_order_names_who_may_give_it"
+  },
+  "t02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_someone_who_may_not_give_its_doses_is_refused[h_adult-stranger-None]"
+  },
+  "t03": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_someone_who_may_not_give_its_doses_is_refused[h_adult-removed_manager-None]"
+  },
+  "t04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_someone_who_may_not_give_its_doses_is_refused[h_minor-guardian-link7]"
+  },
+  "t05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_givers_of_another_shape_are_refused[groom]"
+  },
+  "t06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_retry_naming_other_givers_is_another_order"
+  },
+  "t07": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_the_form_offers_the_pool_with_nobody_chosen"
+  },
+  "t08": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_with_the_switch_off_givers_are_ignored"
+  },
+  "t09": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_private_draft_keeps_the_forms_givers[payload1-True]"
+  },
+  "t10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_by_a_named_giver_is_not_held"
+  },
+  "t11": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_queued_dose_whose_giver_no_longer_qualifies_when_it_syncs_is_held_not_refused"
+  },
+  "t12": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_management_and_the_horses_trainer_give_any_order[manager-barn_manager-None]"
+  },
+  "t13": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_outside_the_orders_givers_is_recorded_and_held[None-groom-groom]"
+  },
+  "t14": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_outside_the_orders_givers_is_recorded_and_held[None-other_trainer-trainer]"
+  },
+  "t15": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_queued_dose_replayed_by_a_named_giver_is_not_held"
+  },
+  "t16": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_held_queued_dose_written_on_resolve_is_checked_for_the_person_who_queued_it"
+  },
+  "t17": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_named_giver_who_no_longer_qualifies_when_the_queued_dose_is_written_is_held"
+  },
+  "t18": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_held_dose_tells_barn_management_and_a_vet_with_a_grant"
+  },
+  "t19": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_barn_management_reviews_a_held_dose"
+  },
+  "t20": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_management_elsewhere_or_removed_from_the_horse_cannot_see_or_review_its_hold[removed_manager]"
+  },
+  "t21": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_with_the_switch_off_a_held_doses_replay_tells_no_one"
+  },
+  "t22": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_voided_held_dose_leaves_the_review_list"
+  },
+  "t23": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_replay_tells_whoever_a_first_write_missed_and_no_one_twice"
+  },
+  "t24": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_held_dose_is_recorded_even_when_no_one_can_be_found_to_tell"
+  },
+  "t25": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_readers_who_arent_barn_staff_see_the_dose_held_but_not_its_review"
+  },
+  "t26": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_replay_of_a_voided_held_dose_tells_no_one"
+  },
+  "t27": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_queued_before_the_persons_access_to_the_horse_ended_is_recorded_and_held[approved]"
+  },
+  "t28": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored[queued_after]"
+  },
+  "t29": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored[time_not_queued]"
+  },
+  "t30": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_replay_from_the_removed_person_gives_the_same_receipt_and_stores_nothing_twice"
+  },
+  "t31": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_queued_before_the_persons_access_to_the_horse_ended_is_recorded_and_held[earlier_removal_undone]"
+  },
+  "t32": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored[untimed_removal]"
+  },
+  "t33": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_the_removed_person_sending_someone_elses_key_meets_the_fence"
+  },
+  "t34": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_replay_from_the_removed_person_tells_whoever_the_first_send_missed"
+  },
+  "t35": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored[voided]"
+  },
+  "t36": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_for_a_slot_another_dose_holds_is_recorded_with_the_overlap_noted"
+  },
+  "t37": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_queued_before_the_persons_access_to_the_horse_ended_is_recorded_and_held[cancelled_request_before]"
+  },
+  "t38": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored[outside_the_window]"
+  },
+  "t39": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_send_already_held_for_staff_meets_the_fence_and_stores_nothing"
+  },
+  "t40": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_for_a_slot_voided_since_meets_the_fence_and_stores_nothing"
+  },
+  "t41": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored[due_without_zone]"
+  },
+  "t42": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored[missed]"
+  },
+  "t43": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_an_early_dose_queued_inside_its_window_is_held[window_opens_at_the_queued_time]"
+  },
+  "t44": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored[queued_without_zone]"
+  },
+  "t45": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored[forged_old_time]"
+  },
+  "t46": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_an_early_dose_queued_inside_its_window_is_held[early_dose]"
+  },
+  "t47": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_anything_else_from_the_removed_person_meets_the_fence_with_nothing_stored[newer_removal_undone]"
+  },
+  "t48": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_queued_before_the_persons_access_to_the_horse_ended_is_recorded_and_held[re_removed]"
+  },
+  "t49": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_time_long_past_is_judged_as_a_late_dose"
+  },
+  "t50": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_from_the_removed_person_never_blocks_the_caregivers_dose[live-given_then_given]"
+  },
+  "t51": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_reviewed_dose_from_the_removed_person_still_never_blocks"
+  },
+  "t52": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_dose_from_the_removed_person_moved_to_another_time_still_holds_no_slot"
+  },
+  "t53": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_second_dose_from_the_removed_person_for_the_slot_notes_the_first"
+  },
+  "t54": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_voided_dose_from_the_removed_person_closes_no_slot"
+  },
+  "t55": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_an_accepted_overlap_notes_the_held_dose_too"
+  },
+  "t56": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_voided_dose_held_from_one_removed_person_closes_no_slot_to_another"
+  },
+  "t57": {
+   "runner": "pytest",
+   "file": "backend/tests/test_medication_order_givers.py",
+   "name": "test_a_voided_dose_of_theirs_still_closes_the_slot_once_their_access_is_back"
+  },
+  "t58": {
+   "runner": "jest",
+   "file": "src/components/MedicationOrderEntry.givers.test.jsx",
+   "name": "saving a moved horse's order again names only the people listed here"
+  },
+  "t59": {
+   "runner": "jest",
+   "file": "src/components/MedicationOrderEntry.givers.test.jsx",
+   "name": "a waiting save refused for who it names was never made, so it is let go and can be changed"
+  },
+  "t60": {
+   "runner": "jest",
+   "file": "src/components/MedicationOrderEntry.givers.test.jsx",
+   "name": "a kept draft keeps its choices, and someone no longer listed is not sent"
+  },
+  "t61": {
+   "runner": "jest",
+   "file": "src/components/MedicationOrderEntry.givers.test.jsx",
+   "name": "the people listed are offered with nobody ticked, and an order naming no one sends no givers"
+  },
+  "t62": {
+   "runner": "jest",
+   "file": "src/components/MedicationOrderEntry.givers.test.jsx",
+   "name": "a discarded draft leaves nobody ticked"
+  },
+  "t63": {
+   "runner": "jest",
+   "file": "src/components/MedicationOrderEntry.givers.test.jsx",
+   "name": "with nobody listed the draft keeps no givers"
+  }
+ },
+ "pytest_files": [
+  "backend/tests/test_medication_order_givers.py"
+ ],
+ "jest_files": [
+  "src/components/MedicationOrderEntry.givers.test.jsx"
+ ],
+ "controls": [
+  {
+   "id": "C0-comment-only",
+   "what": "control: a comment on the check's last line (the no-op)",
+   "file": "backend/core/medication_givers.py",
+   "old": "    return HELD\n\n\n# On the hold of a dose",
+   "new": "    return HELD   # control: no change in behaviour\n\n\n# On the hold of a dose",
+   "test": "t13",
+   "expect": "passed"
+  },
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/core/medication_orders.py",
+   "old": "    if named:\n        doc[\"givers\"] = named",
+   "new": "    if False:\n        doc[\"givers\"] = named",
+   "test": "t01",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-an-import-that-exists",
+   "what": "control: an import that exists, at module level",
+   "file": "backend/core/medication_givers.py",
+   "old": "from fastapi import HTTPException\n",
+   "new": "from fastapi import HTTPException\nimport json as _kit_unused  # noqa: F401\n",
+   "test": "t01",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, at module level",
+   "file": "backend/core/medication_givers.py",
+   "old": "from fastapi import HTTPException\n",
+   "new": "from fastapi import HTTPException\nimport equinesync_no_such_module_for_the_kit  # noqa: F401\n",
+   "test": "t01",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-a-syntax-break",
+   "what": "control: a syntax break, at module level",
+   "file": "backend/core/medication_givers.py",
+   "old": "from fastapi import HTTPException\n",
+   "new": "from fastapi import HTTPException\ndef broken(:\n",
+   "test": "t01",
+   "expect": "not run"
+  },
+  {
+   "id": "SC0-screen-comment",
+   "what": "screen control: a comment on the code constant (FC0)",
+   "file": "frontend/src/components/MedicationOrderEntry.jsx",
+   "old": "const NOT_LISTED = \"medication_givers_not_listed\";",
+   "new": "const NOT_LISTED = \"medication_givers_not_listed\";   // control: no change",
+   "test": "t58",
+   "expect": "passed"
+  },
+  {
+   "id": "SC1-screen-real",
+   "what": "screen control: a real screen fault (FE1's)",
+   "file": "frontend/src/components/MedicationOrderEntry.jsx",
+   "old": "    return still.length ? { ...body, givers: still } : body;",
+   "new": "    return submission.body;",
+   "test": "t58",
+   "expect": "caught"
+  },
+  {
+   "id": "SC2-screen-broken-import",
+   "what": "screen control: a screen import that does not exist (FC1)",
+   "file": "frontend/src/components/MedicationOrderEntry.jsx",
+   "old": "import { amountMatcher } from \"../lib/doseOutcomes\";",
+   "new": "import { amountMatcher } from \"../lib/doseOutcomez\";",
+   "test": "t58",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1",
+   "what": "field: givers never stored on the order",
+   "file": "backend/core/medication_orders.py",
+   "old": "    if named:\n        doc[\"givers\"] = named",
+   "new": "    if False:\n        doc[\"givers\"] = named",
+   "test": "t01"
+  },
+  {
+   "id": "F2",
+   "what": "field: anyone may be named (no pool check)",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if any(uid not in pool for uid in givers):",
+   "new": "    if False and any(uid not in pool for uid in givers):",
+   "test": "t02"
+  },
+  {
+   "id": "F3",
+   "what": "field: someone removed from the horse stays in the pool",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if not person_is_current(person) or is_removed_custodian(person, horse):",
+   "new": "    if not person_is_current(person):",
+   "test": "t03"
+  },
+  {
+   "id": "F4",
+   "what": "field: the owner side by the messaging list (a guardian link that no longer stands still counts)",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if await _owner_side(db, horse, person):",
+   "new": "    if person[\"id\"] in await __import__(\"core.turnout_approvals\", fromlist=[\"x\"]).owner_side_recipients(db, horse[\"barn_id\"], horse):",
+   "test": "t04"
+  },
+  {
+   "id": "F5",
+   "what": "field: shapes not checked",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if not isinstance(value, list) or len(value) > MAX_GIVERS or not all(_an_id(uid) for uid in value):",
+   "new": "    if not isinstance(value, (list, str, dict)):",
+   "test": "t05"
+  },
+  {
+   "id": "F6",
+   "what": "field: a retry naming others is the same order",
+   "file": "backend/core/medication_orders.py",
+   "old": "    if order.get(\"givers\"):   # only when named",
+   "new": "    if False:   # only when named",
+   "test": "t06"
+  },
+  {
+   "id": "F7",
+   "what": "field: the form is offered nobody",
+   "file": "backend/core/medication_orders.py",
+   "old": "        answer[\"givers\"] = await medication_givers.offered(db, horse) if horse else []",
+   "new": "        answer[\"givers\"] = []",
+   "test": "t07"
+  },
+  {
+   "id": "F8",
+   "what": "field: the switch ignored",
+   "file": "backend/core/medication_givers.py",
+   "old": "    return str(os.environ.get(GIVERS_ENV, \"\")).strip().lower() in {\"1\", \"true\", \"yes\", \"on\"}",
+   "new": "    return True",
+   "test": "t08"
+  },
+  {
+   "id": "F9",
+   "what": "field: a draft's givers not checked",
+   "file": "backend/core/medication_orders.py",
+   "old": "                or (\"givers\" in form and not medication_givers.draft_givers_fit(form[\"givers\"])):",
+   "new": "                or False:",
+   "test": "t09"
+  },
+  {
+   "id": "F10",
+   "what": "field: the refusal carries no code",
+   "file": "backend/core/medication_givers.py",
+   "old": "        raise HTTPException(422, {\"code\": NOT_LISTED_CODE, \"message\": NOT_A_GIVER})",
+   "new": "        raise HTTPException(422, NOT_A_GIVER)",
+   "test": "t02"
+  },
+  {
+   "id": "F11",
+   "what": "check: a named giver is never named",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if basis and isinstance(givers, list) and person_id in givers:\n        return NAMED",
+   "new": "    if False:\n        return NAMED",
+   "test": "t10"
+  },
+  {
+   "id": "F12",
+   "what": "check: the pool not read again for a named giver",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if basis and isinstance(givers, list) and person_id in givers:",
+   "new": "    if isinstance(givers, list) and person_id in givers:",
+   "test": "t11"
+  },
+  {
+   "id": "F13",
+   "what": "check (Q17): management, trainer and owner side held",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if basis in ROLE_BASES:\n        return BY_ROLE",
+   "new": "    if False:\n        return BY_ROLE",
+   "test": "t12"
+  },
+  {
+   "id": "F14",
+   "what": "check (Q17): staff give an order that doesn't name them",
+   "file": "backend/core/medication_givers.py",
+   "old": "ROLE_BASES = frozenset({\"management\", \"trainer\", \"owner_side\"})",
+   "new": "ROLE_BASES = frozenset({\"management\", \"trainer\", \"owner_side\", \"staff\"})",
+   "test": "t13"
+  },
+  {
+   "id": "F15",
+   "what": "check: any trainer at the barn is the horse's trainer",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if trainer and person[\"id\"] == trainer:",
+   "new": "    if staff_role == \"trainer\" or (trainer and person[\"id\"] == trainer):",
+   "test": "t14"
+  },
+  {
+   "id": "F16",
+   "what": "hold (Care): every checked dose is held",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if verdict == HELD:\n        doc[\"giver_hold\"]",
+   "new": "    if verdict:\n        doc[\"giver_hold\"]",
+   "test": "t10"
+  },
+  {
+   "id": "F17",
+   "what": "hold: a held dose opens no review",
+   "file": "backend/core/medication_givers.py",
+   "old": "        doc[\"giver_hold\"] = {\"state\": OPEN, \"held_at\": _now()}",
+   "new": "        pass",
+   "test": "t13"
+  },
+  {
+   "id": "F18",
+   "what": "hold (Care): a held dose is not stored",
+   "file": "backend/routes/care.py",
+   "old": "        # No key: preserve the original shape — don't persist/return client_log_id: null.",
+   "new": "        if doc.get(\"giver_check\") == \"held\":\n            return clean(doc)\n        # No key: preserve the original shape — don't persist/return client_log_id: null.",
+   "test": "t13"
+  },
+  {
+   "id": "F19",
+   "what": "hold (Care): the dose list hides a held dose",
+   "file": "backend/routes/care.py",
+   "old": "        extra = {\"medication_id\": medication_id} if medication_id else {}",
+   "new": "        extra = {\"medication_id\": medication_id, \"giver_check\": {\"$ne\": \"held\"}} if medication_id else {}",
+   "test": "t13"
+  },
+  {
+   "id": "F20",
+   "what": "path /medication-logs: not checked",
+   "file": "backend/routes/care.py",
+   "old": "        medication_givers.mark(doc, await medication_givers.check_at_recording(db, med, user[\"id\"]))",
+   "new": "        medication_givers.mark(doc, None)",
+   "test": "t10"
+  },
+  {
+   "id": "F21",
+   "what": "path queued replay: not checked",
+   "file": "backend/routes/care.py",
+   "old": "        medication_givers.mark(doc, await medication_givers.check_at_recording(db, med, user[\"id\"]))",
+   "new": "        medication_givers.mark(doc, None if queued else await medication_givers.check_at_recording(db, med, user[\"id\"]))",
+   "test": "t15"
+  },
+  {
+   "id": "F22",
+   "what": "path sync-conflict resolve: not checked",
+   "file": "backend/routes/sync_conflicts.py",
+   "old": "        medication_givers.mark(doc, await medication_givers.check_at_recording(",
+   "new": "        medication_givers.mark(doc, None and await medication_givers.check_at_recording(",
+   "test": "t16"
+  },
+  {
+   "id": "F23",
+   "what": "notices: nobody told",
+   "file": "backend/core/medication_givers.py",
+   "old": "        return await _tell(db, row)",
+   "new": "        return []",
+   "test": "t17"
+  },
+  {
+   "id": "F24",
+   "what": "notices: the vet with a grant not told",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if horse.get(\"id\"):\n        told |= set(await _vets_with_a_grant(db, horse))",
+   "new": "    if False:\n        told |= set(await _vets_with_a_grant(db, horse))",
+   "test": "t18"
+  },
+  {
+   "id": "F25",
+   "what": "review: any barn staff may close it",
+   "file": "backend/routes/care.py",
+   "old": "        barn_scope.require_barn_management(user)\n        return clean(await medication_givers.review(",
+   "new": "        barn_scope.require_barn_staff(user)\n        return clean(await medication_givers.review(",
+   "test": "t19"
+  },
+  {
+   "id": "F26",
+   "what": "review: a second review overwrites the first",
+   "file": "backend/core/medication_givers.py",
+   "old": "        {**scope, \"id\": log_id, \"giver_hold.state\": OPEN, \"status\": {\"$ne\": \"voided\"}},",
+   "new": "        {**scope, \"id\": log_id, \"status\": {\"$ne\": \"voided\"}},",
+   "test": "t19"
+  },
+  {
+   "id": "F27",
+   "what": "review: the FD-27 fence ignored",
+   "file": "backend/routes/care.py",
+   "old": "            scope = {**scope, \"horse_id\": {\"$nin\": fenced}, \"medication_id\": {\"$nin\": fenced_meds}}",
+   "new": "            scope = scope",
+   "test": "t20"
+  },
+  {
+   "id": "F28",
+   "what": "notices: a replay tells people with the switch off",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if (not enabled() or (row.get(\"giver_hold\") or {}).get(\"state\") != OPEN",
+   "new": "    if ((row.get(\"giver_hold\") or {}).get(\"state\") != OPEN",
+   "test": "t21"
+  },
+  {
+   "id": "F29",
+   "what": "review: a voided dose stays in the list",
+   "file": "backend/core/medication_givers.py",
+   "old": ", \"status\": {\"$ne\": \"voided\"}}, {\"_id\": 0})",
+   "new": "}, {\"_id\": 0})",
+   "test": "t22"
+  },
+  {
+   "id": "F30",
+   "what": "path queued replay: a retry tells no one a lost reply left untold",
+   "file": "backend/routes/care.py",
+   "old": "                await medication_givers.after_write(db, existing)   # a retry tells whoever a lost reply left untold",
+   "new": "                pass",
+   "test": "t23"
+  },
+  {
+   "id": "F31",
+   "what": "notices: an error finding whom to tell refuses the dose",
+   "file": "backend/core/medication_givers.py",
+   "old": "    except Exception:  # noqa: BLE001 - the dose is recorded; its review list still shows it",
+   "new": "    except ZeroDivisionError:  # noqa: BLE001 - the dose is recorded; its review list still shows it",
+   "test": "t24"
+  },
+  {
+   "id": "F32",
+   "what": "reader: the owner side reads the review",
+   "file": "backend/routes/care.py",
+   "old": "            return [medication_givers.for_reader(row) if row.get(\"medication_id\") in owner_side",
+   "new": "            return [row if row.get(\"medication_id\") in owner_side",
+   "test": "t25"
+  },
+  {
+   "id": "F33",
+   "what": "reader: a rider, lessee or provider reads the review",
+   "file": "backend/routes/care.py",
+   "old": "        return {k: v for k, v in row.items() if k not in (\"corrections\", \"void_reason\", \"giver_hold\")}",
+   "new": "        return {k: v for k, v in row.items() if k not in (\"corrections\", \"void_reason\")}",
+   "test": "t25"
+  },
+  {
+   "id": "F34",
+   "what": "reader: the owner summary carries the review",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "            return [medication_givers.for_reader(row) for row in logs]",
+   "new": "            return logs",
+   "test": "t25"
+  },
+  {
+   "id": "F35",
+   "what": "notices: a replay of a voided held dose tells people",
+   "file": "backend/core/medication_givers.py",
+   "old": "            or row.get(\"status\") == \"voided\"):   # a voided dose holds nothing to review (C59)",
+   "new": "            or False):   # a voided dose holds nothing to review (C59)",
+   "test": "t26"
+  },
+  {
+   "id": "F36",
+   "what": "review: a voided hold can be closed",
+   "file": "backend/core/medication_givers.py",
+   "old": "        {**scope, \"id\": log_id, \"giver_hold.state\": OPEN, \"status\": {\"$ne\": \"voided\"}},",
+   "new": "        {**scope, \"id\": log_id, \"giver_hold.state\": OPEN},",
+   "test": "t22"
+  },
+  {
+   "id": "F37",
+   "what": "B: a dose queued before the access ended meets the fence",
+   "file": "backend/routes/care.py",
+   "old": "            return await _dose_queued_before_access_ended(user, body, held)",
+   "new": "            raise",
+   "test": "t27"
+  },
+  {
+   "id": "F38",
+   "what": "B: a dose queued after the access ended is held",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if not ended or not queued or queued >= ended:",
+   "new": "    if not ended or not queued:",
+   "test": "t28"
+  },
+  {
+   "id": "F39",
+   "what": "B: a write that isn't queued is held",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if not enabled() or not fr.is_queued_write(sent):",
+   "new": "    if not enabled():",
+   "test": "t29"
+  },
+  {
+   "id": "F40",
+   "what": "B: the receipt carries the stored dose",
+   "file": "backend/routes/care.py",
+   "old": "            return {**sent, \"id\": row.get(\"id\"), \"completed_by\": row.get(\"completed_by\"),",
+   "new": "            return {**sent, **row, \"id\": row.get(\"id\"), \"completed_by\": row.get(\"completed_by\"),",
+   "test": "t27"
+  },
+  {
+   "id": "F41",
+   "what": "B: the removed person is told",
+   "file": "backend/core/medication_givers.py",
+   "old": "    told = {uid for uid in told if not (horse and is_removed_custodian({\"id\": uid}, horse))}",
+   "new": "    told = set(told)",
+   "test": "t27"
+  },
+  {
+   "id": "F42",
+   "what": "B: a replay's receipt reads the stored dose",
+   "file": "backend/routes/care.py",
+   "old": "            return {**sent, \"id\": row.get(\"id\"), \"completed_by\": row.get(\"completed_by\"),",
+   "new": "            return {**{k: row.get(k) for k in sent}, \"id\": row.get(\"id\"), \"completed_by\": row.get(\"completed_by\"),",
+   "test": "t30"
+  },
+  {
+   "id": "F43",
+   "what": "B: a replay answers as a first send",
+   "file": "backend/routes/care.py",
+   "old": "                return receipt(sent_before, True)",
+   "new": "                return receipt(sent_before, False)",
+   "test": "t30"
+  },
+  {
+   "id": "F44",
+   "what": "B: the earliest removal decides, undone or not",
+   "file": "backend/core/medication_givers.py",
+   "old": "    return max(times) if times and all(times) else None",
+   "new": "    return min(_instant(r.get(\"effective_at\")) for r in rows)",
+   "test": "t31"
+  },
+  {
+   "id": "F45",
+   "what": "B: a removal with no time on record is skipped",
+   "file": "backend/core/medication_givers.py",
+   "old": "    return max(times) if times and all(times) else None",
+   "new": "    return max([t for t in times if t], default=None)",
+   "test": "t32"
+  },
+  {
+   "id": "F46",
+   "what": "reader: a lessee's owner summary carries the review",
+   "file": "backend/routes/horse_ledger.py",
+   "old": "        return [{k: v for k, v in row.items() if k not in (\"corrections\", \"void_reason\", \"giver_hold\")} for row in logs]",
+   "new": "        return [{k: v for k, v in row.items() if k not in (\"corrections\", \"void_reason\")} for row in logs]",
+   "test": "t25"
+  },
+  {
+   "id": "F47",
+   "what": "B: someone else's key answers with their dose",
+   "file": "backend/routes/care.py",
+   "old": "                _fr.require_replay_author(sent_before, \"completed_by\", user)",
+   "new": "                pass",
+   "test": "t33"
+  },
+  {
+   "id": "F48",
+   "what": "B: a replay tells no one the first send missed",
+   "file": "backend/routes/care.py",
+   "old": "                await medication_givers.after_write(db, sent_before)   # whoever the first send missed",
+   "new": "                pass",
+   "test": "t34"
+  },
+  {
+   "id": "F49",
+   "what": "B: a void from the removed person is stored",
+   "file": "backend/routes/care.py",
+   "old": "            if status not in _MED_LOG_GIVEN:   # Q16 protects doses given: never a void, a miss or a skip here",
+   "new": "            if status != \"voided\" and status not in _MED_LOG_GIVEN:",
+   "test": "t35"
+  },
+  {
+   "id": "F50",
+   "what": "B: an overlap is stored without its note",
+   "file": "backend/routes/care.py",
+   "old": "                doc.update(schedule_conflict_state=noted[\"state\"], schedule_conflict_details=noted)",
+   "new": "                pass",
+   "test": "t36"
+  },
+  {
+   "id": "F51",
+   "what": "B: a removal that never took effect counts",
+   "file": "backend/core/medication_givers.py",
+   "old": "        {\"horse_id\": horse_id, \"target_user_id\": user_id, \"status\": {\"$in\": list(hlg.FENCE_DATED)}},",
+   "new": "        {\"horse_id\": horse_id, \"target_user_id\": user_id},",
+   "test": "t37"
+  },
+  {
+   "id": "F52",
+   "what": "B: the dose's window is not checked",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if not due or due - queued > COMPLETED_AT_GRACE:   # two instants: no date is too early to subtract from",
+   "new": "    if not due:",
+   "test": "t38"
+  },
+  {
+   "id": "F53",
+   "what": "B: a send already held for staff is stored again",
+   "file": "backend/routes/care.py",
+   "old": "                raise fence   # an earlier send of it is already held for staff",
+   "new": "                pass",
+   "test": "t39"
+  },
+  {
+   "id": "F54",
+   "what": "B: a dose for a voided slot is stored",
+   "file": "backend/routes/care.py",
+   "old": "                raise fence   # the slot was voided since: never recorded again",
+   "new": "                pass",
+   "test": "t40"
+  },
+  {
+   "id": "F55",
+   "what": "B: a dose time with no zone is read as UTC",
+   "file": "backend/core/medication_givers.py",
+   "old": "    queued, due = _instant(sent.get(\"queued_at\"), zoned=True), _instant(sent.get(\"scheduled_time\"), zoned=True)",
+   "new": "    queued, due = _instant(sent.get(\"queued_at\"), zoned=True), _instant(sent.get(\"scheduled_time\"))",
+   "test": "t41"
+  },
+  {
+   "id": "F56",
+   "what": "B: a miss or a skip from the removed person is held",
+   "file": "backend/routes/care.py",
+   "old": "            if status not in _MED_LOG_GIVEN:   # Q16 protects doses given: never a void, a miss or a skip here",
+   "new": "            if status == \"voided\":",
+   "test": "t42"
+  },
+  {
+   "id": "F57",
+   "what": "B: a dose queued as its window opens is refused",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if not due or due - queued > COMPLETED_AT_GRACE:   # two instants: no date is too early to subtract from",
+   "new": "    if not due or due - queued >= COMPLETED_AT_GRACE:",
+   "test": "t43"
+  },
+  {
+   "id": "F58",
+   "what": "B: a queued time with no zone is read as UTC",
+   "file": "backend/core/medication_givers.py",
+   "old": "    queued, due = _instant(sent.get(\"queued_at\"), zoned=True), _instant(sent.get(\"scheduled_time\"), zoned=True)",
+   "new": "    queued, due = _instant(sent.get(\"queued_at\")), _instant(sent.get(\"scheduled_time\"), zoned=True)",
+   "test": "t44"
+  },
+  {
+   "id": "F59",
+   "what": "B: the window opens a year before the dose's time",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if not due or due - queued > COMPLETED_AT_GRACE:   # two instants: no date is too early to subtract from",
+   "new": "    if not due or due - queued > COMPLETED_AT_GRACE * 24 * 366:",
+   "test": "t45"
+  },
+  {
+   "id": "F60",
+   "what": "B: an early dose is judged by its time, not its window",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if not due or due - queued > COMPLETED_AT_GRACE:   # two instants: no date is too early to subtract from",
+   "new": "    if not due or due > ended:",
+   "test": "t46"
+  },
+  {
+   "id": "F61",
+   "what": "B: a removal that was undone still decides",
+   "file": "backend/core/medication_givers.py",
+   "old": "             for r in rows if r.get(\"status\") != hlg.REMOVAL_UNDONE]",
+   "new": "             for r in rows]",
+   "test": "t47"
+  },
+  {
+   "id": "F62",
+   "what": "B: the earliest removal in effect decides",
+   "file": "backend/core/medication_givers.py",
+   "old": "    return max(times) if times and all(times) else None",
+   "new": "    return min(times) if times and all(times) else None",
+   "test": "t48"
+  },
+  {
+   "id": "F63",
+   "what": "B: the window subtracts from the dose's date",
+   "file": "backend/core/medication_givers.py",
+   "old": "    if not due or due - queued > COMPLETED_AT_GRACE:   # two instants: no date is too early to subtract from",
+   "new": "    if not due or queued < due - COMPLETED_AT_GRACE:",
+   "test": "t49"
+  },
+  {
+   "id": "F64",
+   "what": "slot: a dose held after the access ended blocks the caregiver",
+   "file": "backend/routes/care.py",
+   "old": "            {**query, apart: {\"$ne\": True}}, {\"_id\": 0}).sort(\"scheduled_time\", 1).to_list(25)]",
+   "new": "            query, {\"_id\": 0}).sort(\"scheduled_time\", 1).to_list(25)]",
+   "test": "t50"
+  },
+  {
+   "id": "F65",
+   "what": "slot: a dose held after the access ended takes the slot's key",
+   "file": "backend/routes/care.py",
+   "old": "            medication_givers.mark(doc, medication_givers.HELD, after_access_ended=True)",
+   "new": "            medication_givers.mark(doc, medication_givers.HELD, after_access_ended=True); doc[MED_OCCURRENCE_FIELD] = _med_occurrence(med[\"barn_id\"], body.medication_id, body.scheduled_time)",
+   "test": "t50"
+  },
+  {
+   "id": "F66",
+   "what": "slot: the caregiver's dose doesn't note the held one",
+   "file": "backend/routes/care.py",
+   "old": "        return noted",
+   "new": "        return None",
+   "test": "t50"
+  },
+  {
+   "id": "F67",
+   "what": "slot: the held dose isn't marked as after the access ended",
+   "file": "backend/routes/care.py",
+   "old": "            medication_givers.mark(doc, medication_givers.HELD, after_access_ended=True)",
+   "new": "            medication_givers.mark(doc, medication_givers.HELD)",
+   "test": "t50"
+  },
+  {
+   "id": "F68",
+   "what": "slot: the review takes the mark away",
+   "file": "backend/core/medication_givers.py",
+   "old": "        {\"$set\": {\"giver_hold.state\": REVIEWED, \"giver_hold.reviewed_by\": user[\"id\"],",
+   "new": "        {\"$unset\": {\"giver_hold.\" + AFTER_ACCESS_ENDED: \"\"}, \"$set\": {\"giver_hold.state\": REVIEWED, \"giver_hold.reviewed_by\": user[\"id\"],",
+   "test": "t51"
+  },
+  {
+   "id": "F69",
+   "what": "slot: a reschedule gives the held dose the slot's key",
+   "file": "backend/routes/care.py",
+   "old": "            if conflict[\"state\"] != \"clear\" or medication_givers.held_after_access_ended(existing):",
+   "new": "            if conflict[\"state\"] != \"clear\":",
+   "test": "t52"
+  },
+  {
+   "id": "F70",
+   "what": "slot: a held dose doesn't note another held dose",
+   "file": "backend/routes/care.py",
+   "old": "            others = conflict[\"overlaps\"] + (conflict.get(\"noted\") or {}).get(\"overlaps\", [])",
+   "new": "            others = conflict[\"overlaps\"]",
+   "test": "t53"
+  },
+  {
+   "id": "F71",
+   "what": "slot: a voided held dose closes the slot",
+   "file": "backend/routes/care.py",
+   "old": "                and (not medication_givers.held_after_access_ended(row) or row.get(\"completed_by\") == user[\"id\"])), None)",
+   "new": "                ), None)",
+   "test": "t54"
+  },
+  {
+   "id": "F72",
+   "what": "slot: an accepted overlap leaves the held dose out",
+   "file": "backend/routes/care.py",
+   "old": "            return {**kept, \"overlaps\": kept[\"overlaps\"] + noted[\"overlaps\"]} if noted else kept",
+   "new": "            return kept",
+   "test": "t55"
+  },
+  {
+   "id": "F73",
+   "what": "slot: someone else's voided held dose closes the slot to a removed person",
+   "file": "backend/routes/care.py",
+   "old": "                   and (not medication_givers.held_after_access_ended(row) or row.get(\"completed_by\") == user[\"id\"])",
+   "new": "                   and True",
+   "test": "t56"
+  },
+  {
+   "id": "F74",
+   "what": "slot: a removed person may resend their own voided dose",
+   "file": "backend/routes/care.py",
+   "old": "                   and (not medication_givers.held_after_access_ended(row) or row.get(\"completed_by\") == user[\"id\"])",
+   "new": "                   and not medication_givers.held_after_access_ended(row)",
+   "test": "t56"
+  },
+  {
+   "id": "F75",
+   "what": "slot: a person's own voided held dose stops closing the slot to them",
+   "file": "backend/routes/care.py",
+   "old": "                and (not medication_givers.held_after_access_ended(row) or row.get(\"completed_by\") == user[\"id\"])), None)",
+   "new": "                and not medication_givers.held_after_access_ended(row)), None)",
+   "test": "t57"
+  },
+  {
+   "id": "FE1",
+   "what": "form: a renewed order sends the old barn's givers",
+   "file": "frontend/src/components/MedicationOrderEntry.jsx",
+   "old": "    return still.length ? { ...body, givers: still } : body;",
+   "new": "    return submission.body;",
+   "test": "t58"
+  },
+  {
+   "id": "FE2",
+   "what": "form: a waiting save refused for who it names stays waiting",
+   "file": "frontend/src/components/MedicationOrderEntry.jsx",
+   "old": "(fresh || detail?.code === NOT_LISTED)",
+   "new": "(fresh)",
+   "test": "t59"
+  },
+  {
+   "id": "FE3",
+   "what": "form: someone no longer listed is sent",
+   "file": "frontend/src/components/MedicationOrderEntry.jsx",
+   "old": "  const chosen = listed(givers);",
+   "new": "  const chosen = givers;",
+   "test": "t60"
+  },
+  {
+   "id": "FE4",
+   "what": "form (C54, no silent default): nobody ticked sends everyone listed",
+   "file": "frontend/src/components/MedicationOrderEntry.jsx",
+   "old": "  const chosen = listed(givers);",
+   "new": "  const chosen = listed(givers.length ? givers : offered.map((p) => p.id));",
+   "test": "t61"
+  },
+  {
+   "id": "FE5",
+   "what": "form: discarding a draft leaves the ticks",
+   "file": "frontend/src/components/MedicationOrderEntry.jsx",
+   "old": "setTimes([]); setGivers([]); hold(null);",
+   "new": "setTimes([]); hold(null);",
+   "test": "t62"
+  },
+  {
+   "id": "FE6",
+   "what": "form: the draft keeps givers with nobody listed",
+   "file": "frontend/src/components/MedicationOrderEntry.jsx",
+   "old": "...(offered.length ? { givers } : {}) };",
+   "new": "givers };",
+   "test": "t63"
+  }
+ ]
+}
