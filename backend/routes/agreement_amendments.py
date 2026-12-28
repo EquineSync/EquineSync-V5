@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from core import agreement_amendments as amendments
 from core import audit
+from core import student_reach
 from core.db import db as default_db
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
 from core.tenancy import barn_filter
@@ -42,7 +43,11 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
         if (user or {}).get("role") not in DOCUMENT_MANAGER_ROLES:
             raise HTTPException(403, "Only the barn's management amends an agreement.")
         doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(barn_filter(user, {"id": request_id}), {"_id": 0})
-        if not doc:
+        student = {"profile_id": (doc or {}).get("subject_student_profile_id"),
+                   "account_id": (doc or {}).get("subject_user_id")}
+        # One withheld from the student is answered as if it weren't there, whatever their role. An agreement that names
+        # no student withholds nobody: core.agreement_amendments says why it can't be amended.
+        if not doc or (any(student.values()) and await student_reach.out_of_reach(database, user.get("id"), **student)):
             raise HTTPException(404, "Document request not found")
         return doc
 
@@ -76,6 +81,7 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
         # form's earliest date is the server's day, which the date is checked against.
         refusal = await amendments.proposal_refusal(database, doc, user)
         shown = amendments.view(record)
+        await amendments.say_held(database, doc, record, shown)
         if shown["pending"]:   # whether the signer was told of the change waiting for them (tell_signer)
             number = shown["pending"]["number"]
             shown["pending"]["signer_told"] = await amendments.signer_told(database, request=doc, number=number)
@@ -116,7 +122,7 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
         switched_on()
         doc = await staff_request(user, request_id)
         record, how = await amendments.void_draft(database, request=doc, user=user, number=number)
-        # how DocuSign had it: not_sent, voided, already_voided or missing (core/agreement_amendments.void_draft)
+        # how DocuSign had it, or signed_not_verified (core/agreement_amendments.void_draft)
         await note("agreement_amendment.draft_voided", user, request, doc, agreement_id=record["id"], number=number,
                    docusign=how)
         return {"request_id": doc["id"], **amendments.view(record)}
