@@ -1,0 +1,1499 @@
+{
+ "head": "af4f3a9b96efdf9e7d01628d49fce2481d5791c3",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "                if not await copies.rests_on_verified_copy(db, draft):\n",
+   "new": "                if False:\n",
+   "test": "w_pending",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a docstring reworded",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "    Off, always true.\"\"\"\n",
+   "new": "    With the switch off, always true.\"\"\"\n",
+   "test": "w_pending",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "\nlogger = ",
+   "new": "\nfrom core import no_such_module_planted  # noqa\nlogger = ",
+   "test": "w_pending",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "\nlogger = ",
+   "new": "\nimport re as _kit_unused  # noqa\nlogger = ",
+   "test": "w_pending",
+   "expect": "passed"
+  },
+  {
+   "id": "C5-a-syntax-break",
+   "what": "control: a syntax break at module level, in the same place as C3",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "\nlogger = ",
+   "new": "\n)  # planted\nlogger = ",
+   "test": "w_pending",
+   "expect": "not run"
+  },
+  {
+   "id": "C6-screen-real",
+   "what": "control: a real screen fault (F84's)",
+   "file": "frontend/src/pages/OwnerDocuments.jsx",
+   "old": "      {SIGNED_CHANGE[doc.signed_change] && (",
+   "new": "      {false && (",
+   "test": "s_card",
+   "expect": "caught"
+  },
+  {
+   "id": "C7-screen-comment",
+   "what": "control: a screen comment reworded",
+   "file": "frontend/src/pages/OwnerDocuments.jsx",
+   "old": "// FF-30-R006: a signed change that isn't in effect, or that the barn ended",
+   "new": "// FF-30-R006: a change someone signed that isn't in effect, or that the barn ended",
+   "test": "s_card",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-change-takes-effect-unverified",
+   "what": "a signed change takes effect with its copy still being checked",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "                if not await copies.rests_on_verified_copy(db, draft):\n",
+   "new": "                if False:\n",
+   "test": "w_pending"
+  },
+  {
+   "id": "F2-reads-the-agreement-not-the-draft",
+   "what": "the agreement's own copy is read in place of the change's",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "                if not await copies.rests_on_verified_copy(db, draft):\n",
+   "new": "                if not await copies.rests_on_verified_copy(db, request):\n",
+   "test": "own"
+  },
+  {
+   "id": "F3-failed-counts",
+   "what": "a copy that failed its check counts as verified",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "    return not enabled() or await copy_state(db, request_doc) == VERIFIED\n",
+   "new": "    return not enabled() or await copy_state(db, request_doc) in (VERIFIED, FAILED)\n",
+   "test": "w_failed"
+  },
+  {
+   "id": "F4-mismatched-counts",
+   "what": "a copy that doesn't match counts as verified",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "    return not enabled() or await copy_state(db, request_doc) == VERIFIED\n",
+   "new": "    return not enabled() or await copy_state(db, request_doc) in (VERIFIED, MISMATCH)\n",
+   "test": "w_mismatch"
+  },
+  {
+   "id": "F5-pending-counts",
+   "what": "a copy still being checked counts as verified",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "    return not enabled() or await copy_state(db, request_doc) == VERIFIED\n",
+   "new": "    return not enabled() or await copy_state(db, request_doc) in (VERIFIED, PENDING)\n",
+   "test": "w_pending"
+  },
+  {
+   "id": "F6-missing-counts",
+   "what": "a change with no copy recorded yet counts as verified",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "    return not enabled() or await copy_state(db, request_doc) == VERIFIED\n",
+   "new": "    return not enabled() or await copy_state(db, request_doc) in (VERIFIED, None)\n",
+   "test": "w_no-copy-yet"
+  },
+  {
+   "id": "F7-applies-while-off",
+   "what": "the rule applies with signed copies not being checked",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "    return not enabled() or await copy_state(db, request_doc) == VERIFIED\n",
+   "new": "    return await copy_state(db, request_doc) == VERIFIED\n",
+   "test": "off"
+  },
+  {
+   "id": "F8-one-switch-is-enough",
+   "what": "the rule applies with only one of its two switches on",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "    return (comms_features.enabled(FEATURE, env)\n            and comms_features.enabled(comms_features.SIGNATURE_WEBHOOK_GATE, env))\n",
+   "new": "    return comms_features.enabled(FEATURE, env)\n",
+   "test": "off_gate"
+  },
+  {
+   "id": "F9-dated-while-waiting",
+   "what": "a waiting change is given its date",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "                    waiting = waiting or not version.get(\"effective_from_actual\")\n                    continue\n",
+   "new": "                    changes[version[\"number\"]] = {\"effective_from_actual\": version[\"effective_from\"]}\n                    waiting = waiting or not version.get(\"effective_from_actual\")\n                    continue\n",
+   "test": "w_pending"
+  },
+  {
+   "id": "F10-copy-not-fetched",
+   "what": "the draft is read without its signed copy",
+   "file": "backend/core/agreement_amendments.py",
+   "old": ", \"guardian_consent\": 1, copies.FIELD: 1}) or {}",
+   "new": ", \"guardian_consent\": 1}) or {}",
+   "test": "w_pending"
+  },
+  {
+   "id": "F11-draft-read-without-its-id",
+   "what": "the draft is read without its id, so a guardian's copy is never found",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "{\"_id\": 0, \"id\": 1, \"barn_id\": 1, \"local_status\": 1, \"provider_status_changed_at\"",
+   "new": "{\"_id\": 0, \"barn_id\": 1, \"local_status\": 1, \"provider_status_changed_at\"",
+   "test": "m_pending"
+  },
+  {
+   "id": "F12-waiting-is-forgotten",
+   "what": "a signed change held for its copy isn't counted as waiting",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "                    waiting = waiting or not version.get(\"effective_from_actual\")\n                    continue\n",
+   "new": "                    continue\n",
+   "test": "z_pending"
+  },
+  {
+   "id": "F13-in-effect-counts-as-waiting",
+   "what": "a change already in effect is counted as waiting",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "                    waiting = waiting or not version.get(\"effective_from_actual\")\n                    continue\n",
+   "new": "                    waiting = True\n                    continue\n",
+   "test": "m_dated"
+  },
+  {
+   "id": "F14-dated-by-the-check",
+   "what": "a change is dated by the day its copy was checked",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "                    draft.get(\"provider_event_at\") or draft.get(\"provider_status_changed_at\")\n",
+   "new": "                    None\n",
+   "test": "w_pending"
+  },
+  {
+   "id": "F15-counted-copy-never-read",
+   "what": "a minor's change is judged by its own row, never the counted guardian copy",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "    if not row_id:\n        return own\n",
+   "new": "    return own\n",
+   "test": "m_pending"
+  },
+  {
+   "id": "F16-any-guardians-copy-counts",
+   "what": "any guardian's verified copy counts, not the one that counted",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "        {\"id\": row_id, \"barn_id\": request_doc.get(\"barn_id\"), guardian_envelopes.PARENT_FIELD: request_doc.get(\"id\")},\n        {\"_id\": 0, FIELD: 1})\n",
+   "new": "        {\"barn_id\": request_doc.get(\"barn_id\"), guardian_envelopes.PARENT_FIELD: request_doc.get(\"id\"), f\"{FIELD}.state\": VERIFIED},\n        {\"_id\": 0, FIELD: 1})\n",
+   "test": "m_pending"
+  },
+  {
+   "id": "F17-lease-starts-unverified",
+   "what": "a lease starts with its copy unverified",
+   "file": "backend/core/lease_agreements.py",
+   "old": "    if not await copies.rests_on_verified_copy(db, request_doc):\n        return False ",
+   "new": "    if False:\n        return False ",
+   "test": "lease"
+  },
+  {
+   "id": "F18-agreement-amended-unverified",
+   "what": "a change is proposed to an agreement whose own copy isn't verified",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        raise HTTPException(422, MINOR_REFUSED)\n    await _require_verified_copy(db, request)\n",
+   "new": "        raise HTTPException(422, MINOR_REFUSED)\n",
+   "test": "q_pending"
+  },
+  {
+   "id": "F19-minors-agreement-amended-unverified",
+   "what": "a minor's agreement is amended while the counted copy isn't verified",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "            raise HTTPException(422, NO_DECIDER)\n        await _require_verified_copy(db, request)\n",
+   "new": "            raise HTTPException(422, NO_DECIDER)\n",
+   "test": "q_minor"
+  },
+  {
+   "id": "F20-approved-unverified",
+   "what": "a change is approved while the agreement's copy isn't verified",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        await _require_verified_copy(db, request)\n    after = al.decide(",
+   "new": "    after = al.decide(",
+   "test": "q_approve"
+  },
+  {
+   "id": "F21-approved-unverified-by-a-guardian",
+   "what": "a guardian approves a change while the counted copy of the agreement isn't verified",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        await _require_verified_copy(db, request)\n    after = al.decide(",
+   "new": "        if not by_guardians(request):\n            await _require_verified_copy(db, request)\n    after = al.decide(",
+   "test": "q_approve_minor"
+  },
+  {
+   "id": "F22-approved-on-an-ended-change",
+   "what": "second guard only (the void refusals above are the proof): a further change is approved on a voided one, seeded as a row a void could write before this PR",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        if request.get(\"local_status\") == \"voided\":\n            raise HTTPException(409, DECISION_NOT_SAVED)\n",
+   "new": "",
+   "test": "f_ended"
+  },
+  {
+   "id": "F23-approved-only-while-it-reads-signed",
+   "what": "an approval is refused once a late event moves the agreement's status, though nobody voided it",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        if request.get(\"local_status\") == \"voided\":\n            raise HTTPException(409, DECISION_NOT_SAVED)\n",
+   "new": "        if request.get(\"local_status\") != SIGNED:\n            raise HTTPException(409, DECISION_NOT_SAVED)\n",
+   "test": "a_status"
+  },
+  {
+   "id": "F24-a-signer-among-staff-reads-the-staff-words",
+   "what": "a signer who is also barn staff reads where their agreement's copy stands",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    signed = await _require_signed_text(db, request)\n    if by_guardians(request):\n        try:\n            found",
+   "new": "    signed = await _require_signed_text(db, request)\n    if not by_guardians(request):\n        await _require_verified_copy(db, request)\n    if by_guardians(request):\n        try:\n            found",
+   "test": "k_staff"
+  },
+  {
+   "id": "F25-a-linked-manager-counts-as-a-verified-guardian",
+   "what": "a manager linked to the student reads the verified guardians' line",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    return {\"verified\": found[\"verified\"],\n",
+   "new": "    return {\"verified\": found[\"candidates\"],\n",
+   "test": "k_linked"
+  },
+  {
+   "id": "F26-an-unknown-status-marks-a-signed-change",
+   "what": "with the webhook gate on, a status this app doesn't know marks a signed change for attention",
+   "file": "backend/core/signature_webhook_gate.py",
+   "old": "        return TERMINAL_CONFLICT if current in TERMINAL else UNKNOWN_STATUS\n",
+   "new": "        return UNKNOWN_STATUS\n",
+   "test": "g_unknown"
+  },
+  {
+   "id": "F27-a-late-status-overwrites-a-signed-change",
+   "what": "with the webhook gate on, a late sent or viewed overwrites a signed change",
+   "file": "backend/core/signature_webhook_gate.py",
+   "old": "    if current in TERMINAL:\n        return TERMINAL_CONFLICT\n    if RANK[local_status] < RANK.get(current, 0):\n        return REGRESSION\n",
+   "new": "",
+   "test": "g_sent"
+  },
+  {
+   "id": "F28-a-guardian-among-staff-reads-the-staff-words",
+   "what": "a guardian who is also barn staff reads where the student's copy stands",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    signed = await _require_signed_text(db, request)\n    if by_guardians(request):\n        try:\n            found",
+   "new": "    signed = await _require_signed_text(db, request)\n    if by_guardians(request):\n        await _require_verified_copy(db, request)\n        try:\n            found",
+   "test": "k_staff_minor"
+  },
+  {
+   "id": "F29-signer-isnt-told-the-copy-is-being-checked",
+   "what": "the signer isn't told why their approval waits for the copy to be checked",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        await _require_verified_copy(db, request)\n    after = al.decide(",
+   "new": "        if await _unverified(db, request):\n            raise HTTPException(409, DECISION_NOT_SAVED)\n    after = al.decide(",
+   "test": "q_approve"
+  },
+  {
+   "id": "F30-a-guardian-isnt-told-the-copy-failed",
+   "what": "a guardian isn't told that the agreement's copy could not be checked",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        await _require_verified_copy(db, request)\n    after = al.decide(",
+   "new": "        if await _unverified(db, request) == \"not_checked\":\n            raise HTTPException(409, DECISION_NOT_SAVED)\n        await _require_verified_copy(db, request)\n    after = al.decide(",
+   "test": "q_approve_minor_ended"
+  },
+  {
+   "id": "F31-void-with-a-further-change-open",
+   "what": "staff can end a change while an approved change to it is unsigned",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    further = await _further_change(db, scope)\n",
+   "new": "    further = None\n",
+   "test": "f_unsent"
+  },
+  {
+   "id": "F32-void-with-a-further-change-proposed",
+   "what": "staff can end a change while a further change to it waits for a decision",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    if any(v.get(\"status\") == al.PROPOSED for v in versions):\n",
+   "new": "    if False:\n",
+   "test": "f_proposed"
+  },
+  {
+   "id": "F33-any-further-change-ever-stops-the-void",
+   "what": "a further change that was declined still stops the void",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    if any(v.get(\"status\") == al.PROPOSED for v in versions):\n",
+   "new": "    if any(int(v.get(\"number\") or 0) > 1 for v in versions):\n",
+   "test": "f_declined"
+  },
+  {
+   "id": "F34-proposed-said-as-approved",
+   "what": "staff are told to void a draft when the further change is only proposed",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        return FURTHER_CHANGE_PROPOSED\n",
+   "new": "        return FURTHER_CHANGE_OPEN\n",
+   "test": "f_proposed"
+  },
+  {
+   "id": "F35-void-misses-an-approval-with-no-draft",
+   "what": "an approved further change whose draft isn't written yet isn't seen",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    return FURTHER_CHANGE_OPEN if ended < len(drafts) else None\n",
+   "new": "    written = await db[DOCUMENT_REQUESTS_COLLECTION].count_documents(\n        {\"barn_id\": request[\"barn_id\"], \"id\": {\"$in\": drafts}})\n    return FURTHER_CHANGE_OPEN if ended < written else None\n",
+   "test": "f_not-written"
+  },
+  {
+   "id": "F36-a-further-change-blocks-for-good",
+   "what": "a further change that has ended still stops the void",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    return FURTHER_CHANGE_OPEN if ended < len(drafts) else None\n",
+   "new": "    return FURTHER_CHANGE_OPEN if drafts else None\n",
+   "test": "f_sent"
+  },
+  {
+   "id": "F37-void-with-a-further-change-sent",
+   "what": "only an unsent further change stops the void",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "\"local_status\": {\"$in\": sorted(LAPSED)}})\n    return FURTHER",
+   "new": "\"local_status\": {\"$in\": sorted(LAPSED | {\"sent\"})}})\n    return FURTHER",
+   "test": "f_sent"
+  },
+  {
+   "id": "F38-further-change-in-other-words",
+   "what": "the refusal says the change is still being checked, not that a further change is open",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        raise HTTPException(409, further)\n",
+   "new": "        raise HTTPException(409, DRAFT_BEING_CHECKED)\n",
+   "test": "f_unsent"
+  },
+  {
+   "id": "F39-older-void-under-an-approved-change",
+   "what": "with copies not being checked, a change DocuSign no longer has is voided under an approved further change",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        # A signed change reads this too once DocuSign reports such a status with the webhook gate off.\n        await _require_none_rests_on(db, scope)\n",
+   "new": "        # A signed change reads this too once DocuSign reports such a status with the webhook gate off.\n",
+   "test": "o_approved"
+  },
+  {
+   "id": "F40-older-void-asks-only-while-copies-are-checked",
+   "what": "that void looks for a further change only while copies are being checked",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        # A signed change reads this too once DocuSign reports such a status with the webhook gate off.\n        await _require_none_rests_on(db, scope)\n",
+   "new": "        # A signed change reads this too once DocuSign reports such a status with the webhook gate off.\n        from core import docusign_signed_copies as _c\n        if _c.enabled():\n            await _require_none_rests_on(db, scope)\n",
+   "test": "o_proposed"
+  },
+  {
+   "id": "F41-another-account-fails-the-copy",
+   "what": "a copy sent from another DocuSign account fails instead of waiting",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "                {\"$set\": {FIELD: {\"state\": PENDING, \"attempts\": int(signed.get(\"attempts\") or 0),\n",
+   "new": "                {\"$set\": {FIELD: {\"state\": FAILED, \"attempts\": int(signed.get(\"attempts\") or 0),\n",
+   "test": "h_account"
+  },
+  {
+   "id": "F42-another-mode-is-read",
+   "what": "a copy sent in another DocuSign mode is read from the mode in use",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "        if sent.get(\"mode\") and sent[\"mode\"] != mode_now:\n",
+   "new": "        if False:\n",
+   "test": "h_mode"
+  },
+  {
+   "id": "F43-decline-refused-too",
+   "what": "a change can't be declined while the agreement's copy isn't verified",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    if accept:\n        if request.get(\"local_status\") == \"voided\":\n            raise HTTPException(409, DECISION_NOT_SAVED)\n        await _require_verified_copy(db, request)\n",
+   "new": "    if True:\n        if request.get(\"local_status\") == \"voided\":\n            raise HTTPException(409, DECISION_NOT_SAVED)\n        await _require_verified_copy(db, request)\n",
+   "test": "q_decline"
+  },
+  {
+   "id": "F44-ended-reads-as-checking",
+   "what": "a copy that could not be checked is said to be still being checked",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    return readers.NOT_CHECKED if ended else readers.CHECKING\n",
+   "new": "    return readers.CHECKING\n",
+   "test": "z_failed"
+  },
+  {
+   "id": "F45-held-says-waiting-to-sign",
+   "what": "a second proposal is told the change waits to be signed, though it is signed",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        if readers.CHECKING in held:\n",
+   "new": "        if False:\n",
+   "test": "z_pending"
+  },
+  {
+   "id": "F46-void-while-checking",
+   "what": "staff can end a minor's change whose copy is still being checked",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        if held != readers.NOT_CHECKED:\n",
+   "new": "        if False:\n",
+   "test": "v_minor"
+  },
+  {
+   "id": "F47-no-way-out",
+   "what": "a change whose copy could not be checked can't be ended",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    held, minors = await _held(db, request, version), ",
+   "new": "    held, minors = None, ",
+   "test": "v_ends"
+  },
+  {
+   "id": "F48-void-ends-a-change-in-effect",
+   "what": "a change in effect can be ended when its copy fails later",
+   "file": "backend/core/agreement_amendments.py",
+   "old": " or version.get(\"effective_from_actual\"):\n        return None\n",
+   "new": ":\n        return None\n",
+   "test": "v_effect"
+  },
+  {
+   "id": "F49-void-ignores-the-copy-at-the-write",
+   "what": "the void ends a draft whose copy was verified meanwhile",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        {**scope, \"local_status\": SIGNED, **same},\n",
+   "new": "        {**scope, \"local_status\": SIGNED},\n",
+   "test": "v_race"
+  },
+  {
+   "id": "F50-void-ignores-a-moved-consent",
+   "what": "the void ends a minor's draft after another guardian's copy came to count",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        {**scope, \"local_status\": SIGNED, **same},\n",
+   "new": "        {**scope, \"local_status\": SIGNED, **({} if counted else same)},\n",
+   "test": "v_moved"
+  },
+  {
+   "id": "F51-void-takes-whichever-copy-counts-now",
+   "what": "the void ends a change resting on another guardian's verified copy, which came to count during its checks",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "scope, voiding, counted), \"signed_not_verified\"",
+   "new": "scope, voiding,\n                                          _consent(await db[DOCUMENT_REQUESTS_COLLECTION].find_one(scope) or {}).get(\"row_id\") if minors else None), \"signed_not_verified\"",
+   "test": "v_moved"
+  },
+  {
+   "id": "F52-void-before-a-verified-signature-is-settled",
+   "what": "a void before an earlier verified signature is settled loses it",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "(counted and row[\"id\"] != counted and not copy.get(copies.FOLLOWED_UP))",
+   "new": "(counted and row[\"id\"] != counted and copy.get(\"state\") != copies.VERIFIED and not copy.get(copies.FOLLOWED_UP))",
+   "test": "v_settled"
+  },
+  {
+   "id": "F53-void-before-a-failed-copy-is-settled",
+   "what": "a void before a failed copy is settled loses the verified signature behind it",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "(counted and row[\"id\"] != counted and not copy.get(copies.FOLLOWED_UP))",
+   "new": "(counted and row[\"id\"] != counted and copy.get(\"state\") == copies.VERIFIED and not copy.get(copies.FOLLOWED_UP))",
+   "test": "v_failed"
+  },
+  {
+   "id": "F54-a-settled-failed-copy-holds-it-for-good",
+   "what": "a failed copy, already settled, stops the void for good",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "(counted and row[\"id\"] != counted and not copy.get(copies.FOLLOWED_UP))",
+   "new": "(counted and row[\"id\"] != counted and not (copy.get(\"state\") == copies.VERIFIED and copy.get(copies.FOLLOWED_UP)))",
+   "test": "v_failed_settled"
+  },
+  {
+   "id": "F55-the-counted-copy-holds-the-void",
+   "what": "the copy that counts stops the void until its own follow-up has run",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "(counted and row[\"id\"] != counted and not copy.get(copies.FOLLOWED_UP))",
+   "new": "(counted and not copy.get(copies.FOLLOWED_UP))",
+   "test": "v_failed_settled"
+  },
+  {
+   "id": "F56-a-failed-copy-holds-a-change-none-counts-for",
+   "what": "with no signature counted, a failed copy whose follow-up hasn't run stops the void",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "(counted and row[\"id\"] != counted and not copy.get(copies.FOLLOWED_UP))",
+   "new": "(row[\"id\"] != counted and not copy.get(copies.FOLLOWED_UP))",
+   "test": "v_none"
+  },
+  {
+   "id": "F57-a-later-signature-holds-it-for-good",
+   "what": "a later verified signature, already settled, stops the void for good",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "(counted and row[\"id\"] != counted and not copy.get(copies.FOLLOWED_UP))",
+   "new": "(counted and row[\"id\"] != counted and (copy.get(\"state\") == copies.VERIFIED or not copy.get(copies.FOLLOWED_UP)))",
+   "test": "v_later"
+  },
+  {
+   "id": "F58-void-while-a-signature-waits-to-be-settled-again",
+   "what": "the void ends a change while an earlier signature waits to be settled again",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "(row.get(fanout.WITHHELD_CHECK) or {}).get(\"state\") == \"unread\":",
+   "new": "(row.get(fanout.WITHHELD_CHECK) or {}).get(\"state\") == \"never\":",
+   "test": "v_reports"
+  },
+  {
+   "id": "F59-void-with-a-copy-out",
+   "what": "the void ends a minor's draft while another guardian's copy is open at DocuSign",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    if fanout.copies_out(rows):\n        raise HTTPException(409, COPY_OUT)\n    for row",
+   "new": "    if False:\n        raise HTTPException(409, COPY_OUT)\n    for row",
+   "test": "v_out"
+  },
+  {
+   "id": "F60-void-while-another-signature-is-checked",
+   "what": "the void ends a minor's change while an earlier signature on it is still being checked",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        if copy.get(\"state\") not in copies.FINAL \\\n",
+   "new": "        if False \\\n",
+   "test": "v_other"
+  },
+  {
+   "id": "F61-void-ends-an-amended-change",
+   "what": "the void ends a change that a newer signed agreement rests on",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    await _require_newest(db, scope, \"change\")\n",
+   "new": "",
+   "test": "v_amended"
+  },
+  {
+   "id": "F62-staff-arent-told-of-a-minors",
+   "what": "staff read that a minor's signed change waits to be signed while no signature counts",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    return await _copy_stands(db, draft) if draft else None\n",
+   "new": "    return await _unverified(db, draft) if draft and not (by_guardians(draft) and not _consent(draft)) else None\n",
+   "test": "k_minor"
+  },
+  {
+   "id": "F63-hourly-check-takes-an-ended-change",
+   "what": "the hourly check spends a place on a change staff ended, every hour",
+   "file": "backend/core/docusign_signed_copies.py",
+   "old": "            \"local_status\": {\"$ne\": \"voided\"},   # nothing waits on an adult's change staff ended (agreement_amendments)\n",
+   "new": "",
+   "test": "hourly"
+  },
+  {
+   "id": "F64-review-counts-an-unverified-change",
+   "what": "the paperwork review counts a signed change whose copy isn't verified",
+   "file": "backend/core/paperwork_review.py",
+   "old": "        waiting = await agreement_amendments.not_in_effect(db, mine)\n",
+   "new": "        waiting = ()\n",
+   "test": "p_waits"
+  },
+  {
+   "id": "F65-review-drops-a-change-in-effect",
+   "what": "the paperwork review stops counting a change in effect before the switch",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        if not in_effect:\n",
+   "new": "        if True:\n",
+   "test": "p_effect"
+  },
+  {
+   "id": "F66-review-by-horse-counts-it",
+   "what": "the review of a form that names a horse counts a change that isn't in effect",
+   "file": "backend/core/paperwork_review.py",
+   "old": "                      barn_renewal_days=barn_renewal_days, waiting=waiting)\n",
+   "new": "                      barn_renewal_days=barn_renewal_days)\n",
+   "test": "p_horse"
+  },
+  {
+   "id": "F67-signer-isnt-told",
+   "what": "the signer's card says nothing of a change that isn't in effect",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        says = waiting.get(draft[\"id\"])\n",
+   "new": "        says = None\n",
+   "test": "k_checking"
+  },
+  {
+   "id": "F68-signer-isnt-told-it-lapsed",
+   "what": "the signer's card doesn't say the change they signed lapsed",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "says = CHANGE_LAPSED if await _copy_stands(db, draft) == readers.NOT_CHECKED else None",
+   "new": "says = None",
+   "test": "k_lapsed"
+  },
+  {
+   "id": "F69-unsigned-void-says-a-copy-failed",
+   "what": "a draft voided before anyone signed says its signed copy could not be checked",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "says = CHANGE_LAPSED if await _copy_stands(db, draft) == readers.NOT_CHECKED else None",
+   "new": "says = CHANGE_LAPSED if await _copy_stands(db, draft) else None",
+   "test": "k_unsigned"
+  },
+  {
+   "id": "F70-in-effect-says-it-isnt",
+   "what": "a change in effect is said not to be",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "\"effective_from_actual\": {\"$nin\": [None, \"\"]}",
+   "new": "\"effective_from_actual\": \"never\"",
+   "test": "k_effect"
+  },
+  {
+   "id": "F71-guardian-isnt-told",
+   "what": "a guardian's card says nothing while no guardian's copy counts",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    return ((await readers.standing(db, [request])).get(request[\"id\"]) or {}).get(\"status\")\n",
+   "new": "    return None\n",
+   "test": "k_guardian"
+  },
+  {
+   "id": "F72-anyone-listed-reads-it",
+   "what": "everyone the card is listed to reads where a minor's change stands, the student included",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "        if says and await _reads_where_it_stands(db, draft, user):\n",
+   "new": "        if says:\n",
+   "test": "k_student"
+  },
+  {
+   "id": "F73-the-students-own-link-reads-it",
+   "what": "a link that names the student's own login lets the student read it",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    if not student or me in _student_account_ids(student) | {str(draft.get(\"subject_user_id\") or \"\")}:\n",
+   "new": "    if not student:\n",
+   "test": "k_student"
+  },
+  {
+   "id": "F74-only-a-decider-reads-it",
+   "what": "a guardian reads it only if they would be asked to decide a change now",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "    # A link with no barn of its own counts here: this only says where a change stands. The guardian guard, which lets a\n",
+   "new": "    if me not in await _deciders_or_none(db, draft):\n        return False\n    # A link with no barn: the guard, which lets a\n",
+   "test": "k_readers"
+  },
+  {
+   "id": "F75-an-ended-link-reads-it",
+   "what": "a guardian whose link has ended reads it",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "\"guardian_user_id\": me, \"status\": \"active\",",
+   "new": "\"guardian_user_id\": me,",
+   "test": "k_readers"
+  },
+  {
+   "id": "F76-another-barns-link-reads-it",
+   "what": "a link at another barn counts at this one",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "         \"barn_id\": {\"$in\": [draft[\"barn_id\"], None]}}, {\"_id\": 1}))",
+   "new": "         }, {\"_id\": 1}))",
+   "test": "k_readers"
+  },
+  {
+   "id": "F77-a-link-with-no-barn-doesnt",
+   "what": "a link with no barn of its own doesn't count",
+   "file": "backend/core/agreement_amendments.py",
+   "old": "\"barn_id\": {\"$in\": [draft[\"barn_id\"], None]}}",
+   "new": "\"barn_id\": draft[\"barn_id\"]}",
+   "test": "k_readers"
+  },
+  {
+   "id": "F78-panel-says-waiting-to-sign",
+   "what": "the panel says a signed change waits for its signature",
+   "file": "frontend/src/components/AgreementAmendments.jsx",
+   "old": "SIGNED_COPY_LABEL[v.held] || \"Approved",
+   "new": "\"Approved",
+   "test": "s_checking"
+  },
+  {
+   "id": "F79-panel-offers-a-void-while-checking",
+   "what": "the panel offers the void while the copy is still being checked",
+   "file": "frontend/src/components/AgreementAmendments.jsx",
+   "old": "approvedUnsigned(v) && v.held !== \"checking\" && (",
+   "new": "approvedUnsigned(v) && (",
+   "test": "s_checking"
+  },
+  {
+   "id": "F80-panel-promises-a-date",
+   "what": "the panel gives a date for a change whose copy could not be checked",
+   "file": "frontend/src/components/AgreementAmendments.jsx",
+   "old": "  if (approvedUnsigned(v) && v.held === \"not_checked\") return null;\n",
+   "new": "",
+   "test": "s_ended"
+  },
+  {
+   "id": "F81-panel-doesnt-say-to-void",
+   "what": "the panel says to wait for a copy that will never be checked again",
+   "file": "frontend/src/components/AgreementAmendments.jsx",
+   "old": "unsigned.held === \"not_checked\" ? \"To propose",
+   "new": "unsigned.held === \"never\" ? \"To propose",
+   "test": "s_ended"
+  },
+  {
+   "id": "F82-panel-hidden-while-the-status-is-unknown",
+   "what": "staff can't see the buttons that end a further change to one with an unknown status",
+   "file": "frontend/src/components/AgreementAmendments.jsx",
+   "old": "  if (!(signed || unknown) ||",
+   "new": "  if (!signed ||",
+   "test": "s_unknown"
+  },
+  {
+   "id": "F83-a-never-signed-change-reads-as-signed",
+   "what": "a change that was never signed is listed as a signed agreement",
+   "file": "frontend/src/components/AgreementAmendments.jsx",
+   "old": "signedVersion == null || !signed ? versions",
+   "new": "signedVersion == null ? versions",
+   "test": "s_never"
+  },
+  {
+   "id": "F84-card-line-isnt-shown",
+   "what": "the signer's card doesn't show the line",
+   "file": "frontend/src/pages/OwnerDocuments.jsx",
+   "old": "      {SIGNED_CHANGE[doc.signed_change] && (",
+   "new": "      {false && (",
+   "test": "s_card"
+  },
+  {
+   "id": "F85-a-withheld-manager-reads",
+   "what": "a manager withheld from the student reads a change to that student's agreement",
+   "file": "backend/routes/agreement_amendments.py",
+   "old": "    async def read(request_id: str, user=Depends(get_current_user)):\n        switched_on()\n        doc = await staff_request(user, request_id)\n",
+   "new": "    async def read(request_id: str, user=Depends(get_current_user)):\n        switched_on()\n        doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(barn_filter(user, {\"id\": request_id}), {\"_id\": 0})\n        if not doc:\n            raise HTTPException(404, \"Document request not found\")\n",
+   "test": "sr_read"
+  },
+  {
+   "id": "F86-a-withheld-manager-proposes",
+   "what": "a manager withheld from the student proposes a change to that student's agreement",
+   "file": "backend/routes/agreement_amendments.py",
+   "old": "    async def propose(request_id: str, body: ProposeIn, request: Request, user=Depends(get_current_user)):\n        switched_on()\n        doc = await staff_request(user, request_id)\n",
+   "new": "    async def propose(request_id: str, body: ProposeIn, request: Request, user=Depends(get_current_user)):\n        switched_on()\n        doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(barn_filter(user, {\"id\": request_id}), {\"_id\": 0})\n        if not doc:\n            raise HTTPException(404, \"Document request not found\")\n",
+   "test": "sr_propose"
+  },
+  {
+   "id": "F87-a-withheld-manager-withdraws",
+   "what": "a manager withheld from the student withdraws a change to that student's agreement",
+   "file": "backend/routes/agreement_amendments.py",
+   "old": "    async def withdraw(request_id: str, number: int, request: Request, user=Depends(get_current_user)):\n        switched_on()\n        doc = await staff_request(user, request_id)\n",
+   "new": "    async def withdraw(request_id: str, number: int, request: Request, user=Depends(get_current_user)):\n        switched_on()\n        doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(barn_filter(user, {\"id\": request_id}), {\"_id\": 0})\n        if not doc:\n            raise HTTPException(404, \"Document request not found\")\n",
+   "test": "sr_withdraw"
+  },
+  {
+   "id": "F88-a-withheld-manager-voids",
+   "what": "a manager withheld from the student voids the draft of a change to that student's agreement",
+   "file": "backend/routes/agreement_amendments.py",
+   "old": "    async def void_draft(request_id: str, number: int, request: Request, user=Depends(get_current_user)):\n        switched_on()\n        doc = await staff_request(user, request_id)\n",
+   "new": "    async def void_draft(request_id: str, number: int, request: Request, user=Depends(get_current_user)):\n        switched_on()\n        doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(barn_filter(user, {\"id\": request_id}), {\"_id\": 0})\n        if not doc:\n            raise HTTPException(404, \"Document request not found\")\n",
+   "test": "sr_void"
+  },
+  {
+   "id": "F89-a-withheld-manager-gets-their-own-refusal",
+   "what": "a withheld manager is refused in words of their own, not as if the agreement weren't there",
+   "file": "backend/core/student_reach.py",
+   "old": "        return str(user_id) in await _withheld(db, profile_id, account_id)\n",
+   "new": "        if str(user_id) in await _withheld(db, profile_id, account_id):\n            raise HTTPException(403, \"Permission denied\")\n        return False\n",
+   "test": "sr_read"
+  },
+  {
+   "id": "F90-a-withheld-manager-reads-the-paperwork-review",
+   "what": "a manager withheld from a member reads that member's paperwork review",
+   "file": "backend/routes/paperwork_review.py",
+   "old": "        result = None if hidden else await review(",
+   "new": "        result = await review(",
+   "test": "sr_paper"
+  },
+  {
+   "id": "F91-withheld-from-one-student-is-withheld-from-all",
+   "what": "a person withheld from one student can't reach another's agreement either",
+   "file": "backend/core/student_reach.py",
+   "old": "    return {str(g) for g in await birthdate_corrections.withheld_guardians(db, sorted(reached))}\n",
+   "new": "    everyone = [p[\"id\"] for p in await db[STUDENT_PROFILE_COLLECTION].find({}).to_list(None)]\n    return {str(g) for g in await birthdate_corrections.withheld_guardians(db, everyone)}\n",
+   "test": "sr_other"
+  },
+  {
+   "id": "F92-only-the-profile-named",
+   "what": "a withholding recorded on the student's other profile is missed",
+   "file": "backend/core/student_reach.py",
+   "old": "    found = {str(profile[field]) for field in _STUDENT_USER_FIELDS if profile.get(field)}\n",
+   "new": "    found = set()\n",
+   "test": "sr_every"
+  },
+  {
+   "id": "F93-a-student-with-no-account-is-missed",
+   "what": "the profile named isn't read itself, only those of its account",
+   "file": "backend/core/student_reach.py",
+   "old": "    reached = {*named}\n",
+   "new": "    reached = set()\n",
+   "test": "sr_none"
+  },
+  {
+   "id": "F94-an-agreement-naming-the-account-is-missed",
+   "what": "an agreement that names only the student's account isn't covered",
+   "file": "backend/core/student_reach.py",
+   "old": "    named += await _profiles(db, str(account_id)) if account_id else []\n",
+   "new": "",
+   "test": "sr_acct"
+  },
+  {
+   "id": "F95-the-accounts-own-profile-is-missed",
+   "what": "the profile the student's account names isn't read",
+   "file": "backend/core/student_reach.py",
+   "old": "linked_profile_ids(db, row or {\"id\": account_id})",
+   "new": "linked_profile_ids(db, {\"id\": account_id})",
+   "test": "sr_acct2"
+  },
+  {
+   "id": "F96-a-login-carrying-the-profile-is-missed",
+   "what": "a login that carries the profile's id isn't followed to the student's other profiles",
+   "file": "backend/core/student_reach.py",
+   "old": "await db.users.find({\"student_profile_id\": profile_id},",
+   "new": "await db.users.find({\"student_profile_id\": None, \"id\": None},",
+   "test": "sr_carried"
+  },
+  {
+   "id": "F97-a-rider-rows-login-is-missed",
+   "what": "the login a current rider row names isn't followed",
+   "file": "backend/core/student_reach.py",
+   "old": "            found |= {str(row[field]) for field in _RIDER_USER_FIELDS if field != \"id\" and row.get(field)}\n",
+   "new": "            found |= set()\n",
+   "test": "sr_row"
+  },
+  {
+   "id": "F98-an-ended-rider-row-counts",
+   "what": "an ended rider row still ties a login to the student",
+   "file": "backend/core/student_reach.py",
+   "old": "        if is_live_record(row):   #",
+   "new": "        if row:   #",
+   "test": "sr_row_ended"
+  },
+  {
+   "id": "F99-another-barns-rider-row-counts",
+   "what": "a rider row at another barn ties a login to the student",
+   "file": "backend/core/student_reach.py",
+   "old": "{\"student_profile_id\": profile_id, \"barn_id\": profile.get(\"barn_id\")}",
+   "new": "{\"student_profile_id\": profile_id}",
+   "test": "sr_row_barn"
+  },
+  {
+   "id": "F100-the-students-other-login-is-missed",
+   "what": "from an account, the student's other logins aren't followed",
+   "file": "backend/core/student_reach.py",
+   "old": "    for profile in named:   #",
+   "new": "    for profile in [profile_id] if profile_id else []:   #",
+   "test": "sr_two"
+  },
+  {
+   "id": "F101-an-agreement-naming-no-student-fails",
+   "what": "an agreement that names no student answers an error, not its own refusal",
+   "file": "backend/routes/agreement_amendments.py",
+   "old": "(any(student.values()) and await",
+   "new": "(await",
+   "test": "sr_unnamed"
+  },
+  {
+   "id": "F102-the-walk-never-stops",
+   "what": "the walk goes on from each profile it finds, until nothing new turns up",
+   "file": "backend/core/student_reach.py",
+   "old": "    for login in sorted(logins):\n        reached.update(await _profiles(db, login))\n",
+   "new": "    seen = set()\n    while logins - seen:\n        login = min(logins - seen)\n        seen.add(login)\n        for profile in await _profiles(db, login):\n            reached.add(profile)\n            logins |= await _logins(db, profile)\n",
+   "test": "sr_stops"
+  },
+  {
+   "id": "F103-an-ended-link-lifts-it",
+   "what": "the withholding stops when the guardian link ends",
+   "file": "backend/core/student_reach.py",
+   "old": "        return str(user_id) in await _withheld(db, profile_id, account_id)\n",
+   "new": "        return str(user_id) in await _withheld(db, profile_id, account_id) \\\n            and await db.guardian_links.count_documents({\"guardian_user_id\": str(user_id), \"status\": \"active\"}) > 0\n",
+   "test": "sr_link"
+  },
+  {
+   "id": "F104-a-person-let-back-in-stays-out",
+   "what": "a person let back in still can't reach the agreement",
+   "file": "backend/core/student_reach.py",
+   "old": "    return {str(g) for g in await birthdate_corrections.withheld_guardians(db, sorted(reached))}\n",
+   "new": "    from core.guardian_envelopes import _withholding_periods\n    found = [(await _withholding_periods(db, {\"subject_student_profile_id\": p})).items() for p in sorted(reached)]\n    spans = [(g, span) for people in found for g, periods in people for span in periods]\n    return {g for g, span in spans if span[\"end\"] or not span[\"ended\"]}\n",
+   "test": "sr_restored"
+  },
+  {
+   "id": "F105-an-ended-withholding-stays",
+   "what": "a withholding that ended still keeps the person out",
+   "file": "backend/core/student_reach.py",
+   "old": "    return {str(g) for g in await birthdate_corrections.withheld_guardians(db, sorted(reached))}\n",
+   "new": "    from core.guardian_envelopes import _withholding_periods\n    found = [(await _withholding_periods(db, {\"subject_student_profile_id\": p})).items() for p in sorted(reached)]\n    spans = [(g, span) for people in found for g, periods in people for span in periods]\n    return {g for g, _ in spans}\n",
+   "test": "sr_ended"
+  },
+  {
+   "id": "F106-a-call-that-names-no-student-passes",
+   "what": "a call that names no student lets the person through",
+   "file": "backend/core/student_reach.py",
+   "old": "    if not user_id or not (profile_id or account_id):\n",
+   "new": "    if not user_id:\n",
+   "test": "sr_nobody"
+  },
+  {
+   "id": "F107-a-call-that-names-no-person-passes",
+   "what": "a call that names no person lets them through",
+   "file": "backend/core/student_reach.py",
+   "old": "    if not user_id or not (profile_id or account_id):\n",
+   "new": "    if not (profile_id or account_id):\n",
+   "test": "sr_noone"
+  },
+  {
+   "id": "F108-a-callers-own-words-are-dropped",
+   "what": "a caller's own words for a failed read are ignored",
+   "file": "backend/core/student_reach.py",
+   "old": "        raise HTTPException(503, unread)\n",
+   "new": "        raise HTTPException(503, UNREAD)\n",
+   "test": "sr_words"
+  },
+  {
+   "id": "F109-a-failed-read-lets-everyone-in",
+   "what": "when who is withheld can't be read, the agreement is shown",
+   "file": "backend/core/student_reach.py",
+   "old": "        raise HTTPException(503, unread)\n",
+   "new": "        return False\n",
+   "test": "sr_unread"
+  },
+  {
+   "id": "F110-a-failed-read-lets-a-void-through",
+   "what": "when who is withheld can't be read, a draft is voided",
+   "file": "backend/core/student_reach.py",
+   "old": "        raise HTTPException(503, unread)\n",
+   "new": "        return False\n",
+   "test": "sr_unread_void"
+  },
+  {
+   "id": "F111-a-failed-read-shows-the-paperwork-review",
+   "what": "when who is withheld can't be read, the paperwork review is shown",
+   "file": "backend/core/student_reach.py",
+   "old": "        raise HTTPException(503, unread)\n",
+   "new": "        return False\n",
+   "test": "sr_unread_paper"
+  },
+  {
+   "id": "F112-a-failed-read-reads-as-missing",
+   "what": "when who is withheld can't be read, the agreement is said not to be there",
+   "file": "backend/core/student_reach.py",
+   "old": "        raise HTTPException(503, unread)\n",
+   "new": "        return True\n",
+   "test": "sr_unread"
+  },
+  {
+   "id": "F113-my-documents-never-asks",
+   "what": "My Documents never asks where a signed change stands, so no card says it",
+   "file": "backend/routes/document_signatures.py",
+   "old": "            await agreement_amendments.annotate_changes(database, documents=documents, requests=request_rows, user=user)\n",
+   "new": "",
+   "test": "k_lapsed"
+  }
+ ],
+ "tests": {
+  "sr_read": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_manager_withheld_from_the_student_is_answered_as_if_the_agreement_werent_there[read]"
+  },
+  "sr_propose": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_manager_withheld_from_the_student_is_answered_as_if_the_agreement_werent_there[propose]"
+  },
+  "sr_withdraw": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_manager_withheld_from_the_student_is_answered_as_if_the_agreement_werent_there[withdraw]"
+  },
+  "sr_void": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_manager_withheld_from_the_student_is_answered_as_if_the_agreement_werent_there[void]"
+  },
+  "sr_nobody": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_call_that_names_no_student_or_no_person_is_never_within_reach[no-student]"
+  },
+  "sr_noone": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_call_that_names_no_student_or_no_person_is_never_within_reach[no-person]"
+  },
+  "sr_words": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_caller_says_a_failed_read_in_its_own_words"
+  },
+  "sr_paper": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_manager_withheld_from_a_member_is_answered_as_if_they_werent_one"
+  },
+  "sr_other": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_they_still_reach_another_students_agreement"
+  },
+  "sr_every": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_the_withholding_covers_every_profile_of_the_student"
+  },
+  "sr_none": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_student_with_no_account_is_covered_too"
+  },
+  "sr_acct": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_an_agreement_that_names_only_the_students_account_is_covered_too[profile]"
+  },
+  "sr_acct2": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_an_agreement_that_names_only_the_students_account_is_covered_too[account]"
+  },
+  "sr_carried": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_login_the_profile_doesnt_name_leads_to_the_students_other_profiles[login-404]"
+  },
+  "sr_row": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_login_the_profile_doesnt_name_leads_to_the_students_other_profiles[rider-row-404]"
+  },
+  "sr_row_ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_login_the_profile_doesnt_name_leads_to_the_students_other_profiles[ended-rider-row-200]"
+  },
+  "sr_row_barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_a_login_the_profile_doesnt_name_leads_to_the_students_other_profiles[another-barns-row-200]"
+  },
+  "sr_two": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_an_agreement_naming_one_login_reaches_the_profiles_of_the_students_other_login"
+  },
+  "sr_unnamed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_an_agreement_that_names_no_student_is_refused_in_its_own_words"
+  },
+  "sr_stops": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_the_walk_stops_after_the_other_logins_profiles[from-a-profile]"
+  },
+  "sr_link": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_the_withholding_doesnt_depend_on_the_guardian_link"
+  },
+  "sr_restored": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_the_agreement_is_back_once_the_withholding_ends[restored]"
+  },
+  "sr_ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_the_agreement_is_back_once_the_withholding_ends[ended]"
+  },
+  "sr_unread": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_when_it_cant_be_read_every_manager_is_answered_alike[read]"
+  },
+  "sr_unread_void": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_when_it_cant_be_read_every_manager_is_answered_alike[void]"
+  },
+  "sr_unread_paper": {
+   "runner": "pytest",
+   "file": "backend/tests/test_student_reach.py",
+   "name": "test_when_it_cant_be_read_every_managers_paperwork_review_is_refused_alike"
+  },
+  "w_no-copy-yet": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_signed_change_waits_for_its_verified_copy_and_then_takes_effect_from_its_signature[no-copy-yet]"
+  },
+  "w_pending": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_signed_change_waits_for_its_verified_copy_and_then_takes_effect_from_its_signature[pending]"
+  },
+  "w_failed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_signed_change_waits_for_its_verified_copy_and_then_takes_effect_from_its_signature[failed]"
+  },
+  "w_mismatch": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_signed_change_waits_for_its_verified_copy_and_then_takes_effect_from_its_signature[mismatch]"
+  },
+  "off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_with_either_switch_off_a_signed_change_takes_effect_as_before[mismatch-both-off]"
+  },
+  "off_gate": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_with_either_switch_off_a_signed_change_takes_effect_as_before[mismatch-webhook-gate-off]"
+  },
+  "own": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_the_copy_that_counts_is_the_drafts_own_never_the_agreements_it_changes"
+  },
+  "z_pending": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_while_a_signed_change_waits_no_other_is_proposed[pending]"
+  },
+  "z_failed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_while_a_signed_change_waits_no_other_is_proposed[failed]"
+  },
+  "m_pending": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_minors_change_signed_before_the_switch_and_read_after_waits_for_the_counted_copy[pending]"
+  },
+  "m_dated": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_minors_change_in_effect_is_dated_again_only_from_a_verified_copy"
+  },
+  "lease": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_f1b_waits.py",
+   "name": "test_a_lease_waits_for_its_verified_signed_copy[mismatch]"
+  },
+  "q_pending": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_an_agreement_is_amended_only_once_its_own_signed_copy_is_verified[pending]"
+  },
+  "q_minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_minors_agreement_is_amended_only_once_the_counted_copy_is_verified[pending]"
+  },
+  "q_approve": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_proposed_before_the_switch_is_approved_only_once_the_agreements_copy_is_verified[no-copy-yet]"
+  },
+  "q_approve_minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_guardian_reads_why_a_change_proposed_before_the_switch_isnt_approved[pending]"
+  },
+  "q_approve_minor_ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_guardian_reads_why_a_change_proposed_before_the_switch_isnt_approved[mismatch]"
+  },
+  "f_ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_further_change_isnt_approved_once_the_change_it_amends_was_ended"
+  },
+  "f_unsent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_isnt_ended_while_a_further_change_to_it_could_still_be_signed[unsent]"
+  },
+  "f_not-written": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_isnt_ended_while_a_further_change_to_it_could_still_be_signed[not-written]"
+  },
+  "f_sent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_isnt_ended_while_a_further_change_to_it_could_still_be_signed[sent]"
+  },
+  "f_proposed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_isnt_ended_while_a_further_change_to_it_waits_for_a_decision[withdrawn]"
+  },
+  "f_declined": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_isnt_ended_while_a_further_change_to_it_waits_for_a_decision[declined]"
+  },
+  "o_approved": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_docusign_no_longer_has_isnt_voided_under_a_further_change_either[approved]"
+  },
+  "o_proposed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_docusign_no_longer_has_isnt_voided_under_a_further_change_either[proposed]"
+  },
+  "s_unknown": {
+   "runner": "jest",
+   "file": "src/components/AgreementAmendments.test.jsx",
+   "name": "a change DocuSign reported an unknown status for still offers to end its proposed further change"
+  },
+  "s_never": {
+   "runner": "jest",
+   "file": "src/components/AgreementAmendments.test.jsx",
+   "name": "a change that was never signed, with an unknown status, says only that it can't be amended"
+  },
+  "a_status": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_is_approved_as_before_when_a_late_event_moved_the_agreements_status"
+  },
+  "k_staff": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_signer_among_barn_staff_is_told_they_signed_it_not_where_its_copy_stands[mismatch]"
+  },
+  "k_staff_minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_manager_who_is_a_verified_guardian_reads_that_another_manager_proposes[pending]"
+  },
+  "k_linked": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_manager_linked_to_the_student_reads_the_staff_line[pending]"
+  },
+  "g_unknown": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_with_the_webhook_gate_on_a_late_event_leaves_a_signed_change_as_it_was[deleted]"
+  },
+  "g_sent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_with_the_webhook_gate_on_a_late_event_leaves_a_signed_change_as_it_was[sent]"
+  },
+  "v_failed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_minors_change_isnt_ended_before_a_failed_copy_ahead_of_a_verified_one_is_settled"
+  },
+  "v_failed_settled": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_failed_copy_once_settled_doesnt_hold_a_minors_change"
+  },
+  "v_none": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r009_minor_amendments.py",
+   "name": "test_a_draft_left_completed_by_a_signed_copy_that_failed_its_check_is_ended_by_staff"
+  },
+  "v_settled": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_minors_change_isnt_ended_before_an_earlier_verified_signature_is_settled"
+  },
+  "v_later": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_later_signature_once_settled_doesnt_hold_a_minors_change"
+  },
+  "v_reports": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_minors_change_isnt_ended_while_an_earlier_signature_waits_to_be_settled_again"
+  },
+  "h_mode": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_sent_from_another_docusign_mode_or_account_is_held_never_failed[mode]"
+  },
+  "h_account": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_sent_from_another_docusign_mode_or_account_is_held_never_failed[account]"
+  },
+  "q_decline": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_is_declined_whatever_the_agreements_copy"
+  },
+  "v_ends": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_staff_end_a_signed_change_whose_copy_could_not_be_checked[mismatch]"
+  },
+  "v_effect": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_in_effect_is_never_ended_by_a_copy_that_fails_later"
+  },
+  "v_race": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_the_void_ends_only_a_draft_whose_copy_still_could_not_be_checked"
+  },
+  "v_minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_staff_end_a_minors_change_whose_counted_copy_could_not_be_checked[mismatch]"
+  },
+  "v_out": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_minors_change_with_another_guardians_copy_still_out_isnt_ended"
+  },
+  "v_moved": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_minors_change_is_ended_only_while_the_same_copy_counts"
+  },
+  "k_checking": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_the_signers_own_card_says_a_change_they_signed_isnt_in_effect[pending]"
+  },
+  "k_lapsed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_the_signers_own_card_says_lapsed_once_staff_end_the_change_they_signed[mismatch]"
+  },
+  "k_unsigned": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_draft_voided_before_anyone_signed_says_nothing_of_a_signature"
+  },
+  "k_effect": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_in_effect_before_the_switch_says_nothing_on_the_signers_card"
+  },
+  "k_guardian": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_guardian_reads_that_the_change_they_signed_isnt_in_effect_while_no_copy_counts"
+  },
+  "k_readers": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_guardian_reads_where_a_change_stands_while_their_link_is_current[dad]"
+  },
+  "k_student": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_the_student_reads_nothing_new_of_a_change_their_guardians_signed"
+  },
+  "k_minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_staff_read_where_a_minors_signed_change_stands_before_any_signature_counts"
+  },
+  "v_other": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_minors_change_isnt_ended_while_an_earlier_signature_is_still_being_checked"
+  },
+  "v_amended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_a_change_amended_since_isnt_ended"
+  },
+  "hourly": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_the_hourly_check_passes_over_a_change_staff_ended"
+  },
+  "p_waits": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_the_paperwork_review_counts_a_signed_change_only_once_its_copy_is_verified[mismatch]"
+  },
+  "p_effect": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff30_r006_amendment_waits.py",
+   "name": "test_the_paperwork_review_still_counts_a_change_in_effect_before_the_switch"
+  },
+  "p_horse": {
+   "runner": "pytest",
+   "file": "backend/tests/test_paperwork_review.py",
+   "name": "test_an_amendment_waiting_for_its_signed_copy_counts_on_no_day"
+  },
+  "s_checking": {
+   "runner": "jest",
+   "file": "src/components/AgreementAmendments.test.jsx",
+   "name": "a signed change still being checked says so, offers no void, and says when another can be proposed"
+  },
+  "s_ended": {
+   "runner": "jest",
+   "file": "src/components/AgreementAmendments.test.jsx",
+   "name": "a signed change whose copy could not be checked says so with no date, and staff can void its draft"
+  },
+  "s_card": {
+   "runner": "jest",
+   "file": "src/pages/OwnerDocuments.signedCopy.test.jsx",
+   "name": "a signed change that isn't in effect says so on its card, and any other card says nothing of it"
+  }
+ },
+ "jest_files": [
+  "src/components/AgreementAmendments.test.jsx",
+  "src/pages/FormsSignatures.acknowledgement.test.jsx",
+  "src/pages/FormsSignatures.amendments.test.jsx",
+  "src/pages/FormsSignatures.approval.test.jsx",
+  "src/pages/FormsSignatures.boardingTerm.test.jsx",
+  "src/pages/FormsSignatures.contexts.test.jsx",
+  "src/pages/FormsSignatures.emergencyHorse.test.jsx",
+  "src/pages/FormsSignatures.footing.test.jsx",
+  "src/pages/FormsSignatures.paperworkReview.test.jsx",
+  "src/pages/FormsSignatures.send.test.jsx",
+  "src/pages/FormsSignatures.signedCopy.test.jsx",
+  "src/pages/FormsSignatures.templates.test.jsx",
+  "src/pages/FormsSignatures.textVersion.test.jsx",
+  "src/pages/OwnerDocuments.acknowledgement.test.jsx",
+  "src/pages/OwnerDocuments.amendments.test.jsx",
+  "src/pages/OwnerDocuments.attention.test.jsx",
+  "src/pages/OwnerDocuments.contexts.test.jsx",
+  "src/pages/OwnerDocuments.routes.test.js",
+  "src/pages/OwnerDocuments.sentText.test.jsx",
+  "src/pages/OwnerDocuments.signedCopy.test.jsx",
+  "src/pages/OwnerDocuments.signerCount.test.jsx",
+  "src/pages/OwnerDocuments.versionNotice.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_agreement_text_receipts.py",
+  "backend/tests/test_barn_owner_documents.py",
+  "backend/tests/test_build_next_16c_frontend_route_separation.py",
+  "backend/tests/test_build_next_6_signature_connector.py",
+  "backend/tests/test_build_next_6b_document_workflow_contract.py",
+  "backend/tests/test_build_next_6c_document_request_foundation.py",
+  "backend/tests/test_build_next_6e_docusign_sandbox_envelope.py",
+  "backend/tests/test_build_next_6f_docusign_webhook_status_sync.py",
+  "backend/tests/test_cgp006_iwp0002_guardian_minor_safeguarding.py",
+  "backend/tests/test_docusign_hmac_any_key.py",
+  "backend/tests/test_emergency_vet_form_horse.py",
+  "backend/tests/test_ff07_r002_docusign_lease_activation.py",
+  "backend/tests/test_ff07_r002_lease_activation.py",
+  "backend/tests/test_ff07_r002_lease_terms_v2.py",
+  "backend/tests/test_ff30_r001_approved_template_issuance.py",
+  "backend/tests/test_ff30_r002_acknowledgement_receipts.py",
+  "backend/tests/test_ff30_r005_send_version_check.py",
+  "backend/tests/test_ff30_r006_amendment_waits.py",
+  "backend/tests/test_ff30_r006_child_rider_trainers.py",
+  "backend/tests/test_ff30_r006_f1b_waits.py",
+  "backend/tests/test_ff30_r006_f1c_readers.py",
+  "backend/tests/test_ff30_r006_opened_by.py",
+  "backend/tests/test_ff30_r006_signed_copies.py",
+  "backend/tests/test_ff30_r006_signed_copy_gaps.py",
+  "backend/tests/test_ff30_r006_who_made_it.py",
+  "backend/tests/test_ff30_r008_boarding_fixed_term.py",
+  "backend/tests/test_ff30_r009_agreement_amendments.py",
+  "backend/tests/test_ff30_r009_minor_amendments.py",
+  "backend/tests/test_ff30_r013_version_notice.py",
+  "backend/tests/test_gate6_docusign_sandbox_activation_proof.py",
+  "backend/tests/test_guardian_copy_resend.py",
+  "backend/tests/test_guardian_envelopes.py",
+  "backend/tests/test_notification_id_unique_index.py",
+  "backend/tests/test_owner_document_contexts.py",
+  "backend/tests/test_paperwork_review.py",
+  "backend/tests/test_rf14_documents_signatures_storage_consolidation.py",
+  "backend/tests/test_rf2_identity_access_migration.py",
+  "backend/tests/test_rf6_canonical_systems_consolidation.py",
+  "backend/tests/test_signature_webhook_gate.py",
+  "backend/tests/test_signer_copies.py",
+  "backend/tests/test_student_reach.py",
+  "backend/tests/test_trust_workflow_tw0_tw1.py"
+ ]
+}
