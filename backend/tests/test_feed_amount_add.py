@@ -34,6 +34,7 @@ A3_HAY = "Hay (lbs) must be more than 0. Leave it blank if you don't know the am
 A11 = "A care instruction manages this meal for at least one horse, so its amount is changed there."
 STALE = "The setup source changed while saving."
 MARK = "amount_fill_pending"
+REPLACES = "amount_fill_replaces"
 
 
 def _db(**meal) -> _DB:
@@ -392,12 +393,85 @@ def test_a_save_that_stops_part_way_leaves_the_meal_not_set_and_marked_and_savin
     assert nothing.status_code == 200 and len(rows) == 2   # a save that finds nothing left to do writes no row
 
 
-def test_another_amount_while_a_save_is_carrying_one_is_refused(monkeypatch):
+def _second_horse_stops(monkeypatch, db):
+    """Each save that writes horse-2's template stops there, as when it changed meanwhile. `undo()` lets them
+    through."""
+    templates = db.task_templates
+    write = templates.update_one
+
+    async def stopped(query, update, **options):
+        if query.get("id") == _template(db, "horse-2")["id"]:
+            return type("R", (), {"matched_count": 0, "modified_count": 0})()
+        return await write(query, update, **options)
+    monkeypatch.setattr(templates, "update_one", stopped)
+    return lambda: monkeypatch.setattr(templates, "update_one", write)
+
+
+def test_another_amount_finishes_a_save_that_stopped_part_way_on_every_horse(monkeypatch):
+    """G-174, card Q56 decision 4 (E6): the save of a typo, 50 for 5, stopped after one horse. Saving 5 finishes it:
+    the horse given 50 takes 5, as does the one still without an amount, and the meal takes 5."""
+    rows = _recorded(monkeypatch)
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    _on(client, "horse-2")
+    undo = _second_horse_stops(monkeypatch, db)
+    assert _add(client, hay_lbs=50).status_code == 409
+    assert _template(db, "horse-1")["payload_defaults"]["hay_lbs"] == 50
+    assert _template(db, "horse-2")["payload_defaults"]["hay_lbs"] is None
+    assert _meal(db)["hay_lbs"] is None and _meal(db)[MARK] == {"hay_lbs": 50}
+    undo()
+
+    response = _add(client, hay_lbs=5)
+
+    assert response.status_code == 200, response.text
+    assert _meal(db)["hay_lbs"] == 5 and MARK not in _meal(db) and REPLACES not in _meal(db)
+    now = iso(now_utc())
+    for horse_id in ("horse-1", "horse-2"):
+        assert _template(db, horse_id)["payload_defaults"]["hay_lbs"] == 5
+        assert _template(db, horse_id)["description"] == "5 lb Timothy"
+        upcoming = [t for t in _tasks(db, horse_id) if _not_yet_due(t, now)]
+        assert upcoming and all(t["payload"]["hay_lbs"] == 5 for t in upcoming)
+    assert [(r["outcome"], r["metadata"].get("replaced")) for r in rows] == [
+        ("failed", None), ("success", {"hay_lbs": [50]})]
+
+
+def test_a_chain_of_stopped_saves_is_finished_by_the_last_amount_saved(monkeypatch):
+    """Card Q56 decision 4: 50 stopped after one horse, then 7 stopped before any; saving 5 gives every horse 5."""
     _no_audit(monkeypatch)
-    db = _db(**{MARK: {"hay_lbs": 5}})
-    response = _add(_client(MANAGER, db), hay_lbs=6)
-    assert response.status_code == 409 and _message(response) == STALE
-    assert _meal(db)["hay_lbs"] is None and _meal(db).get(MARK) == {"hay_lbs": 5}
+    db = _db()
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    _on(client, "horse-2")
+    undo = _second_horse_stops(monkeypatch, db)
+    assert _add(client, hay_lbs=50).status_code == 409
+    undo()
+    templates = db.task_templates
+    write = templates.update_one
+
+    async def none_written(query, update, **options):
+        return type("R", (), {"matched_count": 0, "modified_count": 0})()
+    monkeypatch.setattr(templates, "update_one", none_written)
+    assert _add(client, hay_lbs=7).status_code == 409
+    assert _meal(db)[MARK] == {"hay_lbs": 7} and _meal(db)[REPLACES] == {"hay_lbs": [50]}
+    monkeypatch.setattr(templates, "update_one", write)
+
+    assert _add(client, hay_lbs=5).status_code == 200
+    assert [_template(db, h)["payload_defaults"]["hay_lbs"] for h in ("horse-1", "horse-2")] == [5, 5]
+    assert _meal(db)["hay_lbs"] == 5 and MARK not in _meal(db) and REPLACES not in _meal(db)
+
+
+def test_a_horse_with_its_own_amount_keeps_it_when_a_stopped_save_is_finished_with_another(monkeypatch):
+    _no_audit(monkeypatch)
+    db = _db(**{MARK: {"hay_lbs": 50}})
+    client = _client(MANAGER, db)
+    _on(client, "horse-1")
+    _on(client, "horse-2")
+    _template(db, "horse-2")["payload_defaults"]["hay_lbs"] = 7   # this horse's own amount
+    assert _template(db, "horse-1")["payload_defaults"]["hay_lbs"] == 50   # switched on, it took the amount carried
+
+    assert _add(client, hay_lbs=5).status_code == 200
+    assert [_template(db, h)["payload_defaults"]["hay_lbs"] for h in ("horse-1", "horse-2")] == [5, 7]
 
 
 def test_a_feeding_a_person_changed_is_not_re_made_when_its_horse_keeps_its_own_amount(monkeypatch):

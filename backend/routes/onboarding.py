@@ -149,6 +149,23 @@ class FeedAmountsIn(BaseModel):
     grain_lbs: Optional[FiniteFloat] = None
 
 
+class FeedAmountChangeIn(BaseModel):
+    """G-174: the amounts Change Amount sets on a saved meal. One left out is not changed; one sent blank is refused, as
+    a set amount cannot be cleared (card Q56 decision 3)."""
+    model_config = ConfigDict(extra="forbid")
+    hay_lbs: Optional[FiniteFloat] = None
+    grain_lbs: Optional[FiniteFloat] = None
+
+
+def changed_amount_refusal(body: FeedAmountChangeIn) -> Optional[str]:
+    """G-174 (words approved 28 Dec, card Q56 E5): a changed amount is a number above 0, never blank."""
+    for key, label in FEED_AMOUNT_LABELS:
+        value = getattr(body, key)
+        if key in body.model_fields_set and (value is None or value <= 0):
+            return f"{label} must be more than 0."
+    return None
+
+
 class InventoryIn(BaseModel):
     category: str
     name: str
@@ -794,6 +811,35 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             # nothing left to do writes none. audit.record never raises, so a refusal is never hidden by it.
             if any(progress.values()):
                 await audit.record(action="feed_template.amount_added", user=user, request=request,
+                                   resource_type="feed_template", resource_id=tid,
+                                   outcome="success" if finished else "failed",
+                                   metadata={"fields": sorted(amounts), "amounts": dict(amounts), **progress,
+                                             "finished": finished})
+        return {**result, "feed_template": clean(result["feed_template"])}
+
+    @router.put("/feed-templates/{tid}/amount-change")
+    async def change_feed_amounts(tid: str, body: FeedAmountChangeIn, request: Request,
+                                  user=Depends(get_current_user)):
+        """G-174 (words approved 28 Dec, card Q56): Change Amount on a meal whose amount is set."""
+        require_setup_role(user)  # as Add Amount: barn setup is management's
+        refusal = changed_amount_refusal(body)
+        if refusal:
+            raise HTTPException(422, refusal)
+        amounts = body.model_dump(exclude_none=True)
+        if not amounts:
+            raise HTTPException(422, "Review the required setup fields.")
+        from core import feed_schedule as fs
+        progress: Dict[str, Any] = {}
+        finished = False
+        try:
+            result = await fs.change_meal_amounts(db, barn_id=resolve_barn_id(user), feed_template_id=tid,
+                                                  amounts=amounts, actor_id=user.get("id"), progress=progress)
+            finished = True
+        finally:
+            # One row for every change that wrote anything, finished or stopped part way, with each old amount and
+            # its new one; the meal's own history has the finished ones. audit.record never raises.
+            if any(progress.values()):
+                await audit.record(action="feed_template.amount_changed", user=user, request=request,
                                    resource_type="feed_template", resource_id=tid,
                                    outcome="success" if finished else "failed",
                                    metadata={"fields": sorted(amounts), "amounts": dict(amounts), **progress,
