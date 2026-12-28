@@ -203,17 +203,19 @@ def test_only_a_title_the_app_wrote_is_read_for_its_horse(title, category, sent)
     assert task_title_sent(title, category, redactor([RIDER])) == sent
 
 
-@pytest.mark.parametrize("label,horse,sent", [
-    (f"Board, {SHARED}", {"name": SHARED}, "Board, the horse"),
-    (f"Board, {PLAIN}", {"name": PLAIN}, f"Board, {PLAIN}"),
-    ("Board, hay for Juniper", {"name": SHARED}, "Board, hay for the rider"),  # typed: as in any text
-    ("Lesson with Juniper", None, "Lesson with the rider"),
-], ids=["shared", "plain", "typed", "no-horse"])
-def test_a_board_charge_names_the_horse_as_every_other_field_does(label, horse, sent):
-    assert label_sent(label, horse, redactor([RIDER])) == sent
+@pytest.mark.parametrize("kind,record_id,label,sent", [
+    ("recurring_charge", "board-m1", f"Board, {SHARED}", "Board, the horse"),
+    ("recurring_charge", "board-m1", f"Board, {PLAIN}", f"Board, {PLAIN}"),
+    ("recurring_charge", "board-m1", "Stall and hay for Juniper", "Stall and hay for the rider"),  # reworded since
+    ("recurring_charge", "rc1", "Board, hay for Juniper", "Board, hay for the rider"),  # typed: as in any text
+    ("training", "board-m1", "Board, hay for Juniper", "Board, hay for the rider"),
+], ids=["shared", "plain", "reworded", "typed", "another-kind"])
+def test_only_a_board_moves_own_charge_is_read_for_its_horse(kind, record_id, label, sent):
+    assert label_sent({"kind": kind, "id": record_id, "label": label}, redactor([RIDER])) == sent
 
 
-def test_an_invoice_draft_sends_a_board_charge_that_way_and_the_reviewer_reads_the_record(monkeypatch):
+@pytest.mark.parametrize("now", [SHARED, "Comet"], ids=["same-name", "renamed-since"])
+def test_an_invoice_draft_sends_a_board_charge_that_way_and_the_reviewer_reads_the_record(monkeypatch, now):
     async def riders(db, reader):
         return [dict(RIDER)]
 
@@ -221,8 +223,9 @@ def test_an_invoice_draft_sends_a_board_charge_that_way_and_the_reviewer_reads_t
         case = invoices.BridgeTests()
         await case.asyncSetUp()
         try:
-            case.db.horses.rows[0]["name"] = SHARED
-            case.db.training.rows[0]["description"] = f"Board, {SHARED}"
+            case.db.horses.rows[0]["name"] = now
+            case.db.training.rows = []
+            case.db.recurring_charges.rows = [{**case.recurring(), "id": "board-m1", "description": f"Board, {SHARED}"}]
             monkeypatch.setattr(invoices.a, "barn_minor_names", riders)
             kept, _ = await case.prepared()
         finally:
@@ -265,6 +268,28 @@ def test_a_turnout_plans_list_of_horses_is_checked_name_by_name(monkeypatch, typ
     db.backlog_audit_events.rows[0]["after"]["data"]["horse_names"] = typed
     now = row(context(client, "shift-changes"), "turnout_plan:e1")["values"]["horse_names_now"]
     assert (json.loads(now) if isinstance(typed, list) else now) == sent
+
+
+@pytest.mark.parametrize("action,before,after", [
+    ("record_updated", {"horse_names": f"{SHARED}, June"}, {"horse_names": "June"}),
+    ("record_archived", {"horse_names": f"{SHARED}, June"}, {"horse_names": f"{SHARED}, June"}),
+], ids=["changed", "ended"])
+def test_an_earlier_typed_turnout_list_follows_the_same_rule(monkeypatch, action, before, after):
+    _, db, _, client = open_lane(monkeypatch, "shift-changes", SHARED)
+    db.backlog_audit_events.rows[0].update(action=action, before={"data": {"pasture": "North", **before}},
+                                           after={"data": {"pasture": "North", **after}})
+    assert row(context(client, "shift-changes"), "turnout_plan:e1")["values"].get("horse_names_before") == "the horse, June"
+
+
+@pytest.mark.parametrize("change,sent", [
+    ({"name": "Papers Only", "barn_name": SHARED}, "the horse, June"),
+    ({"name": SHARED, "barn_id": "elsewhere"}, "Lucky  the rider Star, June"),
+], ids=["its-barn-name", "another-barns-horse"])
+def test_a_typed_turnout_list_is_matched_to_this_barns_horses(monkeypatch, change, sent):
+    _, db, _, client = open_lane(monkeypatch, "shift-changes", PLAIN)
+    db.horses.rows.append({"id": "h-more", "barn_id": "barn", **change})
+    db.backlog_audit_events.rows[0]["after"]["data"]["horse_names"] = "Lucky  Juniper Star, June"  # spaced as someone typed it
+    assert row(context(client, "shift-changes"), "turnout_plan:e1")["values"]["horse_names_now"] == sent
 
 
 HELD = {"data": {"stall_id": "12", "horse_name": SHARED, "status": "occupied"}}
