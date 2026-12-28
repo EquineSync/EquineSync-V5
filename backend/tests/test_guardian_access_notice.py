@@ -5,7 +5,12 @@ acceptance screens show "If you accept, you affirm financial independence from y
 responsible for paying this yourself as of {date}. A parent/guardian who pays nothing for you here will no longer
 oversee your account at this barn." Accepting ends a guardian's link only at the barn where the rider accepts
 (billing_takeover.after_acceptance), so the line shows while IDENTITY_FEATURES names billing_takeover_ends_link, for an
-adult rider's login with an active guardian link at this barn. Real app and MongoDB, synthetic people only."""
+adult rider's login with an active guardian link at this barn.
+
+The read names the item being accepted (the Care and Safety lead on #2367, 8143254977): a responsibility's id, or an
+agreement and version. It answers true only for this login's own pending item whose acceptance counts as the rider's own
+takeover, as core/rider_billing.accepted_payers counts it; any other item, or one that doesn't exist, answers false. A
+read that names no item answers by login and barn, as before. Real app and MongoDB, synthetic people only."""
 from __future__ import annotations
 
 import pytest
@@ -38,8 +43,8 @@ def _on(monkeypatch):
     monkeypatch.setenv(bt.ENV_VAR, bt.FEATURE)
 
 
-def _shown(client, uid=RIDER, role="rider"):
-    resp = client.get(URL, headers={"Authorization": f"Bearer {create_token(uid, role, BARN)}"})
+def _shown(client, uid=RIDER, role="rider", **item):
+    resp = client.get(URL, params=item, headers={"Authorization": f"Bearer {create_token(uid, role, BARN)}"})
     assert resp.status_code == 200, resp.text
     assert resp.headers.get("cache-control") == "no-store"
     return resp.json()
@@ -60,7 +65,7 @@ def test_a_parent_accepting_is_not_shown_the_line(client, world, monkeypatch):
 
 
 def test_a_link_at_another_barn_does_not_show_the_line(client, world, monkeypatch):
-    """Accepting here ends no link at another barn, so the oversight sentence would not be true (26 December 2026)."""
+    """Accepting here ends no link at another barn, so the oversight sentence would not be true."""
     _on(monkeypatch)
     world.guardian_links.update_one({"id": "gl_gan"}, {"$set": {"barn_id": OTHER_BARN}})
     assert _shown(client) == {"show": False}
@@ -77,3 +82,96 @@ def test_only_an_adult_rider_is_shown_the_line(client, world, monkeypatch, statu
     _on(monkeypatch)
     world.student_profiles.update_one({"id": PROFILE}, {"$set": {"minor_status": status}})
     assert _shown(client) == {"show": False}
+
+
+# The items a read can name: a billing responsibility, or a trainer agreement's version.
+OWN_BILL = {"id": "br_gan", "barn_id": BARN, "payer_user_id": RIDER, "status": "pending", "version": 1}
+RIDER_ROW = "rr_gan"
+
+
+def _bill(world, **fields):
+    world.billing_responsibilities.insert_one({**OWN_BILL, **fields})
+
+
+def _agreement(world, *versions):
+    world.trainer_billing_agreements.insert_one({"id": "ag_gan", "barn_id": BARN, "status": "active", "versions": [
+        {"version": n, "payer_user_id": RIDER, "status": "pending", "beneficiary": {"kind": "student", "id": PROFILE},
+         **fields} for n, fields in enumerate(versions, start=1)]})
+
+
+@pytest.fixture
+def rider_row(world):
+    world.riders.insert_one({"id": RIDER_ROW, "barn_id": BARN, "student_profile_id": PROFILE, "status": "active"})
+
+
+@pytest.mark.parametrize("names", [{}, {"student_profile_id": PROFILE}, {"rider_id": RIDER_ROW}],
+                         ids=["no subject", "this profile", "this rider's row"])
+def test_the_rider_s_own_pending_bill_shows_the_line(client, world, monkeypatch, rider_row, names):
+    _on(monkeypatch)
+    _bill(world, **names)
+    assert _shown(client, responsibility_id="br_gan") == {"show": True}
+
+
+@pytest.mark.parametrize("names", [{"horse_id": "h_gan"}, {"rider_id": "rr_other"}, {"student_profile_id": "sp_other"}],
+                         ids=["a horse", "another rider's row", "another profile"])
+def test_a_bill_for_a_horse_or_another_rider_does_not_show_the_line(client, world, monkeypatch, rider_row, names):
+    """Accepting it isn't the rider's own takeover, so no guardian link ends and the second sentence wouldn't hold."""
+    _on(monkeypatch)
+    _bill(world, **names)
+    assert _shown(client, responsibility_id="br_gan") == {"show": False}
+
+
+def test_another_login_s_bill_an_answered_one_and_a_missing_one_answer_alike(client, world, monkeypatch):
+    _on(monkeypatch)
+    _bill(world, payer_user_id=MUM)
+    _bill(world, id="br_answered", status="active")
+    answers = [_shown(client, responsibility_id=rid) for rid in ("br_gan", "br_answered", "br_none")]
+    assert answers == [{"show": False}] * 3
+
+
+@pytest.mark.parametrize("beneficiary", [{"kind": "student", "id": PROFILE}, {"kind": "rider", "id": RIDER_ROW}],
+                         ids=["this profile", "this rider's row"])
+def test_the_rider_s_own_pending_trainer_version_shows_the_line(client, world, monkeypatch, rider_row, beneficiary):
+    _on(monkeypatch)
+    _agreement(world, {"beneficiary": beneficiary})
+    assert _shown(client, agreement_id="ag_gan", version=1) == {"show": True}
+
+
+@pytest.mark.parametrize("beneficiary", [{"kind": "student", "id": "sp_other"}, {"kind": "rider", "id": "rr_other"}],
+                         ids=["another profile", "another rider's row"])
+def test_a_trainer_version_for_another_rider_does_not_show_the_line(client, world, monkeypatch, rider_row, beneficiary):
+    _on(monkeypatch)
+    _agreement(world, {"beneficiary": beneficiary})
+    assert _shown(client, agreement_id="ag_gan", version=1) == {"show": False}
+
+
+def test_another_payer_s_an_answered_and_a_missing_version_answer_alike(client, world, monkeypatch):
+    _on(monkeypatch)
+    _agreement(world, {"payer_user_id": MUM}, {"status": "accepted"})
+    answers = [_shown(client, agreement_id="ag_gan", version=n) for n in (1, 2, 3)]
+    answers.append(_shown(client, agreement_id="ag_none", version=1))
+    assert answers == [{"show": False}] * 4
+
+
+def test_a_read_naming_no_item_answers_by_login_and_barn_as_before(client, world, monkeypatch):
+    """An app from before the item was named still shows the line where it did, whatever the rider has pending."""
+    _on(monkeypatch)
+    _bill(world, horse_id="h_gan")
+    assert _shown(client) == {"show": True}
+
+
+def test_a_named_item_still_needs_the_switch_and_the_link_here(client, world, monkeypatch):
+    _bill(world)
+    assert _shown(client, responsibility_id="br_gan") == {"show": False}   # the switch is off
+    _on(monkeypatch)
+    world.guardian_links.update_one({"id": "gl_gan"}, {"$set": {"barn_id": OTHER_BARN}})
+    assert _shown(client, responsibility_id="br_gan") == {"show": False}
+
+
+def test_the_barn_is_the_one_accepted_at_not_the_profile_s_own(client, world, monkeypatch):
+    """The profile's own barn_id names another barn; the link and the bill are at the barn the rider accepts at."""
+    _on(monkeypatch)
+    world.student_profiles.update_one({"id": PROFILE}, {"$set": {"barn_id": OTHER_BARN}})
+    _bill(world)
+    assert _shown(client) == {"show": True}
+    assert _shown(client, responsibility_id="br_gan") == {"show": True}

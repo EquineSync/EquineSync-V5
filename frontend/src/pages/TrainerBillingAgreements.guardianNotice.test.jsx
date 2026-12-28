@@ -11,7 +11,8 @@ jest.mock('../lib/api', () => ({ api: { get: jest.fn(), post: jest.fn() }, activ
 let mockUser;
 jest.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock('../hooks/useProtectedDraft', () => ({ __esModule: true, default: () => ({ status: 'ready', ready: true, preserve: jest.fn(async () => true), complete: jest.fn(async () => true) }) }));
-const LINE = "If you accept, you affirm financial independence from your parent/guardian, and you will be responsible for paying this yourself as of 2026-10-14. A parent/guardian who pays nothing for you here will no longer oversee your account at this barn.";
+const lineFor = (date) => `If you accept, you affirm financial independence from your parent/guardian, and you will be responsible for paying this yourself as of ${date}. A parent/guardian who pays nothing for you here will no longer oversee your account at this barn.`;
+const LINE = lineFor('2026-10-14');
 const NOTICE = '/billing/guardian-access-notice';
 const version = { version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, pricing_disclosure: { hash: 'quote-hash', quote: { buyer_price_cents: 32100 } }, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', effective_from: '2026-10-14', reviewed_terms: 'Two private lessons each week.' };
 const workspace = (payer = 'payer', extra = {}) => ({ programs: [], payers: [], beneficiaries: [], can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ ...version, payer_user_id: payer, ...extra }] }] });
@@ -77,4 +78,40 @@ test('with no version waiting on this payer, the line is not asked for', async (
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(api.get.mock.calls.map(([path]) => path)).not.toContain(NOTICE);
   expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+});
+
+test('the read names the agreement and the version waiting on this payer', async () => {
+  serve(async () => ({ data: { show: true } }));
+  render(page());
+  expect(await screen.findByText(LINE)).toBeInTheDocument();
+  const asked = api.get.mock.calls.filter(([path]) => path === NOTICE).map(([, config]) => config.params);
+  expect(asked).toEqual([{ agreement_id: 'agreement', version: 1 }]);
+});
+
+test('with an accepted version and a pending one, the line shows only under the pending one, with its date', async () => {
+  const accepted = { ...version, version: 1, status: 'accepted', effective_from: '2026-09-01' };
+  const pending = { ...version, version: 2, status: 'pending', effective_from: '2026-10-14' };
+  api.get.mockImplementation(async (url, config) => {
+    if (url === NOTICE) return { data: { show: config?.params?.version === 2 } };
+    return { data: { ...workspace(), agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program',
+      current_version: 1, versions: [accepted, pending] }] } };
+  });
+  render(page());
+  expect(await screen.findByText(lineFor('2026-10-14'))).toBeInTheDocument();
+  expect(screen.queryByText(lineFor('2026-09-01'))).not.toBeInTheDocument();
+  expect(screen.getAllByText(/If you accept, you affirm financial independence/)).toHaveLength(1);
+});
+
+test('each version waiting on this payer reads its own answer, with its own date', async () => {
+  // Two agreements, each with a version waiting on this payer; the server answers true only for the second.
+  const first = { id: 'a1', status: 'active', program_name: 'Trainer program', versions: [{ ...version, effective_from: '2026-10-14' }] };
+  const second = { id: 'a2', status: 'active', program_name: 'Second program', versions: [{ ...version, effective_from: '2026-12-01' }] };
+  api.get.mockImplementation(async (url, config) => {
+    if (url === NOTICE) return { data: { show: config?.params?.agreement_id === 'a2' } };
+    return { data: { ...workspace(), agreements: [first, second] } };
+  });
+  render(page());
+  expect(await screen.findByText(lineFor('2026-12-01'))).toBeInTheDocument();
+  expect(screen.queryByText(lineFor('2026-10-14'))).not.toBeInTheDocument();
+  expect(screen.getAllByText(/If you accept, you affirm financial independence/)).toHaveLength(1);
 });
