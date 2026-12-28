@@ -28,6 +28,7 @@ from fastapi import HTTPException
 
 from core import comms_features
 from core import report_exports as rx
+from core import report_pending_attempts as pending_attempts
 from core.financial_report_projection import INVOICE_FIELDS, PROJECTION_FIELDS, PROVIDER_FIELDS
 
 PERIOD_KINDS = ("all", "this_month", "last_30_days", "custom")
@@ -200,6 +201,8 @@ def date_basis(collection: str, period: Period) -> Dict[str, Any]:
 def permitted_columns(collection: str, preferred: Sequence[str]) -> Tuple[str, ...]:
     """The columns a person may choose or group by for one source: what it may release."""
     allowed = rx.allowed_now(collection) or PROJECTED_COLUMNS.get(collection)
+    if collection == "invoices" and pending_attempts.enabled():
+        allowed = allowed + pending_attempts.FIELDS   # FF-37-R014 (a): the two columns the export carries while on
     return tuple(allowed) if allowed is not None else tuple(preferred)
 
 

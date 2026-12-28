@@ -41,6 +41,7 @@ from core import audit
 from core import barn_scope
 from core import comms_features
 from core import report_exports as rx
+from core import report_pending_attempts as pending_attempts
 from core import report_selection as selection
 from core import report_settings as rs
 from core.barn_clock import barn_zone
@@ -155,11 +156,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             query = automation_access.query(user, query)
         query = await health_fence.scoped(db, user, collection, query, barn_id)
         query = await rx.horse_fence_scoped(db, user, collection, query, barn_id)   # FD-27: the horse-keyed sources
+        # FF-37-R014 (a), only with COMMS_FEATURES=report_pending_attempts: read once, so every batch agrees.
+        attempts = collection == "invoices" and pending_attempts.enabled()
         async def project(rows):
             if collection == automation_access.COLLECTION:
                 rows = automation_access.project(user, rows)
             if collection == "invoices":
-                return await invoice_report_rows(db, user, rows)
+                released = await invoice_report_rows(db, user, rows)
+                return pending_attempts.with_columns(released, rows) if attempts else released
             if collection == "provider_invoices":
                 return provider_invoice_report_rows(user, rows)
             if collection == "horse_provider_assignments":
