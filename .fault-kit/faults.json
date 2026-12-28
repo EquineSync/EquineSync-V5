@@ -1,0 +1,792 @@
+{
+ "head": "69d704f6046479a7f06a17634f856017b663ae29",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/minor_communication.py",
+   "old": "    required_guardian_ids = _standing_guardian_ids(guarded_students, relevant_links)\n",
+   "new": "    required_guardian_ids = []\n",
+   "test": "gate_expired",
+   "expect": "caught",
+   "what": "control: a real fault (the gate requires no guardian)"
+  },
+  {
+   "id": "C2-server-comment",
+   "file": "backend/core/minor_communication.py",
+   "old": "    required_guardian_ids = _standing_guardian_ids(guarded_students, relevant_links)\n",
+   "new": "    required_guardian_ids = _standing_guardian_ids(guarded_students, relevant_links)  # unchanged\n",
+   "test": "gate_expired",
+   "expect": "passed",
+   "what": "control: a comment"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/minor_safety.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string as _unused_string  # noqa: F401\n",
+   "test": "gate_expired",
+   "expect": "passed",
+   "what": "control: an import that exists"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/minor_safety.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_g153_no_such_module  # noqa: F401\n",
+   "test": "gate_expired",
+   "expect": "not run",
+   "what": "control: an import that does not exist, below the __future__ line"
+  },
+  {
+   "id": "C5-server-syntax",
+   "file": "backend/core/minor_safety.py",
+   "old": "GUARDIAN_LINK_ROWS_CAP = 50\n",
+   "new": "GUARDIAN_LINK_ROWS_CAP = 50\n)\n",
+   "test": "gate_expired",
+   "expect": "not run",
+   "what": "control: a syntax break at module level, in a module the test imports"
+  }
+ ],
+ "faults": [
+  {
+   "id": "R1",
+   "file": "backend/core/minor_communication.py",
+   "old": "                if judged else set(current))\n",
+   "new": "                if False else set(current))\n",
+   "test": "trainer_expired",
+   "what": "the resolver back on status alone: an expired link's guardian is copied"
+  },
+  {
+   "id": "R2",
+   "file": "backend/core/minor_safety.py",
+   "old": "    rows = list(rows or [])\n    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(guardian_link_row_blocks(row) for row in rows):\n",
+   "new": "    rows = [{**row, \"expires_at\": None} if _parse_instant(row.get(\"expires_at\")) else row for row in rows or []]\n    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(guardian_link_row_blocks(row) for row in rows):\n",
+   "test": "farrier_expired",
+   "what": "a readable expiry ignored: a farrier is offered the expired link's guardian"
+  },
+  {
+   "id": "R3",
+   "file": "backend/core/minor_safety.py",
+   "old": "    rows = list(rows or [])\n    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(guardian_link_row_blocks(row) for row in rows):\n",
+   "new": "    rows = [{**row, \"expires_at\": None} if row.get(\"expires_at\") and not _parse_instant(row.get(\"expires_at\")) else row for row in rows or []]\n    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(guardian_link_row_blocks(row) for row in rows):\n",
+   "test": "trainer_an_expiry_that_cannot_be_read",
+   "what": "an expiry that cannot be read is taken as none"
+  },
+  {
+   "id": "R4",
+   "file": "backend/core/minor_safety.py",
+   "old": "    rows = list(rows or [])\n    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(guardian_link_row_blocks(row) for row in rows):\n",
+   "new": "    rows = [{**row, \"restricted_scopes\": [], \"restricted_workflows\": []} for row in rows or []]\n    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(guardian_link_row_blocks(row) for row in rows):\n",
+   "test": "trainer_restricted_for_messages",
+   "what": "restrictions ignored: a link restricted for messages is copied"
+  },
+  {
+   "id": "R5",
+   "file": "backend/core/minor_safety.py",
+   "old": "    rows = list(rows or [])\n    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(guardian_link_row_blocks(row) for row in rows):\n",
+   "new": "    rows = [{**row, \"restricted_scopes\": [s for s in row.get(\"restricted_scopes\") or [] if s == \"COMMUNICATION\"]} for row in rows or []]\n    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(guardian_link_row_blocks(row) for row in rows):\n",
+   "test": "farrier_restricted_for_billing_only",
+   "what": "only a messaging restriction refuses: a link restricted for billing is still offered"
+  },
+  {
+   "id": "R6",
+   "file": "backend/core/minor_safety.py",
+   "old": "    return any(guardian_link_stands(row, student=student, required_scope=required_scope, as_of=as_of)\n",
+   "new": "    return any(guardian_link_stands(row, student=student, required_scope=None, as_of=as_of)\n",
+   "test": "trainer_no_communication_granted",
+   "what": "no scope asked: a link that grants no COMMUNICATION is copied"
+  },
+  {
+   "id": "R7",
+   "file": "backend/core/minor_safety.py",
+   "old": "    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(guardian_link_row_blocks(row) for row in rows):\n",
+   "new": "    if len(rows) > GUARDIAN_LINK_ROWS_CAP:\n",
+   "test": "trainer_suspended_in_another_barn",
+   "what": "a blocking row no longer outweighs a clean one: suspended in another barn, still copied"
+  },
+  {
+   "id": "R8",
+   "file": "backend/core/minor_safety.py",
+   "old": "    return guardians_who_stand(rows, student=student, required_scope=required_scope, guardian_user_ids=ids)\n",
+   "new": "    rows = [row for row in rows if row.get(\"barn_id\") == student.get(\"barn_id\")]\n    return guardians_who_stand(rows, student=student, required_scope=required_scope, guardian_user_ids=ids)\n",
+   "test": "farrier_disputed_in_another_barn",
+   "what": "only this barn's rows read: a row disputed in another barn is not seen"
+  },
+  {
+   "id": "R9",
+   "file": "backend/core/minor_safety.py",
+   "old": "    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(guardian_link_row_blocks(row) for row in rows):\n",
+   "new": "    if any(guardian_link_row_blocks(row) for row in rows):\n",
+   "test": "cap",
+   "what": "no row cap: a guardian with more rows than can be read is judged on some of them"
+  },
+  {
+   "id": "R10",
+   "file": "backend/core/minor_safety.py",
+   "old": "        if len(rows) < window:\n            return rows\n",
+   "new": "        return rows\n",
+   "test": "window",
+   "what": "no read on its own once the window fills: another guardian's rows are pushed out"
+  },
+  {
+   "id": "V1",
+   "file": "backend/core/minor_safety.py",
+   "old": "    return any(guardian_link_stands(row, student=student, required_scope=required_scope, as_of=as_of)\n",
+   "new": "    return False and any(guardian_link_stands(row, student=student, required_scope=required_scope, as_of=as_of)\n",
+   "test": "control_both_stand",
+   "what": "no link stands: a guardian whose link stands is no longer copied"
+  },
+  {
+   "id": "H1",
+   "file": "backend/core/minor_communication.py",
+   "old": "    if not included_guardians:\n",
+   "new": "    if not included_guardians and required_guardian_ids:\n",
+   "test": "held_trainer_billing",
+   "what": "with no guardian standing, the gate's refusal dropped: the send reaches the hold behind it (422, nothing stored) instead of the gate's 403"
+  },
+  {
+   "id": "H2",
+   "file": "backend/core/provider_messaging.py",
+   "old": "            ids[:] = [uid for uid in ids if uid != minor_id]\n",
+   "new": "            ids[:] = [uid for uid in ids if uid != minor_id or not item.get(\"guardian_user_ids\")]\n",
+   "test": "held_farrier",
+   "what": "with no guardian standing, a farrier is offered the minor alone"
+  },
+  {
+   "id": "G1",
+   "file": "backend/core/minor_communication.py",
+   "old": "    required_guardian_ids = _standing_guardian_ids(guarded_students, relevant_links)\n",
+   "new": "    required_guardian_ids = _active_guardian_ids(relevant_links)\n",
+   "test": "removal_expired",
+   "what": "the gate on status alone: the last standing guardian can leave while an expired one remains"
+  },
+  {
+   "id": "G2",
+   "file": "backend/core/minor_communication.py",
+   "old": "        guardian_links=rows,\n",
+   "new": "        guardian_links=links,\n",
+   "test": "gate_suspended",
+   "what": "the gate judges only this barn's active rows: a suspension elsewhere unseen"
+  },
+  {
+   "id": "G3",
+   "file": "backend/core/message_corrections.py",
+   "old": "        current |= {g for g in await without_terminated_principals(db, standing) if g not in excluded}\n",
+   "new": "        current |= {g for g in await without_terminated_principals(db, _active_guardian_ids(links)) if g not in excluded}\n",
+   "test": "correction_expired",
+   "what": "a correction counts an expired link's guardian as current"
+  },
+  {
+   "id": "W1",
+   "file": "backend/core/minor_communication.py",
+   "old": "                                     rule=RULE_DIRECT, scope=None)\n",
+   "new": "                                     rule=RULE_DIRECT)\n",
+   "test": "ward_no_scope",
+   "what": "an adult ward's kept link must grant COMMUNICATION"
+  },
+  {
+   "id": "W2",
+   "file": "backend/core/minor_communication.py",
+   "old": "                                     rule=RULE_DIRECT, scope=None)\n",
+   "new": "                                     rule=RULE_DIRECT, scope=None, judged=False)\n",
+   "test": "ward_expired",
+   "what": "an adult ward's guardians on status alone: an expired kept link reads their lists"
+  },
+  {
+   "id": "K1",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "    with guardians_judged_by_the_caller():   # each caller judges every guardian with its own scope\n",
+   "new": "    if True:\n",
+   "test": "judge_owner_side_read",
+   "what": "the owner side (care_item_instructions._minor_owners) no longer asks the list for no scope: a guardian whose link grants no COMMUNICATION drops"
+  },
+  {
+   "id": "K2",
+   "file": "backend/core/hlc_notices.py",
+   "old": "    with guardians_judged_by_the_caller():   # _standing_guardians_only judges each, with no scope for a notice\n",
+   "new": "    if True:\n",
+   "test": "judge_hlc_notices",
+   "what": "hlc_notices no longer asks the list for no scope: a guardian whose link grants no COMMUNICATION drops"
+  },
+  {
+   "id": "K3",
+   "file": "backend/core/in_app_notices.py",
+   "old": "    with guardians_judged_by_the_caller():   # each guardian is judged below, with no scope, as HLC notices are\n",
+   "new": "    if True:\n",
+   "test": "judge_in_app_notices",
+   "what": "in_app_notices no longer asks the list for no scope: a guardian whose link grants no COMMUNICATION drops"
+  },
+  {
+   "id": "K4",
+   "file": "backend/core/lease_terms.py",
+   "old": "    with guardians_judged_by_the_caller():   # each guardian is judged below, with no scope\n",
+   "new": "    if True:\n",
+   "test": "judge_lease_terms",
+   "what": "lease_terms no longer asks the list for no scope: a guardian whose link grants no COMMUNICATION drops"
+  },
+  {
+   "id": "K5",
+   "file": "backend/core/provider_dormancy.py",
+   "old": "    with guardians_judged_by_the_caller():   # each guardian is judged below, with no scope\n",
+   "new": "    if True:\n",
+   "test": "judge_provider_dormancy",
+   "what": "provider_dormancy no longer asks the list for no scope: a guardian whose link grants no COMMUNICATION drops"
+  },
+  {
+   "id": "K11",
+   "file": "backend/core/guardian_lists.py",
+   "old": "    with guardians_judged_by_the_caller():   # a guardian's list asks no scope of their link; it must still stand\n",
+   "new": "    if True:\n",
+   "test": "no_comm_guardian_lists",
+   "what": "a guardian's lists (guardian_lists._minor_item) no longer asks the list for no scope: a guardian whose link grants no COMMUNICATION drops"
+  },
+  {
+   "id": "K12",
+   "file": "backend/core/turnout_approvals.py",
+   "old": "    with guardians_judged_by_the_caller():   # the owner side's notices ask no scope of a guardian's link; it must stand\n",
+   "new": "    if True:\n",
+   "test": "no_comm_owner_side_notices",
+   "what": "the owner side's notices (turnout_approvals.owner_side_recipients) no longer asks the list for no scope: a guardian whose link grants no COMMUNICATION drops"
+  },
+  {
+   "id": "K7",
+   "file": "backend/core/minor_communication.py",
+   "old": "        _LIST_SCOPE.reset(scope_token)\n",
+   "new": "        pass\n",
+   "test": "block_resets",
+   "what": "the block never resets: after it, the message list asks no scope"
+  },
+  {
+   "id": "K8",
+   "file": "backend/core/minor_communication.py",
+   "old": "    try:\n        yield\n    finally:\n        _LIST_JUDGED.reset(judged_token)\n        _LIST_SCOPE.reset(scope_token)\n",
+   "new": "    yield\n    _LIST_JUDGED.reset(judged_token)\n    _LIST_SCOPE.reset(scope_token)\n",
+   "test": "block_resets",
+   "what": "the block resets only on a clean exit: after an error inside it, the message list asks no scope"
+  },
+  {
+   "id": "K9",
+   "file": "backend/core/minor_communication.py",
+   "old": "_LIST_SCOPE.set(None), _LIST_JUDGED.set(True)\n",
+   "new": "_LIST_SCOPE.set(AUTHORITY_SCOPE_COMMUNICATION), _LIST_JUDGED.set(True)\n",
+   "test": "judge_in_app_notices",
+   "what": "the block asks COMMUNICATION too: callers that judge each guardian lose one granting no COMMUNICATION"
+  },
+  {
+   "id": "K10",
+   "file": "backend/core/minor_communication.py",
+   "old": "    scope, judged = _LIST_SCOPE.get(), _LIST_JUDGED.get()\n",
+   "new": "    scope, judged = None, _LIST_JUDGED.get()\n",
+   "test": "trainer_no_communication_granted",
+   "what": "the list asks no scope outside the block: a link granting no COMMUNICATION is copied on a message"
+  },
+  {
+   "id": "T1",
+   "file": "backend/core/testimonial_consents.py",
+   "old": "            \"any_guardians\": [g for g in standing(\"\") if g in kept]}\n",
+   "new": "            \"any_guardians\": [g for g in candidates if g in kept]}\n",
+   "test": "revoke_expired",
+   "what": "who may revoke is not judged: an expired link's guardian revokes"
+  },
+  {
+   "id": "T2",
+   "file": "backend/core/testimonial_consents.py",
+   "old": "            \"any_guardians\": [g for g in standing(\"\") if g in kept]}\n",
+   "new": "            \"any_guardians\": [g for g in standing(AUTHORITY_SCOPE_MEDIA_RELEASE) if g in kept]}\n",
+   "test": "revoke_restricted_for_the_media_release_scope",
+   "what": "who may revoke asks MEDIA_RELEASE: a guardian restricted for that scope can no longer take it down"
+  },
+  {
+   "id": "T3",
+   "file": "backend/core/testimonial_consents.py",
+   "old": "            \"guardians\": [g for g in standing(AUTHORITY_SCOPE_MEDIA_RELEASE) if g in kept],\n",
+   "new": "            \"guardians\": [g for g in standing(\"\") if g in kept],\n",
+   "test": "authorize_no_media_release_granted",
+   "what": "who may authorize asks no scope: a guardian granting no MEDIA_RELEASE authorizes"
+  },
+  {
+   "id": "T4",
+   "file": "backend/core/testimonial_consents.py",
+   "old": "    rows = await load_guardian_rows_for_student(db, student_profile_id=spid, guardian_user_ids=candidates)\n",
+   "new": "    rows = await load_guardian_rows_for_student(db, student_profile_id=spid, guardian_user_ids=candidates)\n    rows = [row for row in rows if row.get(\"barn_id\") == barn_id]\n",
+   "test": "dup_disputed_in_another_barn",
+   "what": "only this barn's rows: a row disputed in another barn is not seen"
+  },
+  {
+   "id": "T5",
+   "file": "backend/core/minor_safety.py",
+   "old": "    if len(rows) > GUARDIAN_LINK_ROWS_CAP or any(\n            guardian_link_row_blocks_workflow(row, workflow=workflow, required_scope=scope) for row in rows):\n",
+   "new": "    if len(rows) > GUARDIAN_LINK_ROWS_CAP:\n",
+   "test": "dup_disputed_here",
+   "what": "a blocking row no longer outweighs a clean one for a workflow: a disputed row beside a clean one"
+  },
+  {
+   "id": "T6",
+   "file": "backend/core/minor_safety.py",
+   "old": "            if _unreadable_expiry(row) or not _clean_scope_set(row.get(\"authority_scopes\")):\n",
+   "new": "            if _unreadable_expiry(row) or not _clean_scope_set(row.get(\"authority_scopes\")) or row.get(\"restricted_scopes\"):\n",
+   "test": "authorize_restricted_for_billing_only",
+   "what": "any restricted scope refuses for a workflow: a link restricted for billing can no longer authorize"
+  },
+  {
+   "id": "K13",
+   "file": "backend/core/guardian_lists.py",
+   "old": "    from core.minor_communication import guardians_judged_by_the_caller, resolve_minor_recipients\n    with guardians_judged_by_the_caller():   # a guardian's list asks no scope of their link; it must still stand\n",
+   "new": "    from core.minor_communication import guardians_as_recorded, resolve_minor_recipients\n    with guardians_as_recorded():   # a guardian's list asks no scope of their link; it must still stand\n",
+   "test": "loses_guardian_lists_expired",
+   "what": "a guardian's lists read the guardians as recorded: an expired link still reads the minor's lists"
+  },
+  {
+   "id": "K14",
+   "file": "backend/core/turnout_approvals.py",
+   "old": "    from core.minor_communication import guardians_judged_by_the_caller, resolve_minor_recipients\n    asked = sorted(p for p in people | set(account_links) if isinstance(p, str))\n    with guardians_judged_by_the_caller():   # the owner side's notices ask no scope of a guardian's link; it must stand\n",
+   "new": "    from core.minor_communication import guardians_as_recorded, resolve_minor_recipients\n    asked = sorted(p for p in people | set(account_links) if isinstance(p, str))\n    with guardians_as_recorded():   # the owner side's notices ask no scope of a guardian's link; it must stand\n",
+   "test": "loses_owner_side_notices_expired",
+   "what": "the owner side's notices read the guardians as recorded: an expired link is still told"
+  },
+  {
+   "id": "M1",
+   "file": "backend/core/missing_ages.py",
+   "old": "            with guardians_as_recorded():   # \"no guardian linked\" states a fact about the record, as recorded\n",
+   "new": "            if True:\n",
+   "test": "recorded_expired",
+   "what": "missing_ages judges the links, asking COMMUNICATION: an expired link reads as no guardian linked"
+  },
+  {
+   "id": "M2",
+   "file": "backend/core/minor_communication.py",
+   "old": "    token = _LIST_JUDGED.set(False)\n",
+   "new": "    token = _LIST_JUDGED.set(True)\n",
+   "test": "recorded_expired",
+   "what": "the as-recorded block judges the links: missing_ages loses an expired link"
+  },
+  {
+   "id": "M3",
+   "file": "backend/core/minor_communication.py",
+   "old": "        _LIST_JUDGED.reset(token)\n",
+   "new": "        pass\n",
+   "test": "block_recorded_resets",
+   "what": "the as-recorded block never resets: after it, the list judges no link"
+  },
+  {
+   "id": "M4",
+   "file": "backend/core/minor_communication.py",
+   "old": "    try:\n        yield\n    finally:\n        _LIST_JUDGED.reset(token)\n",
+   "new": "    yield\n    _LIST_JUDGED.reset(token)\n",
+   "test": "block_recorded_resets",
+   "what": "the as-recorded block resets only on a clean exit: after an error inside it, the list judges no link"
+  },
+  {
+   "id": "M5",
+   "file": "backend/core/minor_communication.py",
+   "old": "ContextVar(\"minor_guardian_list_judged\", default=True)\n",
+   "new": "ContextVar(\"minor_guardian_list_judged\", default=False)\n",
+   "test": "trainer_expired",
+   "what": "no link judged outside the block: an expired link's guardian is copied on a message"
+  },
+  {
+   "id": "M6",
+   "file": "backend/core/minor_communication.py",
+   "old": "    scope, judged = _LIST_SCOPE.get(), _LIST_JUDGED.get()\n",
+   "new": "    scope, judged = _LIST_SCOPE.get(), True\n",
+   "test": "recorded_expired",
+   "what": "the resolver ignores the as-recorded block: missing_ages loses an expired link"
+  },
+  {
+   "id": "M7",
+   "file": "backend/core/minor_communication.py",
+   "old": "                                         scope=scope, judged=judged))\n",
+   "new": "                                         scope=scope))\n",
+   "test": "recorded_expired",
+   "what": "the resolver does not pass the as-recorded block on: missing_ages loses an expired link"
+  },
+  {
+   "id": "N1",
+   "file": "backend/core/minor_communication.py",
+   "old": "    withheld = [g for g in current if g in excluded]\n",
+   "new": "    withheld = [g for g in guardians if g in excluded]\n",
+   "test": "withheld_message_expired",
+   "what": "the withheld list read only from guardians whose link stands: a named withheld guardian whose link expired stays on a message"
+  },
+  {
+   "id": "N2",
+   "file": "backend/core/minor_communication.py",
+   "old": "    withheld = [g for g in current if g in excluded]\n",
+   "new": "    withheld = [g for g in guardians if g in excluded]\n",
+   "test": "withheld_list_expired",
+   "what": "the withheld list read only from guardians whose link stands: a named withheld guardian whose link expired stays on a written list"
+  },
+  {
+   "id": "J1",
+   "file": "backend/core/minor_communication.py",
+   "old": "_LIST_SCOPE.set(None), _LIST_JUDGED.set(True)\n",
+   "new": "_LIST_SCOPE.set(None), _LIST_JUDGED.set(_LIST_JUDGED.get())\n",
+   "test": "inside_recorded_guardian_lists",
+   "what": "the caller's block leaves the judging as it was: inside the as-recorded block, an expired link reads the minor's lists"
+  },
+  {
+   "id": "J2",
+   "file": "backend/core/minor_communication.py",
+   "old": "_LIST_SCOPE.set(None), _LIST_JUDGED.set(True)\n",
+   "new": "_LIST_SCOPE.set(None), _LIST_JUDGED.set(_LIST_JUDGED.get())\n",
+   "test": "inside_recorded_owner_side_notices",
+   "what": "the caller's block leaves the judging as it was: inside the as-recorded block, an expired link hears the owner side"
+  },
+  {
+   "id": "J3",
+   "file": "backend/core/minor_communication.py",
+   "old": "        _LIST_JUDGED.reset(judged_token)\n",
+   "new": "        pass\n",
+   "test": "innermost",
+   "what": "the caller's block never resets the judging: after it, inside the as-recorded block, the links are judged"
+  },
+  {
+   "id": "J5",
+   "file": "backend/core/minor_communication.py",
+   "old": "_LIST_SCOPE.set(None), _LIST_JUDGED.set(True)\n",
+   "new": "_LIST_SCOPE.set(AUTHORITY_SCOPE_COMMUNICATION), _LIST_JUDGED.set(True)\n",
+   "test": "recorded_no_scope_guardian_lists",
+   "what": "the caller's block asks COMMUNICATION: inside the as-recorded block, a guardian whose link grants no COMMUNICATION loses the minor's lists"
+  },
+  {
+   "id": "J6",
+   "file": "backend/core/minor_communication.py",
+   "old": "_LIST_SCOPE.set(None), _LIST_JUDGED.set(True)\n",
+   "new": "_LIST_SCOPE.set(AUTHORITY_SCOPE_COMMUNICATION), _LIST_JUDGED.set(True)\n",
+   "test": "recorded_no_scope_owner_side_notices",
+   "what": "the caller's block asks COMMUNICATION: inside the as-recorded block, a guardian whose link grants no COMMUNICATION is no longer told by the owner side"
+  },
+  {
+   "id": "K15",
+   "file": "backend/core/turnout_approvals.py",
+   "old": "    with guardians_judged_by_the_caller():   # the owner side's notices ask no scope of a guardian's link; it must stand\n",
+   "new": "    if True:\n",
+   "test": "no_comm_incident_notices",
+   "what": "the owner side's Urgent incident notices (incident_owner_notices through owner_side_recipients) no longer asks the list for no scope: a guardian whose link grants no COMMUNICATION drops"
+  },
+  {
+   "id": "K16",
+   "file": "backend/core/turnout_approvals.py",
+   "old": "    from core.minor_communication import guardians_judged_by_the_caller, resolve_minor_recipients\n    asked = sorted(p for p in people | set(account_links) if isinstance(p, str))\n    with guardians_judged_by_the_caller():   # the owner side's notices ask no scope of a guardian's link; it must stand\n",
+   "new": "    from core.minor_communication import guardians_as_recorded, resolve_minor_recipients\n    asked = sorted(p for p in people | set(account_links) if isinstance(p, str))\n    with guardians_as_recorded():   # the owner side's notices ask no scope of a guardian's link; it must stand\n",
+   "test": "loses_incident_notices_expired",
+   "what": "the owner side's notices read the guardians as recorded: an expired link is told of an Urgent incident"
+  },
+  {
+   "id": "K17",
+   "file": "backend/core/minor_communication.py",
+   "old": "    guardians = [g for g in current if g in standing]\n",
+   "new": "    guardians = [g for g in current if g in standing] if set(current) <= standing else []\n",
+   "test": "co_owner_expired",
+   "what": "one guardian refused drops them all: an Urgent incident no longer reaches the guardian whose link stands"
+  },
+  {
+   "id": "J7",
+   "file": "backend/core/minor_communication.py",
+   "old": "_LIST_SCOPE.set(None), _LIST_JUDGED.set(True)\n",
+   "new": "_LIST_SCOPE.set(None if _LIST_JUDGED.get() else _LIST_SCOPE.get()), _LIST_JUDGED.set(True)\n",
+   "test": "recorded_no_scope_incident_notices",
+   "what": "the caller's block asks no scope only when not nested: inside the as-recorded block, a guardian whose link grants no COMMUNICATION is no longer told of an Urgent incident"
+  }
+ ],
+ "tests": {
+  "trainer_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_trainers_message_to_the_teen_copies_only_the_guardian_whose_link_stands[expired]"
+  },
+  "farrier_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_farrier_is_offered_only_the_guardian_whose_link_stands_and_cannot_write_to_the_other[expired]"
+  },
+  "trainer_restricted_for_messages": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_trainers_message_to_the_teen_copies_only_the_guardian_whose_link_stands[restricted_for_messages]"
+  },
+  "farrier_restricted_for_messages": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_farrier_is_offered_only_the_guardian_whose_link_stands_and_cannot_write_to_the_other[restricted_for_messages]"
+  },
+  "trainer_restricted_for_billing_only": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_trainers_message_to_the_teen_copies_only_the_guardian_whose_link_stands[restricted_for_billing_only]"
+  },
+  "farrier_restricted_for_billing_only": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_farrier_is_offered_only_the_guardian_whose_link_stands_and_cannot_write_to_the_other[restricted_for_billing_only]"
+  },
+  "trainer_an_expiry_that_cannot_be_read": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_trainers_message_to_the_teen_copies_only_the_guardian_whose_link_stands[an_expiry_that_cannot_be_read]"
+  },
+  "farrier_an_expiry_that_cannot_be_read": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_farrier_is_offered_only_the_guardian_whose_link_stands_and_cannot_write_to_the_other[an_expiry_that_cannot_be_read]"
+  },
+  "trainer_no_communication_granted": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_trainers_message_to_the_teen_copies_only_the_guardian_whose_link_stands[no_communication_granted]"
+  },
+  "farrier_no_communication_granted": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_farrier_is_offered_only_the_guardian_whose_link_stands_and_cannot_write_to_the_other[no_communication_granted]"
+  },
+  "trainer_suspended_in_another_barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_trainers_message_to_the_teen_copies_only_the_guardian_whose_link_stands[suspended_in_another_barn]"
+  },
+  "farrier_suspended_in_another_barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_farrier_is_offered_only_the_guardian_whose_link_stands_and_cannot_write_to_the_other[suspended_in_another_barn]"
+  },
+  "trainer_disputed_in_another_barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_trainers_message_to_the_teen_copies_only_the_guardian_whose_link_stands[disputed_in_another_barn]"
+  },
+  "farrier_disputed_in_another_barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_farrier_is_offered_only_the_guardian_whose_link_stands_and_cannot_write_to_the_other[disputed_in_another_barn]"
+  },
+  "control_both_stand": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_with_both_links_standing_both_guardians_are_copied_and_offered"
+  },
+  "held_trainer_billing": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_with_every_guardian_refused_a_trainers_message_to_the_teen_is_refused_and_nothing_is_stored[restricted_for_billing_only]"
+  },
+  "held_farrier": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_with_every_guardian_refused_the_farrier_is_offered_no_one_of_the_teens_family"
+  },
+  "cap": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_more_than_fifty_rows_for_one_guardian_refuses_that_guardian_only"
+  },
+  "window": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_guardian_with_many_rows_doesnt_push_the_other_guardians_rows_out_of_the_read"
+  },
+  "gate_suspended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_the_communication_gate_wants_a_guardian_whose_link_stands[suspended_in_another_barn]"
+  },
+  "gate_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_the_communication_gate_wants_a_guardian_whose_link_stands[expired]"
+  },
+  "removal_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_the_last_guardian_whose_link_stands_cannot_be_removed_while_one_whose_link_doesnt_remains[expired]"
+  },
+  "correction_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_correction_counts_as_current_only_the_guardians_whose_links_stand[expired]"
+  },
+  "ward_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_an_adult_wards_guardian_whose_kept_link_expired_no_longer_reads_their_lists"
+  },
+  "ward_no_scope": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_an_adult_wards_kept_link_needs_no_communication_grant"
+  },
+  "judge_owner_side_read": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_caller_that_judges_each_guardian_itself_still_counts_one_whose_link_grants_no_communication[owner_side_read]"
+  },
+  "judge_hlc_notices": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_caller_that_judges_each_guardian_itself_still_counts_one_whose_link_grants_no_communication[hlc_notices]"
+  },
+  "judge_in_app_notices": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_caller_that_judges_each_guardian_itself_still_counts_one_whose_link_grants_no_communication[in_app_notices]"
+  },
+  "judge_lease_terms": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_caller_that_judges_each_guardian_itself_still_counts_one_whose_link_grants_no_communication[lease_terms]"
+  },
+  "judge_provider_dormancy": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_caller_that_judges_each_guardian_itself_still_counts_one_whose_link_grants_no_communication[provider_dormancy]"
+  },
+  "block_resets": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_the_list_asks_communication_again_after_the_block_even_when_it_ends_in_an_error"
+  },
+  "revoke_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_who_may_revoke_a_testimonial_consent_is_read_from_the_media_release_links[expired]"
+  },
+  "revoke_restricted_for_the_media_release_scope": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_who_may_revoke_a_testimonial_consent_is_read_from_the_media_release_links[restricted_for_the_media_release_scope]"
+  },
+  "authorize_no_media_release_granted": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_who_may_authorize_a_testimonial_consent_is_read_from_the_media_release_links[no_media_release_granted]"
+  },
+  "authorize_restricted_for_billing_only": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_who_may_authorize_a_testimonial_consent_is_read_from_the_media_release_links[restricted_for_billing_only]"
+  },
+  "dup_disputed_here": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_each_guardian_is_judged_on_all_their_rows_for_a_testimonial_consent[disputed_here]"
+  },
+  "dup_disputed_in_another_barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_each_guardian_is_judged_on_all_their_rows_for_a_testimonial_consent[disputed_in_another_barn]"
+  },
+  "no_comm_guardian_lists": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_guardian_whose_link_grants_no_communication_still_reads_the_teens_lists_and_hears_the_owner_side[guardian_lists]"
+  },
+  "no_comm_owner_side_notices": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_guardian_whose_link_grants_no_communication_still_reads_the_teens_lists_and_hears_the_owner_side[owner_side_notices]"
+  },
+  "loses_guardian_lists_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_guardian_whose_link_does_not_stand_loses_the_teens_lists_and_the_owner_sides_notices[guardian_lists-expired]"
+  },
+  "loses_owner_side_notices_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_guardian_whose_link_does_not_stand_loses_the_teens_lists_and_the_owner_sides_notices[owner_side_notices-expired]"
+  },
+  "recorded_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_missing_ages_counts_a_guardian_recorded_with_an_active_link_whether_or_not_it_stands[expired]"
+  },
+  "block_recorded_resets": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_the_list_judges_the_links_again_after_the_block_as_recorded_even_when_it_ends_in_an_error"
+  },
+  "withheld_message_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_guardian_withheld_from_the_teen_stays_off_a_message_that_names_them_whether_or_not_their_link_stands[expired]"
+  },
+  "withheld_list_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_guardian_withheld_from_the_teen_stays_off_a_written_list_that_names_them_whether_or_not_their_link_stands[expired]"
+  },
+  "innermost": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_the_innermost_block_decides_whether_the_list_judges_the_links"
+  },
+  "inside_recorded_guardian_lists": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_inside_the_block_as_recorded_a_guardians_list_and_the_owner_sides_notices_still_judge_the_link[guardian_lists]"
+  },
+  "inside_recorded_owner_side_notices": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_inside_the_block_as_recorded_a_guardians_list_and_the_owner_sides_notices_still_judge_the_link[owner_side_notices]"
+  },
+  "recorded_no_scope_guardian_lists": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_inside_the_block_as_recorded_a_guardians_list_and_the_owner_sides_notices_still_ask_no_scope[guardian_lists]"
+  },
+  "recorded_no_scope_owner_side_notices": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_inside_the_block_as_recorded_a_guardians_list_and_the_owner_sides_notices_still_ask_no_scope[owner_side_notices]"
+  },
+  "no_comm_incident_notices": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_guardian_whose_link_grants_no_communication_still_reads_the_teens_lists_and_hears_the_owner_side[incident_notices]"
+  },
+  "loses_incident_notices_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_a_guardian_whose_link_does_not_stand_loses_the_teens_lists_and_the_owner_sides_notices[incident_notices-expired]"
+  },
+  "co_owner_expired": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_with_one_guardian_refused_an_urgent_incident_still_reaches_the_co_owner_and_the_guardian_whose_link_stands[expired]"
+  },
+  "recorded_no_scope_incident_notices": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_links_stand_for_messages.py",
+   "name": "test_inside_the_block_as_recorded_a_guardians_list_and_the_owner_sides_notices_still_ask_no_scope[incident_notices]"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_guardian_links_stand_for_messages.py",
+  "backend/tests/test_minor_messaging_rules.py",
+  "backend/tests/test_owner_side_guardian_links.py",
+  "backend/tests/test_build_next_5c_minor_communication_guard.py",
+  "backend/tests/test_build_next_5d_minor_parent_evidence.py",
+  "backend/tests/test_cgp006_iwp0002_guardian_minor_safeguarding.py",
+  "backend/tests/test_testimonial_consents.py",
+  "backend/tests/test_account_deletion_profile_names.py",
+  "backend/tests/test_account_deletion_requests.py",
+  "backend/tests/test_birthdate_corrections.py",
+  "backend/tests/test_support_rider_age_corrections.py",
+  "backend/tests/test_support_rider_age_round_seven.py",
+  "backend/tests/test_support_rider_age_waiting.py",
+  "backend/tests/test_minor_delivery_recipient_rules.py",
+  "backend/tests/test_rider_row_age_stricter.py",
+  "backend/tests/test_broadcast_audiences.py",
+  "backend/tests/test_message_outcomes.py",
+  "backend/tests/test_turnout_approvals.py",
+  "backend/tests/test_care_ledger_turnout_approvals.py",
+  "backend/tests/test_guardian_reach_past_18.py",
+  "backend/tests/test_known_minor_guardian_reads.py",
+  "backend/tests/test_barn_age_corrections.py",
+  "backend/tests/test_support_rider_age_profile_only_change.py",
+  "backend/tests/test_care_hay_notices.py",
+  "backend/tests/test_incident_owner_notices.py"
+ ]
+}
