@@ -161,6 +161,8 @@ export const CAPABILITY_ROLES = {
   "incident:resolve": ["admin", "barn_manager", "trainer"],
   "care:acknowledge_miss": ["admin", "barn_owner", "barn_manager", "trainer"],
   "stall_rest:manage": ["admin", "barn_owner", "barn_manager", "trainer"],
+  // Schedule Lesson on the Lessons page (POST /lessons). barn_owner opens the page but doesn't hold it.
+  "training:write": ["admin", "barn_manager", "trainer"],
 };
 export const can = (user, capability) => Boolean(user && ((CAPABILITY_ROLES[capability] || []).includes(user.role)
   || (Array.isArray(user.delegated_capabilities) && user.delegated_capabilities.includes(capability))));
