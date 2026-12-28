@@ -41,3 +41,8 @@ test("a read that hasn't answered within the timeout counts as a failed read", a
     jest.useRealTimers();
   }
 });
+
+test("a malformed answer counts as a failed read", async () => {
+  api.get.mockResolvedValue(undefined);
+  await expect(readGuardianAccessNotice({}, { responsibilityId: "r1" })).resolves.toBe(false);
+});

@@ -13,6 +13,8 @@ takeover, as core/rider_billing.accepted_payers counts it; any other item, or on
 read that names no item answers by login and barn, as before. Real app and MongoDB, synthetic people only."""
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 import pytest
 
 from core import billing_takeover as bt
@@ -178,3 +180,80 @@ def test_the_barn_is_the_one_accepted_at_not_the_profile_s_own(client, world, mo
     _bill(world)
     assert _shown(client) == {"show": True}
     assert _shown(client, responsibility_id="br_gan") == {"show": True}
+
+
+def _day(offset):
+    return (date.today() + timedelta(days=offset)).isoformat()
+
+
+ITEMS = {"bill": ({"responsibility_id": "br_gan"}, lambda world, **dates: _bill(world, **dates)),
+         "version": ({"agreement_id": "ag_gan", "version": 1}, lambda world, **dates: _agreement(world, dates))}
+
+
+@pytest.mark.parametrize("kind", ["bill", "version"])
+def test_an_item_whose_end_date_has_passed_does_not_show_the_line(client, world, monkeypatch, kind):
+    """Accepted, it would never be current (br._active, tba.version_at), so it would end no guardian link."""
+    _on(monkeypatch)
+    names, make = ITEMS[kind]
+    make(world, effective_from=_day(-60), effective_through=_day(-1))
+    assert _shown(client, **names) == {"show": False}
+
+
+@pytest.mark.parametrize("dates", [{"effective_from": _day(-1), "effective_through": _day(0)},
+                                   {"effective_from": _day(30)}, {"effective_from": _day(-1)}],
+                         ids=["ends_today", "starts_later", "open_ended"])
+@pytest.mark.parametrize("kind", ["bill", "version"])
+def test_an_item_current_now_or_from_its_start_shows_the_line(client, world, monkeypatch, kind, dates):
+    """Accepted, it is counted today, or from its start date, when the sweep ends the link (#2367)."""
+    _on(monkeypatch)
+    names, make = ITEMS[kind]
+    make(world, **dates)
+    assert _shown(client, **names) == {"show": True}
+
+
+@pytest.mark.parametrize("kind", ["bill", "version"])
+def test_an_item_at_another_barn_does_not_show_the_line(client, world, monkeypatch, kind):
+    _on(monkeypatch)
+    names, make = ITEMS[kind]
+    make(world)
+    collection = world.billing_responsibilities if kind == "bill" else world.trainer_billing_agreements
+    collection.update_one({}, {"$set": {"barn_id": OTHER_BARN}})
+    assert _shown(client, **names) == {"show": False}
+
+
+def test_a_version_of_an_agreement_no_longer_active_does_not_show_the_line(client, world, monkeypatch):
+    _on(monkeypatch)
+    _agreement(world, {})
+    world.trainer_billing_agreements.update_one({"id": "ag_gan"}, {"$set": {"status": "ended"}})
+    assert _shown(client, agreement_id="ag_gan", version=1) == {"show": False}
+
+
+@pytest.mark.parametrize("names", [{"version": 1}, {"responsibility_id": ""}, {"agreement_id": "ag_gan"},
+                                   {"responsibility_id": "br_gan", "agreement_id": "ag_gan", "version": 1}],
+                         ids=["version_alone", "empty_id", "agreement_without_version", "both_items"])
+def test_a_read_naming_part_of_an_item_answers_false(client, world, monkeypatch, names):
+    """Only a read naming no item at all answers by login and barn; a partial or mixed one names no item of the
+    rider's, so it answers as a missing one does."""
+    _on(monkeypatch)
+    _bill(world)
+    _agreement(world, {})
+    assert _shown(client, **names) == {"show": False}
+
+
+def test_a_bill_for_a_rider_row_no_longer_live_does_not_show_the_line(client, world, monkeypatch, rider_row):
+    _on(monkeypatch)
+    world.riders.update_one({"id": RIDER_ROW}, {"$set": {"archived_at": _day(-1)}})
+    _bill(world, rider_id=RIDER_ROW)
+    assert _shown(client, responsibility_id="br_gan") == {"show": False}
+
+
+@pytest.mark.parametrize("kind", ["bill", "version"])
+def test_the_rider_s_row_is_read_at_the_barn_accepted_at(client, world, monkeypatch, rider_row, kind):
+    """The profile's own barn_id names another barn; the rider row, the item and the link are at this one."""
+    _on(monkeypatch)
+    world.student_profiles.update_one({"id": PROFILE}, {"$set": {"barn_id": OTHER_BARN}})
+    if kind == "bill":
+        _bill(world, rider_id=RIDER_ROW)
+    else:
+        _agreement(world, {"beneficiary": {"kind": "rider", "id": RIDER_ROW}})
+    assert _shown(client, **ITEMS[kind][0]) == {"show": True}

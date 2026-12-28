@@ -115,3 +115,16 @@ test('each version waiting on this payer reads its own answer, with its own date
   expect(screen.queryByText(lineFor('2026-10-14'))).not.toBeInTheDocument();
   expect(screen.getAllByText(/If you accept, you affirm financial independence/)).toHaveLength(1);
 });
+
+test('a notice read that never answers does not hold back the agreement or its Accept', async () => {
+  // Trainer Agreements doesn't wait on the read at all: the version and Accept show without any time passing.
+  jest.useFakeTimers();
+  try {
+    serve(() => new Promise(() => {}));
+    render(page());
+    expect(await screen.findByText('Accept responsibility', {}, { timeout: 1000 })).toBeInTheDocument();
+    expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
+});
