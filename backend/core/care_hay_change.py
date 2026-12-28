@@ -166,7 +166,7 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
     of another given that day, from the first day on; {"off_plan"}: (feeding, whether staff had written or once recorded
     anything on it) for each other one off the plan by then, from the first day on; {"left"}: (feeding, where it stands)
     for each other one it leaves as it is, from the first day on. So one from the first day on is in one of those four,
-    or this updates or cancels it.
+    or this updates or cancels it, unless it was cancelled for a reason of the barn's own.
 
     ``wanted``: each of the new version's times, with the id a feeding planned there gets; ``passed``: the same for the
     first day's time when it has gone by, whose feeding a person may have moved to later that day. ``versions``: every
