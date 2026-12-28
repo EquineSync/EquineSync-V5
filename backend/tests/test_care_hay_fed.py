@@ -2851,6 +2851,34 @@ def test_also_where_that_is_the_time_of_todays_own(client, morning):
     assert _still_to_give(morning) == ["14:00"] and morning.task(theirs)["status"] == "cancelled"
 
 
+def test_one_moved_since_a_change_opens_as_that_move_says_once_it_has_its_hay(client, morning):
+    """The 27th's 8:00 is refused ahead by mistake, and 8:00 gets another hay, open two hours before. A person moves it to
+    10:00 today, where it opens at 9:30. With the refusal withdrawn it has the new hay there, and still opens at 9:30."""
+    theirs = morning.at(eight(27))["id"]
+    morning.record(client, theirs, "refused", key="refused-ahead")
+    morning.change_again(minutes=3, local_time="08:00", hay_type="Brome", hay_lbs=1.5, window_minutes_before=120)
+    _moved(morning, theirs, TEN)
+    opens = morning.task(theirs)["window_start"]
+    morning.withdraw(client, theirs)
+    assert _hay(morning, theirs) == ("scheduled", None, "Brome")
+    assert morning.task(theirs)["window_start"] == opens and w1.stamp(w1.utc(opens)) == "2026-12-26T15:30:00.000000Z"
+
+
+def test_one_that_a_change_took_off_and_the_next_brought_back_was_off_in_between(client, morning):
+    """7:00 is recorded by mistake, and the hay goes to 7:00, 9:00, 7:00 and 9:00 again. Before the last of these a person
+    moves the 27th's 7:00 to 8:36 today, open by then. The 27th's 9:00, off the plan while that one was on it, does not
+    keep it from its day. So with the mistake withdrawn today has both, as it would without it."""
+    morning.record(client, morning.seven)
+    for n, (minutes, hour, opens) in enumerate([(3, "07:00", 30), (28, "09:00", 0), (73, "07:00", 0)]):
+        morning.change_again(minutes=minutes, local_time=hour, hay_type=("Brome", "Clover", "Orchard")[n], hay_lbs=1.5,
+                             window_minutes_before=opens)
+    theirs = morning.at("2026-12-27T13:00:00.000000Z")["id"]
+    _moved(morning, theirs, "2026-12-26T14:36:00+00:00")
+    morning.change_again(minutes=98, local_time="09:00", hay_type="Fescue", hay_lbs=2, window_minutes_before=240)
+    morning.withdraw(client, morning.seven)
+    assert sorted(_still_to_give(morning)) == ["13:00", "14:36"] and _hay(morning, theirs) == ("scheduled", None, "Orchard")
+
+
 def test_one_a_later_change_planned_was_not_there_for_the_change_before(client, morning):
     """The 27th's 8:00 is refused ahead by mistake, and the hay goes to 11:00, then back to 8:00. A person moves that 8:00 to
     8:02 today, the hay goes to 9:00, and they move today's own 8:00 to the 30th. With the refusal withdrawn today has the

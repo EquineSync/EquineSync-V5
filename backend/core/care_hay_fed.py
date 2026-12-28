@@ -218,9 +218,11 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                 later.add(one)
                 row.update(status="cancelled", cancel_reason=change.CANCEL_REASON, notes=said["noted"],
                            community_review_state=None)
-            elif at and not said and save["altered"].get(name) != "cancel":
-                # On the plan then, and that save kept it or gave it its hay. So it filled its day, whatever became of it since.
-                row.update(status="due", cancel_reason=None)
+            elif at and not said:
+                # On the plan then. That save took it off, or else kept it or gave it its hay, and so it filled its day. The
+                # same here, whatever became of it since.
+                gone = save["altered"].get(name) == "cancel"
+                row.update(status="cancelled" if gone else "due", cancel_reason=change.CANCEL_REASON if gone else None)
             elif row.get("status") == "scheduled":
                 row["status"] = "due"   # where a person or that save itself put it, there it stays
             asked.append(row)
@@ -257,8 +259,10 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             on = [r["_id"] for r in sorted(taken, key=lambda r: w1.utc(r["scheduled_at"]))[-1:]]
         for one in on:
             row = {k: v for k, v in there[one].items() if k != "cancel_reason"}
-            there[one] = {**row, **change.terms(version, version["id"], version["plan_digest"], row["scheduled_at"]),
-                          "status": live.get(one, "scheduled")}
+            terms = change.terms(version, version["id"], version["plan_digest"], row["scheduled_at"])
+            if w1.utc(found.get(one, row["scheduled_at"])) != w1.utc(row["scheduled_at"]):
+                terms["window_start"] = row["window_start"]   # a person moved it since, and it opens as that move says
+            there[one] = {**row, **terms, "status": live.get(one, "scheduled")}
         acting.update(on)
     return there
 
