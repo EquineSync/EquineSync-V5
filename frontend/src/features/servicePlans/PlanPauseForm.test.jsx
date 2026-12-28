@@ -45,6 +45,10 @@ test("days an agreed pause added to the term move when the continuation's price 
   expect(pauseProblem(form("2027-02-11", "80"), TODAY, p)).toBe(lower(7000));
   const declined = { ...added, status: "declined" };   // only an agreed pause moves the end
   expect(priceOn(plan(p.versions, [declined]), "2027-02-10")).toBe(7000);
+  const accepted = { ...added, status: "accepted" };   // agreed and not yet returned moves it too
+  expect(priceOn(plan(p.versions, [accepted]), "2027-02-10")).toBe(9000);
+  const otherVersion = { ...added, version: 2 };   // days added to another version's term leave this one's end alone
+  expect(priceOn(plan(p.versions, [otherVersion]), "2027-02-10")).toBe(7000);
 });
 
 test("only a reduced charge is checked, and with nothing in force on the start date the server decides", () => {
