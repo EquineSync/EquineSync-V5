@@ -124,9 +124,10 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
           # Fail open: without the list of changed files, nothing is left out of the scans.
+          # --no-renames: a moved file is listed where it was and where it went, not only where it went.
           changed="$RUNNER_TEMP/changed-files.txt"
           if [ "$ON_DEMAND_EVENT" = "pull_request" ]; then
-            git diff --name-only HEAD^1 HEAD > "$changed" || rm -f "$changed"
+            git diff --name-only --no-renames HEAD^1 HEAD > "$changed" || rm -f "$changed"
           fi
           if ! python3 backend/scripts/ci_on_demand.py plan \
               --changed-files "$changed" \

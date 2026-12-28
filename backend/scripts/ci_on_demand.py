@@ -10,8 +10,8 @@ its author runs them. That workflow runs chosen tests on GitHub's runners:
                              or all of them
 
 A source scan is a backend test file that reads files it does not own: it walks
-the repository tree, it is named in ``ALSO``, or (counted only when the change
-touches ``frontend/``) it reads frontend source. Such a test can fail on a file
+the repository tree, it is named in ``ALSO``, or (left out only when every changed
+file is under ``backend/``) it reads frontend source. Such a test can fail on a file
 its author never opened, so a run of the tests near a change does not reach it,
 and on a draft nothing else does either.
 
@@ -195,11 +195,16 @@ def matrix(kind: str, parts: int) -> Dict[str, List[Dict[str, object]]]:
 def make_plan(event: str, backend: str = "", backend_text: str = "", frontend: str = "",
               frontend_text: str = "", changed: Optional[Sequence[str]] = None, root: Path = ROOT,
               durations: Optional[Mapping[str, float]] = None) -> Dict[str, object]:
-    """What one run does. ``changed`` is the pull request's changed paths, or None when they are not known."""
+    """What one run does. ``changed`` is the pull request's changed paths, or None when they are not known.
+
+    The ``frontend_changed`` output says whether the scans that read frontend source run: "false" only for a
+    change wholly under backend/."""
     if event == "pull_request":
         # A push to a draft asks for nothing: it gets the scans, whatever the inputs say.
         backend, frontend, backend_text, frontend_text = "scans", "none", "", ""
-        frontend_changed = changed is None or any(path.startswith("frontend/") for path in changed)
+        # The files that read frontend source are left out only when every changed path is under backend/.
+        # Many of them read docs, scripts or workflows too, so "nothing under frontend/ changed" is not enough.
+        frontend_changed = changed is None or any(not path.startswith("backend/") for path in changed)
     else:
         backend, frontend = backend or "none", frontend or "none"
         frontend_changed = True
@@ -218,7 +223,7 @@ def make_plan(event: str, backend: str = "", backend_text: str = "", frontend: s
         lines.append(f"Backend: {_LABEL[backend] if backend != 'full' else 'the whole non-live suite'}, "
                      f"{count} files on {len(parts)} runner{'' if len(parts) == 1 else 's'}.")
         if backend == "scans" and not frontend_changed:
-            lines.append("The change touches nothing under frontend/, so tests that only read frontend source are left out.")
+            lines.append("Every changed file is under backend/, so the scans that read frontend source are left out.")
     if frontend != "none":
         lines.append("Frontend: every component test." if frontend == "all"
                      else f"Frontend: {len(components)} named component test file{'' if len(components) == 1 else 's'}.")

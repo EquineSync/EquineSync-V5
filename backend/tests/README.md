@@ -83,13 +83,17 @@ gets no scans, because GitHub starts no pull-request run for it until the
 conflict is gone. Marking a draft ready cancels scans still running, since
 CI's full run takes over. `backend/scripts/ci_on_demand.py` chooses them: a
 file that walks the tree (`rglob`, `glob`, `os.walk`, `iterdir` and the like), a file named
-in its `ALSO` list, and, only when the change touches `frontend/`, a file that
-reads frontend source. These are the tests a run of the files near a change
-does not reach. To see the list and its measured time:
+in its `ALSO` list, and a file that reads frontend source. These are the tests
+a run of the files near a change does not reach. The last group is left out
+only when every changed file is under `backend/`: many of those files read
+docs, scripts or workflows too. Some of them read backend source as well
+(`test_broadcast_bell_links.py` reads `core/broadcasts.py`), so for a backend
+change also run the tests that name the file you changed. To see the list and
+its measured time:
 
 ```bash
 python backend/scripts/ci_on_demand.py scans                # every scan file
-python backend/scripts/ci_on_demand.py scans --no-frontend  # for a change outside frontend/
+python backend/scripts/ci_on_demand.py scans --no-frontend  # for a change wholly under backend/
 ```
 
 **On request**, start a run on the branch to test and name what to run:
