@@ -2,8 +2,10 @@
 
 What is sent says "the horse", whole, in every lane that names the horse; the reader's own screen shows the real name.
 Actual routes and parser with the lanes' own in-memory setups; no provider, network or Mongo."""
+import asyncio
 from datetime import datetime, timezone
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,13 +14,18 @@ import test_ai_day_plan as day_plan
 import test_ai_equipment_comparison as equipment
 import test_ai_horse_week as horse_week
 import test_ai_incident_draft as incident
+import test_ai_invoice_draft_bridge as invoices
 import test_ai_lesson_prep as lesson_prep
 import test_ai_owner_message as owner_message
 import test_ai_owner_update_draft as owner_update
 import test_ai_practice_checklist as practice
+import test_ai_shift_briefings as briefings
 import test_ai_shift_changes as shift_changes
 import test_ai_training_log as training_log
-from core.ai_minor_names import horse_name_sent, redactor
+from core.ai_invoice_drafts import label_sent
+from core.ai_minor_names import horse_name_sent, redactor, task_title_sent
+from core.assistant import chat
+from core.feed_schedule import task_template_doc
 from test_ai_care_checklists import environment  # noqa: F401  (autouse key setup)
 
 SHARED = "Lucky Juniper Star"  # one word of it is a young rider's name
@@ -142,6 +149,102 @@ def test_the_real_name_is_not_kept_with_the_summary(monkeypatch):
     assert "Lucky" not in view.text and "Lucky" not in json.dumps(db.ai_draft_jobs.rows, default=str)
 
 
+def test_a_new_name_that_is_sent_the_same_way_is_the_same_summary(monkeypatch):
+    """The version covers what is sent. The name for the screen is not in it, or a rename would make a kept summary old."""
+    _, db, _, client = open_lane(monkeypatch, "horse-week", SHARED)
+    first = context(client, "horse-week")
+    db.horses.rows[0]["name"] = "Juniper's Moon"
+    second = context(client, "horse-week")
+    assert [first["shown"], second["shown"]] == [{"horse": SHARED}, {"horse": "Juniper's Moon"}]
+    assert first["source_version"] == second["source_version"]
+
+
+def feed_title(horse):
+    """A meal's task title for a horse, from the code that writes it."""
+    return task_template_doc(horse={"id": "h1", "name": horse}, feed_template={"id": "f1", "meal": "AM"}, barn_id="barn",
+                             actor_id="manager", dtstart="2026-10-01T07:00:00+00:00")["title"]
+
+
+@pytest.mark.parametrize("horse,sent", [(SHARED, "the horse"), (PLAIN, PLAIN)], ids=["shared", "plain"])
+def test_a_feed_tasks_title_names_the_horse_as_every_other_field_does(monkeypatch, horse, sent):
+    title, expected = feed_title(horse), feed_title(sent)
+    module, db, _, client = open_lane(monkeypatch, "day-plan", horse)
+    next(task for task in db.tasks.rows if task["id"] == "t-late").update(title=title, category="feed")
+    db.care_misses.rows[0].update(task_title=title, category="feed")
+    plan = context(client, "day-plan")
+    late, missed = row(plan, "task:t-late"), row(plan, "miss:m1")
+    assert [late["label"], late["values"]["title"], missed["label"]] == [expected, expected, f"Missed: {expected}"]
+    _, db, _, client = open_lane(monkeypatch, "lesson-prep", horse)
+    db.care_misses.rows[0].update(task_title=title, category="feed")
+    assert row(context(client, "lesson-prep"), "miss:m1")["label"] == f"Missed: {expected}"
+
+
+@pytest.mark.parametrize("horse,sent", [(SHARED, "the horse"), (PLAIN, PLAIN)], ids=["shared", "plain"])
+def test_a_shift_briefing_sends_a_feed_task_the_same_way(monkeypatch, horse, sent):
+    monkeypatch.setenv("FACILITY_FEATURES", "shift_briefing")
+    db, _, extractor, client = briefings.setup()
+    db.riders.rows.append(dict(RIDER))
+    db.tasks.rows[0].update(title=feed_title(horse), category="feed")
+    briefings.prepare(client)
+    task = row(json.loads(extractor.calls[0]["text"]), "task:t1")
+    assert [task["label"], task["values"]["title"]] == [feed_title(sent)] * 2
+    # The reader's own list, before anything is sent, reads the record.
+    assert row(client.get(briefings.ROOT + "/context").json(), "task:t1")["label"] == feed_title(horse)
+
+
+@pytest.mark.parametrize("title,category,sent", [
+    (f"Follow-up: Morning feed · {SHARED}", "feed", "Follow-up: Morning feed · the horse"),
+    (f"Walk {SHARED}", "exercise", "Walk Lucky the rider Star"),  # typed: as in any text
+    (f"Morning feed · {SHARED}", "exercise", "Morning feed · Lucky the rider Star"),
+    ("Juniper brings hay", "feed", "the rider brings hay"),
+    (None, "feed", None),
+], ids=["follow-up", "typed", "another-category", "typed-feed-task", "no-title"])
+def test_only_a_title_the_app_wrote_is_read_for_its_horse(title, category, sent):
+    assert task_title_sent(title, category, redactor([RIDER])) == sent
+
+
+@pytest.mark.parametrize("label,horse,sent", [
+    (f"Board, {SHARED}", {"name": SHARED}, "Board, the horse"),
+    (f"Board, {PLAIN}", {"name": PLAIN}, f"Board, {PLAIN}"),
+    ("Board, hay for Juniper", {"name": SHARED}, "Board, hay for the rider"),  # typed: as in any text
+    ("Lesson with Juniper", None, "Lesson with the rider"),
+], ids=["shared", "plain", "typed", "no-horse"])
+def test_a_board_charge_names_the_horse_as_every_other_field_does(label, horse, sent):
+    assert label_sent(label, horse, redactor([RIDER])) == sent
+
+
+def test_an_invoice_draft_sends_a_board_charge_that_way_and_the_reviewer_reads_the_record(monkeypatch):
+    async def riders(db, reader):
+        return [dict(RIDER)]
+
+    async def prepared():
+        case = invoices.BridgeTests()
+        await case.asyncSetUp()
+        try:
+            case.db.horses.rows[0]["name"] = SHARED
+            case.db.training.rows[0]["description"] = f"Board, {SHARED}"
+            monkeypatch.setattr(invoices.a, "barn_minor_names", riders)
+            kept, _ = await case.prepared()
+        finally:
+            await case.asyncTearDown()
+        return kept, json.loads(case.generations[0]["source_text"])
+
+    kept, sent = asyncio.run(prepared())
+    assert sent["sources"][0]["description"] == "Board, the horse"
+    assert kept["units"][0]["evidence"]["label"] == f"Board, {SHARED}"
+
+
+@pytest.mark.parametrize("horse,sent", [(SHARED, "the horse"), (PLAIN, PLAIN)], ids=["shared", "plain"])
+def test_a_lookups_horse_name_is_sent_the_same_way(horse, sent):
+    """The in-app AI assistant's lookups come back as rows with a horse_name field."""
+    async def call(name, arguments):
+        return SimpleNamespace(ok=True, withheld=0, truncated=False,
+                               data=[{"id": "l1", "horse_name": horse, "outcome": "Juniper rode well"}])
+    block = SimpleNamespace(id="use-1", name="lessons_on_day", input={"day": "2026-10-01"})
+    result, *_ = asyncio.run(chat._call(SimpleNamespace(call=call), block, redactor([RIDER])))
+    assert json.loads(result["content"])["data"] == [{"id": "l1", "horse_name": sent, "outcome": "the rider rode well"}]
+
+
 def test_a_one_word_horse_name_in_typed_words_is_still_withheld(monkeypatch):
     """Typed words cannot say whether "Juniper" is the horse or the rider, so they read as they did."""
     sent, names = send(monkeypatch, "training-log", "Juniper", words="Juniper did well over the poles.")
@@ -152,23 +255,33 @@ def test_a_one_word_horse_name_in_typed_words_is_still_withheld(monkeypatch):
 @pytest.mark.parametrize("typed,sent", [
     (["June", SHARED], ["June", "the horse"]),
     (f"June, {SHARED}", "June, the horse"),
-    (f"{SHARED}\nJune", "the horse, June"),
+    (f"{SHARED.lower()}\nJune", "the horse, June"),
     ("June,Pip", "June,Pip"),  # nothing withheld: as typed
-], ids=["list", "commas", "lines", "nothing-withheld"])
+    ("All geldings, not Juniper", "All geldings, not the rider"),  # not a horse's name: typed words, as in any text
+    (f"{SHARED}, not Juniper", "the horse, not the rider"),
+], ids=["list", "commas", "lines", "nothing-withheld", "words-about-the-list", "both"])
 def test_a_turnout_plans_list_of_horses_is_checked_name_by_name(monkeypatch, typed, sent):
-    _, db, _, client = open_lane(monkeypatch, "shift-changes", PLAIN)
+    _, db, _, client = open_lane(monkeypatch, "shift-changes", SHARED)
     db.backlog_audit_events.rows[0]["after"]["data"]["horse_names"] = typed
     now = row(context(client, "shift-changes"), "turnout_plan:e1")["values"]["horse_names_now"]
     assert (json.loads(now) if isinstance(typed, list) else now) == sent
 
 
-def test_a_stall_plans_horse_is_sent_whole_as_the_horse(monkeypatch):
+HELD = {"data": {"stall_id": "12", "horse_name": SHARED, "status": "occupied"}}
+
+
+@pytest.mark.parametrize("action,before,after,field", [
+    ("record_created", None, HELD, "horse_name_now"),
+    ("record_updated", HELD, {"data": {**HELD["data"], "horse_name": PLAIN}}, "horse_name_before"),
+    ("record_archived", HELD, HELD, "horse_name_before"),
+], ids=["added", "changed", "ended"])
+def test_a_stall_plans_horse_is_sent_whole_as_the_horse(monkeypatch, action, before, after, field):
     _, db, _, client = open_lane(monkeypatch, "shift-changes", PLAIN)
     db.backlog_audit_events.rows.append({
-        "id": "e-stall", "barn_id": "barn", "module_key": "stall-map", "action": "record_created",
+        "id": "e-stall", "barn_id": "barn", "module_key": "stall-map", "action": action,
         "created_at": datetime.now(timezone.utc).isoformat(), "actor_role": "barn_manager",
-        "after": {"data": {"stall_id": "12", "horse_name": SHARED, "status": "occupied"}}})
-    assert row(context(client, "shift-changes"), "turnout_plan:e-stall")["values"]["horse_name_now"] == "the horse"
+        **({"before": before} if before else {}), "after": after})
+    assert row(context(client, "shift-changes"), "turnout_plan:e-stall")["values"].get(field) == "the horse"
 
 
 def test_a_stall_rest_order_that_only_kept_the_horses_name_follows_the_same_rule(monkeypatch):

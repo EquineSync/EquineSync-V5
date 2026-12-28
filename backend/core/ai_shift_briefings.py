@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.ai_minor_names import barn_minor_names, redactor, shorten, withheld_fields
+from core.ai_minor_names import barn_minor_names, redactor, shorten, task_title_sent, withheld_fields
 from core.ai_workflows import current_actor
 from core.permissions import require_permission
 from core.tenancy import resolve_barn_id
@@ -114,6 +114,16 @@ async def context(db, user):
     return {**result, "source_version": digest(result)}
 
 
+def _sent(source: dict, clean) -> dict:
+    """A source as it may be sent: a task the app titled from a horse's record follows task_title_sent."""
+    if source["kind"] == "open_task":
+        values = source["values"]
+        kind = values.get("category")
+        source = {**source, "label": task_title_sent(source["label"], kind, clean),
+                  "values": {k: task_title_sent(v, kind, clean) if k == "title" else v for k, v in values.items()}}
+    return withheld_fields(source, clean)
+
+
 def _private_projection(job: dict) -> dict:
     """The job without the model's raw output: only cited points are shown."""
     return {k: v for k, v in job.items() if k not in ("draft_result", "raw_result")}
@@ -145,7 +155,7 @@ class Briefings:
             fail("Select current handoffs or their open tasks.", 422)
         clean = redactor(await barn_minor_names(self.db, actor))
         original = {"schema": SCHEMA, "source_version": current["source_version"],
-                    "sources": withheld_fields([available[key] for key in body.source_ids], clean),
+                    "sources": [_sent(available[key], clean) for key in body.source_ids],
                     "supplied_details": clean(body.supplied_details, None),
                     "supplied_details_author": "The reader; unverified additional context"}
         text = json.dumps(original, sort_keys=True, ensure_ascii=False)

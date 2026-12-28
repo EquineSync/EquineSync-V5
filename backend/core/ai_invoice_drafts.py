@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pymongo.errors import DuplicateKeyError
 from core import billing_access, billing_age, billing_responsibility as br, trainer_billing_authority as tba
-from core.ai_minor_names import barn_minor_names, redactor, shorten
+from core.ai_minor_names import barn_minor_names, horse_name_sent, redactor, shorten
 from core.tenancy import barn_filter, resolve_barn_id
 
 PROPOSALS = 'ai_invoice_draft_preparations'
@@ -209,6 +209,15 @@ async def claim_recurring_period(db, user, body, invoice_id):
     if result.matched_count != 1:
         fail('ai_invoice_recurring_period_unknown', 'The recurring period claim needs reconciliation.', 503)
     return {'recurring_charge_id': source['id'], 'period_key': period, 'source': 'recurring'}
+
+
+def label_sent(label, horse, clean):
+    """A service's label as it may be sent. A board move describes its charge "Board, <the horse's name>"
+    (routes/recurring_charges.py), so the name in it follows horse_name_sent. Any other label is typed text."""
+    name = (horse or {}).get('name')
+    if name and label == f'Board, {name}':
+        return f'Board, {horse_name_sent(name, clean)}'
+    return clean(label, None)
 
 
 class Bridge:
@@ -408,8 +417,9 @@ class Bridge:
         from routes.ai_assistant import DraftJobCreateIn
         generation_key = 'billing_' + digest(identity)[:64]
         clean = redactor(await barn_minor_names(self.db, actor))
+        horse = await self.db.horses.find_one(barn_filter(actor, {'id': body.scope.horse_id}), {'_id': 0, 'name': 1}) if body.scope.horse_id else None
         model_context = {'issuer_kind': 'facility', 'period': [body.scope.service_from, body.scope.service_through],
-            'sources': [{'source_key': e['key'], 'description': clean(e['label'], None), 'service_date': e['service_date'],
+            'sources': [{'source_key': e['key'], 'description': label_sent(e['label'], horse, clean), 'service_date': e['service_date'],
                          'service_through': e['service_through'], 'status': e['status'], 'flags': e['flags']} for e in evidence]}
         source_text = json.dumps(model_context, separators=(',', ':'))
         if len(source_text) > 16000:

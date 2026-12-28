@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 
 from core.ai_cited_summaries import Spec, fail
 from core.ai_features import ASSISTANT_DAY_PLAN
-from core.ai_minor_names import barn_minor_names, horse_name_sent, redactor, scrub
+from core.ai_minor_names import barn_minor_names, horse_name_sent, redactor, scrub, task_title_sent
 from core.barn_scope import BARN_MANAGEMENT_ROLES, role_of
 from core.tenancy import resolve_barn_id
 
@@ -90,9 +90,12 @@ async def sources(db, reader):
         # The Today page's own status, derived from the task's window.
         status = TaskEngine._derive_status(task, now)
         values = {key: clean(task.get(key), 300) for key in TASK_FIELDS if task.get(key) not in (None, "")}
+        title = task_title_sent(task.get("title"), task.get("category"), clean)
+        if "title" in values:
+            values["title"] = clean(title, 300)
         values.update(status=status, overdue=status == "overdue", earlier_day=earlier_day,
                       horses=[names[h] for h in (task.get("linked_horse_ids") or []) if h in names])
-        rows.append({"id": "task:" + task["id"], "kind": "open_task", "label": clean(task.get("title"), 120) or "Open task",
+        rows.append({"id": "task:" + task["id"], "kind": "open_task", "label": clean(title, 120) or "Open task",
                      "values": values, "as_of": task.get("updated_at")})
     scope = {"barn_day": start.astimezone(zone).date().isoformat(), "timezone": str(zone.key),
              "view": "assigned_tasks" if own_only else "whole_barn"}
@@ -108,7 +111,8 @@ async def sources(db, reader):
         omitted += await _left_out(db.care_misses, miss_q, misses) + await _left_out(db.stall_rest_orders, order_q, orders)
         names = await _horse_names(db, barn_id, {h for m in misses for h in (m.get("horse_ids") or [])} | {o.get("horse_id") for o in orders if o.get("horse_id")}, clean)
         for miss in misses:
-            rows.append({"id": "miss:" + miss["id"], "kind": "missed_care", "label": clean(f"Missed: {miss.get('task_title') or miss.get('category') or 'care'}", 120),
+            missed = task_title_sent(miss.get("task_title"), miss.get("category"), clean) or miss.get("category") or "care"
+            rows.append({"id": "miss:" + miss["id"], "kind": "missed_care", "label": clean(f"Missed: {missed}", 120),
                          "values": {"category": clean(miss.get("category"), 100), "scheduled_at": miss.get("scheduled_at"),
                                     "missed_at": miss.get("missed_at"),
                                     "horses": [names[h] for h in (miss.get("horse_ids") or []) if h in names]},

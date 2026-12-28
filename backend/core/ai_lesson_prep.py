@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from core.ai_cited_summaries import Spec, fail, text
 from core.ai_features import ASSISTANT_LESSON_PREP
-from core.ai_minor_names import THE_RIDER, barn_minor_names, day, horse_name_sent, redactor, scrub
+from core.ai_minor_names import THE_RIDER, barn_minor_names, day, horse_name_sent, redactor, scrub, task_title_sent
 from core.barn_scope import role_of
 
 FEATURE = ASSISTANT_LESSON_PREP
@@ -88,8 +88,8 @@ async def sources(db, reader, lesson_id):
         misses = await db.care_misses.find(miss_q, {"_id": 0}).sort([("missed_at", -1), ("id", 1)]).limit(3).to_list(3)
         omitted += await _left_out(db.care_misses, miss_q, misses)
         for miss in misses:
-            rows.append({"id": "miss:" + miss["id"], "kind": "missed_care",
-                         "label": clean(f"Missed: {miss.get('task_title') or miss.get('category') or 'care'}", 120),
+            missed = task_title_sent(miss.get("task_title"), miss.get("category"), clean) or miss.get("category") or "care"
+            rows.append({"id": "miss:" + miss["id"], "kind": "missed_care", "label": clean(f"Missed: {missed}", 120),
                          "values": {"category": clean(miss.get("category"), 100), "scheduled_at": miss.get("scheduled_at"),
                                     "missed_at": miss.get("missed_at")},
                          "as_of": miss.get("missed_at")})

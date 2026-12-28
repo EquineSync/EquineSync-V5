@@ -622,11 +622,27 @@ def horse_name_sent(name, clean, limit=None):
     return clean(name, limit)
 
 
+FEED_TASK = " feed · "  # core/feed_schedule.task_template_doc titles a meal's task "<meal> feed · <the horse's name>"
+
+
+def task_title_sent(title, category, clean, limit=None):
+    """A task's title as it may be sent. The app writes a feed task's title from the horse's record, so the name in it
+    follows horse_name_sent. Any other title is typed text."""
+    if category == "feed" and isinstance(title, str) and FEED_TASK in title:
+        meal, name = title.split(FEED_TASK, 1)
+        if horse_name_sent(name, clean) == THE_HORSE:
+            title = meal + FEED_TASK + THE_HORSE
+    return clean(title, limit)
+
+
 def scrub(value, clean, key=None):
-    """Every string except record ids and kinds goes through clean. Nothing is cut here: "the rider" is longer
-    than most names, and a field's own cap has already run on its withheld text (the whole is held to MAX_TEXT)."""
+    """Every string except record ids and kinds goes through clean; a ``horse_name`` field holds a horse's name, so it
+    goes through horse_name_sent. Nothing is cut here: "the rider" is longer than most names, and a field's own cap has
+    already run on its withheld text (the whole is held to MAX_TEXT)."""
     if _is_reference(key):
         return value
+    if key == "horse_name" and isinstance(value, str):
+        return horse_name_sent(value, clean)
     if isinstance(value, dict):
         return {k: scrub(v, clean, k) for k, v in value.items()}
     if isinstance(value, list):
