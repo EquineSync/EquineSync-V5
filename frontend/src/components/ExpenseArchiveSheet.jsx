@@ -72,7 +72,7 @@ export default function ExpenseArchiveSheet({ record, opener, fallbackFocus, onS
           <div className="sticky top-0 z-10 bg-equine-card/95 backdrop-blur-md border-b border-equine-hairline px-6 py-5 flex items-start justify-between gap-3">
             <div>
               <div className="label-eyebrow mb-1">Financial</div>
-              <Dialog.Title className="font-display text-2xl text-equine-ink">Archive expense</Dialog.Title>
+              <Dialog.Title className="font-display text-2xl text-equine-ink">Archive Expense</Dialog.Title>
             </div>
             <button type="button" onClick={onClose} disabled={saving} aria-label="Close" data-testid="expense-archive-close"
               className="text-equine-inkMuted hover:text-equine-ink p-1.5 rounded-md tap-44">

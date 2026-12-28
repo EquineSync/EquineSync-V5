@@ -51,8 +51,8 @@ beforeEach(() => {
 afterEach(() => { window.location = realLocation; });
 
 test("the words are true of today's routes", () => {
-  expect(AGREE_HELD_PLAN).toBe("Manage or cancel your plan");
-  expect(AGREE_HELD_BARN_PLAN).toBe("Manage or cancel your barn's plan");
+  expect(AGREE_HELD_PLAN).toBe("Manage or Cancel Your Plan");
+  expect(AGREE_HELD_BARN_PLAN).toBe("Manage or Cancel Your Barn's Plan");
   expect(HELD_PLAN_UNAVAILABLE).toBe("Your plan can't be cancelled in the app right now. Email support@equine-sync.com to cancel it.");
   expect(HELD_BARN_PLAN_ELSEWHERE).toBe(
     "You pay for a barn's EquineSync plan that can't be opened from here. Email support@equine-sync.com to move the barn's billing or end its plan.");

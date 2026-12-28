@@ -59,7 +59,7 @@ const Pretty = ({ value }) => (
 );
 
 const Section = ({ title, children, testId }) => (
-  <section className="rounded-xl border border-equinesync-graphite/15 bg-white p-4" data-testid={testId}>
+  <section className="rounded-xl border border-equinesync-graphite/15 bg-equine-surface p-4" data-testid={testId}>
     <div className="text-[14px] tracking-[0.2em] uppercase text-equinesync-graphite/75 mb-2">{title}</div>
     {children}
   </section>
@@ -157,7 +157,7 @@ export default function AdminAssist() {
       <Section title="Find an account" testId="assist-search">
         <form onSubmit={search} className="flex flex-col sm:flex-row gap-2">
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Email, name, or user id" className="flex-1 border border-equinesync-graphite/20 rounded-lg px-3 py-2 text-[14px]" data-testid="assist-search-input" />
-          <button type="submit" disabled={busy || editor.locked} className="rounded-lg bg-equinesync-graphite text-equinesync-frost px-4 py-2 text-[14px] disabled:opacity-50" data-testid="assist-search-submit">Search</button>
+          <button type="submit" disabled={busy || editor.locked} className="rounded-lg bg-equinesync-action text-equinesync-onAction px-4 py-2 text-[14px] disabled:opacity-50" data-testid="assist-search-submit">Search</button>
         </form>
         {results && (
           <ul className="mt-3 divide-y divide-equinesync-graphite/10" data-testid="assist-search-results">
@@ -184,7 +184,7 @@ export default function AdminAssist() {
           <input value={targetId} onChange={(e) => setTargetId(e.target.value)} placeholder={KINDS.find((k) => k.key === kind)?.placeholder} className="border border-equinesync-graphite/20 rounded-lg px-3 py-2 text-[14px]" data-testid="assist-target-id" />
           <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why you are opening it (audited)" className="border border-equinesync-graphite/20 rounded-lg px-3 py-2 text-[14px]" data-testid="assist-reason" />
           <input value={caseRef} onChange={(e) => setCaseRef(e.target.value)} maxLength={120} placeholder="Ticket or incident ID (not a person's name)" aria-label="Ticket or incident ID, optional, not a person's name" className="border border-equinesync-graphite/20 rounded-lg px-3 py-2 text-[14px]" data-testid="assist-case-ref" />
-          <button type="submit" disabled={busy || editor.locked} className="rounded-lg bg-equinesync-graphite text-equinesync-frost px-4 py-2 text-[14px] disabled:opacity-50" data-testid="assist-open-submit">Open</button>
+          <button type="submit" disabled={busy || editor.locked} className="rounded-lg bg-equinesync-action text-equinesync-onAction px-4 py-2 text-[14px] disabled:opacity-50" data-testid="assist-open-submit">Open</button>
         </form>
         {needed && (
           <div role="alert" className="mt-3 border-l-2 border-equinesync-slate pl-3 text-[14px] text-equinesync-graphite space-y-1" data-testid="assist-emergency-needed">
