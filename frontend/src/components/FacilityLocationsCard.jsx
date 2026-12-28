@@ -8,7 +8,8 @@ import { Card, StatusPill } from "./Primitives";
 // with a stable id, kind, parent, capacity and a status kept apart from who
 // is in it. A status change says why and tells the staff.
 const STATUS_TONE = { active: "success", restricted: "warning", quarantined: "critical", unavailable: "critical", retired: "neutral" };
-const label = (value) => String(value || "").replace(/_/g, " ");
+// FF-37-R003 PR 2 (drylot_kind): a dry lot's kind is one word in the data and two in words.
+const label = (value) => (value === "drylot" ? "dry lot" : String(value || "").replace(/_/g, " "));
 
 export default function FacilityLocationsCard({ caps, canManage }) {
   const [rows, setRows] = useState([]);

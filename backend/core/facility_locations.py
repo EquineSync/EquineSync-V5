@@ -52,6 +52,8 @@ COLLECTION = "facility_locations"
 FENCES = "facility_location_revisions"
 ASSIGNMENTS = "stall_assignments"
 KINDS = ("barn", "wing", "stall", "paddock", "pasture", "arena", "wash_rack", "area")
+# FF-37-R003 PR 2 (FACILITY_FEATURES=drylot_kind): a dry lot, offered after pasture. Off, a place's kinds are KINDS.
+DRYLOT = "drylot"
 STATUSES = ("active", "restricted", "quarantined", "unavailable", "retired")
 REFUSED = {"unavailable", "retired"}
 HELD = {"restricted", "quarantined"}
@@ -85,6 +87,17 @@ _indexed: set = set()
 def enabled() -> bool:
     from core import facility_features
     return facility_features.enabled(FEATURE)
+
+
+def kinds() -> tuple:
+    """The kinds a place may have now: KINDS, and with ``drylot_kind`` on a dry lot after pasture. Read when asked,
+    so the switch is read at each request. A place already saved as a dry lot keeps its kind if the switch goes off;
+    only a new kind is checked."""
+    from core import facility_features
+    if not facility_features.enabled(facility_features.DRYLOT_KIND):
+        return KINDS
+    at = KINDS.index("pasture") + 1
+    return KINDS[:at] + (DRYLOT,) + KINDS[at:]
 
 
 def name_key(name: Any) -> str:
@@ -170,8 +183,9 @@ def _fields(body: Dict[str, Any], partial: bool = False) -> Dict[str, Any]:
             raise HTTPException(422, "name is required (at most 80 characters).")
         out["name"], out["name_key"] = display_name(name), name_key(name)
     if "kind" in body or not partial:
-        if body.get("kind") not in KINDS:
-            raise HTTPException(422, "kind must be one of: " + ", ".join(KINDS) + ".")
+        offered = kinds()
+        if body.get("kind") not in offered:
+            raise HTTPException(422, "kind must be one of: " + ", ".join(offered) + ".")
         out["kind"] = body["kind"]
     if "parent_id" in body or not partial:
         parent = body.get("parent_id")
@@ -520,7 +534,7 @@ async def capabilities(db, user) -> Dict[str, Any]:
     out: Dict[str, Any] = {"enabled": on}
     if not on:
         return out
-    out["kinds"] = list(KINDS)
+    out["kinds"] = list(kinds())
     out["statuses"] = list(STATUSES)
     out["unavailable"] = {
         "place_ontology": "Location kinds are a short provisional list until the Master Facility Domain Model is supplied.",

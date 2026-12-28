@@ -137,7 +137,7 @@ function Setup({ result }) {
 }
 
 // FF-37-R003. Kinds as core/facility_locations.KINDS names them.
-const KIND_LABELS = { barn: "Barns", wing: "Wings", stall: "Stalls", paddock: "Paddocks", pasture: "Pastures", arena: "Arenas",
+const KIND_LABELS = { barn: "Barns", wing: "Wings", stall: "Stalls", paddock: "Paddocks", pasture: "Pastures", drylot: "Dry lots", arena: "Arenas",
   wash_rack: "Wash racks", area: "Other areas" };
 // Rounded down, so a place still free never reads as 100% (each place counts up to its capacity, never more).
 const percent = value => `${Math.floor(value * 100 + 1e-9)}%`;

@@ -14,6 +14,9 @@ from typing import Mapping, Optional
 ENV_VAR = "FACILITY_FEATURES"
 MAINTENANCE = "maintenance"
 INVENTORY_COUNTS = "inventory_counts"
+# FF-37-R003 PR 2: a dry lot is its own kind of place (core/facility_locations.kinds), so the capacity report keeps it
+# apart from paddocks and pastures. Off, the kinds are as before.
+DRYLOT_KIND = "drylot_kind"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
