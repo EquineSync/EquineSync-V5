@@ -96,3 +96,40 @@ def test_a_notice_that_cannot_be_written_never_stops_the_revoke(client, isolated
     assert _party(client, row, ADULT, "revoke").status_code == 200
     assert db.testimonial_consents.find_one({"id": row["id"]})["status"] == "revoked"
     assert _notices(db) == []
+
+
+# B5 (the lead, 8135494029): a consent in force that the subject's account deletion ends (FF-43-R005 (e),
+# core/testimonial_consents.end_for_deleted_account) tells whoever asked for it to take it down. One still waiting for a
+# signature was never usable, so nothing is sent for it.
+B5 = "A testimonial consent ended because the account was closed. Take it down wherever it appears."
+
+
+def test_a_deletion_that_ends_a_consent_in_force_tells_the_requester(monkeypatch):
+    from test_care_editor_recovery import run_db
+    from core import testimonial_consents as tc
+
+    async def check(db):
+        base = {"subject_user_id": "gone", "version": 3, "requested_by": STAFF, "subject_name": "Gone Person"}
+        await db.testimonial_consents.insert_many([{"id": "c-active", "status": tc.ACTIVE, **base},
+                                                   {"id": "c-waiting", "status": tc.REQUESTED, **base}])
+        assert await tc.end_for_deleted_account(db, "gone", at="2026-12-28T00:00:00+00:00") == 2
+        notices = await db.notifications.find({"user_id": STAFF}, {"_id": 0}).to_list(None)
+        assert [(n["event_id"], n["event_type"], n["title"], n["summary"], n["link"]) for n in notices] == [
+            ("c-active", "testimonial_consent.ended", "A testimonial consent was revoked", B5, None)]
+    run_db(check)
+
+
+def test_a_notice_that_cannot_be_written_never_stops_the_deletion_step(monkeypatch):
+    from test_care_editor_recovery import run_db
+    from core import testimonial_consents as tc
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("synthetic: the notice store is down")
+    monkeypatch.setattr(in_app_notices, "insert_one", down)
+
+    async def check(db):
+        await db.testimonial_consents.insert_one({"id": "c-active", "status": tc.ACTIVE, "subject_user_id": "gone",
+                                                  "version": 3, "requested_by": STAFF})
+        assert await tc.end_for_deleted_account(db, "gone", at="2026-12-28T00:00:00+00:00") == 1
+        assert (await db.testimonial_consents.find_one({"id": "c-active"}))["status"] == tc.REVOKED
+    run_db(check)
