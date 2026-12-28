@@ -141,8 +141,10 @@ async def seed(db, adapter, action):
         record, data = {"edit": (None, {"name": "After"}), "disable": ("disable", {"reason_category": "other"}),
                         "reenable": ("reenable", {})}[action]
         return "d07-barn", record, data, "barns", {"id": "d07-barn"}
-    if adapter == "admin_user_action_editor":  # G6: suspend and reactivate
-        await db.users.insert_one({"id": "d07-account", "role": "horse_owner", "role_status": "active",
+    if adapter == "admin_user_action_editor":  # G6: suspend and reactivate; FF-42-R002 (2): the review actions
+        review = action in ("approve", "reject", "request-info")  # they act on an account waiting for review
+        await db.users.insert_one({"id": "d07-account", "role": "horse_owner",
+                                   "role_status": "pending" if review else "active",
                                    "email": "account@example.test",
                                    "account_status": "suspended" if action == "reactivate" else "active"})
         return "d07-account", action, {}, "users", {"id": "d07-account"}
@@ -750,7 +752,7 @@ def test_a_proof_saved_before_the_runner_still_completes_its_receipt(_require_mo
     run_db(check)
 
 
-def test_only_the_support_facility_and_user_status_commands_run_under_their_receipt(_require_mongo, sink, calls):
+def test_the_support_facility_and_user_commands_run_under_their_receipt(_require_mongo, sink, calls):
     async def check(db):
         assert aec.ALIAS_MAP == {
             ("admin_support_editor", "status"): ("admin.portal.support.status_change", "support_ticket"),
@@ -760,7 +762,11 @@ def test_only_the_support_facility_and_user_status_commands_run_under_their_rece
             ("admin_facility_status_editor", "disable"): ("admin.facility.disabled", "facility"),
             ("admin_facility_status_editor", "reenable"): ("admin.facility.reenabled", "facility"),
             ("admin_user_action_editor", "suspend"): ("admin.user.suspend", "user"),
-            ("admin_user_action_editor", "reactivate"): ("admin.user.reactivate", "user")}
+            ("admin_user_action_editor", "reactivate"): ("admin.user.reactivate", "user"),
+            # FF-42-R002 (2): the three review commands joined.
+            ("admin_user_action_editor", "approve"): ("admin.user.approve", "user"),
+            ("admin_user_action_editor", "reject"): ("admin.user.reject", "user"),
+            ("admin_user_action_editor", "request-info"): ("admin.user.request_info", "user")}
         await db.users.insert_one(dict(user()))
         await db.users.insert_one({"id": "d07-applicant", "role": "horse_owner", "role_status": "pending",
                                    "account_status": "active", "email": "applicant@example.test"})
@@ -770,7 +776,10 @@ def test_only_the_support_facility_and_user_status_commands_run_under_their_rece
                              json=envelope("d07-applicant", "approve", {}, base, "d07-user-1"))
             assert r.status_code == 200 and r.json()["state"] == "completed", r.text
             assert (await db.users.find_one({"id": "d07-applicant"}))["role_status"] == "active"
-            assert calls["handler"] == 1 and calls["run"] == 0
-            assert await db[claims.COLLECTION].count_documents({}) == 0
-            assert await db[claims.KEYS_COLLECTION].count_documents({}) == 0
+            # FF-42-R002 (2): the approve runs under the runner now, its claim keyed by the receipt.
+            assert calls["handler"] == 1 and calls["run"] == 1
+            [claim] = await db[claims.COLLECTION].find({}).to_list(5)
+            assert (claim["action"], claim["resource_type"], claim["state"]) == (
+                "admin.user.approve", "user", claims.COMPLETED)
+            assert claim["proof_key"] == receipt_id("admin_user_action_editor", "approve", "d07-user-1")
     run_db(check)

@@ -197,47 +197,66 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
             raise HTTPException(404, "User not found.")
         return target
 
-    async def _apply_user_mutation(*, user_id: str, action: str,
-                                   actor: Dict[str, Any], request: Request,
-                                   set_doc: Dict[str, Any],
-                                   note: Optional[str] = None,
-                                   noop_when: Optional[Dict[str, Any]] = None,
-                                  ) -> Dict[str, Any]:
-        """Shared mutation pipeline: fetch + permission + idempotent
-        early-return + update + audit + safe-return. Every mutation
-        endpoint funnels through here so the audit shape stays uniform.
+    # FF-42-R002 (2), the Care and Safety ruling on #1672 (8136587341): approve, reject and request-info run under the
+    # shared runner (core/admin_action_claims.py), as suspend and reactivate do (G6), with no switch: one request gets
+    # the outcome it got before, and only crossing requests and resends change, each refusing a second write. Approve
+    # and reject share one order group, so of two crossing decisions the one that lands second is refused, and each
+    # lands only over the role_status its intent read. Request-info changes no role_status but its guard includes it:
+    # one read before a decision lands is refused once the decision has landed, and a decision crossing a request-info
+    # lands over the state it read. The portal sends all three through admin_user_action_editor, whose receipt id is
+    # the action's identity (core/admin_editor_commands.ALIAS_MAP); a direct call needs an Idempotency-Key.
+    _REVIEW_ORDER = "user_review_decision"
 
-        Suspend and reactivate run under the shared runner instead (G6, ``_status_change``
-        below); approve, reject and request-info stay here."""
-        before = await _fetch_target_user(user_id)
-        _check_user_mutation_allowed(actor, before, action)
+    async def _review_change(*, user_id: str, action: str, actor: Dict[str, Any], request: Request, changes,
+                             note: Optional[str] = None, noop_status: Optional[str] = None,
+                             order_group: Optional[str] = None) -> Dict[str, Any]:
+        """One review action under the runner. ``changes(now)`` gives the fields it sets (it may refuse, as approve's
+        barn check does); ``noop_status``: the role_status that leaves nothing to do (the no-op body, no audit row)."""
+        common = {"note_present": bool(note)}
 
-        # Idempotency — if the target is already in the desired terminal
-        # state, return success/no-op without re-writing or re-auditing.
-        if noop_when and all(before.get(k) == v for k, v in noop_when.items()):
-            return {**before, "_noop": True}
+        async def prepare() -> Dict[str, Any]:
+            before = await _fetch_target_user(user_id)
+            _check_user_mutation_allowed(actor, before, action)
+            if noop_status is not None and before.get("role_status") == noop_status:
+                raise claims.NoEffect({**before, "_noop": True}, status=before.get("role_status"))
+            set_doc = await changes(datetime.now(timezone.utc).isoformat())
+            if note is not None:
+                set_doc["review_note"] = note
+            masked = (before.get("email") or "").split("@")[0][:3] + "…"
+            return {"intent": {"before": _user_status_snapshot(before), **common, "target_email_masked": masked},
+                    "found": {"role_status": before.get("role_status")}, "set": set_doc}
 
-        if note is not None:
-            set_doc["review_note"] = note
-        action_name = f"admin.user.{action.replace('-', '_')}"
-        common = {
-            "note_present": bool(note),
-            "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…",
-        }
-        await db.users.update_one({"id": user_id}, {"$set": set_doc})
-        after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
-        await audit.record(
-            action=action_name,
-            user=actor, request=request,
-            resource_type="user", resource_id=user_id,
-            outcome="success", status_code=200,
-            metadata={
-                "before": _user_status_snapshot(before),
-                "after": _user_status_snapshot(after or {}),
-                **common,
-            },
-        )
-        return after or before
+        async def effect(attempt) -> Optional[bool]:
+            applied = matched(await db.users.update_one(
+                {"id": user_id, **attempt.plan["found"], **attempt.absent()},
+                attempt.stamp({"$set": attempt.plan["set"]})))
+            if applied is False:
+                # Nothing was written; a fresh read says why. Gone: 404. Anything else: the account changed.
+                try:
+                    await _fetch_target_user(user_id)
+                except HTTPException:
+                    raise
+                except Exception:
+                    logger.exception("admin.user.%s: the account could not be read after its write matched nothing",
+                                     action)
+            return applied
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS) or {"id": user_id}
+            if attempt.no_change:
+                return {**after, "role_status": attempt.no_change_status, "_noop": True}
+            return after
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            attempt.note(**attempt.plan["intent"], after=_user_status_snapshot(answer))
+            return answer
+
+        return await claims.run(
+            db, request=request, user=actor, action=f"admin.user.{action.replace('-', '_')}", resource_type="user",
+            resource_id=user_id, payload={"user_id": user_id}, prepare=prepare, effect=effect,
+            complete=complete, receipt=receipt, order_group=order_group,
+            landed=lambda attempt: claims.landed_on(db.users, {"id": user_id}, attempt))
 
     @router.get("/admin/portal/platform-roles")
     async def list_platform_role_holders(request: Request, user=Depends(get_current_user)):
@@ -424,22 +443,19 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
                            user=Depends(get_current_user)):
         require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/approve"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        set_doc: Dict[str, Any] = {
-            "role_status": "active",
-            "review_decided_at": datetime.now(timezone.utc).isoformat(),
-            "review_decided_by": user["id"],
-        }
-        if body.barn_id:
-            # Validate barn exists before assignment.
-            exists = await db.barns.find_one({"id": body.barn_id}, {"_id": 0, "id": 1})
-            if not exists:
-                raise HTTPException(404, "Barn not found.")
-            set_doc["barn_id"] = body.barn_id
-        return await _apply_user_mutation(
-            user_id=user_id, action="approve", actor=user, request=request,
-            set_doc=set_doc,
-            noop_when={"role_status": "active"},
-        )
+
+        async def changes(now: str) -> Dict[str, Any]:
+            set_doc: Dict[str, Any] = {"role_status": "active", "review_decided_at": now,
+                                       "review_decided_by": user["id"]}
+            if body.barn_id:
+                # Validate barn exists before assignment.
+                exists = await db.barns.find_one({"id": body.barn_id}, {"_id": 0, "id": 1})
+                if not exists:
+                    raise HTTPException(404, "Barn not found.")
+                set_doc["barn_id"] = body.barn_id
+            return set_doc
+        return await _review_change(user_id=user_id, action="approve", actor=user, request=request, changes=changes,
+                                    noop_status="active", order_group=_REVIEW_ORDER)
 
     @router.post("/admin/portal/users/{user_id}/reject")
     async def reject_user(user_id: str, body: _NoteBody, request: Request,
@@ -447,31 +463,23 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
         require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/reject"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         note = _normalise_note(body.review_note)
-        set_doc = {
-            "role_status": "rejected",
-            "review_decided_at": datetime.now(timezone.utc).isoformat(),
-            "review_decided_by": user["id"],
-        }
-        return await _apply_user_mutation(
-            user_id=user_id, action="reject", actor=user, request=request,
-            set_doc=set_doc, note=note,
-            noop_when={"role_status": "rejected"},
-        )
+
+        async def changes(now: str) -> Dict[str, Any]:
+            return {"role_status": "rejected", "review_decided_at": now, "review_decided_by": user["id"]}
+        return await _review_change(user_id=user_id, action="reject", actor=user, request=request, changes=changes,
+                                    note=note, noop_status="rejected", order_group=_REVIEW_ORDER)
 
     @router.post("/admin/portal/users/{user_id}/request-info")
     async def request_info(user_id: str, body: _NoteBody, request: Request,
                            user=Depends(get_current_user)):
         require_platform_role(user)
         note = _normalise_note(body.review_note)
-        set_doc = {
-            "info_requested_at": datetime.now(timezone.utc).isoformat(),
-            "info_requested_by": user["id"],
-        }
-        # request-info DOES NOT change role_status — target stays pending.
-        return await _apply_user_mutation(
-            user_id=user_id, action="request-info", actor=user, request=request,
-            set_doc=set_doc, note=note,
-        )
+
+        async def changes(now: str) -> Dict[str, Any]:
+            # request-info DOES NOT change role_status — target stays pending.
+            return {"info_requested_at": now, "info_requested_by": user["id"]}
+        return await _review_change(user_id=user_id, action="request-info", actor=user, request=request,
+                                    changes=changes, note=note)
 
     # Suspend and reactivate both write account_status: of the two, one that lands after a later one is
     # refused (core/admin_action_claims.py, "Order between different keys").

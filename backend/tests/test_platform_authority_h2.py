@@ -311,9 +311,9 @@ async def _call(c, db, key: str, step: Optional[str], target: Optional[Dict[str,
     path = re.sub(r"\{(\w+)\}", target["id"], path)
     body = {"reason_category": reason} if _action(key) == "disable" and "/facilities/" in key else {}
     # G5 and G6: the facility writes, the suspend and the reactivate run under the action runner, which needs
-    # the action's own key.
+    # the action's own key; FF-42-R002 (2): so do the approve, the reject and the request-info.
     from core.admin_action_claims import HEADER
-    keyed = "/facilities/" in key or key.endswith(("/suspend", "/reactivate"))
+    keyed = "/facilities/" in key or key.endswith(("/suspend", "/reactivate", "/approve", "/reject", "/request-info"))
     headers = {HEADER: f"h2-key-{n}-{uuid.uuid4().hex[:8]}"} if keyed else {}
     return await c.request(method, path, json=body, headers=headers)
 

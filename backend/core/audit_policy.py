@@ -237,6 +237,14 @@ _D08A_ACTION_SUBTYPE = {
     # command were already critical actions (above) and keep that class.
     ("POST", "/api/admin/portal/users/{user_id}/reactivate"): "access_change",
     ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"): "access_change",
+    # FF-42-R002 (2): approve, reject and request-info and their editor commands, under the runner, each with the
+    # approved table's own subtype (founder_decisions_2026-10-18/audit_route_classifications_approved.csv).
+    ("POST", "/api/admin/portal/users/{user_id}/approve"): "access_change",
+    ("POST", "/api/admin/portal/users/{user_id}/reject"): "access_change",
+    ("POST", "/api/admin/portal/users/{user_id}/request-info"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_user_action_editor/approve"): "access_change",
+    ("POST", "/api/editor-commands/admin_user_action_editor/reject"): "access_change",
+    ("POST", "/api/editor-commands/admin_user_action_editor/request-info"): "administrative_mutation",
     # G7: the private-recovery key rewrap, an apply run only (a dry run changes nothing and writes no
     # intent). Its class is the approved table's (docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv:123).
     ("POST", "/api/admin/retention/recovery/rewrap"): "cryptographic_custody",
@@ -264,10 +272,6 @@ ROUTINE_READS = frozenset({
 # class is implemented; the routes main added after D-08a need a Founder classification.
 UNRESOLVED = frozenset({
     # (the portal reads that return per-customer rows or the audit trail are D-08a fail-closed reads, above)
-    # portal mutations not in the critical list (user-state and configuration changes)
-    ("POST", "/api/admin/portal/users/{user_id}/approve"),
-    ("POST", "/api/admin/portal/users/{user_id}/reject"),
-    ("POST", "/api/admin/portal/users/{user_id}/request-info"),
     # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
     # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
     # FINANCE_FEATURES=provider_checkout_lookup).
@@ -290,13 +294,8 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-release"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
     # (A free period's two reads are G1e fail-closed reads, above, as the subscription reads beside them are.)
-    # #406 editor-command adapters on the portal router (R-420-04). The four source
-    # reads (G1b) and the 11 receipts (G1d) are fail-closed reads now, above; the
-    # command aliases below call the same portal handlers, which are themselves
-    # unresolved (not money, messaging or critical).
-    ("POST", "/api/editor-commands/admin_user_action_editor/approve"),
-    ("POST", "/api/editor-commands/admin_user_action_editor/reject"),
-    ("POST", "/api/editor-commands/admin_user_action_editor/request-info"),
+    # (The portal's approve, reject and request-info and their #406 editor commands are D-08a actions now, above:
+    # FF-42-R002 (2) put them under the runner.)
 })
 
 # Privileged routes on routers P01-E does not touch (their routers are not

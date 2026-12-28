@@ -66,16 +66,20 @@ SPECS=_specs()
 # R-487-D07: the aliases whose canonical handler runs under core.admin_action_claims, and the
 # action and resource type it names there; its resource is the target record's own id. The support
 # aliases joined with G4, the facility aliases with G5, and suspend and reactivate with G6. A handler
-# that raises claims.NoEffect (suspend and reactivate, on an account already in that state) has its own
-# claim state there, NO_CHANGE, so its claim never reads as refused; approve, reject and request-info
-# are not mapped.
+# that raises claims.NoEffect (suspend and reactivate, on an account already in that state; approve and
+# reject on one already decided that way) has its own claim state there, NO_CHANGE, so its claim never
+# reads as refused. Approve, reject and request-info joined with FF-42-R002 (2).
 ALIAS_MAP={**{('admin_support_editor',alias):('admin.portal.support.'+name,'support_ticket')
               for alias,name in (('status','status_change'),('assign','assign'),('notes','add_note'))},
            ('admin_facility_editor','edit'):('admin.facility.updated','facility'),
            ('admin_facility_status_editor','disable'):('admin.facility.disabled','facility'),
            ('admin_facility_status_editor','reenable'):('admin.facility.reenabled','facility'),
            ('admin_user_action_editor','suspend'):('admin.user.suspend','user'),
-           ('admin_user_action_editor','reactivate'):('admin.user.reactivate','user')}
+           ('admin_user_action_editor','reactivate'):('admin.user.reactivate','user'),
+           # FF-42-R002 (2): the three review actions joined the runner (routes/admin_portal/users._review_change).
+           ('admin_user_action_editor','approve'):('admin.user.approve','user'),
+           ('admin_user_action_editor','reject'):('admin.user.reject','user'),
+           ('admin_user_action_editor','request-info'):('admin.user.request_info','user')}
 
 
 # Stored on each new receipt of a mapped command. Without it, "no claim" proves nothing: the receipt may be

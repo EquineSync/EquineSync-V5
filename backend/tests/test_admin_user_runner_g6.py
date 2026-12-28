@@ -546,9 +546,10 @@ def test_a_pending_receipt_whose_action_found_nothing_to_change_is_completed_by_
     assert acct.db[claims.COLLECTION].find_one({"proof_key": receipt["_id"]})["state"] == claims.NO_CHANGE
 
 
-def test_the_two_user_commands_are_aliases_and_the_other_three_are_not():
+def test_the_user_commands_are_aliases():
+    # FF-42-R002 (2): approve, reject and request-info joined the two status commands (test_admin_user_review_runner).
     mapped = {action for adapter, action in admin_editor_commands.ALIAS_MAP if adapter == ADAPTER}
-    assert mapped == {"suspend", "reactivate"}
+    assert mapped == {"suspend", "reactivate", "approve", "reject", "request-info"}
     assert admin_editor_commands.ALIAS_MAP[(ADAPTER, "suspend")] == ("admin.user.suspend", "user")
     assert admin_editor_commands.ALIAS_MAP[(ADAPTER, "reactivate")] == ("admin.user.reactivate", "user")
 
@@ -560,8 +561,8 @@ def test_reactivate_is_an_access_change_and_suspend_stays_critical():
     assert route not in audit_policy.UNRESOLVED and alias not in audit_policy.UNRESOLVED
     suspend = ("POST", "/api/admin/portal/users/{user_id}/suspend")
     assert audit_policy.ACTION_CLASS[suspend] == "critical" and suspend in audit_policy.FAIL_CLOSED_ACTIONS
-    for action in ("approve", "reject", "request-info"):
-        assert ("POST", f"/api/editor-commands/{ADAPTER}/{action}") in audit_policy.UNRESOLVED
+    for action in ("approve", "reject", "request-info"):  # FF-42-R002 (2): fail-closed actions now
+        assert ("POST", f"/api/editor-commands/{ADAPTER}/{action}") not in audit_policy.UNRESOLVED
 
 
 def test_the_reactivate_command_still_asks_for_a_step_up_as_it_did():

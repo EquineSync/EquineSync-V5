@@ -544,7 +544,8 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     # G1d: the 11 admin editor-command receipts are fail-closed reads; their commands keep their class.
     assert policy.classify("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}") == "fail_closed_read"
     assert policy.classify("GET", "/api/editor-commands/admin_support_editor/notes/{request_id}") == "fail_closed_read"
-    assert policy.classify("POST", "/api/editor-commands/admin_user_action_editor/approve") == "unresolved"
+    # FF-42-R002 (2): the user review commands are fail-closed actions, with the approved table's subtype.
+    assert policy.classify("POST", "/api/editor-commands/admin_user_action_editor/approve") == "fail_closed_action:access_change"
     # G4: the three support ticket writes and their editor commands are fail-closed actions.
     assert policy.classify("POST", "/api/editor-commands/admin_support_editor/notes") == "fail_closed_action:administrative_mutation"
     # G1e (approved 14 Dec 2026): six admin billing reads main added after the table are fail-closed
