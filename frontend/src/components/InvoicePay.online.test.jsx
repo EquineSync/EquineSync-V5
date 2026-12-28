@@ -18,8 +18,8 @@ import OwnerBillingCard from "./OwnerBillingCard";
 import OwnerProviderInvoicesCard from "./OwnerProviderInvoicesCard";
 import TrainerPayerInvoices from "./TrainerPayerInvoices";
 
-const NOTE = "This needs a connection. It's turned off until you're back online.";
-const NOT_SENT = "This needs a connection, so it wasn't sent. Try again once you're back online.";
+const NOTE = "This needs a connection. It is turned off until you are connected.";
+const NOT_SENT = "This needs a connection, so it was not sent. Press it again once you are connected.";
 let onLine = true;
 beforeAll(() => { Object.defineProperty(window.navigator, "onLine", { configurable: true, get: () => onLine }); });
 beforeEach(() => {
