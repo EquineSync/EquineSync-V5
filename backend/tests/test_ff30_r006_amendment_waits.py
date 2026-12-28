@@ -434,7 +434,7 @@ def test_the_signers_own_card_says_a_change_they_signed_isnt_in_effect(amend, mo
         await signed(db, draft, copy)
         assert "signed_change" not in await card(as_, "owner", draft)   # signed copies aren't being checked
         await switch_on(monkeypatch, db)
-        assert (await card(as_, "owner", draft))["signed_change"] == says
+        assert (await card(as_, "owner", draft)).get("signed_change") == says
         assert "signed_change" not in await card(as_, "owner", "req-1")   # the agreement itself stands
         assert (await change(as_, db))[0]["held"] == says   # and staff read the same on the version
         # Verified, it says nothing, before anyone reads it on the staff side and after.
@@ -453,7 +453,7 @@ def test_the_signers_own_card_says_lapsed_once_staff_end_the_change_they_signed(
         await signed(db, draft, copy)
         assert (await void(as_)).status_code == 200
         shown = await card(as_, "owner", draft)
-        assert (shown["status"], shown["signed_change"]) == ("voided", "lapsed")
+        assert (shown["status"], shown.get("signed_change")) == ("voided", "lapsed")
     amend(scenario)
 
 
@@ -1011,6 +1011,31 @@ def test_a_minors_change_isnt_ended_while_an_earlier_signature_waits_to_be_settl
     minor(scenario)
 
 
+def test_a_signature_that_arrives_while_staff_end_a_change_isnt_lost(minor, monkeypatch):  # noqa: F811
+    # Signed with the switch on: mom's copy doesn't match, so no signature counts yet. The void has read that when dad's
+    # signature arrives: his may be the one that counts, so it is checked first and the change isn't ended.
+    async def scenario(db, as_):
+        later = day(5) + "T09:00:00+00:00"
+        draft = await guardians_change(as_, db)
+        await switch_on(monkeypatch, db, MOMS)
+        await minors.sign_copy(db, draft, "mom", SIGNED_AT)
+        await copy_stands(db, draft, "mom", {"state": "mismatch"})
+        ended = amendments._require_copies_ended
+
+        async def dad_signs_meanwhile(*args):
+            await minors.sign_copy(db, draft, "dad", later)
+            await ended(*args)
+        monkeypatch.setattr(amendments, "_require_copies_ended", dad_signs_meanwhile)
+        refused = await void(as_)
+        assert (refused.status_code, refused.json().get("detail")) == (409, amendments.SIGNATURE_BEING_CHECKED)
+        await copy_stands(db, draft, "dad", {"state": "verified"})
+        child = await db[REQUESTS].find_one({"id": fanout.child_id(draft, "dad")}, {"_id": 0})
+        await fanout.settle(db, collection=REQUESTS, child=child)
+        assert (await db[REQUESTS].find_one({"id": draft}))["guardian_consent"]["guardian_user_id"] == "dad"
+        in_effect(*await change(as_, db), on=day(5), signed_at=later)
+    minor(scenario)
+
+
 @pytest.mark.parametrize("copy", NOT_VERIFIED, ids=NAMES)
 def test_a_guardian_reads_why_a_change_proposed_before_the_switch_isnt_approved(minor, monkeypatch, copy):  # noqa: F811
     async def scenario(db, as_):
@@ -1086,7 +1111,7 @@ def test_a_guardian_reads_where_a_change_stands_while_their_link_is_current(mino
         await copy_stands(db, draft, "mom", {"state": "mismatch"})
         assert (await card(as_, who, draft))["signed_change"] == "not_checked"
         await minors.withhold(db, who)
-        assert (await card(as_, who, draft))["signed_change"] == "not_checked"
+        assert (await card(as_, who, draft)).get("signed_change") == "not_checked"
         await dads_copy_ended(db, draft)
         assert (await void(as_)).status_code == 200
         assert (await card(as_, who, draft))["signed_change"] == "lapsed"
@@ -1124,7 +1149,7 @@ def test_a_guardian_reads_that_the_change_they_signed_isnt_in_effect_while_no_co
         draft = await guardians_change(as_, db)
         await switch_on(monkeypatch, db, MOMS)
         await minors.sign_copy(db, draft, "mom", SIGNED_AT)
-        assert (await card(as_, "mom", draft))["signed_change"] == "checking"
+        assert (await card(as_, "mom", draft)).get("signed_change") == "checking"
         await copy_stands(db, draft, "mom", {"state": "failed", "attempts": 5})
         child = await db[REQUESTS].find_one({"id": fanout.child_id(draft, "mom")}, {"_id": 0})
         await fanout.settle(db, collection=REQUESTS, child=child)
