@@ -8,7 +8,8 @@ import { canSetBarnClock } from '../lib/barnZones';
 import { createDraftJournal } from '../lib/protectedDraftJournal';
 import { registerRecoveryLifecycle } from '../lib/recoveryLifecycle';
 
-const label = (adapter, subject) => adapter === 'engine_turnout' ? 'Turnout record' : adapter === 'care_hay_assignment' ? 'Hay instruction' : adapter === 'onboarding_barn' ? 'Facility profile'
+// Each draft's name, here and on Today's "Continue Where You Left Off" list (FF-39-R001).
+export const privateDraftLabel = (adapter, subject) => adapter === 'engine_turnout' ? 'Turnout record' : adapter === 'care_hay_assignment' ? 'Hay instruction' : adapter === 'onboarding_barn' ? 'Facility profile'
   : adapter === 'onboarding_staff' ? 'Team invitations'
     : adapter === 'onboarding_csv' ? `${(subject || 'Records').replace(/_/g, ' ')} CSV import`
       : adapter.startsWith('onboarding_') ? `${(subject || 'Facility').replace(/[_-]/g, ' ')} setup`
@@ -71,6 +72,9 @@ export const privateDraftHome = (adapter, subject, record, role) => {
   if (setupStep) return `/setup/facility?step=${encodeURIComponent(setupStep)}`;
   return adapter.startsWith('role_profile_') ? `/role-intake/${adapter.replace('role_profile_', '').replace(/_/g, '-')}` : adapter === 'support_ticket' ? '/support' : adapter.startsWith('ai_') ? '/ai-automation' : adapter.startsWith('invoice_') ? '/billing' : adapter === 'trainer_billing_binding' ? '/billing/trainer-agreements' : adapter.startsWith('billing_') ? '/billing/responsibilities' : null;
 };
+// What a draft's link carries to its form: a paperwork renewal draft of this barn names itself, so the form opens it.
+export const privateDraftLinkState = (row, actor, barn) => row.adapter === 'paperwork_renewal' && row.state === 'active'
+  && row.subject_id === barn ? { paperworkDraft: { id: row.draft_id, actor, barn } } : undefined;
 
 export default function PrivateDrafts() {
   const { user } = useAuth();
@@ -207,12 +211,11 @@ function DraftList({ user, barn }) {
         {notice && <p role="status" className="mt-3" ref={noticeLine} tabIndex={-1}>{notice}</p>}
         {!busy && !error && !visibleRows.length && <p className="mt-4">No accessible {kind} drafts on this page.</p>}
         <ul className="mt-4 space-y-4">{visibleRows.map((row) => <li key={row.draft_id} className="border rounded-xl p-4">
-          <h2 className="capitalize font-semibold">{label(row.adapter, row.subject_id)}</h2>
+          <h2 className="capitalize font-semibold">{privateDraftLabel(row.adapter, row.subject_id)}</h2>
           <p className="text-sm">Last saved: {row.updated_at ? new Date(row.updated_at).toLocaleString() : 'No account snapshot yet'}</p>
           {row.state === 'discarded' && row.restore_until && <p className="text-sm">Recovery window ends: {new Date(row.restore_until).toLocaleDateString()}</p>}
           <div className="flex flex-wrap gap-3 mt-3"><button className="btn-secondary" disabled={busy || row.can_export === false} onClick={() => act(row, 'export')}>Export Private Draft</button>{privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role) && <Link className="underline py-2" to={privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role)}
-            state={row.adapter === 'paperwork_renewal' && row.state === 'active' && row.subject_id === barn
-              ? { paperworkDraft: { id: row.draft_id, actor: user?.id, barn } } : undefined}>Open Editor</Link>}</div>
+            state={privateDraftLinkState(row, user?.id, barn)}>Open Editor</Link>}</div>
           {row.state === 'active' && typeof row.revision === 'number' && <div className="mt-3">
             {discarding === row.draft_id
               ? <div role="group" aria-labelledby={`discard-question-${row.draft_id}`}>

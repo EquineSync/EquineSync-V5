@@ -59,14 +59,14 @@ export function AgeRow({ item, onSaved }) {
   ].filter(Boolean).map(text => ` · ${text}`).join("");
   return (
     <form onSubmit={save} className="flex flex-wrap items-center gap-2" data-testid={`missing-age-row-${item.target_id}`}>
-      <span className="flex-1 min-w-[160px] text-equine-ivory">
+      <span className="flex-1 min-w-[160px] text-equine-ink">
         <label htmlFor={id}>{item.name}</label>
         {note && <span id={`${id}-note`}>{note}</span>}
       </span>
       <input id={id} type="date" value={birthdate} onChange={(e) => setBirthdate(e.target.value)} required
         aria-label={`${item.name}'s date of birth`} aria-describedby={note ? `${id}-note` : undefined}
         data-testid={`missing-age-input-${item.target_id}`}
-        className="bg-equine-soft border border-equine-graphite/60 rounded-xl px-3 py-2 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
+        className="bg-equine-soft border border-equine-graphite/60 rounded-xl px-3 py-2 text-equine-ink focus:outline-none focus:border-equine-lilac" />
       <button type="submit" disabled={Boolean(busy) || !birthdate} className="btn-primary disabled:opacity-60" data-testid={`missing-age-save-${item.target_id}`}>
         {busy === "save" ? "Saving…" : "Save"}
       </button>

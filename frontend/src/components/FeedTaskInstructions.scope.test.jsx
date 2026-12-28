@@ -40,9 +40,27 @@ test('refresh hides old current instructions while pending and keeps them hidden
  api.get.mockRejectedValueOnce(new Error('denied'));fireEvent.click(screen.getByRole('button',{name:'Refresh feed instructions'}));await screen.findByRole('alert');
  expect(screen.queryByText('Newly verified current')).not.toBeInTheDocument();
 });
-test('finite zero, missing unit and malformed values retain truthful planned display without invented defaults',()=>{
- expect(scheduledFeedLines({hay_lbs:0,grain_lbs:null,supplements:['Salt',{private:'DO NOT SHOW'}],instructions:'Literal'})).toEqual(['Hay: 0 lb','Salt','Some supplement details are unavailable','Literal']);
+test('a zero or blank amount with no feed named lists no feed; missing unit and malformed values retain truthful planned display without invented defaults',()=>{
+ // FF-05-R002-A: setup stored a blank amount as 0, so a 0 is not "0 lb" of a feed nobody named.
+ expect(scheduledFeedLines({hay_lbs:0,grain_lbs:null,supplements:['Salt',{private:'DO NOT SHOW'}],instructions:'Literal'})).toEqual(['Salt','Some supplement details are unavailable','Literal']);
  expect(scheduledFeedLines({amount:0})).toEqual(['0 (unit not recorded)']);
  expect(scheduledFeedLines({hay_lbs:Infinity,supplements:{private:'DO NOT SHOW'}})).toEqual(['Hay: amount unavailable','Supplement details are unavailable']);
  expect(scheduledFeedLines(null)).toEqual([]);
+});
+// FF-05-R002-A, words approved 27 Dec (card Q28 A7).
+const notSet=label=>`${label} · amount not set. Ask a barn manager for the amount before feeding.`;
+test.each([undefined,null,'',0,-2])('a named hay whose amount is %p reads as not set and asks for the amount',hay_lbs=>{
+ expect(scheduledFeedLines({hay_type:'Timothy',hay_lbs})).toEqual([notSet('Hay: Timothy')]);
+});
+test('a named grain with 0 reads as not set; a set amount, an amount with no name and a malformed one read as before',()=>{
+ expect(scheduledFeedLines({grain_type:'Sweet feed',grain_lbs:0})).toEqual([notSet('Grain: Sweet feed')]);
+ expect(scheduledFeedLines({hay_type:'Timothy',hay_lbs:6,grain_type:'Sweet feed',grain_lbs:3})).toEqual(['Hay: Timothy · 6 lb','Grain: Sweet feed · 3 lb']);
+ expect(scheduledFeedLines({hay_lbs:5})).toEqual(['Hay: 5 lb']);
+ expect(scheduledFeedLines({hay_type:'Timothy',hay_lbs:'5'})).toEqual(['Hay: Timothy · amount unavailable']);
+});
+test('the feeder opening a task whose meal has no hay amount sees the ask-a-manager line',async()=>{
+ render(<FeedTaskInstructions task={{...task(),payload:{hay_type:'Timothy',hay_lbs:0,instructions:'Scheduled snapshot'}}}/>);
+ expect(screen.getByText(notSet('Hay: Timothy'))).toBeInTheDocument();
+ expect(screen.queryByText(/0 lb/)).not.toBeInTheDocument();
+ await screen.findByText('Current instruction');
 });

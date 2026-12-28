@@ -10,6 +10,7 @@ switching it off deactivates that template. The engine does the rest.
 """
 from __future__ import annotations
 
+import math
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -103,16 +104,20 @@ async def meal_dtstart(db, barn_id: Optional[str], meal: Optional[str], now: Opt
     return iso(local.astimezone(timezone.utc))
 
 
+def set_amount(value: Any) -> Optional[float]:
+    """A feed amount in pounds that is set: a finite number above 0 (FF-05-R002-A). Blank is not set, and so is a 0
+    or less, which setup stored for a blank amount before 27 Dec 2026: a feeder is never told to feed 0 lb."""
+    return value if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
+
+
 def ration_text(tpl: Dict[str, Any]) -> str:
     parts: List[str] = []
-    if tpl.get("hay_lbs"):
-        parts.append(f"{tpl['hay_lbs']:g} lb {tpl.get('hay_type') or 'hay'}".strip())
-    elif tpl.get("hay_type"):
-        parts.append(str(tpl["hay_type"]))
-    if tpl.get("grain_lbs"):
-        parts.append(f"{tpl['grain_lbs']:g} lb {tpl.get('grain_type') or 'grain'}".strip())
-    elif tpl.get("grain_type"):
-        parts.append(str(tpl["grain_type"]))
+    for kind in ("hay", "grain"):
+        amount, name = set_amount(tpl.get(f"{kind}_lbs")), tpl.get(f"{kind}_type")
+        if amount is not None:
+            parts.append(f"{amount:g} lb {name or kind}".strip())
+        elif name:
+            parts.append(f"{name}, amount not set")
     if tpl.get("supplements"):
         parts.append(str(tpl["supplements"]))
     return ", ".join(parts)

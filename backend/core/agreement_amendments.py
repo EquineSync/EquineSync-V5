@@ -14,7 +14,8 @@ agreed version 1, and each proposal is a later version, so the founder's QR-103 
 * An approval makes a new **draft** request for signature from the same template, linked by ``amends_request_id``
   and naming the original request of its chain. The decision is not the signature: staff send the draft through the
   send route and every gate it applies, and send refuses it unless it carries the text approved. Once it is signed, the
-  amendment takes effect on the later of its date and the signature (``effective_from_actual``), never earlier.
+  amendment takes effect on the later of its date and the signature (``effective_from_actual``), never earlier. With
+  signed copies being checked, it waits until the copy it rests on is verified, as a lease does.
 * An amended agreement is amended again only through its newest signed request: a proposal or decision on an older
   one is refused as stale.
 * Nothing here is read by billing, invoices or finance (pinned by tests): only signed requests are ever in force.
@@ -172,6 +173,26 @@ NO_TEXT_RECORD = "This agreement has no record of the text it was signed with, s
 CONSENT_NOT_COUNTED = ("A guardian's signature on this agreement hasn't been counted yet, so it can't be amended. "
                        "Try again once it has.")
 NO_SIGNER = "This agreement names no signer, so it can't be amended. Send a new agreement instead."
+# FF-30-R006, with signed copies being checked: an agreement whose own copy isn't verified, and a signed change whose
+# copy isn't (_unverified). Failed and mismatched are final, so only those two are staff's to end.
+COPY_BEING_CHECKED = ("This agreement's signed copy hasn't been checked yet, so it can't be amended. Try again once it "
+                      "has.")
+COPY_NOT_CHECKED = ("This agreement's signed copy could not be checked, so it can't be amended. Ask EquineSync "
+                    "support.")
+CHANGE_BEING_CHECKED = ("An approved amendment of this agreement is signed, and its signed copy is still being "
+                        "checked. Propose again once that's done.")
+CHANGE_NOT_CHECKED = ("An approved amendment of this agreement is signed, but its signed copy could not be checked. "
+                      "Void its draft to propose again, or ask EquineSync support.")
+DRAFT_BEING_CHECKED = ("This draft is signed, and its signed copy is still being checked, so it isn't voided here. Try "
+                       "again shortly.")
+# The void of a change that another one rests on (_require_none_rests_on), whether or not copies are being checked.
+FURTHER_CHANGE_OPEN = ("Another change to this one is waiting to be signed, so it isn't voided here. Void that change's "
+                       "draft first.")
+FURTHER_CHANGE_PROPOSED = ("Another change to this one is waiting for a decision, so it isn't voided here. Withdraw that "
+                           "change first.")
+# What a signer reads when they approve a change to an agreement that was voided: their screen's own words for a decision
+# that wasn't saved.
+DECISION_NOT_SAVED = "Your decision couldn't be saved. Try again."
 
 
 def by_guardians(request: Dict[str, Any]) -> bool:
@@ -210,6 +231,60 @@ def _require_amendable(request: Dict[str, Any]) -> None:
     # Its draft would not carry the term (CARRIED), so it would never start the lease or answer the boarding review.
     if request.get("boarding_term") is not None or request.get("leasee_grant_id"):
         raise HTTPException(422, TERM_REFUSED)
+
+
+async def _unverified(db, request: Dict[str, Any]) -> Optional[str]:
+    """With signed copies being checked: where the copy this signed request rests on stands while it isn't verified,
+    "checking" or "not_checked" (it failed its check or doesn't match, and is never checked again), as the lists say
+    it (signed_copy_readers). None when it is verified, or copies aren't being checked."""
+    from core import docusign_signed_copies as copies
+    from core import signed_copy_readers as readers
+    if await copies.rests_on_verified_copy(db, request):
+        return None
+    ended = await copies.copy_state(db, request) in (copies.FAILED, copies.MISMATCH)
+    return readers.NOT_CHECKED if ended else readers.CHECKING
+
+
+async def _copy_stands(db, request: Dict[str, Any]) -> Optional[str]:
+    """For a signed request: where the signed copy it rests on stands (_unverified). A minor's with no guardian's
+    signature counted yet: what the lists say of its guardians' copies together (signed_copy_readers.standing)."""
+    from core import docusign_signed_copies as copies
+    from core import signed_copy_readers as readers
+    if not by_guardians(request) or _consent(request):
+        return await _unverified(db, request)
+    if not copies.enabled():
+        return None
+    return ((await readers.standing(db, [request])).get(request["id"]) or {}).get("status")
+
+
+async def not_in_effect(db, requests: List[Dict[str, Any]]) -> Dict[str, Optional[str]]:
+    """The signed changes among ``requests`` that aren't in effect because the signed copy each rests on isn't verified
+    (FF-30-R006), for every reader that asks: {request id: where that copy stands (_copy_stands)}. One already in effect
+    stays so and isn't here. Empty while copies aren't being checked."""
+    from core import docusign_signed_copies as copies
+    out: Dict[str, Optional[str]] = {}
+    if not copies.enabled():
+        return out
+    for row in requests:
+        if not row.get("amends_request_id") or row.get("guardian_envelope_of") or row.get("local_status") != SIGNED \
+                or await copies.rests_on_verified_copy(db, row):
+            continue
+        in_effect = await db[COLLECTION].find_one(
+            {"barn_id": row["barn_id"], "subject_id": row["amends_request_id"],
+             "versions": {"$elemMatch": {"new_request_id": row["id"],
+                                         "effective_from_actual": {"$nin": [None, ""]}}}}, {"_id": 1})
+        if not in_effect:
+            out[row["id"]] = await _copy_stands(db, row)
+    return out
+
+
+async def _require_verified_copy(db, request: Dict[str, Any]) -> None:
+    """An agreement is amended only once its own signed copy is verified (FF-30-R006): until then it isn't known to be
+    what was sent."""
+    from core import signed_copy_readers as readers
+    held = await _unverified(db, request)
+    if held:
+        raise HTTPException(409, COPY_NOT_CHECKED if held == readers.NOT_CHECKED else COPY_BEING_CHECKED)
 
 
 async def signed_text_of(db, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -381,7 +456,9 @@ async def signer_can_still_open(db, request: Dict[str, Any]) -> Optional[bool]:
 async def _may_propose(db, request: Dict[str, Any], user: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     """What refuses a proposal before its text, date and the record's own state are looked at; the signed text, and
     who decides: the signer, or a minor's deciding guardians, checked now so nothing is offered that can't become a
-    draft (the lead's option A, correction 2)."""
+    draft (the lead's option A, correction 2). The signed copy comes last: one who
+    signed this agreement, or whom the guardian guard accepts for the student, never proposes its changes, however its
+    copy stands, so they are told that instead."""
     _require_amendable(request)
     signed = await _require_signed_text(db, request)
     if by_guardians(request):
@@ -395,6 +472,7 @@ async def _may_propose(db, request: Dict[str, Any], user: Dict[str, Any]) -> Tup
             raise HTTPException(409, DECIDER_PROPOSES)
         if not found["deciders"]:
             raise HTTPException(422, NO_DECIDER)
+        await _require_verified_copy(db, request)
         return signed, found["deciders"]
     try:
         can_open = await signer_can_open(db, request)
@@ -408,6 +486,7 @@ async def _may_propose(db, request: Dict[str, Any], user: Dict[str, Any]) -> Tup
         raise HTTPException(409, "You signed this agreement, so another manager proposes its changes.")
     if await _needs_guardian_today(db, request):
         raise HTTPException(422, MINOR_REFUSED)
+    await _require_verified_copy(db, request)
     return signed, [request["subject_user_id"]]
 
 
@@ -499,13 +578,29 @@ async def _text(db, barn_id: str, version_id: str) -> Optional[Dict[str, Any]]:
 
 
 async def _settle_approvals(db, request: Dict[str, Any], record: Dict[str, Any]) -> Dict[str, Any]:
-    """An approval whose draft waits to be signed is in the way of a new proposal (one signed is refused before this,
-    by _require_newest; one that ended unsigned lapses, see _settle)."""
+    """An approval whose draft waits, to be signed or for its signed copy to be verified, is in the way of a new proposal
+    (one in effect is refused after this, by _require_newest; one that ended unsigned lapses, see _settle)."""
     record, waiting = await _settle(db, request, record)
     if waiting:
+        from core import signed_copy_readers as readers
+        held = [await _held(db, request, version) for version in record.get("versions") or []]
+        if readers.NOT_CHECKED in held:
+            raise HTTPException(409, CHANGE_NOT_CHECKED)
+        if readers.CHECKING in held:
+            raise HTTPException(409, CHANGE_BEING_CHECKED)
         raise HTTPException(409, "An approved amendment of this agreement is waiting to be signed. Propose again "
                                  "once it is signed, or after it lapses unsigned.")
     return record
+
+
+async def _held(db, request: Dict[str, Any], version: Dict[str, Any]) -> Optional[str]:
+    """For an approved change that is signed but not in effect: where the signed copy it rests on stands (_copy_stands).
+    None for any other: not signed yet, in effect, or ended."""
+    if version.get("number", 1) <= 1 or version.get("status") != al.ACCEPTED or version.get("effective_from_actual"):
+        return None
+    draft = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+        {"id": version.get("new_request_id"), "barn_id": request["barn_id"], "local_status": SIGNED}, {"_id": 0})
+    return await _copy_stands(db, draft) if draft else None
 
 
 async def _settle(db, request: Dict[str, Any], record: Dict[str, Any]):
@@ -515,14 +610,18 @@ async def _settle(db, request: Dict[str, Any], record: Dict[str, Any]):
       later comparison and never needs superseding; the signed agreement stands;
     * signed: the version keeps its proposed ``effective_from`` and gains ``effective_from_actual``, the later of that
       date and the day it was signed (UTC), so an amendment never takes effect before its signature (lead, #1701
-      comment 7708779271). A signature with no recorded time counts from the day it is seen, never earlier.
+      comment 7708779271). A signature with no recorded time counts from the day it is seen, never earlier;
+    * signed, but with signed copies being checked and the copy it rests on not verified (still being checked, failed or
+      not matching): it waits as an unsigned one does, and a later read that finds the copy verified settles it, by the
+      rule a lease starts by (FF-30-R006, docusign_signed_copies.rests_on_verified_copy). One already in effect stays.
 
     A minor's signed agreement (version 1) follows the copy that counts: settle moves the consent to an earlier
     completion heard later (guardian_envelopes.settle), so the guardian and day it was first recorded with may not be the
     ones that count (CodeRabbit 4971749756 on #2095). Only who signed, when and its day are written again, with the
     hash that covers that day: every copy carried the same text, and no other version is touched.
 
-    Returns the record, and whether any approval still waits to be signed."""
+    Returns the record, and whether any approval still waits, to be signed or for its signed copy to be verified."""
+    from core import docusign_signed_copies as copies
     changes, waiting = {}, False
     signed_copy = _consent(request).get("row_id") if by_guardians(request) else None
     first = next((v for v in record.get("versions") or [] if v.get("number") == 1), None)
@@ -547,8 +646,8 @@ async def _settle(db, request: Dict[str, Any], record: Dict[str, Any]):
             continue
         draft = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
             {"id": version.get("new_request_id"), "barn_id": request["barn_id"]},
-            {"_id": 0, "local_status": 1, "provider_status_changed_at": 1, "provider_event_at": 1, "signer_roles": 1,
-             "minor_status": 1, "guardian_fanout": 1, "guardian_consent": 1}) or {}
+            {"_id": 0, "id": 1, "barn_id": 1, "local_status": 1, "provider_status_changed_at": 1, "provider_event_at": 1,
+             "signer_roles": 1, "minor_status": 1, "guardian_fanout": 1, "guardian_consent": 1, copies.FIELD: 1}) or {}
         status = draft.get("local_status")
         guardians = by_guardians(draft) if draft else False
         if status in LAPSED:
@@ -563,6 +662,10 @@ async def _settle(db, request: Dict[str, Any], record: Dict[str, Any]):
             # completion heard later (guardian_envelopes.settle), so the day read first may not be the one that counts
             # (CodeRabbit on #2095). Read again from the same copy, it changes nothing.
             if not version.get("effective_from_actual") or (guardians and version.get("counted_copy") != counted):
+                if not await copies.rests_on_verified_copy(db, draft):
+                    # Not in effect yet, it waits. In effect already, it stays as it is, dated by the copy that counted.
+                    waiting = waiting or not version.get("effective_from_actual")
+                    continue
                 # The completion's own time first: a completion with no status time leaves the earlier view's time
                 # in provider_status_changed_at (as guardian_envelopes._completion_key reads them). A minor's: when the
                 # counted copy completed, since settle writes no time on the request (the lead's point 2).
@@ -601,7 +704,13 @@ async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], numbe
     open to another proposal. A draft already sent ends through its envelope (voided, declined or expired there), and
     lapses then, unless DocuSign reported a status this app doesn't know: that envelope is voided there first.
 
-    Returns the record and how DocuSign had it, for the audit: "not_sent", "voided", "already_voided" or "missing"."""
+    With signed copies being checked (FF-30-R006), a signed change whose copy can't be verified would wait for good, so
+    it is staff's to end here too (_void_unverified); one still being checked isn't, and one in effect never is.
+
+    However it ends, never one that a further change rests on (_require_none_rests_on).
+
+    Returns the record and how DocuSign had it, for the audit: "not_sent", "voided", "already_voided", "missing" or
+    "signed_not_verified"."""
     record = await record_for(db, request)
     if not record:
         raise HTTPException(404, "No amendment of this agreement was found.")
@@ -621,7 +730,18 @@ async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], numbe
                         # so the documents list never shows "Needs attention" beside "voided"
                         "provider_attention": False},
                "$unset": {VOID_CLAIM: "", VOID_INTENT: ""}}
-    if draft and by_guardians(draft):
+    held, minors = await _held(db, request, version), bool(draft) and by_guardians(draft)
+    if held:
+        from core import signed_copy_readers as readers
+        if held != readers.NOT_CHECKED:
+            raise HTTPException(409, DRAFT_BEING_CHECKED)
+        # The copy that counted before it was judged above: never one that came to count since.
+        counted = _consent(draft).get("row_id") if minors else None
+        if minors:
+            await _require_copies_ended(db, scope, counted)
+        if not minors or _consent(draft):
+            return await _void_unverified(db, request, record, scope, voiding, counted), "signed_not_verified"
+    if minors:   # none counted: once its copies have all ended, it ends as before ("copies_ended")
         return await _void_guardian_draft(db, request, record, scope, voiding, user)
     envelope = draft.get("provider_envelope_id")
     # An unknown DocuSign status marks the row: under the webhook gate only by the flag, its status kept (sent, say).
@@ -629,6 +749,8 @@ async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], numbe
     intended = envelope and (draft.get(VOID_INTENT) or {}).get("envelope") == envelope
     if envelope and (draft.get("local_status") == ATTENTION or draft.get("provider_attention") is True or intended):
         _require_same_account(draft)
+        # A signed change reads this too once DocuSign reports such a status with the webhook gate off.
+        await _require_none_rests_on(db, scope)
         return await _void_sent_draft(db, request, record, scope, envelope, voiding, user, now)
     # Not while a send of it may have reached DocuSign: a send that may post records its attempt as uncertain in the
     # same write that claims the draft (core/docusign_envelopes.send), and that claim refuses a voided draft, so
@@ -641,6 +763,75 @@ async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], numbe
         raise HTTPException(409, "This amendment's draft has been sent for signature, or a send of it may have "
                                  "reached DocuSign, so it isn't voided here. It ends through its envelope.")
     return await _settle_after_void(db, request, record), "not_sent"
+
+
+async def _require_copies_ended(db, scope: Dict[str, Any], counted: Optional[str]) -> None:
+    """A minor's signed change is staff's to end only once every guardian's copy has ended: none is still open at
+    DocuSign, and no signature could yet come to count. One could while a signed copy is still being checked, waits for
+    the reports of who is withheld to be read, or waits for its follow-up (docusign_signed_copies: it settles which
+    copy counts). A copy that failed waits for its follow-up too: only the first in order can count, so a verified one
+    behind it doesn't until then. ``counted``, the copy judged, doesn't: only an earlier signature replaces it. With
+    none counted, _void_guardian_draft waits until they are settled. One already settled that doesn't count holds
+    nothing, or staff could never end the change."""
+    from core import docusign_signed_copies as copies
+    from core import guardian_envelopes as fanout
+    rows = await db[DOCUMENT_REQUESTS_COLLECTION].find(
+        {fanout.PARENT_FIELD: scope["id"], "barn_id": scope["barn_id"]}, {"_id": 0}).to_list(None)
+    if fanout.copies_out(rows):
+        raise HTTPException(409, COPY_OUT)
+    for row in rows:
+        if row.get("local_status") != SIGNED:
+            continue
+        copy = row.get(copies.FIELD) or {}
+        if copy.get("state") not in copies.FINAL \
+                or (counted and row["id"] != counted and not copy.get(copies.FOLLOWED_UP)) \
+                or (row.get(fanout.WITHHELD_CHECK) or {}).get("state") == "unread":
+            raise HTTPException(409, SIGNATURE_BEING_CHECKED)
+
+
+async def _further_change(db, request: Dict[str, Any]) -> Optional[str]:
+    """What staff are told while a change to this one is still open, or None: one waiting for a decision, which staff
+    withdraw, or one approved whose draft hasn't ended. Read from the approvals, which are saved before their drafts
+    (decide), so one whose draft isn't written yet counts too."""
+    versions = (await record_for(db, request) or {}).get("versions") or []
+    if any(v.get("status") == al.PROPOSED for v in versions):
+        return FURTHER_CHANGE_PROPOSED
+    drafts = [v["new_request_id"] for v in versions if v.get("status") == al.ACCEPTED and v.get("new_request_id")]
+    ended = await db[DOCUMENT_REQUESTS_COLLECTION].count_documents(
+        {"barn_id": request["barn_id"], "id": {"$in": drafts}, "local_status": {"$in": sorted(LAPSED)}})
+    return FURTHER_CHANGE_OPEN if ended < len(drafts) else None
+
+
+async def _require_none_rests_on(db, scope: Dict[str, Any]) -> None:
+    """Refuses a void that would leave a further change, signed or still open, resting on a voided one, whether or not
+    signed copies are being checked. Only a signed change has one (_require_amendable; a minor's, once a signature
+    counts), so the voids of a draft that was never signed don't ask."""
+    await _require_newest(db, scope, "change")
+    further = await _further_change(db, scope)
+    if further:
+        raise HTTPException(409, further)
+
+
+async def _void_unverified(db, request: Dict[str, Any], record: Dict[str, Any], scope: Dict[str, Any],
+                           voiding: Dict[str, Any], counted: Optional[str]) -> Dict[str, Any]:
+    """Ends a signed change whose signed copy failed its check or doesn't match, an adult's or a minor's: its approval
+    lapses and the signed agreement stands. Nothing is voided at DocuSign, where it is signed. Never one that has been
+    amended since, or that has a further change still open, proposed or approved: that one rests on it.
+
+    The write checks again that it still rests on that copy: its own, or for a minor's ``counted``, the guardian's copy
+    void_draft judged. Both states are final (docusign_signed_copies.FINAL), so a copy read as ended stays ended."""
+    from core import docusign_signed_copies as copies
+    from core import guardian_envelopes as fanout
+    requests = db[DOCUMENT_REQUESTS_COLLECTION]
+    await _require_none_rests_on(db, scope)
+    same = {f"{fanout.CONSENT_FIELD}.row_id": counted} if counted else \
+        {f"{copies.FIELD}.state": {"$in": [copies.FAILED, copies.MISMATCH]}}
+    voided = await requests.update_one(
+        {**scope, "local_status": SIGNED, **same},
+        {**voiding, "$set": {**voiding["$set"], VOID_OUTCOME: "signed_not_verified"}})
+    if voided.matched_count != 1:
+        raise HTTPException(409, "This draft changed while it was being ended. Reload it.")
+    return await _settle_after_void(db, request, record)
 
 
 # Ends as the account screens do (the lead on #2077, 7792701322): staff can't settle it here, so they know where to turn.
@@ -1328,6 +1519,12 @@ async def decide(db, *, request: Dict[str, Any], user: Dict[str, Any], number: i
             raise HTTPException(409, "This change can't be decided here any more: signing for this account now needs a "
                                      "guardian. The barn will send a fresh agreement instead.")
     await _require_newest(db, request, "decision")
+    # Approving is what amends it, so never once the agreement was voided (void_draft; any other status is decided as
+    # before), nor while its own copy isn't verified, as for a proposal: it was proposed before copies were checked, say.
+    if accept:
+        if request.get("local_status") == "voided":
+            raise HTTPException(409, DECISION_NOT_SAVED)
+        await _require_verified_copy(db, request)
     after = al.decide(seen, number, by=user["id"], accept=bool(accept), terms_hash_seen=terms_hash, today=today)
     if not accept:
         return {"record": await al.save(db, COLLECTION, record, after), "new_request_id": None}
@@ -1369,6 +1566,62 @@ async def _draft_guard(db, request: Dict[str, Any]) -> Dict[str, str]:
     kind = template.get("document_type") or request.get("document_type")
     return {"guardian_guard_scope_reference": f"document_template:{request['template_id']}:v{number}",
             "guardian_guard_policy_version": f"{kind}-v{number}"}
+
+
+async def say_held(db, request: Dict[str, Any], record: Optional[Dict[str, Any]], shown: Dict[str, Any]) -> None:
+    """For the staff read: each version says where its signed copy stands while the change waits for it (``held``)."""
+    of = {v.get("number"): v for v in (record or {}).get("versions") or []}
+    for row in shown["versions"]:
+        row["held"] = await _held(db, request, of[row["number"]])
+
+
+# What a change's signer, or a minor's guardians, read on its own card in My Documents (annotate_changes).
+CHANGE_LAPSED = "lapsed"
+
+
+async def _reads_where_it_stands(db, draft: Dict[str, Any], user: Dict[str, Any]) -> bool:
+    """Whether this person, whose My Documents lists a change's card, also reads there that it isn't in effect: the
+    person who signed it, or for a minor's a guardian whose link to the student is current. Never the minor, who signs
+    none of a minor's."""
+    from routes.document_signatures import _student_account_ids
+    me = str(user.get("id") or "")
+    if not me:
+        return False
+    if not by_guardians(draft):
+        return me == str(draft.get("subject_user_id") or "")
+    scope = {"barn_id": draft["barn_id"]}
+    student = await db.student_profiles.find_one({"id": draft.get("subject_student_profile_id"), **scope}, {"_id": 0})
+    if not student or me in _student_account_ids(student) | {str(draft.get("subject_user_id") or "")}:
+        return False
+    # A link with no barn of its own counts here: this only says where a change stands. The guardian guard, which lets a
+    # guardian sign, asks such a link for proof of its barn (minor_safety).
+    return bool(await db.guardian_links.find_one(
+        {"student_profile_id": student["id"], "guardian_user_id": me, "status": "active",
+         "barn_id": {"$in": [draft["barn_id"], None]}}, {"_id": 1}))
+
+
+async def annotate_changes(db, *, documents: List[Dict[str, Any]], requests: List[Dict[str, Any]],
+                           user: Dict[str, Any]) -> None:
+    """My Documents, with signed copies being checked (FF-30-R006): a change that was signed and isn't in effect says so
+    to its readers (_reads_where_it_stands): "checking" or "not_checked", or "lapsed" once staff ended it because its
+    copy could not be checked (``signed_change``). One in effect says nothing."""
+    from core import docusign_signed_copies as copies
+    from core import signed_copy_readers as readers
+    if not copies.enabled():
+        return
+    listed = {d.get("id") for d in documents if d.get("kind") == "document_request"}
+    drafts = {r["id"]: r for r in requests if r.get("id") in listed and r.get("amends_request_id")
+              and not r.get("guardian_envelope_of") and r.get("local_status") in (SIGNED, "voided")}
+    waiting = await not_in_effect(db, list(drafts.values()))
+    for doc in documents:
+        draft = drafts.get(doc.get("id")) if doc.get("kind") == "document_request" else None
+        if not draft:
+            continue
+        says = waiting.get(draft["id"])
+        if draft["local_status"] == "voided":
+            says = CHANGE_LAPSED if await _copy_stands(db, draft) == readers.NOT_CHECKED else None
+        if says and await _reads_where_it_stands(db, draft, user):
+            doc["signed_change"] = says
 
 
 def view(record: Optional[Dict[str, Any]]) -> Dict[str, Any]:
