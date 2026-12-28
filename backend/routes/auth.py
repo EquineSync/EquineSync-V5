@@ -1445,8 +1445,11 @@ def build_router(db) -> APIRouter:
         listed = {"devices": await lost_device.live_sessions(db, user),
                   "clearing": await lost_device.clearing_requests(db, user["id"])}
         if lost_device.details_enabled():   # FF-03-R003 (2): read from the account itself, not the token's copy
+            # A platform role's sign-in always asks for the code (P01-D (D-03 (2)), _finish_signin), so its remembered
+            # devices skip nothing and none is listed as if it did.
             account = await db.users.find_one({"id": user["id"]}, {"_id": 0, "mfa_trusted_devices": 1}) or {}
-            listed["remembered"] = lost_device.remembered_devices(account)
+            listed["remembered"] = ([] if privileged_session.holds_platform_role(user)
+                                    else lost_device.remembered_devices(account))
         return listed
 
     @router.post("/auth/devices/{session_id}/lost")

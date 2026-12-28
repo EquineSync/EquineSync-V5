@@ -97,3 +97,13 @@ def test_a_malformed_entry_is_left_out():
     user = {"mfa_trusted_devices": [{"hash": "", "expires_at": _at(5)}, {"hash": "x"}, "junk",
                                     {"hash": "ok", "expires_at": _at(5), "created_at": _at(-1)}]}
     assert [d["id"] for d in lost_device.remembered_devices(user)] == [lost_device.remembered_id("ok")]
+
+
+def test_a_platform_role_holder_lists_none_since_its_sign_in_always_asks_for_the_code(client, owner, monkeypatch):
+    """P01-D (D-03 (2)): a remembered device never stands in for the second factor on a platform-role account."""
+    _switch(monkeypatch, True)
+    owner.users.update_one({"id": "rem-owner"}, {"$set": {"platform_role": "support_admin"}})
+    from core import privileged_session
+    monkeypatch.setattr(privileged_session, "enforce", lambda user: {"ok": True})
+    monkeypatch.setattr(privileged_session, "touch_activity", lambda user, db=None: None)
+    assert _get(client)["remembered"] == []
