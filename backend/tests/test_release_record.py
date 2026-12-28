@@ -219,14 +219,20 @@ def test_an_inherited_git_dir_does_not_point_the_fixtures_at_another_repository(
     assert _git(other, "ls-files") == "kept.txt"
 
 
-def test_the_owner_s_diff_prefix_setting_does_not_hide_changed_switch_lines(repo):
-    """diff.noprefix in the repository's own config drops the a/ and b/ headers the record reads: the record
-    must still find the changed switch use, and still hold without its state and its read."""
+@pytest.mark.parametrize("settings", [
+    {"diff.noprefix": "true", "diff.mnemonicPrefix": "true"},
+    {"diff.srcPrefix": "x/", "diff.dstPrefix": "y/"},
+    {"diff.external": "true"},
+], ids=["noprefix", "src_dst_prefix", "external_diff"])
+def test_the_owner_s_diff_settings_do_not_hide_changed_switch_lines(repo, settings):
+    """Each setting, in the repository's own config so the result never depends on the machine, changes or
+    empties the diff the record reads: no prefix, other prefixes, or an external diff that prints nothing.
+    The record must still find the changed switch use, and still hold without its state and its read."""
     later = _commit(repo["path"], {
         "backend/core/elsewhere.py": 'from core import demo_features\nON = demo_features.enabled("kept")\n',
     }, "use an existing switch somewhere new")
-    _git(repo["path"], "config", "diff.noprefix", "true")
-    _git(repo["path"], "config", "diff.mnemonicPrefix", "true")
+    for key, value in settings.items():
+        _git(repo["path"], "config", key, value)
     facts = rr.git_facts(repo["git"], later, repo["candidate"])
     assert facts["switch_lines"] == {"backend/core/elsewhere.py": 1}
     assert facts["switch_uses_changed"] == {"DEMO_FEATURES": ["kept"]}
@@ -234,6 +240,19 @@ def test_the_owner_s_diff_prefix_setting_does_not_hide_changed_switch_lines(repo
     assert record["verdict"] == rr.HOLD
     assert "evidence.switches.DEMO_FEATURES.kept (on or off)" in _held(record)[
         "changed_capability_switches_and_authorized_state"]
+
+
+def test_a_renamed_startup_file_is_still_listed_and_still_needs_its_versions(repo):
+    """Rename detection would list a renamed file under its new name only, and the new name is not a startup
+    path. The record lists the old path too, so the migration and index binding is still asked for."""
+    body = (repo["path"] / "backend/core/lifespan.py").read_text() + "    await db.c.create_index('z')\n"
+    later = _commit(repo["path"], {"backend/core/startup_moved.py": body}, "move the startup file",
+                    remove=("backend/core/lifespan.py",))
+    facts = rr.git_facts(repo["git"], later, repo["candidate"])
+    assert "backend/core/lifespan.py" in facts["startup_effects"]["files"]
+    evidence = _evidence(later, repo["candidate"])
+    evidence.pop("migrations")
+    assert "migration_index_and_startup_effects" in _held(rr.build_record(facts, evidence))
 
 
 def test_a_lock_file_that_is_there_but_cannot_be_read_is_an_error_not_absent(repo):
@@ -533,6 +552,26 @@ def test_a_failed_rerun_leaves_no_earlier_record_at_its_paths(repo, tmp_path, ca
     assert not out.exists() and not md.exists()
     assert not list(tmp_path.glob("*.partial-*"))
     assert f"removed {out}" in capsys.readouterr().err
+
+
+def test_a_failure_between_the_two_writes_leaves_no_mixed_pair(repo, tmp_path, monkeypatch, capsys):
+    out, md, ev = tmp_path / "record.json", tmp_path / "record.md", tmp_path / "evidence.json"
+    ev.write_text(json.dumps(_evidence(repo["candidate"], repo["fallback"])))
+    args = ["--candidate", repo["candidate"], "--fallback", repo["fallback"], "--evidence", str(ev),
+            "--out", str(out), "--markdown", str(md)]
+    assert rr.main(args, git=repo["git"]) == 0                 # an earlier run's pair is in place
+    real, calls = os.replace, []
+
+    def second_fails(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real(src, dst)
+    monkeypatch.setattr(rr.os, "replace", second_fails)
+    assert rr.main(args, git=repo["git"]) == 1
+    assert len(calls) == 2                                     # the JSON was moved in, then the Markdown failed
+    assert not out.exists() and not md.exists()                # no pair from two runs is left
+    assert not list(tmp_path.glob("*.partial-*"))
 
 
 def test_the_markdown_names_the_json_record_it_was_written_with(repo, tmp_path):

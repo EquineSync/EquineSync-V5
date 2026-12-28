@@ -306,7 +306,8 @@ def git_facts(git: Git, candidate_ref: str, fallback_ref: str) -> Dict[str, Any]
     candidate = commit_identity(git, candidate_ref)
     fallback = commit_identity(git, fallback_ref)
     c, f = candidate["commit"], fallback["commit"]
-    changed = [p for p in git(["diff", "--name-only", f, c]).splitlines() if p]
+    # No rename detection: a renamed startup file is listed under its old path as well as its new one.
+    changed = [p for p in git(["diff", "--name-only", "--no-renames", f, c]).splitlines() if p]
     ancestor = _try(git, ["merge-base", "--is-ancestor", f, c]) is not None
     commits = int(git(["rev-list", "--count", f"{f}..{c}"]).strip() or 0)
     before, after = switch_tokens(git, f), switch_tokens(git, c)
@@ -317,9 +318,12 @@ def git_facts(git: Git, candidate_ref: str, fallback_ref: str) -> Dict[str, Any]
         if added or removed:
             switches[family] = {"added": added, "removed": removed}
     conf_before, conf_after = config_names(git, f), config_names(git, c)
-    # The prefixes are fixed here: _changed_lines reads a/ and b/ headers, and the owner's diff.noprefix or
-    # diff.mnemonicPrefix would otherwise empty switch_lines and switch_uses_changed without a word.
-    diff = git(["diff", "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", f, c,
+    # Fixed here, whatever the owner's git config says: _changed_lines reads a/ and b/ headers (diff.noprefix,
+    # diff.mnemonicPrefix and diff.srcPrefix would change them), an external diff or a textconv filter would
+    # print something else or nothing, and a rename would hide the old path. Any of these would empty
+    # switch_lines and switch_uses_changed without a word.
+    diff = git(["diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+                "--src-prefix=a/", "--dst-prefix=b/", f, c,
                 "--", "backend", "frontend/src",
                 ":!backend/tests", ":!*.test.js", ":!*.test.jsx"])
     used = {}
