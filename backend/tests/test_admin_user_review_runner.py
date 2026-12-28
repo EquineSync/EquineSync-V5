@@ -7,7 +7,8 @@ changes is crossing requests and resends, each of which now refuses a second wri
    leaving no role change of its own, no notice and no success audit row.
 2. A request-info's guard includes ``role_status``: one planned over a pending account is refused once a decision
    lands meanwhile, and a decision that crosses a request-info still lands over the state it read.
-3. The same identity sent again confirms the action, with no second write and no notice.
+3. The same identity sent again, after a lost answer or not, confirms the action, with no second write and no
+   notice.
 4. Both paths: the portal's editor command, whose receipt id is the action's identity, and the direct route with an
    ``Idempotency-Key``. A direct request without a key is refused with 428 before anything is written.
 5. Suspend and reactivate behave as on main (their own suite is test_admin_user_runner_g6); a suspend does not
@@ -36,6 +37,7 @@ from core import admin_action_claims as claims  # noqa: E402
 from core import admin_editor_commands, audit_policy  # noqa: E402
 from core.editor_commands import COLLECTION as RECEIPTS  # noqa: E402
 from test_admin_audit_p01e2 import _super_admin  # noqa: E402
+from test_admin_user_runner_g6 import _lose_users_write  # noqa: E402
 from test_admin_webhook_note_runner_g2 import _entered, _Hold, _install  # noqa: E402
 
 ADAPTER = "admin_user_action_editor"
@@ -237,6 +239,28 @@ def test_a_resend_under_the_same_key_confirms_with_no_second_write_or_notice(acc
     assert (claim["action"], claim["resource_type"], claim["state"]) == (ACTIONS[route], "user", claims.COMPLETED)
     assert acct.db.audit_log.count_documents({"action": ACTIONS[route] + ".intent"}) == 1
     assert _notices(acct) == notices  # the confirm sends nothing
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_resend_after_a_lost_answer_confirms_the_first_outcome_with_no_second_write_or_notice(acct, monkeypatch,
+                                                                                                route):
+    """The write lands and its answer is lost: the action is uncertain, and the same key sent again settles it."""
+    key = _key("lost")
+    with monkeypatch.context() as once:
+        state = _lose_users_write(once)
+        lost = _send(acct, route, key)
+    assert state["armed"] is False, "the write was not reached"
+    assert lost.status_code == 503, lost.text
+    detail = lost.json()["detail"]
+    assert (detail["code"], detail["idempotency_key"]) == ("admin_action_uncertain", key) and detail["action_id"]
+    landed, notices = _row(acct), _notices(acct)
+    settled = _send(acct, route, key)
+    assert settled.status_code == 200 and settled.json().get("reconciled") is True, settled.text
+    assert settled.json().get("audit_action_id") == detail["action_id"]
+    assert _row(acct) == landed  # nothing is written again, the time included
+    assert _notices(acct) == notices == 0
+    assert acct.db.audit_log.count_documents({"action": ACTIONS[route] + ".intent"}) == 1
+    assert _successes(acct, detail["action_id"]) == 1
 
 
 @pytest.mark.parametrize("route", ROUTES)
