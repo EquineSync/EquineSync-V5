@@ -1,0 +1,266 @@
+{
+  "head": "21d5ace4b2759f1497d6d28357325230cc8171dd",
+  "tests": {
+    "floor": {
+      "runner": "pytest",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "name": "test_the_lowest_os_on_each_platform_is_the_one_the_projects_build_for"
+    },
+    "api": {
+      "runner": "pytest",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "name": "test_android_is_built_against_the_api_level_the_matrix_names"
+    },
+    "build": {
+      "runner": "pytest",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "name": "test_the_app_build_in_source_is_the_one_the_matrix_names"
+    },
+    "ident": {
+      "runner": "pytest",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "name": "test_the_shell_identity_and_bundled_web_build_are_as_stated"
+    },
+    "perms": {
+      "runner": "pytest",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "name": "test_the_background_modes_and_android_permissions_are_as_stated"
+    },
+    "mods": {
+      "runner": "pytest",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "name": "test_every_native_module_is_in_the_matrix"
+    },
+    "iosonly": {
+      "runner": "pytest",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "name": "test_the_ios_only_actions_are_ios_only_in_source"
+    },
+    "osfloors": {
+      "runner": "pytest",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "name": "test_the_os_floors_inside_the_app_are_the_ones_the_matrix_names"
+    },
+    "switches": {
+      "runner": "pytest",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "name": "test_the_server_switches_named_in_the_matrix_exist"
+    },
+    "store": {
+      "runner": "pytest",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "name": "test_store_billing_is_offered_only_with_a_build_time_key"
+    },
+    "runs": {
+      "runner": "pytest",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "name": "test_the_matrix_records_no_device_run_and_says_the_runs_are_owed"
+    }
+  },
+  "jest_files": [],
+  "pytest_files": [
+    "backend/tests/test_native_capability_matrix.py"
+  ],
+  "controls": [
+    {
+      "id": "C-real",
+      "what": "control: a real fault (N2's change)",
+      "file": "frontend/android/variables.gradle",
+      "old": "minSdkVersion = 24",
+      "new": "minSdkVersion = 23",
+      "test": "floor",
+      "expect": "caught"
+    },
+    {
+      "id": "C-comment",
+      "what": "control: a sentence added to the matrix outside its rows",
+      "file": "docs/NATIVE_CAPABILITY_MATRIX.md",
+      "old": "Record the exact build, device, OS version, date, and each outcome.",
+      "new": "Record the exact build, device, OS version, date, and each outcome. Keep the record with the release.",
+      "test": "runs",
+      "expect": "passed"
+    },
+    {
+      "id": "C-unused-import",
+      "what": "control: an unused import that exists",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "old": "import json\n",
+      "new": "import json\nimport textwrap\n",
+      "test": "runs",
+      "expect": "passed"
+    },
+    {
+      "id": "C-broken-import",
+      "what": "control: a broken import in the test module",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "old": "import json\n",
+      "new": "import json\nimport no_such_module_for_this_kit\n",
+      "test": "runs",
+      "expect": "not run"
+    },
+    {
+      "id": "C-syntax",
+      "what": "control: a syntax break in the test module",
+      "file": "backend/tests/test_native_capability_matrix.py",
+      "old": "ROOT = Path(__file__).resolve().parents[2]",
+      "new": "ROOT = Path(__file__).resolve().parents[2] +",
+      "test": "runs",
+      "expect": "not run"
+    },
+    {
+      "id": "C1",
+      "what": "control: a gradle comment beside the floor",
+      "file": "frontend/android/variables.gradle",
+      "old": "minSdkVersion = 24",
+      "new": "minSdkVersion = 24 // the lowest API",
+      "test": "floor",
+      "expect": "passed"
+    }
+  ],
+  "faults": [
+    {
+      "id": "N1",
+      "what": "the matrix states a different lowest iOS",
+      "file": "docs/NATIVE_CAPABILITY_MATRIX.md",
+      "old": "| iOS 15.0 | Android 7.0 (API 24) |",
+      "new": "| iOS 16.0 | Android 7.0 (API 24) |",
+      "test": "floor"
+    },
+    {
+      "id": "N2",
+      "what": "the Android project's lowest API changes",
+      "file": "frontend/android/variables.gradle",
+      "old": "minSdkVersion = 24",
+      "new": "minSdkVersion = 23",
+      "test": "floor"
+    },
+    {
+      "id": "N3",
+      "what": "the Android target API changes",
+      "file": "frontend/android/variables.gradle",
+      "old": "targetSdkVersion = 36",
+      "new": "targetSdkVersion = 35",
+      "test": "api"
+    },
+    {
+      "id": "N4",
+      "what": "the compile API changes",
+      "file": "frontend/android/variables.gradle",
+      "old": "compileSdkVersion = 36",
+      "new": "compileSdkVersion = 35",
+      "test": "api"
+    },
+    {
+      "id": "N5",
+      "what": "the Android version code changes",
+      "file": "frontend/android/app/build.gradle",
+      "old": "versionCode 2",
+      "new": "versionCode 3",
+      "test": "build"
+    },
+    {
+      "id": "N6",
+      "what": "the matrix states a different iOS version",
+      "file": "docs/NATIVE_CAPABILITY_MATRIX.md",
+      "old": "| 1.0.2 (build 2) |",
+      "new": "| 1.0.3 (build 2) |",
+      "test": "build"
+    },
+    {
+      "id": "N7",
+      "what": "the shell bundles another folder",
+      "file": "frontend/capacitor.config.json",
+      "old": "\"webDir\": \"build\"",
+      "new": "\"webDir\": \"dist\"",
+      "test": "ident"
+    },
+    {
+      "id": "N8",
+      "what": "the shell's app id changes",
+      "file": "frontend/capacitor.config.json",
+      "old": "\"appId\": \"com.equinesync.app\"",
+      "new": "\"appId\": \"com.equinesync.beta\"",
+      "test": "ident"
+    },
+    {
+      "id": "N9",
+      "what": "the Android app asks for another permission",
+      "file": "frontend/android/app/src/main/AndroidManifest.xml",
+      "old": "<uses-permission android:name=\"android.permission.INTERNET\" />",
+      "new": "<uses-permission android:name=\"android.permission.INTERNET\" />\n    <uses-permission android:name=\"android.permission.CAMERA\" />",
+      "test": "perms"
+    },
+    {
+      "id": "N10",
+      "what": "the iOS app declares another background mode",
+      "file": "frontend/ios/App/App/Info.plist",
+      "old": "<string>remote-notification</string>",
+      "new": "<string>remote-notification</string>\n\t\t<string>fetch</string>",
+      "test": "perms"
+    },
+    {
+      "id": "N11",
+      "what": "the matrix no longer names a native module",
+      "file": "docs/NATIVE_CAPABILITY_MATRIX.md",
+      "old": "| `dictation.js` (`Voice/DictationPlugin.swift`)",
+      "new": "| the dictation module (`Voice/DictationPlugin.swift`)",
+      "test": "mods"
+    },
+    {
+      "id": "N12",
+      "what": "Gmail sign-in is offered in the Android app",
+      "file": "frontend/src/native/gmailSignIn.js",
+      "old": "nativePlatform() === \"ios\" ? \"ios\" : null",
+      "new": "nativePlatform() ? nativePlatform() : null",
+      "test": "iosonly"
+    },
+    {
+      "id": "N13",
+      "what": "dictation no longer checks for iOS",
+      "file": "frontend/src/native/dictation.js",
+      "old": "if (nativePlatform() !== \"ios\") return { available: false, reason: \"not_ios\" };",
+      "new": "if (false) return { available: false, reason: \"not_ios\" };",
+      "test": "iosonly"
+    },
+    {
+      "id": "N14",
+      "what": "the matrix states a lower dictation floor",
+      "file": "docs/NATIVE_CAPABILITY_MATRIX.md",
+      "old": "Supported on iOS 26 and later only",
+      "new": "Supported on iOS 25 and later only",
+      "test": "osfloors"
+    },
+    {
+      "id": "N15",
+      "what": "the matrix states a lower Siri floor",
+      "file": "docs/NATIVE_CAPABILITY_MATRIX.md",
+      "old": "Supported on iOS 16 and later",
+      "new": "Supported on iOS 15 and later",
+      "test": "osfloors"
+    },
+    {
+      "id": "N16",
+      "what": "the Watch switch token is renamed",
+      "file": "backend/core/ai_features.py",
+      "old": "WATCH = \"watch\"",
+      "new": "WATCH = \"apple_watch\"",
+      "test": "switches"
+    },
+    {
+      "id": "N17",
+      "what": "store billing is offered without a build-time key",
+      "file": "frontend/src/native/storeBilling.js",
+      "old": "isNativeShell() && Boolean(storeBillingKey())",
+      "new": "isNativeShell()",
+      "test": "store"
+    },
+    {
+      "id": "N18",
+      "what": "the matrix claims a device run",
+      "file": "docs/NATIVE_CAPABILITY_MATRIX.md",
+      "old": "**No device run is recorded for any row.**",
+      "new": "**A device run is recorded for each row.**",
+      "test": "runs"
+    }
+  ]
+}
