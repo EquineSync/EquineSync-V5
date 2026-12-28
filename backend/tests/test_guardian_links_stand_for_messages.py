@@ -27,6 +27,7 @@ from fastapi import HTTPException
 
 import test_provider_kyc_eligibility as harness
 from core import guardian_lists
+from core import incident_owner_notices
 from core import message_corrections as corrections
 from core import minor_communication as mc
 from core import provider_messaging as pm
@@ -416,7 +417,13 @@ def _gran_counts_for(caller: str, db, scope: Optional[str] = None) -> bool:
             return False
     if caller == "owner_side_notices":     # the owner side's notices: turnout, hay, doses, ledger, incidents
         return "gran-1" in asyncio.run(turnout_approvals.owner_side_recipients(db, "barn-1", horse))
+    if caller == "incident_notices":       # the in-app notice of an Urgent incident about the horse, as written
+        return "gran-1" in asyncio.run(incident_owner_notices.tell_reported(db, dict(URGENT_INCIDENT)))
     raise AssertionError(caller)
+
+
+URGENT_INCIDENT = {"id": "inc-1", "barn_id": "barn-1", "horse_id": "h1", "severity": "urgent",
+                   "reported_by_user_id": "admin-1"}
 
 
 # Each caller with the scope it asks of each guardian (None: no scope).
@@ -444,7 +451,7 @@ def test_a_caller_that_judges_each_guardian_itself_still_refuses_an_expired_link
 
 # ---- callers whose rule asks no scope of a guardian's link, though it must still stand
 
-ASK_NO_SCOPE = ["guardian_lists", "owner_side_notices"]
+ASK_NO_SCOPE = ["guardian_lists", "owner_side_notices", "incident_notices"]
 # Every refusal but a grant that leaves COMMUNICATION out, which asks a scope these callers don't ask.
 NOT_STANDING = sorted(set(REFUSALS) - {"no_communication_granted"})
 
@@ -458,6 +465,17 @@ def test_a_guardian_whose_link_grants_no_communication_still_reads_the_teens_lis
 @pytest.mark.parametrize("caller", ASK_NO_SCOPE)
 def test_a_guardian_whose_link_does_not_stand_loses_the_teens_lists_and_the_owner_sides_notices(caller, refusal):
     assert _gran_counts_for(caller, _world(refusal, gran_link=NO_COMMUNICATION)) is False, (caller, refusal)
+
+
+@pytest.mark.parametrize("refusal", NOT_STANDING)
+def test_with_one_guardian_refused_an_urgent_incident_still_reaches_the_co_owner_and_the_guardian_whose_link_stands(
+        refusal):
+    db = _world(refusal, gran_link=NO_COMMUNICATION)
+    db.users.rows.append({"id": "owner-2", "role": "horse_owner", "barn_id": "barn-1", "full_name": "owner-2",
+                          "account_status": "active"})
+    next(h for h in db.horses.rows if h["id"] == "h1")["owner_user_ids"] = ["teen-1", "owner-2"]
+    told = asyncio.run(incident_owner_notices.tell_reported(db, dict(URGENT_INCIDENT)))
+    assert sorted(told) == ["aunt-1", "owner-2"], refusal
 
 
 # ---- missing_ages: "no guardian linked" states a fact about the record, so it reads the guardians as recorded
