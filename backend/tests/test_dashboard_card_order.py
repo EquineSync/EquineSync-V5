@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from core import permissions
-from core.account_lifecycle import _ACCOUNT_EXPORT_FIELDS
+from core.account_lifecycle import _ACCOUNT_EXPORT_FIELDS, _account_export_row
 from core.auth import create_token
 from core.helpers import _user_safe
 from typing import get_args
@@ -227,8 +227,14 @@ def test_no_server_module_but_the_route_and_the_account_lifecycle_reads_the_orde
 def test_the_account_lifecycle_only_exports_and_deletes_the_order():
     text = (BACKEND / "core" / "account_lifecycle.py").read_text(encoding="utf-8")
     uses = [line.strip() for line in text.splitlines() if "dashboard_order" in line]
-    assert len(uses) == 2
-    assert "dashboard_order" in _ACCOUNT_EXPORT_FIELDS
+    assert len(uses) == 3   # the export's read and its checked copy, and the deletion's $unset
+    # A mapping: the scalar field list would drop it, so the export makes its own checked copy.
+    assert "dashboard_order" not in _ACCOUNT_EXPORT_FIELDS
+    stored = {"owner": ["messages", "my_horse"], "rider": "goals", 3: ["schedule"], "guardian": ["requests", 7]}
+    assert _account_export_row({"id": "u1", "dashboard_order": stored}).get("dashboard_order") == {
+        "owner": ["messages", "my_horse"]}
+    assert "dashboard_order" not in _account_export_row({"id": "u2"})
+    assert "dashboard_order" not in _account_export_row({"id": "u3", "dashboard_order": ["owner"]})
     assert re.search(r'"\$unset": \{[^}]*"dashboard_order": ""', text)
 
 
@@ -268,8 +274,12 @@ def test_every_device_gets_the_order_back_and_the_role_answer_is_unchanged(app_c
 
 def test_the_order_is_in_the_persons_own_export(app_client, isolated_app_database):
     headers = _db_person(isolated_app_database, "order_db_export")
-    app_client.put("/api/account/dashboard-order", json={"dashboard": "rider", "order": ["goals"]}, headers=headers)
-    assert app_client.get("/api/account/export", headers=headers).json()["account"]["dashboard_order"] == {"rider": ["goals"]}
+    saved = app_client.put("/api/account/dashboard-order", json={"dashboard": "rider", "order": ["goals"]},
+                           headers=headers)
+    assert saved.status_code == 200, saved.text
+    exported = app_client.get("/api/account/export", headers=headers)
+    assert exported.status_code == 200, exported.text
+    assert exported.json()["account"].get("dashboard_order") == {"rider": ["goals"]}
 
 
 def test_deleting_the_account_removes_the_order(app_client, isolated_app_database):

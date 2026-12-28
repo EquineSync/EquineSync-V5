@@ -380,7 +380,7 @@ _ACCOUNT_EXPORT_FIELDS = (
     "profile_type", "enrollment_path", "limited_trial_expires_at", "membership_tier",
     "subscription_plan_code", "subscription_customer_type", "subscription_status",
     "subscription_updated_at", "subscription_cancelled_at",
-    "trial_expires_at", "trial_used", "signup_source", "app_look", "dashboard_order",
+    "trial_expires_at", "trial_used", "signup_source", "app_look",
 )
 
 # Fixed signup fields and explicit legacy aliases: core/signup_requirements.py,
@@ -441,6 +441,14 @@ def _export_account_fields(
 def _account_export_row(user: Dict[str, Any]) -> Dict[str, Any]:
     """Allowlisted self-profile, independent of auth response redaction rules."""
     row = _export_account_fields(user, _ACCOUNT_EXPORT_FIELDS)
+    # FF-01-R006 clause 4: the person's own card order is a mapping, which the scalar copy above drops. Export a
+    # checked copy: each string key whose value is a list of strings. Anything else stays out of the export.
+    order = user.get("dashboard_order")
+    if isinstance(order, dict):
+        row["dashboard_order"] = {
+            kind: list(cards) for kind, cards in order.items()
+            if isinstance(kind, str) and isinstance(cards, list) and all(isinstance(card, str) for card in cards)
+        }
     for key, fields, list_fields in (
         ("profile", _ACCOUNT_PROFILE_EXPORT_FIELDS, _ACCOUNT_PROFILE_EXPORT_LIST_FIELDS),
         ("signup_consent", _ACCOUNT_CONSENT_EXPORT_FIELDS, ()),
