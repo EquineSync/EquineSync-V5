@@ -27,6 +27,10 @@ const RESOLVER_ROLES = new Set(["admin", "barn_owner", "barn_manager"]);  // bar
 const pick = listWhere((c) => isText(c.kind) && isText(c.item_label) && isTextList(c.differences) && isText(c.queued_at));
 const EDITED_SINCE_HOLD = "This check was edited after this change was held, so it cannot be applied. Choose Keep Existing.";
 
+// D14 (Q54): "Held change made {time} by {name}." or, without a name, "Held change made {time}."; nothing without a time.
+const heldLine = (d) => (!d.held_at ? ""
+  : `Held change made ${fmtDateTime(d.held_at)}${d.held_by_name ? ` by ${d.held_by_name}.` : "."}`);
+
 // A held or recorded value as words: a section of a check reads as its parts.
 const shown = (value) => {
   if (value === null || value === undefined || value === "") return "Not set";
@@ -155,8 +159,7 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for Re
                   </tbody>
                 </table>
                 <p className="text-sm text-equine-inkMuted mt-1">
-                  {compared[c.id].data.held_at ? `Held change made ${fmtDateTime(compared[c.id].data.held_at)}` : "Held change"}
-                  {compared[c.id].data.held_by_name ? ` by ${compared[c.id].data.held_by_name}.` : "."}
+                  {heldLine(compared[c.id].data)}
                   {compared[c.id].data.record_at ? ` On record since ${fmtDateTime(compared[c.id].data.record_at)}.` : ""}
                 </p>
                 {compared[c.id].data.edited_since_hold && (

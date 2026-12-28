@@ -516,6 +516,22 @@ test("Compare Values shows the check beside the held change, with when and by wh
   expect(api.get).toHaveBeenCalledTimes(2);   // closing reads nothing
 });
 
+test.each([
+  ["no name", { held_by_name: null }, "Held change made 2026-12-27T07:00:00Z. On record since 2026-12-27T08:00:00Z."],
+  ["no time", { held_at: null }, "On record since 2026-12-27T08:00:00Z."],
+])("the comparison's source line with %s says only what it knows", async (_, missing, line) => {
+  useAuth.mockReturnValue({ user: { role: "groom" } });
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } })
+    .mockResolvedValueOnce({ data: { ...comparison, ...missing } });
+  render(<SyncConflictsCard />);
+  const row = await screen.findByTestId("sync-conflict-sc_2");
+  fireEvent.click(within(row).getByRole("button", { name: "Compare Values" }));
+  const values = await within(row).findByTestId("sync-conflict-values-sc_2");
+  expect(within(values).getByText(/On record since/).textContent.trim()).toBe(line);
+  expect(values).not.toHaveTextContent("Pat Groom");
+  if ("held_at" in missing) expect(values).not.toHaveTextContent("Held change made");   // no time: no held sentence at all
+});
+
 test("a decision on a held change names the version its comparison showed", async () => {
   useAuth.mockReturnValue({ user: { role: "barn_manager" } });
   api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } })
