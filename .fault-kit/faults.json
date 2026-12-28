@@ -1,0 +1,403 @@
+{
+ "head": "84f3c5a5e66b83101e154b08137b9a2113946a0e",
+ "tests": {
+  "role_keeps_own": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_each_role_keeps_its_own_order_and_nobody_elses_changes[horse_owner]"
+  },
+  "reset": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_an_empty_order_puts_that_dashboard_back_to_its_starting_order"
+  },
+  "refused_facility": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_anything_else_is_refused_and_nothing_is_stored[body0]"
+  },
+  "refused_repeat": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_anything_else_is_refused_and_nothing_is_stored[body3]"
+  },
+  "caps": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_a_saved_order_changes_no_capability_of_any_role[horse_owner]"
+  },
+  "readers": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_no_server_module_but_the_route_and_the_account_lifecycle_reads_the_order"
+  },
+  "lifecycle": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_the_account_lifecycle_only_exports_and_deletes_the_order"
+  },
+  "answer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_the_account_answer_carries_the_order_back"
+  },
+  "db_me": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_every_device_gets_the_order_back_and_the_role_answer_is_unchanged[horse_owner]"
+  },
+  "unit_unknown": {
+   "runner": "jest",
+   "file": "src/lib/cardOrder.test.js",
+   "name": "a saved order naming [\"admin_tools\",\"billing\",\"c\"] shows exactly the dashboard's own cards, each once"
+  },
+  "unit_repeat": {
+   "runner": "jest",
+   "file": "src/lib/cardOrder.test.js",
+   "name": "a saved order naming [\"c\",\"c\",\"a\",\"a\"] shows exactly the dashboard's own cards, each once"
+  },
+  "unit_rest": {
+   "runner": "jest",
+   "file": "src/lib/cardOrder.test.js",
+   "name": "the saved order comes first, and cards it doesn't name follow in their starting place"
+  },
+  "screen_move": {
+   "runner": "jest",
+   "file": "src/features/dashboards/PersonalDashboard.order.test.jsx",
+   "name": "Arrange Cards shows each card's moves; a move is saved to the account and shown at once"
+  },
+  "screen_top": {
+   "runner": "jest",
+   "file": "src/features/dashboards/PersonalDashboard.order.test.jsx",
+   "name": "a card moved to the top hands the focus to its other button"
+  },
+  "screen_failed": {
+   "runner": "jest",
+   "file": "src/features/dashboards/PersonalDashboard.order.test.jsx",
+   "name": "a failed save puts the cards back and says so"
+  },
+  "screen_reset": {
+   "runner": "jest",
+   "file": "src/features/dashboards/PersonalDashboard.order.test.jsx",
+   "name": "Reset Order shows only for a saved order, saves an empty one, and puts the cards back to the start"
+  },
+  "screen_done": {
+   "runner": "jest",
+   "file": "src/features/dashboards/PersonalDashboard.order.test.jsx",
+   "name": "Done puts the moves away; the order stays"
+  },
+  "screen_person": {
+   "runner": "jest",
+   "file": "src/features/dashboards/PersonalDashboard.order.test.jsx",
+   "name": "another person signing in on the same device sees their own order, not the last person's"
+  },
+  "refused_other_kind": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_anything_else_is_refused_and_nothing_is_stored[body11]"
+  },
+  "refused_words": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_a_card_that_is_not_that_dashboards_is_refused_in_words"
+  },
+  "table": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_the_servers_cards_are_the_cards_each_dashboard_draws_in_their_starting_order"
+  },
+  "full_order": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_every_card_of_a_dashboard_may_be_put_in_any_order[owner]"
+  },
+  "extra_field": {
+   "runner": "pytest",
+   "file": "backend/tests/test_dashboard_card_order.py",
+   "name": "test_only_the_order_is_stored_and_a_field_an_old_server_does_not_know_is_ignored"
+  },
+  "another_device": {
+   "runner": "jest",
+   "file": "src/features/dashboards/PersonalDashboard.order.test.jsx",
+   "name": "an order saved later on another device shows here once the account is read again"
+  },
+  "no_answer": {
+   "runner": "jest",
+   "file": "src/features/dashboards/PersonalDashboard.order.test.jsx",
+   "name": "when the account can't be read again after a save, the order just saved stays on screen"
+  }
+ },
+ "pytest_files": [
+  "backend/tests/test_dashboard_card_order.py"
+ ],
+ "jest_files": [
+  "src/features/dashboards/PersonalDashboard.order.test.jsx",
+  "src/lib/cardOrder.test.js"
+ ],
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (J04's)",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "      await api.put(\"/account/dashboard-order\", { dashboard, order: next });\n",
+   "new": "      await Promise.resolve({ dashboard, order: next });\n",
+   "test": "screen_move",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "import { api } from \"./api\";\n",
+   "new": "import { api } from \"./api\";\n// a kit control: a comment and nothing else\n",
+   "test": "screen_move",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-an-import-that-exists",
+   "what": "control: an import that exists",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "import { api } from \"./api\";\n",
+   "new": "import { api } from \"./api\";\nimport { DEFAULT_LOOK as KitControlLook } from \"./looks\";\n",
+   "test": "screen_move",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-a-broken-import",
+   "what": "control: an import that does not exist",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "import { api } from \"./api\";\n",
+   "new": "import { api } from \"./api\";\nimport KitMissing from \"./noSuchKitModule\";\n",
+   "test": "screen_move",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-a-syntax-break",
+   "what": "control: a syntax break in the server file",
+   "file": "backend/routes/account.py",
+   "old": "DASHBOARD_ORDER_KINDS = tuple(DASHBOARD_CARDS)\n",
+   "new": "DASHBOARD_ORDER_KINDS = tuple(DASHBOARD_CARDS)\nkit_broken = (\n",
+   "test": "readers",
+   "expect": "not run"
+  },
+  {
+   "id": "C6-a-server-comment",
+   "what": "control: a comment in the server route, on a database test",
+   "file": "backend/routes/account.py",
+   "old": "        field = f\"dashboard_order.{body.dashboard}\"\n",
+   "new": "        # a kit control: a comment and nothing else\n        field = f\"dashboard_order.{body.dashboard}\"\n",
+   "test": "db_me",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "B01-whole-map-written",
+   "what": "a save replaces every dashboard's order with this one",
+   "file": "backend/routes/account.py",
+   "old": "        update = {\"$set\": {field: body.order}} if body.order else {\"$unset\": {field: \"\"}}\n",
+   "new": "        update = {\"$set\": {\"dashboard_order\": {body.dashboard: body.order}}} if body.order else {\"$unset\": {field: \"\"}}\n",
+   "test": "role_keeps_own"
+  },
+  {
+   "id": "B02-empty-order-kept",
+   "what": "an empty order is stored instead of removed",
+   "file": "backend/routes/account.py",
+   "old": "        update = {\"$set\": {field: body.order}} if body.order else {\"$unset\": {field: \"\"}}\n",
+   "new": "        update = {\"$set\": {field: body.order}}\n",
+   "test": "reset"
+  },
+  {
+   "id": "B03-any-dashboard",
+   "what": "any dashboard name is accepted, with any cards",
+   "file": "backend/routes/account.py",
+   "old": "    dashboard: Literal[\"owner\", \"guardian\", \"rider\"]   # DASHBOARD_CARDS's keys (the tests hold them together)\n    order: List[DashboardCardKey] = Field(max_length=max(len(cards) for cards in DASHBOARD_CARDS.values()))\n\n    @field_validator(\"order\")\n    @classmethod\n    def _each_card_once(cls, value: List[str]) -> List[str]:\n        if len(set(value)) != len(value):\n            raise ValueError(\"Name each card once.\")\n        return value\n\n    @model_validator(mode=\"after\")\n    def _only_this_dashboards_cards(self):\n        if not set(self.order) <= set(DASHBOARD_CARDS[self.dashboard]):\n",
+   "new": "    dashboard: str\n    order: List[DashboardCardKey] = Field(max_length=max(len(cards) for cards in DASHBOARD_CARDS.values()))\n\n    @field_validator(\"order\")\n    @classmethod\n    def _each_card_once(cls, value: List[str]) -> List[str]:\n        if len(set(value)) != len(value):\n            raise ValueError(\"Name each card once.\")\n        return value\n\n    @model_validator(mode=\"after\")\n    def _only_this_dashboards_cards(self):\n        if not set(self.order) <= set(DASHBOARD_CARDS.get(self.dashboard, self.order)):\n",
+   "test": "refused_facility"
+  },
+  {
+   "id": "B04-repeat-accepted",
+   "what": "a card named twice is accepted",
+   "file": "backend/routes/account.py",
+   "old": "        if len(set(value)) != len(value):\n",
+   "new": "        if False:\n",
+   "test": "refused_repeat"
+  },
+  {
+   "id": "B05-other-dashboards-cards",
+   "what": "a card of another dashboard is accepted",
+   "file": "backend/routes/account.py",
+   "old": "        if not set(self.order) <= set(DASHBOARD_CARDS[self.dashboard]):\n",
+   "new": "        if not set(self.order) <= {card for cards in DASHBOARD_CARDS.values() for card in cards}:\n",
+   "test": "refused_other_kind"
+  },
+  {
+   "id": "B06-save-writes-a-role",
+   "what": "a save also writes a role",
+   "file": "backend/routes/account.py",
+   "old": "        update = {\"$set\": {field: body.order}} if body.order else {\"$unset\": {field: \"\"}}\n",
+   "new": "        update = {\"$set\": {field: body.order, \"role\": \"admin\"}} if body.order else {\"$unset\": {field: \"\"}}\n",
+   "test": "caps"
+  },
+  {
+   "id": "B07-permissions-read-the-order",
+   "what": "a capability check reads the order",
+   "file": "backend/core/permissions.py",
+   "old": "def can(user: Dict[str, Any], capability: str) -> bool:\n    return has_capability(user, capability)\n",
+   "new": "def can(user: Dict[str, Any], capability: str) -> bool:\n    if \"admin\" in (user.get(\"dashboard_order\") or {}).get(\"owner\", []):\n        return True\n    return has_capability(user, capability)\n",
+   "test": "readers"
+  },
+  {
+   "id": "B08-not-exported",
+   "what": "the order is left out of the person's export",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "\"signup_source\", \"app_look\", \"dashboard_order\",\n",
+   "new": "\"signup_source\", \"app_look\",\n",
+   "test": "lifecycle"
+  },
+  {
+   "id": "B09-kept-after-deletion",
+   "what": "a deleted account keeps its order",
+   "file": "backend/core/account_lifecycle.py",
+   "old": "            \"$unset\": {\"app_look\": \"\", \"dashboard_order\": \"\", \"provider_brought_in\": \"\",",
+   "new": "            \"$unset\": {\"app_look\": \"\", \"provider_brought_in\": \"\",",
+   "test": "lifecycle"
+  },
+  {
+   "id": "B10-account-answer-hides-it",
+   "what": "/auth/me leaves the order out",
+   "file": "backend/core/helpers.py",
+   "old": "    \"mfa_secret\",\n",
+   "new": "    \"mfa_secret\",\n    \"dashboard_order\",\n",
+   "test": "answer"
+  },
+  {
+   "id": "B11-no-card-table",
+   "what": "any card key is accepted",
+   "file": "backend/routes/account.py",
+   "old": "        if not set(self.order) <= set(DASHBOARD_CARDS[self.dashboard]):\n",
+   "new": "        if False:\n",
+   "test": "refused_words"
+  },
+  {
+   "id": "B12-table-drifts",
+   "what": "the server's owner cards drift from the screen's",
+   "file": "backend/routes/account.py",
+   "old": "    \"owner\": (\"my_horse\", \"daily_care\", \"requests\", \"documents\", \"messages\"),\n",
+   "new": "    \"owner\": (\"my_horse\", \"daily_care\", \"requests\", \"documents\"),\n",
+   "test": "table"
+  },
+  {
+   "id": "B13-full-order-refused",
+   "what": "a full order of a dashboard's cards is refused",
+   "file": "backend/routes/account.py",
+   "old": "Field(max_length=max(len(cards) for cards in DASHBOARD_CARDS.values()))",
+   "new": "Field(max_length=4)",
+   "test": "full_order"
+  },
+  {
+   "id": "B14-later-field-refused",
+   "what": "a field a later app adds is refused, so a new app breaks on this server",
+   "file": "backend/routes/account.py",
+   "old": "class DashboardOrderBody(BaseModel):\n",
+   "new": "class DashboardOrderBody(BaseModel):\n    model_config = {\"extra\": \"forbid\"}\n",
+   "test": "extra_field"
+  },
+  {
+   "id": "J01-unknown-key-adds-a-card",
+   "what": "a saved key the dashboard doesn't render is kept",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "    if (byKey.has(key) && !named.includes(key)) named.push(key);\n",
+   "new": "    if (!named.includes(key)) named.push(key);\n",
+   "test": "unit_unknown"
+  },
+  {
+   "id": "J02-repeat-shows-twice",
+   "what": "a card named twice shows twice",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "    if (byKey.has(key) && !named.includes(key)) named.push(key);\n",
+   "new": "    if (byKey.has(key)) named.push(key);\n",
+   "test": "unit_repeat"
+  },
+  {
+   "id": "J03-unnamed-cards-dropped",
+   "what": "cards the saved order doesn't name are dropped",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "  return [...named.map((key) => byKey.get(key)), ...cards.filter((card) => !named.includes(card.key))];\n",
+   "new": "  return named.length ? named.map((key) => byKey.get(key)) : cards;\n",
+   "test": "unit_rest"
+  },
+  {
+   "id": "J04-move-not-saved",
+   "what": "a move is shown but not saved",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "      await api.put(\"/account/dashboard-order\", { dashboard, order: next });\n",
+   "new": "      await Promise.resolve({ dashboard, order: next });\n",
+   "test": "screen_move"
+  },
+  {
+   "id": "J05-failed-save-stays",
+   "what": "a failed save leaves the moved order on screen",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "      if (live.current) { setShown(before); setFailed(true); }\n",
+   "new": "      if (live.current) { setFailed(true); }\n",
+   "test": "screen_failed"
+  },
+  {
+   "id": "J06-last-persons-order",
+   "what": "the last person's order shows to the next one",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "  useEffect(() => { setShown(null); }, [user?.id]);   // another person signing in on this device never sees this order\n",
+   "new": "",
+   "test": "screen_person"
+  },
+  {
+   "id": "J07-focus-not-moved",
+   "what": "a card moved to the top leaves the focus on a disabled button",
+   "file": "frontend/src/features/dashboards/PersonalDashboard.jsx",
+   "old": "    (same && !same.disabled ? same : other)?.focus();\n",
+   "new": "    same?.focus();\n",
+   "test": "screen_top"
+  },
+  {
+   "id": "J08-reset-always-shown",
+   "what": "Reset Order shows with no saved order",
+   "file": "frontend/src/features/dashboards/PersonalDashboard.jsx",
+   "old": "              {order.arranged && (\n",
+   "new": "              {true && (\n",
+   "test": "screen_reset"
+  },
+  {
+   "id": "J09-owner-order-everywhere",
+   "what": "every home reads the owner's order",
+   "file": "frontend/src/features/dashboards/PersonalDashboard.jsx",
+   "old": "  const order = useCardOrder(kind, config.cards",
+   "new": "  const order = useCardOrder(\"owner\", config.cards",
+   "test": "screen_done"
+  },
+  {
+   "id": "J10-moves-name-no-card",
+   "what": "a screen reader hears Move Up and Move Down with no card named",
+   "file": "frontend/src/features/dashboards/PersonalDashboard.jsx",
+   "old": "aria-label={`Move ${title} Up`}",
+   "new": "aria-label=\"Move Up\"",
+   "test": "screen_move"
+  },
+  {
+   "id": "J11-screen-keeps-its-copy",
+   "what": "after a save the screen keeps its own copy of the order, so an order saved later on another device never shows",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "      if (fresh && live.current) setShown(null);\n",
+   "new": "",
+   "test": "another_device"
+  },
+  {
+   "id": "J12-no-answer-drops-the-order",
+   "what": "after a save the screen drops the order just saved even when the account was not read again",
+   "file": "frontend/src/lib/cardOrder.js",
+   "old": "      if (fresh && live.current) setShown(null);\n",
+   "new": "      if (live.current) setShown(null);\n",
+   "test": "no_answer"
+  }
+ ]
+}
