@@ -82,7 +82,8 @@ One artifact per walk, `walk-row-<row>.<PERSON>`, with:
 - `result.json`: the row, its person, each step (id, title, route, pass or
   fail, screenshot name and sha256), the failure kind and a summary if any
   (a `WalkFailure`'s message, or the failed check or call in fixed words,
-  never the error's own text), the commit the
+  never the error's own text; a stopped write or a failed read is named by
+  its method and its route, ids masked), the commit the
   workflow ran from, and the commits staging's API and site were on before
   and after the walk (`staging.changed_during_walk` says when staging
   redeployed mid-walk).
@@ -158,11 +159,15 @@ WALK_EVIDENCE_KEY="$(<command that prints the stored key>)" node walks/open-evid
    sealed notes. A row with no data to check fails with a `data` failure
    that says what is missing; the guard tests require one unless the row is
    in their `NEEDS_NO_DATA`. A step reports the root cause first: a write the
-   guard stopped (`write-stopped`), then a read of the API that failed in
-   that step (an error status or no answer; a read the page cancelled
-   does not count) or still waiting after 5 seconds, which turns a `data` failure into `read-failed` naming
-   the read, since an empty list after a failed read may not mean missing
-   data.
+   guard stopped (`write-stopped`), then a read of the staging API that
+   failed in that step or is still waiting after 5 seconds, which turns a
+   `data` failure into `read-failed` naming the read, since an empty list
+   after a failed read may not mean missing data. A read fails with a server
+   error (5xx), 408, 429 or no answer; another 4xx is an answer the app may
+   expect (the menu asks whether a feature is there and is told 403 or 404),
+   and a read the page cancelled does not count. A read counts in the step it
+   failed in, so a walk whose list is read in an earlier step checks the
+   list's own error state, as FF-01-R003 C2 does with its alert.
 4. A card that can fail to read shows a failed form ("Unavailable", a
    "Checked" time with an alert). Wait for the card's answer, then refuse the
    failed form: a read that failed must never pass.

@@ -30,7 +30,8 @@ class WalkFailure extends Error {
 }
 
 // The public line for a failure. A WalkFailure's message is text written in
-// a spec or here. Any other error is named in fixed words only (the check or
+// a spec or here; the guard's own (a write stopped, a read failed) also names
+// each request by its method and its route, with ids masked. Any other error is named in fixed words only (the check or
 // the call that failed, or the kind of error), never by its text: Playwright
 // puts an expect message, and some of its own errors put a value, on the
 // first line. The sealed notes keep the whole text.

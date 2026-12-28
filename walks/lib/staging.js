@@ -135,18 +135,21 @@ async function guardContext(context, report, policy = POLICY) {
     if (!policy.hosts.includes(url.hostname) || READ_METHODS.has(method)) return;
     if (!matches(policy.letThrough, method, url) && !matches(policy.stopQuietly, method, url)) report.write(method, request.url());
   });
-  // A read of the staging API that answered an error or nothing. It fails
-  // nothing by itself, since a walk may meet a refusal or go offline on
-  // purpose, but it keeps a step from calling an empty list missing data. A
-  // read the page cancelled (by leaving the page, or aborting it) is no
-  // failure.
+  // A read of the staging API that failed: a server error (5xx), a timeout
+  // (408), a refusal for load (429), or no answer. An answer from 400 to 499
+  // otherwise is one the app may expect (the menu asks whether a feature is
+  // there and is told 403 or 404), and a read the page cancelled (by leaving
+  // the page, or aborting it) is no failure. It fails nothing by itself, since
+  // a walk may go offline on purpose, but it keeps a step from calling an
+  // empty list missing data.
   const readFailed = (request, status) => {
     let url = null;
     try { url = new URL(request.url()); } catch (_) { return; }
     const method = request.method().toUpperCase();
     if (url.hostname === policy.apiHost && READ_METHODS.has(method)) report.readFailed(method, request.url(), status);
   };
-  context.on('response', (response) => { if (response.status() >= 400) readFailed(response.request(), response.status()); });
+  const failedStatus = (status) => status >= 500 || status === 408 || status === 429;
+  context.on('response', (response) => { if (failedStatus(response.status())) readFailed(response.request(), response.status()); });
   context.on('requestfinished', (request) => waiting.delete(request));
   context.on('requestfailed', (request) => {
     waiting.delete(request);

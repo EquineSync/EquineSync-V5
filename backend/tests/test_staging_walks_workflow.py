@@ -139,8 +139,8 @@ RUNNER_DIGESTS = {
     "walks/lib/registry.js": "dd97e31afe917b7bfec864a27671f4bb111ea2fc2e800eebd9b04a61eb729d1a",
     "walks/lib/reporter.js": "7e0d3381dff1b1028dcf3aa6dbd5dd0b1de2cff304e5aa1d68840766e311a71e",
     "walks/lib/sealed.js": "41e63caaee6153f8b85b3275e7ec5ac1d560e00daea0ccf88fb33b6c4dd04e9b",
-    "walks/lib/staging.js": "0cc29ffa3c134aceecaf69b61058be545807668915f67344732e92feec4c6cdd",
-    "walks/lib/walk.js": "a913ce662c6cea28cb2bddc9abf4e62de33c4a1263e8566a31541754275b7ea7",
+    "walks/lib/staging.js": "5415b25f4ed1036b8657da391b134e3ddd22082581676a18d0e3bdd66b9db8ee",
+    "walks/lib/walk.js": "42d15e690e96f1ad325645b02b9d205d1e79af8fb03afb35c8fb6ba4a7ad1974",
     "walks/list-rows.js": "be424565b9f7f3db2e60cd054eaa2e71519dfdf07a623d1ac06354861b4252e3",
     "walks/open-evidence.js": "30033ee6b828a849be88ae826759b0ef912c791b0e459017f871deada509908d",
     "walks/package-lock.json": "aea7f99aae3ce7f26f99edae6508182bc9531149a2ec6e7129cded4382a034ee",
@@ -676,7 +676,9 @@ def test_specs_use_only_the_listed_names_and_members():
             literal = {"string", "template", "regex"}
             # No member by a computed name: page['request'], x?.[k], f?.().
             if (kind, value) == ("punct", "["):
-                assert before[0] == "punct" and before[1] not in {")", "]", "?."} or before[1] in SPEC_KEYWORDS, (
+                assert (before[0] == "punct" and before[1] not in {")", "]", "?."}) or (
+                    before[0] == "name" and before[1] in SPEC_KEYWORDS
+                ), (
                     f"{spec.name} reaches a member by a computed name"
                 )
             if (kind, value) == ("punct", "?."):
