@@ -33,9 +33,9 @@ With the registry on, the AI page:
 - disables Create when the draft lane is unavailable;
 - hides official-save buttons for lanes the person is not offered. For example, horse owners no longer see save buttons the server would refuse.
 
-## Reserved decisions (FF-38-R009)
+## Reserved decisions (FF-38-R008, R009)
 
-No lane may make or record any of these: diagnosis, treatment or dose change, safeguarding adjudication, identity or ownership resolution, legal act, liability decision, payment or debt decision, message send, access-control change, schedule change, or health score. Tests check that no admitted effect is on this list. They also check that the official-save API accepts exactly the two save lanes, and that no `/api/ai` path in the running app mentions chat, an assistant, scheduling, anomalies, recommendations or a health score.
+No lane may make or record any of these: diagnosis, treatment or dose change, safeguarding adjudication, identity or ownership resolution, legal act, liability decision, payment or debt decision, settlement decision, adverse action, message send, access-control change, schedule change, or health score. Tests check that no admitted effect is on this list. They also check that the official-save API accepts exactly the two save lanes, and that no `/api/ai` path in the running app mentions chat, an assistant, scheduling, anomalies, recommendations or a health score.
 
 ## Retained designs, not lanes (FF-38-R007, R008, R010, R011)
 
