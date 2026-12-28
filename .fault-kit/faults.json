@@ -1,0 +1,265 @@
+{
+ "head": "67ba86f42f334f2a5aa40b80442fa04479ec8556",
+ "tests": {
+  "rule_rider": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_age_home_role.py",
+   "name": "test_the_rule_is_judged_on_the_home_role[user0-True]"
+  },
+  "rule_standing_rider": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_age_home_role.py",
+   "name": "test_the_rule_is_judged_on_the_home_role[user2-True]"
+  },
+  "rule_standing_owner": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_age_home_role.py",
+   "name": "test_the_rule_is_judged_on_the_home_role[user3-False]"
+  },
+  "rule_dated": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_age_home_role.py",
+   "name": "test_the_rule_is_judged_on_the_home_role[user4-False]"
+  },
+  "asked": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_age_home_role.py",
+   "name": "test_a_rider_with_no_age_is_asked_for_it_where_they_own_a_horse"
+  },
+  "not_asked": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_age_home_role.py",
+   "name": "test_an_owner_with_no_age_is_not_asked_for_it_where_they_ride"
+  },
+  "records": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_age_home_role.py",
+   "name": "test_a_rider_with_no_age_records_it_where_they_own_a_horse"
+  },
+  "refused": {
+   "runner": "pytest",
+   "file": "backend/tests/test_rider_age_home_role.py",
+   "name": "test_an_owner_with_no_age_cannot_record_one_where_they_ride"
+  },
+  "j_rider": {
+   "runner": "jest",
+   "file": "src/lib/billingAccess.homeRole.test.js",
+   "name": "a rider with no age, standing where they own a horse, is a rider with no age"
+  },
+  "j_owner": {
+   "runner": "jest",
+   "file": "src/lib/billingAccess.homeRole.test.js",
+   "name": "an owner with no age, standing where they ride, is not"
+  },
+  "j_one": {
+   "runner": "jest",
+   "file": "src/lib/billingAccess.homeRole.test.js",
+   "name": "with one barn, its role is the person's own"
+  },
+  "j_age": {
+   "runner": "jest",
+   "file": "src/lib/billingAccess.homeRole.test.js",
+   "name": "an age on record settles it wherever they stand"
+  },
+  "j_menu": {
+   "runner": "jest",
+   "file": "src/lib/billingAccess.homeRole.test.js",
+   "name": "My Membership follows the same rule: a trainer who rides elsewhere keeps it there, a rider who trains does not"
+  }
+ },
+ "controls": [
+  {
+   "id": "S1-server-comment",
+   "what": "control: a comment",
+   "file": "backend/routes/adulthood.py",
+   "old": "NO_CHOICE_NEEDED = \"No choice is needed: guardian access doesn't end at 18.\"\n",
+   "new": "NO_CHOICE_NEEDED = \"No choice is needed: guardian access doesn't end at 18.\"  # a comment and nothing else\n",
+   "test": "asked",
+   "expect": "passed"
+  },
+  {
+   "id": "S2-server-syntax",
+   "what": "control: a syntax break at module level, in a module the test file imports at collection",
+   "file": "backend/routes/adulthood.py",
+   "old": "NO_CHOICE_NEEDED = \"No choice is needed: guardian access doesn't end at 18.\"\n",
+   "new": "NO_CHOICE_NEEDED = \"No choice is needed: guardian access doesn't end at 18.\"\n)\n",
+   "test": "asked",
+   "expect": "not run"
+  },
+  {
+   "id": "S3-server-real",
+   "what": "control: a real fault (no role is a rider's)",
+   "file": "backend/routes/adulthood.py",
+   "old": "    return (str(role or \"\").strip().lower() == \"rider\"\n",
+   "new": "    return (str(role or \"\").strip().lower() == \"riders\"\n",
+   "test": "asked",
+   "expect": "caught"
+  },
+  {
+   "id": "S5-server-broken-import",
+   "what": "control: an import that does not exist, in a module the test file imports at collection",
+   "file": "backend/routes/adulthood.py",
+   "old": "from core import barn_scope\n",
+   "new": "from core import barn_scope\nimport _equinesync_no_such_module\n",
+   "test": "asked",
+   "expect": "not run"
+  },
+  {
+   "id": "S6-server-real-import",
+   "what": "control: an import that exists",
+   "file": "backend/routes/adulthood.py",
+   "old": "from core import barn_scope\n",
+   "new": "from core import barn_scope\nimport string  # unused\n",
+   "test": "asked",
+   "expect": "passed"
+  },
+  {
+   "id": "S7-screen-real",
+   "what": "control: a real screen fault (no role is a rider's)",
+   "file": "frontend/src/lib/billingAccess.js",
+   "old": "  String(ownRole(user) || \"\").toLowerCase() === \"rider\" &&",
+   "new": "  String(ownRole(user) || \"\").toLowerCase() === \"riders\" &&",
+   "test": "j_rider",
+   "expect": "caught"
+  },
+  {
+   "id": "S8-screen-comment",
+   "what": "control: a screen comment",
+   "file": "frontend/src/lib/billingAccess.js",
+   "old": "// no card, and the server refuses first.",
+   "new": "// no card, and the server refuses first (unchanged).",
+   "test": "j_rider",
+   "expect": "passed"
+  },
+  {
+   "id": "S9-screen-syntax",
+   "what": "control: a syntax break at module level in billingAccess.js, which the named Jest test imports",
+   "file": "frontend/src/lib/billingAccess.js",
+   "old": "export const riderAgeUnknown = (user) =>\n",
+   "new": "export const riderAgeUnknown = (user) => )\n",
+   "test": "j_rider",
+   "expect": "not run"
+  },
+  {
+   "id": "S4-screen-unread-export",
+   "what": "control: an export no test reads (the file has no markup, so no attribute)",
+   "file": "frontend/src/lib/billingAccess.js",
+   "old": "export const riderAgeUnknown = (user) =>\n",
+   "new": "export const KIT_S4 = \"s4\";\nexport const riderAgeUnknown = (user) =>\n",
+   "test": "j_rider",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "G1-barn-role-read",
+   "what": "the rule reads the role of the barn the person stands in",
+   "file": "backend/routes/adulthood.py",
+   "old": "    role = user.get(\"home_role\") or user.get(\"role\")\n",
+   "new": "    role = user.get(\"role\")\n",
+   "test": "asked"
+  },
+  {
+   "id": "G2-barn-role-first",
+   "what": "the rule reads the barn's role before the home role",
+   "file": "backend/routes/adulthood.py",
+   "old": "    role = user.get(\"home_role\") or user.get(\"role\")\n",
+   "new": "    role = user.get(\"role\") or user.get(\"home_role\")\n",
+   "test": "not_asked"
+  },
+  {
+   "id": "G3-no-role-a-rider",
+   "what": "a person with one barn (no home role set) is never a rider",
+   "file": "backend/routes/adulthood.py",
+   "old": "    role = user.get(\"home_role\") or user.get(\"role\")\n",
+   "new": "    role = user.get(\"home_role\")\n",
+   "test": "rule_rider"
+  },
+  {
+   "id": "G4-date-ignored",
+   "what": "a date of birth on record doesn't settle it",
+   "file": "backend/routes/adulthood.py",
+   "old": "            and not user.get(\"minor_status\") and not user.get(\"birthdate\"))\n",
+   "new": "            and not user.get(\"minor_status\"))\n",
+   "test": "rule_dated"
+  },
+  {
+   "id": "G5-billing-own-copy",
+   "what": "billing judges on the barn's role",
+   "file": "backend/routes/subscriptions.py",
+   "old": "    return rider_age_missing(user)\n",
+   "new": "    return rider_age_missing({**user, \"home_role\": None})\n",
+   "test": "rule_standing_rider"
+  },
+  {
+   "id": "G6-prompt-barn-role",
+   "what": "/auth/me asks on the barn's role",
+   "file": "backend/routes/auth.py",
+   "old": "    elif rider_age_missing(user):\n",
+   "new": "    elif rider_age_missing({**user, \"home_role\": None}):\n",
+   "test": "asked"
+  },
+  {
+   "id": "G7-record-barn-role",
+   "what": "the rider can't record their date from where they own a horse",
+   "file": "backend/routes/adulthood.py",
+   "old": "else rider_age_missing(user)\n",
+   "new": "else rider_age_missing({**user, \"home_role\": None})\n",
+   "test": "records"
+  },
+  {
+   "id": "G8-record-anyone",
+   "what": "an owner records a date from where they ride",
+   "file": "backend/routes/adulthood.py",
+   "old": "else rider_age_missing(user)\n",
+   "new": "else True\n",
+   "test": "refused"
+  },
+  {
+   "id": "H1-mirror-barn-role",
+   "what": "the page reads the barn's role",
+   "file": "frontend/src/lib/billingAccess.js",
+   "old": "const ownRole = (user) => (Array.isArray(user?.barns) && user.barns.find((barn) => barn?.home)?.role) || user?.role;\n",
+   "new": "const ownRole = (user) => user?.role;\n",
+   "test": "j_rider"
+  },
+  {
+   "id": "H2-active-entry-read",
+   "what": "the page reads the active barn's entry, not the home one",
+   "file": "frontend/src/lib/billingAccess.js",
+   "old": "const ownRole = (user) => (Array.isArray(user?.barns) && user.barns.find((barn) => barn?.home)?.role) || user?.role;\n",
+   "new": "const ownRole = (user) => (Array.isArray(user?.barns) && user.barns.find((barn) => barn?.active)?.role) || user?.role;\n",
+   "test": "j_owner"
+  },
+  {
+   "id": "H3-one-barn-no-role",
+   "what": "with one barn the page reads no role",
+   "file": "frontend/src/lib/billingAccess.js",
+   "old": "const ownRole = (user) => (Array.isArray(user?.barns) && user.barns.find((barn) => barn?.home)?.role) || user?.role;\n",
+   "new": "const ownRole = (user) => (Array.isArray(user?.barns) && user.barns.find((barn) => barn?.home)?.role) || \"\";\n",
+   "test": "j_one"
+  },
+  {
+   "id": "H4-date-ignored",
+   "what": "a date of birth on record doesn't settle it on the page",
+   "file": "frontend/src/lib/billingAccess.js",
+   "old": " && !user?.minor_status && !user?.birthdate;\n",
+   "new": " && !user?.minor_status;\n",
+   "test": "j_age"
+  },
+  {
+   "id": "H5-menu-barn-role",
+   "what": "the menu judges My Membership on the barn's role",
+   "file": "frontend/src/lib/roleNavigation.js",
+   "old": "  if (riderAgeUnknown(user)) {\n",
+   "new": "  if (riderAgeUnknown({ ...user, barns: undefined })) {\n",
+   "test": "j_menu"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_rider_age_home_role.py"
+ ],
+ "jest_files": [
+  "src/lib/billingAccess.homeRole.test.js"
+ ]
+}
