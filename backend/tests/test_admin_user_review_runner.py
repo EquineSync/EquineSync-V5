@@ -144,6 +144,45 @@ def test_of_two_crossing_decisions_one_lands_and_the_other_is_refused_with_nothi
     assert _notices(acct) == 0
 
 
+@pytest.mark.parametrize("route", ["approve", "reject"])
+def test_a_decision_planned_over_a_status_that_has_since_changed_is_refused(acct, monkeypatch, route):
+    """Something outside the runner moves role_status between the plan and the write: the write's guard on the
+    status it read refuses it."""
+    async def scenario(send):
+        hold = _writes(route)
+        _install(monkeypatch, [hold])
+        task = send(route, _key("moved"))
+        await _entered(hold, task)
+        acct.db.users.update_one({"id": acct.target}, {"$set": {"role_status": "needs_information"}})
+        hold.go.set()
+        return await task
+
+    r = _overlap(acct, scenario)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "admin_action_target_changed", r.text
+    assert _row(acct)["role_status"] == "needs_information" and _notices(acct) == 0
+
+
+@pytest.mark.parametrize("first", ["approve", "reject"])
+def test_an_older_decision_is_refused_even_when_the_status_it_read_is_back(acct, monkeypatch, first):
+    """The other decision lands, then something outside the runner puts the account back to pending: the status
+    guard alone would let the older decision land, so only the shared order stops it."""
+    async def scenario(send):
+        hold = _writes(first)
+        _install(monkeypatch, [hold])
+        task = send(first, _key("old"))
+        await _entered(hold, task)
+        landed = await send(OTHER[first], _key("new"))
+        acct.db.users.update_one({"id": acct.target}, {"$set": {"role_status": "pending"}})
+        hold.go.set()
+        return await task, landed
+
+    late, landed = _overlap(acct, scenario)
+    assert landed.status_code == 200, landed.text
+    assert late.status_code == 409 and late.json()["detail"]["code"] == "admin_action_not_applied", late.text
+    assert _row(acct)["role_status"] == "pending"
+    assert _successes(acct, late.json()["detail"]["action_id"]) == 0
+
+
 @pytest.mark.parametrize("first", ["approve", "reject"])
 def test_a_decision_sent_after_the_other_landed_reads_the_new_status_as_on_main(acct, first):
     """Not crossing: the second decision reads the first one's status and changes it, as on main. Only requests
@@ -189,15 +228,15 @@ def test_a_resend_under_the_same_key_confirms_with_no_second_write_or_notice(acc
     assert first.status_code == 200, first.text
     body = first.json()
     assert body["idempotency_key"] == key and body["audit_outcome_recorded"] is True
-    landed = _row(acct)
+    landed, notices = _row(acct), _notices(acct)
     again = _send(acct, route, key)
-    assert again.status_code == 200 and again.json()["replayed"] is True, again.text
+    assert again.status_code == 200 and again.json().get("replayed") is True, again.text
     assert again.json()["audit_action_id"] == body["audit_action_id"]
     assert _row(acct) == landed  # nothing is written again, the time included
     [claim] = _claims(acct, route)
     assert (claim["action"], claim["resource_type"], claim["state"]) == (ACTIONS[route], "user", claims.COMPLETED)
     assert acct.db.audit_log.count_documents({"action": ACTIONS[route] + ".intent"}) == 1
-    assert _notices(acct) == 0
+    assert _notices(acct) == notices  # the confirm sends nothing
 
 
 @pytest.mark.parametrize("route", ROUTES)
@@ -210,6 +249,7 @@ def test_one_request_gets_the_outcome_it_got_before(acct, route):
     else:
         assert row["role_status"] == DECIDED[route] and row["review_decided_by"] == acct.uid
     assert r.json()["id"] == acct.target and r.json()["role_status"] == row["role_status"]
+    assert _notices(acct) == 0  # as on main, none of the three sends a notice
 
 
 @pytest.mark.parametrize("route", ["approve", "reject"])
@@ -266,12 +306,12 @@ def test_the_portal_command_is_one_action_under_its_receipts_id(acct, route):
 
 def test_the_three_commands_are_aliases_with_the_approved_tables_class():
     for route, action in ACTIONS.items():
-        assert admin_editor_commands.ALIAS_MAP[(ADAPTER, route)] == (action, "user")
+        assert admin_editor_commands.ALIAS_MAP.get((ADAPTER, route)) == (action, "user")
     subtype = {"approve": "access_change", "reject": "access_change", "request-info": "administrative_mutation"}
     for route in ROUTES:
         for key in (("POST", f"/api/admin/portal/users/{{user_id}}/{route}"),
                     ("POST", f"/api/editor-commands/{ADAPTER}/{route}")):
-            assert audit_policy.ACTION_CLASS[key] == subtype[route] and key in audit_policy.FAIL_CLOSED_ACTIONS, key
+            assert audit_policy.ACTION_CLASS.get(key) == subtype[route] and key in audit_policy.FAIL_CLOSED_ACTIONS, key
             assert key not in audit_policy.UNRESOLVED, key
 
 
