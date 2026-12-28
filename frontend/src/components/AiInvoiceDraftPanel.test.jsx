@@ -123,7 +123,7 @@ test("named unavailable lane discloses its reason and ordinary manual path", asy
   capability = { available: false, label: "AI Invoice Drafts", reason: "This lane is not activated.", manual_path: "/billing" };
   render(<AiInvoiceDraftPanel />); await screen.findByText("This lane is not activated.");
   expect(screen.getByRole("heading", { name: "AI Invoice Drafts" })).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Use manual Billing" })).toHaveAttribute("href", "/billing"); expect(mockRecovery).toBeNull();
+  expect(screen.getByRole("link", { name: "Use Manual Billing" })).toHaveAttribute("href", "/billing"); expect(mockRecovery).toBeNull();
 });
 test("a facility identity change unmounts private data and ignores the former response", async () => {
   const view = render(<AiInvoiceDraftPanel />); fireEvent.click(await screen.findByText("Open AI Draft Preparation"));

@@ -50,6 +50,10 @@ CAPABILITY = "messaging"
 # answer never tells the sender which.
 NO_ELIGIBLE_RECIPIENT = {"code": "NO_ELIGIBLE_RECIPIENT",
                          "message": "No one you chose can receive this message. Choose another recipient."}
+# A blocked service provider's own send (FF-28-R008, approved 27 Dec 2026): the same code, naming the barn's managers,
+# whom a block never stops. Everyone else keeps the words above.
+BLOCKED_PROVIDER = {"code": "NO_ELIGIBLE_RECIPIENT",
+                    "message": "No one you chose can receive this message. You can still write to the barn's managers."}
 RECIPIENT_ROLES = {"admin", "barn_manager"}
 # A message with no person addressed reaches every member who may read it;
 # only barn management posts one (lead, 2 Nov 2026).
@@ -676,12 +680,19 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a message that would reach someone who has blocked the
     # sender in this barn is refused with the same words as above, before this writes anything for it, so no reason
     # is stored and no audit row or notice says why. (A send command the caller recorded stays, marked rejected, as
-    # for the refusal above.)
+    # for the refusal above.) A service provider's own send is also told the barn's managers can still be written to
+    # (BLOCKED_PROVIDER): a block never stops those messages.
     from core import contact_blocks
     from core.message_notices import addressees
     from core.tenancy import resolve_barn_id
-    await contact_blocks.refuse_if_blocked(db, barn_id=barn_id or resolve_barn_id(user), sender_id=user.get("id"),
-                                           recipient_ids=addressees({**doc, "from_user_id": user.get("id")}))
+    try:
+        await contact_blocks.refuse_if_blocked(db, barn_id=barn_id or resolve_barn_id(user),
+                                               sender_id=user.get("id"),
+                                               recipient_ids=addressees({**doc, "from_user_id": user.get("id")}))
+    except HTTPException as refused:
+        if doc.get("provider_message") and refused.status_code == 422 and refused.detail == NO_ELIGIBLE_RECIPIENT:
+            raise HTTPException(status_code=422, detail=dict(BLOCKED_PROVIDER)) from None
+        raise
     if recipient_policy:
         await audit.record(
             action="minor_communication.recipients_adjusted", user=user, request=request,

@@ -175,7 +175,7 @@ export default function OwnerDigestCard() {
             {tab === "weekly" && active.payload?.upcoming_count > 0 && (
               <div className="border-t border-equine-hairline pt-2.5">
                 <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted mb-1">
-                  Looking ahead
+                  Looking Ahead
                 </div>
                 <p className="text-[15px] text-equine-ink leading-snug">
                   {active.payload.upcoming_count} upcoming care appointment{active.payload.upcoming_count === 1 ? "" : "s"} scheduled in the next 7 days.

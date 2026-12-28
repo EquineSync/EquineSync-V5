@@ -245,7 +245,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   const muted = "text-equine-inkMuted";
   const rowFrame = "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4";
   const input = "w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac";
-  const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 hover:text-equine-ink px-4 py-2 rounded disabled:opacity-50";
+  const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/30 bg-equine-inkMuted/10 hover:bg-equine-inkMuted/20 hover:text-equine-ink px-4 py-2 rounded disabled:opacity-50";
 
   const viewerRole = data.viewer_role;
   const isOwner = !!data.owner_controls;

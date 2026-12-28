@@ -128,7 +128,7 @@ async def _personal(db, user, event, entries, trips, duty, own: Set[str]) -> Dic
     from core import training_event_documents as tdocs
     from core import training_event_logistics as logistics
     te = _te()
-    mine = [e for e in entries if e["rider_id"] in own]
+    mine = await te.as_now(db, user, event["id"], [e for e in entries if e["rider_id"] in own])
     names = await te._subject_names(db, user, mine)
     horses = {e["horse_id"] for e in mine if e.get("horse_id")}
     divisions = {d["id"]: d["name"] for d in event.get("divisions") or []}
