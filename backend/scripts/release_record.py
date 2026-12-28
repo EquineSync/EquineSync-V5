@@ -421,8 +421,10 @@ def _port_ok(parts: Any) -> bool:
 
 
 def _link(value: Any) -> bool:
+    """An https link that names a host, with no credentials and a valid port. ``https://:443/x`` has a
+    netloc but no host, so it is not a link."""
     parts = _split(_text(value))
-    return (parts is not None and parts.scheme == "https" and bool(parts.netloc) and "@" not in parts.netloc
+    return (parts is not None and parts.scheme == "https" and bool(parts.hostname) and "@" not in parts.netloc
             and _port_ok(parts))
 
 
@@ -648,6 +650,10 @@ def _clear_outputs(outputs: Sequence[Path]) -> None:
                       file=sys.stderr)
             except FileNotFoundError:
                 pass
+            except OSError as exc:
+                # A path that cannot be removed (a directory, say) is named, and the others are still removed.
+                print(f"release_record: could not remove {leftover} ({exc.strerror or exc}); remove it by hand",
+                      file=sys.stderr)
 
 
 def main(argv: Optional[Sequence[str]] = None, git: Optional[Git] = None) -> int:

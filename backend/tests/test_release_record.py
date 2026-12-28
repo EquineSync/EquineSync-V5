@@ -429,6 +429,30 @@ def test_an_approval_may_name_the_candidate_by_its_twelve_character_prefix(repo)
     assert rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), evidence)["verdict"] == rr.COMPLETE
 
 
+_NO_HOST = "https://:443/x"          # a netloc (":443") but no host
+
+
+@pytest.mark.parametrize("change, held_bindings", [
+    (lambda e: e.update(review=_NO_HOST), {
+        "reviewed_delta_and_dependency_preimages": ["evidence.review (link to the reviewed delta)"],
+        "migration_index_and_startup_effects": [
+            "evidence.review (the startup and index changes listed need a reviewed delta)"]}),
+    (lambda e: e.update(tests=[_NO_HOST]), {
+        "selected_test_evidence": ["evidence.tests (at least one link)"]}),
+    (lambda e: e["approval"].update(link=_NO_HOST), {
+        "exact_action_approval": ["evidence.approval.link"]}),
+    (lambda e: e["fallback"].update(test=_NO_HOST), {
+        "tested_compatible_fallback": ["evidence.fallback.test (link to the tested fallback)"]}),
+], ids=["review", "tests", "approval", "fallback_test"])
+def test_a_link_that_names_no_host_holds_each_binding_that_needs_a_link(repo, change, held_bindings):
+    """All five uses of the link check: ``review`` holds both bindings that read it."""
+    evidence = _evidence(repo["candidate"], repo["fallback"])
+    change(evidence)
+    record = rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), evidence)
+    assert record["verdict"] == rr.HOLD
+    assert _held(record) == held_bindings
+
+
 def test_a_delta_with_no_startup_effects_needs_no_review_for_them(repo):
     later = _commit(repo["path"], {"backend/core/plain.py": "X = 2\n"}, "plain change")
     evidence = _evidence(later, repo["candidate"])
@@ -605,6 +629,36 @@ def test_a_failure_between_the_two_writes_leaves_no_mixed_pair(repo, tmp_path, m
     assert not list(tmp_path.glob("*.partial-*"))
 
 
+def test_a_path_that_cannot_be_removed_does_not_stop_the_clean_up(repo, tmp_path, capsys):
+    out, md, ev = tmp_path / "record.json", tmp_path / "record.md", tmp_path / "evidence.json"
+    ev.write_text(json.dumps(_evidence(repo["candidate"], repo["fallback"])))
+    assert rr.main(["--candidate", repo["candidate"], "--fallback", repo["fallback"], "--evidence", str(ev),
+                    "--out", str(out), "--markdown", str(md)], git=repo["git"]) == 0
+    folder = tmp_path / "a-folder"
+    folder.mkdir()                                             # --out names a folder: it cannot be unlinked
+    try:
+        code = rr.main(["--candidate", "f" * 40, "--fallback", repo["fallback"], "--evidence", str(ev),
+                        "--out", str(folder), "--markdown", str(md)], git=repo["git"])
+    except Exception as exc:                                   # a traceback, not a refusal
+        code = repr(exc)
+    assert code == 1
+    assert not md.exists()                                     # the earlier Markdown record is still removed
+    assert folder.is_dir()
+    assert f"could not remove {folder}" in capsys.readouterr().err
+
+
+def test_a_usage_error_exits_2_and_leaves_earlier_files_where_they_were(repo, tmp_path):
+    out, md, ev = tmp_path / "record.json", tmp_path / "record.md", tmp_path / "evidence.json"
+    ev.write_text(json.dumps(_evidence(repo["candidate"], repo["fallback"])))
+    assert rr.main(["--candidate", repo["candidate"], "--fallback", repo["fallback"], "--evidence", str(ev),
+                    "--out", str(out), "--markdown", str(md)], git=repo["git"]) == 0
+    before = (out.read_bytes(), md.read_bytes())
+    with pytest.raises(SystemExit) as exc:                     # no --candidate: argparse stops before any read
+        rr.main(["--fallback", repo["fallback"], "--out", str(out), "--markdown", str(md)], git=repo["git"])
+    assert exc.value.code == 2
+    assert (out.read_bytes(), md.read_bytes()) == before       # as the checklist says: left where they were
+
+
 def test_the_markdown_names_the_json_record_it_was_written_with(repo, tmp_path):
     import hashlib
     out, md, ev = tmp_path / "record.json", tmp_path / "record.md", tmp_path / "evidence.json"
@@ -644,7 +698,10 @@ def test_the_checklist_says_what_the_record_checks_and_no_more():
     assert "So the owner reads the whole diff for switch changes" in para
     assert "So the owner reads the whole diff for startup, migration and backfill effects" in para
     assert "It cannot tell whether the link is an approval, so the owner confirms that it is." in para
-    assert "A run that fails removes the files it was asked to write" in para
+    assert "A run that fails removes" not in para               # not every failed run: see the next two
+    assert "A run that fails after its arguments are read removes the files it was asked to write" in para
+    assert "a path it cannot remove is named in its error output" in para
+    assert "A usage error, such as a missing `--candidate`, exits 2 before anything is read or written" in para
 
 
 def test_nothing_runs_the_record_on_a_deploy():
