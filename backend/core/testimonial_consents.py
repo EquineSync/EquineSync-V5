@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -53,6 +54,8 @@ from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_c
 from core.minor_communication import resolve_minor_recipients
 from core.minor_safety import (AUTHORITY_SCOPE_MEDIA_RELEASE, WORKFLOW_MEDIA_RELEASE, _link_failure_reason,
                                load_guardian_minor_authority_rows)
+
+logger = logging.getLogger(__name__)
 
 FEATURE = "testimonial_consents"
 COLLECTION = "testimonial_consents"
@@ -346,15 +349,48 @@ async def sign(db, user: Dict[str, Any], consent_id: str, *, terms: Any, typed_n
     return _party_view(saved, role, user["id"])
 
 
-async def _tell(db, user_id: str, row: Dict[str, Any], summary: str) -> None:
+async def _tell(db, user_id: str, row: Dict[str, Any], summary: str, *,
+                event_type: str = "testimonial_consent.guardian_authorized",
+                title: str = "A testimonial was authorized", link: Optional[str] = "/me/testimonial-consents",
+                link_label: Optional[str] = "Review") -> None:
     now = _now()
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
     await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"],
-        "event_type": "testimonial_consent.guardian_authorized", "category": "account",
-        "title": "A testimonial was authorized", "summary": summary, "link": "/me/testimonial-consents",
-        "link_label": "Review", "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None,
+        "event_type": event_type, "category": "account",
+        "title": title, "summary": summary, "link": link,
+        "link_label": link_label, "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None,
         "created_at": now})
+
+
+# FF-43-R005 (b), the lead on #1672 (8131759562): the person who asked is told when the subject or a guardian revokes
+# or declines. A guardian is never named (each party's mark stays their own, as in _party_view): the words name the
+# child. No link yet: the staff screen for these records is the row's own later PR.
+REQUESTER_NOTICES = {
+    "revoked": ("testimonial_consent.revoked", "A testimonial consent was revoked", {
+        "subject": "{name} revoked their permission to use their testimonial. Take it down wherever it appears.",
+        "guardian": "A guardian revoked the permission to use {name}'s testimonial. Take it down wherever it appears.",
+    }),
+    "declined": ("testimonial_consent.declined", "A testimonial request was declined", {
+        "subject": "{name} declined the request to use their testimonial.",
+        "guardian": "A guardian declined the request to use {name}'s testimonial.",
+    }),
+}
+NAME_UNKNOWN = {"subject": "The person", "guardian": "the person"}   # a request whose subject had no name on file
+
+
+async def _tell_requester(db, row: Dict[str, Any], action: str, role: str, actor_id: Any) -> None:
+    """The requester's notice; best effort: the revoke or decline has already been saved and stands."""
+    requester = row.get("requested_by")
+    if not isinstance(requester, str) or not requester or requester == actor_id or role not in ("subject", "guardian"):
+        return
+    event_type, title, summaries = REQUESTER_NOTICES[action]
+    name = row.get("subject_name") or NAME_UNKNOWN[role]
+    try:
+        await _tell(db, requester, row, summaries[role].format(name=name), event_type=event_type, title=title,
+                    link=None, link_label=None)
+    except Exception:   # noqa: BLE001 - the notice never undoes the saved decision
+        logger.exception("testimonial consent %s: the requester's %s notice was not written", row.get("id"), action)
 
 
 async def decline(db, user: Dict[str, Any], consent_id: str, *, reason: Any) -> Dict[str, Any]:
@@ -363,6 +399,7 @@ async def decline(db, user: Dict[str, Any], consent_id: str, *, reason: Any) -> 
         raise HTTPException(409, "Only a consent waiting for a signature can be declined.")
     out = await _write(db, row, {"status": DECLINED, "decision": {
         "by": user["id"], "role": role, "reason": _text(reason, 1000, "reason"), "at": _now()}})
+    await _tell_requester(db, out, "declined", role, user["id"])
     return _party_view(out, role, user["id"])
 
 
@@ -377,6 +414,7 @@ async def revoke(db, user: Dict[str, Any], consent_id: str, *, reason: Any) -> D
         raise HTTPException(409, "This consent is not in force or waiting.")
     out = await _write(db, row, {"status": REVOKED,
                                  "revocation": _revocation(user, role, _text(reason, 1000, "reason"))})
+    await _tell_requester(db, out, "revoked", role, user["id"])
     return _party_view(out, role, user["id"])
 
 
