@@ -1,12 +1,14 @@
-// FF-01-R006 (R006-1b), the lead (23 Nov 2026): a widget that throws while rendering shows its own failed-read state,
-// with Try again, and the others still render; the error is never silent. Try again mounts a widget afresh, so its own
-// read starts again. Where the data is held above the widget, it stays out until a new answer arrives, so the old
-// answer is never drawn into the same throw again.
+// FF-01-R006 (R006-1b), the lead (23 Nov 2026): a widget that throws while rendering says it could not be shown
+// (G-172, 27 Dec 2026: "{What} could not be shown. Try again."), with Try again, and the others still render; the
+// error is never silent. A widget whose own read fails keeps the failed-read words, which ask the person to check
+// their connection. Try again mounts a widget afresh, so its own read starts again. Where the data is held above the
+// widget, it stays out until a new answer arrives, so the old answer is never drawn into the same throw again.
 import React, { useEffect } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
 import { api } from "../lib/api";
 import useWidgetRead, { listOf } from "../hooks/useWidgetRead";
+import ReadProblem from "./ReadProblem";
 import WidgetBoundary from "./WidgetBoundary";
 
 let mockThrows;
@@ -27,6 +29,14 @@ function Reads() {
   if (read.status !== "answered") return null;
   if (read.rows.some((row) => row.poison)) throw new Error("a row this widget cannot draw");
   return <div data-testid="rows">{read.rows.length} rows</div>;
+}
+// A widget with its own read that says so in ReadProblem's words when the read fails, as each card does.
+function ReadsAndSays() {
+  const [read, reload] = useWidgetRead("/fragile-rows", listOf);
+  if (read.status === "failed") {
+    return <ReadProblem kind="failed" what="Fragile rows" testid="fragile" onRetry={reload} retrying={read.retrying} />;
+  }
+  return read.status === "answered" ? <div data-testid="rows">{read.rows.length} rows</div> : null;
 }
 
 let logged;
@@ -49,12 +59,31 @@ const held = (answer, props = {}) => (
     <Draws answer={answer} />
   </WidgetBoundary>);
 
-test("a widget that throws while rendering shows its failed-read state, and the others still render", () => {
+const UNSHOWN = "Fragile rows could not be shown. Try again.";
+const CHECK_CONNECTION = "Fragile rows could not be loaded. Check your connection before assuming there are none.";
+
+test("a widget that throws while rendering says it could not be shown, with Try again; the others still render", () => {
   render(tree());
-  expect(screen.getByTestId("fragile-boundary-read-failed"))
-    .toHaveTextContent("Fragile rows could not be loaded. Check your connection before assuming there are none.");
-  expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  const failed = screen.getByTestId("fragile-boundary-read-failed");
+  expect(within(failed).queryByText(UNSHOWN)).toBeInTheDocument();
+  expect(failed).not.toHaveTextContent("Check your connection");
+  expect(within(failed).getByRole("button", { name: "Try again" })).toBeEnabled();
   expect(screen.getByTestId("neighbour")).toHaveTextContent("Still here");
+});
+
+test("a widget whose own read fails, inside the boundary, still asks to check the connection", async () => {
+  api.get.mockRejectedValueOnce({ response: { status: 500 } });
+  await act(async () => {
+    render(
+      <WidgetBoundary name="FragileCard" what="Fragile rows" testid="fragile-boundary">
+        <ReadsAndSays />
+      </WidgetBoundary>);
+  });
+  const failed = screen.getByTestId("fragile-read-failed");
+  expect(within(failed).queryByText(CHECK_CONNECTION)).toBeInTheDocument();
+  expect(within(failed).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  expect(screen.queryByTestId("fragile-boundary-read-failed")).not.toBeInTheDocument();
+  expect(reports()).toBe(0);
 });
 
 test("the error is reported once with the widget's name, never silent", () => {
@@ -104,6 +133,7 @@ test("where the data is held above, Try again asks for it again and the old answ
 test("while the data is on its way again, Try again waits and says so", () => {
   render(held("bad", { onRetry: jest.fn(), retrying: true }));
   expect(screen.getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  expect(within(screen.getByTestId("fragile-boundary-read-failed")).queryByText(UNSHOWN)).toBeInTheDocument();
 });
 
 test("a healthy widget whose new answer throws is reported once, not twice", () => {
