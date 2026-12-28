@@ -1,0 +1,145 @@
+{
+  "head": "3376a85d3d05a47c2b4d28aa1bd836fb9358d1a1",
+  "jest_files": [],
+  "pytest_files": [
+    "backend/tests/test_daily_check_queue_key.py"
+  ],
+  "tests": {
+    "same-key": {
+      "runner": "pytest",
+      "file": "backend/tests/test_daily_check_queue_key.py",
+      "name": "test_the_key_is_the_same_for_one_horse_and_person_and_distinct_for_another_horse_or_person"
+    },
+    "barn-and-custodian": {
+      "runner": "pytest",
+      "file": "backend/tests/test_daily_check_queue_key.py",
+      "name": "test_no_key_for_a_horse_of_another_barn_or_one_the_person_was_removed_from"
+    },
+    "reopen": {
+      "runner": "pytest",
+      "file": "backend/tests/test_daily_check_queue_key.py",
+      "name": "test_a_key_already_released_is_refused_once_the_person_may_no_longer_record_checks"
+    },
+    "shape": {
+      "runner": "pytest",
+      "file": "backend/tests/test_daily_check_queue_key.py",
+      "name": "test_the_key_is_bound_to_the_horse_alone_and_to_the_queue_s_source"
+    }
+  },
+  "controls": [
+    {
+      "id": "T1-a-comment",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "SOURCE_VERSION = \"everyday-editor:v1\"\n",
+      "new": "SOURCE_VERSION = \"everyday-editor:v1\"   # planted\n",
+      "test": "same-key",
+      "expect": "passed"
+    },
+    {
+      "id": "T2-a-broken-import-at-the-top",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "from core import community_help as ch\n",
+      "new": "from core import community_help_gone as ch\n",
+      "test": "same-key",
+      "expect": "not run"
+    },
+    {
+      "id": "T3-an-import-that-exists",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "from fastapi import HTTPException\n",
+      "new": "import json\nfrom fastapi import HTTPException\n",
+      "test": "same-key",
+      "expect": "passed"
+    },
+    {
+      "id": "T4-another-barn-s-horse-answers-403-not-404",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "        if not horse or is_removed_custodian(user, horse): deny(status=404)\n        return\n    if name in {\"community_task\", \"task_evidence\"}:",
+      "new": "        if not horse or is_removed_custodian(user, horse): deny()\n        return\n    if name in {\"community_task\", \"task_evidence\"}:",
+      "test": "barn-and-custodian",
+      "expect": "caught"
+    },
+    {
+      "id": "T5-a-syntax-break-at-module-level",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "FIELDS[\"care_editor_daily_check_queue\"] = set()\n",
+      "new": "FIELDS[\"care_editor_daily_check_queue\"] = (set()\n",
+      "test": "same-key",
+      "expect": "not run"
+    }
+  ],
+  "faults": [
+    {
+      "id": "W1-a-rider-gets-the-key",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "        from core.horse_ledger_grants import is_removed_custodian\n        if role not in DAILY_CHECK_ROLES: deny()\n",
+      "new": "        from core.horse_ledger_grants import is_removed_custodian\n        if role not in DAILY_CHECK_ROLES | {\"rider\"}: deny()\n",
+      "test": "reopen",
+      "what": "the role set is widened: a rider gets a daily-check key"
+    },
+    {
+      "id": "W2-every-role-gets-the-key",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "        from core.horse_ledger_grants import is_removed_custodian\n        if role not in DAILY_CHECK_ROLES: deny()\n",
+      "new": "        from core.horse_ledger_grants import is_removed_custodian\n        if False: deny()\n",
+      "test": "reopen",
+      "what": "the role check is gone: every role gets a daily-check key"
+    },
+    {
+      "id": "B1-a-horse-of-any-barn",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "        horse = await db.horses.find_one({\"id\": subject, \"barn_id\": barn})\n        if not horse or is_removed_custodian(user, horse): deny(status=404)\n        return\n    if name in {\"community_task\"",
+      "new": "        horse = await db.horses.find_one({\"id\": subject})\n        if not horse or is_removed_custodian(user, horse): deny(status=404)\n        return\n    if name in {\"community_task\"",
+      "test": "barn-and-custodian",
+      "what": "the horse-barn check is gone: a key for another barn's horse"
+    },
+    {
+      "id": "C1-a-removed-custodian-gets-the-key",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "        if not horse or is_removed_custodian(user, horse): deny(status=404)\n        return\n    if name in {\"community_task\"",
+      "new": "        if not horse: deny(status=404)\n        return\n    if name in {\"community_task\"",
+      "test": "barn-and-custodian",
+      "what": "the removed-custodian check is gone: someone removed from the horse still gets its key"
+    },
+    {
+      "id": "R1-nothing-reopened-is-rechecked",
+      "file": "backend/core/input_recovery.py",
+      "old": "    role = barn_scope.role_of(user)\n",
+      "new": "    if context.get(\"draft_id\"): return  # planted\n    role = barn_scope.role_of(user)\n",
+      "test": "reopen",
+      "what": "the reopen recheck is gone: a released key is reopened and read after the person's role changed"
+    },
+    {
+      "id": "R2-reading-a-released-key-is-not-rechecked",
+      "file": "backend/core/input_recovery.py",
+      "old": "        try:\n            await authorize(self.db, user, row)\n        except HTTPException as exc:",
+      "new": "        try:\n            pass\n        except HTTPException as exc:",
+      "test": "reopen",
+      "what": "the read recheck is gone: a released key is read after the person was removed from the horse"
+    },
+    {
+      "id": "S1-a-record-id-is-taken",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "        if role not in DAILY_CHECK_ROLES: deny()\n        if record is not None: deny(status=422)\n",
+      "new": "        if role not in DAILY_CHECK_ROLES: deny()\n",
+      "test": "shape",
+      "what": "the 422 shape check on a record id is gone: a key bound to a check record"
+    },
+    {
+      "id": "S2-another-source-is-taken",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "    if name not in FORMS or context.get(\"source_version\") != SOURCE_VERSION:\n",
+      "new": "    if name not in FORMS:\n",
+      "test": "shape",
+      "what": "the 422 shape check on the source is gone: a key for another source"
+    },
+    {
+      "id": "S3-no-subject-is-taken",
+      "file": "backend/core/recovery_care_editors.py",
+      "old": "    if not subject: deny(\"The care editor subject is required.\", 422)\n",
+      "new": "    pass  # planted\n",
+      "test": "shape",
+      "what": "the 422 shape check on the subject is gone: an open with no horse is not refused as malformed"
+    }
+  ]
+}
