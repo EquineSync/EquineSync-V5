@@ -237,7 +237,7 @@ def test_a_dose_outside_the_orders_givers_is_recorded_and_held(client, barn, nam
 
 
 def test_a_held_dose_tells_barn_management_and_a_vet_with_a_grant(client, barn):
-    barn.horse_ledger_grants.insert_one({
+    barn[hlg.COLLECTION].insert_one({
         "id": "g1", "horse_id": "h_adult", "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER,
         "status": hlg.STATUS_ACTIVE, "grantee_user_id": "vet", "barn_id": BARN})
     order = _order(client).json()
@@ -286,7 +286,7 @@ def _removal(barn, effective_at=REMOVED_AT, status=hlg.REMOVAL_APPROVED, **extra
 
 
 def _vet_grant(barn):
-    barn.horse_ledger_grants.insert_one({
+    barn[hlg.COLLECTION].insert_one({
         "id": "g1", "horse_id": "h_adult", "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER,
         "status": hlg.STATUS_ACTIVE, "grantee_user_id": "vet", "barn_id": BARN})
 
@@ -714,9 +714,13 @@ def test_a_held_dose_is_recorded_even_when_its_notice_cannot_be_written(client, 
 
 def test_a_held_dose_is_recorded_even_when_no_one_can_be_found_to_tell(client, barn, monkeypatch):
     from core import barn_members
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    real = barn_members.member_ids
 
-    async def broken(*_args, **_kwargs):
-        raise RuntimeError("members unreadable")
+    async def broken(db, barn_id, roles):   # who manages the barn can't be read; the giver check's reads still work
+        if set(roles) == set(BARN_MANAGEMENT_ROLES):
+            raise RuntimeError("members unreadable")
+        return await real(db, barn_id, roles)
     monkeypatch.setattr(barn_members, "member_ids", broken)
     order = _order(client).json()
     _held_ok(client, barn, _dose(client, order["id"], "groom", "groom"), "groom")
@@ -778,7 +782,7 @@ def test_readers_who_arent_barn_staff_see_the_dose_held_but_not_its_review(clien
     for uid in ("adult", "lessee"):   # the owner side; a lessee, who doesn't speak for the horse
         summary = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers(uid, "horse_owner"))
         assert summary.status_code == 200, summary.text
-        [logged] = [r for r in summary.json()["health"]["medication_logs_30d"] if r["id"] == row["id"]]
+        [logged] = [r for r in summary.json()["visible_sections"]["health"]["medication_logs_30d"] if r["id"] == row["id"]]
         assert logged["giver_check"] == givers.HELD and "giver_hold" not in logged
     staff = client.get("/api/medication-logs", headers=manager, params=params).json()
     assert [r["giver_hold"]["reviewed_by"] for r in staff if r["id"] == row["id"]] == ["manager"]
