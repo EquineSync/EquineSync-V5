@@ -219,12 +219,13 @@ def test_an_inherited_git_dir_does_not_point_the_fixtures_at_another_repository(
     assert _git(other, "ls-files") == "kept.txt"
 
 
-@pytest.mark.parametrize("settings", [
-    {"diff.noprefix": "true", "diff.mnemonicPrefix": "true"},
-    {"diff.srcPrefix": "x/", "diff.dstPrefix": "y/"},
-    {"diff.external": "true"},
-], ids=["noprefix", "src_dst_prefix", "external_diff"])
-def test_the_owner_s_diff_settings_do_not_hide_changed_switch_lines(repo, settings):
+@pytest.mark.parametrize("settings, attributes", [
+    ({"diff.noprefix": "true", "diff.mnemonicPrefix": "true"}, None),
+    ({"diff.srcPrefix": "x/", "diff.dstPrefix": "y/"}, None),
+    ({"diff.external": "true"}, None),
+    ({"diff.probe.textconv": "true"}, "*.py diff=probe\n"),
+], ids=["noprefix", "src_dst_prefix", "external_diff", "textconv"])
+def test_the_owner_s_diff_settings_do_not_hide_changed_switch_lines(repo, settings, attributes):
     """Each setting, in the repository's own config so the result never depends on the machine, changes or
     empties the diff the record reads: no prefix, other prefixes, or an external diff that prints nothing.
     The record must still find the changed switch use, and still hold without its state and its read."""
@@ -233,6 +234,9 @@ def test_the_owner_s_diff_settings_do_not_hide_changed_switch_lines(repo, settin
     }, "use an existing switch somewhere new")
     for key, value in settings.items():
         _git(repo["path"], "config", key, value)
+    if attributes:   # a textconv filter applies through an attribute, here in the repository's own info file
+        (repo["path"] / ".git" / "info").mkdir(exist_ok=True)
+        (repo["path"] / ".git" / "info" / "attributes").write_text(attributes)
     facts = rr.git_facts(repo["git"], later, repo["candidate"])
     assert facts["switch_lines"] == {"backend/core/elsewhere.py": 1}
     assert facts["switch_uses_changed"] == {"DEMO_FEATURES": ["kept"]}
@@ -240,6 +244,17 @@ def test_the_owner_s_diff_settings_do_not_hide_changed_switch_lines(repo, settin
     assert record["verdict"] == rr.HOLD
     assert "evidence.switches.DEMO_FEATURES.kept (on or off)" in _held(record)[
         "changed_capability_switches_and_authorized_state"]
+
+
+def test_a_moved_file_s_switch_use_is_still_seen(repo):
+    """With rename detection, a file moved unchanged gives the switch diff no lines at all. Without it, the
+    use shows as removed under the old path and added under the new one, so it needs a state and a read."""
+    body = (repo["path"] / "backend/core/user.py").read_text()
+    later = _commit(repo["path"], {"backend/core/moved_user.py": body}, "move a file that uses a switch",
+                    remove=("backend/core/user.py",))
+    facts = rr.git_facts(repo["git"], later, repo["candidate"])
+    assert facts["switch_uses_changed"] == {"DEMO_FEATURES": ["literal_token"]}
+    assert facts["switch_lines"] == {"backend/core/moved_user.py": 1, "backend/core/user.py": 1}
 
 
 def test_a_renamed_startup_file_is_still_listed_and_still_needs_its_versions(repo):
@@ -552,6 +567,22 @@ def test_a_failed_rerun_leaves_no_earlier_record_at_its_paths(repo, tmp_path, ca
     assert not out.exists() and not md.exists()
     assert not list(tmp_path.glob("*.partial-*"))
     assert f"removed {out}" in capsys.readouterr().err
+
+
+def test_a_rerun_with_evidence_that_is_not_utf8_leaves_no_earlier_record(repo, tmp_path, capsys):
+    out, md, ev = tmp_path / "record.json", tmp_path / "record.md", tmp_path / "evidence.json"
+    ev.write_text(json.dumps(_evidence(repo["candidate"], repo["fallback"])))
+    args = ["--candidate", repo["candidate"], "--fallback", repo["fallback"], "--evidence", str(ev),
+            "--out", str(out), "--markdown", str(md)]
+    assert rr.main(args, git=repo["git"]) == 0
+    ev.write_bytes(bytes.fromhex("fffe7b007d00"))               # "{}" saved as UTF-16: not UTF-8
+    try:
+        code = rr.main(args, git=repo["git"])
+    except Exception as exc:                                   # a traceback, not a refusal
+        code = repr(exc)
+    assert code == 1
+    assert not out.exists() and not md.exists()
+    assert not list(tmp_path.glob("*.partial-*"))
 
 
 def test_a_failure_between_the_two_writes_leaves_no_mixed_pair(repo, tmp_path, monkeypatch, capsys):

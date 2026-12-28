@@ -659,6 +659,7 @@ def main(argv: Optional[Sequence[str]] = None, git: Optional[Git] = None) -> int
     parser.add_argument("--markdown", help="also write the record as Markdown here")
     args = parser.parse_args(argv)
     outputs = [Path(p) for p in (args.out, args.markdown) if p]
+    done = False
     try:
         evidence = json.loads(Path(args.evidence).read_text(encoding="utf-8")) if args.evidence else None
         record = build_record(git_facts(git or repo_git(), args.candidate, args.fallback), evidence)
@@ -674,10 +675,14 @@ def main(argv: Optional[Sequence[str]] = None, git: Optional[Git] = None) -> int
                 staged.append((partial, Path(path)))
         for partial, path in staged:
             os.replace(partial, path)
-    except (RecordError, OSError, json.JSONDecodeError) as exc:
+        done = True
+    except (RecordError, OSError, ValueError) as exc:   # ValueError takes in bad JSON and bad UTF-8 alike
         print(f"release_record: {exc}", file=sys.stderr)
-        _clear_outputs(outputs)
         return 1
+    finally:
+        # Whatever stopped the run, even an error not named above, no earlier record is left at its paths.
+        if not done:
+            _clear_outputs(outputs)
     if not args.out:
         sys.stdout.write(text)
     for name in record["held_bindings"]:
