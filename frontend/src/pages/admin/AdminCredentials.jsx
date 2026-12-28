@@ -12,6 +12,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../../lib/api";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
+import { issuerText, namesNoIssuer } from "../../lib/credentialIssuer";
 import AdminDirectoryReview from "../../features/directory/AdminDirectoryReview";
 
 const ROUTE = "/admin/provider-credentials";
@@ -49,7 +50,7 @@ const ACTION_LABEL = { verify: "Verify", reject: "Not verified", restrict: "Chan
 const CHECKED = ["verify", "reinstate"];   // these record the manual check against the authority
 // The lead, 15 Nov 2026: a super admin may reopen a final decline, with a reason of at least this many characters.
 const REOPEN_REASON_MIN = 10;
-const EMPTY = { action: null, source: "", authority_status_seen: "", identity_match: false, expires_at: "", no_expiry_confirmed: false, restrictions: "", evidence_note: "", reason: "" };
+const EMPTY = { action: null, source: "", authority_status_seen: "", identity_match: false, expires_at: "", no_expiry_confirmed: false, restrictions: "", evidence_note: "", reason: "", issuer: "" };
 const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-equine-surface px-3 py-2 text-[14px] text-equinesync-graphite";
 const LABEL = "block text-[14px] text-equinesync-graphite/70";
 
@@ -65,6 +66,8 @@ const listOf = (text) => text.split("\n").map((part) => part.trim()).filter(Bool
 // from the list on record and always sends the whole list the reviewer can see.
 export const decisionBody = (form, revision) => {
   const body = { action: form.action, expected_revision: revision };
+  // FF-02-R003 (a): the licensing authority, asked for only on a claim that names none (a sign-up's).
+  if ((form.issuer || "").trim()) body.issuer = form.issuer.trim();
   if (CHECKED.includes(form.action)) {
     Object.assign(body, {
       source: form.source.trim(), authority_status_seen: form.authority_status_seen.trim(), identity_match: form.identity_match,
@@ -78,8 +81,10 @@ export const decisionBody = (form, revision) => {
   if (form.action === "restrict") body.restrictions = listOf(form.restrictions);
   return body;
 };
-const ready = (form) => {
+const ready = (form, row) => {
   if (CHECKED.includes(form.action)) {
+    // A claim that names no licensing authority is checked against the one the reviewer records here.
+    if (namesNoIssuer(row) && !(form.issuer || "").trim()) return false;
     return form.source.trim() && form.authority_status_seen.trim() && form.identity_match && (form.expires_at || form.no_expiry_confirmed);
   }
   if (form.action === "restrict") return form.reason.trim() && listOf(form.restrictions).length > 0;
@@ -184,7 +189,7 @@ function Review({ id, onChanged }) {
   return (
     <div className="p-4 bg-equinesync-frost space-y-4" data-testid={`admin-credential-review-${id}`}>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Fact label="Licensing authority">{row.issuer}</Fact>
+        <Fact label="Licensing authority">{issuerText(row)}</Fact>
         <Fact label="Jurisdiction">{row.jurisdiction}</Fact>
         <Fact label="Number">{row.license_number}</Fact>
         <Fact label="Expiry the provider gave">{row.claimed_expires_at ? fmtDate(row.claimed_expires_at) : null}</Fact>
@@ -255,6 +260,11 @@ function Review({ id, onChanged }) {
       )}
       {form.action && (
         <form onSubmit={submit} className="space-y-3 max-w-xl" data-testid="admin-credential-form">
+          {namesNoIssuer(row) && (
+            <label className={LABEL}>Licensing authority
+              <input className={FIELD} maxLength={200} value={form.issuer} onChange={set("issuer")} data-testid="admin-credential-issuer" />
+            </label>
+          )}
           {checked && <>
             <label className={LABEL}>Where you checked, such as the authority's website (the provider sees this)
               <input className={FIELD} maxLength={500} value={form.source} onChange={set("source")} />
@@ -287,7 +297,7 @@ function Review({ id, onChanged }) {
               <textarea className={FIELD} rows={2} maxLength={1000} value={form.reason} onChange={set("reason")} />
             </label>
           )}
-          <button type="submit" disabled={!ready(form) || busy} data-testid="admin-credential-save"
+          <button type="submit" disabled={!ready(form, row) || busy} data-testid="admin-credential-save"
             className="px-4 py-2 rounded-lg text-[14px] bg-equinesync-action text-equinesync-onAction disabled:opacity-50">
             {busy ? "Saving..." : "Save"}
           </button>

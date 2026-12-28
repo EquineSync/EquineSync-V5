@@ -875,6 +875,10 @@ def build_router(db) -> APIRouter:
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
         await db.users.insert_one(user)
+        # FF-02-R003 (a) (PROVIDER_FEATURES=credentials): a provider's licence text becomes one pending claim, checked
+        # as a submitted claim is. Best effort: it never raises, so the sign-up never fails on it.
+        from core import provider_credentials
+        await provider_credentials.claim_from_signup(db, user, request=request)
         # FD-08, FD-27 and provider requests addressed to this email wait until the email is verified (verify_email
         # below): a signup alone doesn't prove the inbox, so it binds nothing addressed to it.
         # Best-effort verification email (never blocks signup).

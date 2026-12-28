@@ -131,6 +131,14 @@ DECLINE_ANSWERED = "answered"
 DECLINE_FINAL = "final"
 
 
+# The claim's field limits, one copy for the claim route (routes/provider_credentials.CredentialIn) and the claim a
+# sign-up makes (claim_from_signup).
+LABEL_MAX = 120
+ISSUER_MAX = 200
+JURISDICTION_MIN, JURISDICTION_MAX = 2, 40
+NUMBER_MAX = 80
+
+
 def license_key(number: str) -> str:
     """The licence number as a match key: case and separators ignored."""
     return "".join(ch for ch in (number or "").casefold() if ch.isalnum())
@@ -226,7 +234,50 @@ def history_entry(event: str, actor_id: Optional[str], now: datetime, *, before:
     return {"at": iso(now), "event": event, "actor_user_id": actor_id, "from": before, "to": after, **extra}
 
 
-def new_credential(*, provider: Dict[str, Any], kind: str, credential_label: str, issuer: str,
+class ClaimRefused(Exception):
+    """A new claim that can't be made: the answer the claim route gives (``status`` and ``message``), and a reason
+    code that names no value, for the sign-up claim's log line."""
+
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(code)
+        self.status, self.code, self.message = status, code, message
+
+
+async def check_new_claim(db, provider_user_id: str, jurisdiction: str, key: str, now: datetime) -> List[Dict[str, Any]]:
+    """The checks every new claim of a licence number passes, whoever makes it: the claim route, and the claim a
+    sign-up makes (FF-02-R003 (a)). The number is matched on its licence key and jurisdiction, so a suspended or revoked
+    licence can't be claimed again, one on record can't be claimed twice, and a declined one is answered rather than
+    claimed afresh (Q24-3). Returns the provider's rows of the same number, for ``renewal_fields``; raises
+    ``ClaimRefused``."""
+    same = await db[COLLECTION].find(
+        {"provider_user_id": provider_user_id, "jurisdiction": jurisdiction, "license_key": key},
+        {"_id": 0}).to_list(None)
+    states = {effective_status(r, now) for r in same}
+    if REVOKED in states:   # revoke is final: nothing moves a revoked row (TRANSITIONS)
+        raise ClaimRefused(409, "revoked", "This credential is revoked on record; it can't be claimed again.")
+    if states & set(ADVERSE_BLOCKING):
+        raise ClaimRefused(409, "suspended", "This credential is suspended on record; it can't be claimed again. "
+                                             "A platform admin can reinstate it after a recheck.")
+    if states & set(DUPLICATE_BLOCKING):
+        raise ClaimRefused(409, "on_record", "You already have this credential on record.")
+    if any(r.get("status") == REJECTED for r in same):
+        # Q24-3: a declined number is answered once, never simply claimed again. A declined row leaves that status
+        # only by its answer or a super admin's reopen, and a renewal stays possible after an answer was verified
+        # and the credential later expired. The match is this check's own: the same jurisdiction text and
+        # licence key, so another spelling of either is a different number here (two-letter jurisdictions: C3b).
+        if answer_used(same):
+            raise ClaimRefused(409, "declined_answered", "This credential was declined after your answer, so it "
+                                                         "can't be claimed again.")
+        raise ClaimRefused(409, "declined", "This credential was declined. You can answer that decision once from "
+                                            "your credentials.")
+    pending = await db[COLLECTION].count_documents({"provider_user_id": provider_user_id, "status": PENDING_REVIEW})
+    if pending >= MAX_PENDING_CLAIMS:
+        raise ClaimRefused(409, "too_many_pending",
+                           "Too many credentials are awaiting review; wait for a decision first.")
+    return same
+
+
+def new_credential(*, provider: Dict[str, Any], kind: str, credential_label: str, issuer: Optional[str],
                    jurisdiction: str, license_number: str, claimed_expires_at: Optional[str],
                    now: datetime) -> Dict[str, Any]:
     ts = iso(now)
@@ -251,6 +302,67 @@ def new_credential(*, provider: Dict[str, Any], kind: str, credential_label: str
         "created_at": ts,
         "updated_at": ts,
     }
+
+
+# ---- the claim a sign-up makes (FF-02-R003 (a); the lead's answer on #1672, 8135037928) ----
+# A service provider who signs up with the "License / credential number" field filled (core/signup_requirements:
+# credential_license) gets one pending claim, as if they had submitted it, marked SOURCE_SIGNUP. The kind follows the
+# provider type, the label is the kind's name, the jurisdiction is the sign-up state as the claim route upper-cases
+# it, and the number is the text as typed. No issuer was asked for, so none is recorded: the provider's card and the
+# reviewer's queue say so, and the reviewer records it when deciding. A claim that can't be made never fails the
+# sign-up: its reason is logged with the account id, never the text, and the text stays on the profile as before.
+# Only at sign-up and only while the switch is on: accounts made before keep their text (no backfill).
+SOURCE_SIGNUP = "signup"
+SIGNUP_KINDS = {"veterinarian": KIND_VETERINARY_LICENSE, "farrier": KIND_FARRIER_CERTIFICATION,
+                "dentist": KIND_PROFESSIONAL_LICENSE}   # a bodyworker, hauler or other provider: KIND_CERTIFICATION
+
+
+def signup_kind(provider_type: Any) -> str:
+    return SIGNUP_KINDS.get(str(provider_type or "").strip().lower(), KIND_CERTIFICATION)
+
+
+async def claim_from_signup(db, user: Dict[str, Any], *, request: Any = None) -> Optional[Dict[str, Any]]:
+    """Make the pending claim a new service provider's sign-up text gives, or nothing. Never raises."""
+    if not enabled() or user.get("role") != "service_provider":
+        return None
+    profile = user.get("profile") if isinstance(user.get("profile"), dict) else {}
+    text = profile.get("credential_license")
+    if not isinstance(text, str) or not text.strip():
+        return None   # nothing was given: no claim and nothing to log
+    try:
+        return await _claim_from_signup(db, user, profile, text, request)
+    except ClaimRefused as refusal:
+        logger.info("provider_credential.signup_claim_skipped reason=%s user_id=%s", refusal.code, user.get("id"))
+    except Exception as error:   # the type alone: a store error's text can carry the number
+        logger.warning("provider_credential.signup_claim_skipped reason=error:%s user_id=%s",
+                       type(error).__name__, user.get("id"))
+    return None
+
+
+async def _claim_from_signup(db, user, profile, text, request) -> Dict[str, Any]:
+    kind = signup_kind(profile.get("provider_type"))
+    number = text.strip()
+    jurisdiction = str(user.get("state") or "").strip().upper()
+    # The claim route's own limits (routes/provider_credentials.CredentialIn) and its own checks, in its order.
+    if len(number) > NUMBER_MAX:
+        raise ClaimRefused(422, "number_too_long", "")
+    if not JURISDICTION_MIN <= len(jurisdiction) <= JURISDICTION_MAX:
+        raise ClaimRefused(422, "jurisdiction", "")
+    key = license_key(number)
+    if not key:
+        raise ClaimRefused(422, "no_letters_or_digits", "")
+    now = now_utc()
+    same = await check_new_claim(db, user["id"], jurisdiction, key, now)
+    row = new_credential(provider=user, kind=kind, credential_label=KIND_NAMES[kind], issuer=None,
+                         jurisdiction=jurisdiction, license_number=number, claimed_expires_at=None, now=now)
+    row["source"] = SOURCE_SIGNUP
+    row.update(renewal_fields(row["id"], same, now))
+    await db[COLLECTION].insert_one(dict(row))
+    from core import audit
+    await audit.record(action="provider_credential.claimed", user=user, request=request,
+                       resource_type="provider_credential", resource_id=row["id"],
+                       metadata={"kind": kind, "jurisdiction": jurisdiction, "source": SOURCE_SIGNUP})
+    return row
 
 
 def _went_to_waiting(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:

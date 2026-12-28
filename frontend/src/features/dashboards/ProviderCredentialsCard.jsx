@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { api, fmtDate } from "../../lib/api";
 import { Card, StatusPill } from "../../components/Primitives";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
+import { issuerText } from "../../lib/credentialIssuer";
 
 // FF-27-R002: a provider claims a credential and follows its review. A claim
 // verifies nothing: a platform reviewer checks it by hand against the licensing
@@ -175,7 +176,7 @@ export default function ProviderCredentialsCard() {
                 <StatusPill tone={tone}>{label}</StatusPill>
               </div>
               <div className="text-sm text-equine-inkMuted mt-1 break-words">
-                {[KIND_LABEL[row.kind] || row.kind, row.issuer, row.jurisdiction].filter(Boolean).join(" · ")}
+                {[KIND_LABEL[row.kind] || row.kind, issuerText(row), row.jurisdiction].filter(Boolean).join(" · ")}
               </div>
               {row.effective_status === "pending" && (row.waiting_since || row.created_at) && (
                 <div className="text-sm text-equine-inkMuted mt-1" data-testid={`provider-credential-waiting-${row.id}`}>

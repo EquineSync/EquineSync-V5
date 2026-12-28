@@ -37,10 +37,10 @@ from core.provider_access import is_provider_user
 
 class CredentialIn(BaseModel):
     kind: Literal["veterinary_license", "farrier_certification", "professional_license", "certification"]
-    credential_label: str = Field(..., min_length=1, max_length=120)
-    issuer: str = Field(..., min_length=1, max_length=200)
-    jurisdiction: str = Field(..., min_length=2, max_length=40)
-    license_number: str = Field(..., min_length=1, max_length=80)
+    credential_label: str = Field(..., min_length=1, max_length=pc.LABEL_MAX)
+    issuer: str = Field(..., min_length=1, max_length=pc.ISSUER_MAX)
+    jurisdiction: str = Field(..., min_length=pc.JURISDICTION_MIN, max_length=pc.JURISDICTION_MAX)
+    license_number: str = Field(..., min_length=1, max_length=pc.NUMBER_MAX)
     claimed_expires_at: Optional[str] = Field(None, max_length=40)
 
 
@@ -69,6 +69,8 @@ class DecisionIn(BaseModel):
     restrictions: Optional[List[str]] = Field(None, max_length=20)
     evidence_note: Optional[str] = Field(None, max_length=2000)
     no_expiry_confirmed: bool = False
+    # FF-02-R003 (a): the licensing authority, for a claim that names none (a sign-up's, pc.SOURCE_SIGNUP).
+    issuer: Optional[str] = Field(None, max_length=pc.ISSUER_MAX)
 
 
 def _clean(value: Optional[str]) -> Optional[str]:
@@ -161,31 +163,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not key:
             raise HTTPException(422, "The licence number must contain letters or digits.")
         now = pc.now_utc()
-        same = await db[pc.COLLECTION].find(
-            {"provider_user_id": user["id"], "jurisdiction": jurisdiction, "license_key": key},
-            {"_id": 0}).to_list(None)
-        states = {pc.effective_status(r, now) for r in same}
-        if pc.REVOKED in states:   # revoke is final: nothing moves a revoked row (pc.TRANSITIONS)
-            raise HTTPException(409, "This credential is revoked on record; it can't be claimed again.")
-        if states & set(pc.ADVERSE_BLOCKING):
-            raise HTTPException(409, "This credential is suspended on record; it can't be claimed again. "
-                                     "A platform admin can reinstate it after a recheck.")
-        if states & set(pc.DUPLICATE_BLOCKING):
-            raise HTTPException(409, "You already have this credential on record.")
-        if any(r.get("status") == pc.REJECTED for r in same):
-            # Q24-3: a declined number is answered once, never simply claimed again. A declined row leaves that status
-            # only by its answer or a super admin's reopen, and a renewal stays possible after an answer was verified
-            # and the credential later expired. The match is this route's own: the same jurisdiction text and
-            # licence key, so another spelling of either is a different number here (two-letter jurisdictions: C3b).
-            if pc.answer_used(same):
-                raise HTTPException(409, "This credential was declined after your answer, so it can't be claimed "
-                                         "again.")
-            raise HTTPException(409, "This credential was declined. You can answer that decision once from your "
-                                     "credentials.")
-        pending = await db[pc.COLLECTION].count_documents(
-            {"provider_user_id": user["id"], "status": pc.PENDING_REVIEW})
-        if pending >= pc.MAX_PENDING_CLAIMS:
-            raise HTTPException(409, "Too many credentials are awaiting review; wait for a decision first.")
+        try:   # the checks a sign-up's claim passes too (FF-02-R003 (a))
+            same = await pc.check_new_claim(db, user["id"], jurisdiction, key, now)
+        except pc.ClaimRefused as refusal:
+            raise HTTPException(refusal.status, refusal.message) from None
         row = pc.new_credential(
             provider=user, kind=body.kind, credential_label=body.credential_label.strip(),
             issuer=body.issuer.strip(), jurisdiction=jurisdiction, license_number=number,
@@ -470,6 +451,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         now = pc.now_utc()
         changes = {"status": target, "updated_at": pc.iso(now)}
         extra = {}
+        # FF-02-R003 (a): a claim that names no licensing authority (a sign-up's) has it recorded by the reviewer,
+        # and is checked against it, so it can't be verified or reinstated without one. One the provider named stays.
+        issuer = _clean(body.issuer)
+        if issuer and _clean(row.get("issuer")):
+            raise HTTPException(422, "This credential already names its licensing authority.")
+        if body.action in ("verify", "reinstate") and not issuer and not _clean(row.get("issuer")):
+            raise HTTPException(422, "Record the licensing authority: this credential doesn't name one.")
+        if issuer:
+            changes["issuer"] = issuer
         if body.action in ("verify", "reinstate"):
             # D-V3: a manual check against the licensing authority, recorded in full.
             if not source or not seen:
@@ -517,7 +507,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action=f"provider_credential.{body.action}", user=user, request=request,
                            resource_type="provider_credential", resource_id=credential_id,
                            metadata={"from": row["status"], "to": target,
-                                     "provider_user_id": row.get("provider_user_id")})
+                                     "provider_user_id": row.get("provider_user_id"),
+                                     **({"issuer_recorded": True} if issuer else {})})
         await pc.tell_provider(db, row, body.action)
         return pc.reviewer_view(await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0}), now)
 
