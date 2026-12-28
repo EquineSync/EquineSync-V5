@@ -30,7 +30,7 @@ export function moveKey(keys, key, step) {
   return next;
 }
 
-export const ORDER_NOT_SAVED = "Your card order wasn't saved. Try again.";
+export const ORDER_NOT_SAVED = "Your card order was not saved. Try again.";
 
 export function useCardOrder(dashboard, cards) {
   const { user, refreshMe } = useAuth();

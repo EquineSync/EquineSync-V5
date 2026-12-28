@@ -113,7 +113,7 @@ test("a failed save puts the cards back and says so", async () => {
   show("guardian", { guardian: ["requests"] });
   fireEvent.click(screen.getByRole("button", { name: "Arrange Cards" }));
   fireEvent.click(screen.getByRole("button", { name: "Move Rider Overview Up" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Your card order wasn't saved. Try again.");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your card order was not saved. Try again.");
   expect(shownOrder()).toEqual(["requests", "rider_overview", "schedule", "progress_notes", "documents"]);
   expect(mockRefreshMe).not.toHaveBeenCalled();
 });
