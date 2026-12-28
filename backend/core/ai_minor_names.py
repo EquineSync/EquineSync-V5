@@ -21,6 +21,7 @@ from bisect import bisect_right
 from core.ai_cited_summaries import fail, text
 
 THE_RIDER = "the rider"
+THE_HORSE = "the horse"
 MAX_RIDERS = 5000
 # Draft sources whose free text is redacted at intake, before it is hashed, stored or sent: barn walk notes
 # (FF-38-R011 B2) and voice transcripts (Care's review, 31 Oct 2026). Typed or dictated text only: an uploaded
@@ -610,6 +611,15 @@ async def withheld_upload(db, reader, file_bytes):
     clean = redactor(await barn_minor_names(db, reader))
     words = await asyncio.to_thread(_withheld_text, _read_text(file_bytes), clean)
     return words.encode("utf-8", errors="replace")
+
+
+def horse_name_sent(name, clean, limit=None):
+    """A horse's name, from the field that holds it, as it may be sent. If any word of it is withheld the whole name goes
+    as "the horse": "Lucky the rider Star" would put a person inside a horse's name, and a summary would repeat it. Typed
+    text that mentions a horse goes through ``clean``, which cannot tell the horse from a rider of the same name."""
+    if isinstance(name, str) and clean(name, None) != name:
+        return THE_HORSE
+    return clean(name, limit)
 
 
 def scrub(value, clean, key=None):

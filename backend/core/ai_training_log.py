@@ -114,7 +114,7 @@ class Drafts:
         return await self.db.ai_draft_jobs.find_one({"_id": identity, "user_id": actor["id"], "barn_id": resolve_barn_id(actor)}, {"_id": 0})
 
     async def prepare(self, user, body: Prepare, request):
-        from core.ai_minor_names import barn_minor_names, redactor
+        from core.ai_minor_names import THE_HORSE, barn_minor_names, horse_name_sent, redactor
         from routes.ai_assistant import DraftJobCreateIn
         actor = await current_training_log_actor(self.db, user, body.horse_id, creating=True)
         clean = redactor(await barn_minor_names(self.db, actor))
@@ -132,7 +132,8 @@ class Drafts:
         barn_id = resolve_barn_id(actor)
         horse = await self.db.horses.find_one({"id": body.horse_id, "barn_id": barn_id}, {"_id": 0, "name": 1, "barn_name": 1})
         today = await _today(self.db, barn_id)
-        original = {"schema": SCHEMA, "horse": clean((horse or {}).get("barn_name") or (horse or {}).get("name") or "the horse", 120),
+        name = (horse or {}).get("barn_name") or (horse or {}).get("name") or THE_HORSE
+        original = {"schema": SCHEMA, "horse": horse_name_sent(name, clean, 120),
                     "today": today.isoformat(), "words": words,
                     "words_author": "The trainer; unverified" + (" (on-device dictation)" if body.dictated else "")}
         metadata = {"request_id": body.request_id, "horse_id": body.horse_id, "words_sha256": digest(words),

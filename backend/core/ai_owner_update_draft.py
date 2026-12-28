@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 
 from core.ai_cited_summaries import Spec, fail
 from core.ai_features import ASSISTANT_OWNER_UPDATE
-from core.ai_minor_names import barn_minor_names, day, redactor, scrub
+from core.ai_minor_names import barn_minor_names, day, horse_name_sent, redactor, scrub
 from core.barn_scope import role_of
 
 FEATURE = ASSISTANT_OWNER_UPDATE
@@ -75,7 +75,7 @@ async def sources(db, reader, horse_id):
                      "label": clean(f"Training {day(shared.get('date'))}", 120),
                      "values": {key: clean(shared.get(key), 500) for key in SHARED if shared.get(key) not in (None, "")},
                      "as_of": row.get("owner_shared_at") or row.get("created_at")})
-    scope = {"horse_id": horse["id"], "horse": name, "from": first, "to": today.isoformat(), "days": DAYS}
+    scope = {"horse_id": horse["id"], "horse": horse_name_sent(name, clean), "from": first, "to": today.isoformat(), "days": DAYS}
     # Rows past the read bound are counted as left out too, so the summary never looks complete when it is not.
     omitted = max(0, len(found) - CAP) + max(0, len(read) - READ)
     return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": omitted}

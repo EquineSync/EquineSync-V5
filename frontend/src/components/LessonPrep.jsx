@@ -15,7 +15,10 @@ export default function LessonPrep({ lessonId }) {
       {open && (
         <div className="mt-2">
           <CitedSummary kind="lesson-prep" subject={lessonId} prepareLabel="Prepare Note"
-            describe={(ctx) => `Private, from this lesson's records${ctx.scope?.horse ? ` and ${ctx.scope.horse}'s recent work` : ""}. Nothing is changed or sent.`} />
+            describe={(ctx) => {
+              const horse = ctx.shown?.horse || ctx.scope?.horse; // the real name is for this screen only, and is not sent
+              return `Private, from this lesson's records${horse ? ` and ${horse}'s recent work` : ""}. Nothing is changed or sent.`;
+            }} />
         </div>
       )}
     </div>

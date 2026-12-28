@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from core.ai_cited_summaries import Spec, fail, text
 from core.ai_features import ASSISTANT_LESSON_PREP
-from core.ai_minor_names import THE_RIDER, barn_minor_names, day, redactor, scrub
+from core.ai_minor_names import THE_RIDER, barn_minor_names, day, horse_name_sent, redactor, scrub
 from core.barn_scope import role_of
 
 FEATURE = ASSISTANT_LESSON_PREP
@@ -65,12 +65,13 @@ async def sources(db, reader, lesson_id):
     horse_id = lesson.get("substitute_horse_id") or lesson.get("horse_id")
     horse = await db.horses.find_one(horse_read_filter(reader, {"id": horse_id}), {"_id": 0, "id": 1, "name": 1, "barn_name": 1}) if horse_id else None
     horse_name = (horse or {}).get("barn_name") or (horse or {}).get("name")
+    sent_horse = horse_name_sent(horse_name, clean)
     start = str(lesson.get("start_time") or "")
 
     rows = [{"id": "lesson:" + lesson["id"], "kind": "lesson", "label": "This lesson",
              "values": {"start_time": lesson.get("start_time"), "duration_min": lesson.get("duration_min"),
                         "focus": clean(lesson.get("focus"), 300), "notes": clean(lesson.get("notes"), 1000),
-                        "rider": rider_label, "horse": horse_name, "safety_stop": bool(lesson.get("safety_stop")),
+                        "rider": rider_label, "horse": sent_horse, "safety_stop": bool(lesson.get("safety_stop")),
                         "suitability_status": clean(lesson.get("suitability_status"), 100)},
              "as_of": lesson.get("updated_at") or lesson.get("created_at")}]
     omitted = 0
@@ -78,7 +79,7 @@ async def sources(db, reader, lesson_id):
     if horse:
         order = await db.stall_rest_orders.find_one(barn_filter(reader, {"horse_id": horse["id"], "ended_at": None}), {"_id": 0})
         if order:
-            rows.append({"id": "stall_rest:" + order["id"], "kind": "stall_rest", "label": clean(f"Stall rest: {horse_name}", 120),
+            rows.append({"id": "stall_rest:" + order["id"], "kind": "stall_rest", "label": clean(f"Stall rest: {sent_horse}", 120),
                          "values": {"reason": clean(order.get("reason"), 300), "review_date": order.get("review_date"),
                                     "turnout": clean((order.get("restrictions") or {}).get("turnout"), 100),
                                     "started_at": order.get("started_at")},
@@ -132,15 +133,16 @@ async def sources(db, reader, lesson_id):
         for row in horse_lessons:
             # Other riders' lessons: when and what was worked on, never who or their notes.
             rows.append({"id": "horse_lesson:" + row["id"], "kind": "horse_lesson",
-                         "label": clean(f"{horse_name}'s lesson {day(row.get('start_time'))}", 120),
+                         "label": clean(f"{sent_horse}'s lesson {day(row.get('start_time'))}", 120),
                          "values": {"start_time": row.get("start_time"), "focus": clean(row.get("focus"), 300)},
                          "as_of": row.get("updated_at") or row.get("created_at")})
 
-    scope = {"lesson_id": lesson["id"], "start_time": lesson.get("start_time"), "horse": horse_name, "rider": rider_label,
+    scope = {"lesson_id": lesson["id"], "start_time": lesson.get("start_time"), "horse": sent_horse, "rider": rider_label,
              "rider_name_withheld": minor}
     # Last pass over everything sent: dates, times and names are stored as free
     # text, so every string except record ids and kinds goes through clean.
-    return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": omitted}
+    return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": omitted,
+            "shown": {"horse": horse_name}}
 
 
 SPEC = Spec(

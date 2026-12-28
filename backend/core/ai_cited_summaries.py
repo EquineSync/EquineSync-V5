@@ -49,7 +49,7 @@ class Spec:
     feature: str  # the AI_FEATURES name that turns this kind on
     label: str
     actor: Callable[[Any, Dict[str, Any]], Awaitable[Dict[str, Any]]]  # raises when the reader may not ask
-    sources: Callable[[Any, Dict[str, Any]], Awaitable[Dict[str, Any]]]  # {"scope": {...}, "sources": [...], "omitted": int}
+    sources: Callable[[Any, Dict[str, Any]], Awaitable[Dict[str, Any]]]  # {"scope": {...}, "sources": [...], "omitted": int, "shown"?: {...}}
     prompt: str
     notice: Optional[str] = None  # shown with every summary of this kind
     # A kind about one record (a lesson, a horse) takes its id as the subject;
@@ -157,7 +157,10 @@ async def context(db, user, kind, subject=None, selected=None):
     """The citable sources for this reader now, and a version that changes with them.
 
     A spec lists sources most important first. Trailing ones are left out, and
-    counted in ``omitted``, until what would be sent fits the provider limit."""
+    counted in ``omitted``, until what would be sent fits the provider limit.
+
+    ``shown`` is for the reader's own screen, such as their horse's real name. It is added after the version is taken
+    and is not part of ``_original``, so it is never sent to the provider or stored with the summary."""
     spec, actor = await current_summary_actor(db, user, kind)
     subject = _subject(spec, subject)
     built = await (spec.sources(db, actor, subject) if spec.subject else spec.sources(db, actor))
@@ -171,7 +174,8 @@ async def context(db, user, kind, subject=None, selected=None):
     while result["sources"] and len(json.dumps(_original(result, "0" * 64), sort_keys=True, ensure_ascii=False)) > MAX_TEXT:
         result["sources"].pop()
         result["omitted"] += 1
-    return {**result, "source_version": digest(result), "label": spec.label, "notice": spec.notice, "choices": choices}
+    return {**result, "source_version": digest(result), "label": spec.label, "notice": spec.notice, "choices": choices,
+            "shown": built.get("shown") or {}}
 
 
 class Prepare(BaseModel):

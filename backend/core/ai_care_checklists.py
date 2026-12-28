@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import care_editor_commands, recovery_care_editors
-from core.ai_minor_names import _is_reference, barn_minor_names, redactor, withheld_fields
+from core.ai_minor_names import _is_reference, barn_minor_names, horse_name_sent, redactor, withheld_fields
 from core.ai_workflows import current_actor
 from core.tenancy import resolve_barn_id
 
@@ -600,7 +600,7 @@ class Checklists:
             sources = [medication_free_source(row, ignore) for row in sources]
             photo = medication_free_photo(photo, ignore)
             supplied = without_medication(supplied, ignore) if isinstance(supplied, str) else supplied
-        original = {'schema': SCHEMA, 'horse_context': {'id': horse_id, 'name': clean(current['horse_name'], None), 'is_photo_identification': False},
+        original = {'schema': SCHEMA, 'horse_context': {'id': horse_id, 'name': horse_name_sent(current['horse_name'], clean), 'is_photo_identification': False},
             'source_version': current['source_version'], 'sources': sources,
             'photo': photo, 'supplied_details': supplied,
             'supplied_details_author': 'Current reviewer; unverified additional source'}
