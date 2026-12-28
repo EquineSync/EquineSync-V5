@@ -43,6 +43,7 @@ import WidgetBoundary from "../components/WidgetBoundary";
 import { readFailure } from "../lib/readFailure";
 import { isBarnLead } from "../lib/barnLeads";
 import { useReassignForms } from "../components/today/ReassignTask";
+import ContinueDrafts from "../components/today/ContinueDrafts";
 
 // FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read answered in its own shape, never a crash: its
 // groups, each (where given) a list of task records with their own ids; and the horses, a list of records.
@@ -494,6 +495,10 @@ export default function Today() {
       <OperationalResources user={scope.user} barnId={scope.barnId} locked={scope.locked} />
       <DayPlanCard />
       <ShiftChangesCard />
+      {/* FF-39-R001: the reader's own open drafts, each linking back to its form (the list Private Drafts shows). */}
+      <WidgetBoundary name="ContinueDrafts" what="Private drafts" testid="continue-drafts-boundary">
+        <ContinueDrafts />
+      </WidgetBoundary>
 
       {/* Filter / bulk toolbar — chips bumped to ≥44px tap-zone for one-handed mobile use */}
       <div className="sticky top-[64px] z-10 -mx-5 lg:mx-0 px-5 lg:px-0 py-3 mb-5 bg-equine-black/85 backdrop-blur-md border-b border-equine-hairline">

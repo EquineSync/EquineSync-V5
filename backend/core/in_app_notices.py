@@ -121,9 +121,10 @@ def excluding_guardians(guardian_ids):
         _EXCLUDED_GUARDIANS.reset(token)
 
 
-# Guardians who already know what the row says, because they made the decision it reports (FF-24-R003). Unlike an
-# excluded guardian, each still counts as a guardian the row reached: a 13 to 17 reader keeps their own row and an
-# under-13's row is not held. They just get no copy. Set with told_already.
+# Guardians who already know what the row says, because they made the decision it reports (FF-24-R003) or were sent
+# their own notice of it (core/lesson_notices.deliver). Unlike an excluded guardian, each still counts as a guardian
+# the row reached: a 13 to 17 reader keeps their own row and an under-13's row is not held. They just get no copy.
+# Set with told_already.
 _TOLD_GUARDIANS: contextvars.ContextVar = contextvars.ContextVar("in_app_notices_told_guardians", default=frozenset())
 # Marks such a guardian's entry in _decide's copies: counted like a copy, never written (_write_copies, _written).
 _TOLD = "told_already"
