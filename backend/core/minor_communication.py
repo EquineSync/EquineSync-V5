@@ -158,7 +158,8 @@ async def standing_guardian_ids(db: Any, *, student_profile_id: str, guardian_us
                                 scope: Optional[str] = AUTHORITY_SCOPE_COMMUNICATION) -> List[str]:
     """Of these guardians (each with an active link), those whose own rows for this student, in any barn, stand
     (minor_safety.guardians_standing_for_student, the rule care_item_instructions.guardian_stands_for_minor reads),
-    judged on the student's profile as recorded. Messages ask COMMUNICATION; an adult ward's list asks no scope."""
+    judged on the student's profile as recorded. Messages ask COMMUNICATION; an adult ward's list and the callers
+    inside guardians_judged_by_the_caller ask no scope."""
     candidates = _clean_ids(guardian_user_ids)
     if not candidates or not student_profile_id:
         return []
@@ -1099,9 +1100,11 @@ async def account_minor_status(db: Any, *, barn_id: str, user_id: str) -> str:
     return normalize_minor_status(found[0].get("minor_status")) if found else MINOR_STATUS_ADULT
 
 
-# The scope a minor's listed guardians' links must grant: COMMUNICATION, unless a caller that judges each listed
-# guardian again with its own scope asks for none (guardians_judged_by_the_caller).
+# The scope a minor's listed guardians' links must grant (COMMUNICATION, or none inside
+# guardians_judged_by_the_caller), and whether their links are judged at all (not inside guardians_as_recorded).
+# Each block sets both, so the innermost block decides.
 _LIST_SCOPE: ContextVar[Optional[str]] = ContextVar("minor_guardian_list_scope", default=AUTHORITY_SCOPE_COMMUNICATION)
+_LIST_JUDGED: ContextVar[bool] = ContextVar("minor_guardian_list_judged", default=True)
 
 
 @contextmanager
@@ -1111,16 +1114,14 @@ def guardians_judged_by_the_caller():
     (care_item_instructions.guardian_stands_for_minor, with their own scope or none), so the rule decided for them
     stays theirs: a notice asks no scope (lead, 1 Nov 2026), an owner's act its own. Also for callers whose rule asks
     no scope of the link: a guardian's lists of a minor's things (core.guardian_lists) and the notices that reach a
-    horse's owner side (core.turnout_approvals.owner_side_recipients). Message routing never uses it."""
-    token = _LIST_SCOPE.set(None)
+    horse's owner side (core.turnout_approvals.owner_side_recipients). Message routing never uses it. The links
+    are judged inside it even within guardians_as_recorded."""
+    scope_token, judged_token = _LIST_SCOPE.set(None), _LIST_JUDGED.set(True)
     try:
         yield
     finally:
-        _LIST_SCOPE.reset(token)
-
-
-# Whether the listed guardians' links are judged at all: not inside guardians_as_recorded.
-_LIST_JUDGED: ContextVar[bool] = ContextVar("minor_guardian_list_judged", default=True)
+        _LIST_JUDGED.reset(judged_token)
+        _LIST_SCOPE.reset(scope_token)
 
 
 @contextmanager
@@ -1128,7 +1129,7 @@ def guardians_as_recorded():
     """Within this block resolve_minor_recipients lists a minor's guardians as recorded, without judging their links:
     every current guardian with an active link, less those withheld from the minor. Only for missing_ages, whose
     "no guardian linked" states a fact about the record and lets nobody do or read anything. Message routing,
-    notices and every act use a judged list."""
+    notices and every act use a judged list; a guardians_judged_by_the_caller block inside it judges again."""
     token = _LIST_JUDGED.set(False)
     try:
         yield
@@ -1164,14 +1165,16 @@ async def _guardians_item(db: Any, *, barn_id: str, user_id: str, student: Dict[
                           rule: str, scope: Optional[str] = AUTHORITY_SCOPE_COMMUNICATION,
                           judged: bool = True) -> Dict[str, Any]:
     """One person's item: their student profile and the guardians who stand in for them. ``scope`` is the
-    authority their links must grant: COMMUNICATION for a minor's messages, none for an adult ward's list.
-    With ``judged`` False they are listed as recorded, their links not judged (guardians_as_recorded)."""
+    authority their links must grant: COMMUNICATION for a minor's messages, none for an adult ward's list and
+    inside guardians_judged_by_the_caller. With ``judged`` False they are listed as recorded, their links not
+    judged (guardians_as_recorded)."""
     links, _consents = await load_guardian_minor_authority_rows(
         db, barn_id=student.get("barn_id") or barn_id, student_profile_ids=[student.get("id")],
         workflow=WORKFLOW_MESSAGING,
     )
     # G-153: an active row is not enough; each guardian's own rows for the
-    # student must stand (standing_guardian_ids). FF-04-R009: nor is a
+    # student must stand (standing_guardian_ids), except inside
+    # guardians_as_recorded. FF-04-R009: nor is a
     # guardian whose own account is ended, suspended or otherwise not current.
     # Neither stands in or is copied. With none left, the recipient rule holds
     # the delivery rather than reaching the minor.

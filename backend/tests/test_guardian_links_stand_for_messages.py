@@ -414,7 +414,7 @@ def _gran_counts_for(caller: str, db, scope: Optional[str] = None) -> bool:
             return asyncio.run(guardian_lists.list_owner(db, dict(GRAN), "teen-1", write=False))["id"] == "teen-1"
         except HTTPException:
             return False
-    if caller == "owner_side_notices":     # the notices that reach the horse's owner side (turnout, hay, doses)
+    if caller == "owner_side_notices":     # the owner side's notices: turnout, hay, doses, ledger, incidents
         return "gran-1" in asyncio.run(turnout_approvals.owner_side_recipients(db, "barn-1", horse))
     raise AssertionError(caller)
 
@@ -494,3 +494,23 @@ def test_the_list_judges_the_links_again_after_the_block_as_recorded_even_when_i
         with mc.guardians_as_recorded():
             raise RuntimeError("the caller's own error")
     assert _listed_for_the_teen(db) == ["aunt-1"]
+
+
+def test_the_innermost_block_decides_whether_the_list_judges_the_links():
+    db = _world("expired")
+    with mc.guardians_as_recorded():
+        with mc.guardians_judged_by_the_caller():   # a caller inside that judges the links: they are judged
+            assert _listed_for_the_teen(db) == ["aunt-1"]
+        assert _listed_for_the_teen(db) == ["aunt-1", "gran-1"]
+    with mc.guardians_judged_by_the_caller():
+        with mc.guardians_as_recorded():
+            assert _listed_for_the_teen(db) == ["aunt-1", "gran-1"]
+        assert _listed_for_the_teen(db) == ["aunt-1"]
+    assert _listed_for_the_teen(db) == ["aunt-1"]
+
+
+@pytest.mark.parametrize("caller", ASK_NO_SCOPE)
+def test_inside_the_block_as_recorded_a_guardians_list_and_the_owner_sides_notices_still_judge_the_link(caller):
+    db = _world("expired", gran_link=NO_COMMUNICATION)
+    with mc.guardians_as_recorded():
+        assert _gran_counts_for(caller, db) is False, caller
