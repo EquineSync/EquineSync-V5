@@ -106,7 +106,7 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
 
     "owner": named on the horse as its owner. "guardian": a verified guardian of a minor who owns it, or of an adult
     owner whose link was kept past 18 (_minor_owners), through a guardian link that still stands
-    (core.minor_safety.guardian_link_stands: active, not expired, suspended, disputed or restricted, carrying authority,
+    (core.minor_safety.guardian_rows_stand: active, not expired, suspended, disputed or restricted, carrying authority,
     barn-proven). A guardian named on the horse record alone is not
     enough (founder B7-5), and any link that is not fully valid fails closed, for reads and acts alike (lead, 1 Nov
     2026). With ``guardian_scope`` (an acting caller's minor_safety authority scope) the link must grant it.

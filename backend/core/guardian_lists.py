@@ -6,9 +6,10 @@ read and manage it, and the minor keeps read access."
 
 * A minor is whoever the message path treats as one (core/minor_communication
   ``resolve_minor_recipients``: the account's own status or birthdate, then a
-  linked student profile, then a rider row). Its guardians are the same ones
-  messages reach: an active guardian link, a current account, and not withheld
-  by an open protected report. Never an account or paying link (#684).
+  linked student profile, then a rider row). Its guardians are those that
+  resolver lists with no scope asked of their link: a link that stands, a
+  current account, and not withheld from the minor. Never an account or paying
+  link (#684).
 * That guardian reads and manages the minor's list. Anyone else, adult or not,
   is refused.
 * The minor reads their own list and does not change it.
@@ -27,8 +28,9 @@ from core.tenancy import resolve_barn_id
 
 
 async def _minor_item(db, user: Dict[str, Any], user_id: str) -> Optional[Dict[str, Any]]:
-    from core.minor_communication import resolve_minor_recipients
-    items = await resolve_minor_recipients(db, barn_id=resolve_barn_id(user), user_ids=[user_id])
+    from core.minor_communication import guardians_judged_by_the_caller, resolve_minor_recipients
+    with guardians_judged_by_the_caller():   # a guardian's list asks no scope of their link; it must still stand
+        items = await resolve_minor_recipients(db, barn_id=resolve_barn_id(user), user_ids=[user_id])
     return next((i for i in items if i.get("user_id") == user_id), None)
 
 

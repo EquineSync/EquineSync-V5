@@ -95,9 +95,10 @@ async def owner_side_recipients(db, barn_id: str, horse: Dict[str, Any]) -> List
         people.update(own)
         if rec.get("account_user_id"):
             account_links.setdefault(rec["account_user_id"], []).append(own)
-    from core.minor_communication import resolve_minor_recipients
+    from core.minor_communication import guardians_judged_by_the_caller, resolve_minor_recipients
     asked = sorted(p for p in people | set(account_links) if isinstance(p, str))
-    minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=asked)
+    with guardians_judged_by_the_caller():   # the owner side's notices ask no scope of a guardian's link; it must stand
+        minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=asked)
     minor_ids = {m.get("user_id") for m in minors}
     # An account link on a minor's owner record (a payer) is not the owner side (founder B7-5); on an adult's it is,
     # and one on any adult's record counts. A minor account link is told through their guardians, like any minor.

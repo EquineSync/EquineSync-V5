@@ -1109,8 +1109,9 @@ def guardians_judged_by_the_caller():
     """Within this block resolve_minor_recipients lists a minor's guardians whose rows stand with no scope asked,
     not only those granting COMMUNICATION. For callers that judge every listed guardian again themselves
     (care_item_instructions.guardian_stands_for_minor, with their own scope or none), so the rule decided for them
-    stays theirs: a notice asks no scope (lead, 1 Nov 2026), an owner's act its own. Also for missing_ages, whose
-    "no guardian linked" states a fact about the record. Message routing never uses it."""
+    stays theirs: a notice asks no scope (lead, 1 Nov 2026), an owner's act its own. Also for callers whose rule asks
+    no scope of the link: a guardian's lists of a minor's things (core.guardian_lists) and the notices that reach a
+    horse's owner side (core.turnout_approvals.owner_side_recipients). Message routing never uses it."""
     token = _LIST_SCOPE.set(None)
     try:
         yield
@@ -1118,15 +1119,33 @@ def guardians_judged_by_the_caller():
         _LIST_SCOPE.reset(token)
 
 
+# Whether the listed guardians' links are judged at all: not inside guardians_as_recorded.
+_LIST_JUDGED: ContextVar[bool] = ContextVar("minor_guardian_list_judged", default=True)
+
+
+@contextmanager
+def guardians_as_recorded():
+    """Within this block resolve_minor_recipients lists a minor's guardians as recorded, without judging their links:
+    every current guardian with an active link, less those withheld from the minor. Only for missing_ages, whose
+    "no guardian linked" states a fact about the record and lets nobody do or read anything. Message routing,
+    notices and every act use a judged list."""
+    token = _LIST_JUDGED.set(False)
+    try:
+        yield
+    finally:
+        _LIST_JUDGED.reset(token)
+
+
 async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[Any]) -> List[Dict[str, Any]]:
     """For every user id that belongs to a minor (or an unknown-age student):
     the rule that applies and the guardians who stand in or are copied: those
     whose own rows for the student stand with COMMUNICATION asked (none asked
-    inside guardians_judged_by_the_caller). Adults and unknown user ids are not
+    inside guardians_judged_by_the_caller, and the rows not judged at all inside
+    guardians_as_recorded). Adults and unknown user ids are not
     listed. The recipient is classified from their own records in any barn (C2,
     FD-2026-09-20-02/03); ``barn_id`` is the barn asking, as _student_for_user
     reads it, and a stand-in with no barn of its own takes it."""
-    scope = _LIST_SCOPE.get()
+    scope, judged = _LIST_SCOPE.get(), _LIST_JUDGED.get()
     out: List[Dict[str, Any]] = []
     for uid in _clean_ids(user_ids):
         student = await _student_for_user(db, barn_id=barn_id, user_id=uid)
@@ -1137,14 +1156,16 @@ async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[
         if rule == RULE_DIRECT:
             continue
         out.append(await _guardians_item(db, barn_id=barn_id, user_id=uid, student=student, status=status, rule=rule,
-                                         scope=scope))
+                                         scope=scope, judged=judged))
     return out
 
 
 async def _guardians_item(db: Any, *, barn_id: str, user_id: str, student: Dict[str, Any], status: str,
-                          rule: str, scope: Optional[str] = AUTHORITY_SCOPE_COMMUNICATION) -> Dict[str, Any]:
+                          rule: str, scope: Optional[str] = AUTHORITY_SCOPE_COMMUNICATION,
+                          judged: bool = True) -> Dict[str, Any]:
     """One person's item: their student profile and the guardians who stand in for them. ``scope`` is the
-    authority their links must grant: COMMUNICATION for a minor's messages, none for an adult ward's list."""
+    authority their links must grant: COMMUNICATION for a minor's messages, none for an adult ward's list.
+    With ``judged`` False they are listed as recorded, their links not judged (guardians_as_recorded)."""
     links, _consents = await load_guardian_minor_authority_rows(
         db, barn_id=student.get("barn_id") or barn_id, student_profile_ids=[student.get("id")],
         workflow=WORKFLOW_MESSAGING,
@@ -1155,15 +1176,16 @@ async def _guardians_item(db: Any, *, barn_id: str, user_id: str, student: Dict[
     # Neither stands in or is copied. With none left, the recipient rule holds
     # the delivery rather than reaching the minor.
     current = await without_terminated_principals(db, _active_guardian_ids(links))
-    standing = set(await standing_guardian_ids(db, student_profile_id=str(student.get("id") or ""),
-                                               guardian_user_ids=current, scope=scope))
+    standing = (set(await standing_guardian_ids(db, student_profile_id=str(student.get("id") or ""),
+                                                guardian_user_ids=current, scope=scope))
+                if judged else set(current))
     guardians = [g for g in current if g in standing]
     # G1 WS-E (HLF-115): a guardian who is the subject of an open protected
     # report naming this student is not copied on messages to the student.
     from core.safeguarding import guardian_notice_exceptions
     excluded = await guardian_notice_exceptions(db, str(student.get("id") or ""))
     # Withheld is read from every current guardian with an active link, not only those whose link stands: a guardian
-    # withheld from the student stays off a message that names them, whatever the state of their link.
+    # withheld from the student stays off a message that names them while their link is active, standing or not.
     withheld = [g for g in current if g in excluded]
     item = {
         "user_id": user_id,

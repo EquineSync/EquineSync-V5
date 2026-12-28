@@ -4,7 +4,8 @@ core/minor_communication's resolver took every guardian whose link row said "act
 student, in any barn, are now judged by the rule care_item_instructions.guardian_stands_for_minor applies
 (core/minor_safety.guardians_who_stand): a row that is suspended, disputed or restricted outweighs a clean one, more
 than 50 rows are refused, and one row must stand (proven to the barn, active, unexpired, an expiry that can be read,
-authority granted, nothing restricted). Messages ask COMMUNICATION; an adult ward's list asks no scope. The
+authority granted, nothing restricted). Messages ask COMMUNICATION; an adult ward's list, a minor's lists and the
+notices that reach a horse's owner side ask no scope, and missing_ages reads the guardians as recorded. The
 communication gate on POST /api/messages and a correction's check of the current guardians read the same rule.
 
 The teen (teen-1, 13 to 17) has two guardians: aunt-1, whose link stands, and gran-1, whose link each case refuses.
@@ -30,6 +31,7 @@ from core import message_corrections as corrections
 from core import minor_communication as mc
 from core import provider_messaging as pm
 from core import testimonial_consents
+from core import turnout_approvals
 from test_minor_messaging_rules import _ACCOUNTS, TRAINER, _db, _messages_client
 
 FARRIER = {"id": "farrier-1", "role": "farrier", "barn_id": "barn-1", "full_name": "Fern", "account_status": "active"}
@@ -407,6 +409,13 @@ def _gran_counts_for(caller: str, db, scope: Optional[str] = None) -> bool:
         admin = next(u for u in db.users.rows if u["id"] == "admin-1")
         found = asyncio.run(missing_ages.ages_to_record(db, "barn-1", admin))["items"]
         return next(i for i in found if i.get("user_id") == "teen-1")["has_guardian"]
+    if caller == "guardian_lists":         # they read the teen's tack and Recurring order lists
+        try:
+            return asyncio.run(guardian_lists.list_owner(db, dict(GRAN), "teen-1", write=False))["id"] == "teen-1"
+        except HTTPException:
+            return False
+    if caller == "owner_side_notices":     # the notices that reach the horse's owner side (turnout, hay, doses)
+        return "gran-1" in asyncio.run(turnout_approvals.owner_side_recipients(db, "barn-1", horse))
     raise AssertionError(caller)
 
 
@@ -417,8 +426,7 @@ CALLERS_WHO_JUDGE = [pytest.param("care_item_instructions", None, id="owner_side
                      pytest.param("hlc_notices", None, id="hlc_notices"),
                      pytest.param("in_app_notices", None, id="in_app_notices"),
                      pytest.param("lease_terms", None, id="lease_terms"),
-                     pytest.param("provider_dormancy", None, id="provider_dormancy"),
-                     pytest.param("missing_ages", None, id="missing_ages")]
+                     pytest.param("provider_dormancy", None, id="provider_dormancy")]
 NO_COMMUNICATION = {**GRAN_LINK, "authority_scopes": ["RELATIONSHIP_ADMINISTRATION", "DOCUMENT_SIGNATURE",
                                                       "BILLING_PAYMENT"]}
 
@@ -434,6 +442,31 @@ def test_a_caller_that_judges_each_guardian_itself_still_refuses_an_expired_link
     assert _gran_counts_for(caller, _world(gran_link=expired), scope) is False, caller
 
 
+# ---- callers whose rule asks no scope of a guardian's link, though it must still stand
+
+ASK_NO_SCOPE = ["guardian_lists", "owner_side_notices"]
+# Every refusal but a grant that leaves COMMUNICATION out, which asks a scope these callers don't ask.
+NOT_STANDING = sorted(set(REFUSALS) - {"no_communication_granted"})
+
+
+@pytest.mark.parametrize("caller", ASK_NO_SCOPE)
+def test_a_guardian_whose_link_grants_no_communication_still_reads_the_teens_lists_and_hears_the_owner_side(caller):
+    assert _gran_counts_for(caller, _world(gran_link=NO_COMMUNICATION)) is True, caller
+
+
+@pytest.mark.parametrize("refusal", NOT_STANDING)
+@pytest.mark.parametrize("caller", ASK_NO_SCOPE)
+def test_a_guardian_whose_link_does_not_stand_loses_the_teens_lists_and_the_owner_sides_notices(caller, refusal):
+    assert _gran_counts_for(caller, _world(refusal, gran_link=NO_COMMUNICATION)) is False, (caller, refusal)
+
+
+# ---- missing_ages: "no guardian linked" states a fact about the record, so it reads the guardians as recorded
+
+@pytest.mark.parametrize("refusal", [None, *sorted(REFUSALS)])
+def test_missing_ages_counts_a_guardian_recorded_with_an_active_link_whether_or_not_it_stands(refusal):
+    assert _gran_counts_for("missing_ages", _world(refusal)) is True, refusal
+
+
 def _listed_for_the_teen(db) -> List[str]:
     found = asyncio.run(mc.resolve_minor_recipients(db, barn_id="barn-1", user_ids=["teen-1"]))
     return list(found[0]["guardian_user_ids"])
@@ -447,5 +480,17 @@ def test_the_list_asks_communication_again_after_the_block_even_when_it_ends_in_
     assert _listed_for_the_teen(db) == ["aunt-1"]
     with pytest.raises(RuntimeError):
         with mc.guardians_judged_by_the_caller():
+            raise RuntimeError("the caller's own error")
+    assert _listed_for_the_teen(db) == ["aunt-1"]
+
+
+def test_the_list_judges_the_links_again_after_the_block_as_recorded_even_when_it_ends_in_an_error():
+    db = _world("expired")
+    assert _listed_for_the_teen(db) == ["aunt-1"]
+    with mc.guardians_as_recorded():
+        assert _listed_for_the_teen(db) == ["aunt-1", "gran-1"]
+    assert _listed_for_the_teen(db) == ["aunt-1"]
+    with pytest.raises(RuntimeError):
+        with mc.guardians_as_recorded():
             raise RuntimeError("the caller's own error")
     assert _listed_for_the_teen(db) == ["aunt-1"]

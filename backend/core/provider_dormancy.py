@@ -218,7 +218,7 @@ async def _owner_people(db, horse: Dict[str, Any]) -> List[str]:
 async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
     """Who decides for this horse, each mapped to whom they act for: a current adult owner for themselves
     (None); for a minor owner, each of the minor's verified guardians (the minor's id). A minor and its
-    guardians are those the message path resolves (core/minor_communication): an active guardian link, a
+    guardians are those the message path's resolver lists with no scope asked (core/minor_communication): a
     current account, not withheld by an open protected report; never an account or paying link (founder,
     29 Oct 2026, as B7-5), whose own link to the minor still stands (lead, 1 Nov 2026). Owners named
     through an owner record are that record's own people and, on an adult's record, its adult account
