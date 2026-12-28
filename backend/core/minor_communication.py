@@ -1101,9 +1101,9 @@ async def account_minor_status(db: Any, *, barn_id: str, user_id: str) -> str:
 
 
 # The scope a minor's listed guardians' links must grant (COMMUNICATION, or none inside
-# guardians_judged_by_the_caller), and whether their links are judged at all (not inside guardians_as_recorded).
-# guardians_judged_by_the_caller sets both; guardians_as_recorded sets only whether they are judged, and a list not
-# judged reads no scope. So the innermost block decides.
+# guardians_judged_by_the_caller), and whether their links are judged at all (not when guardians_as_recorded is the
+# innermost block). guardians_judged_by_the_caller sets both; guardians_as_recorded sets only whether they are judged,
+# and a list not judged uses no scope. So the innermost block decides.
 _LIST_SCOPE: ContextVar[Optional[str]] = ContextVar("minor_guardian_list_scope", default=AUTHORITY_SCOPE_COMMUNICATION)
 _LIST_JUDGED: ContextVar[bool] = ContextVar("minor_guardian_list_judged", default=True)
 
@@ -1115,8 +1115,8 @@ def guardians_judged_by_the_caller():
     (care_item_instructions.guardian_stands_for_minor, with their own scope or none), so the rule decided for them
     stays theirs: a notice asks no scope (lead, 1 Nov 2026), an owner's act its own. Also for callers whose rule asks
     no scope of the link: a guardian's lists of a minor's things (core.guardian_lists) and the notices that reach a
-    horse's owner side (core.turnout_approvals.owner_side_recipients). Message routing never uses it. The links
-    are judged inside it even within guardians_as_recorded."""
+    horse's owner side (core.turnout_approvals.owner_side_recipients). Message routing never uses it. Nested with
+    guardians_as_recorded, the innermost block decides."""
     scope_token, judged_token = _LIST_SCOPE.set(None), _LIST_JUDGED.set(True)
     try:
         yield
@@ -1130,7 +1130,8 @@ def guardians_as_recorded():
     """Within this block resolve_minor_recipients lists a minor's guardians as recorded, without judging their links:
     every current guardian with an active link, less those withheld from the minor. Only for missing_ages, whose
     "no guardian linked" states a fact about the record and lets nobody do or read anything. Message routing,
-    notices and every act use a judged list; a guardians_judged_by_the_caller block inside it judges them."""
+    notices and every act use a judged list. Inside this block, a guardians_judged_by_the_caller block judges the
+    links, asking no scope."""
     token = _LIST_JUDGED.set(False)
     try:
         yield
