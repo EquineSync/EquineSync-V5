@@ -142,6 +142,8 @@ test("a save that stopped part way opens with the amount it was carrying, so sav
   render(<CrudStep kind="feed_templates" onAnyChange={jest.fn()} />);
   fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
   expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveValue("5");
+  // G-174, card Q56 E6: the form says a save stopped part way, and any amount saved finishes it.
+  expect(screen.getByTestId("feed_templates-amount-note")).toHaveTextContent(/^A save of this amount stopped part way\. Save the amount you want to finish it\.$/);
   fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith(SAVED));
   expect(api.put.mock.calls[0][1]).toEqual({ hay_lbs: 5 });
@@ -187,7 +189,8 @@ test("a meal given an amount by someone else meanwhile closes the form, says why
   expect(await screen.findByText("morning · 4 lb Timothy · 3 lb sweet feed")).toBeInTheDocument();
   expect(screen.queryByTestId("feed_templates-amount-form-f1")).not.toBeInTheDocument();
   expect(screen.queryByTestId("feed_templates-add-amount-f1")).not.toBeInTheDocument();
-  await waitFor(() => expect(screen.getByTestId("feed_templates-remove-f1")).toHaveFocus());
+  // Every amount is set now, so the row's next control is Change Amount (G-174).
+  await waitFor(() => expect(screen.getByTestId("feed_templates-change-amount-f1")).toHaveFocus());
   expect(toast.success).not.toHaveBeenCalled();
 });
 
@@ -216,7 +219,8 @@ test("after a save, focus moves to the row's next control, since Add Amount has 
   fireEvent.click(await screen.findByTestId("feed_templates-add-amount-f1"));
   change("feed_templates-amount-hay_lbs", "5");
   fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
-  await waitFor(() => expect(screen.getByTestId("feed_templates-remove-f1")).toHaveFocus());
+  // Every amount is set now, so the row's next control is Change Amount (G-174).
+  await waitFor(() => expect(screen.getByTestId("feed_templates-change-amount-f1")).toHaveFocus());
   expect(screen.queryByTestId("feed_templates-add-amount-f1")).not.toBeInTheDocument();
 });
 
@@ -268,7 +272,7 @@ test("a check on this screen leaves focus in the field being typed in", async ()
   expect(api.put).not.toHaveBeenCalled();
 });
 
-test("after a refusal, the form takes the amount another save is now carrying to the meal", async () => {
+test("after a refusal, the form keeps what was typed and says a save stopped part way (card Q56 decision 4)", async () => {
   rows = [{ ...MISSING_BOTH, grain_lbs: 3 }];
   api.put.mockImplementation(() => {
     rows = [{ ...MISSING_BOTH, grain_lbs: 3, amount_fill_pending: { hay_lbs: 6 } }];   // another save is carrying 6
@@ -279,7 +283,8 @@ test("after a refusal, the form takes the amount another save is now carrying to
   change("feed_templates-amount-hay_lbs", "5");
   fireEvent.click(screen.getByTestId("feed_templates-save-amount"));
   expect(await form().findByRole("alert")).toHaveTextContent(STALE);
-  await waitFor(() => expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveValue("6"));
+  expect(await screen.findByTestId("feed_templates-amount-note")).toHaveTextContent("A save of this amount stopped part way. Save the amount you want to finish it.");
+  expect(screen.getByTestId("feed_templates-amount-hay_lbs")).toHaveValue("5");   // the amount saved now finishes it
   expect(toast.error).not.toHaveBeenCalled();
 });
 

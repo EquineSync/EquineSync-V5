@@ -19,8 +19,20 @@ const AMOUNT_FIELDS = [["hay_lbs", "Hay (lbs)"], ["grain_lbs", "Grain (lbs)"]];
 const missingAmounts = (r) => AMOUNT_FIELDS.filter(([key]) => r[key.replace("_lbs", "_type")] && !isSetFeedAmount(r[key]));
 const AMOUNT_SAVED = "Amount saved. It shows on this meal's feed tasks from the next feeding.";
 // A save that stopped part way leaves the meal "amount not set" with the amounts it was carrying; the form opens with
-// them, so saving again finishes it (the server refuses a different one).
+// them, and saving any amount finishes it (G-174, card Q56 decision 4 and E6).
 const AMOUNT_FILL = "amount_fill_pending";
+const AMOUNT_STOPPED = "A save of this amount stopped part way. Save the amount you want to finish it.";
+// G-174, words approved 28 Dec (card Q56 E1 to E5): Change Amount changes a set amount, only on a meal fully saved
+// (decision 5). A change that stopped part way leaves the meal's amount as it was, marked, and saving finishes it.
+const AMOUNT_CHANGE = "amount_change_pending";
+const setAmounts = (r) => r[AMOUNT_FILL] ? [] : AMOUNT_FIELDS.filter(([key]) => r[key.replace("_lbs", "_type")] && isSetFeedAmount(r[key]));
+const CHANGE_NOTE = "Horses on this meal change to the new amount, except a horse with its own amount. Feed tasks change from the next feeding.";
+const AMOUNT_CHANGED = "Amount changed. It shows on this meal's feed tasks from the next feeding.";
+// A field that differs from the meal's amount, a blank one included; or one a change that stopped part way is carrying.
+const changes = (r, key, typed) => {
+  const value = String(typed ?? "").trim();
+  return Boolean(r[AMOUNT_CHANGE]?.[key]) || !value || Number(value) !== r[key];
+};
 // The server's words, or the client's own for a request it never sent or refused on its return; never a transport message.
 const amountFailure = (failure) => refusal(failure, null)
   || ((failure?.notSent || failure?.refusedOnReturn) && typeof failure.message === "string" && failure.message)
@@ -65,6 +77,7 @@ const CRUD_CONFIG = {
     display: feedDisplay,
     keepCase: true,   // the words show as approved, so "amount not set" is not capitalised
     amounts: missingAmounts,
+    changeAmounts: setAmounts,
     note: (items) => items.some(feedAmountNotSet) ? "Feeders are told to ask a barn manager before feeding a meal whose amount is not set." : null,
   },
   inventory: {
@@ -107,6 +120,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
   const loadRef = useRef(null);
   const deleteGate = useRef(false);
   const [amountFor, setAmountFor] = useState(null);
+  const [amountMode, setAmountMode] = useState("add");   // "change" for Change Amount (G-174)
   const [amountForm, setAmountForm] = useState({});
   const [amountError, setAmountError] = useState("");
   const [amountBusy, setAmountBusy] = useState(false);
@@ -175,40 +189,56 @@ const CrudStep = ({ kind, onAnyChange }) => {
     return Object.fromEntries(cfg.amounts(it).filter(([key]) => carried[key] != null).map(([key]) => [key, String(carried[key])]));
   };
   const openAmount = (it) => {
-    setAmountFor(it.id); setAmountError(""); amountRefocus.current = false;
+    setAmountFor(it.id); setAmountMode("add"); setAmountError(""); amountRefocus.current = false;
     setAmountForm(carriedAmounts(it));
   };
-  const closeAmount = (it) => { amountReturn.current = [`${kind}-add-amount-${it.id}`, `${kind}-remove-${it.id}`]; setAmountFor(null); };
-  const amountReady = (it) => cfg.amounts(it).some(([key]) => String(amountForm[key] ?? "").trim());
+  // Change Amount's form opens filled in with each set amount (card Q56 E2).
+  const openChange = (it) => {
+    setAmountFor(it.id); setAmountMode("change"); setAmountError(""); amountRefocus.current = false;
+    setAmountForm(Object.fromEntries(cfg.changeAmounts(it).map(([key]) => [key, String(it[key])])));
+  };
+  const formFields = (it) => (amountMode === "change" ? cfg.changeAmounts?.(it) : cfg.amounts?.(it)) || [];
+  const closeAmount = (it) => {
+    const buttons = [`${kind}-add-amount-${it.id}`, `${kind}-change-amount-${it.id}`];
+    amountReturn.current = [...(amountMode === "change" ? buttons.reverse() : buttons), `${kind}-remove-${it.id}`];
+    setAmountFor(null);
+  };
+  // Save Amount stays off until a field differs from the amount shown (Change Amount), or one is filled in (Add Amount).
+  const amountReady = (it) => amountMode === "change"
+    ? cfg.changeAmounts(it).some(([key]) => changes(it, key, amountForm[key]))
+    : cfg.amounts(it).some(([key]) => String(amountForm[key] ?? "").trim());
   const saveAmount = async (e, it) => {
     e.preventDefault();
     if (amountGate.current || editor.disabled) return;
+    const changing = amountMode === "change";
     const payload = {};
-    for (const [key, label] of cfg.amounts(it)) {
+    for (const [key, label] of formFields(it)) {
       const value = String(amountForm[key] ?? "").trim();
+      if (changing && !value) { setAmountError(`${label} must be more than 0.`); return; }   // card Q56 E5
       if (!value) continue;   // a field left blank is not sent, so that amount stays not set
       if (!Number.isFinite(Number(value))) { setAmountError(`${label} must be a number`); return; }
-      // Card Q28 A3's words; the server refuses the same.
-      if (Number(value) <= 0) { setAmountError(`${label} must be more than 0. Leave it blank if you don't know the amount yet.`); return; }
+      // Card Q28 A3's words, or Q56 E5's for a set amount, which cannot be cleared; the server refuses the same.
+      if (Number(value) <= 0) { setAmountError(changing ? `${label} must be more than 0.` : `${label} must be more than 0. Leave it blank if you don't know the amount yet.`); return; }
+      if (changing && !changes(it, key, value)) continue;   // the amount as it is is not sent
       payload[key] = Number(value);
     }
     if (!Object.keys(payload).length) return;
     amountGate.current = true; setAmountBusy(true); setAmountError(""); const current = capture();
     try {
-      await api.put(`${cfg.endpoint}/${it.id}/amounts`, payload, requestConfig);
+      await api.put(`${cfg.endpoint}/${it.id}/${changing ? "amount-change" : "amounts"}`, payload, requestConfig);
       if (!current()) return;
-      toast.success(AMOUNT_SAVED);
+      toast.success(changing ? AMOUNT_CHANGED : AMOUNT_SAVED);
       await load();
       if (current()) { setAmountForm({}); closeAmount(it); }
-    } catch (failure) {   // saving the same amount again is safe: it finishes a save that stopped part way
+    } catch (failure) {   // saving again is safe: it finishes a save that stopped part way
       if (!current()) return;
       const message = amountFailure(failure);
       amountRefocus.current = true; setAmountError(message);
       if (failure?.response?.status === 409) {   // the meal changed: the list shows it as it is now
         const list = await load();               // a list that could not be read keeps the form and what was typed
         const now = list?.find?.(row => row.id === it.id);
-        if (current() && list && !(now && cfg.amounts(now).length)) { closeAmount(it); toast.error(message); }
-        else if (current() && now?.[AMOUNT_FILL]) setAmountForm(typed => ({ ...typed, ...carriedAmounts(now) }));   // another save's amount
+        // The form stays, with what was typed, while its meal still has an amount it can save.
+        if (current() && list && !(now && formFields(now).length)) { closeAmount(it); toast.error(message); }
       }
     } finally { if (current()) { amountGate.current = false; setAmountBusy(false); } }
   };
@@ -265,6 +295,11 @@ const CrudStep = ({ kind, onAnyChange }) => {
                   aria-describedby={`${kind}-row-${it.id}`}
                   className="btn-secondary min-h-[44px]" data-testid={`${kind}-add-amount-${it.id}`}>Add Amount</button>
               )}
+              {cfg.changeAmounts?.(it).length > 0 && amountFor !== it.id && (
+                <button type="button" disabled={editor.disabled || amountBusy} onClick={() => openChange(it)}
+                  aria-describedby={`${kind}-row-${it.id}`}
+                  className="btn-secondary min-h-[44px]" data-testid={`${kind}-change-amount-${it.id}`}>Change Amount</button>
+              )}
               <button
                 disabled={editor.disabled}
                 onClick={() => remove(it.id)}
@@ -275,15 +310,18 @@ const CrudStep = ({ kind, onAnyChange }) => {
               </button>
             </div>
           </div>
-          {amountFor === it.id && cfg.amounts?.(it).length > 0 && (
+          {amountFor === it.id && formFields(it).length > 0 && (
             <form ref={amountFormRef} onSubmit={(e) => saveAmount(e, it)}
               className="p-4 rounded-lg border border-equine-graphite/40" data-testid={`${kind}-amount-form-${it.id}`}>
               <fieldset disabled={editor.disabled || amountBusy} aria-labelledby={`${kind}-row-${it.id}`}
                 className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {cfg.amounts(it).map(([key, label]) => (
+                {formFields(it).map(([key, label]) => (
                   <Field key={key} label={label} type="text" inputMode="decimal" value={amountForm[key] ?? ""}
                     onChange={(v) => setAmountForm(current => ({ ...current, [key]: v }))} testid={`${kind}-amount-${key}`} />
                 ))}
+                {amountMode === "change"
+                  ? <p className="md:col-span-2 text-sm text-equine-inkMuted" data-testid={`${kind}-amount-note`}>{CHANGE_NOTE}</p>
+                  : it[AMOUNT_FILL] && <p className="md:col-span-2 text-sm text-equine-inkMuted" data-testid={`${kind}-amount-note`}>{AMOUNT_STOPPED}</p>}
                 <div className="md:col-span-2 flex flex-wrap gap-2">
                   <button type="submit" disabled={!amountReady(it)} className="btn-primary min-h-[44px]" data-testid={`${kind}-save-amount`}>Save Amount</button>
                   <button type="button" onClick={() => closeAmount(it)} className="btn-secondary min-h-[44px]" data-testid={`${kind}-cancel-amount`}>Cancel</button>
