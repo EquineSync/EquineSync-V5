@@ -374,3 +374,16 @@ def test_a_later_save_over_a_rule_shaped_like_a_query_keeps_the_switch(client, w
                        json={"inbox_rules": {"task.assigned": ["*"]}})
     assert later.status_code == 200, later.text
     assert _stored_rules(world, "owner_c") == {"task.assigned": ["*"], "incident.reported": []}
+
+
+# #2302 8128561285, ruling 2, the sweep: the card's editor save builds its filter from the whole stored form, so it too
+# reads each stored value as a value, never as a query.
+@pytest.mark.parametrize("field", ["inbox_rules", "email_rules"])
+def test_an_editor_save_over_a_stored_rule_shaped_like_a_query_is_saved(client, world, field):
+    world.notification_preferences.delete_many({"user_id": "owner_c"})
+    world.notification_preferences.insert_one({"user_id": "owner_c", "inbox_enabled": True, "email_enabled": True,
+                                               "push_enabled": False, "digest_enabled": True, "inbox_rules": {},
+                                               "email_rules": {}, field: {"$exists": False}})
+    saved = _editor_save(client, "owner_c", {"task.assigned": ["*"]})
+    assert saved.status_code == 200, saved.text
+    assert _stored_rules(world, "owner_c") == {"task.assigned": ["*"]}

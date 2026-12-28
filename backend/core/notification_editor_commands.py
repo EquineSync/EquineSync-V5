@@ -66,7 +66,9 @@ def register(router,db,get_current_user,prefs_model,sms_callback,sms_model,get_p
                     try:await db[collection].insert_one({**key,**fields,marker_name:marker})
                     except DuplicateKeyError:raise HTTPException(409,'The settings changed while saving.')
                 else:
-                    expected={**key,**current,**{field:{'$exists':False} for field in fields if field not in current}}
+                    # #2302 8128561285: each stored value is matched as a value ($eq), never read as a query.
+                    same={field:{'$eq':value} for field,value in current.items() if field not in key}
+                    expected={**key,**same,**{field:{'$exists':False} for field in fields if field not in current}}
                     changed=await db[collection].update_one(expected,{'$set':{**fields,marker_name:marker}})
                     if not changed.matched_count:raise HTTPException(409,'The settings changed while saving.')
                 await db.notification_editor_effects.update_one({'_id':version([user['id'],resolve_barn_id(user),adapter,request_id])},{'$setOnInsert':{'actor_id':user['id'],'adapter':adapter,'request_id':request_id,'source_version':version(fields),'status':'saved'}},upsert=True)
