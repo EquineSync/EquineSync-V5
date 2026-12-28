@@ -1025,7 +1025,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         label = f"{terms['service']} ({terms['cadence'].replace('_', ' ')}), period from {period_start}"
         if clipped_to:
             label += f" to the term's end on {clipped_to}"
-        if reduced:
+        agreed = int((terms.get("pause") or {}).get("reduced_price_cents") or 0)
+        if reduced and int(terms.get("price_cents") or 0) < agreed:   # the period's price is lower (Q60)
+            label += (": billed at the plan's price, which is lower than the reduced pause charge of "
+                      f"${agreed / 100:.2f}")
+        elif reduced:
             label += f": reduced pause charge of ${price:.2f}"
         items = [{"description": label, "quantity": 1, "unit_amount": price, "amount": price}]
         subtotal, discount, tax_rate, tax_amount, total = compute_provider_invoice_money(items, None, None)

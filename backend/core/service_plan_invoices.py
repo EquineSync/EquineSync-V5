@@ -10,7 +10,9 @@ module turns them into invoices to the owner, behind
   takes effect mid-period changes the price from the next period.
 - A pause is judged by the period's start day, with no proration: ``paused``
   charges nothing, ``continue`` the full price, and ``reduced`` its stated
-  reduced price, named on the invoice line.
+  reduced price, named on the invoice line, or the period's price when that is
+  lower (a price agreed after the pause, or a continuation that starts during
+  it; FF-46-R006 Q60, approved 28 Dec 2026).
 - An end, a sale or a suspension makes ``billing_terms`` return nothing, so
   later periods are not billed. Past invoices are never touched.
 - The last fixed-term period stops at ``term_ends_on``: it bills only the
@@ -122,7 +124,7 @@ def period_amount_cents(terms: Dict[str, Any]) -> Optional[int]:
         if charges == "paused":
             return None
         if charges == "reduced":
-            return int(pause.get("reduced_price_cents") or 0) or None
+            return min(int(pause.get("reduced_price_cents") or 0), int(terms.get("price_cents") or 0)) or None
     return int(terms.get("price_cents") or 0) or None
 
 
