@@ -1,0 +1,178 @@
+{
+ "head": "cf5edc8a60782fa23beb68140714c7a170b4b839",
+ "tests": {
+  "both_on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_dose_void_record.py",
+   "name": "test_with_both_switches_on_a_dose_void_writes_its_record"
+  },
+  "self": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_dose_void_record.py",
+   "name": "test_the_recorder_within_the_day_is_named_as_their_own_authority"
+  },
+  "off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_dose_void_record.py",
+   "name": "test_with_either_switch_off_a_dose_void_is_as_before_with_no_record[neither]"
+  },
+  "refused": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_dose_void_record.py",
+   "name": "test_a_record_the_store_refuses_leaves_the_dose_as_it_was"
+  },
+  "race": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_dose_void_record.py",
+   "name": "test_a_void_that_loses_its_race_writes_no_record"
+  },
+  "again": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_dose_void_record.py",
+   "name": "test_a_second_void_of_the_same_dose_writes_no_second_record"
+  },
+  "other": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_dose_void_record.py",
+   "name": "test_other_care_writes_no_record"
+  },
+  "unmade": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_dose_void_record.py",
+   "name": "test_a_record_that_cannot_be_made_refuses_the_void_before_anything_is_written"
+  }
+ },
+ "controls": [
+  {
+   "id": "S1-server-comment",
+   "what": "control: a comment",
+   "file": "backend/core/dose_corrections.py",
+   "old": "RECORD_KIND = \"dose\"\n",
+   "new": "RECORD_KIND = \"dose\"  # a comment and nothing else\n",
+   "test": "both_on",
+   "expect": "passed"
+  },
+  {
+   "id": "S2-server-syntax",
+   "what": "control: a syntax break at module level, in a module the test file imports at collection",
+   "file": "backend/core/dose_corrections.py",
+   "old": "RECORD_KIND = \"dose\"\n",
+   "new": "RECORD_KIND = \"dose\"\n)\n",
+   "test": "both_on",
+   "expect": "not run"
+  },
+  {
+   "id": "S3-server-real",
+   "what": "control: a real fault (the void writes no record)",
+   "file": "backend/task_engine.py",
+   "old": "        if dose and dose_corrections.records_on():\n",
+   "new": "        if False:\n",
+   "test": "both_on",
+   "expect": "caught"
+  },
+  {
+   "id": "S5-server-broken-import",
+   "what": "control: an import that does not exist, in a module the test file imports at collection",
+   "file": "backend/core/dose_corrections.py",
+   "old": "from core import barn_scope\n",
+   "new": "from core import barn_scope\nimport _equinesync_no_such_module\n",
+   "test": "both_on",
+   "expect": "not run"
+  },
+  {
+   "id": "S6-server-real-import",
+   "what": "control: an import that exists",
+   "file": "backend/core/dose_corrections.py",
+   "old": "from core import barn_scope\n",
+   "new": "from core import barn_scope\nimport string  # unused\n",
+   "test": "both_on",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "C1-never-recorded",
+   "what": "a dose void writes no record with both switches on",
+   "file": "backend/task_engine.py",
+   "old": "        if dose and dose_corrections.records_on():\n",
+   "new": "        if False:\n",
+   "test": "self"
+  },
+  {
+   "id": "C2-other-care-recorded",
+   "what": "other care's void writes a dose record",
+   "file": "backend/task_engine.py",
+   "old": "        if dose and dose_corrections.records_on():\n",
+   "new": "        from core import dose_corrections\n        if dose_corrections.records_on():\n",
+   "test": "other"
+  },
+  {
+   "id": "C3-void-outside-transaction",
+   "what": "the void is written outside the transaction: it stands when its record fails",
+   "file": "backend/task_engine.py",
+   "old": "            voided = await self.db.task_completions.update_one(scope, update, session=session)\n",
+   "new": "            voided = await self.db.task_completions.update_one(scope, update)\n",
+   "test": "refused"
+  },
+  {
+   "id": "C4-beaten-not-stopped",
+   "what": "a void another one beat still writes its record",
+   "file": "backend/task_engine.py",
+   "old": "            if not voided.matched_count:\n                raise _Beaten()\n",
+   "new": "            if False:\n                raise _Beaten()\n",
+   "test": "race"
+  },
+  {
+   "id": "C5-store-error-as-race",
+   "what": "a store error is answered as a lost race (409), not 503",
+   "file": "backend/task_engine.py",
+   "old": "            raise dose_corrections.unsaved_answer(error) from None\n",
+   "new": "            return type(\"NotVoided\", (), {\"matched_count\": 0})()\n",
+   "test": "refused"
+  },
+  {
+   "id": "C6-before-value",
+   "what": "the record's before value isn't the dose's",
+   "file": "backend/core/dose_corrections.py",
+   "old": "fields=[\"voided\"], before={\"voided\": False}, after={\"voided\": True}",
+   "new": "fields=[\"voided\"], before={\"voided\": None}, after={\"voided\": True}",
+   "test": "both_on"
+  },
+  {
+   "id": "C7-reason-dropped",
+   "what": "the record keeps a stock reason, not the void's",
+   "file": "backend/core/dose_corrections.py",
+   "old": "reason={\"text\": reason},\n                         user=user, authority=authority(",
+   "new": "reason={\"text\": \"voided\"},\n                         user=user, authority=authority(",
+   "test": "both_on"
+  },
+  {
+   "id": "C8-authority-self",
+   "what": "management is named as the recorder",
+   "file": "backend/core/dose_corrections.py",
+   "old": "user=user, authority=authority(user, recorded_by=completion.get(\"completed_by_user_id\")))",
+   "new": "user=user, authority={\"kind\": \"self\", \"ref\": user[\"id\"]})",
+   "test": "both_on"
+  },
+  {
+   "id": "C9-target-type",
+   "what": "the record names the wrong kind of record",
+   "file": "backend/core/dose_corrections.py",
+   "old": "target={\"resource_type\": \"task_completion\", \"id\": completion[\"id\"],",
+   "new": "target={\"resource_type\": \"medication_log\", \"id\": completion[\"id\"],",
+   "test": "both_on"
+  },
+  {
+   "id": "C10-plan-after-void",
+   "what": "the record is made after the void is written, so one that can't be made leaves the dose voided",
+   "file": "backend/task_engine.py",
+   "old": "            voided = await self._void_dose_with_record(\n                void_scope, void_update, dose_corrections.void_record_plan(user, canonical, reason))\n",
+   "new": "            voided = await self.db.task_completions.update_one(void_scope, void_update)\n            dose_corrections.void_record_plan(user, canonical, reason)\n",
+   "test": "unmade"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_task_dose_void_record.py"
+ ],
+ "jest_files": []
+}
