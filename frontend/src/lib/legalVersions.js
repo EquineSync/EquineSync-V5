@@ -4,7 +4,7 @@
 // version of either document is one change here and two there: the constant,
 // and the new date appended to its PUBLISHED_* list, keeping the earlier ones.
 export const TERMS_VERSION = "2026-12-27";
-export const PRIVACY_VERSION = "2026-12-27";
+export const PRIVACY_VERSION = "2026-12-28";
 
 // Whether a legal approval of the two texts is recorded: "not_recorded" or
 // "approved" (docs/LEGAL_PAGES.md, Legal review gate). No page shows it.

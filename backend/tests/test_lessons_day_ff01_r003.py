@@ -230,3 +230,46 @@ def test_a_day_that_is_not_a_date_is_refused(client, seeded, bad):
     except Exception as error:   # the test client raises a server error; it is this test's failure, said as one
         raise AssertionError(f"{bad!r} raised {error!r} instead of a 422") from error
     assert response.status_code == 422, (bad, response.status_code)
+
+
+def _family(db):
+    """A horse owner whose account holds one adult rider's record, with that rider on every lesson seeded."""
+    headers = _person(db, "family", "horse_owner")
+    db.riders.insert_one({"id": "r_own", "barn_id": BARN, "full_name": "Own Rider", "account_user_id": "family",
+                          "minor_status": "adult", "birthdate": "1990-04-01"})
+    db.lessons.update_many({"barn_id": BARN}, {"$set": {"rider_id": "r_own"}})
+    return headers
+
+
+def test_a_family_reads_its_riders_lessons_of_the_day(client, seeded):
+    """A family's day is the barn's local day too, each start judged by _on_local_day as the staff list's are; another
+    rider's lesson that day is still never listed, and each row is the family's own projection."""
+    headers = _family(seeded)
+    seeded.lessons.insert_one({"id": "not_ours", "barn_id": BARN, "rider_id": "r_else", "start_time": "2026-11-23T10:00:00"})
+    assert _ids(client, headers, day=DAY) == [
+        "date_only", "fenced_on_day", "late_on_day", "naive_early", "naive_local", "trainer_on_day", "utc_next_date"]
+    whole = {row["id"]: row for row in client.get("/api/lessons", headers=headers).json()}
+    day = client.get("/api/lessons", headers=headers, params={"day": DAY})
+    assert day.json() == [row for row in whole.values() if row["id"] in {r["id"] for r in day.json()}]
+    assert day.headers["Cache-Control"] == "no-store"
+
+
+def test_a_familys_day_reads_basic_form_and_padded_starts_too(client, seeded):
+    seeded.lessons.insert_many([
+        {"id": "basic_naive", "barn_id": BARN, "start_time": "20261123T10:00:00"},
+        {"id": "basic_utc", "barn_id": BARN, "start_time": "20261124T06:30:00Z"},        # 23:30 on the 23rd in Denver
+        {"id": "basic_next", "barn_id": BARN, "start_time": "20261124T10:00:00"},        # the 24th at the barn
+        {"id": "padded", "barn_id": BARN, "start_time": "2026-11-23T10:00:00 "},
+        {"id": "null_start", "barn_id": BARN, "start_time": None}])
+    listed = _ids(client, _family(seeded), day=DAY)
+    assert {"basic_naive", "basic_utc", "padded"} <= set(listed) and not {"basic_next", "null_start", "no_start"} & set(listed)
+    assert listed == _ids(client, _person(seeded), day=DAY)   # the staff list's day, for the same lessons
+
+
+def test_without_a_day_a_family_reads_every_lesson_as_before(client, seeded):
+    assert len(_ids(client, _family(seeded))) == 14
+
+
+@pytest.mark.parametrize("bad", ["today", "", "2026-13-01", "20261123"])
+def test_a_family_is_refused_a_day_that_is_not_a_date(client, seeded, bad):
+    assert client.get("/api/lessons", headers=_family(seeded), params={"day": bad}).status_code == 422
