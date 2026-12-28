@@ -26,8 +26,8 @@ and it is written.
 * One a person moved to another day since had also kept that change from the day it was on then. Both are put right.
 * So it is for **one recorded before a change, whose record is withdrawn after it**: only that record kept it.
 * One that was open when a change was saved, or that a person had moved and staff had written on, is as that change
-  leaves any such feeding: it stays, with the hay it had. That change's proof says where it stood (``left``), for a
-  person may move it after that.
+  leaves any such feeding: it stays, with the hay it had. That change's proof says where it stood (``left``, or
+  ``counted`` at one of that change's own times), for a person may move it after that.
 * Where nothing can take the place of the one a change takes off, since that time had gone by that day or a person had
   moved its feeding to another day, the day keeps the last it had, with the new hay. An instruction that ended leaves
   none.
@@ -108,8 +108,8 @@ async def still_planned(db, *, barn_id: str, binding_id: str, now: datetime, ses
 def changes(proofs: List[Mapping[str, Any]], versions: Mapping[str, Any], clock: ZoneInfo, key) -> List[Dict[str, Any]]:
     """Every change and end of an instruction, oldest first: what ``care_hay_change.replan`` needs to be asked for it
     again, each feeding a record kept from it (``held``), and those with each other one off the plan by then (``found``),
-    all as it found them, where each other one stood that it left as it was (``left``), and the rest: those it left at one
-    of its own times (``counted``), and what it did to each other one ({id: how}, ``altered``). ``clock``: whose days an
+    all as it found them, where each other one stood that it left as it was (``left``), those it left at one of its own times
+    (``counted``), and what it did to each one it planned or altered ({id: how}, ``altered``). ``clock``: whose days an
     end goes by; ``key``: the id of a feeding planned at a time."""
     found = []
     for proof in sorted(proofs, key=lambda p: w1.utc(p["created_at"])):
@@ -173,19 +173,20 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
     there, acting = {r["_id"]: r for r in rows}, set()   # ``acting``: those a save may do something to
     by_version = {save["version"]["id"]: save for save in saves if save["version"]}
     for save in [s for s in saves if first and s["saved"] >= first]:
-        # {id: its own time}, of each that this save or one before it planned, or would have.
-        planned = {key: when for s in saves if s["saved"] <= save["saved"] for when, key in s["wanted"].items()}
+        planned = {key: when for when, key in save["wanted"].items()}   # {id: its own time}, of each it plans, or would have
         acting |= {one for one, kept in waited.items() if save["saved"] in kept}
         asked, later = [], set()   # ``later``: those no record stood on yet
         before = w1.stamp(w1.utc(save["asks"]["effective_from"]) - timedelta(days=2))   # no day of that save's; any will do
         for one, row in there.items():
             # Each is asked about where that save found it: a person may have moved it since, or written on it. Its lists or
-            # the feeding's own event say where. One made since, for a time that this save or one before it plans, was at
-            # that time: nobody had moved it yet. One that nothing names filled no day of that save's: it was on a day before
-            # its first, or was made for a later one. (Wrong for one that was work again, by a withdrawal or a correction
-            # that had not put its day right: G-142.)
+            # the feeding's own event say where. One made since, for a time that this save plans too, is at that time: nobody
+            # had moved it yet. One that nothing names filled no day of that save's: it was on a day before its first, or was
+            # made for a later one. (Wrong for one that was work again, by a withdrawal or a correction that had not put its
+            # day right: G-142.)
             name = row.get("id")   # one planned here has none yet
             said = save["found"].get(name)
+            # What the next change to alter it did to it.
+            next_did = next((s["altered"][name] for s in saves if s["saved"] > save["saved"] and name in s["altered"]), None)
             if said:
                 at = said["scheduled_at"]
             elif row.get("created_at", "") >= save["saved"]:
@@ -218,9 +219,10 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                 later.add(one)
                 row.update(status="cancelled", cancel_reason=change.CANCEL_REASON, notes=said["noted"],
                            community_review_state=None)
-            elif at and not said:
+            elif at and (not said or said["recorded"] and next_did == "cancel"):
                 # On the plan then. That save took it off, or else kept it or gave it its hay, and so it filled its day. The
-                # same here, whatever became of it since.
+                # same here, whatever became of it since. So too one that a record of its own kept from it, withdrawn since:
+                # it was on the plan, for the next change to alter it took it off.
                 gone = save["altered"].get(name) == "cancel"
                 row.update(status="cancelled" if gone else "due", cancel_reason=change.CANCEL_REASON if gone else None)
             elif row.get("status") == "scheduled":
@@ -261,7 +263,8 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             row = {k: v for k, v in there[one].items() if k != "cancel_reason"}
             terms = change.terms(version, version["id"], version["plan_digest"], row["scheduled_at"])
             if w1.utc(found.get(one, row["scheduled_at"])) != w1.utc(row["scheduled_at"]):
-                terms["window_start"] = row["window_start"]   # a person moved it since, and it opens as that move says
+                # A person moved it since: it opens and closes as that move says.
+                terms.update({k: row[k] for k in ("window_start", "window_end")})
             there[one] = {**row, **terms, "status": live.get(one, "scheduled")}
         acting.update(on)
     return there
