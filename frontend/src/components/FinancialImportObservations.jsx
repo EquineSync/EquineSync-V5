@@ -55,8 +55,8 @@ function Workspace({ barn, job }) {
     } finally { if (epoch.current === sequence) inFlight.current = false; }
   };
   if (locked) return <p role="status">Private financial review is locked. Reopen this page after signing in.</p>;
-  return <section className="rounded-xl border border-equine-hairline p-4 my-4" aria-label={job ? "Financial observation handoff" : "Financial import review"}>
-    <h2 className="font-display text-xl">{job ? "Keep this source for financial review" : "Financial import review"}</h2>
+  return <section className="rounded-xl border border-equine-hairline p-4 my-4" aria-label={job ? "Financial observation handoff" : "Financial Import Review"}>
+    <h2 className="font-display text-xl">{job ? "Keep This Source for Financial Review" : "Financial Import Review"}</h2>
     <p className="text-sm my-2">{notice}</p>
     {job ? <>
       <p className="text-sm my-2">Review the source claim and its basis above. Keeping it here records your review handoff and makes the evidence available only to you in Billing.</p>
@@ -75,7 +75,7 @@ function Workspace({ barn, job }) {
           {row.observation?.source_claim && <p>Source claim (not verified): {row.observation.source_claim}</p>}
           <ul>{(row.observation?.basis || []).map((value, i) => <li key={i}>{value}</li>)}</ul>
           {(row.observation?.questions || []).map((value, i) => <p key={i}>{value}</p>)}
-          <details><summary>Source references</summary><p className="break-all">AI draft {row.job_id} · Version {row.output_version}</p><p>Kept {row.created_at}</p></details>
+          <details><summary>Source References</summary><p className="break-all">AI draft {row.job_id} · Version {row.output_version}</p><p>Kept {row.created_at}</p></details>
         </li>)}</ul>
         <Link to="/ai-automation" className="btn-secondary inline-block">Review Original AI Drafts</Link>
       </>}

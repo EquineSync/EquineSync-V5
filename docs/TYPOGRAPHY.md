@@ -23,7 +23,7 @@ Keep quantities, dates, times, doses, balances and other operational values in S
 
 ## Shared tokens and semantic styles
 
-Tokens live in `frontend/src/index.css`; Tailwind's `hero`, `display` and `sans` family aliases live in `frontend/tailwind.config.js`.
+Tokens live in `frontend/src/index.css`; Tailwind's `hero`, `display` and `sans` family aliases live in `frontend/tailwind.config.js`. One reference for what the app draws, `frontend/src/lib/designReference.json`, holds the value of each, with the colours, the three looks and the font files; `designReference.test.js` fails when the app and the reference differ, so an approved change edits both.
 
 ```css
 --font-hero: 'Bodoni Moda', Didot, Georgia, 'Times New Roman', serif;  /* no current consumer */

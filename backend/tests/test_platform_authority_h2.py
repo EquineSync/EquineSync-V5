@@ -267,7 +267,8 @@ def _effect(key: str, before: Dict[str, Any], after: Dict[str, Any]) -> bool:
     action = _action(key)
     kind = _kind(ALIASES.get(key, key))
     if kind == "review":
-        return after["role_status"] == ("approved" if action == "approve" else "rejected")
+        # FF-42-R002: the legacy approve stores "active", as the portal's does.
+        return after["role_status"] == ("active" if action == "approve" else "rejected")
     if kind == "users":
         field, value = {"approve": ("role_status", "active"), "reject": ("role_status", "rejected"),
                         "suspend": ("account_status", "suspended"),

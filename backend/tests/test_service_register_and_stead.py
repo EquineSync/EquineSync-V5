@@ -262,7 +262,10 @@ def test_repository_holds_no_stead_component():
                "docs/brand/marketing/animation/README.md", "docs/brand/marketing/animation/contrast.json",
                # the same marketing art in the colour-scheme kit and the brand book's Stead sheet
                "scripts/build_brand_scheme_kit.py", "scripts/build_brand_book.py",
-               "scripts/tests/test_brand_book_web_motion.py"}
+               "scripts/tests/test_brand_book_web_motion.py",
+               # the design reference (FF-47-R009) records each stylesheet's type rules by file, stead.css's
+               # among them; only its own test reads it, so it puts Stead on no surface
+               "frontend/src/lib/designReference.json"}
     assert set(hits) <= allowed, sorted(set(hits) - allowed)
     # the latest accession record (1.1.0) covers exactly the component
     # directory, by exact bytes; the 1.0.0 files it grew from are unchanged
