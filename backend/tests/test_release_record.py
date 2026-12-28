@@ -245,7 +245,7 @@ def test_a_single_quoted_setting_and_a_lookup_with_a_default_are_both_found(repo
     facts = rr.git_facts(repo["git"], later, repo["candidate"])
     # PROBE_FEATURES is read through os.environ.get, so it is a configuration name as well as a switch.
     assert facts["configuration_changes"]["added"] == ["PROBE_FEATURES", "QUOTED_SETTING"]
-    assert facts["switch_changes"]["PROBE_FEATURES"] == {"added": ["probe_token"], "removed": []}
+    assert facts["switch_changes"].get("PROBE_FEATURES") == {"added": ["probe_token"], "removed": []}
 
 
 def test_a_changed_use_of_an_existing_switch_needs_a_state_and_a_read(repo):
