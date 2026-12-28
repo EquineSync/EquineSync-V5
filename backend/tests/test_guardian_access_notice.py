@@ -105,7 +105,7 @@ def rider_row(world):
 
 
 @pytest.mark.parametrize("names", [{}, {"student_profile_id": PROFILE}, {"rider_id": RIDER_ROW}],
-                         ids=["no subject", "this profile", "this rider's row"])
+                         ids=["no_subject", "this_profile", "this_riders_row"])
 def test_the_rider_s_own_pending_bill_shows_the_line(client, world, monkeypatch, rider_row, names):
     _on(monkeypatch)
     _bill(world, **names)
@@ -113,7 +113,7 @@ def test_the_rider_s_own_pending_bill_shows_the_line(client, world, monkeypatch,
 
 
 @pytest.mark.parametrize("names", [{"horse_id": "h_gan"}, {"rider_id": "rr_other"}, {"student_profile_id": "sp_other"}],
-                         ids=["a horse", "another rider's row", "another profile"])
+                         ids=["a_horse", "another_riders_row", "another_profile"])
 def test_a_bill_for_a_horse_or_another_rider_does_not_show_the_line(client, world, monkeypatch, rider_row, names):
     """Accepting it isn't the rider's own takeover, so no guardian link ends and the second sentence wouldn't hold."""
     _on(monkeypatch)
@@ -122,15 +122,17 @@ def test_a_bill_for_a_horse_or_another_rider_does_not_show_the_line(client, worl
 
 
 def test_another_login_s_bill_an_answered_one_and_a_missing_one_answer_alike(client, world, monkeypatch):
+    """The parent's own pending bill for the rider is for the rider, but accepting it is the parent's, not the rider's
+    takeover: it answers false, as an answered bill and a missing one do."""
     _on(monkeypatch)
-    _bill(world, payer_user_id=MUM)
+    _bill(world, payer_user_id=MUM, student_profile_id=PROFILE)
     _bill(world, id="br_answered", status="active")
     answers = [_shown(client, responsibility_id=rid) for rid in ("br_gan", "br_answered", "br_none")]
     assert answers == [{"show": False}] * 3
 
 
 @pytest.mark.parametrize("beneficiary", [{"kind": "student", "id": PROFILE}, {"kind": "rider", "id": RIDER_ROW}],
-                         ids=["this profile", "this rider's row"])
+                         ids=["this_profile", "this_riders_row"])
 def test_the_rider_s_own_pending_trainer_version_shows_the_line(client, world, monkeypatch, rider_row, beneficiary):
     _on(monkeypatch)
     _agreement(world, {"beneficiary": beneficiary})
@@ -138,7 +140,7 @@ def test_the_rider_s_own_pending_trainer_version_shows_the_line(client, world, m
 
 
 @pytest.mark.parametrize("beneficiary", [{"kind": "student", "id": "sp_other"}, {"kind": "rider", "id": "rr_other"}],
-                         ids=["another profile", "another rider's row"])
+                         ids=["another_profile", "another_riders_row"])
 def test_a_trainer_version_for_another_rider_does_not_show_the_line(client, world, monkeypatch, rider_row, beneficiary):
     _on(monkeypatch)
     _agreement(world, {"beneficiary": beneficiary})
@@ -146,6 +148,7 @@ def test_a_trainer_version_for_another_rider_does_not_show_the_line(client, worl
 
 
 def test_another_payer_s_an_answered_and_a_missing_version_answer_alike(client, world, monkeypatch):
+    """Version 1 is the parent's to answer, for the rider; version 2 is already answered."""
     _on(monkeypatch)
     _agreement(world, {"payer_user_id": MUM}, {"status": "accepted"})
     answers = [_shown(client, agreement_id="ag_gan", version=n) for n in (1, 2, 3)]
