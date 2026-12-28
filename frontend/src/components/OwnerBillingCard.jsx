@@ -10,6 +10,8 @@ import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone, pastDue
 import { useAuth } from "../context/AuthContext";
 import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancialProjection";
 import PaymentRailChooser, { availablePaymentRails } from "./PaymentRailChooser";
+import OnlineRequiredNote from "./OnlineRequiredNote";
+import { offlineAware, useOnline } from "../lib/onlineRequired";
 import InvoiceAttachments from "./InvoiceAttachments";
 import InvoiceDocumentActions from "./InvoiceDocumentActions";
 import { refusalText } from "../lib/recordWrites";
@@ -38,6 +40,8 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
   const [pricing, setPricing] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
+  // FF-03-R008: paying needs a connection, so Pay and Continue are turned off, with the reason, while there is none.
+  const online = useOnline();
   const d = normalizeInvoiceForDisplay(inv);
   const pastDue = isPastDue(inv);
   const financial = invoiceFinancialProjection(inv);
@@ -85,7 +89,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
     }
   };
   const confirm = async (rail) => {
-    if (!mounted.current || busy || !pricing || !availablePaymentRails(pricing, pricing.rails).some((r) => r.rail === rail)) return;
+    if (!mounted.current || busy || !online || !pricing || !availablePaymentRails(pricing, pricing.rails).some((r) => r.rail === rail)) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -95,7 +99,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
       setNotice("Checkout status is unavailable. Refresh your bills before trying again.");
     } catch (err) {
       // An object detail (503 payment_not_recorded) is shown by its words (refusalText), never as an object.
-      if (mounted.current) setNotice(refusalText(err, "Payment status is unavailable. Refresh your bills before trying again."));
+      if (mounted.current) setNotice(offlineAware(err, refusalText(err, "Payment status is unavailable. Refresh your bills before trying again.")));
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -128,7 +132,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
       {hold && <p className="pb-2 pl-7 text-sm text-equine-clay" data-testid={`owner-invoice-hold-${inv.id}`}>{hold}</p>}
       {payable && !awaitingSettlement && !paying && (
         <div className="pb-2 pl-7">
-          <button type="button" onClick={startPay} className="btn-primary text-sm !py-1.5 !px-3 inline-flex items-center gap-1.5" data-testid={`owner-invoice-pay-${inv.id}`}>
+          <button type="button" onClick={startPay} disabled={!online} className="btn-primary text-sm !py-1.5 !px-3 inline-flex items-center gap-1.5 disabled:opacity-50" data-testid={`owner-invoice-pay-${inv.id}`}>
             <CreditCard strokeWidth={1.5} className="w-3.5 h-3.5" /> Pay
           </button>
         </div>
@@ -136,8 +140,11 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
       {paying && pricing && pricing.collectable !== false && (
         <div className="pb-3 pl-7 pr-1">
           <p className="text-sm" data-testid={`owner-invoice-merchant-${inv.id}`}>Paying {pricing.merchant}</p>
-          <PaymentRailChooser id={inv.id} pricing={pricing} rails={pricing.rails} sellerLabel="Remaining invoice amount" busy={busy} onConfirm={confirm} onCancel={() => { setPaying(false); setPricing(null); }} />
+          <PaymentRailChooser id={inv.id} pricing={pricing} rails={pricing.rails} sellerLabel="Remaining invoice amount" busy={busy} offline={!online} onConfirm={confirm} onCancel={() => { setPaying(false); setPricing(null); }} />
         </div>
+      )}
+      {!online && ((payable && !awaitingSettlement && !paying) || (paying && pricing)) && (
+        <div className="pb-2 pl-7"><OnlineRequiredNote testId={`owner-invoice-online-required-${inv.id}`} /></div>
       )}
       {notice && (
         <div className="pb-2 pl-7 text-sm text-equine-clay" role="status" data-testid={`owner-invoice-notice-${inv.id}`}>{notice}</div>

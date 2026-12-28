@@ -3,6 +3,8 @@ import { api, activeBarn } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import useSetupPageScope from "../hooks/useSetupPageScope";
 import { refusalText } from "../lib/recordWrites";
+import OnlineRequiredNote from "./OnlineRequiredNote";
+import { offlineAware, useOnline } from "../lib/onlineRequired";
 
 const RETURN_RECHECK_DELAY_MS = 5000;
 const RETURN_RECHECK_LIMIT = 6;
@@ -80,11 +82,13 @@ function TrainerPayerWorkspace({ user, barn, checkingPayment }) {
 function TrainerInvoicePayment({invoice,scope,actions,refreshing}) {
   const [preview,setPreview]=useState(null),[rail,setRail]=useState("card"),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const gate=useRef(false), live=useRef(true);
+  // FF-03-R008: paying needs a connection, so both buttons are turned off, with the reason, while there is none.
+  const online=useOnline();
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const current = epoch => live.current && scope.current(epoch);
   const read=async()=>{if(gate.current||scope.locked||!actions.current?.beginPayment(invoice.id))return;gate.current=true;setBusy(true);setError("");const epoch=scope.capture();try{const {data}=await api.get(`/billing/trainer-invoices/${invoice.id}/payment-preview`,scope.config);if(current(epoch))setPreview(data);}catch(failure){if(current(epoch))setError(typeof failure?.response?.data?.detail==="string"?failure.response.data.detail:"Payment details are unavailable.");}finally{if(current(epoch)){gate.current=false;setBusy(false);actions.current?.endPayment(invoice.id);}}};
-  const pay=async()=>{if(gate.current||scope.locked||!preview?.collectable||!actions.current?.beginPayment(invoice.id))return;gate.current=true;setBusy(true);setError("");const epoch=scope.capture();try{const {data}=await api.post(`/billing/trainer-invoices/${invoice.id}/checkout`,{payment_rail:rail},scope.config);if(current(epoch)&&data?.url)window.location.assign(data.url);}catch(failure){if(current(epoch)){setPreview(null);setError(refusalText(failure,"Payment outcome is unconfirmed. Check the invoice before trying again."));}}finally{if(current(epoch)){gate.current=false;setBusy(false);actions.current?.endPayment(invoice.id);}}};
+  const pay=async()=>{if(gate.current||scope.locked||!online||!preview?.collectable||!actions.current?.beginPayment(invoice.id))return;gate.current=true;setBusy(true);setError("");const epoch=scope.capture();try{const {data}=await api.post(`/billing/trainer-invoices/${invoice.id}/checkout`,{payment_rail:rail},scope.config);if(current(epoch)&&data?.url)window.location.assign(data.url);}catch(failure){if(current(epoch)){setPreview(null);setError(offlineAware(failure,refusalText(failure,"Payment outcome is unconfirmed. Check the invoice before trying again.")));}}finally{if(current(epoch)){gate.current=false;setBusy(false);actions.current?.endPayment(invoice.id);}}};
   if(scope.locked)return null;
   const quote=preview?.financial_projection?.quote;
-  return <div className="mt-3">{error&&<p role="alert">{error}</p>}<button className="btn-secondary" disabled={busy||refreshing} onClick={read}>Review Payment</button>{preview&&<><p>{preview.collection_hold}</p>{preview.collectable&&quote&&<><label>Payment method<select value={rail} disabled={busy||refreshing} onChange={event=>setRail(event.target.value)}>{(preview.payment_options?.rails||[]).map(option=><option key={option.rail} value={option.rail}>{option.label}</option>)}</select></label><p>Price including the platform service fee: ${((rail==="bank_transfer"?quote.ach_price_cents:quote.buyer_price_cents)/100).toFixed(2)}</p>{rail==="bank_transfer"&&<p>Bank transfers remain pending until settlement. A returned transfer carries the disclosed $25 fee.</p>}<button className="btn-primary" disabled={busy||refreshing} onClick={pay}>Continue to Secure Payment</button></>}</>}</div>;
+  return <div className="mt-3">{error&&<p role="alert">{error}</p>}<button className="btn-secondary" disabled={busy||refreshing||!online} onClick={read}>Review Payment</button>{preview&&<><p>{preview.collection_hold}</p>{preview.collectable&&quote&&<><label>Payment method<select value={rail} disabled={busy||refreshing} onChange={event=>setRail(event.target.value)}>{(preview.payment_options?.rails||[]).map(option=><option key={option.rail} value={option.rail}>{option.label}</option>)}</select></label><p>Price including the platform service fee: ${((rail==="bank_transfer"?quote.ach_price_cents:quote.buyer_price_cents)/100).toFixed(2)}</p>{rail==="bank_transfer"&&<p>Bank transfers remain pending until settlement. A returned transfer carries the disclosed $25 fee.</p>}<button className="btn-primary" disabled={busy||refreshing||!online} onClick={pay}>Continue to Secure Payment</button></>}</>}{!online&&<OnlineRequiredNote testId={`trainer-invoice-online-required-${invoice.id}`} className="mt-2"/>}</div>;
 }

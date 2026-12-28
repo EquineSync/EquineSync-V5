@@ -33,7 +33,10 @@ export function availablePaymentRails(pricing, rails) {
   });
 }
 
-export default function PaymentRailChooser({ id, pricing, rails, sellerLabel = "Amount invoiced", busy = false, onConfirm, onCancel }) {
+// FF-03-R008: ``offline`` turns Continue off while the browser reports no connection (lib/onlineRequired.js); the
+// caller says why beside it.
+export default function PaymentRailChooser({ id, pricing, rails, sellerLabel = "Amount invoiced", busy = false, offline = false,
+  onConfirm, onCancel }) {
   const available = availablePaymentRails(pricing, rails);
   const bank = available.find((r) => r.rail === "bank_transfer");
   const card = available.find((r) => r.rail === "card");
@@ -72,7 +75,7 @@ export default function PaymentRailChooser({ id, pricing, rails, sellerLabel = "
             `rail-bank-${id}`,
       )}</> : <p role="status">Payment options are unavailable. Contact the issuer before trying to pay.</p>}
       <div className="flex gap-2">
-        <button type="button" disabled={busy || !rail} onClick={() => { if (!busy && rail) onConfirm(rail); }} className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" data-testid={`rail-continue-${id}`}>
+        <button type="button" disabled={busy || !rail || offline} onClick={() => { if (!busy && rail && !offline) onConfirm(rail); }} className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" data-testid={`rail-continue-${id}`}>
           {busy ? "Opening Checkout…" : "Continue to Payment"}
         </button>
         {onCancel && <button type="button" onClick={onCancel} className="btn-secondary text-sm !py-2 !px-3">Cancel</button>}

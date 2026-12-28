@@ -10,6 +10,8 @@ import { Stethoscope } from "lucide-react";
 import { api, fmtDate, money } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import PaymentRailChooser from "./PaymentRailChooser";
+import OnlineRequiredNote from "./OnlineRequiredNote";
+import { offlineAware, useOnline } from "../lib/onlineRequired";
 import useDisputes from "../features/disputes/useDisputes";
 import { InvoiceDisputeControl, PayerDisputesSection } from "../features/disputes/PayerDisputes";
 import { refusalText } from "../lib/recordWrites";
@@ -27,6 +29,8 @@ function Row({ inv, rails, disputes }) {
   const [pricing, setPricing] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
+  // FF-03-R008: paying needs a connection, so Pay and Continue are turned off, with the reason, while there is none.
+  const online = useOnline();
   const awaiting = inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing";
   const payable = inv.financial_projection ? inv.financial_projection.collectable : inv.status === "open" && !awaiting;
 
@@ -41,6 +45,7 @@ function Row({ inv, rails, disputes }) {
     }
   };
   const confirm = async (rail) => {
+    if (!online) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -49,7 +54,7 @@ function Row({ inv, rails, disputes }) {
       setNotice("The payment result is unconfirmed. Refresh this invoice before another attempt.");
     } catch (err) {
       // An object detail (503 payment_not_recorded) is shown by its words (refusalText), never as an object.
-      setNotice(refusalText(err, "The payment result is unconfirmed. Refresh the invoice before trying another payment."));
+      setNotice(offlineAware(err, refusalText(err, "The payment result is unconfirmed. Refresh the invoice before trying another payment.")));
     } finally {
       setBusy(false);
     }
@@ -64,7 +69,7 @@ function Row({ inv, rails, disputes }) {
         </div>
         <StatusPill tone={TONE[inv.status] || "neutral"}>{label(inv)}</StatusPill>
         {payable && !paying && (
-          <button type="button" onClick={startPay} className="btn-primary text-sm !py-1.5 !px-3" data-testid={`owner-provider-invoice-pay-${inv.id}`}>Pay</button>
+          <button type="button" onClick={startPay} disabled={!online} className="btn-primary text-sm !py-1.5 !px-3 disabled:opacity-50" data-testid={`owner-provider-invoice-pay-${inv.id}`}>Pay</button>
         )}
       </div>
       {inv.settlement_status === "returned" && inv.status === "open" && (
@@ -73,7 +78,10 @@ function Row({ inv, rails, disputes }) {
         </div>
       )}
       {paying && pricing && (
-        <PaymentRailChooser id={inv.id} pricing={pricing} rails={rails} sellerLabel={`${inv.provider_name || "Provider"} invoice`} busy={busy} onConfirm={confirm} onCancel={() => setPaying(false)} />
+        <PaymentRailChooser id={inv.id} pricing={pricing} rails={rails} sellerLabel={`${inv.provider_name || "Provider"} invoice`} busy={busy} offline={!online} onConfirm={confirm} onCancel={() => setPaying(false)} />
+      )}
+      {!online && ((payable && !paying) || (paying && pricing)) && (
+        <OnlineRequiredNote testId={`owner-provider-invoice-online-required-${inv.id}`} className="mt-2" />
       )}
       {inv.financial_projection?.collection_hold && <p role="note">{inv.financial_projection.collection_hold}</p>}
       <InvoiceDisputeControl invoice={inv} disputes={disputes} />
