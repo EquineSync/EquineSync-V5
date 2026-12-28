@@ -1,0 +1,127 @@
+{
+  "head": "bcdb35cab3e31de7a4a3fe1cc548254dfa41b082",
+  "tests": {
+    "race_aftercare": {
+      "runner": "pytest",
+      "file": "backend/tests/test_emergency_procedures.py",
+      "name": "test_a_save_that_races_another_is_refused_and_the_other_save_stands[aftercare_plan-Bury her at the farm.]"
+    },
+    "race_vet_list": {
+      "runner": "pytest",
+      "file": "backend/tests/test_emergency_procedures.py",
+      "name": "test_a_save_that_races_another_is_refused_and_the_other_save_stands[approved_vets-theirs2]"
+    },
+    "first_save_race": {
+      "runner": "pytest",
+      "file": "backend/tests/test_emergency_procedures.py",
+      "name": "test_a_first_save_that_races_another_first_save_is_refused"
+    },
+    "null_record_saves": {
+      "runner": "pytest",
+      "file": "backend/tests/test_emergency_procedures.py",
+      "name": "test_a_save_with_no_record_stored_still_saves[null]"
+    },
+    "ended_legacy_replaced": {
+      "runner": "pytest",
+      "file": "backend/tests/test_emergency_authority.py",
+      "name": "test_the_owner_replaces_an_instruction_a_recorded_change_of_hands_ended"
+    }
+  },
+  "jest_files": [],
+  "pytest_files": [
+    "backend/tests/test_emergency_procedures.py",
+    "backend/tests/test_emergency_authority.py"
+  ],
+  "controls": [
+    {
+      "id": "K1-real-fault",
+      "test": "race_aftercare",
+      "expect": "caught",
+      "file": "backend/routes/safeguarding.py",
+      "old": "**ownership, \"emergency_vet_authorization\": horse.get(\"emergency_vet_authorization\")}",
+      "new": "**ownership}"
+    },
+    {
+      "id": "K2-comment",
+      "test": "race_aftercare",
+      "expect": "passed",
+      "file": "backend/routes/safeguarding.py",
+      "old": "        # The lead's 8061578772 on #1588: the save was built",
+      "new": "        # (control: no change) The lead's 8061578772 on #1588: the save was built"
+    },
+    {
+      "id": "K3-import-that-exists",
+      "test": "race_aftercare",
+      "expect": "passed",
+      "file": "backend/core/emergency_procedures.py",
+      "old": "import os\n",
+      "new": "import os\nimport json  # control: an import that exists\n"
+    },
+    {
+      "id": "K4-broken-import",
+      "test": "race_aftercare",
+      "expect": "not run",
+      "file": "backend/core/emergency_procedures.py",
+      "old": "from fastapi import HTTPException\n",
+      "new": "from fastapi import HTTPExceptionThatDoesNotExist as HTTPException\n"
+    },
+    {
+      "id": "K5-syntax-break",
+      "test": "race_aftercare",
+      "expect": "not run",
+      "file": "backend/core/emergency_procedures.py",
+      "old": "ENV = \"CARE_EMERGENCY_PROCEDURES_ENABLED\"\n",
+      "new": "ENV = \"CARE_EMERGENCY_PROCEDURES_ENABLED\" (\n"
+    }
+  ],
+  "faults": [
+    {
+      "id": "C1-drop-the-new-filter",
+      "test": "race_aftercare",
+      "file": "backend/routes/safeguarding.py",
+      "old": "**ownership, \"emergency_vet_authorization\": horse.get(\"emergency_vet_authorization\")}",
+      "new": "**ownership}",
+      "what": "the write no longer holds the record it read (the lead's row)"
+    },
+    {
+      "id": "C2-drop-it-vet-list",
+      "test": "race_vet_list",
+      "file": "backend/routes/safeguarding.py",
+      "old": "**ownership, \"emergency_vet_authorization\": horse.get(\"emergency_vet_authorization\")}",
+      "new": "**ownership}",
+      "what": "the same, on a vet list the save leaves out"
+    },
+    {
+      "id": "C3-drop-it-first-save",
+      "test": "first_save_race",
+      "file": "backend/routes/safeguarding.py",
+      "old": "**ownership, \"emergency_vet_authorization\": horse.get(\"emergency_vet_authorization\")}",
+      "new": "**ownership}",
+      "what": "the same, on a first save racing another first save"
+    },
+    {
+      "id": "C4-hold-the-ended-copy",
+      "test": "ended_legacy_replaced",
+      "file": "backend/routes/safeguarding.py",
+      "old": "**ownership, \"emergency_vet_authorization\": horse.get(\"emergency_vet_authorization\")}",
+      "new": "**ownership, \"emergency_vet_authorization\": current or None}",
+      "what": "the write holds the ended copy end_by_recorded_changes returns, not the stored record"
+    },
+    {
+      "id": "C5-null-taken-for-absent",
+      "test": "null_record_saves",
+      "file": "backend/routes/safeguarding.py",
+      "old": "**ownership, \"emergency_vet_authorization\": horse.get(\"emergency_vet_authorization\")}",
+      "new": "**ownership, \"emergency_vet_authorization\": horse.get(\"emergency_vet_authorization\") if horse.get(\"emergency_vet_authorization\") is not None else {\"$exists\": False}}",
+      "what": "a record cleared to null is taken for an absent one, so every save on it is refused"
+    },
+    {
+      "id": "C6-nothing-held-without-a-record",
+      "test": "first_save_race",
+      "file": "backend/routes/safeguarding.py",
+      "old": "**ownership, \"emergency_vet_authorization\": horse.get(\"emergency_vet_authorization\")}",
+      "new": "**ownership, **({\"emergency_vet_authorization\": horse[\"emergency_vet_authorization\"]} if horse.get(\"emergency_vet_authorization\") else {})}",
+      "what": "nothing is held when no record is stored yet"
+    }
+  ]
+}
