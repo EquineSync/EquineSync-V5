@@ -82,8 +82,8 @@ async def minors_for(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         for account in accounts:
             if account["id"] in seen:
                 continue
-            # core.minor_communication's resolver decides, asking no scope of an adult ward's kept link, so a
-            # withheld or ended guardian gets nothing.
+            # core.minor_communication's resolver decides, asking no scope of a minor's link or an adult ward's
+            # kept link, so a withheld or ended guardian gets nothing.
             item = await _ward_item(db, user, account["id"])
             if item and user.get("id") in (item.get("guardian_user_ids") or []):
                 seen.add(account["id"])

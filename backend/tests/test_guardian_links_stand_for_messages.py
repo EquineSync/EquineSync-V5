@@ -514,3 +514,10 @@ def test_inside_the_block_as_recorded_a_guardians_list_and_the_owner_sides_notic
     db = _world("expired", gran_link=NO_COMMUNICATION)
     with mc.guardians_as_recorded():
         assert _gran_counts_for(caller, db) is False, caller
+
+
+@pytest.mark.parametrize("caller", ASK_NO_SCOPE)
+def test_inside_the_block_as_recorded_a_guardians_list_and_the_owner_sides_notices_still_ask_no_scope(caller):
+    db = _world(gran_link=NO_COMMUNICATION)
+    with mc.guardians_as_recorded():
+        assert _gran_counts_for(caller, db) is True, caller
