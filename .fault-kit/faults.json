@@ -1,0 +1,243 @@
+{
+ "head": "1671eca34d4a0bee3a3177e4773ea68d1388f6ab",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (E02's)",
+   "file": "backend/task_engine.py",
+   "old": "        await _unknown_if_fenced(task_id, user, _unknown_completion(body))\n        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)\n        return await engine.complete_task(task_id, body, user)\n",
+   "new": "        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)\n        return await engine.complete_task(task_id, body, user)\n",
+   "test": "complete",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment",
+   "file": "backend/task_engine.py",
+   "old": "        await _unknown_if_fenced(task_id, user, \"No active completion to void\")   # what an unknown id gets here\n",
+   "new": "        await _unknown_if_fenced(task_id, user, \"No active completion to void\")   # what an unknown id gets here (a comment only)\n",
+   "test": "void",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-an-import-that-exists",
+   "what": "control: an import that exists",
+   "file": "backend/task_engine.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport json as _kit_unused  # noqa: F401\n",
+   "test": "complete",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-a-broken-import",
+   "what": "control: an import that does not exist",
+   "file": "backend/task_engine.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport equinesync_no_such_module_for_the_kit  # noqa: F401\n",
+   "test": "complete",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-a-syntax-break",
+   "what": "control: a syntax break",
+   "file": "backend/task_engine.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\ndef broken(:\n",
+   "test": "complete",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "E01-patch-unfenced",
+   "what": "PATCH reads the task without the fence",
+   "file": "backend/task_engine.py",
+   "old": "        await _unknown_if_fenced(task_id, user)\n        scope = {\"id\": task_id, \"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": resolve_barn_id(user)}\n        existing = await db.tasks.find_one(scope, {\"_id\": 0})\n",
+   "new": "        scope = {\"id\": task_id, \"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": resolve_barn_id(user)}\n        existing = await db.tasks.find_one(scope, {\"_id\": 0})\n",
+   "test": "patch"
+  },
+  {
+   "id": "E02-complete-unfenced",
+   "what": "complete reads the task without the fence",
+   "file": "backend/task_engine.py",
+   "old": "        await _unknown_if_fenced(task_id, user, _unknown_completion(body))\n        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)\n        return await engine.complete_task(task_id, body, user)\n",
+   "new": "        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)\n        return await engine.complete_task(task_id, body, user)\n",
+   "test": "complete"
+  },
+  {
+   "id": "E03-skip-unfenced",
+   "what": "skip reads the task without the fence",
+   "file": "backend/task_engine.py",
+   "old": "        await _unknown_if_fenced(task_id, user, _unknown_completion(body))\n        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)\n        return await engine.skip_task(task_id, body, user)\n",
+   "new": "        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)\n        return await engine.skip_task(task_id, body, user)\n",
+   "test": "skip"
+  },
+  {
+   "id": "E04-bulk-row-unfenced",
+   "what": "a bulk row reads the task without the fence",
+   "file": "backend/task_engine.py",
+   "old": "                await _unknown_if_fenced(item.task_id, user)   # a row's CompleteBody carries no turnout version\n",
+   "new": "",
+   "test": "bulk"
+  },
+  {
+   "id": "E05-void-unfenced",
+   "what": "void reads the task without the fence",
+   "file": "backend/task_engine.py",
+   "old": "        await _unknown_if_fenced(task_id, user, \"No active completion to void\")   # what an unknown id gets here\n",
+   "new": "",
+   "test": "void"
+  },
+  {
+   "id": "E06-reassign-unfenced",
+   "what": "reassign reads the task without the fence",
+   "file": "backend/task_engine.py",
+   "old": "        await _unknown_if_fenced(task_id, user)\n        scope = {\"id\": task_id, \"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": resolve_barn_id(user)}\n        from core import care_task_reassignment\n",
+   "new": "        scope = {\"id\": task_id, \"tenant_id\": DEFAULT_TENANT_ID, \"barn_id\": resolve_barn_id(user)}\n        from core import care_task_reassignment\n",
+   "test": "reassign"
+  },
+  {
+   "id": "E07-voice-review-unfenced",
+   "what": "Siri's review reads the task without the fence",
+   "file": "backend/routes/voice.py",
+   "old": "        if not task or await fenced_from_task(db, barn_id=resolve_barn_id(user), task_id=task_id, user=user):\n",
+   "new": "        if not task:\n",
+   "test": "voice"
+  },
+  {
+   "id": "E08-resend-before-fence",
+   "what": "a resend gets its stored completion back before the fence is read",
+   "file": "backend/task_engine.py",
+   "old": "        await _unknown_if_fenced(task_id, user, _unknown_completion(body))\n        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)\n        return await engine.complete_task(task_id, body, user)\n",
+   "new": "        if not await db.task_completions.find_one({\"task_id\": task_id, \"client_completion_id\": body.client_completion_id}):\n            await _unknown_if_fenced(task_id, user, _unknown_completion(body))\n        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)\n        return await engine.complete_task(task_id, body, user)\n",
+   "test": "resend"
+  },
+  {
+   "id": "E09-turnout-version-says-task-not-found",
+   "what": "a fenced send with a turnout version is answered as no unknown id is",
+   "file": "backend/task_engine.py",
+   "old": "        return \"Turnout task unavailable\" if body.turnout_source_version is not None else \"Task not found\"\n",
+   "new": "        return \"Task not found\"\n",
+   "test": "turnout_version"
+  },
+  {
+   "id": "E10-void-says-task-not-found",
+   "what": "a fenced void is answered as no unknown id is",
+   "file": "backend/task_engine.py",
+   "old": "        await _unknown_if_fenced(task_id, user, \"No active completion to void\")   # what an unknown id gets here\n",
+   "new": "        await _unknown_if_fenced(task_id, user)   # what an unknown id gets here\n",
+   "test": "void"
+  },
+  {
+   "id": "E11-turnout-void-not-fenced-here",
+   "what": "a fenced turnout void goes on to turnout's own answer",
+   "file": "backend/task_engine.py",
+   "old": "        await _unknown_if_fenced(task_id, user, \"No active completion to void\")   # what an unknown id gets here\n",
+   "new": "",
+   "test": "void_turnout"
+  },
+  {
+   "id": "E12-fence-says-forbidden",
+   "what": "the fence tells a removed reader they are refused",
+   "file": "backend/task_engine.py",
+   "old": "            raise HTTPException(404, unknown)\n",
+   "new": "            raise HTTPException(403, unknown)\n",
+   "test": "patch"
+  },
+  {
+   "id": "E13-fence-everyone",
+   "what": "the fence shuts out a reader whom no owner removed",
+   "file": "backend/task_engine.py",
+   "old": "        if await fenced_from_task(db, barn_id=resolve_barn_id(user), task_id=task_id, user=user):\n            raise HTTPException(404, unknown)\n",
+   "new": "        if True:\n            raise HTTPException(404, unknown)\n",
+   "test": "other_horse"
+  },
+  {
+   "id": "E14-receipt-unfenced",
+   "what": "the turnout completion receipt reads horses without the fence",
+   "file": "backend/core/recovery_turnout.py",
+   "old": "        horse = await db.horses.find_one(horse_read_filter(user, {'id': horse_id}),",
+   "new": "        horse = await db.horses.find_one({'barn_id': resolve_barn_id(user), 'id': horse_id},",
+   "test": "receipt"
+  },
+  {
+   "id": "E15-void-receipt-unfenced",
+   "what": "the turnout void receipt reads horses without the fence",
+   "file": "backend/core/recovery_turnout.py",
+   "old": "        horse = await db.horses.find_one(horse_read_filter(user, {'id': horse_id}),",
+   "new": "        horse = await db.horses.find_one({'barn_id': resolve_barn_id(user), 'id': horse_id},",
+   "test": "void_receipt"
+  }
+ ],
+ "tests": {
+  "patch": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_a_removed_reader_gets_the_routes_unknown_task_answer_and_nothing_is_written[patch-task-pair]"
+  },
+  "complete": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_a_removed_reader_gets_the_routes_unknown_task_answer_and_nothing_is_written[complete-task-pair]"
+  },
+  "resend": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_a_queued_completion_resent_after_the_removal_gets_no_stored_result_back"
+  },
+  "skip": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_a_removed_reader_gets_the_routes_unknown_task_answer_and_nothing_is_written[skip-task-water]"
+  },
+  "bulk": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_a_bulk_row_for_a_removed_reader_reads_as_an_unknown_task_and_the_other_rows_save[comet-and-bella-fresh]"
+  },
+  "void": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_a_removed_reader_gets_the_routes_unknown_task_answer_and_nothing_is_written[void-task-pair]"
+  },
+  "void_turnout": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_a_removed_reader_gets_the_routes_unknown_task_answer_and_nothing_is_written[void-task-turnout]"
+  },
+  "reassign": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_reassigning_for_a_removed_trainer_gets_the_unknown_task_answer[switch-on]"
+  },
+  "voice": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_siri_reads_a_removed_readers_feed_task_as_unknown_and_never_its_plan"
+  },
+  "turnout_version": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_a_removed_reader_gets_the_routes_unknown_task_answer_and_nothing_is_written[complete-turnout-version-task-turnout]"
+  },
+  "receipt": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_a_removed_reader_gets_the_routes_unknown_task_answer_and_nothing_is_written[completion-receipt-task-turnout]"
+  },
+  "void_receipt": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_a_removed_reader_gets_the_routes_unknown_task_answer_and_nothing_is_written[void-receipt-task-turnout]"
+  },
+  "other_horse": {
+   "runner": "pytest",
+   "file": "backend/tests/test_task_routes_fence.py",
+   "name": "test_a_task_on_a_horse_the_reader_was_not_removed_from_is_completed_as_before"
+  }
+ },
+ "pytest_files": [
+  "backend/tests/test_task_routes_fence.py"
+ ],
+ "jest_files": []
+}
