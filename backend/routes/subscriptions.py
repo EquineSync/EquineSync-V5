@@ -188,7 +188,7 @@ class CheckoutBody(BaseModel):
 
 
 # While a Stripe-billed paid plan is in force on the account, checkout starts no second one (lead, 14 Nov 2026).
-# Before this, "Change plan" opened a new Checkout, the webhook pointed the account at the new subscription, and
+# Before this, "Change Plan" opened a new Checkout, the webhook pointed the account at the new subscription, and
 # nothing ended the first: both billed, and the app stopped showing the first. How a change of plan should work is
 # the founder's (item 21x: Stripe's portal, 14 Nov 2026), but whether the portal offers a change of plan is a Dashboard
 # setting nobody has confirmed, so these words say only what is true of today's code: a change of plan goes to

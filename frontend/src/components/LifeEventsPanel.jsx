@@ -96,7 +96,7 @@ export default function LifeEventsPanel({ horseId, onShown }) {
 
   return (
     <section className="space-y-3" data-testid="life-events-panel" aria-labelledby="life-events-title">
-      <h2 id="life-events-title" className="label-eyebrow">Life events</h2>
+      <h2 id="life-events-title" className="label-eyebrow">Life Events</h2>
       <p className="text-sm text-equine-ink" data-testid="life-status">
         {STATUS_COPY[state.effective.life_status] || state.effective.life_status}
         {state.effective.meaning ? `. ${state.effective.meaning}` : ""}
@@ -144,7 +144,7 @@ export default function LifeEventsPanel({ horseId, onShown }) {
           <div className="flex gap-2">
             <button type="button" className={button} onClick={submit} data-testid="life-event-save"
               disabled={working || !form.asserted_date || !form.source_detail.trim() || (correcting && !form.reason.trim())}>
-              {working ? "Saving…" : correcting ? "Save correction" : "Record"}
+              {working ? "Saving…" : correcting ? "Save Correction" : "Record"}
             </button>
             {correcting ? (
               <button type="button" className={button} onClick={() => { setCorrecting(null); setForm(EMPTY); setAttempt(null); }}>Cancel</button>

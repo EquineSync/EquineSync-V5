@@ -4,6 +4,7 @@ import { Plus, GraduationCap, RotateCcw, XCircle, ShieldAlert, CheckCircle2, Cal
 import { toast } from "sonner";
 import { activeBarn, api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import { can } from "../lib/permissions";
 import ScheduleChangeProposalPanel from "../components/ScheduleChangeProposalPanel";
 import LessonRequestQueue from "../components/LessonRequestQueue";
 import CalendarImport from "../components/CalendarImport";
@@ -60,6 +61,9 @@ function LessonsWorkspace() {
   // G1 A16 (V5F-073): a trainer or manager raises a safety stop; a manager lifts one.
   const canLiftStop = ["admin", "barn_manager"].includes(user?.role);
   const canRaiseStop = canLiftStop || isTrainer;
+  // Mirrors the server: scheduling a lesson (POST /lessons) needs training:write, which admin, barn manager and trainer
+  // hold, or anyone it is delegated to. barn_owner reaches the page without it, so it is not offered scheduling.
+  const canSchedule = can(user, "training:write");
   const [stops, setStops] = useState([]);
   const [stopsStatus, setStopsStatus] = useState("loading");
   const [recordFlags, setRecordFlags] = useState({ flags: [], status: "loading" });
@@ -75,7 +79,7 @@ function LessonsWorkspace() {
   // schedule sheet for them at once (founder finding 27 Sep 2026).
   const [searchParams] = useSearchParams();
   const riderParam = searchParams.get("rider");
-  useEffect(() => { if (riderParam) setAddOpen(true); }, [riderParam]);
+  useEffect(() => { if (riderParam && canSchedule) setAddOpen(true); }, [riderParam, canSchedule]);
 
   const scope=useOperationalContext(()=>{setLessons([]);setRiders([]);setHorses([]);setStaff([]);setStops([]);setStopsStatus("loading");setRecordFlags({flags:[],status:"loading"});setAddOpen(false);setAction(null);setMenuFor(null);});
   const {capture,requestConfig}=scope;
@@ -204,7 +208,7 @@ function LessonsWorkspace() {
         eyebrow="Program"
         title="Lesson Program"
         subtitle="Schedule, rider development, and lesson horse workload monitoring."
-        action={
+        action={canSchedule && (
           <button
             onClick={() => setAddOpen(true)}
             disabled={ridersEmpty}
@@ -214,7 +218,7 @@ function LessonsWorkspace() {
           >
             <Plus className="w-4 h-4" /> Schedule lesson
           </button>
-        }
+        )}
       />
 
       <ScheduleChangeProposalPanel lessons={lessons} onLessonsChanged={load} />
@@ -238,12 +242,14 @@ function LessonsWorkspace() {
             <Empty>
               <GraduationCap strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
               <div className="font-display text-2xl text-equine-ivory mb-1">No lessons scheduled</div>
-              <div className="text-sm text-equine-inkMuted mb-4">
-                {ridersEmpty
-                  ? "Add a rider first, then come back to schedule their first lesson."
-                  : "Schedule a lesson to get the trainer's day moving."}
-              </div>
-              {!ridersEmpty && (
+              {canSchedule && (
+                <div className="text-sm text-equine-inkMuted mb-4">
+                  {ridersEmpty
+                    ? "Add a rider first, then come back to schedule their first lesson."
+                    : "Schedule a lesson to get the trainer's day moving."}
+                </div>
+              )}
+              {canSchedule && !ridersEmpty && (
                 <button onClick={() => setAddOpen(true)} data-testid="lessons-empty-add" className="btn-primary inline-flex items-center gap-2">
                   <Plus className="w-4 h-4" /> Schedule first lesson
                 </button>
@@ -388,7 +394,7 @@ function LessonsWorkspace() {
       />
 
       {/* Mobile FAB — quick aisle-side scheduling. Hidden when no riders. */}
-      {!ridersEmpty && (
+      {canSchedule && !ridersEmpty && (
         <button
           type="button"
           onClick={() => setAddOpen(true)}

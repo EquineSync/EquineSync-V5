@@ -39,7 +39,7 @@ beforeEach(() => {
 const open = async rows => {
   read.mockResolvedValue(response(rows));
   render(<MemoryRouter><OwnerHorses /></MemoryRouter>);
-  const region = await screen.findByRole("region", { name: "Temporary request history" });
+  const region = await screen.findByRole("region", { name: "Temporary Request History" });
   fireEvent.change(within(region).getByLabelText("Horse"), { target: { value: "fern" } });
   return region;
 };

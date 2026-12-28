@@ -66,7 +66,7 @@ test("on a phone it rests above the Add button's top and the bottom bar, whichev
 
   // The bottom bar: 44px entries, 6px above (pt-1.5), the safe area or 6px below, a 1px border on top.
   const shell = read("components/AppShell.jsx");
-  expect(shell).toMatch(/className="flex shrink-0 gap-1 border-t border-equine-hairline bg-equine-elevated px-2 pt-1\.5"/);
+  expect(shell).toMatch(/className="flex shrink-0 gap-1 border-t border-equine-hairline bg-equine-surface px-2 pt-1\.5"/);
   expect(shell).toMatch(/style=\{\{ paddingBottom: "max\(0\.375rem, env\(safe-area-inset-bottom\)\)" \}\}/);
   expect(shell).toMatch(/const shortcutClass = "flex min-h-\[44px\] /);
 

@@ -83,7 +83,7 @@ function SignInAgainButton({ onSignInAgain, busy, error, testId, children }) {
   return (
     <>
       <button type="button" onClick={onSignInAgain} disabled={busy} data-testid={testId}
-              className="mt-6 inline-block rounded-full bg-equinesync-slate px-5 py-2.5 text-[14px] text-equinesync-frost disabled:opacity-60">
+              className="mt-6 inline-block rounded-full bg-equinesync-slate px-5 py-2.5 text-[14px] text-equinesync-onAction disabled:opacity-60">
         {busy ? "Ending this sign-in…" : children}
       </button>
       {error && <div role="alert" data-testid={`${testId}-error`} className="mt-3 text-[14px] font-medium text-equinesync-graphite">{error}</div>}
@@ -227,7 +227,7 @@ export function AuditDegradedBanner({ audit, observedAt = null, readFailedAt = n
     <div
       role="alert"
       data-testid="admin-audit-degraded"
-      className="border-b border-equinesync-slate bg-equinesync-slate text-equinesync-frost px-6 py-2 text-[14px]"
+      className="border-b border-equinesync-slate bg-equinesync-slate text-equinesync-onAction px-6 py-2 text-[14px]"
     >
       <span className="font-medium">Audit failures observed:</span> in this API process,{" "}
       <span data-testid="admin-audit-degraded-count">{n}</span> audit write{n === 1 ? "" : "s"} failed in the last {mins} min

@@ -3,7 +3,8 @@
 // revokes the privileged-session row on the server: backend/tests/test_admin_support_session_ff42.py SB-3).
 // Only the Assist pages, which are read-only and audit every read, say "Support access"; a person opened there
 // is named with the reason that was sent with the read. A past time is never left up: when it comes the shell
-// asks the server again, and a refused poll ends the session on screen.
+// asks the server again, and a refused poll ends the session on screen. A session that does not end today names
+// the weekday it ends on.
 import fs from "fs";
 import path from "path";
 import React from "react";
@@ -26,13 +27,14 @@ import { api } from "../../lib/api";
 import useProtectedDraft from "../../hooks/useProtectedDraft";
 import AdminLayout from "./AdminLayout";
 import AdminAssist from "./AdminAssist";
+import { sessionEndsText } from "./SupportSessionBanner";
 
 const PLATFORM = { id: "es-platform", role: "horse_owner", platform_role: "super_admin", email: "p@equinesync.test",
   privileged_session: { ok: true, code: null } };
 const ENDS = "2026-12-24T15:40:00+00:00";
 const HEALTHY = { status: "ok", audit: { degraded: false, failures_in_window: 0, window_seconds: 600 } };
 const draft = { ready: true, status: "ready", preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true), guardLeave: (f) => f() };
-const shownTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+const shownTime = (iso, timeZone) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short", timeZone });
 
 // Every page under the admin layout in App.js, read from the route table itself so a page added later is covered.
 const ADMIN_PAGES = (() => {
@@ -55,6 +57,11 @@ beforeEach(() => {
   });
 });
 afterEach(() => { jest.useRealTimers(); });
+// The banner compares the end with today, so a test that reads the line sets today.
+const clockAt = (when) => {
+  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "queueMicrotask"] });
+  jest.setSystemTime(when);
+};
 
 const showAt = (page, element = <div data-testid="page-body">{page}</div>) => render(
   <MemoryRouter initialEntries={[`/admin/portal/${page}`]}>
@@ -72,6 +79,7 @@ test("the route table lists the admin pages this test walks", () => {
 });
 
 test.each(ADMIN_PAGES)("%s shows the session bar with the server's end time and End Session", async (page) => {
+  clockAt(new Date(Date.parse(ENDS) - 10 * 60000));   // ten minutes before the end, the same day
   showAt(page);
   const banner = await screen.findByTestId("admin-support-banner");
   const ends = await screen.findByTestId("admin-support-ends");
@@ -108,6 +116,66 @@ test("the end time comes from the server, not the browser clock", async () => {
   await act(async () => { jest.advanceTimersByTime(60000); });
   await waitFor(() => expect(screen.getByTestId("admin-support-ends")).toHaveAttribute("data-expires-at", "2026-12-24T16:10:00+00:00"));
   expect(screen.getByTestId("admin-support-ends")).toHaveTextContent("(12 hours after sign-in)");
+});
+
+test("a session that ends after midnight names the day it ends", async () => {
+  const end = new Date(2026, 11, 25, 1, 15).toISOString();   // Friday 1:15 AM, local time
+  clockAt(new Date(2026, 11, 24, 20, 0));                     // Thursday 8:00 PM, local time
+  health = () => Promise.resolve({ data: { ...HEALTHY, session: { expires_at: end, ends_by: "absolute" } } });
+  showAt("dashboard");
+  const ends = await screen.findByTestId("admin-support-ends");
+  expect(ends).toHaveTextContent(`Session ends Friday at ${shownTime(end)} (12 hours after sign-in).`);
+});
+
+test("a session that ends later the same day names no day", async () => {
+  const end = new Date(2026, 11, 24, 23, 30).toISOString();  // Thursday 11:30 PM, local time
+  clockAt(new Date(2026, 11, 24, 23, 0));
+  showAt("users");
+  health = () => Promise.resolve({ data: { ...HEALTHY, session: { expires_at: end, ends_by: "idle" } } });
+  await act(async () => { jest.advanceTimersByTime(60000); });
+  await waitFor(() => expect(screen.getByTestId("admin-support-ends")).toHaveAttribute("data-expires-at", end));
+  expect(screen.getByTestId("admin-support-ends"))
+    .toHaveTextContent(`Session ends at ${shownTime(end)} (30 minutes after your last action).`);
+  expect(screen.getByTestId("admin-support-ends")).not.toHaveTextContent(/day at/);
+});
+
+test("midnight starts the next day: an end at 12:00 AM names its day", () => {
+  const now = new Date(2026, 11, 25, 23, 59);                 // Friday 11:59 PM, local time
+  const end = new Date(2026, 11, 26, 0, 0).toISOString();     // Saturday 12:00 AM
+  expect(sessionEndsText(end, now)).toBe(`Session ends Saturday at ${shownTime(end)}`);
+  expect(sessionEndsText(new Date(2026, 11, 25, 23, 59, 30).toISOString(), now))
+    .toBe(`Session ends at ${shownTime(new Date(2026, 11, 25, 23, 59, 30).toISOString())}`);
+});
+
+test("the days compared are the operator's local days, not UTC days", () => {
+  const zone = "America/Chicago";   // UTC-6 in December
+  // 5:00 PM and 7:00 PM CST on Thursday: the same day in Chicago, though 7:00 PM CST is already Friday in UTC.
+  expect(sessionEndsText("2026-12-25T01:00:00Z", new Date("2026-12-24T23:00:00Z"), zone))
+    .toBe(`Session ends at ${shownTime("2026-12-25T01:00:00Z", zone)}`);
+  // 11:30 PM CST Thursday to 12:30 AM CST Friday: one UTC day (05:30Z and 06:30Z), but the next day in Chicago.
+  expect(sessionEndsText("2026-12-25T06:30:00Z", new Date("2026-12-25T05:30:00Z"), zone))
+    .toBe(`Session ends Friday at ${shownTime("2026-12-25T06:30:00Z", zone)}`);
+});
+
+test("the weekday named is the operator's, in a zone ahead of UTC too", () => {
+  // Tokyo (UTC+9): 8:00 PM Thursday to 1:15 AM Friday. 16:15Z is still Thursday in UTC; the bar names Friday.
+  expect(sessionEndsText("2026-12-24T16:15:00Z", new Date("2026-12-24T11:00:00Z"), "Asia/Tokyo"))
+    .toBe(`Session ends Friday at ${shownTime("2026-12-24T16:15:00Z", "Asia/Tokyo")}`);
+});
+
+test("the weekday is English whatever language the browser is set to", () => {
+  // A browser set to German: every date formatted in "the browser's language" ([]) comes out in German.
+  const original = Date.prototype.toLocaleDateString;
+  const spy = jest.spyOn(Date.prototype, "toLocaleDateString").mockImplementation(function (locales, options) {
+    return original.call(this, Array.isArray(locales) && locales.length === 0 ? "de-DE" : locales, options);
+  });
+  try {
+    expect(new Date(2026, 11, 25).toLocaleDateString([], { weekday: "long" })).toBe("Freitag");   // the stand-in works
+    const now = new Date(2026, 11, 24, 20, 0);
+    expect(sessionEndsText(new Date(2026, 11, 25, 1, 15).toISOString(), now)).toMatch(/^Session ends Friday at /);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test("until the server has said, the banner says it does not know the end time", async () => {

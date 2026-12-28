@@ -382,6 +382,75 @@ def test_the_guardian_flag_is_staff_only_and_only_for_minors(client, db, on):
         assert "guardian_authority_current" not in str(ok(client.get(f"{ROOT}/{event['id']}", headers=h(user))))
 
 
+# ---------------- Who may review, as the page is told (FF-17-R009) ----------------
+
+def may_review(client, event, user, rider="r_teen"):
+    """What this person's page and list say about reviewing the rider's one entry, which must agree."""
+    page = ok(client.get(f"{ROOT}/{event['id']}", headers=h(user)))
+    listed = [e for e in ok(client.get(ROOT, headers=h(user)))["items"] if e["id"] == event["id"]][0]
+    said = [[e.get("can_review") for e in view["entries" if view["can_manage"] else "my_entries"] if e["rider_id"] == rider]
+            for view in (page, listed)]
+    assert said[0] == said[1] and len(said[0]) == 1
+    return said[0][0]
+
+
+def guardian_too(db, user, student="sp_teen"):
+    """This login is the rider's guardian as well, with the same authority, whatever its role."""
+    link = db.guardian_links.find_one({"id": f"gl_{student}"}, {"_id": 0})
+    db.guardian_links.insert_one({**link, "id": f"gl_{student}_{user}", "guardian_user_id": user})
+
+
+def test_a_waiting_request_says_who_may_review_it(client, db, on):
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "cr-req"))
+    assert {user: may_review(client, event, user) for user in ("guardian_gr", "teen_gr", "trainer_gr")} == {
+        "guardian_gr": True, "teen_gr": False, "trainer_gr": False}
+    ok(review(client, event, mine(client, event, "guardian_gr")[0], "cr-approve"))
+    assert [may_review(client, event, user) for user in ("guardian_gr", "teen_gr", "trainer_gr")] == [False] * 3
+
+
+@pytest.mark.parametrize("login", ["owner_gr", "trainer_gr"])
+def test_a_guardian_whose_login_is_not_a_parents_is_told_they_may_review_and_may(client, db, on, login):
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "cr-login"))
+    guardian_too(db, login)
+    assert may_review(client, event, login) is True
+    entry = db[te.ENTRIES].find_one({"rider_id": "r_teen"}, {"_id": 0})
+    after = ok(review(client, event, entry, "cr-login-approve", user=login))
+    rows = [e for e in after["entries" if after["can_manage"] else "my_entries"] if e["rider_id"] == "r_teen"]
+    assert [(e["state"], e.get("can_review")) for e in rows] == [("awaiting_trainer", False)]
+
+
+def test_only_their_own_riders_request_is_theirs_to_review(client, db, on):
+    """A trainer who is one rider's guardian sees every waiting request, and may review that rider's alone."""
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "cr-one"))
+    db.student_profiles.insert_one({"id": "sp_other", "barn_id": BARN, "full_name": "Oli Other", "minor_status": "minor_13_to_17",
+                                    "linked_user_id": "ageless_gr"})
+    db.riders.insert_one({"id": "r_otherteen", "barn_id": BARN, "full_name": "Oli Other", "student_profile_id": "sp_other"})
+    ok(request(client, event, "ageless_gr", "r_otherteen", "cr-two"))
+    guardian_too(db, "trainer_gr")
+    assert (may_review(client, event, "trainer_gr"), may_review(client, event, "trainer_gr", "r_otherteen")) == (True, False)
+
+
+def test_of_a_riders_two_requests_only_the_one_still_waiting_is_offered(client, db, on):
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "cr-first"))
+    ok(review(client, event, mine(client, event, "guardian_gr")[0], "cr-first-approve"))
+    ok(request(client, event, "teen_gr", "r_teen", "cr-second", division=1))
+    assert {e["state"]: e.get("can_review") for e in mine(client, event, "guardian_gr")} == {"awaiting_trainer": False, "requested": True}
+
+
+@pytest.mark.parametrize("change", [{"authority_scopes": ["LESSON_PARTICIPATION"]}, {"restricted_workflows": ["event_signup"]}])
+def test_a_guardian_without_event_signup_authority_is_offered_no_review(client, db, on, change):
+    """They still see the request, and the review itself refuses them."""
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "cr-limited"))
+    db.guardian_links.update_one({"id": "gl_sp_teen"}, {"$set": change})
+    assert may_review(client, event, "guardian_gr") is False
+    assert review(client, event, mine(client, event, "guardian_gr")[0], "cr-limited-review").status_code == 404
+
+
 # ---------------- At 18 (FF-17-R009) ----------------
 # Turning 18 changes only the messages between a rider and their trainer. A guardian goes on requesting and reviewing
 # entries until the rider has taken over the billing and that guardian pays nothing for them.
@@ -406,6 +475,11 @@ def another_guardian(db):
     link = db.guardian_links.find_one({"id": "gl_sp_teen"}, {"_id": 0})
     db.guardian_links.insert_one({**link, "id": "gl_second", "guardian_user_id": "stranger_gr"})
     return "stranger_gr"
+
+
+def billed_for_her(db, user):
+    """The barn's account for Tia, an adult on every record: it sees her entries, and isn't her guardian."""
+    db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": user, "minor_status": "adult"}})
 
 
 def refusal(response):
@@ -468,6 +542,38 @@ def test_the_account_an_adult_rider_is_billed_to_reviews_only_as_their_guardian(
     pays(db, "teen_gr")
     reviewed = review(client, event, entry, "a18-guardian")
     assert reviewed.status_code == 200, reviewed.text
+
+
+def test_at_18_the_page_offers_the_review_to_the_guardians_who_may_still_give_it(client, db, on):
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "s18-req"))
+    turns_18(db)
+    stopped = another_guardian(db)
+    billed_for_her(db, "owner_gr")
+    people = ("guardian_gr", stopped, "owner_gr", "teen_gr")
+    assert [may_review(client, event, user) for user in people] == [True, True, False, False]
+    pays(db, "teen_gr")
+    pays(db, "guardian_gr")
+    assert [may_review(client, event, user) for user in people] == [True, False, False, False]
+
+
+def test_when_who_pays_cannot_be_read_the_guardian_keeps_the_review_and_is_told_why_it_is_refused(client, db, on, monkeypatch):
+    """The page loads. Nobody else is offered the review: only a guardian's answer depends on who pays."""
+    from pymongo.errors import AutoReconnect
+    from core import rider_billing
+    event = open_event(client)
+    ok(request(client, event, "teen_gr", "r_teen", "v18-req"))
+    turns_18(db)
+    billed_for_her(db, "owner_gr")
+
+    async def unreadable(*args, **kwargs):
+        raise AutoReconnect("synthetic outage")
+    monkeypatch.setattr(rider_billing, "accepted_payers", unreadable)
+    page = client.get(f"{ROOT}/{event['id']}", headers=h("guardian_gr"))
+    assert page.status_code == 200, page.text
+    assert [may_review(client, event, user) for user in ("guardian_gr", "owner_gr", "teen_gr", "trainer_gr")] == [True] + [False] * 3
+    entry = mine(client, event, "guardian_gr")[0]
+    assert refusal(review(client, event, entry, "v18-review")) == (503, AT_18_UNREADABLE)
 
 
 @pytest.mark.parametrize("change", [{"authority_scopes": ["LESSON_PARTICIPATION"]}, {"status": "revoked"},
