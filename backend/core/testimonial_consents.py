@@ -366,6 +366,7 @@ async def _tell(db, user_id: str, row: Dict[str, Any], summary: str, *,
 # FF-43-R005 (b), the lead on #1672 (8131759562): the person who asked is told when the subject or a guardian revokes
 # or declines. A guardian is never named (each party's mark stays their own, as in _party_view): the words name the
 # child. No link yet: the staff screen for these records is the row's own later PR.
+SYSTEM_ROLE = "system"   # who ended a consent at the subject's account deletion (end_for_deleted_account)
 REQUESTER_NOTICES = {
     "revoked": ("testimonial_consent.revoked", "A testimonial consent was revoked", {
         "subject": "{name} revoked their permission to use their testimonial. Take it down wherever it appears.",
@@ -375,6 +376,11 @@ REQUESTER_NOTICES = {
         "subject": "{name} declined the request to use their testimonial.",
         "guardian": "A guardian declined the request to use {name}'s testimonial.",
     }),
+    # B5 (the lead, 8135494029): a consent in force that the subject's account deletion revoked
+    # (end_for_deleted_account).
+    "ended": ("testimonial_consent.ended", "A testimonial consent was revoked", {
+        SYSTEM_ROLE: "A testimonial consent ended because the account was closed. Take it down wherever it appears.",
+    }),
 }
 NAME_UNKNOWN = {"subject": "The person", "guardian": "the person"}   # a request whose subject had no name on file
 
@@ -382,10 +388,10 @@ NAME_UNKNOWN = {"subject": "The person", "guardian": "the person"}   # a request
 async def _tell_requester(db, row: Dict[str, Any], action: str, role: str, actor_id: Any) -> None:
     """The requester's notice; best effort: the revoke or decline has already been saved and stands."""
     requester = row.get("requested_by")
-    if not isinstance(requester, str) or not requester or requester == actor_id or role not in ("subject", "guardian"):
-        return
     event_type, title, summaries = REQUESTER_NOTICES[action]
-    name = row.get("subject_name") or NAME_UNKNOWN[role]
+    if not isinstance(requester, str) or not requester or requester == actor_id or role not in summaries:
+        return
+    name = row.get("subject_name") or NAME_UNKNOWN.get(role, "")
     try:
         await _tell(db, requester, row, summaries[role].format(name=name), event_type=event_type, title=title,
                     link=None, link_label=None)
@@ -439,7 +445,6 @@ async def withdraw(db, staff: Dict[str, Any], consent_id: str) -> Dict[str, Any]
 # (core/account_lifecycle.anonymize_and_deactivate_user, finished by end_consents_of_deleted_accounts there).
 ACCOUNT_ENDED = "Account ended"   # core.account_lifecycle.ACCOUNT_ENDED_REASON's words (that module imports this one)
 RETENTION_FROM = "retention_from"
-SYSTEM_ROLE = "system"
 
 
 async def end_for_deleted_account(db, subject_user_id: str, *, at: str) -> int:
@@ -463,7 +468,12 @@ async def end_for_deleted_account(db, subject_user_id: str, *, at: str) -> int:
                 updates["revocation"] = {"by": None, "role": SYSTEM_ROLE, "reason": ACCOUNT_ENDED, "at": at}
             result = await db[COLLECTION].update_one(
                 {"id": row["id"], "version": row.get("version"), RETENTION_FROM: None}, {"$set": updates})
-            changed += int(getattr(result, "modified_count", 0) or 0)
+            ended = int(getattr(result, "modified_count", 0) or 0)
+            changed += ended
+            if ended and row.get("status") == ACTIVE:
+                # B5: a consent in force may be in use, so whoever asked for it is told to take it down. One still
+                # waiting for a signature was never usable, so nothing is sent for it.
+                await _tell_requester(db, {**row, **updates}, "ended", SYSTEM_ROLE, None)
     if await db[COLLECTION].count_documents(open_rows):
         # Rows kept changing under it: the caller records the step as unfinished and the hourly pass tries again.
         raise RuntimeError("testimonial consents kept changing while the account was being deleted")
