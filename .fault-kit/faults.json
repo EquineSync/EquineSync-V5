@@ -1,0 +1,166 @@
+{
+ "head": "de03864c6f4ea655c2c7b57250ae8ceb331d48b3",
+ "tests": {
+  "owner_sees": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.rowActions.test.jsx",
+   "name": "a barn owner, without training:write sees each lesson row with its text and status, and no action on any of them"
+  },
+  "owner_reads": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.rowActions.test.jsx",
+   "name": "a barn owner, without training:write no row reads its action source, so no refusal and no Refresh status shows"
+  },
+  "delegated_offered": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.rowActions.test.jsx",
+   "name": "a barn owner with training:write delegated is offered mark complete, reschedule and the more-actions menu on a scheduled lesson, and undo on a done one"
+  },
+  "trainer_offered": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.rowActions.test.jsx",
+   "name": "a trainer is offered mark complete, reschedule and the more-actions menu on a scheduled lesson, and undo on a done one"
+  },
+  "both_refused": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.safetyStop.test.jsx",
+   "name": "with both reads refused, the Safety Stops card is not shown"
+  },
+  "stops_refused_marks_failed": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.safetyStop.test.jsx",
+   "name": "with the stops list refused and the record marks failed, the card stays with its error and a retry"
+  },
+  "marks_refused_stops_failed": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.safetyStop.test.jsx",
+   "name": "with the record marks refused and the stops list failed, the card stays with its error and a retry"
+  }
+ },
+ "pytest_files": [],
+ "jest_files": [
+  "src/pages/Lessons.rowActions.test.jsx",
+  "src/pages/Lessons.safetyStop.test.jsx"
+ ],
+ "controls": [
+  {
+   "id": "C0-comment-only",
+   "what": "control: a comment at module level",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "export { defaultStart };",
+   "new": "export { defaultStart };  // kit control: no change",
+   "test": "owner_sees",
+   "expect": "passed"
+  },
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "{canActOnLessons && !inactive && !l.completed && (",
+   "new": "{!inactive && !l.completed && (",
+   "test": "owner_sees",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-an-import-that-exists",
+   "what": "control: an import that exists, at module level",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "import { can } from \"../lib/permissions\";\n",
+   "new": "import { can } from \"../lib/permissions\";\nimport { useMemo as kitUnusedMemo } from \"react\";  // eslint-disable-line no-unused-vars\n",
+   "test": "owner_sees",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, at module level",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "import { can } from \"../lib/permissions\";\n",
+   "new": "import { can } from \"../lib/permissions\";\nimport \"../lib/equinesync_no_such_module_for_the_kit\";\n",
+   "test": "owner_sees",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-a-syntax-break",
+   "what": "control: a syntax break, at module level",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "import { can } from \"../lib/permissions\";\n",
+   "new": "import { can } from \"../lib/permissions\";\nconst broken = (;\n",
+   "test": "owner_sees",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1",
+   "what": "row: a scheduled lesson's action group is offered without training:write",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "{canActOnLessons && !inactive && !l.completed && (",
+   "new": "{!inactive && !l.completed && (",
+   "test": "owner_sees"
+  },
+  {
+   "id": "F2",
+   "what": "row: a cancelled lesson's delivery editor mounts (and reads its source) without training:write",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "{canActOnLessons && inactive && <LessonDeliveryAction",
+   "new": "{inactive && <LessonDeliveryAction",
+   "test": "owner_reads"
+  },
+  {
+   "id": "F3",
+   "what": "row: a done lesson's Undo is offered without training:write",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "{canActOnLessons && !inactive && l.completed && (",
+   "new": "{!inactive && l.completed && (",
+   "test": "owner_sees"
+  },
+  {
+   "id": "F4",
+   "what": "gate: a role list that ignores a delegated training:write",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "const canActOnLessons = can(user, \"training:write\");",
+   "new": "const canActOnLessons = [\"admin\", \"barn_manager\", \"trainer\"].includes(user?.role);",
+   "test": "delegated_offered"
+  },
+  {
+   "id": "F5",
+   "what": "gate: another capability (stall_rest:manage, which a barn owner holds)",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "const canActOnLessons = can(user, \"training:write\");",
+   "new": "const canActOnLessons = can(user, \"stall_rest:manage\");",
+   "test": "owner_sees"
+  },
+  {
+   "id": "F6",
+   "what": "gate: management only, as the stop lift reads it (a trainer loses the actions)",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "const canActOnLessons = can(user, \"training:write\");",
+   "new": "const canActOnLessons = [\"admin\", \"barn_manager\"].includes(user?.role);",
+   "test": "trainer_offered"
+  },
+  {
+   "id": "F7",
+   "what": "card: left out when either read is refused",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "{!(stopsStatus === \"forbidden\" && recordFlags.status === \"forbidden\") && <SafetyStopsCard",
+   "new": "{!(stopsStatus === \"forbidden\" || recordFlags.status === \"forbidden\") && <SafetyStopsCard",
+   "test": "stops_refused_marks_failed"
+  },
+  {
+   "id": "F8",
+   "what": "card: shown even when both reads are refused",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "{!(stopsStatus === \"forbidden\" && recordFlags.status === \"forbidden\") && <SafetyStopsCard",
+   "new": "{<SafetyStopsCard",
+   "test": "both_refused"
+  },
+  {
+   "id": "F9",
+   "what": "card: left out when a read failed as well as when it was refused",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "{!(stopsStatus === \"forbidden\" && recordFlags.status === \"forbidden\") && <SafetyStopsCard",
+   "new": "{!([\"forbidden\", \"error\"].includes(stopsStatus) && [\"forbidden\", \"error\"].includes(recordFlags.status)) && <SafetyStopsCard",
+   "test": "marks_refused_stops_failed"
+  }
+ ]
+}
