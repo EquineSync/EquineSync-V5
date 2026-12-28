@@ -48,7 +48,7 @@ walk({ row: 'FF-01-R003', person: 'BARN_MANAGER' }, async ({ page, step, expect 
     const tasks = page.locator('[data-testid^="assigned-task-"]');
     const count = await tasks.count();
     if (count === 0) {
-      throw new WalkFailure('no open task is assigned to this account, so there is no due-state pill to check', 'data');
+      throw new WalkFailure('no open task is assigned to this account, so there is no due-state pill to check', 'data', '/api/tasks/today');
     }
     for (let i = 0; i < count; i += 1) await expect(tasks.nth(i)).toContainText(DUE);
   });

@@ -23,7 +23,7 @@ walk({ row: 'FF-01-R010', person: 'GROOM' }, async ({ page, step, expect }) => {
       await expect(card).toBeVisible();
     } catch {
       if (await page.getByText('No horses yet').count()) {
-        throw new WalkFailure('no horse is listed for this account, so the row has no horse to check', 'data');
+        throw new WalkFailure('no horse is listed for this account, so the row has no horse to check', 'data', '/api/horses');
       }
       throw new WalkFailure('the horse list showed no horse and no empty state', 'check');
     }

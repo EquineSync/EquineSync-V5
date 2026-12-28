@@ -112,9 +112,9 @@ const POLICY = {
 const matches = (rules, method, url) =>
   rules.some((rule) => rule.method === method && rule.host === url.hostname && rule.path === url.pathname);
 
-// report: { production(host), offsite(), quiet(), write(method, url),
-// readFailed(method, url, status) }. It returns { waitingReads(ms) }, the
-// reads of the staging API sent at least ms ago and not yet answered. A
+// report: { production(host), offsite(), quiet(), write(method, url) }. It
+// returns { lastRead(method, path) }, how the latest read of that path on the
+// staging API ended, or null if none was sent. A
 // request goes through the route handler, but a redirect hop and a WebSocket do
 // not, so the request and websocket events are watched too. A hop to production
 // fails the row, and so does a write to staging that the route never saw (a
@@ -125,36 +125,34 @@ async function guardContext(context, report, policy = POLICY) {
   const hostOf = (url) => { try { return new URL(url).hostname; } catch (_) { return ''; } };
   const watchProduction = (url) => { const host = hostOf(url); if (policy.isProduction(host)) report.production(host); };
   const watch = (page) => page.on('websocket', (socket) => watchProduction(socket.url()));
-  const waiting = new Map();
+  // Every read of the staging API, oldest first: { method, path, status,
+  // state }, where state is waiting, answered, failed (no answer) or cancelled.
+  // A redirect keeps its first path and takes the answer at the end of the
+  // chain; an event for a hop already redirected is ignored.
+  const reads = [];
+  const entries = new Map();
+  const readOf = (request) => { const entry = entries.get(request); return entry && entry.request === request ? entry : null; };
   context.on('request', (request) => {
     watchProduction(request.url());
     let url = null;
     try { url = new URL(request.url()); } catch (_) { return; }
     const method = request.method().toUpperCase();
-    if (url.hostname === policy.apiHost && READ_METHODS.has(method)) waiting.set(request, Date.now());
+    if (url.hostname === policy.apiHost && READ_METHODS.has(method)) {
+      const from = request.redirectedFrom();
+      let entry = from ? entries.get(from) : null;
+      if (entry) Object.assign(entry, { request, status: null, state: 'waiting' });
+      else reads.push(entry = { request, method, path: url.pathname, status: null, state: 'waiting' });
+      entries.set(request, entry);
+    }
     if (!policy.hosts.includes(url.hostname) || READ_METHODS.has(method)) return;
     if (!matches(policy.letThrough, method, url) && !matches(policy.stopQuietly, method, url)) report.write(method, request.url());
   });
-  // A read of the staging API that failed: a server error (5xx), a timeout
-  // (408), a refusal for load (429), or no answer. An answer from 400 to 499
-  // otherwise is one the app may expect (the menu asks whether a feature is
-  // there and is told 403 or 404), and a read the page cancelled (by leaving
-  // the page, or aborting it) is no failure. It fails nothing by itself, since
-  // a walk may go offline on purpose, but it keeps a step from calling an
-  // empty list missing data.
-  const readFailed = (request, status) => {
-    let url = null;
-    try { url = new URL(request.url()); } catch (_) { return; }
-    const method = request.method().toUpperCase();
-    if (url.hostname === policy.apiHost && READ_METHODS.has(method)) report.readFailed(method, request.url(), status);
-  };
-  const failedStatus = (status) => status >= 500 || status === 408 || status === 429;
-  context.on('response', (response) => { if (failedStatus(response.status())) readFailed(response.request(), response.status()); });
-  context.on('requestfinished', (request) => waiting.delete(request));
+  context.on('response', (response) => { const entry = readOf(response.request()); if (entry) entry.status = response.status(); });
+  context.on('requestfinished', (request) => { const entry = readOf(request); if (entry) entry.state = 'answered'; });
   context.on('requestfailed', (request) => {
-    waiting.delete(request);
+    const entry = readOf(request);
     const failure = request.failure();
-    if (!failure || !/\bERR_ABORTED\b/.test(failure.errorText)) readFailed(request, null);
+    if (entry) entry.state = failure && /\bERR_ABORTED\b/.test(failure.errorText) ? 'cancelled' : 'failed';
   });
   context.pages().forEach(watch);
   context.on('page', watch);
@@ -176,8 +174,10 @@ async function guardContext(context, report, policy = POLICY) {
     await route.abort('blockedbyclient');
   });
   return {
-    waitingReads: (ms) => [...waiting].filter(([, sent]) => Date.now() - sent >= ms)
-      .map(([request]) => [request.method().toUpperCase(), request.url()]),
+    lastRead: (method, path) => {
+      const read = [...reads].reverse().find((r) => r.method === method && r.path === path);
+      return read ? { status: read.status, state: read.state } : null;
+    },
   };
 }
 

@@ -139,8 +139,8 @@ RUNNER_DIGESTS = {
     "walks/lib/registry.js": "dd97e31afe917b7bfec864a27671f4bb111ea2fc2e800eebd9b04a61eb729d1a",
     "walks/lib/reporter.js": "7e0d3381dff1b1028dcf3aa6dbd5dd0b1de2cff304e5aa1d68840766e311a71e",
     "walks/lib/sealed.js": "41e63caaee6153f8b85b3275e7ec5ac1d560e00daea0ccf88fb33b6c4dd04e9b",
-    "walks/lib/staging.js": "5415b25f4ed1036b8657da391b134e3ddd22082581676a18d0e3bdd66b9db8ee",
-    "walks/lib/walk.js": "42d15e690e96f1ad325645b02b9d205d1e79af8fb03afb35c8fb6ba4a7ad1974",
+    "walks/lib/staging.js": "845778d6b2d70001a026c49df26f63041acabdfbbe7262cbefb333a75446543d",
+    "walks/lib/walk.js": "18c840775a4fc072f4627541722f6cdbe68b04af372b4076a7dff1bbb8bea4de",
     "walks/list-rows.js": "be424565b9f7f3db2e60cd054eaa2e71519dfdf07a623d1ac06354861b4252e3",
     "walks/open-evidence.js": "30033ee6b828a849be88ae826759b0ef912c791b0e459017f871deada509908d",
     "walks/package-lock.json": "aea7f99aae3ce7f26f99edae6508182bc9531149a2ec6e7129cded4382a034ee",
@@ -389,6 +389,9 @@ _COMPARE = {"==", "===", "!=", "!==", "<=", ">="}
 STEP_ID = re.compile(r"[A-Z]\d+(?:\.\d+)?")
 SITE_PATH = re.compile(r"/(?![/\\])[\w\-./]*")
 FAILURE_KINDS = {"data", "setup", "check"}
+# The read a data failure names: a path on the staging API, as lib/walk.js
+# checks it too.
+LIST_READ = re.compile(r"/api(/[a-z0-9-]+)+")
 # The test reads no scopes, so a name a spec declares anywhere is allowed
 # everywhere, where outside its scope it would mean a global of that name. So a
 # spec may declare only a camelCase or ALL_CAPS name that is not one of Node
@@ -644,6 +647,43 @@ def _walk_header(tokens, name):
     return {at + 3, at + 5, at + 7}
 
 
+def _binding_problem(tokens, allowed_at):
+    """How a spec binds a name the scan cannot see, if it does. async, await and
+    of are keywords a script may still bind, so a rename such as
+    const { page: of } = … would make a keyword stand for a value. A spec may
+    destructure only where allowed_at says (the require line's const and the
+    walk header's parameters), never binds a catch parameter, and uses async,
+    await and of only as keywords."""
+    braces = {("punct", "{"), ("punct", "[")}
+    for i, (kind, value) in enumerate(tokens):
+        before = tokens[i - 1] if i else ("punct", "")
+        after = tokens[i + 1] if i + 1 < len(tokens) else ("punct", "")
+        if kind == "name" and value in {"const", "let"} and after[0] != "name" and i not in allowed_at:
+            return f"destructures after {value}"
+        if (kind, value) == ("name", "catch") and after == ("punct", "("):
+            return "binds a catch parameter"
+        if kind == "punct" and value in {"}", "]"} and after == ("punct", "=") and _opening(tokens, i) - 1 not in allowed_at:
+            return "assigns by destructuring"
+        if (kind, value) == ("punct", "=>") and before == ("punct", ")"):
+            open_at = _opening(tokens, i - 1)
+            if open_at not in allowed_at and braces & set(tokens[open_at:i - 1]):
+                return "destructures a parameter"
+        if (kind, value) == ("name", "function"):
+            at = i + 1 + (after[0] == "name")
+            if braces & set(tokens[at:_closing(tokens, at)]):
+                return "destructures a parameter"
+        if (kind, value) == ("name", "async") and after not in {("punct", "("), ("name", "function")}:
+            return "uses async other than to make a function"
+        if (kind, value) == ("name", "await") and not (after[0] == "name" or after == ("punct", "(")):
+            return "uses await other than to wait"
+        if (kind, value) == ("name", "of") and not (
+            tokens[i - 4:i - 1] in ([("name", "for"), ("punct", "("), ("name", "const")],
+                                    [("name", "for"), ("punct", "("), ("name", "let")]) and before[0] == "name"
+        ):
+            return "uses of other than in for (const x of …)"
+    return None
+
+
 def test_specs_use_only_the_listed_names_and_members():
     for spec in _specs():
         text = spec.read_bytes().decode("utf-8")  # as written: read_text() would turn \r into \n
@@ -661,9 +701,11 @@ def test_specs_use_only_the_listed_names_and_members():
         # The walk's own functions are only called, never held or passed on,
         # except where the require takes walk and the walk's header receives
         # step and expect.
-        received = _walk_header(tokens, spec.name) | {
-            k + 2 for k in range(len(tokens)) if any(tokens[k:k + len(form)] == form for form in _REQUIRES)
-        }
+        header = _walk_header(tokens, spec.name)
+        requires = {k for k in range(len(tokens)) if any(tokens[k:k + len(form)] == form for form in _REQUIRES)}
+        received = header | {k + 2 for k in requires}
+        problem = _binding_problem(tokens, requires | {min(header) - 2})
+        assert not problem, f"{spec.name} {problem}"
         for k, t in enumerate(tokens):
             if t[0] == "name" and t[1] in {"walk", "step", "expect"} and k not in received:
                 assert tokens[k + 1] == ("punct", "("), f"{spec.name} holds or passes {t[1]!r} instead of calling it"
@@ -675,9 +717,13 @@ def test_specs_use_only_the_listed_names_and_members():
             after = tokens[i + 1] if i + 1 < len(tokens) else ("punct", "")
             literal = {"string", "template", "regex"}
             # No member by a computed name: page['request'], x?.[k], f?.().
+            # A [ opens an array only after punctuation that ends no value, or
+            # after a reserved word that can start one (of, as above, only in
+            # for (const x of [...])); after a name, a } or a literal it reaches
+            # a member: {}['constructor'], true['constructor'].
             if (kind, value) == ("punct", "["):
-                assert (before[0] == "punct" and before[1] not in {")", "]", "?."}) or (
-                    before[0] == "name" and before[1] in SPEC_KEYWORDS
+                assert (before[0] == "punct" and before[1] not in {")", "]", "}", "?."}) or (
+                    before[0] == "name" and before[1] in {"return", "throw", "else", "of"}
                 ), (
                     f"{spec.name} reaches a member by a computed name"
                 )
@@ -729,9 +775,16 @@ def test_specs_use_only_the_listed_names_and_members():
                 assert len(_arguments(tokens, i + 1)) <= 2, f"{spec.name} gives expect more than a value and a message"
             if (kind, value) == ("name", "WalkFailure") and before == ("name", "new"):
                 args = _arguments(tokens, i + 1)
-                assert [len(a) for a in args] == [1, 1] and args[0][0][0] == "string" and args[1][0] in [
+                assert [len(a) for a in args] in ([1, 1], [1, 1, 1]) and args[0][0][0] == "string" and args[1][0] in [
                     ("string", k) for k in FAILURE_KINDS
                 ], f"{spec.name} fails with other than plain text"
+                # A data failure names its list's own read, and only it has one.
+                assert (len(args) == 3) == (args[1][0] == ("string", "data")), (
+                    f"{spec.name}: a data failure, and only one, names its list's read"
+                )
+                assert len(args) == 2 or (args[2][0][0] == "string" and LIST_READ.fullmatch(args[2][0][1])), (
+                    f"{spec.name} names a list read other than a path on the staging API"
+                )
 
             # A template puts in only a name, never against a letter or another name.
             if kind == "template":
@@ -849,7 +902,7 @@ def test_a_walk_that_needs_data_says_what_is_missing():
             i for i, t in enumerate(tokens)
             if t == ("name", "WalkFailure") and tokens[i - 1] == ("name", "new")
             and tokens[i + 1] == ("punct", "(") and tokens[i + 2][0] == "string"
-            and tokens[i + 3:i + 6] == [("punct", ","), ("string", "data"), ("punct", ")")]
+            and tokens[i + 3:i + 6] == [("punct", ","), ("string", "data"), ("punct", ",")]
         ]
         assert bool(data) != (run in NEEDS_NO_DATA), f"{run}: a walk that needs data fails as 'data' when it has none"
 

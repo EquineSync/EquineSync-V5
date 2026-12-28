@@ -19,19 +19,23 @@ const { redact } = require('./redact');
 const RESULTS = path.resolve(__dirname, '..', 'results');
 const SCHEMA = 'equinesync-staging-walk/1';
 const STEP_ID = /^[A-Za-z0-9][A-Za-z0-9.-]{0,19}$/;
+const LIST_READ = /^\/api(\/[a-z0-9-]+)+$/;
 
-// A failure whose message is already safe to show in public.
+// A failure whose message is already safe to show in public. A 'data'
+// failure names its list's own read, a path on the staging API such as
+// /api/horses, so the runner can tell an empty list from one it could not read.
 class WalkFailure extends Error {
-  constructor(message, kind) {
+  constructor(message, kind, read) {
     super(message);
     this.name = 'WalkFailure';
     this.kind = kind || 'setup';
+    this.read = typeof read === 'string' && LIST_READ.test(read) ? read : null;
   }
 }
 
 // The public line for a failure. A WalkFailure's message is text written in
-// a spec or here; the guard's own (a write stopped, a read failed) also names
-// each request by its method and its route, with ids masked. Any other error is named in fixed words only (the check or
+// a spec or here; a stopped write also names each request by its method and
+// its route, with ids masked. Any other error is named in fixed words only (the check or
 // the call that failed, or the kind of error), never by its text: Playwright
 // puts an expect message, and some of its own errors put a value, on the
 // first line. The sealed notes keep the whole text.
@@ -109,8 +113,7 @@ class Recorder {
     this.page = null;
     this.blocked = new Set();
     this.writes = new Set();
-    this.readsFailed = [];
-    this.waitingReads = null;
+    this.lastRead = null;
     this.result = {
       schema: SCHEMA,
       run: entry.run,
@@ -155,8 +158,17 @@ class Recorder {
     this.result.blocked_production_hosts = [...this.blocked].sort();
   }
 
-  onReadFailed(method, url, status) {
-    this.readsFailed.push(`${method} ${maskedPath(url)} ${status === null ? 'with no answer' : status}`);
+  // Why an empty list may not mean missing data: how the list's own read
+  // ended, if it did not answer 2xx. Null when the read answered 2xx.
+  listUnread(path) {
+    if (!path || !this.lastRead) return null;
+    const read = this.lastRead('GET', path);
+    if (!read) return 'was never sent';
+    if (read.state === 'waiting') return 'is still waiting';
+    if (read.state === 'cancelled') return 'was cancelled before it answered';
+    if (read.state === 'failed' || read.status === null) return 'got no answer';
+    if (read.status < 200 || read.status > 299) return `answered ${read.status}`;
+    return null;
   }
 
   onWrite(method, url) {
@@ -200,7 +212,6 @@ class Recorder {
     this.result.steps.push(entry);
     this.write();
     const started = Date.now();
-    const readsBefore = this.readsFailed.length;
     try {
       await fn();
       const stopped = this.guardFailure();
@@ -208,17 +219,12 @@ class Recorder {
       entry.outcome = 'pass';
     } catch (error) {
       entry.outcome = 'fail';
-      // The root cause first: what the guard stopped, then a read that failed
-      // under what looks like missing data, then the error itself.
-      // A read still waiting counts only after 5s: the list's own read began
-      // with the page, and a poll that has just started is no cause.
-      const failedReads = [...new Set([
-        ...this.readsFailed.slice(readsBefore),
-        ...(this.waitingReads ? this.waitingReads(5000) : []).map(([method, url]) => `${method} ${maskedPath(url)} still waiting`),
-      ])];
+      // The root cause first: what the guard stopped, then a list whose own
+      // read did not answer 2xx, then the error itself.
       let reason = this.guardFailure() || error;
-      if (reason === error && error instanceof WalkFailure && error.kind === 'data' && failedReads.length) {
-        reason = new WalkFailure(`a read failed or is still waiting, so the empty list may not mean missing data: ${failedReads.join(', ')}`, 'read-failed');
+      const unread = reason === error && error instanceof WalkFailure && error.kind === 'data' ? this.listUnread(error.read) : null;
+      if (unread) {
+        reason = new WalkFailure(`the list's read GET ${error.read} ${unread}, so the empty list may not mean missing data`, 'read-failed');
       }
       entry.failure = { kind: failureKind(reason), summary: summarize(reason) };
       this.note(`step ${entry.n} ${id}`, error);
@@ -333,9 +339,8 @@ function walk(meta, body) {
       offsite: () => { recorder.result.requests_stopped.other_hosts += 1; },
       quiet: () => { recorder.result.requests_stopped.app_analytics += 1; },
       write: (method, url) => recorder.onWrite(method, url),
-      readFailed: (method, url, status) => recorder.onReadFailed(method, url, status),
     });
-    recorder.waitingReads = guard.waitingReads;
+    recorder.lastRead = guard.lastRead;
     recorder.result.staging.before = await readStagingRelease(request);
     recorder.write();
     const problem = stagingProblem(recorder.result.staging.before);

@@ -23,7 +23,7 @@ walk({ row: 'FF-32-R001', person: 'BARN_MANAGER' }, async ({ page, step, expect 
       await expect(groups.first()).toBeVisible();
     } catch {
       if (await page.getByText('No invoices yet.').count()) {
-        throw new WalkFailure('no invoice is listed for this barn, so the row has no total to check', 'data');
+        throw new WalkFailure('no invoice is listed for this barn, so the row has no total to check', 'data', '/api/invoices');
       }
       throw new WalkFailure('the invoice list showed no invoice and no empty state', 'check');
     }
