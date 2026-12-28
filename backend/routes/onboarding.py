@@ -475,11 +475,21 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             },
         }
 
+    def _with_resume_step(doc: Dict[str, Any]) -> Dict[str, Any]:
+        """FF-02-R006 (IDENTITY_FEATURES=onboarding_gates): the step to resume, among the steps the setup page shows
+        (it hides the deferred ones), so the dashboard card opens it and shows no percentage."""
+        from core import onboarding_gates
+        if onboarding_gates.enabled():
+            shown = [step["id"] for step in ONBOARDING_STEPS if step["id"] not in BN16B_DEFERRED_STEP_IDS]
+            doc["resume_step"] = onboarding_gates.resume_step(shown, doc.get("steps") or {})
+        return doc
+
     @router.get("/onboarding/progress")
     async def get_progress(user=Depends(get_current_user)):
         doc = await _ensure_progress(user)
         completed = sum(1 for v in doc.get("steps", {}).values() if v == "complete")
         doc["percent"] = round(100 * completed / len(ONBOARDING_STEPS))
+        _with_resume_step(doc)
         if _actor_role(user) in BN16B_SETUP_ACCESS_ROLES:
             # Founder C66 (b): the dashboard's setup card shows management the horses still without an owner.
             from core.horse_owner_needed import owner_needed as _owner_needed
@@ -529,7 +539,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         fresh = await db.onboarding_progress.find_one(key, {"_id": 0})
         completed_steps = sum(1 for v in fresh.get("steps", {}).values() if v == "complete")
         fresh["percent"] = round(100 * completed_steps / len(ONBOARDING_STEPS))
-        return fresh
+        return _with_resume_step(fresh)
 
     def _assignments_open(user) -> str:
         """FF-05-R010 (founder C86): the barn's setup roles, behind the switch. An assignment adds no authority."""

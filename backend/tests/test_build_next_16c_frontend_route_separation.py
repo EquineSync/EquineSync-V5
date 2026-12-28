@@ -113,8 +113,11 @@ def test_onboarding_consumes_readiness_and_preserves_barn_manager_view_only_boun
 def test_setup_concierge_links_to_named_facility_setup_route():
     src = _read(FRONTEND / "components" / "dashboard" / "SetupConciergeCard.jsx")
 
-    assert 'to="/setup/facility"' in src
-    assert 'to="/onboarding"' not in src
+    # FF-02-R006: every link is built from the named setup route (with IDENTITY_FEATURES=onboarding_gates on, a
+    # ``?step=`` is added to it), and none names the legacy route.
+    assert 'import { SETUP_ROUTE } from "../../lib/roleLanding";' in src
+    assert "`${SETUP_ROUTE}?step=" in src and ": SETUP_ROUTE)" in src
+    assert 'to="/onboarding"' not in src and "LEGACY_SETUP_ROUTE" not in src
 
 
 def test_setup_entry_points_use_named_setup_route_not_legacy_onboarding_navigation():

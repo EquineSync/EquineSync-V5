@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Card } from "../Primitives";
 import { Sparkles, ChevronRight, Check, Circle } from "lucide-react";
 import { STEP_META } from "../../lib/onboardingMeta";
+import { SETUP_ROUTE } from "../../lib/roleLanding";
 
 /**
  * SetupConciergeCard — surfaces incomplete onboarding on the dashboard.
@@ -12,6 +13,10 @@ import { STEP_META } from "../../lib/onboardingMeta";
 const SetupConciergeCard = ({ progress, steps }) => {
   if (!progress || progress.completed || (progress.percent ?? 0) >= 100) return null;
   if (!steps?.length) return null;
+  // FF-02-R006 (IDENTITY_FEATURES=onboarding_gates): when the server names the step to resume, each step is a gate of
+  // its own: no share of a total is shown, Resume opens that step, and each step opens itself.
+  const gates = Object.prototype.hasOwnProperty.call(progress, "resume_step");
+  const stepLink = (id) => (gates && id ? `${SETUP_ROUTE}?step=${encodeURIComponent(id)}` : SETUP_ROUTE);
 
   return (
     <Card elevated hover={false} className="mb-10 animate-fade-in" data-testid="setup-checklist-card">
@@ -27,14 +32,14 @@ const SetupConciergeCard = ({ progress, steps }) => {
               Finish Setting Up Your Barn
             </h3>
             <Link
-              to="/setup/facility"
+              to={stepLink(progress.resume_step)}
               data-testid="resume-setup"
               className="btn-primary !py-2 !px-4 text-sm inline-flex items-center gap-2 whitespace-nowrap"
             >
               Resume <ChevronRight className="w-4 h-4" />
             </Link>
           </div>
-          <div className="mt-3 flex items-center gap-4">
+          {!gates && <div className="mt-3 flex items-center gap-4" data-testid="setup-progress-bar">
             <div className="flex-1 h-1.5 bg-equine-soft rounded-full overflow-hidden max-w-md">
               <div
                 className="h-full bg-gradient-to-r from-equine-lilac to-equine-lavender transition-all duration-500"
@@ -44,7 +49,7 @@ const SetupConciergeCard = ({ progress, steps }) => {
             <span className="text-equine-inkMuted text-sm">
               {progress.percent}% complete
             </span>
-          </div>
+          </div>}
           <p className="mt-2 text-equine-inkMuted text-sm" data-testid="setup-self-service-note">
             You set this up yourself, at your own pace. For help, <Link to="/support" className="underline underline-offset-4">contact support</Link>.
           </p>
@@ -64,7 +69,7 @@ const SetupConciergeCard = ({ progress, steps }) => {
             : "border-equine-graphite/30 bg-equine-soft/60";
           return (
             <Link
-              to="/setup/facility"
+              to={stepLink(s.id)}
               key={s.id}
               data-testid={`checklist-${s.id}`}
               className={`px-3 py-2.5 rounded-xl border transition-all duration-200 hover:border-equine-lilac hover:bg-equine-surface flex items-center gap-2.5 tap-44 ${tone}`}
