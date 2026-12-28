@@ -15,7 +15,7 @@ from copy import deepcopy
 import pytest
 
 from test_backlog_financial_boundary import (
-    AC009_LEDGER, LEFT_BEHIND, OTHER_HOLDS, PENDING_ATTEMPTS, ac009, claim, invoice)
+    EVIDENCE, LEFT_BEHIND, OTHER_HOLDS, PENDING_ATTEMPTS, ac009, claim, invoice, with_stripe)
 from test_backlog_financial_boundary import call as backlog_call
 from test_backlog_financial_boundary import dashboard
 from test_backlog_financial_boundary import row as dashboard_row
@@ -122,8 +122,8 @@ NOT_PENDING = {
     **{f"left-{key}": (lambda left=left: [ac009(**left)]) for key, left in LEFT_BEHIND.items()},
     **{f"claim-{kind}": (lambda kind=kind: [ac009(financial_command=claim(kind), financial_revision=1)])
        for kind in ("void", "credit", "record_refund", "processor_refund", "allocation")},
-    "another_currency_in_the_ledger": lambda: [ac009(settlement_status="processing", financial_ledger={
-        **deepcopy(AC009_LEDGER), "entries": [{**AC009_LEDGER["entries"][0], "currency": "EUR"}]})],
+    # A held bill whose money evidence names a second currency, or can't be read: its remaining figure is in doubt.
+    **{f"evidence-{key}": (lambda make=make: [make()]) for key, make in EVIDENCE.items()},
     "a_refund_on_a_bill_with_no_ledger": lambda: [invoice(
         "inv-ac009", total=60, financial_ledger=None, stripe_checkout_session_id="cs_ac009",
         refunds=[{"id": "re-1", "currency": "USD", "amount": 10}])],
@@ -151,6 +151,18 @@ def test_a_duplicated_bill_is_never_labelled(on):
     assert all("Duplicate invoice" in r.get("collection_hold", "") for r in rows)
     assert all(blank(r.get("payment_attempt")) and blank(r.get("confirmed_remaining_service_amount_cents"))
                for r in rows)
+
+
+def test_a_bill_sharing_its_id_with_a_trainer_programs_bill_is_never_labelled(on):
+    """The program's bill never enters the facility export, but the two can't be told apart by id, so neither is read
+    as pending, as on the Money Summary, which reads every stored bill with that id."""
+    program = ac009(issuer_kind="trainer_program", trainer_program_id="program-1", **with_stripe())
+    bills = (ac009(**with_stripe()), program)
+    rows = invoices_section(released(*bills))["rows"]
+    assert [r.get("id") for r in rows] == ["inv-ac009"]
+    assert blank(rows[0].get("payment_attempt")) and blank(rows[0].get(FIELDS[1])), rows[0]
+    assert rows[0].get("collection_hold")
+    assert not dashboard_row(dashboard(*bills)).get("payment_attempt")
 
 
 def test_in_a_mixed_export_only_the_pending_row_carries_them_cell_for_cell(on):
