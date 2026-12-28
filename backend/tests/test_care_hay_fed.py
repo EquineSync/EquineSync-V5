@@ -194,12 +194,13 @@ def _replayed(rows, *asks, live=(), waited=None, since="2026-12-26T06:00:00.0000
                                         **{k: now[one][k] for k in ("scheduled_at", "window_start")}}
                                        for one, noted in more.get("off_plan", {}).items()],
                           "updated": [{"collection": "tasks", "id": one, "how": "cancel"} for one, r in now.items()
-                                      if r.get("cancel_reason") in change.OURS and one not in held]})
+                                      if r.get("cancel_reason") in change.OURS
+                                      and one not in {**held, **more.get("off_plan", {})}]})
     saves = fed.changes(proofs, versions, ZoneInfo(ZONE), lambda when: when)
     waited = {r["_id"]: {s["saved"] for s in saves if r["_id"] in s["held"]} for r in rows
               if any(r["_id"] in s["held"] for s in saves)} if waited is None else waited
     return fed.replayed(rows, saves, waited, first=min((s["saved"] for s in saves), default=None), live=dict(live),
-                        versions=set(versions),
+                        made=dict.fromkeys(live, EARLY), versions=set(versions),
                         on_day=lambda when: w1.utc(when).astimezone(ZoneInfo(ZONE)).day == DAY,
                         then_at={(s["saved"], r["id"]): r["scheduled_at"] for s in saves for r in rows
                                  if r["id"] not in s["found"] and (r["status"] != "cancelled" or r.get("cancel_reason") in change.OURS)
@@ -360,8 +361,8 @@ def test_the_day_keeps_its_last_when_nothing_can_take_its_place():
     theirs = _feeding(13, planned=eight(27), status="cancelled", cancel_reason=change.CANCEL_REASON, superseded_by_version_id="v0")
     one = "2026-12-26T19:00:00.000000Z"
     assert _after([down, theirs], (nine_forty, 8, asked)) == {down["scheduled_at"]: OFF, one: ("v0", eight(27))}
-    before = {**theirs, "superseded_by_version_id": "old"}
-    assert _after([down, before], (nine_forty, 8, asked)) == {down["scheduled_at"]: ("v0",), one: (*OFF, eight(27))}
+    before, off_plan = {**theirs, "superseded_by_version_id": "old"}, {"off_plan": {theirs["_id"]: False}}
+    assert _after([down, before], (nine_forty, 8, asked, off_plan)) == {down["scheduled_at"]: ("v0",), one: (*OFF, eight(27))}
     # One off the plan that the horse refused fed nobody, so the day still needs its last.
     refused = _feeding(9, status="skipped", cancel_reason=change.CANCEL_REASON)
     assert _after([refused, down], (nine_forty, 8, asked), live={refused["_id"]: "skipped"})[down["scheduled_at"]] == ("v0",)
@@ -376,6 +377,12 @@ def test_one_taken_off_comes_back_when_its_time_is_planned_again():
     assert _after([off, down], (EARLY, 8, asked)) == {EIGHT: ("v0",), down["scheduled_at"]: OFF}
     # A save asks for one with a note to be put right first. This one was saved, for a record had fed the day.
     assert _after([{**off, "notes": "Soak it"}, down], (EARLY, 8, asked)) == {EIGHT: ("v0",), down["scheduled_at"]: OFF}
+    # Also where a person had moved that one, unless another stood at that time: then it asks for the other.
+    gone = {"status": "cancelled", "cancel_reason": change.CANCEL_REASON, "notes": "Soak it"}
+    moved, other = _feeding(10, planned=EIGHT, **gone), _feeding(8, planned=eight(27), **gone)
+    assert _after([moved, down], (EARLY, 8, asked)) == {TEN_O_CLOCK: ("v0", EIGHT), down["scheduled_at"]: OFF}
+    assert _after([moved, other, down], (EARLY, 8, asked)) == {
+        TEN_O_CLOCK: (*OFF, EIGHT), EIGHT: ("v0", eight(27)), down["scheduled_at"]: OFF}
     barn = {**off, "cancel_reason": None}
     assert _after([barn, down], (EARLY, 8, asked)) == {EIGHT: ("old",), down["scheduled_at"]: ("v0",)}
 
@@ -3412,7 +3419,7 @@ def test_one_a_later_change_planned_was_not_there_for_the_change_before(client, 
 @pytest.mark.parametrize("again", [False, True], ids=["gone", "recorded_again"])
 @pytest.mark.parametrize("outcome", ["refused", "partial"])
 def test_one_a_record_of_its_own_kept_had_filled_its_day_once_that_is_withdrawn_and_it_is_gone(
-        client, morning, later, outcome, again):
+        client, morning, monkeypatch, later, outcome, again):
     """The 27th's 8:00 is moved to 7:15 today and recorded, today's 8:00 is refused by mistake, and the hay goes to 11:00,
     open from 7:00. The other's record is withdrawn, a person moves it to the 28th, and a later change takes it off there,
     where it may be recorded once more. With the mistake withdrawn today has nothing, as it would without it: the first
@@ -3427,6 +3434,7 @@ def test_one_a_record_of_its_own_kept_had_filled_its_day_once_that_is_withdrawn_
     morning.change_again(minutes=78, **later)
     assert morning.task(theirs)["status"] == "cancelled"
     if again:
+        monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=80))
         morning.record(client, theirs, outcome, key="their-second")
     morning.withdraw(client, morning.eight)
     assert _still_to_give(morning) == [] and morning.task(morning.eight)["status"] == "cancelled"
@@ -3434,7 +3442,7 @@ def test_one_a_record_of_its_own_kept_had_filled_its_day_once_that_is_withdrawn_
 
 @pytest.mark.parametrize("since", ["still_work", "taken_off", "recorded_again"])
 @pytest.mark.parametrize("outcome", ["refused", "partial"])
-def test_one_a_record_of_its_own_kept_had_not_filled_a_day_it_was_not_open_on(client, morning, outcome, since):
+def test_one_a_record_of_its_own_kept_had_not_filled_a_day_it_was_not_open_on(client, morning, monkeypatch, outcome, since):
     """The 27th's 8:00 is moved to 7:45 today and recorded, today's 8:00 is refused by mistake, and the hay goes to 11:00. A
     person moves the other to the 28th, the hay goes to 9:00 from there on, and that record is withdrawn. The next change
     may take it off there, where it may be recorded once more. With the mistake withdrawn too today has the 11:00, as it
@@ -3453,6 +3461,7 @@ def test_one_a_record_of_its_own_kept_had_not_filled_a_day_it_was_not_open_on(cl
                              effective_from="2026-12-28T06:00:00.000000Z")
     assert morning.task(theirs)["status"] == ("scheduled" if since == "still_work" else "cancelled")
     if since == "recorded_again":
+        monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=10))
         morning.record(client, theirs, outcome, key="their-second")
     morning.withdraw(client, morning.eight)
     assert _still_to_give(morning) == ["17:00"]
@@ -3542,6 +3551,204 @@ def test_a_second_mistake_withdrawn_asks_every_change_again(client, morning, out
     assert _still_to_give(morning) == ["13:00"]
     morning.withdraw(client, theirs)
     assert _still_to_give(morning) == ["13:00"] and _hay(morning, morning.seven) == ("scheduled", None, "Brome")
+
+
+def _play(client, morning, monkeypatch, acts, mistaken):
+    """What today has once ``acts`` are done, still to give or given: [(time, hay, status)]. A feeding goes by the time it
+    was planned for: "8:00", or "8:00/27" for another day's. The ``mistake`` and its being ``undone`` are left out unless
+    ``mistaken``. Every act is a second after the one before it, and the first after a change is a minute after that."""
+    clock, ids, records = ZoneInfo(ZONE), {}, {}
+
+    def at(when):
+        time, _, day = when.partition("/")
+        hour, minute = map(int, time.split(":"))
+        return w1.stamp(datetime(2026, 12, int(day or DAY), hour, minute, tzinfo=clock).astimezone(timezone.utc))
+
+    def name(when):
+        local = w1.utc(when).astimezone(clock)
+        return f"{local.hour}:{local.minute:02d}" + ("" if local.day == DAY else f"/{local.day}")
+    monkeypatch.setenv(outcomes.ENV, "true")
+    for n, (act, *said) in enumerate(acts):
+        for task in morning.db.tasks.find({}):
+            if task["id"] not in ids.values():
+                ids[name(task["scheduled_at"])] = task["id"]
+        if act in {"mistake", "undone"} and not mistaken:
+            continue
+        monkeypatch.setattr(task_engine, "now_utc", lambda at=morning.now + timedelta(minutes=1, seconds=n): at)
+        if act == "change":
+            minutes, time, hay, opens, *first_day = said
+            morning.change_again(minutes=minutes, local_time=time, hay_type=hay, hay_lbs=1.5, window_minutes_before=opens,
+                                 **{"effective_from": at(f"0:00/{day}") for day in first_day})
+        elif act == "move":
+            _moved(morning, ids[said[0]], at(said[1]))
+        elif act in {"record", "mistake"}:
+            records[said[0]] = morning.record(client, ids[said[0]], said[1], key=f"record-{n}")["completion"]["id"]
+        elif act == "correct":
+            client.portal.call(_correcting(ids[said[0]], records[said[0]], said[1]), *_connection(morning))
+        else:
+            assert act in {"withdraw", "undone"}
+            morning.withdraw(client, ids[said[0]])
+    return sorted((name(t["scheduled_at"]), t["payload"]["hay_type"], t["status"]) for t in morning.db.tasks.find({})
+                  if not t.get("cancel_reason") and t["status"] != "skipped" and "/" not in name(t["scheduled_at"]))
+
+
+ORDERS = {
+    # A record of its own had kept one from two changes: the second is asked about it as the first would have left it.
+    "two_changes_after_two_refusals": ([
+        ("move", "8:00/28", "12:00"), ("record", "8:00", "refused"), ("mistake", "8:00/28", "refused"),
+        ("change", 3, "08:00", "Brome", 0), ("change", 45, "09:00", "Clover", 0), ("withdraw", "8:00"),
+        ("undone", "8:00/28")], [("9:00", "Clover", "scheduled")]),
+    "and_the_first_is_moved_away": ([
+        ("move", "8:00/28", "9:15"), ("record", "8:00", "refused"), ("mistake", "8:00/28", "refused"),
+        ("change", 3, "08:00", "Brome", 120), ("change", 13, "09:00", "Clover", 0), ("withdraw", "8:00"),
+        ("move", "8:00", "13:00/29"), ("change", 16, "09:00", "Orchard", 0, 27), ("undone", "8:00/28")], []),
+    # One that would have been open by the second change, had the first not taken it off.
+    "open_by_the_second_change": ([
+        ("move", "8:00/27", "9:15"), ("record", "8:00/27", "refused"), ("mistake", "8:00", "refused"),
+        ("change", 3, "11:00", "Brome", 0), ("change", 120, "13:00", "Clover", 0), ("move", "8:00/27", "9:00/28"),
+        ("change", 123, "09:00", "Orchard", 0, 28), ("withdraw", "8:00/27"), ("undone", "8:00")],
+        [("13:00", "Clover", "scheduled")]),
+    # The record that stands on one now was made after the change: another one had kept it.
+    "recorded_again_where_it_was_moved": ([
+        ("move", "8:00/27", "9:30"), ("record", "8:00/27", "refused"), ("mistake", "8:00", "refused"),
+        ("change", 3, "11:00", "Brome", 30), ("move", "8:00/27", "9:00/28"), ("change", 6, "09:00", "Clover", 30, 28),
+        ("withdraw", "8:00/27"), ("record", "8:00/27", "done"), ("undone", "8:00")], [("11:00", "Brome", "scheduled")]),
+    "refused_and_corrected_since": ([
+        ("mistake", "8:00", "refused"), ("record", "7:00", "done"), ("change", 25, "11:00", "Brome", 30),
+        ("withdraw", "7:00"), ("record", "7:00", "refused"), ("move", "7:00", "9:20/27"), ("correct", "7:00", "done"),
+        ("undone", "8:00")], [("11:00", "Brome", "scheduled")]),
+    "refused_again_since": ([
+        ("record", "8:00", "refused"), ("mistake", "7:00", "done"), ("change", 3, "11:00", "Brome", 0),
+        ("withdraw", "8:00"), ("record", "8:00", "refused"), ("undone", "7:00")], [("11:00", "Brome", "scheduled")]),
+    # One made as the day was put right was there for the next change, also once a later one gave it its hay.
+    "made_as_the_day_was_put_right": ([
+        ("mistake", "8:00", "refused"), ("change", 3, "11:00", "Brome", 30), ("move", "11:00/27", "12:00"),
+        ("record", "11:00/27", "refused"), ("change", 228, "13:00", "Clover", 30), ("undone", "8:00"),
+        ("move", "11:00", "16:00"), ("change", 378, "16:00", "Orchard", 30), ("withdraw", "11:00/27")],
+        [("16:00", "Orchard", "scheduled")]),
+    # Withdrawn and recorded again: the day keeps the one it would have kept, and that has the record it has now.
+    "the_last_of_the_day_recorded_again": ([
+        ("move", "8:00/27", "9:30"), ("record", "8:00/27", "refused"), ("mistake", "8:00", "refused"),
+        ("change", 25, "07:00", "Brome", 0), ("withdraw", "8:00/27"), ("record", "8:00/27", "partial"),
+        ("undone", "8:00")], [("9:30", "Brome", "in_progress")]),
+    "off_the_plan_and_recorded_again": ([
+        ("move", "8:00/27", "7:45"), ("record", "8:00/27", "refused"), ("mistake", "8:00", "partial"),
+        ("change", 5, "09:00", "Brome", 0), ("withdraw", "8:00/27"), ("record", "8:00/27", "partial"),
+        ("change", 50, "10:00", "Clover", 0), ("undone", "8:00")], [("10:00", "Clover", "scheduled")]),
+    "given_after_the_changes": ([
+        ("move", "8:00/27", "12:00"), ("record", "8:00/27", "refused"), ("mistake", "8:00", "partial"),
+        ("change", 25, "07:00", "Brome", 30, 27), ("change", 30, "07:00", "Orchard", 240), ("move", "8:00/27", "12:30"),
+        ("change", 33, "07:00", "Clover", 10), ("withdraw", "8:00/27"), ("record", "8:00/27", "done"),
+        ("undone", "8:00")], [("12:30", "Clover", "completed")]),
+    # Put right once, and again while another stands as given: once that is withdrawn too, the day has its hay.
+    "put_right_while_another_was_given": ([
+        ("move", "8:00/27", "9:20"), ("record", "8:00", "refused"), ("mistake", "8:00/27", "refused"),
+        ("change", 25, "13:00", "Clover", 10), ("change", 28, "11:00", "Brome", 240), ("withdraw", "8:00"),
+        ("record", "8:00", "done"), ("undone", "8:00/27"), ("withdraw", "8:00")], [("11:00", "Brome", "scheduled")]),
+    # The day keeps the one it was given back when it was put right before, and no other beside it.
+    "put_right_twice_around_a_record": ([
+        ("move", "8:00/27", "10:30"), ("mistake", "8:00/27", "partial"), ("record", "8:00", "refused"),
+        ("change", 25, "07:00", "Brome", 240), ("withdraw", "8:00"), ("record", "8:00", "done"), ("undone", "8:00/27"),
+        ("withdraw", "8:00")], [("10:30", "Brome", "scheduled")]),
+    "put_right_for_the_change_before": ([
+        ("move", "8:00/27", "9:15"), ("record", "8:00/27", "partial"), ("mistake", "8:00", "done"),
+        ("change", 25, "07:00", "Brome", 240), ("withdraw", "8:00/27"), ("record", "8:00/27", "partial"),
+        ("change", 28, "07:00", "Clover", 240), ("undone", "8:00"), ("withdraw", "8:00/27")],
+        [("9:15", "Brome", "scheduled")]),
+    "put_right_and_begun_before_the_next_change": ([
+        ("move", "8:00/27", "9:30"), ("record", "8:00/27", "done"), ("mistake", "8:00", "refused"),
+        ("change", 25, "07:00", "Brome", 60), ("withdraw", "8:00/27"), ("undone", "8:00"), ("record", "8:00/27", "partial"),
+        ("mistake", "8:00", "done"), ("change", 50, "10:00", "Clover", 60), ("undone", "8:00")],
+        [("9:30", "Brome", "in_progress")]),
+    # One that a person moved here with the hay of another day is not that one.
+    "moved_back_with_a_later_changes_hay": ([
+        ("move", "8:00/27", "8:20"), ("record", "8:00/27", "refused"), ("mistake", "8:00", "refused"),
+        ("change", 25, "07:00", "Brome", 240), ("move", "8:00/27", "10:00/28"), ("change", 28, "10:00", "Clover", 120, 28),
+        ("withdraw", "8:00/27"), ("move", "8:00/27", "9:30"), ("undone", "8:00")],
+        [("8:00", "Brome", "scheduled"), ("9:30", "Clover", "scheduled")]),
+    # Given off the plan before the next change: that change found the day given.
+    "given_off_the_plan_before_the_next_change": ([
+        ("move", "8:00/27", "10:30"), ("record", "8:00", "partial"), ("mistake", "8:00/27", "done"),
+        ("change", 25, "07:00", "Brome", 0), ("withdraw", "8:00"), ("undone", "8:00/27"), ("record", "8:00", "done"),
+        ("change", 45, "09:00", "Clover", 0), ("mistake", "8:00/27", "done"), ("undone", "8:00/27")], []),
+    # Back on the plan with one change's hay, and owed for the next: that one finds it as it is now.
+    "put_right_then_refused_by_mistake_again": ([
+        ("move", "8:00/27", "9:20"), ("record", "8:00", "refused"), ("mistake", "8:00/27", "refused"),
+        ("change", 25, "07:00", "Brome", 240), ("undone", "8:00/27"), ("mistake", "8:00/27", "refused"),
+        ("change", 30, "11:00", "Clover", 0), ("withdraw", "8:00"), ("record", "8:00", "refused"), ("withdraw", "8:00"),
+        ("undone", "8:00/27")], [("9:20", "Brome", "scheduled")]),
+    # A second record was made while the first still stood: no change is asked about a feeding that one always stood on.
+    "a_second_record_before_the_first_is_withdrawn": ([
+        ("move", "8:00/27", "9:15"), ("record", "8:00", "partial"), ("mistake", "8:00/27", "refused"),
+        ("change", 10, "09:00", "Orchard", 0), ("record", "8:00", "partial"), ("withdraw", "8:00"), ("undone", "8:00/27")],
+        [("8:00", "Alfalfa", "in_progress")]),
+    "recorded_while_it_was_stood_down": ([
+        ("move", "8:00/27", "10:30"), ("mistake", "8:00/27", "refused"), ("record", "8:00", "refused"),
+        ("change", 3, "11:00", "Brome", 60), ("undone", "8:00/27"), ("mistake", "8:00/27", "done"), ("withdraw", "8:00"),
+        ("record", "8:00", "partial"), ("undone", "8:00/27")], [("11:00", "Brome", "scheduled")]),
+    # The change before had taken one off, and the next would have it back: not while the day is given off the plan.
+    "given_when_the_next_change_has_one_back": ([
+        ("move", "8:00/27", "10:00"), ("move", "8:00/28", "12:00"), ("change", 3, "11:00", "Clover", 0),
+        ("mistake", "8:00/28", "done"), ("change", 28, "10:00", "Brome", 60), ("record", "8:00", "done"),
+        ("undone", "8:00/28")], []),
+    # The first change's own mistake is gone when the second's is put right, and a later record stands there: it is asked.
+    "put_right_while_an_earlier_changes_is_recorded_again": ([
+        ("move", "8:00/27", "10:00"), ("mistake", "8:00", "partial"), ("change", 5, "07:00", "Brome", 10),
+        ("mistake", "8:00/27", "done"), ("change", 8, "10:00", "Clover", 240), ("undone", "8:00"),
+        ("mistake", "8:00", "refused"), ("undone", "8:00/27"), ("undone", "8:00")], [("7:00", "Brome", "scheduled")]),
+    # The day kept its last once: the next change finds that one there, open, also when the day is put right again.
+    "the_last_of_the_day_was_open_by_the_next_change": ([
+        ("move", "8:00/27", "10:00"), ("move", "8:00/28", "10:30"), ("mistake", "8:00", "refused"),
+        ("record", "8:00/27", "done"), ("change", 25, "07:00", "Brome", 240), ("withdraw", "8:00/27"),
+        ("record", "8:00/27", "done"), ("change", 70, "09:00", "Orchard", 0), ("undone", "8:00"),
+        ("withdraw", "8:00/27")], [("10:30", "Brome", "scheduled")]),
+    # The day kept its last while the next change was still owed one: that one stays its last for the first change.
+    "the_last_of_the_day_is_owed_for_the_next_change_only": ([
+        ("move", "8:00/27", "9:30"), ("move", "8:00/28", "9:45"), ("record", "8:00/27", "done"),
+        ("change", 25, "07:00", "Clover", 60), ("mistake", "8:00/28", "done"), ("change", 100, "09:00", "Orchard", 60),
+        ("withdraw", "8:00/27"), ("record", "8:00/27", "refused"), ("undone", "8:00/28")],
+        [("9:00", "Orchard", "scheduled")]),
+    # The last that change took, not the last still marked as its own: the next one has taken that since.
+    "the_last_of_the_day_was_taken_by_the_next_change_too": ([
+        ("move", "8:00/27", "9:30"), ("move", "8:00/28", "9:45"), ("record", "8:00/27", "done"),
+        ("change", 25, "07:00", "Clover", 60), ("mistake", "8:00/28", "done"), ("change", 100, "09:00", "Orchard", 60),
+        ("withdraw", "8:00/27"), ("record", "8:00/27", "refused"), ("mistake", "8:00", "done"), ("undone", "8:00/28"),
+        ("undone", "8:00")], [("9:00", "Orchard", "scheduled")]),
+    # The next change had given that last one its own hay, so the day needs no other. (Nothing here was a mistake.)
+    "the_last_of_the_day_has_the_next_changes_hay": ([
+        ("move", "8:00/27", "8:20"), ("record", "8:00/27", "partial"), ("move", "8:00/28", "10:00"),
+        ("change", 25, "07:00", "Brome", 120), ("move", "8:00/27", "9:00/28"), ("change", 35, "10:00", "Clover", 0),
+        ("withdraw", "8:00/27")], [("10:00", "Clover", "scheduled")]),
+    # Which was the last goes by when each was then, not by where a person has put one since.
+    "one_moved_since_was_not_the_last_of_the_day": ([
+        ("move", "8:00/27", "9:30"), ("move", "8:00/28", "9:45"), ("record", "8:00/27", "done"),
+        ("change", 25, "07:00", "Clover", 60), ("mistake", "8:00/28", "done"), ("change", 100, "09:00", "Orchard", 60),
+        ("withdraw", "8:00/27"), ("record", "8:00/27", "refused"), ("mistake", "8:00", "done"),
+        ("move", "8:00/27", "10:00"), ("undone", "8:00/28"), ("undone", "8:00")], [("9:00", "Orchard", "scheduled")]),
+    # One that was on another day when a change took it is no last of this one, though it is here again.
+    "one_taken_off_another_day_was_not_the_last_of_this_one": ([
+        ("move", "8:00/27", "7:05"), ("mistake", "8:00", "refused"), ("change", 10, "10:00", "Brome", 30),
+        ("move", "8:00/27", "9:20/29"), ("change", 13, "07:00", "Clover", 240), ("record", "8:00/27", "refused"),
+        ("move", "8:00/27", "7:35"), ("change", 16, "10:00", "Fescue", 0), ("undone", "8:00")],
+        [("10:00", "Fescue", "scheduled")]),
+    # The hay goes back to 8:00, whose own feeding is off the plan, moved that day and once recorded by mistake.
+    "the_days_own_was_moved_and_once_recorded": ([
+        ("move", "8:00", "8:10"), ("mistake", "8:00", "partial"), ("change", 5, "09:00", "Clover", 30),
+        ("undone", "8:00"), ("move", "9:00", "13:00/28"), ("mistake", "7:00", "done"),
+        ("change", 8, "08:00", "Orchard", 30), ("undone", "7:00")], [("8:10", "Orchard", "scheduled")]),
+    # One that a person brought here since, and then gave a part of, is as much on the plan as one nobody recorded.
+    "one_brought_here_since_was_given_in_part": ([
+        ("record", "8:00/28", "partial"), ("mistake", "8:00", "refused"), ("change", 45, "10:00", "Brome", 60, 27),
+        ("move", "8:00/28", "15:00"), ("withdraw", "8:00/28"), ("record", "8:00/28", "partial"),
+        ("change", 90, "11:00", "Clover", 0), ("undone", "8:00")],
+        [("15:00", "Brome", "in_progress"), ("8:00", "Alfalfa", "scheduled")]),
+}
+
+
+@pytest.mark.parametrize("mistaken", [False, True], ids=["never_made", "made_and_undone"])
+@pytest.mark.parametrize("acts, left", ORDERS.values(), ids=ORDERS)
+def test_a_day_is_as_if_the_mistake_had_never_been_made(client, morning, monkeypatch, acts, left, mistaken):
+    assert _play(client, morning, monkeypatch, acts, mistaken) == left
 
 
 def test_one_a_change_planned_had_filled_its_own_day_wherever_a_person_moves_it(client, morning):
