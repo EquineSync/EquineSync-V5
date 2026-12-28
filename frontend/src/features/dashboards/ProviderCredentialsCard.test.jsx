@@ -298,3 +298,19 @@ test("a refusal that leaves the claim answerable keeps what was typed, so it can
   await waitFor(() => expect(toast.success).toHaveBeenCalled());
 });
 
+
+// FF-02-R003 (a): a claim the provider's sign-up made names no licensing authority, and the card says so.
+test("a claim made at sign-up says its licensing authority was not given", async () => {
+  api.get.mockResolvedValue({ data: { items: [row({ issuer: null, source: "signup", kind: "veterinary_license" })],
+                                      summary: { credentials: [], on_record: true, adverse: false } } });
+  render(<ProviderCredentialsCard />);
+  expect(await screen.findByTestId("provider-credential-cred-1")).toHaveTextContent("Not given at sign-up · KY");
+});
+
+test("a claim the provider made names its licensing authority, as before", async () => {
+  api.get.mockResolvedValue({ data: { items: [row()], summary: { credentials: [], on_record: true, adverse: false } } });
+  render(<ProviderCredentialsCard />);
+  const card = await screen.findByTestId("provider-credential-cred-1");
+  expect(card).toHaveTextContent("AFA · KY");
+  expect(card).not.toHaveTextContent("Not given at sign-up");
+});

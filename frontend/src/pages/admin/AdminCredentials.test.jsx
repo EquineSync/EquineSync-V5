@@ -334,3 +334,59 @@ test("a reopen refused because the credential changed clears the reason and show
   await waitFor(() => expect(screen.getByLabelText(REOPEN_WHY)).toHaveValue(""));
 });
 
+
+// FF-02-R003 (a): a claim a sign-up made names no licensing authority. The review says so, and the reviewer records it
+// when deciding: it is needed to verify, and sent with the decision.
+const signupClaim = (over = {}) => claim({ issuer: null, source: "signup", ...over });
+
+test("a sign-up claim says its licensing authority was not given", async () => {
+  serve(signupClaim(), [signupClaim()]);
+  render(<AdminCredentials />);
+  await open();
+  expect(screen.getByTestId("admin-credential-review-cred-1")).toHaveTextContent("Not given at sign-up");
+});
+
+test("verifying a sign-up claim needs the licensing authority, and sends it", async () => {
+  serve(signupClaim(), [signupClaim()]);
+  api.post.mockResolvedValue({ data: signupClaim({ status: "verified", issuer: "AFA" }) });
+  render(<AdminCredentials />);
+  await open();
+  fireEvent.click(screen.getByTestId("admin-credential-action-verify"));
+  const save = screen.getByTestId("admin-credential-save");
+  fill(SOURCE, "https://board.example/lookup");
+  fill("Status the authority showed", "Active");
+  fireEvent.click(screen.getByLabelText("The name on the record matches this provider"));
+  fill("Expiry the authority showed", "2027-06-30");
+  expect(save).toBeDisabled();                                  // no licensing authority yet
+  fill("Licensing authority", " American Farrier's Association ");
+  expect(save).toBeEnabled();
+  fireEvent.click(save);
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/admin/provider-credentials/cred-1/decision", {
+    action: "verify", expected_revision: 3, issuer: "American Farrier's Association",
+    source: "https://board.example/lookup", authority_status_seen: "Active", identity_match: true, evidence_note: null,
+    no_expiry_confirmed: false, expires_at: "2027-06-30", restrictions: [],
+  }));
+});
+
+test("a decline of a sign-up claim may record the licensing authority, and needs it no more than a reason", async () => {
+  serve(signupClaim(), [signupClaim()]);
+  api.post.mockResolvedValue({ data: signupClaim({ status: "rejected" }) });
+  render(<AdminCredentials />);
+  await open();
+  fireEvent.click(screen.getByTestId("admin-credential-action-reject"));
+  fill("Reason (the provider sees this)", "No such licence on the register.");
+  expect(screen.getByTestId("admin-credential-save")).toBeEnabled();
+  fireEvent.click(screen.getByTestId("admin-credential-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/admin/provider-credentials/cred-1/decision", {
+    action: "reject", expected_revision: 3, reason: "No such licence on the register.",
+  }));
+});
+
+test("a claim that names its licensing authority asks for none", async () => {
+  serve(claim());
+  render(<AdminCredentials />);
+  await open();
+  fireEvent.click(screen.getByTestId("admin-credential-action-verify"));
+  expect(screen.queryByTestId("admin-credential-issuer")).toBeNull();
+  expect(screen.getByTestId("admin-credential-review-cred-1")).not.toHaveTextContent("Not given at sign-up");
+});
