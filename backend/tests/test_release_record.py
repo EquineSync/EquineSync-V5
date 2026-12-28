@@ -196,10 +196,11 @@ def _other_repo(tmp_path: Path) -> tuple:
 
 
 def test_an_inherited_git_dir_does_not_point_the_record_at_another_repository(repo, tmp_path, monkeypatch):
-    other, _ = _other_repo(tmp_path)
+    other, other_head = _other_repo(tmp_path)
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(other))
-    facts = rr.git_facts(rr.repo_git(repo["path"]), repo["candidate"], repo["fallback"])
+    git = rr.repo_git(repo["path"])
+    assert git(["rev-parse", "HEAD"]).strip() == repo["candidate"] != other_head
+    facts = rr.git_facts(git, repo["candidate"], repo["fallback"])
     assert facts["candidate"]["commit"] == repo["candidate"]
     assert facts["candidate"]["dependencies"]["backend/requirements.txt"] is not None
 
@@ -209,13 +210,11 @@ def test_an_inherited_git_dir_does_not_point_the_fixtures_at_another_repository(
     let a fixture commit into, or rewrite the tree of, the repository it names."""
     other, head = _other_repo(tmp_path)
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(other))
     here = tmp_path / "here"
     here.mkdir()
     _git(here, "init", "-q", "-b", "main")
     _commit(here, {"a.txt": "fixture\n"}, "fixture")
     monkeypatch.delenv("GIT_DIR")
-    monkeypatch.delenv("GIT_WORK_TREE")
     assert _git(other, "rev-parse", "HEAD") == head
     assert _git(other, "ls-files") == "kept.txt"
 
