@@ -4,7 +4,7 @@ import { Card } from "./Primitives";
 import { CalendarClock, Stethoscope, Hammer, Activity } from "lucide-react";
 
 /**
- * Phase 7D-2 — owner-facing, READ-ONLY "Looking ahead" card.
+ * Phase 7D-2 — owner-facing, READ-ONLY "Looking Ahead" card.
  *
  * Consumes the owner-scoped GET /api/owner/upcoming (vet/farrier/rehab in the
  * next 14 days, owned horses only). Display-only; the friendly countdown is
@@ -49,7 +49,7 @@ export default function OwnerUpcomingCard() {
           <CalendarClock strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
         </div>
         <div>
-          <h2 className="font-display text-2xl text-equine-ink">Looking ahead</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Looking Ahead</h2>
           <div className="text-sm text-equine-inkMuted">Upcoming vet, farrier and rehab visits over the next two weeks.</div>
         </div>
       </div>

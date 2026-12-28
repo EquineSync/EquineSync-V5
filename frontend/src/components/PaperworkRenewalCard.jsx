@@ -45,7 +45,7 @@ function PaperworkRenewalEntry({ className }) {
   if (locked) return null;
   if (offer.status === "error") return (
     <Card className={className}>
-      <h3 className="font-display text-2xl text-equine-ivory">Paperwork Renewal</h3>
+      <h3 className="font-display text-2xl text-equine-ink">Paperwork Renewal</h3>
       <p role="alert">Paperwork renewal settings could not be checked.</p>
       <button type="button" className="btn-secondary" onClick={readOffer}>Retry Paperwork Source</button>
     </Card>
@@ -96,7 +96,7 @@ function PaperworkRenewalEditor({ className, canEdit, draftId, retryRecovery }) 
 
   return (
     <Card className={className} id="paperwork-renewal">
-      <h3 className="font-display text-2xl text-equine-ivory">Paperwork Renewal</h3>
+      <h3 className="font-display text-2xl text-equine-ink">Paperwork Renewal</h3>
       <p className="mt-2 max-w-xl text-sm text-equine-inkMuted" id="paperwork-renewal-description">
         This interval applies to waivers and registered acknowledgments in paperwork review.
         Until you save a barn interval, paperwork review uses renewal periods from current templates, with a default of 365 days.
@@ -140,7 +140,7 @@ function PaperworkRenewalEditor({ className, canEdit, draftId, retryRecovery }) 
                 aria-describedby="paperwork-renewal-description"
                 value={form.paperwork_renewal_days}
                 onChange={event => setForm({ paperwork_renewal_days: event.target.value })}
-                className="w-full rounded-lg border border-equine-graphite/60 bg-equine-soft px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none"
+                className="w-full rounded-lg border border-equine-graphite/60 bg-equine-soft px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none"
               />
             </label>
             <button type="submit" disabled={!valid || disabled} className="btn-primary disabled:opacity-50">
