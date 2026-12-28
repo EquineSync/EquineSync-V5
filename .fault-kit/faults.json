@@ -1,0 +1,511 @@
+{
+  "head": "ac4c32b3c3656de3312a60e67d4a6801ad941aa6",
+  "controls": [
+    {
+      "id": "C1-server-real",
+      "file": "backend/core/training_programs.py",
+      "old": "\"create_request_id\": request_id, \"create_body_hash\": body_hash, \"request_log\": []}",
+      "new": "\"create_request_id\": te._new(\"rq\"), \"create_body_hash\": body_hash, \"request_log\": []}",
+      "test": "contract",
+      "what": "control: a real server fault (S1's)",
+      "expect": "caught"
+    },
+    {
+      "id": "C2-server-comment",
+      "file": "backend/core/training_programs.py",
+      "old": "\"\"\"Training programs and horse enrollment (FF-13-R001), behind ``TRAINING_FEATURES=programs``.",
+      "new": "\"\"\"Training programs and horse enrollment (FF-13-R001), behind ``TRAINING_FEATURES=programs`` (ff13).",
+      "test": "contract",
+      "what": "control: a server docstring",
+      "expect": "passed"
+    },
+    {
+      "id": "C3-server-real-import",
+      "file": "backend/core/training_programs.py",
+      "old": "from __future__ import annotations\n",
+      "new": "from __future__ import annotations\nimport string as _unused_ff13_c3  # noqa: F401\n",
+      "test": "contract",
+      "what": "control: an import that exists",
+      "expect": "passed"
+    },
+    {
+      "id": "C4-server-broken-import",
+      "file": "backend/core/training_programs.py",
+      "old": "from __future__ import annotations\n",
+      "new": "from __future__ import annotations\nimport _equinesync_ff13_no_such_module  # noqa: F401\n",
+      "test": "contract",
+      "what": "control: an import that does not exist",
+      "expect": "not run"
+    },
+    {
+      "id": "C5-screen-real",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "const body = resend ? pending.body : { ...fields, request_id: newRequestId() };",
+      "new": "const body = { ...(resend ? pending.body : fields), request_id: newRequestId() };",
+      "test": "lost500",
+      "what": "control: a real screen fault (J1's)",
+      "expect": "caught"
+    },
+    {
+      "id": "C6-screen-comment",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "const ENDPOINT = \"/training-programs\";",
+      "new": "const ENDPOINT = \"/training-programs\"; // ff13",
+      "test": "lost500",
+      "what": "control: a screen comment",
+      "expect": "passed"
+    }
+  ],
+  "faults": [
+    {
+      "id": "S1_server_creates_twice",
+      "file": "backend/core/training_programs.py",
+      "old": "\"create_request_id\": request_id, \"create_body_hash\": body_hash, \"request_log\": []}",
+      "new": "\"create_request_id\": te._new(\"rq\"), \"create_body_hash\": body_hash, \"request_log\": []}",
+      "test": "contract",
+      "what": "a create sent twice under one request id makes two programs"
+    },
+    {
+      "id": "S2_server_publish_not_replayed",
+      "file": "backend/core/training_programs.py",
+      "old": "    if te._logged(row, te.request_id_of(body.get(\"request_id\")), te._digest([\"publish\", body])):",
+      "new": "    if False:",
+      "test": "contract",
+      "what": "a publish sent again under its request id is refused as not a draft"
+    },
+    {
+      "id": "S3_server_decision_not_replayed",
+      "file": "backend/core/training_programs.py",
+      "old": "    if te._logged(row, te.request_id_of(body.get(\"request_id\")), te._digest([\"draft_terms\", body])):",
+      "new": "    if False:",
+      "test": "contract",
+      "what": "an apply sent again under its request id is refused as having no draft"
+    },
+    {
+      "id": "S4_server_discard_replay_refused",
+      "file": "backend/core/training_programs.py",
+      "old": "    if te._logged(row, te.request_id_of(body.get(\"request_id\")), te._digest([\"draft_terms\", body])):\n        return program_view(row)\n    if kind == \"delegate\" and not (decision == \"discard\" and row.get(\"draft_by_user_id\") == user.get(\"id\")):\n        raise HTTPException(403, \"Only the trainer applies draft terms; a delegate may discard their own draft.\")\n",
+      "new": "    if kind == \"delegate\" and not (decision == \"discard\" and row.get(\"draft_by_user_id\") == user.get(\"id\")):\n        raise HTTPException(403, \"Only the trainer applies draft terms; a delegate may discard their own draft.\")\n    if te._logged(row, te.request_id_of(body.get(\"request_id\")), te._digest([\"draft_terms\", body])):\n        return program_view(row)\n",
+      "test": "discard_again",
+      "what": "a delegate's discard sent again under its request id is refused, as the draft's author is gone"
+    },
+    {
+      "id": "J1_new_id_on_check_again",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "const body = resend ? pending.body : { ...fields, request_id: newRequestId() };",
+      "new": "const body = { ...(resend ? pending.body : fields), request_id: newRequestId() };",
+      "test": "lost500",
+      "what": "Check Again sends a new request id, so the server can't replay it"
+    },
+    {
+      "id": "J2_fields_open_while_unclear",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "      <TermsFields form={editing.form} locked={locked}",
+      "new": "      <TermsFields form={editing.form} locked={false}",
+      "test": "lost500",
+      "what": "the fields can be changed while the first send is unclear"
+    },
+    {
+      "id": "J3_408_is_a_refusal",
+      "file": "frontend/src/lib/trainingPrograms.js",
+      "old": "[401, 408, 429].includes(status)",
+      "new": "[401, 429].includes(status)",
+      "test": "lost408",
+      "what": "a 408 drops the request id"
+    },
+    {
+      "id": "J4_401_is_a_refusal",
+      "file": "frontend/src/lib/trainingPrograms.js",
+      "old": "[401, 408, 429].includes(status)",
+      "new": "[408, 429].includes(status)",
+      "test": "lost401",
+      "what": "a 401 (which may answer the client's own resend) drops the request id"
+    },
+    {
+      "id": "J5_refusal_keeps_the_send",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "        setPending(null);\n        setProblem(refusal(",
+      "new": "        setPending({ key, method, url, body, done: said });\n        setProblem(refusal(",
+      "test": "refusal",
+      "what": "a definite refusal keeps the form locked on the refused request"
+    },
+    {
+      "id": "J6_409_not_read_again",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "{ writing.current = false; load(true); }",
+      "new": "{ writing.current = false; }",
+      "test": "stale",
+      "what": "a stale version leaves the old program on screen"
+    },
+    {
+      "id": "J7_archive_without_confirm",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "onClick={() => { setEditing(null); setArchiving(program.id); }}>Archive Program",
+      "new": "onClick={() => send(\"archive:\" + program.id, \"post\", at(program.id, \"archive\"), { version: program.version }, \"Program archived.\")}>Archive Program",
+      "test": "archive",
+      "what": "Archive Program archives at once, with no confirm step"
+    },
+    {
+      "id": "J8_archive_line_missing",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "            <p>{ARCHIVE_LINE}</p>\n",
+      "new": "",
+      "test": "archive",
+      "what": "the confirm step doesn't say what archiving does"
+    },
+    {
+      "id": "J9_delegate_draft_line_missing",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "{kind === \"delegate\" && <p className=\"mt-2 text-sm text-equine-inkMuted\">Not live yet.",
+      "new": "{false && <p className=\"mt-2 text-sm text-equine-inkMuted\">Not live yet.",
+      "test": "delegate_edit",
+      "what": "a delegate isn't told the draft isn't live"
+    },
+    {
+      "id": "J10_delegate_offered_apply",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "{actor && button(\"apply:\"",
+      "new": "{button(\"apply:\"",
+      "test": "delegate_edit",
+      "what": "a delegate is offered Apply Draft"
+    },
+    {
+      "id": "J11_delegate_cannot_discard_own",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "{(actor || ownDraft) && button(",
+      "new": "{actor && button(",
+      "test": "delegate_discard",
+      "what": "a delegate can't discard their own draft"
+    },
+    {
+      "id": "J12_earlier_terms_oldest_first",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "[...(program.earlier_terms || [])].reverse()",
+      "new": "[...(program.earlier_terms || [])]",
+      "test": "history",
+      "what": "earlier terms are listed oldest first"
+    },
+    {
+      "id": "J13_managers_not_offered",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": ".filter((row) => row?.id && TRAINER_ROLES.includes(row.role))",
+      "new": ".filter((row) => row?.id && row.role === \"trainer\")",
+      "test": "manager",
+      "what": "management can't name a barn manager as the trainer"
+    },
+    {
+      "id": "J14_trainer_not_required",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "const choose = !program && people.choices && !trainer",
+      "new": "const choose = false && !program && people.choices && !trainer",
+      "test": "manager",
+      "what": "management may send a program with no trainer chosen"
+    },
+    {
+      "id": "J15_trainer_not_sent",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "...(trainer ? { trainer_user_id: trainer } : {})",
+      "new": "...({})",
+      "test": "manager",
+      "what": "the trainer chosen is not sent"
+    },
+    {
+      "id": "J16_version_not_sent",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "{ ...termsBody(form), version: program.version }",
+      "new": "{ ...termsBody(form) }",
+      "test": "edit",
+      "what": "an edit is sent without the version read"
+    },
+    {
+      "id": "J17_draft_program_line_missing",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "<p className=\"text-sm text-equine-inkMuted\">Not published yet.",
+      "new": "<p hidden className=\"text-sm text-equine-inkMuted\">Not published yet.",
+      "test": "delegate_create",
+      "what": "a delegate isn't told the draft program isn't published"
+    },
+    {
+      "id": "J18_delegate_offered_publish",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "{actor && program.status === \"draft\" && button(\"publish:\"",
+      "new": "{program.status === \"draft\" && button(\"publish:\"",
+      "test": "delegate_create",
+      "what": "a delegate is offered Publish Program"
+    },
+    {
+      "id": "J19_other_actions_open_while_unclear",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "disabled={(busy && !pendingFor(key)) || sending === key}",
+      "new": "disabled={sending === key}",
+      "test": "lost_publish",
+      "what": "other actions can be started while a send is unclear"
+    },
+    {
+      "id": "J20_lock_ignored",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "  if (locked) return",
+      "new": "  if (false) return",
+      "test": "locked",
+      "what": "the page keeps working after the person changes"
+    },
+    {
+      "id": "J21_route_by_role",
+      "file": "frontend/src/App.js",
+      "old": "  return can(user, capability) ? children : <Forbidden />;",
+      "new": "  return [\"admin\", \"barn_manager\", \"trainer\"].includes(user?.role) ? children : <Forbidden />;",
+      "test": "guard_delegate",
+      "what": "the route checks the role only, so a delegate is refused"
+    },
+    {
+      "id": "J22_route_open",
+      "file": "frontend/src/App.js",
+      "old": "element={<CapabilityProtected capability=\"training:write\"><TrainingPrograms /></CapabilityProtected>}",
+      "new": "element={<TrainingPrograms />}",
+      "test": "guard_groom",
+      "what": "anyone signed in opens the program editor"
+    },
+    {
+      "id": "J23_link_for_anyone",
+      "file": "frontend/src/features/trainingPrograms/TrainingProgramsLink.jsx",
+      "old": "if (!can(user, \"training:write\")) return null;",
+      "new": "if (false) return null;",
+      "test": "link_hidden",
+      "what": "the link is offered to someone who can't write programs"
+    },
+    {
+      "id": "J24_link_on_refusal",
+      "file": "frontend/src/components/TrainingWorkQueue.jsx",
+      "old": "if (status === \"checking\" || status === \"hidden\") return null;",
+      "new": "if (status === \"checking\" || status === \"hidden\") return status === \"hidden\" ? <TrainingProgramsLink user={user} /> : null;",
+      "test": "link_403",
+      "what": "the link shows when the program list refuses"
+    },
+    {
+      "id": "J25_capability_unmirrored",
+      "file": "frontend/src/lib/permissions.js",
+      "old": "  \"training:write\": [\"admin\", \"barn_manager\", \"trainer\"],\n",
+      "new": "",
+      "test": "guard_trainer",
+      "what": "the screen's capability table leaves out training:write, so a trainer is refused"
+    },
+    {
+      "id": "J26_capability_wrong_roles",
+      "file": "frontend/src/lib/permissions.js",
+      "old": "  \"training:write\": [\"admin\", \"barn_manager\", \"trainer\"],",
+      "new": "  \"training:write\": [\"admin\", \"barn_owner\", \"barn_manager\", \"trainer\"],",
+      "test": "mirror",
+      "what": "the screen lets a barn owner in where the server refuses"
+    },
+    {
+      "id": "J27_row_link_on_lapsed",
+      "file": "frontend/src/components/DelegationCard.jsx",
+      "old": "const opensPrograms = (d, user) => d.live === true && Boolean(user?.id)",
+      "new": "const opensPrograms = (d, user) => Boolean(user?.id)",
+      "test": "row_lapsed",
+      "what": "a lapsed delegation still offers Training Programs"
+    },
+    {
+      "id": "J28_row_link_without_capability",
+      "file": "frontend/src/components/DelegationCard.jsx",
+      "old": "  && Array.isArray(d.capabilities) && d.capabilities.includes(\"training:write\") && can(user, \"training:write\");",
+      "new": "  && can(user, \"training:write\");",
+      "test": "row_nocap",
+      "what": "a delegation that doesn't name training:write offers Training Programs"
+    },
+    {
+      "id": "J29_row_link_on_others",
+      "file": "frontend/src/components/DelegationCard.jsx",
+      "old": "Boolean(user?.id) && d.to_user_id === user.id\n",
+      "new": "Boolean(user?.id)\n",
+      "test": "row_other",
+      "what": "someone else's delegation offers Training Programs"
+    },
+    {
+      "id": "J30_row_link_before_session",
+      "file": "frontend/src/components/DelegationCard.jsx",
+      "old": "  && Array.isArray(d.capabilities) && d.capabilities.includes(\"training:write\") && can(user, \"training:write\");",
+      "new": "  && Array.isArray(d.capabilities) && d.capabilities.includes(\"training:write\");",
+      "test": "row_session",
+      "what": "the link shows before the session holds training:write, so it opens the Forbidden page"
+    },
+    {
+      "id": "J31_refusal_as_empty_list",
+      "file": "frontend/src/pages/TrainingPrograms.jsx",
+      "old": "setPhase(status === 403 ? \"refused\" : status === 404 ? \"off\" : \"error\");",
+      "new": "setPhase(status === 403 ? \"ready\" : status === 404 ? \"off\" : \"error\");",
+      "test": "lapsed_address",
+      "what": "a refused list read shows as an empty list, with New Program"
+    },
+    {
+      "id": "J32_row_link_missing",
+      "file": "frontend/src/components/DelegationCard.jsx",
+      "old": "                {opensPrograms(d, auth?.user) && <ProgramsLink />}\n",
+      "new": "",
+      "test": "row_shows",
+      "what": "the delegate's live delegation offers no way to the editor"
+    }
+  ],
+  "tests": {
+    "contract": {
+      "runner": "pytest",
+      "file": "backend/tests/test_training_program_screen_contract.py",
+      "name": "test_the_program_editor_fixture_is_what_the_routes_return"
+    },
+    "mirror": {
+      "runner": "pytest",
+      "file": "backend/tests/test_frontend_capability_mirror.py",
+      "name": "test_every_mirrored_capability_names_exactly_the_servers_roles"
+    },
+    "discard_again": {
+      "runner": "pytest",
+      "file": "backend/tests/test_training_programs.py",
+      "name": "test_a_delegates_discard_sent_again_answers_as_it_did_the_first_time"
+    },
+    "create": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a new program sends the terms as typed, with a fresh request id, and shows the program"
+    },
+    "lost500": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a new program after a 500 the fields stay as sent, and Check Again sends the same program, request id included"
+    },
+    "lost408": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a new program after a 408 the fields stay as sent, and Check Again sends the same program, request id included"
+    },
+    "lost401": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a new program after a 401 the fields stay as sent, and Check Again sends the same program, request id included"
+    },
+    "refusal": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a new program a refusal says the server's words and frees the form; the next try goes with a new request id"
+    },
+    "manager": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a new program management chooses the program's trainer from the barn's trainers and managers"
+    },
+    "edit": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a program's terms Edit Terms sends the new terms with the version read, and the old terms stay readable"
+    },
+    "stale": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a program's terms a version that moved on (409) says the server's words and reads the programs again"
+    },
+    "history": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a program's terms management sees every program with its trainer, and an archived one has no actions but keeps its history"
+    },
+    "delegate_edit": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a delegate's drafts an edit to a live program is saved as a draft, which waits for the trainer"
+    },
+    "delegate_create": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a delegate's drafts a new program is a draft for the one trainer who delegated, who publishes it"
+    },
+    "delegate_discard": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "a delegate's drafts the delegate discards their own draft"
+    },
+    "archive": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "the trainer's decisions Archive Program asks first, says what archiving means, and sends only on Confirm Archive"
+    },
+    "lost_publish": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "Publish Program with no answer keeps its request id, and Check Again sends the same request"
+    },
+    "lost_archive": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "Confirm Archive with no answer keeps its request id, and Check Again sends the same request"
+    },
+    "locked": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.test.jsx",
+      "name": "when the signed-in person changes under the page it locks, and nothing more is sent"
+    },
+    "guard_groom": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.access.test.jsx",
+      "name": "the /training/programs route a groom without training:write is refused, and the page reads nothing"
+    },
+    "guard_trainer": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.access.test.jsx",
+      "name": "the /training/programs route a trainer is let in"
+    },
+    "guard_delegate": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.access.test.jsx",
+      "name": "the /training/programs route a groom holding training:write by delegation is let in"
+    },
+    "link_hidden": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.access.test.jsx",
+      "name": "the Programs link someone without training:write sees no link, though the program list answers"
+    },
+    "link_403": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.access.test.jsx",
+      "name": "the Programs link no link when the program list refuses (403)"
+    },
+    "lapsed_address": {
+      "runner": "jest",
+      "file": "src/pages/TrainingPrograms.access.test.jsx",
+      "name": "the /training/programs route a delegate whose delegation lapsed, opening the page by address, reads the refusal and not an empty list"
+    },
+    "row_shows": {
+      "runner": "jest",
+      "file": "src/components/DelegationCard.programs.test.jsx",
+      "name": "the delegate's own live delegation naming training:write links to Training Programs"
+    },
+    "row_lapsed": {
+      "runner": "jest",
+      "file": "src/components/DelegationCard.programs.test.jsx",
+      "name": "no Training Programs link on a lapsed delegation"
+    },
+    "row_nocap": {
+      "runner": "jest",
+      "file": "src/components/DelegationCard.programs.test.jsx",
+      "name": "no Training Programs link on a delegation without training:write"
+    },
+    "row_other": {
+      "runner": "jest",
+      "file": "src/components/DelegationCard.programs.test.jsx",
+      "name": "no Training Programs link on someone else's delegation"
+    },
+    "row_session": {
+      "runner": "jest",
+      "file": "src/components/DelegationCard.programs.test.jsx",
+      "name": "no Training Programs link on a session that doesn't hold training:write yet"
+    }
+  },
+  "jest_files": [
+    "src/pages/TrainingPrograms.test.jsx",
+    "src/pages/TrainingPrograms.access.test.jsx",
+    "src/components/DelegationCard.programs.test.jsx"
+  ],
+  "pytest_files": [
+    "backend/tests/test_training_program_screen_contract.py",
+    "backend/tests/test_frontend_capability_mirror.py",
+    "backend/tests/test_training_programs.py"
+  ]
+}
