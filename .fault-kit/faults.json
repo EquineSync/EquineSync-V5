@@ -1,0 +1,71 @@
+{
+ "head": "b40c467ec89115f381bb86ec1159acf2390a4a91",
+ "controls": [
+  {
+   "id": "S1-a-comment-changes-nothing",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if not permission.given(user):\n            raise needed\n        clean = redactor(await barn_minor_names(db, user))\n        try:\n            reservation = await counters.reserve(db, user_id=user[\"id\"], barn_id=user[\"barn_id\"])   # payer's barn\n",
+   "new": "        # kit self-test: this line changes nothing\n        if not permission.given(user):\n            raise needed\n        clean = redactor(await barn_minor_names(db, user))\n        try:\n            reservation = await counters.reserve(db, user_id=user[\"id\"], barn_id=user[\"barn_id\"])   # payer's barn\n",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "expect": "passed",
+   "what": "a comment changes nothing"
+  },
+  {
+   "id": "S2-a-broken-import-at-the-top-of-the-module",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport kit_selftest_no_such_module  # noqa: F401\n",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "expect": "not run",
+   "what": "a broken import at the top of the module"
+  },
+  {
+   "id": "S3-an-import-that-exists",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport json  # noqa: F401\n",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "S4-a-real-fault-P9bs-edit",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if not permission.given(user):\n            raise needed\n        clean = redactor(await barn_minor_names(db, user))\n        try:\n            reservation = await counters.reserve(db, user_id=user[\"id\"], barn_id=user[\"barn_id\"])   # payer's barn\n",
+   "new": "        clean = redactor(await barn_minor_names(db, user))\n        try:\n            reservation = await counters.reserve(db, user_id=user[\"id\"], barn_id=user[\"barn_id\"])   # payer's barn\n            if not permission.given(user):\n                raise needed\n",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "expect": "caught",
+   "what": "a real fault P9bs edit"
+  },
+  {
+   "id": "S5-a-syntax-break-at-module-level",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\ndef broken(:\n",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "expect": "not run",
+   "what": "a syntax break at module level"
+  }
+ ],
+ "faults": [
+  {
+   "id": "P9b-permission-is-checked-only-after-the-question-is-counted",
+   "file": "backend/routes/assistant_chat.py",
+   "old": "        if not permission.given(user):\n            raise needed\n        clean = redactor(await barn_minor_names(db, user))\n        try:\n            reservation = await counters.reserve(db, user_id=user[\"id\"], barn_id=user[\"barn_id\"])   # payer's barn\n",
+   "new": "        clean = redactor(await barn_minor_names(db, user))\n        try:\n            reservation = await counters.reserve(db, user_id=user[\"id\"], barn_id=user[\"barn_id\"])   # payer's barn\n            if not permission.given(user):\n                raise needed\n",
+   "test": "the-privacy-policy-describes-the-ai-assistant-as-built",
+   "what": "permission is checked only after the question is counted"
+  }
+ ],
+ "tests": {
+  "the-privacy-policy-describes-the-ai-assistant-as-built": {
+   "runner": "pytest",
+   "file": "backend/tests/test_legal_pages.py",
+   "name": "test_the_privacy_policy_describes_the_ai_assistant_as_built"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_legal_pages.py"
+ ]
+}
