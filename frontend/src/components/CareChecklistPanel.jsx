@@ -155,6 +155,7 @@ function Workspace({ horseId }) {
   return <section className="mt-6 border rounded p-4" aria-label="AI care checklist preparation">
     <h3 className="font-semibold">AI Care Checklist</h3>
     <p>Private preparation only. Review changes with the authorized care owner. This does not change a care plan, assign work, administer feed or medication, or record care as performed.</p>
+    <p>Notes typed into these care sources, and any details you add below, are sent to the AI provider exactly as written. The AI may quote them, but it never adds an amount.</p>
     {!open ? <button type="button" className="btn-secondary" onClick={() => setOpen(true)}>Open Private Checklist Preparation</button> : <>
       <RecoveryStatus recovery={recovery} />
       <p role="status">{message}</p>

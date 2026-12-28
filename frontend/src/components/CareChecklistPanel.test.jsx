@@ -45,6 +45,13 @@ async function openReview() {
   await screen.findByText("Photo observations — uncertain, not horse identification");
 }
 
+test("before it opens, the panel says typed notes and added details go to the AI provider as written", () => {
+  render(<CareChecklistPanel horseId="horse" />);
+  expect(screen.getByText("Notes typed into these care sources, and any details you add below, are sent to the AI provider exactly as written. The AI may quote them, but it never adds an amount.", { selector: "p" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "AI care checklist preparation" })).toHaveTextContent(/record care as performed\.\s*Notes typed into these care sources/);
+  expect(screen.getByRole("button", { name: "Open Private Checklist Preparation" })).toBeInTheDocument();
+  expect(api.get).not.toHaveBeenCalled();
+});
 test.each(["rider", "groom", "trainer", "horse_owner"])("%s never mounts protected recovery or API", role => {
   mockUser.role = role; render(<CareChecklistPanel horseId="horse" />); expect(api.get).not.toHaveBeenCalled(); expect(mockRecovery).toEqual({});
 });
