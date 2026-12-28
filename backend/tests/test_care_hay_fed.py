@@ -2314,15 +2314,17 @@ def test_a_change_that_left_one_put_right_before_it_is_not_asked_about_it_later(
     assert (morning.task(its)["status"], morning.task(its)["payload"]["hay_type"]) == ("scheduled", hay)
 
 
-def test_nor_about_another_days_while_today_was_given(client, morning):
-    """The 27th's 8:00 is at 10:00 today, open and recorded by mistake when the hay changes. 7:00 was given today."""
+@pytest.mark.parametrize("next_hour", ["11:00", "10:00"], ids=["at_none_of_its_times", "at_one_of_its_times"])
+def test_nor_about_another_days_while_today_was_given(client, morning, next_hour):
+    """The 27th's 8:00 is at 10:00 today, open and recorded by mistake when the hay changes. 7:00 was given today. The next
+    change finds it open, and leaves it."""
     moved = morning.at(eight(27))["id"]
     _moved(morning, moved, TEN)
     morning.record(client, morning.seven)
     morning.record(client, moved, key="at-ten")
     morning.change_again(minutes=175, local_time="09:00", hay_type="Brome", hay_lbs=2.5)
     morning.withdraw(client, moved)
-    morning.change_again(minutes=180, local_time="11:00", hay_type="Clover", hay_lbs=2)
+    morning.change_again(minutes=180, local_time=next_hour, hay_type="Clover", hay_lbs=2)
     _moved(morning, moved, "2026-12-26T19:00:00+00:00")
     morning.record(client, morning.eight, "refused", key="once-more")
     assert (morning.task(moved)["status"], morning.task(moved)["payload"]["hay_type"]) == ("scheduled", "Alfalfa")

@@ -195,20 +195,17 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             row = {**row, **({"scheduled_at": at or before} if name else {}),
                    **({"window_start": said["window_start"]} if said else {})}
             if one in acting:
-                its = by_version.get(row["instruction_version_id"]) if name else None   # the change whose hay it has
                 if said:
                     row.update(notes=said["noted"], community_review_state=None)
                     # One with the hay of a change before this one, given here or when a day was put right, opened as that
                     # hay says. One on that change's own list that a person moved in between has the window of that move.
-                    by_hay = its and its["version"]["id"] != said["version_id"] and w1.utc(
-                        its["found"].get(name, said)["scheduled_at"]) == w1.utc(at)
-                else:
-                    by_hay = its and its["wanted"].get(at) == one   # at its own time, where its hay says when it opens
-                    if name in save["altered"]:   # so it was not open yet, whatever window a move had given it, or gave since
-                        row["window_start"] = at
-                if by_hay:
-                    by = its["version"]
-                    row["window_start"] = change.terms(by, by["id"], by["plan_digest"], at)["window_start"]
+                    its = by_version.get(row["instruction_version_id"])   # the change whose hay it has
+                    if its and its["version"]["id"] != said["version_id"] and w1.utc(
+                            its["found"].get(name, said)["scheduled_at"]) == w1.utc(at):
+                        by = its["version"]
+                        row["window_start"] = change.terms(by, by["id"], by["plan_digest"], at)["window_start"]
+                elif name in save["altered"]:   # so it was not open yet, whatever window a move or its hay gave it since
+                    row["window_start"] = at
                 if not (said and said["recorded"]):   # not listed, no record kept it from that save
                     later.add(one)
                     # One that save left as it was, since it was open or staff had written on it, it leaves here too.
