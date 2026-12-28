@@ -1,0 +1,214 @@
+{
+  "head": "af3f6e9c5017d0937a6bc1f7eac793bc639fb660",
+  "tests": {
+    "nobank": {
+      "runner": "pytest",
+      "file": "backend/tests/test_bank_connector_readiness.py",
+      "name": "test_no_bank_connector_code_exists_while_the_doc_says_none"
+    },
+    "inventory": {
+      "runner": "pytest",
+      "file": "backend/tests/test_bank_connector_readiness.py",
+      "name": "test_the_integrations_inventory_names_no_bank_connector"
+    },
+    "prepare": {
+      "runner": "pytest",
+      "file": "backend/tests/test_bank_connector_readiness.py",
+      "name": "test_prepare_for_a_bank_provider_is_only_an_audited_request"
+    },
+    "rail": {
+      "runner": "pytest",
+      "file": "backend/tests/test_bank_connector_readiness.py",
+      "name": "test_the_only_bank_rail_is_checkout_with_instant_verification"
+    },
+    "notdebited": {
+      "runner": "pytest",
+      "file": "backend/tests/test_bank_connector_readiness.py",
+      "name": "test_a_verified_bank_that_was_not_debited_settles_nothing"
+    },
+    "onlythis": {
+      "runner": "pytest",
+      "file": "backend/tests/test_bank_connector_readiness.py",
+      "name": "test_the_settle_rule_accepts_only_a_succeeded_payment_for_this_invoice"
+    },
+    "doc": {
+      "runner": "pytest",
+      "file": "backend/tests/test_bank_connector_readiness.py",
+      "name": "test_the_doc_marks_every_capability_unknown_unobserved_and_unverified"
+    }
+  },
+  "jest_files": [],
+  "pytest_files": [
+    "backend/tests/test_bank_connector_readiness.py"
+  ],
+  "controls": [
+    {
+      "id": "C-real",
+      "what": "control: a real fault (P8's change)",
+      "file": "backend/core/checkout_settle.py",
+      "old": "    if session.get(\"payment_status\") != \"paid\":",
+      "new": "    if session.get(\"payment_status\") not in (\"paid\", \"unpaid\"):",
+      "test": "notdebited",
+      "expect": "caught"
+    },
+    {
+      "id": "C-comment",
+      "what": "control: a comment beside the inventory",
+      "file": "backend/routes/backlog.py",
+      "old": "    async def integration_placeholders(user=Depends(get_current_user)):",
+      "new": "    async def integration_placeholders(user=Depends(get_current_user)):  # a kit control comment",
+      "test": "inventory",
+      "expect": "passed"
+    },
+    {
+      "id": "C-unused-import",
+      "what": "control: an unused import that exists",
+      "file": "backend/tests/test_bank_connector_readiness.py",
+      "old": "import os\n",
+      "new": "import os\nimport textwrap\n",
+      "test": "doc",
+      "expect": "passed"
+    },
+    {
+      "id": "C-broken-import",
+      "what": "control: a broken import in the test module",
+      "file": "backend/tests/test_bank_connector_readiness.py",
+      "old": "import os\n",
+      "new": "import os\nimport no_such_module_for_this_kit\n",
+      "test": "doc",
+      "expect": "not run"
+    },
+    {
+      "id": "C-syntax",
+      "what": "control: a syntax break in the test module",
+      "file": "backend/tests/test_bank_connector_readiness.py",
+      "old": "ROOT = Path(__file__).resolve().parents[2]",
+      "new": "ROOT = Path(__file__).resolve().parents[2] +",
+      "test": "doc",
+      "expect": "not run"
+    },
+    {
+      "id": "C1",
+      "what": "control: the paid check written another way",
+      "file": "backend/core/checkout_settle.py",
+      "old": "    if session.get(\"payment_status\") != \"paid\":",
+      "new": "    if not session.get(\"payment_status\") == \"paid\":",
+      "test": "notdebited",
+      "expect": "passed"
+    }
+  ],
+  "faults": [
+    {
+      "id": "P1",
+      "what": "the inventory gains a bank connector",
+      "file": "backend/routes/backlog.py",
+      "old": "            {\"provider\": \"qr_horse_id\", \"status\": \"internal_ready\", \"ready_for\": [\"horse_profile_link\", \"stall_card\"]},",
+      "new": "            {\"provider\": \"plaid\", \"status\": \"credentials_required\", \"ready_for\": [\"bank_verification\"]},\n            {\"provider\": \"qr_horse_id\", \"status\": \"internal_ready\", \"ready_for\": [\"horse_profile_link\", \"stall_card\"]},",
+      "test": "inventory"
+    },
+    {
+      "id": "P2",
+      "what": "prepare also stores a connection",
+      "file": "backend/routes/backlog.py",
+      "old": "            metadata={\"provider\": provider},\n        )\n        return {",
+      "new": "            metadata={\"provider\": provider},\n        )\n        await db.integration_connections.insert_one({\"provider\": provider, \"status\": \"connected\"})\n        return {",
+      "test": "prepare"
+    },
+    {
+      "id": "P3",
+      "what": "prepare answers connected",
+      "file": "backend/routes/backlog.py",
+      "old": "            \"status\": \"configuration_ready\",\n            # Google Calendar",
+      "new": "            \"status\": \"connected\",\n            # Google Calendar",
+      "test": "prepare"
+    },
+    {
+      "id": "P4",
+      "what": "prepare's audit row no longer names the provider",
+      "file": "backend/routes/backlog.py",
+      "old": "            metadata={\"provider\": provider},\n        )\n        return {",
+      "new": "            metadata={},\n        )\n        return {",
+      "test": "prepare"
+    },
+    {
+      "id": "P5",
+      "what": "Checkout's bank verification is no longer instant",
+      "file": "backend/core/platform_service_fee.py",
+      "old": "{\"us_bank_account\": {\"verification_method\": \"instant\"}}",
+      "new": "{\"us_bank_account\": {\"verification_method\": \"automatic\"}}",
+      "test": "rail"
+    },
+    {
+      "id": "P6",
+      "what": "Checkout asks Financial Connections for balances",
+      "file": "backend/core/platform_service_fee.py",
+      "old": "{\"us_bank_account\": {\"verification_method\": \"instant\"}}",
+      "new": "{\"us_bank_account\": {\"verification_method\": \"instant\", \"financial_connections\": {\"permissions\": [\"balances\"]}}}",
+      "test": "nobank"
+    },
+    {
+      "id": "P7",
+      "what": "the screen offers a bank connector",
+      "file": "frontend/src/pages/Integrations.jsx",
+      "old": "const PROVIDERS = [\"quickbooks\", ",
+      "new": "const PROVIDERS = [\"plaid\", \"quickbooks\", ",
+      "test": "nobank"
+    },
+    {
+      "id": "P8",
+      "what": "settle accepts an unpaid session",
+      "file": "backend/core/checkout_settle.py",
+      "old": "    if session.get(\"payment_status\") != \"paid\":",
+      "new": "    if session.get(\"payment_status\") not in (\"paid\", \"unpaid\"):",
+      "test": "notdebited"
+    },
+    {
+      "id": "P9",
+      "what": "settle accepts a processing debit",
+      "file": "backend/core/checkout_settle.py",
+      "old": "    if intent.get(\"status\") != \"succeeded\":",
+      "new": "    if intent.get(\"status\") not in (\"succeeded\", \"processing\"):",
+      "test": "notdebited"
+    },
+    {
+      "id": "P10",
+      "what": "settle no longer checks the invoice",
+      "file": "backend/core/checkout_settle.py",
+      "old": "    if (intent.get(\"metadata\") or {}).get(invoice_key) != invoice_id:",
+      "new": "    if False:",
+      "test": "onlythis"
+    },
+    {
+      "id": "P11",
+      "what": "settle no longer checks the amount",
+      "file": "backend/core/checkout_settle.py",
+      "old": "    if claimed is None or _cents(intent.get(\"amount\")) != claimed or _cents(session.get(\"amount_total\")) != claimed:",
+      "new": "    if claimed is None:",
+      "test": "onlythis"
+    },
+    {
+      "id": "P12",
+      "what": "the doc calls production readiness verified",
+      "file": "docs/BANK_CONNECTOR_READINESS.md",
+      "old": "production readiness is **unverified**",
+      "new": "production readiness is **verified**",
+      "test": "doc"
+    },
+    {
+      "id": "P13",
+      "what": "the doc drops a capability row",
+      "file": "docs/BANK_CONNECTOR_READINESS.md",
+      "old": "| **Plaid Transfer** |",
+      "new": "| **Plaid Transfers** |",
+      "test": "doc"
+    },
+    {
+      "id": "P14",
+      "what": "the doc's end state reads paid",
+      "file": "docs/BANK_CONNECTOR_READINESS.md",
+      "old": "**open, USD 100 due, no new payment or settlement entry, and no outbound money or sync call**",
+      "new": "**paid, nothing due**",
+      "test": "doc"
+    }
+  ]
+}
