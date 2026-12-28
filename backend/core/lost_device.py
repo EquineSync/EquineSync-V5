@@ -148,6 +148,28 @@ def _view(request: dict) -> dict:
             "requested_at": request["requested_at"], "cleared_at": request.get("cleared_at")}
 
 
+# FF-03-R003 (2), with session_details: the devices remembered for two-step sign-in, which skip the code until their
+# date (routes/auth._remember_device; core/mfa.TRUSTED_DEVICE_DAYS). Each is named by an id derived from its digest, so
+# the list never serves the digest the sign-in compares, nor the address the entry keeps. Signing out everywhere, a
+# password reset, turning the second factor off and enrolling again each forget them all.
+REMEMBERED_ID_LENGTH = 16
+
+
+def remembered_id(digest: str) -> str:
+    return hashlib.sha256(("remembered-device:" + digest).encode()).hexdigest()[:REMEMBERED_ID_LENGTH]
+
+
+def remembered_devices(user: Mapping[str, Any], now: Optional[datetime] = None) -> list:
+    """The account's remembered devices that haven't expired, newest first: id, label, when and until when."""
+    stamp = (now or datetime.now(timezone.utc)).isoformat()
+    rows = [d for d in (user.get("mfa_trusted_devices") or [])
+            if isinstance(d, dict) and isinstance(d.get("hash"), str) and d["hash"]
+            and isinstance(d.get("expires_at"), str) and d["expires_at"] > stamp]
+    rows.sort(key=lambda d: d.get("created_at") or "", reverse=True)
+    return [{"id": remembered_id(d["hash"]), "label": device_label(d.get("user_agent")),
+             "remembered_at": d.get("created_at"), "until": d["expires_at"]} for d in rows]
+
+
 async def clearing_requests(db, user_id: str) -> list:
     rows = await db[REQUESTS].find({"user_id": user_id}, {"_id": 0}).sort("requested_at", -1).to_list(LISTED_REQUESTS)
     return [_view(row) for row in rows]

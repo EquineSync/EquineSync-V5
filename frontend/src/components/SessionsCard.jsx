@@ -35,12 +35,18 @@ export const deviceDetailWords = (device) => {
   return `Signed in ${fmtDateTime(device.signed_in_at)}${first}${second}.${ends}`;
 };
 
+// FF-03-R003 (2), with session_details: the devices remembered for two-step sign-in, served as ``remembered``.
+export const REMEMBERED_HEADING = "Remembered Devices";
+export const REMEMBERED_NOTE = "These devices skip the two-step code when you sign in, until the date shown. Signing out everywhere forgets them.";
+export const rememberedWords = (device) => `Remembered ${fmtDateTime(device.remembered_at)}. Asks for the code again after ${fmtDate(device.until)}.`;
+
 export default function SessionsCard() {
   const { logout } = useAuth();
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [devices, setDevices] = useState(null);
   const [clearing, setClearing] = useState([]);
+  const [remembered, setRemembered] = useState([]);
   const [thisDevice, setThisDevice] = useState(null);
   const [unread, setUnread] = useState(false);
   const [losing, setLosing] = useState(null);
@@ -56,6 +62,7 @@ export default function SessionsCard() {
         if (!live) return;
         setDevices(data?.devices || []);
         setClearing(data?.clearing || []);
+        setRemembered(Array.isArray(data?.remembered) ? data.remembered : []);
         setThisDevice(hint);
         setUnread(false);
       } catch {
@@ -181,6 +188,21 @@ export default function SessionsCard() {
           </ul>
         )}
       </div>
+
+      {remembered.length > 0 && (
+        <div className="mt-6" data-testid="sessions-remembered">
+          <h4 className="font-display text-lg text-equine-ink">{REMEMBERED_HEADING}</h4>
+          <p className={detail}>{REMEMBERED_NOTE}</p>
+          <ul className="mt-2 divide-y divide-equine-graphite/40">
+            {remembered.map((device) => (
+              <li key={device.id} data-testid={`sessions-remembered-${device.id}`} className="py-3">
+                <p className="text-equine-ink text-[15px]">{device.label}</p>
+                <p className={detail}>{rememberedWords(device)}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {clearing.length > 0 && (
         <div className="mt-6" data-testid="sessions-clearing">

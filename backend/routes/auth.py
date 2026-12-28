@@ -1442,8 +1442,12 @@ def build_router(db) -> APIRouter:
     # confirmed clearing what the app kept on it (core/lost_device.py).
     @router.get("/auth/devices")
     async def list_devices(user=Depends(get_current_user)):
-        return {"devices": await lost_device.live_sessions(db, user),
-                "clearing": await lost_device.clearing_requests(db, user["id"])}
+        listed = {"devices": await lost_device.live_sessions(db, user),
+                  "clearing": await lost_device.clearing_requests(db, user["id"])}
+        if lost_device.details_enabled():   # FF-03-R003 (2): read from the account itself, not the token's copy
+            account = await db.users.find_one({"id": user["id"]}, {"_id": 0, "mfa_trusted_devices": 1}) or {}
+            listed["remembered"] = lost_device.remembered_devices(account)
+        return listed
 
     @router.post("/auth/devices/{session_id}/lost")
     async def report_device_lost(session_id: str, body: RefreshBody, request: Request, user=Depends(get_current_user)):
