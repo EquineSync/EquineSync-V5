@@ -199,15 +199,15 @@ def test_an_item_whose_end_date_has_passed_does_not_show_the_line(client, world,
     assert _shown(client, **names) == {"show": False}
 
 
-@pytest.mark.parametrize("dates", [{"effective_from": _day(-1), "effective_through": _day(0)},
-                                   {"effective_from": _day(30)}, {"effective_from": _day(-1)}],
-                         ids=["ends_today", "starts_later", "open_ended"])
+@pytest.mark.parametrize("offsets", [{"effective_from": -1, "effective_through": 0}, {"effective_from": 30},
+                                     {"effective_from": -1}], ids=["ends_today", "starts_later", "open_ended"])
 @pytest.mark.parametrize("kind", ["bill", "version"])
-def test_an_item_current_now_or_from_its_start_shows_the_line(client, world, monkeypatch, kind, dates):
-    """Accepted, it is counted today, or from its start date, when the sweep ends the link (#2367)."""
+def test_an_item_current_now_or_from_its_start_shows_the_line(client, world, monkeypatch, kind, offsets):
+    """Accepted, it is counted today, or from its start date, when the sweep ends the link (#2367). The dates are
+    worked out here, not at collection, so a run that crosses midnight still asks about today."""
     _on(monkeypatch)
     names, make = ITEMS[kind]
-    make(world, **dates)
+    make(world, **{field: _day(offset) for field, offset in offsets.items()})
     assert _shown(client, **names) == {"show": True}
 
 
@@ -229,8 +229,10 @@ def test_a_version_of_an_agreement_no_longer_active_does_not_show_the_line(clien
 
 
 @pytest.mark.parametrize("names", [{"version": 1}, {"responsibility_id": ""}, {"agreement_id": "ag_gan"},
-                                   {"responsibility_id": "br_gan", "agreement_id": "ag_gan", "version": 1}],
-                         ids=["version_alone", "empty_id", "agreement_without_version", "both_items"])
+                                   {"responsibility_id": "br_gan", "agreement_id": "ag_gan", "version": 1},
+                                   {"responsibility_id": "br_gan", "version": 1}],
+                         ids=["version_alone", "empty_id", "agreement_without_version", "both_items",
+                              "bill_with_version"])
 def test_a_read_naming_part_of_an_item_answers_false(client, world, monkeypatch, names):
     """Only a read naming no item at all answers by login and barn; a partial or mixed one names no item of the
     rider's, so it answers as a missing one does."""
@@ -257,3 +259,12 @@ def test_the_rider_s_row_is_read_at_the_barn_accepted_at(client, world, monkeypa
     else:
         _agreement(world, {"beneficiary": {"kind": "rider", "id": RIDER_ROW}})
     assert _shown(client, **ITEMS[kind][0]) == {"show": True}
+
+
+@pytest.mark.parametrize("version", ["0", "abc"])
+def test_a_version_that_is_no_version_number_is_refused(client, world, monkeypatch, version):
+    """Refused before anything is read; the screens take a refused read as a failed one, so no line."""
+    _on(monkeypatch)
+    resp = client.get(URL, params={"agreement_id": "ag_gan", "version": version},
+                      headers={"Authorization": f"Bearer {create_token(RIDER, 'rider', BARN)}"})
+    assert resp.status_code == 422, resp.text

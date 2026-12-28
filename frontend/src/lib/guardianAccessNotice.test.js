@@ -46,3 +46,14 @@ test("a malformed answer counts as a failed read", async () => {
   api.get.mockResolvedValue(undefined);
   await expect(readGuardianAccessNotice({}, { responsibilityId: "r1" })).resolves.toBe(false);
 });
+
+test("a read that answers in time leaves no timer running", async () => {
+  jest.useFakeTimers();
+  try {
+    api.get.mockResolvedValue({ data: { show: true } });
+    await expect(readGuardianAccessNotice({}, { responsibilityId: "r1" })).resolves.toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    jest.useRealTimers();
+  }
+});
