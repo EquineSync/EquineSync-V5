@@ -7,8 +7,8 @@ import { useEffect, useState } from "react";
 import { browserOffline } from "./saveOutcome";
 
 export const ONLINE_REQUIRED_LABEL = "Online required";
-export const ONLINE_REQUIRED = "This needs a connection. It's turned off until you're back online.";
-export const NOT_SENT_OFFLINE = "This needs a connection, so it wasn't sent. Try again once you're back online.";
+export const ONLINE_REQUIRED = "This needs a connection. It is turned off until you are connected.";
+export const NOT_SENT_OFFLINE = "This needs a connection, so it was not sent. Press it again once you are connected.";
 
 // Whether the browser reports a connection, kept current by its online and offline events.
 export const useOnline = () => {

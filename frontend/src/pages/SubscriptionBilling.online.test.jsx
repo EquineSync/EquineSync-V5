@@ -53,7 +53,7 @@ test("a plan's checkout is turned off with the reason while offline, and back on
   goOffline();
   expect(pay).toBeDisabled();
   expect(note()).toHaveTextContent("Online required");
-  expect(note()).toHaveTextContent("This needs a connection. It's turned off until you're back online.");
+  expect(note()).toHaveTextContent("This needs a connection. It is turned off until you are connected.");
   goOnline();
   expect(pay).toBeEnabled();
   expect(note()).not.toBeInTheDocument();
@@ -65,7 +65,7 @@ test("a checkout that left with no connection says it wasn't sent", async () => 
   view();
   const pay = await screen.findByTestId("subscription-own-pay-btn-monthly");
   await act(async () => { fireEvent.click(pay); });
-  expect(toast.error).toHaveBeenCalledWith("This needs a connection, so it wasn't sent. Try again once you're back online.");
+  expect(toast.error).toHaveBeenCalledWith("This needs a connection, so it was not sent. Press it again once you are connected.");
   expect(window.location.assign).not.toHaveBeenCalled();
 });
 
@@ -88,5 +88,5 @@ test("a fee payment that left with no connection says it wasn't sent", async () 
   const fee = await screen.findByRole("button", { name: "Pay the $50 Reinstatement Fee" });
   await act(async () => { fireEvent.click(fee); });
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
-    "This needs a connection, so it wasn't sent. Try again once you're back online."));
+    "This needs a connection, so it was not sent. Press it again once you are connected."));
 });

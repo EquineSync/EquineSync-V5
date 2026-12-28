@@ -42,7 +42,7 @@ test("Delete My Account is turned off with the reason while offline, and back on
   goOffline();
   expect(deleteButton()).toBeDisabled();
   expect(note()).toHaveTextContent("Online required");
-  expect(note()).toHaveTextContent("This needs a connection. It's turned off until you're back online.");
+  expect(note()).toHaveTextContent("This needs a connection. It is turned off until you are connected.");
   fireEvent.submit(deleteButton().closest("form"));
   expect(api.post).not.toHaveBeenCalled();
   goOnline();
@@ -55,7 +55,7 @@ test("a deletion that left with no connection says it wasn't sent", async () => 
   api.post.mockRejectedValue({ config: { _leftOffline: true } });
   fireEvent.click(deleteButton());
   expect(await screen.findByTestId("your-data-delete-error")).toHaveTextContent(
-    "This needs a connection, so it wasn't sent. Try again once you're back online.");
+    "This needs a connection, so it was not sent. Press it again once you are connected.");
 });
 
 test("a deletion whose answer was lost online keeps the page's own words", async () => {
