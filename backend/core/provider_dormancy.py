@@ -225,7 +225,7 @@ async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
     holder (``_owner_people``)."""
     ids = await without_terminated_principals(db, await _owner_people(db, horse))
     from core.minor_communication import guardians_judged_by_the_caller
-    with guardians_judged_by_the_caller():   # each guardian is judged below, with no scope, as on main
+    with guardians_judged_by_the_caller():   # each guardian is judged below, with no scope
         minors = await resolve_minor_recipients(db, barn_id=horse.get("barn_id") or "", user_ids=ids) if ids else []
     young = {m.get("user_id"): m for m in minors}
     alone = [i for i in ids if i not in young]
@@ -237,8 +237,8 @@ async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
         alone = [i for i in ids if not await known_minor(db, i, barn_id)]
         young = {m.get("user_id"): m for m in await _wards_who_count(db, minors, barn_id)}
     out: Dict[str, Optional[str]] = {i: None for i in alone}
-    # The message path's guardians have an active link only; a decider's link must also stand (not suspended,
-    # disputed, expired, restricted or unscoped: lead, 1 Nov 2026), checked as Care's owner side checks it.
+    # The list asked no scope of the guardians' links (the block above); a decider's link must also stand (not
+    # suspended, disputed, expired, restricted or unscoped: lead, 1 Nov 2026), checked as Care's owner side checks it.
     from core.care_item_instructions import guardian_stands_for_minor  # read when used: harnesses stub core modules
     for minor_id, item in sorted(young.items()):
         for guardian_id in item.get("guardian_user_ids") or []:

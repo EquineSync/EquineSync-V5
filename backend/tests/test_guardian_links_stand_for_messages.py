@@ -48,8 +48,8 @@ REFUSALS: Dict[str, tuple] = {
     "suspended_in_another_barn": ({}, {"suspended": True}),
     "disputed_in_another_barn": ({}, {"disputed": True}),
 }
-# The refusals minor_communication_gate (in front of POST /api/messages) does not read on main: it reads this
-# barn's rows only and refuses a restriction only for messaging.
+# The refusals the gate in front of POST /api/messages did not read before G-153: it read this barn's rows only and
+# refused a restriction only for messaging (minor_communication_gate itself read the link's status only).
 UNSEEN_BY_THE_COMMUNICATION_GATE = ("restricted_for_billing_only", "suspended_in_another_barn",
                                     "disputed_in_another_barn")
 
@@ -151,6 +151,38 @@ def test_with_both_links_standing_both_guardians_are_copied_and_offered():
     assert ("aunt-1" in offered, "gran-1" in offered) == (True, True)
     assert _farrier_sends_to(db, "gran-1") == ("sent", "gran-1")
 
+
+
+# ---- a guardian withheld from the teen stays off a message that names them, whether or not their own link stands
+
+def _gran_withheld_from_the_teen(monkeypatch):
+    async def withheld(_db, student_profile_id):
+        return {"gran-1"} if student_profile_id == "sp-teen" else set()
+    monkeypatch.setattr("core.safeguarding.guardian_notice_exceptions", withheld)
+
+
+@pytest.mark.parametrize("refusal", [None, *sorted(REFUSALS)])
+def test_a_guardian_withheld_from_the_teen_stays_off_a_message_that_names_them_whether_or_not_their_link_stands(
+        refusal, monkeypatch):
+    _gran_withheld_from_the_teen(monkeypatch)
+    db = _world(refusal)
+    answer = _messages_client(db, TRAINER).post("/api/messages", json={
+        "to_user_id": "teen-1", "subject": "Show entry", "body": "Entries close Friday",
+        "participant_user_ids": ["teen-1", "aunt-1", "gran-1"], "guardian_user_ids": ["aunt-1"],
+        "student_profile_id": "sp-teen"})
+    assert answer.status_code == 200, (refusal, answer.text)
+    row = db.messages.rows[0]
+    assert (row["guardian_user_ids"], row["participant_user_ids"]) == (["aunt-1"], ["teen-1", "aunt-1"]), refusal
+
+
+@pytest.mark.parametrize("refusal", [None, *sorted(REFUSALS)])
+def test_a_guardian_withheld_from_the_teen_stays_off_a_written_list_that_names_them_whether_or_not_their_link_stands(
+        refusal, monkeypatch):
+    _gran_withheld_from_the_teen(monkeypatch)
+    db = _world(refusal)
+    resolved = asyncio.run(mc.resolve_minor_recipients(db, barn_id="barn-1", user_ids=["teen-1", "gran-1"]))
+    ids, _policy = mc.apply_recipient_list_rules(["teen-1", "gran-1"], resolved, drop_withheld_guardians=True)
+    assert "gran-1" not in ids, (refusal, ids)
 
 # ---- none left: the teen is never reached alone
 

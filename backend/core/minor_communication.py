@@ -1154,14 +1154,17 @@ async def _guardians_item(db: Any, *, barn_id: str, user_id: str, student: Dict[
     # guardian whose own account is ended, suspended or otherwise not current.
     # Neither stands in or is copied. With none left, the recipient rule holds
     # the delivery rather than reaching the minor.
-    standing = await standing_guardian_ids(db, student_profile_id=str(student.get("id") or ""),
-                                           guardian_user_ids=_active_guardian_ids(links), scope=scope)
-    guardians = await without_terminated_principals(db, standing)
+    current = await without_terminated_principals(db, _active_guardian_ids(links))
+    standing = set(await standing_guardian_ids(db, student_profile_id=str(student.get("id") or ""),
+                                               guardian_user_ids=current, scope=scope))
+    guardians = [g for g in current if g in standing]
     # G1 WS-E (HLF-115): a guardian who is the subject of an open protected
     # report naming this student is not copied on messages to the student.
     from core.safeguarding import guardian_notice_exceptions
     excluded = await guardian_notice_exceptions(db, str(student.get("id") or ""))
-    withheld = [g for g in guardians if g in excluded]
+    # Withheld is read from every current guardian with an active link, not only those whose link stands: a guardian
+    # withheld from the student stays off a message that names them, whatever the state of their link.
+    withheld = [g for g in current if g in excluded]
     item = {
         "user_id": user_id,
         "student_profile_id": str(student.get("id") or ""),

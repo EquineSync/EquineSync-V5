@@ -133,9 +133,9 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     allowed = {n for n in named if n and (n not in minor_records or uid in person_of.get(n, set()))}
     if linked & allowed:
         return OWNER_SIDE_RECORD
-    # A minor owner's guardians are those the message path resolves (an active guardian link, a current account,
+    # A minor owner's guardians are those the guardian list resolves with no scope (a standing link, a current account,
     # not withheld); never an account or paying link (founder B7-5, as core/provider_dormancy.py). Each must also
-    # hold a link that still stands.
+    # hold a link that stands for the scope this check asks.
     if await _guardian_among(db, uid, await _wards_who_count(db, guarded, barn_id), guardian_scope):
         return OWNER_SIDE_GUARDIAN
     return None
