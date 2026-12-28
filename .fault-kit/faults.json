@@ -1,0 +1,113 @@
+{
+ "head": "738e38c7b590bfaa73bd73279007d31933b2d64d",
+ "controls": [
+  {
+   "id": "S1-a-comment-changes-nothing",
+   "file": "backend/core/assistant/chat.py",
+   "old": "    zone = await barn_zone(db, resolve_barn_id(reader))\n",
+   "new": "    # kit self-test: this line changes nothing\n    zone = await barn_zone(db, resolve_barn_id(reader))\n",
+   "test": "no-time-zone",
+   "expect": "passed",
+   "what": "a comment changes nothing"
+  },
+  {
+   "id": "S2-a-broken-import-at-the-top-of-the-module",
+   "file": "backend/core/assistant/chat.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport kit_selftest_no_such_module  # noqa: F401\n",
+   "test": "no-time-zone",
+   "expect": "not run",
+   "what": "a broken import at the top of the module"
+  },
+  {
+   "id": "S3-an-import-that-exists",
+   "file": "backend/core/assistant/chat.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport json  # noqa: F401\n",
+   "test": "no-time-zone",
+   "expect": "passed",
+   "what": "an import that exists"
+  },
+  {
+   "id": "S4-a-real-fault-T1s-edit",
+   "file": "backend/core/assistant/chat.py",
+   "old": "    zone = await barn_zone(db, resolve_barn_id(reader))\n",
+   "new": "    from core import barn_clock\n    name = (await db.barns.find_one({\"id\": resolve_barn_id(reader)}, {\"_id\": 0}) or {}).get(\"timezone\")\n    zone = barn_clock.zone_for(name) if name else barn_clock.zone_for(\"UTC\")\n",
+   "test": "no-time-zone",
+   "expect": "caught",
+   "what": "a real fault T1s edit"
+  },
+  {
+   "id": "S5-a-syntax-break-at-module-level",
+   "file": "backend/core/assistant/chat.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\ndef broken(:\n",
+   "test": "no-time-zone",
+   "expect": "not run",
+   "what": "a syntax break at module level"
+  }
+ ],
+ "faults": [
+  {
+   "id": "T1-a-barn-with-no-time-zone-is-read-in-UTC",
+   "file": "backend/core/assistant/chat.py",
+   "old": "    zone = await barn_zone(db, resolve_barn_id(reader))\n",
+   "new": "    from core import barn_clock\n    name = (await db.barns.find_one({\"id\": resolve_barn_id(reader)}, {\"_id\": 0}) or {}).get(\"timezone\")\n    zone = barn_clock.zone_for(name) if name else barn_clock.zone_for(\"UTC\")\n",
+   "test": "no-time-zone",
+   "what": "a barn with no time zone is read in UTC"
+  },
+  {
+   "id": "T2-a-time-zone-in-the-older-barn-record-is-not-read",
+   "file": "backend/core/assistant/chat.py",
+   "old": "    zone = await barn_zone(db, resolve_barn_id(reader))\n",
+   "new": "    from core import barn_clock\n    name = (await db.barns.find_one({\"id\": resolve_barn_id(reader)}, {\"_id\": 0}) or {}).get(\"timezone\")\n    zone = barn_clock.zone_for(name)\n",
+   "test": "time-zone-in-the-older-barn-record",
+   "what": "a time zone in the older barn record is not read"
+  },
+  {
+   "id": "T3-a-name-that-is-no-time-zone-gets-the-default-zone",
+   "file": "backend/core/assistant/chat.py",
+   "old": "    zone = await barn_zone(db, resolve_barn_id(reader))\n",
+   "new": "    from core import barn_clock\n    name = (await barn_clock.barn_settings(db, resolve_barn_id(reader))).get(\"timezone\")\n    zone = barn_clock.zone_for(name if barn_clock.valid_timezone(name) else None)\n",
+   "test": "a-name-that-is-no-time-zone",
+   "what": "a name that is no time zone gets the default zone"
+  },
+  {
+   "id": "T4-no-barn-is-named-so-the-default-zone-always-applies",
+   "file": "backend/core/assistant/chat.py",
+   "old": "    zone = await barn_zone(db, resolve_barn_id(reader))\n",
+   "new": "    zone = await barn_zone(db, None)\n",
+   "test": "time-zone-in-the-older-barn-record",
+   "what": "no barn is named so the default zone always applies"
+  },
+  {
+   "id": "T5-the-zone-is-named-but-the-date-is-UTCs",
+   "file": "backend/core/assistant/chat.py",
+   "old": "    today = counters.now_utc().astimezone(zone)\n",
+   "new": "    today = counters.now_utc()\n",
+   "test": "no-time-zone",
+   "what": "the zone is named but the date is UTCs"
+  }
+ ],
+ "tests": {
+  "no-time-zone": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_an_evening_question_asks_the_lessons_tool_for_the_barns_own_day[no-time-zone]"
+  },
+  "time-zone-in-the-older-barn-record": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_an_evening_question_asks_the_lessons_tool_for_the_barns_own_day[time-zone-in-the-older-barn-record]"
+  },
+  "a-name-that-is-no-time-zone": {
+   "runner": "pytest",
+   "file": "backend/tests/test_assistant_chat.py",
+   "name": "test_an_evening_question_asks_the_lessons_tool_for_the_barns_own_day[a-name-that-is-no-time-zone]"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_assistant_chat.py"
+ ]
+}
