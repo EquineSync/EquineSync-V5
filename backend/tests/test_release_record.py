@@ -700,7 +700,8 @@ def test_the_checklist_says_what_the_record_checks_and_no_more():
     assert "It cannot tell whether the link is an approval, so the owner confirms that it is." in para
     assert "A run that fails removes" not in para               # not every failed run: see the next two
     assert "A run that fails after its arguments are read removes the files it was asked to write" in para
-    assert "a path it cannot remove is named in its error output" in para
+    assert "and names in its error output any it could not remove" in para
+    assert "no earlier record is left" not in para              # not true of a file it could not remove
     assert "A usage error, such as a missing `--candidate`, exits 2 before anything is read or written" in para
 
 
