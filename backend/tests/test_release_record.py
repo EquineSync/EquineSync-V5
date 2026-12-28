@@ -19,9 +19,20 @@ _spec = importlib.util.spec_from_file_location("release_record", ROOT / "backend
 rr = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rr)
 
-_GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
-            "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
-            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+# What git itself says points it at a repository (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE ...). The fixtures
+# drop these from the environment they run git in, read when each command runs, so a caller's (a git hook
+# exports GIT_DIR) can never point a fixture's commits at another repository. Read here, not from the script.
+_GIT_LOCAL_VARS = frozenset(subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True,
+                                           text=True, check=True).stdout.split())
+
+
+def _git_env() -> dict:
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCAL_VARS}
+    env.update({"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
+                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+    return env
+
 
 FALLBACK_FILES = {
     "backend/requirements.txt": "fastapi==1.0\n",
@@ -36,7 +47,7 @@ FALLBACK_FILES = {
 
 
 def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(["git", *args], cwd=repo, env=_GIT_ENV, capture_output=True, text=True, check=True)
+    done = subprocess.run(["git", *args], cwd=repo, env=_git_env(), capture_output=True, text=True, check=True)
     return done.stdout.strip()
 
 
@@ -44,7 +55,10 @@ def _commit(repo: Path, files: dict, message: str, remove=()) -> str:
     for path, body in files.items():
         target = repo / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(body)
+        if isinstance(body, bytes):
+            target.write_bytes(body)
+        else:
+            target.write_text(body)
     for path in remove:
         (repo / path).unlink()
     _git(repo, "add", "-A")
@@ -71,19 +85,23 @@ def repo(tmp_path):
     return {"path": tmp_path, "git": rr.repo_git(tmp_path), "fallback": fallback, "candidate": candidate}
 
 
-def _evidence(candidate: str) -> dict:
+def _evidence(candidate: str, fallback: str) -> dict:
     return {
         "environment": "production",
         "service": "equinesync-api",
         "readiness_url": "https://api.example.invalid/api/health/ready",
         "review": "https://github.com/EquineSync/EquineSync-V5/pull/1",
         "configuration_reference": "Render environment reviewed on the promotion PR; names only",
-        "backend": {"deploy_id": "dep-candidate", "release_commit": candidate},
-        "frontend": {"deployment_id": "dpl_candidate", "version_commit": candidate, "ref": "release/production"},
+        "backend": {"deploy_id": "dep-candidate", "release_commit": candidate, "artifact_sha256": "a" * 64},
+        "frontend": {"deployment_id": "dpl_candidate", "version_commit": candidate, "ref": "release/production",
+                     "artifact_sha256": "sha256:" + "b" * 64},
+        "migrations": {"versions": ["lifespan index b.y (create_index)"]},
         "fallback": {"backend_deploy_id": "dep-fallback", "frontend_deployment_id": "dpl_fallback",
+                     "backend_release_commit": fallback, "frontend_version_commit": fallback,
                      "test": "https://github.com/EquineSync/EquineSync-V5/actions/runs/1",
                      "compatibility": {k: "pass" for k in rr.COMPATIBILITY}},
         "switches": {"DEMO_FEATURES": {"new_thing": "off", "old_thing": "off", "literal_token": "off"}},
+        "switch_lines_reviewed": ["backend/core/user.py"],
         "tests": ["https://github.com/EquineSync/EquineSync-V5/actions/runs/2"],
         "unresolved": [],
         "approval": {"action": f"Promote {candidate} to production",
@@ -159,7 +177,7 @@ def test_a_fallback_that_is_not_an_ancestor_is_said_so_and_holds(repo):
     side = _commit(repo["path"], {"backend/core/side.py": "X = 1\n"}, "side")
     facts = rr.git_facts(repo["git"], repo["candidate"], side)
     assert facts["fallback"]["is_ancestor"] is False
-    record = rr.build_record(facts, _evidence(repo["candidate"]))
+    record = rr.build_record(facts, _evidence(repo["candidate"], side))
     assert record["verdict"] == rr.HOLD
     assert _held(record) == {"tested_compatible_fallback": ["the fallback commit is not an ancestor of the candidate"]}
 
@@ -169,10 +187,90 @@ def test_a_commit_that_does_not_exist_is_an_error_not_a_record(repo):
         rr.git_facts(repo["git"], "f" * 40, repo["fallback"])
 
 
+def _other_repo(tmp_path: Path) -> tuple:
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q", "-b", "main")
+    head = _commit(other, {"kept.txt": "not a fixture file\n"}, "other")
+    return other, head
+
+
+def test_an_inherited_git_dir_does_not_point_the_record_at_another_repository(repo, tmp_path, monkeypatch):
+    other, _ = _other_repo(tmp_path)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    facts = rr.git_facts(rr.repo_git(repo["path"]), repo["candidate"], repo["fallback"])
+    assert facts["candidate"]["commit"] == repo["candidate"]
+    assert facts["candidate"]["dependencies"]["backend/requirements.txt"] is not None
+
+
+def test_an_inherited_git_dir_does_not_point_the_fixtures_at_another_repository(tmp_path, monkeypatch):
+    """The test's own git helpers drop the variables too: an exported GIT_DIR (a git hook's) must never
+    let a fixture commit into, or rewrite the tree of, the repository it names."""
+    other, head = _other_repo(tmp_path)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    here = tmp_path / "here"
+    here.mkdir()
+    _git(here, "init", "-q", "-b", "main")
+    _commit(here, {"a.txt": "fixture\n"}, "fixture")
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_WORK_TREE")
+    assert _git(other, "rev-parse", "HEAD") == head
+    assert _git(other, "ls-files") == "kept.txt"
+
+
+def test_a_lock_file_is_hashed_as_its_stored_bytes(repo):
+    import hashlib
+    body = "fastapi==1.2\r\n# café\r\n".encode("utf-8")
+    later = _commit(repo["path"], {"backend/requirements.txt": body}, "crlf lock file")
+    facts = rr.git_facts(repo["git"], later, repo["candidate"])
+    assert facts["candidate"]["dependencies"]["backend/requirements.txt"] == hashlib.sha256(body).hexdigest()
+
+
+def test_a_scan_that_fails_is_an_error_not_an_empty_scan(repo):
+    def failing(args, raw=False):
+        if args[:1] == ["grep"] and repo["candidate"] in args:
+            raise rr.GitError("git grep: fatal", 128)
+        return repo["git"](args, raw=raw)
+    with pytest.raises(rr.RecordError, match="fatal"):
+        rr.git_facts(failing, repo["candidate"], repo["fallback"])
+
+
+def test_a_single_quoted_setting_and_a_lookup_with_a_default_are_both_found(repo):
+    later = _commit(repo["path"], {
+        "backend/core/quoted.py": "import os\nQ = os.getenv('QUOTED_SETTING', '')\n",
+        "backend/core/defaulted.py": ('import os\n'
+                                      'ON = "probe_token" in (os.environ.get("PROBE_FEATURES", "") or "").split(",")\n'),
+    }, "two spellings")
+    facts = rr.git_facts(repo["git"], later, repo["candidate"])
+    # PROBE_FEATURES is read through os.environ.get, so it is a configuration name as well as a switch.
+    assert facts["configuration_changes"]["added"] == ["PROBE_FEATURES", "QUOTED_SETTING"]
+    assert facts["switch_changes"]["PROBE_FEATURES"] == {"added": ["probe_token"], "removed": []}
+
+
+def test_a_changed_use_of_an_existing_switch_needs_a_state_and_a_read(repo):
+    later = _commit(repo["path"], {
+        "backend/core/elsewhere.py": 'from core import demo_features\nON = demo_features.enabled("kept")\n',
+    }, "use an existing switch somewhere new")
+    facts = rr.git_facts(repo["git"], later, repo["candidate"])
+    assert facts["switch_changes"] == {}
+    assert facts["switch_uses_changed"] == {"DEMO_FEATURES": ["kept"]}
+    evidence = _evidence(later, repo["candidate"])
+    record = rr.build_record(facts, evidence)
+    assert _held(record) == {"changed_capability_switches_and_authorized_state": [
+        "evidence.switches.DEMO_FEATURES.kept (on or off)",
+        "evidence.switch_lines_reviewed (backend/core/elsewhere.py: its changed switch lines read)"]}
+    evidence["switches"]["DEMO_FEATURES"]["kept"] = "on"
+    evidence["switch_lines_reviewed"] = ["backend/core/elsewhere.py"]
+    assert rr.build_record(facts, evidence)["verdict"] == rr.COMPLETE
+
+
 # --- the bindings -----------------------------------------------------------------------------------------
 
 def test_every_binding_present_reads_complete_and_still_authorizes_nothing(repo):
-    record = rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), _evidence(repo["candidate"]))
+    facts = rr.git_facts(repo["git"], repo["candidate"], repo["fallback"])
+    record = rr.build_record(facts, _evidence(repo["candidate"], repo["fallback"]))
     assert record["verdict"] == rr.COMPLETE
     assert record["held_bindings"] == []
     assert [b["binding"] for b in record["bindings"]] == [
@@ -219,12 +317,34 @@ def test_with_no_evidence_every_evidence_binding_holds_and_says_what_is_missing(
      "evidence.switches.DEMO_FEATURES.new_thing (on or off)"),
     (lambda e, c: e["switches"]["DEMO_FEATURES"].pop("old_thing"), "changed_capability_switches_and_authorized_state",
      "evidence.switches.DEMO_FEATURES.old_thing (on or off)"),
+    (lambda e, c: e["backend"].pop("artifact_sha256"), "backend_artifact",
+     "evidence.backend.artifact_sha256 (the deployed image's sha256)"),
+    (lambda e, c: e["frontend"].update(artifact_sha256="dpl_not_a_hash"), "frontend_artifact",
+     "evidence.frontend.artifact_sha256 is not a sha256"),
+    (lambda e, c: e.update(environment="staging") or e["frontend"].pop("ref"), "frontend_artifact",
+     "evidence.frontend.ref (the source branch)"),
+    (lambda e, c: e.update(environment="Production") or e["frontend"].update(ref="main"), "frontend_artifact",
+     "evidence.frontend.ref is not release/production"),
+    (lambda e, c: e.update(environment="prod"), "service_environment_and_readiness_url",
+     "evidence.environment (production or staging)"),
+    (lambda e, c: e["fallback"].update(backend_release_commit="d" * 40), "previous_compatible_build",
+     "evidence.fallback.backend_release_commit is dddddddddddd, not the fallback"),
+    (lambda e, c: e["fallback"].pop("frontend_version_commit"), "previous_compatible_build",
+     "evidence.fallback.frontend_version_commit (the fallback's /version.json)"),
+    (lambda e, c: e.pop("migrations"), "migration_index_and_startup_effects",
+     "evidence.migrations (the versions these changes bring, or why none applies)"),
+    (lambda e, c: e.update(switch_lines_reviewed=[]), "changed_capability_switches_and_authorized_state",
+     "evidence.switch_lines_reviewed (backend/core/user.py: its changed switch lines read)"),
+    (lambda e, c: e["approval"].update(link="https://["), "exact_action_approval", "evidence.approval.link"),
 ], ids=["backend_other_commit", "www_other_commit", "www_other_branch", "no_frontend_deployment",
         "no_fallback_backend", "no_configuration_reference", "no_tests", "tests_not_links", "no_unresolved",
         "approval_names_no_commit", "approval_not_https", "compatibility_unknown", "compatibility_missing",
-        "no_fallback_test", "switch_state_maybe", "removed_switch_no_state"])
+        "no_fallback_test", "switch_state_maybe", "removed_switch_no_state",
+        "no_backend_artifact_hash", "frontend_hash_not_sha256", "staging_no_source_branch",
+        "production_capitalized_other_branch", "environment_unknown", "fallback_backend_other_commit",
+        "no_fallback_frontend_commit", "no_migration_versions", "switch_lines_not_read", "approval_link_unparseable"])
 def test_each_missing_or_wrong_binding_holds_on_its_own(repo, change, binding, missing):
-    evidence = _evidence(repo["candidate"])
+    evidence = _evidence(repo["candidate"], repo["fallback"])
     change(evidence, repo["candidate"])
     record = rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), evidence)
     assert record["verdict"] == rr.HOLD
@@ -234,7 +354,7 @@ def test_each_missing_or_wrong_binding_holds_on_its_own(repo, change, binding, m
 
 
 def test_a_staging_record_does_not_need_the_production_branch(repo):
-    evidence = _evidence(repo["candidate"])
+    evidence = _evidence(repo["candidate"], repo["fallback"])
     evidence["environment"] = "staging"
     evidence["frontend"]["ref"] = "main"
     record = rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), evidence)
@@ -242,14 +362,14 @@ def test_a_staging_record_does_not_need_the_production_branch(repo):
 
 
 def test_an_approval_may_name_the_candidate_by_its_twelve_character_prefix(repo):
-    evidence = _evidence(repo["candidate"])
+    evidence = _evidence(repo["candidate"], repo["fallback"])
     evidence["approval"]["action"] = f"Promote {repo['candidate'][:12]}"
     assert rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), evidence)["verdict"] == rr.COMPLETE
 
 
 def test_a_delta_with_no_startup_effects_needs_no_review_for_them(repo):
     later = _commit(repo["path"], {"backend/core/plain.py": "X = 2\n"}, "plain change")
-    evidence = _evidence(later)
+    evidence = _evidence(later, repo["candidate"])
     evidence.pop("review")
     record = rr.build_record(rr.git_facts(repo["git"], later, repo["candidate"]), evidence)
     held = _held(record)
@@ -265,7 +385,8 @@ def test_a_delta_with_no_startup_effects_needs_no_review_for_them(repo):
     ("https://api.example.invalid/api/health/live", "is not /api/health/ready"),
     ("https://api.example.invalid/api/health/ready", None),
     ("https://api.example.invalid/api/health/ready/", None),
-], ids=["missing", "http", "credentials", "query", "liveness", "exact", "trailing_slash"])
+    ("https://[", "is not a URL"),
+], ids=["missing", "http", "credentials", "query", "liveness", "exact", "trailing_slash", "unparseable"])
 def test_the_readiness_url_is_exact_and_credential_free(url, problem):
     assert rr.readiness_url_problem(url) == problem
 
@@ -273,33 +394,49 @@ def test_the_readiness_url_is_exact_and_credential_free(url, problem):
 # --- the evidence file ------------------------------------------------------------------------------------
 
 def test_an_unknown_evidence_key_is_refused(repo):
-    evidence = _evidence(repo["candidate"])
+    evidence = _evidence(repo["candidate"], repo["fallback"])
     evidence["backend"]["api_key"] = "x"
-    with pytest.raises(rr.RecordError, match="unknown keys api_key"):
+    allowed = r"evidence.backend: 1 unknown key\(s\); the keys allowed here are deploy_id, release_commit, artifact_sha256"
+    with pytest.raises(rr.RecordError, match=allowed):
         rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), evidence)
+
+
+def test_an_unknown_key_is_never_repeated_in_the_refusal(repo, tmp_path, capsys):
+    """A secret pasted as a key must not reach the terminal: the refusal counts unknown keys, never names them."""
+    out, ev = tmp_path / "record.json", tmp_path / "evidence.json"
+    evidence = _evidence(repo["candidate"], repo["fallback"])
+    evidence["sk_live_" + "k" * 24] = "x"
+    ev.write_text(json.dumps(evidence))
+    code = rr.main(["--candidate", repo["candidate"], "--fallback", repo["fallback"], "--evidence", str(ev),
+                    "--out", str(out)], git=repo["git"])
+    assert code == 1 and not out.exists()
+    err = capsys.readouterr().err
+    assert "1 unknown key(s)" in err and "kkkk" not in err and "sk_live" not in err
 
 
 @pytest.mark.parametrize("value", [
     "sk_live_" + "a" * 24, "rk_test_" + "b" * 24, "whsec_" + "c" * 20, "ghp_" + "d" * 36,
     "Bearer " + "e" * 30, "https://user:secret@db.example.invalid/x",
     "-----BEGIN PRIVATE KEY-----", "eyJ" + "a" * 20 + "." + "b" * 20 + "." + "c" * 20,
-], ids=["stripe_live", "stripe_restricted", "webhook", "github", "bearer", "url_credentials", "private_key", "jwt"])
+    "github_pat_" + "11ABCDEFG0" + "x" * 12 + "_" + "y" * 59,
+], ids=["stripe_live", "stripe_restricted", "webhook", "github", "bearer", "url_credentials", "private_key", "jwt",
+        "github_fine_grained"])
 def test_a_value_that_looks_like_a_secret_is_refused(repo, value):
-    evidence = _evidence(repo["candidate"])
+    evidence = _evidence(repo["candidate"], repo["fallback"])
     evidence["unresolved"] = [value]
     with pytest.raises(rr.RecordError, match="looks like a secret"):
         rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), evidence)
 
 
 def test_a_value_of_the_wrong_type_is_refused(repo):
-    evidence = _evidence(repo["candidate"])
+    evidence = _evidence(repo["candidate"], repo["fallback"])
     evidence["tests"] = "https://github.com/x"
     with pytest.raises(rr.RecordError, match="evidence.tests: expected list"):
         rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), evidence)
 
 
 def test_the_evidence_is_kept_as_given(repo):
-    evidence = _evidence(repo["candidate"])
+    evidence = _evidence(repo["candidate"], repo["fallback"])
     record = rr.build_record(rr.git_facts(repo["git"], repo["candidate"], repo["fallback"]), copy.deepcopy(evidence))
     assert record["evidence"] == evidence
 
@@ -308,7 +445,7 @@ def test_the_evidence_is_kept_as_given(repo):
 
 def test_the_command_writes_the_record_and_its_markdown_and_exits_by_verdict(repo, tmp_path, capsys):
     out, md, ev = tmp_path / "record.json", tmp_path / "record.md", tmp_path / "evidence.json"
-    ev.write_text(json.dumps(_evidence(repo["candidate"])))
+    ev.write_text(json.dumps(_evidence(repo["candidate"], repo["fallback"])))
     args = ["--candidate", repo["candidate"], "--fallback", repo["fallback"], "--out", str(out), "--markdown", str(md)]
     assert rr.main([*args, "--evidence", str(ev)], git=repo["git"]) == 0
     record = json.loads(out.read_text())
@@ -318,6 +455,9 @@ def test_the_command_writes_the_record_and_its_markdown_and_exits_by_verdict(rep
     assert "**Verdict: COMPLETE.** A complete record authorizes nothing" in text
     assert "| exact_action_approval | yes | — |" in text
     assert "- `DEMO_FEATURES`: added literal_token, new_thing; removed old_thing" in text
+    assert "Approval cited: https://github.com/EquineSync/EquineSync-V5/issues/1#issuecomment-1" in text
+    shown = text.split("## Evidence\n\n```json\n", 1)[1].split("\n```", 1)[0]
+    assert json.loads(shown) == _evidence(repo["candidate"], repo["fallback"])
 
     assert rr.main(args, git=repo["git"]) == 3          # no evidence: HOLD
     assert "HOLD: backend_artifact" in capsys.readouterr().err
@@ -327,7 +467,7 @@ def test_the_command_writes_the_record_and_its_markdown_and_exits_by_verdict(rep
 
 def test_the_command_refuses_secret_evidence_and_writes_nothing(repo, tmp_path, capsys):
     out, ev = tmp_path / "record.json", tmp_path / "evidence.json"
-    evidence = _evidence(repo["candidate"])
+    evidence = _evidence(repo["candidate"], repo["fallback"])
     evidence["service"] = "sk_live_" + "z" * 24
     ev.write_text(json.dumps(evidence))
     code = rr.main(["--candidate", repo["candidate"], "--fallback", repo["fallback"], "--evidence", str(ev),
@@ -353,6 +493,17 @@ def test_this_repository_s_switch_tokens_are_found_in_each_way_they_are_named():
     assert "dispatch_ledger" in tokens["COMMS_FEATURES"]              # comms_features.enabled("dispatch_ledger")
     assert "under_13_guardian_profiles" in tokens["IDENTITY_FEATURES"]   # tested against os.environ.get(...)
     assert "attachment_read_recheck" in tokens["COMMS_FEATURES"]      # a COMMS_FEATURES=... note
+
+
+def test_the_checklist_says_what_the_record_checks_and_no_more():
+    text = (ROOT / "docs/RELEASE_COMPATIBILITY_CHECKLIST.md").read_text()
+    para = text.split("**The per-release record (FF-44-R005).**", 1)[1].split("```bash", 1)[0]
+    assert "every changed line" not in para and "checks each item-1 binding" not in para
+    assert "a count of the changed lines that touch a switch, not the lines themselves" in para
+    assert "`switch_lines_reviewed`" in para
+    assert "each artifact's deploy id, served commit and sha256" in para
+    assert "the migration and index versions" in para
+    assert "matches a fixed list of shapes, so remove secrets before writing the evidence" in para
 
 
 def test_nothing_runs_the_record_on_a_deploy():

@@ -16,18 +16,23 @@ From git, for the candidate and the fallback commits:
 * each commit and tree id, how many commits and files lie between them, and whether the fallback is an
   ancestor of the candidate;
 * the sha256 of each dependency lock file at both commits (the dependency preimages);
-* every capability switch token declared in ``backend/`` (``ENV_VAR = "<FAMILY>_FEATURES"`` modules) that
-  the candidate adds or removes, which the evidence must give an authorized state;
+* every capability switch token the code names (in the five ways ``switch_tokens`` reads) that the
+  candidate adds or removes, and every existing token a changed line uses: the evidence must give each an
+  authorized state;
+* per file, a count of the changed lines that touch a switch: the evidence must name each such file as
+  read, because a switch named some other way is not found;
 * configuration names (never values) the code reads or ``render.yaml`` declares that the candidate adds
   or removes;
 * startup, index, migration and backfill effects: changed files of that kind and the ``create_index`` /
   ``drop_index`` lines added or removed, for the reviewer to read.
 
 From the evidence file (``--evidence``, JSON; the shape is ``EVIDENCE_KEYS`` below): the hosted backend
-deploy and frontend deployment ids and the commit each answered with, the service, environment and
-readiness URL, the fallback's own deploy ids and its compatibility results, the selected test runs, the
-unresolved outcomes, and the exact action approval. Unknown keys are refused, and so is any value that
-looks like a secret: the record holds identifiers and links only.
+deploy and frontend deployment ids, the commit and artifact hash each served, the source branch, the
+service, environment and readiness URL, the migration and index versions, the fallback's own deploy ids,
+the commit each served and its compatibility results, the selected test runs, the unresolved outcomes,
+and the exact action approval. Unknown keys are refused without repeating them, and so is any value in
+a known secret shape. That filter knows a fixed list of shapes, so the owner removes secrets before
+writing the evidence: the record holds identifiers and links only.
 
 Usage::
 
@@ -42,6 +47,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -60,9 +66,21 @@ STARTUP_FILES = ("backend/core/lifespan.py", "backend/core/background_jobs.py", 
 _STARTUP_SCRIPT = re.compile(r"^backend/scripts/[^/]*(migrat|backfill)[^/]*\.py$")
 _INDEX_LINE = re.compile(r"\b(create_index|create_indexes|drop_index|drop_indexes)\(")
 _TOKEN_CONST = re.compile(r'^([A-Z][A-Z0-9_]*)\s*=\s*"([a-z][a-z0-9_]*)"\s*(?:#.*)?$', re.M)
-_CONFIG_READ = re.compile(r'(?:os\.environ\.get|os\.getenv|environ\.get)\(\s*"([A-Z][A-Z0-9_]*)"|environ\[\s*"([A-Z][A-Z0-9_]*)"\s*\]')
+_CONFIG_READ = re.compile(r'''(?:os\.environ\.get|os\.getenv|environ\.get)\(\s*["']([A-Z][A-Z0-9_]*)["']'''
+                          r'''|environ\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]''')
 _RENDER_KEY = re.compile(r"^\s*-\s*key:\s*([A-Z][A-Z0-9_]*)\s*$", re.M)
+_ENABLED_CALL = re.compile(r'\b([a-z]+)_features\.enabled\(\s*"([a-z][a-z0-9_]*)"')
+_ENV_TEST = re.compile(r'"([a-z][a-z0-9_]*)"\s+(?:not\s+)?in\s+\(?\s*os\.environ\.get\(\s*"([A-Z][A-Z0-9_]*_FEATURES)"')
 _SHA = re.compile(r"^[0-9a-f]{40}$")
+_ARTIFACT_HASH = re.compile(r"^(?:sha256:)?[0-9a-f]{64}$")
+ENVIRONMENTS = ("production", "staging")
+
+# The variables git reads to find a repository, index or object store (``git rev-parse --local-env-vars``).
+# One a caller exports (a git hook does) wins over ``cwd``, so they are dropped before git runs.
+_GIT_LOCATION_VARS = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+                      "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+                      "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
+                      "GIT_SHALLOW_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE")
 
 # The checklist's item 5: each must have passed for the fallback before cutback.
 COMPATIBILITY = ("ui_api_shapes", "stored_fields_and_statuses", "indexes_migrations_backfills",
@@ -75,10 +93,17 @@ EVIDENCE_KEYS: Mapping[str, Any] = {
     "readiness_url": str,               # https://<host>/api/health/ready, no credentials or query
     "review": str,                      # link to the reviewed delta (the promotion PR)
     "configuration_reference": str,     # where the reviewed configuration is recorded; names, never values
-    "backend": {"deploy_id": str, "release_commit": str},           # release.commit from /api/health/ready
-    "frontend": {"deployment_id": str, "version_commit": str, "ref": str},   # from www's /version.json
-    "fallback": {"backend_deploy_id": str, "frontend_deployment_id": str, "test": str, "compatibility": dict},
+    # release.commit from /api/health/ready, and the sha256 of the image the deploy runs
+    "backend": {"deploy_id": str, "release_commit": str, "artifact_sha256": str},
+    # from www's /version.json, the source branch, and the sha256 of the deployed build
+    "frontend": {"deployment_id": str, "version_commit": str, "ref": str, "artifact_sha256": str},
+    # the version each migration or index change brings, or the reviewed reason none applies
+    "migrations": {"versions": list, "not_applicable": str},
+    # the previous compatible build: its deploy ids, the commit each served, its test and compatibility
+    "fallback": {"backend_deploy_id": str, "frontend_deployment_id": str, "backend_release_commit": str,
+                 "frontend_version_commit": str, "test": str, "compatibility": dict},
     "switches": dict,                   # {"<FAMILY>_FEATURES": {"<token>": "on" | "off"}}
+    "switch_lines_reviewed": list,      # each file in switch_lines whose changed switch lines were read
     "tests": list,                      # links to the selected test runs
     "unresolved": list,                 # outcomes still unknown; [] says there are none
     "approval": {"action": str, "link": str},   # the exact action approved, naming the candidate commit
@@ -89,6 +114,7 @@ _SECRET_SHAPES = (
     re.compile(r"\b(sk|rk|pk)_(live|test)_[A-Za-z0-9]{8,}"),
     re.compile(r"\bwhsec_[A-Za-z0-9]{8,}"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),      # a fine-grained GitHub token
     re.compile(r"\bxox[abp]-[A-Za-z0-9-]{10,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{12,}", re.I),
@@ -101,23 +127,50 @@ class RecordError(Exception):
     """The commits could not be read, or the evidence is malformed."""
 
 
-Git = Callable[[Sequence[str]], str]
+class GitError(RecordError):
+    """A git command exited non-zero; ``returncode`` says how."""
+
+    def __init__(self, message: str, returncode: int) -> None:
+        super().__init__(message)
+        self.returncode = returncode
+
+
+# git(args) returns stdout as UTF-8 text; git(args, raw=True) returns it as bytes. Non-zero raises GitError.
+Git = Callable[..., Any]
+
+
+def git_env(base: Mapping[str, str]) -> Dict[str, str]:
+    """``base`` without the variables that would point git at another repository."""
+    return {k: v for k, v in base.items()
+            if k not in _GIT_LOCATION_VARS and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
 
 
 def repo_git(root: Path = ROOT) -> Git:
-    def run(args: Sequence[str]) -> str:
-        done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+    def run(args: Sequence[str], raw: bool = False) -> Any:
+        done = subprocess.run(["git", *args], cwd=root, env=git_env(os.environ), capture_output=True)
         if done.returncode != 0:
-            raise RecordError(f"git {' '.join(args)}: {done.stderr.strip() or done.returncode}")
-        return done.stdout
+            err = done.stderr.decode("utf-8", "replace").strip()
+            raise GitError(f"git {' '.join(args)}: {err or done.returncode}", done.returncode)
+        return done.stdout if raw else done.stdout.decode("utf-8", "replace")
     return run
 
 
-def _try(git: Git, args: Sequence[str]) -> Optional[str]:
+def _try(git: Git, args: Sequence[str], **kw: Any) -> Any:
     try:
-        return git(args)
+        return git(args, **kw)
     except RecordError:
         return None
+
+
+def _git_grep(git: Git, args: Sequence[str]) -> str:
+    """``git grep``'s output, or "" when no line matched (its exit 1). Any other failure is raised:
+    a scan that failed is not a scan that found nothing."""
+    try:
+        return git(["grep", *args])
+    except GitError as exc:
+        if exc.returncode == 1:
+            return ""
+        raise
 
 
 # --- from git ---------------------------------------------------------------------------------------------
@@ -132,14 +185,14 @@ def commit_identity(git: Git, ref: str) -> Dict[str, str]:
 def dependency_preimages(git: Git, sha: str) -> Dict[str, Optional[str]]:
     out: Dict[str, Optional[str]] = {}
     for path in DEPENDENCY_FILES:
-        body = _try(git, ["show", f"{sha}:{path}"])
-        out[path] = hashlib.sha256(body.encode("utf-8")).hexdigest() if body is not None else None
+        body = _try(git, ["show", f"{sha}:{path}"], raw=True)    # the stored bytes, CRLF and all
+        out[path] = hashlib.sha256(body).hexdigest() if body is not None else None
     return out
 
 
 def _grep(git: Git, sha: str, pattern: str, *paths: str) -> List[Tuple[str, str]]:
     """(path, line) for each line at ``sha`` matching ``pattern`` (extended regex) in ``paths``."""
-    found = _try(git, ["grep", "-I", "-E", pattern, sha, "--", *paths]) or ""
+    found = _git_grep(git, ["-I", "-E", pattern, sha, "--", *paths])
     out = []
     for raw in found.splitlines():
         rest = raw[len(sha) + 1:] if raw.startswith(f"{sha}:") else raw
@@ -154,10 +207,11 @@ def switch_tokens(git: Git, sha: str) -> Dict[str, Set[str]]:
     The repo names a token in five ways, and each is read: a family module's constants
     (``backend/core/<family>_features.py``); a ``FEATURE`` / ``FEATURE_*`` / ``*_FEATURE`` constant in a module
     that declares its own ``*_FEATURES`` variable (Identity's convention); a literal passed to
-    ``<family>_features.enabled("...")``; a literal tested against ``os.environ.get("<FAMILY>_FEATURES")``; and
-    the ``<FAMILY>_FEATURES=<token>`` notes the code carries beside its switches. Tests are not read. A
-    token named some other way is not found, which is why the record also lists every changed line that
-    touches a switch (``switch_lines``) for the reviewer.
+    ``<family>_features.enabled("...")``; a literal tested against ``os.environ.get("<FAMILY>_FEATURES")``,
+    with or without a default; and the ``<FAMILY>_FEATURES=<token>`` notes the code carries beside its
+    switches. Tests are not read. A token named some other way is not found, which is why the record also
+    counts, per file, the changed lines that touch a switch (``switch_lines``), and the evidence must name
+    each such file as read.
     """
     families: Dict[str, Set[str]] = {}
     code = ("backend", "frontend/src", ":!backend/tests", ":!*.test.js", ":!*.test.jsx")
@@ -175,11 +229,10 @@ def switch_tokens(git: Git, sha: str) -> Dict[str, Set[str]]:
             if family_module or name == "FEATURE" or name.startswith("FEATURE_") or name.endswith("_FEATURE"):
                 tokens.add(value)
     for _, line in _grep(git, sha, r'[a-z]+_features\.enabled\(\s*"[a-z][a-z0-9_]*"', *code):
-        for family, token in re.findall(r'\b([a-z]+)_features\.enabled\(\s*"([a-z][a-z0-9_]*)"', line):
+        for family, token in _ENABLED_CALL.findall(line):
             families.setdefault(f"{family.upper()}_FEATURES", set()).add(token)
-    for _, line in _grep(git, sha, r'_FEATURES"\)', *code):
-        for token, family in re.findall(
-                r'"([a-z][a-z0-9_]*)"\s+(?:not\s+)?in\s+\(?\s*os\.environ\.get\(\s*"([A-Z][A-Z0-9_]*_FEATURES)"', line):
+    for _, line in _grep(git, sha, r'_FEATURES"\s*[,)]', *code):
+        for token, family in _ENV_TEST.findall(line):
             families.setdefault(family, set()).add(token)
     for _, line in _grep(git, sha, r'[A-Z][A-Z0-9_]*_FEATURES=[a-z]', *code):
         for family, token in re.findall(r'\b([A-Z][A-Z0-9_]*_FEATURES)=([a-z][a-z0-9_]*)', line):
@@ -202,7 +255,8 @@ def _changed_lines(diff: str) -> Iterable[Tuple[str, str]]:
 
 
 def switch_lines(diff: str) -> Dict[str, int]:
-    """Per file, the changed lines (added or removed) that touch a switch, for the reviewer to read."""
+    """Per file, a count of the changed lines (added or removed) that touch a switch. A count, not the
+    lines: the reviewer reads them in the diff, and the evidence names each file read."""
     counts: Dict[str, int] = {}
     for path, line in _changed_lines(diff):
         if re.search(r"_FEATURES\b|_features\.enabled\(", line):
@@ -210,10 +264,21 @@ def switch_lines(diff: str) -> Dict[str, int]:
     return {k: counts[k] for k in sorted(counts)}
 
 
+def switch_uses(diff: str) -> Dict[str, Set[str]]:
+    """The tokens a changed line uses, by family: a line that changes where a switch applies changes it."""
+    uses: Dict[str, Set[str]] = {}
+    for _, line in _changed_lines(diff):
+        for family, token in _ENABLED_CALL.findall(line):
+            uses.setdefault(f"{family.upper()}_FEATURES", set()).add(token)
+        for token, family in _ENV_TEST.findall(line):
+            uses.setdefault(family, set()).add(token)
+    return uses
+
+
 def config_names(git: Git, sha: str) -> Set[str]:
     """Configuration names the backend reads at ``sha`` and ``render.yaml`` declares. Names only."""
     names: Set[str] = set()
-    found = _try(git, ["grep", "-h", "-E", r'environ|getenv', sha, "--", "backend", ":!backend/tests"]) or ""
+    found = _git_grep(git, ["-h", "-E", r'environ|getenv', sha, "--", "backend", ":!backend/tests"])
     for a, b in _CONFIG_READ.findall(found):
         names.add(a or b)
     render = _try(git, ["show", f"{sha}:render.yaml"]) or ""
@@ -248,11 +313,18 @@ def git_facts(git: Git, candidate_ref: str, fallback_ref: str) -> Dict[str, Any]
     conf_before, conf_after = config_names(git, f), config_names(git, c)
     diff = git(["diff", "--unified=0", "--no-color", f, c, "--", "backend", "frontend/src",
                 ":!backend/tests", ":!*.test.js", ":!*.test.jsx"])
+    used = {}
+    for family, tokens in sorted(switch_uses(diff).items()):
+        change = switches.get(family, {"added": [], "removed": []})
+        existing = sorted(tokens - set(change["added"]) - set(change["removed"]))
+        if existing:
+            used[family] = existing
     return {
         "candidate": {**candidate, "dependencies": dependency_preimages(git, c)},
         "fallback": {**fallback, "dependencies": dependency_preimages(git, f), "is_ancestor": ancestor},
         "delta": {"commits": commits, "files_changed": len(changed)},
         "switch_changes": switches,
+        "switch_uses_changed": used,
         "switch_lines": switch_lines(diff),
         "configuration_changes": {"added": sorted(conf_after - conf_before), "removed": sorted(conf_before - conf_after)},
         "startup_effects": startup_effects(diff, changed),
@@ -267,7 +339,9 @@ def _check_shape(value: Any, shape: Any, where: str) -> None:
             raise RecordError(f"{where}: expected an object")
         unknown = sorted(set(value) - set(shape))
         if unknown:
-            raise RecordError(f"{where}: unknown keys {', '.join(unknown)}")
+            # The unknown keys are counted, never repeated: a secret pasted as a key must not be printed.
+            raise RecordError(f"{where}: {len(unknown)} unknown key(s); the keys allowed here are "
+                              f"{', '.join(shape)}")
         for key, sub in shape.items():
             if key in value and value[key] is not None:
                 _check_shape(value[key], sub, f"{where}.{key}")
@@ -303,6 +377,12 @@ def check_evidence(evidence: Any) -> Dict[str, Any]:
     for item in evidence.get("unresolved") or []:
         if not isinstance(item, str):
             raise RecordError("evidence.unresolved: each entry is a sentence")
+    for item in evidence.get("switch_lines_reviewed") or []:
+        if not isinstance(item, str):
+            raise RecordError("evidence.switch_lines_reviewed: each entry is a file path")
+    for item in (evidence.get("migrations") or {}).get("versions") or []:
+        if not isinstance(item, str):
+            raise RecordError("evidence.migrations.versions: each entry is a version")
     return evidence
 
 
@@ -310,16 +390,26 @@ def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _split(text: str) -> Any:
+    """``urlsplit``, or None for text it cannot parse (``https://[`` raises)."""
+    try:
+        return urlsplit(text)
+    except ValueError:
+        return None
+
+
 def _link(value: Any) -> bool:
-    parts = urlsplit(_text(value))
-    return parts.scheme == "https" and bool(parts.netloc) and "@" not in parts.netloc
+    parts = _split(_text(value))
+    return parts is not None and parts.scheme == "https" and bool(parts.netloc) and "@" not in parts.netloc
 
 
 def readiness_url_problem(url: str) -> Optional[str]:
     """Checklist item 2: the exact readiness URL, https, with no credentials, query or fragment."""
     if not url:
         return "missing"
-    parts = urlsplit(url)
+    parts = _split(url)
+    if parts is None:
+        return "is not a URL"
     if parts.scheme != "https" or not parts.hostname:
         return "not an https URL"
     if parts.username or parts.password or "@" in parts.netloc:
@@ -348,6 +438,14 @@ def bindings(facts: Mapping[str, Any], evidence: Mapping[str, Any]) -> List[Dict
                 if facts["candidate"]["dependencies"].get(p) is None]
     bind("reviewed_delta_and_dependency_preimages", missing)
 
+    environment = _text(evidence.get("environment")).lower()
+
+    def artifact_hash(where: str, value: Any, what: str) -> List[str]:
+        text = _text(value).lower()
+        if not text:
+            return [f"evidence.{where}.artifact_sha256 ({what})"]
+        return [] if _ARTIFACT_HASH.match(text) else [f"evidence.{where}.artifact_sha256 is not a sha256"]
+
     backend = evidence.get("backend") or {}
     missing = [] if _text(backend.get("deploy_id")) else ["evidence.backend.deploy_id"]
     answered = _text(backend.get("release_commit")).lower()
@@ -355,6 +453,7 @@ def bindings(facts: Mapping[str, Any], evidence: Mapping[str, Any]) -> List[Dict
         missing.append("evidence.backend.release_commit (release.commit from /api/health/ready)")
     elif answered != candidate:
         missing.append(f"backend answered {answered[:12]}, not the candidate {candidate[:12]}")
+    missing += artifact_hash("backend", backend.get("artifact_sha256"), "the deployed image's sha256")
     bind("backend_artifact", missing)
 
     frontend = evidence.get("frontend") or {}
@@ -364,37 +463,60 @@ def bindings(facts: Mapping[str, Any], evidence: Mapping[str, Any]) -> List[Dict
         missing.append("evidence.frontend.version_commit (commit from www's /version.json)")
     elif served != candidate:
         missing.append(f"www served {served[:12]}, not the candidate {candidate[:12]}")
-    if _text(evidence.get("environment")) == "production" and _text(frontend.get("ref")) != "release/production":
+    if not _text(frontend.get("ref")):
+        missing.append("evidence.frontend.ref (the source branch)")
+    elif environment == "production" and _text(frontend.get("ref")) != "release/production":
         missing.append("evidence.frontend.ref is not release/production")
+    missing += artifact_hash("frontend", frontend.get("artifact_sha256"), "the deployed build's sha256")
     bind("frontend_artifact", missing)
 
-    missing = [f"evidence.{k}" for k in ("service", "environment") if not _text(evidence.get(k))]
+    missing = [] if _text(evidence.get("service")) else ["evidence.service"]
+    if environment not in ENVIRONMENTS:
+        missing.append(f"evidence.environment ({' or '.join(ENVIRONMENTS)})")
     problem = readiness_url_problem(_text(evidence.get("readiness_url")))
     if problem:
         missing.append(f"evidence.readiness_url {problem}")
     bind("service_environment_and_readiness_url", missing)
 
     fallback = evidence.get("fallback") or {}
+    old = facts["fallback"]["commit"]
     missing = [f"evidence.fallback.{k}" for k in ("backend_deploy_id", "frontend_deployment_id")
                if not _text(fallback.get(k))]
+    for key, source in (("backend_release_commit", "release.commit"), ("frontend_version_commit", "/version.json")):
+        given = _text(fallback.get(key)).lower()
+        if not given:
+            missing.append(f"evidence.fallback.{key} (the fallback's {source})")
+        elif given != old:
+            missing.append(f"evidence.fallback.{key} is {given[:12]}, not the fallback {old[:12]}")
     bind("previous_compatible_build", missing)
 
     startup = facts["startup_effects"]
     has_effects = bool(startup["files"] or startup["index_lines"])
-    bind("migration_index_and_startup_effects",
-         [] if not has_effects or _link(evidence.get("review"))
-         else ["evidence.review (the startup and index changes listed need a reviewed delta)"])
+    missing = []
+    if has_effects:
+        if not _link(evidence.get("review")):
+            missing.append("evidence.review (the startup and index changes listed need a reviewed delta)")
+        migrations = evidence.get("migrations") or {}
+        versions = [v for v in migrations.get("versions") or [] if _text(v)]
+        if not versions and not _text(migrations.get("not_applicable")):
+            missing.append("evidence.migrations (the versions these changes bring, or why none applies)")
+    bind("migration_index_and_startup_effects", missing)
 
     bind("configuration_reference",
          [] if _text(evidence.get("configuration_reference")) else ["evidence.configuration_reference"])
 
     states = evidence.get("switches") or {}
+    wanted = [(family, token) for family, change in facts["switch_changes"].items()
+              for token in change["added"] + change["removed"]]
+    wanted += [(family, token) for family, tokens in facts["switch_uses_changed"].items() for token in tokens]
     missing = []
-    for family, change in facts["switch_changes"].items():
-        for token in change["added"] + change["removed"]:
-            state = (states.get(family) or {}).get(token) if isinstance(states.get(family), dict) else None
-            if state not in SWITCH_STATES:
-                missing.append(f"evidence.switches.{family}.{token} (on or off)")
+    for family, token in wanted:
+        state = (states.get(family) or {}).get(token) if isinstance(states.get(family), dict) else None
+        if state not in SWITCH_STATES:
+            missing.append(f"evidence.switches.{family}.{token} (on or off)")
+    read = {_text(p) for p in evidence.get("switch_lines_reviewed") or []}
+    missing += [f"evidence.switch_lines_reviewed ({path}: its changed switch lines read)"
+                for path in facts["switch_lines"] if path not in read]
     bind("changed_capability_switches_and_authorized_state", missing)
 
     tests = [t for t in evidence.get("tests") or [] if _link(t)]
@@ -439,10 +561,13 @@ def build_record(facts: Mapping[str, Any], evidence: Optional[Mapping[str, Any]]
 
 def render_markdown(record: Mapping[str, Any]) -> str:
     c, f = record["candidate"], record["fallback"]
+    approval = (record.get("evidence") or {}).get("approval") or {}
     lines = [
         f"# Release record: {c['commit'][:12]} (fallback {f['commit'][:12]})",
         "",
         f"**Verdict: {record['verdict']}.** A complete record authorizes nothing; the approval it cites does.",
+        "",
+        f"Approval cited: {_text(approval.get('link')) or 'none given'}",
         "",
         "| | Candidate | Fallback |",
         "| --- | --- | --- |",
@@ -464,7 +589,9 @@ def render_markdown(record: Mapping[str, Any]) -> str:
             lines.append(f"- `{family}`: added {', '.join(change['added']) or 'none'}; "
                          f"removed {', '.join(change['removed']) or 'none'}")
     else:
-        lines.append("- None found. Read the lines below: a token named another way is not found.")
+        lines.append("- None found. Read the files below in the diff: a token named another way is not found.")
+    for family, tokens in record["switch_uses_changed"].items():
+        lines.append(f"- `{family}`: changed lines use {', '.join(tokens)}")
     for path, n in record["switch_lines"].items():
         lines.append(f"- `{path}`: {n} changed lines touch a switch")
     conf = record["configuration_changes"]
@@ -475,6 +602,9 @@ def render_markdown(record: Mapping[str, Any]) -> str:
     lines.append(f"- Files: {', '.join(startup['files']) or 'none'}")
     for path, n in startup["index_lines"].items():
         lines.append(f"- `{path}`: {n['added']} index lines added, {n['removed']} removed")
+    # The evidence as given (already refused if any value had a secret's shape), so this file is the record.
+    lines += ["", "## Evidence", "", "```json",
+              json.dumps(record.get("evidence") or {}, indent=2, sort_keys=True), "```"]
     return "\n".join(lines) + "\n"
 
 
