@@ -36,7 +36,8 @@ def test_the_preview_has_its_four_parts_in_order_and_the_page_can_read_it(client
                                               "full_name": "Pat Preview", "role": "horse_owner",
                                               "tier": "individual_owner", **signup_fields("horse_owner")})
     headers = {"Authorization": f"Bearer {r.json()['token']}"}
-    assert client.get("/api/account/deletion-preview", headers=headers).json() == {"sections": DELETION_PREVIEW}
+    # The route serves the constant with the lines of the deletion steps whose features are on (FF-43-R005 (e)).
+    assert client.get("/api/account/deletion-preview", headers=headers).json() == {"sections": al.deletion_preview()}
 
 
 # The records the line about a barn's own records names, with the field that routes/backlog.py puts the name in.
