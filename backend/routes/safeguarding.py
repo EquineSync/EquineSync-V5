@@ -131,8 +131,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         clean["owner_period"] = [period.get("transfer_id"), period.get("at")]
         ownership = {field: horse.get(field) for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS, "ownership_transfer_last_id",
                                                            "ownership_transfer_last_at", "barn_id")}
+        # The lead's 8061578772 on #1588: the save was built from the record this route read (an item it leaves out is
+        # copied from that read), so the write holds that record exactly as stored: another save in between is refused
+        # with the 409 below, never written over. end_by_recorded_changes ends a legacy record only in what it returns,
+        # so the stored one is the read's own. None matches a record absent or null: nothing stored.
         saved = await care_editor_commands.update_one(
-            db, "horses", {"id": horse["id"], **ownership},
+            db, "horses", {"id": horse["id"], **ownership, "emergency_vet_authorization": horse.get("emergency_vet_authorization")},
             {"$set": {"emergency_vet_authorization": clean, "updated_at": clean["updated_at"]}})
         if not saved.matched_count:
             raise HTTPException(409, "This horse's record changed. Reload and try again.")
