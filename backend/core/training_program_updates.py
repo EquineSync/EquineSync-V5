@@ -26,7 +26,12 @@ Behind ``TRAINING_FEATURES=programs``. Built on completed program work (core/tra
   the same horse that the session's trainer may use (their own plans, or any
   plan for management). Links keep who linked them and when, and every change
   is kept in a history. A rider's practice self-reports (FF-16) live apart and
-  are never linked in. Links to practice assignments are not built yet.
+  are never linked in. A completion may also link to current practice items
+  (FF-16 checklists) on lists that the session's trainer keeps, so everyone
+  who reads the work record may already read them; those links are for
+  staff only. An owner update shows, beside its text, the linked goals of
+  current plans for the horse (goals the owner's training page already
+  shows), fixed when it is previewed and published.
 """
 from __future__ import annotations
 
@@ -202,9 +207,9 @@ async def update_options(db, user, horse_id: str, day: str | None, cursor: str |
     return page
 
 
-async def preview(db, user, work_id: str) -> Dict[str, Any]:
+async def preview(db, user, work_id: str, *, goals_shown: bool = False) -> Dict[str, Any]:
     row = await _completed(db, user, work_id)
-    shown, _, _ = await _prepare_preview(db, user, row)
+    shown, _, _ = await _prepare_preview(db, user, row, goals_shown)
     return shown
 
 
@@ -222,7 +227,9 @@ async def _current_publication(db, row):
         await cursor.close()
 
 
-async def _prepare_preview(db, user, row):
+async def _prepare_preview(db, user, row, goals_shown: bool = False):
+    """``goals_shown``: the app shows the goal line (R009). An older app never shows it, so what it previews and
+    publishes carries no goals, as before."""
     from core import minor_sender_policy
     te = _te()
     brief = (row.get("completion") or {}).get("brief_update") or {}
@@ -245,11 +252,14 @@ async def _prepare_preview(db, user, row):
         raise te._changed("no_audience", "This update has no eligible in-app readers.")
     enrollment = await _tp()._enrollment(db, user, row["enrollment_id"])
     notice = _notice_mode()
+    goals = await owner_goals(db, row) if goals_shown else []
     content = {"work_id": row["id"], "barn_id": row["barn_id"], "text": brief["text"], "date": row["date"],
                "audience": [a["user_id"] for a in audience], "in_app_audience": family, "guardian_ids_by_ward": guardians,
                "decided_at": brief.get("decided_at"), "replaces": (current or {}).get("id")}
     if notice != NOTICE_NONE:  # part of what was shown: a switch change between preview and publish asks for a new preview
         content["notice"] = notice
+    if goals:  # shown beside the text, so a link or sharing change between preview and publish asks for a new preview
+        content["goals"] = goals
     note = ("Publishing shares this text with the eligible family audience in EquineSync. "
             "Eligible notice recipients are told by email as they chose (each update, a daily digest, or none); "
             "the email names the horse, never the text. Internal notes are never included."
@@ -259,7 +269,8 @@ async def _prepare_preview(db, user, row):
     shown = {"work_id": row["id"], "text": brief["text"], "brief_decided_at": brief.get("decided_at"),
              "date": row["date"], "audience": audience,
              "in_app_audience": family, "preview_version": te._digest(content), "replaces_update_id": (current or {}).get("id"),
-             "cadence": enrollment["terms"]["update_cadence"], "will_send_notice": notice == NOTICE_PER_CHOICE, "note": note}
+             "cadence": enrollment["terms"]["update_cadence"], "will_send_notice": notice == NOTICE_PER_CHOICE, "note": note,
+             "goals": goals}
     if notice != NOTICE_NONE:
         shown["notice"] = notice
     return shown, sender_ok, current
@@ -275,9 +286,10 @@ async def publish(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any
     await _completed(db, user, work_id)  # check authority before provisioning the collection
     update_id = _te()._new("tou")
     preview_version = body.get("preview_version")
+    goals_shown = body.get("goals_shown") is True  # R009: only an app that showed the goal line publishes it
 
     async def apply(session):
-        return await _publish_revision(Store(db, session), user, work_id, request_id, preview_version, update_id)
+        return await _publish_revision(Store(db, session), user, work_id, request_id, preview_version, update_id, goals_shown)
 
     try:
         await db[UPDATES].create_index([("barn_id", 1), ("request_id", 1)], unique=True, name="training_owner_updates_once")
@@ -296,7 +308,7 @@ async def publish(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any
             "The owner update publication could not be confirmed. Retry the same preview with the same request ID.")}) from None
 
 
-async def _publish_revision(db, user, work_id, request_id, preview_version, update_id):
+async def _publish_revision(db, user, work_id, request_id, preview_version, update_id, goals_shown=False):
     te = _te()
     row = await _completed(db, user, work_id)
     prior = await db[UPDATES].find_one({"barn_id": row["barn_id"], "request_id": request_id}, {"_id": 0})
@@ -307,7 +319,7 @@ async def _publish_revision(db, user, work_id, request_id, preview_version, upda
         if prior.get("superseded_by") is None and not await _replaced_ids(db, row["barn_id"], [prior]):
             await _mark_published(db, row["barn_id"], work_id, prior, version=row["version"], predecessor_id=predecessor_id)
         return update_view(prior, staff=True)  # an exact replay
-    shown, sender_ok, predecessor = await _prepare_preview(db, user, row)
+    shown, sender_ok, predecessor = await _prepare_preview(db, user, row, goals_shown)
     if preview_version != shown["preview_version"]:
         raise te._changed("preview_changed", "The update or its audience changed since the preview. Preview it again.", shown)
     replaced = shown.get("replaces_update_id")
@@ -318,7 +330,7 @@ async def _publish_revision(db, user, work_id, request_id, preview_version, upda
            "replaces_update_id": replaced, "superseded_by": None, "brief_decided_at": brief.get("decided_at"),
            "audience_user_ids": [a["user_id"] for a in shown["audience"]], "preview_version": shown["preview_version"],
            "direct_reader_ids": [owner["user_id"] for owner in shown["in_app_audience"]["owners"]],
-           "cadence": shown["cadence"], "published_at": te._now(), "published_by_user_id": user.get("id"),
+           "cadence": shown["cadence"], "goals": shown["goals"], "published_at": te._now(), "published_by_user_id": user.get("id"),
            "delivery": {"state": "published", "visible_in_app": True, "notice": shown.get("notice", NOTICE_NONE)},
            "request_id": request_id}
     from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
@@ -372,6 +384,8 @@ def update_view(doc: Dict[str, Any], *, staff: bool, changed_since: bool = False
                                  "Readable in EquineSync. Owners are told by email as each chose; this does not record that anyone "
                                  "read it." if notice == NOTICE_PER_CHOICE else None)}
     view["cadence_note"] = "The trainer's written-update commitment; not a promise of delivery."
+    # R009: the linked goals of current plans for the horse, as previewed and published (none on an older update)
+    view["goals"] = [g for g in doc.get("goals") or [] if isinstance(g, str)]
     view["changed_since_shared"] = changed_since
     view["corrected"] = (doc.get("revision") or 1) > 1
     if staff:
@@ -501,12 +515,17 @@ async def _history_view(db, horse, rows, *, staff, direct_owner=None, wards=()):
 # ---------------------------------------------------------------- goal links (R009)
 
 async def link_goals(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    """Link a completed session to training-plan goals for the same horse; links keep who and when."""
+    """Link a completed session to training-plan goals for the same horse, and to practice items its trainer keeps;
+    links keep who and when. A request without ``practice_item_ids`` (an older app) leaves practice links as they are."""
     from core.tenancy import barn_filter
     te, work = _te(), _work()
     goal_ids = body.get("goal_ids")
     if not isinstance(goal_ids, list) or len(goal_ids) > 20 or any(not isinstance(g, str) or not g or len(g) > 100 for g in goal_ids):
         raise HTTPException(422, "goal_ids must list up to 20 training-plan ids.")
+    item_ids = body.get("practice_item_ids") if "practice_item_ids" in body else None
+    if item_ids is not None and (not isinstance(item_ids, list) or len(item_ids) > 20 or
+                                 any(not isinstance(i, str) or not i or len(i) > 100 for i in item_ids)):
+        raise HTTPException(422, "practice_item_ids must list up to 20 practice items.")
 
     async def change(row):
         if row["state"] != work.COMPLETED:
@@ -525,9 +544,95 @@ async def link_goals(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, 
         kept = {l["goal_id"]: l for l in row.get("goal_links") or [] if l["goal_id"] in wanted}
         links = [kept.get(g) or {"goal_id": g, "goal": (found[g].get("data") or {}).get("goal"), "linked_by_user_id": user.get("id"),
                                  "linked_at": te._now()} for g in wanted]
-        if [l["goal_id"] for l in links] == [l["goal_id"] for l in row.get("goal_links") or []]:
-            raise te._changed("no_change", "Those goals are already linked.")
-        entry = {"goal_ids": wanted, "previous": [l["goal_id"] for l in row.get("goal_links") or []],
-                 "by_user_id": user.get("id"), "at": te._now()}
-        return {"$set": {"goal_links": links}, "$push": {"goal_link_history": entry}}
+        before = [l["goal_id"] for l in row.get("goal_links") or []]
+        update: Dict[str, Any] = {"$set": {}, "$push": {}}
+        if [l["goal_id"] for l in links] != before:
+            update["$set"]["goal_links"] = links
+            update["$push"]["goal_link_history"] = {"goal_ids": wanted, "previous": before, "by_user_id": user.get("id"), "at": te._now()}
+        if item_ids is not None:
+            await _link_practice(db, user, row, sorted(set(item_ids)), update)
+        if not update["$set"]:
+            raise te._changed("no_change", "Those goals are already linked." if item_ids is None else
+                              "Those goals and practice items are already linked.")
+        return update
     return await work._step(db, user, work_id, body, "link_goals", change)
+
+
+# ---------------------------------------------------------------- practice links (R009)
+
+PRACTICE_OPTION_LIMIT = 200
+
+
+def _practice_on() -> bool:
+    from core import training_features
+    return training_features.enabled(training_features.PRACTICE)
+
+
+def practice_links_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A work record's practice links, and who changed them when (as its goal links show theirs), while practice lists
+    are on (FF-16 reads need that switch); otherwise none shown."""
+    if not _practice_on():
+        return {}
+    return {"practice_links": row.get("practice_links") or [], "practice_link_history": row.get("practice_link_history") or []}
+
+
+async def _linkable(db, row, item_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """The named items that are current and on a practice list the session's trainer keeps
+    (core.practice_assignments.keeps_list), so the trainer and barn management may both already read them."""
+    from core import practice_assignments as pa
+    if not item_ids or not _practice_on():
+        return {}
+    items = await db[pa.ITEMS].find({"barn_id": row["barn_id"], "id": {"$in": item_ids}, "status": "active"},
+                                    {"_id": 0, "id": 1, "rider_id": 1, "text": 1, "text_version": 1}).to_list(len(item_ids))
+    rider_ids = sorted({i["rider_id"] for i in items})
+    riders = await db.riders.find({"barn_id": row["barn_id"], "id": {"$in": rider_ids}}, {"_id": 0}).to_list(len(rider_ids) or 1)
+    kept = {r["id"] for r in riders if await pa.keeps_list(db, row["barn_id"], row["trainer_user_id"], r)}
+    return {i["id"]: i for i in items if i["rider_id"] in kept}
+
+
+async def _link_practice(db, user, row, wanted: List[str], update: Dict[str, Any]) -> None:
+    te = _te()
+    found = await _linkable(db, row, wanted)
+    if any(i not in found for i in wanted):
+        raise HTTPException(422, "Every practice item must be a current item on a practice list this session's trainer keeps.")
+    before = [l["item_id"] for l in row.get("practice_links") or []]
+    if wanted == before:
+        return
+    kept = {l["item_id"]: l for l in row.get("practice_links") or [] if l["item_id"] in wanted}
+    update["$set"]["practice_links"] = [kept.get(i) or {
+        "item_id": i, "rider_id": found[i]["rider_id"], "text": found[i].get("text"), "text_version": found[i].get("text_version"),
+        "linked_by_user_id": user.get("id"), "linked_at": te._now()} for i in wanted]
+    update["$push"]["practice_link_history"] = {"item_ids": wanted, "previous": before, "by_user_id": user.get("id"), "at": te._now()}
+
+
+async def practice_options(db, user, work_id: str) -> Dict[str, Any]:
+    """Current items on the practice lists this session's trainer keeps, for linking; none while practice lists are off."""
+    from core import practice_assignments as pa
+    row = await _work()._work(db, user, work_id)
+    _tp()._require_program_actor(user, {"trainer_user_id": row["trainer_user_id"]})
+    if not _practice_on():
+        return {"available": False, "items": [], "more": False}
+    rider_ids = await pa.kept_rider_ids(db, row["barn_id"], row["trainer_user_id"])
+    riders = {r["id"]: r for r in await db.riders.find({"barn_id": row["barn_id"], "id": {"$in": rider_ids}},
+                                                       {"_id": 0, "id": 1, "full_name": 1}).to_list(len(rider_ids) or 1)}
+    items = await db[pa.ITEMS].find({"barn_id": row["barn_id"], "rider_id": {"$in": sorted(riders)}, "status": "active"},
+                                    {"_id": 0, "id": 1, "rider_id": 1, "text": 1, "text_version": 1}
+                                    ).sort([("rider_id", 1), ("order", 1), ("id", 1)]).to_list(PRACTICE_OPTION_LIMIT + 1)
+    return {"available": True, "more": len(items) > PRACTICE_OPTION_LIMIT,
+            "items": [{**i, "rider_name": riders[i["rider_id"]].get("full_name")} for i in items[:PRACTICE_OPTION_LIMIT]]}
+
+
+# ---------------------------------------------------------------- the owner's goal line (R009)
+
+async def owner_goals(db, row: Dict[str, Any]) -> List[str]:
+    """The session's linked goals that are current plans for this horse, each by its current goal. An owner already reads
+    these on their training page (routes/backlog.py /owner-portal/training-performance lists every current plan for the
+    owner's horse, by owner_plan_summary), so the line adds nothing an owner could not see."""
+    ids = [l["goal_id"] for l in row.get("goal_links") or [] if isinstance(l.get("goal_id"), str)]
+    if not ids:
+        return []
+    plans = await db.training_plans.find({"barn_id": row["barn_id"], "id": {"$in": ids}, "archived_at": {"$exists": False}},
+                                         {"_id": 0, "id": 1, "data": 1, "horse_id": 1}).to_list(len(ids))
+    by_id = {p["id"]: p for p in plans if ((p.get("data") or {}).get("horse_id") or p.get("horse_id")) == row["horse_id"]}
+    goals = [" ".join(str((by_id[i].get("data") or {}).get("goal") or "").split())[:300] for i in ids if i in by_id]
+    return [g for g in goals if g]

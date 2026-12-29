@@ -15,7 +15,8 @@ function weekDate(monday, offset) {
 }
 
 const words = value => String(value || "").replace(/_/g, " ");
-const savedText = { exception: "Exception recorded.", correction: "Correction saved.", goals: "Goal links saved." };
+const savedText = { exception: "Exception recorded.", correction: "Correction saved.", goals: "Goal links saved.",
+  practice: "Practice links saved." };
 // FF-13-R002 C3: who planned a day off, by the side the server names.
 const DAY_OFF_SIDES = { owner: "the horse's owner", trainer: "the program trainer", barn: "barn management" };
 

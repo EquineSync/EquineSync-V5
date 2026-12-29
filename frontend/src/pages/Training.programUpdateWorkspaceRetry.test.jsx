@@ -77,7 +77,7 @@ async function approve() {
   fireEvent.click(button("Preview owner update"));
   fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
   const [approval] = api.post.mock.calls;
-  expect(approval).toEqual([path, { request_id: expect.any(String), preview_version: preview.preview_version },
+  expect(approval).toEqual([path, { request_id: expect.any(String), preview_version: preview.preview_version, goals_shown: true },
     expect.objectContaining({ _expectedUser: "coach", _expectedBarn: "barn" })]);
   return { view, approval, datedRead, queue, lose: () => act(async () => lost.reject({ response: { status: 503 } })),
     holdRead() { nextRead = deferred(); return nextRead; } };
