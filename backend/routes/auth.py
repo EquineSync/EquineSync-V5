@@ -734,9 +734,16 @@ def build_router(db) -> APIRouter:
         """FD-2026-09-09-30: the public sign-up profile types, in the founder's
         order, with the role each creates and the fields it needs."""
         from core import signup_birthdate
-        return {"decision": profile_types.DECISION, "profile_types": profile_types.catalog(),
-                "birthdate_required": signup_birthdate.enabled(),
-                "facility_contact_fields": [{"name": n, "label": lb} for n, lb in profile_types.FACILITY_CONTACT_FIELDS]}
+        from core import signup_requirements as signup_rules
+        catalog = {"decision": profile_types.DECISION, "profile_types": profile_types.catalog(),
+                   "birthdate_required": signup_birthdate.enabled(),
+                   "facility_contact_fields": [{"name": n, "label": lb}
+                                               for n, lb in profile_types.FACILITY_CONTACT_FIELDS]}
+        # FF-02-R009 (IDENTITY_FEATURES=account_terms): the pair sign-up checks, so a page that shows an older version
+        # says so before anything is sent. The sign-up itself still checks it (signup_rules.versions_refusal).
+        if signup_rules.account_terms_enabled():
+            catalog.update(terms_version=signup_rules.TERMS_VERSION, privacy_version=signup_rules.PRIVACY_VERSION)
+        return catalog
 
     @router.post("/auth/signup", dependencies=[Depends(auth_rate_limiter)])
     async def marketplace_signup(request: Request, body: MarketplaceSignupBody):
