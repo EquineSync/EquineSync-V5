@@ -1219,16 +1219,21 @@ class TaskEngine:
             dose_corrections.require_corrector(user, recorded_by=canonical.get("completed_by_user_id"),
                                                recorded_at=canonical.get("server_received_at"))
             reason = dose_corrections.require_reason(reason)
-        voided = await self.db.task_completions.update_one(
-            {"id": canonical["id"], "tenant_id": tenant_id, "barn_id": barn_id, "voided": {"$ne": True}},
-            {"$set": {
-                "voided": True,
-                "voided_by_user_id": user["id"],
-                "voided_reason": reason or "voided",
-                **({"voided_at": iso(now_utc())} if dose else {}),
-                **({"client_void_id": void_id} if void_id else {}),   # G-102: what a resend of this void finds
-            }, "$unset": {care_task_outcomes.CLAIM_FIELD: ""}},  # a void releases the task's closing claim
-        )
+        void_scope = {"id": canonical["id"], "tenant_id": tenant_id, "barn_id": barn_id, "voided": {"$ne": True}}
+        void_update = {"$set": {
+            "voided": True,
+            "voided_by_user_id": user["id"],
+            "voided_reason": reason or "voided",
+            **({"voided_at": iso(now_utc())} if dose else {}),
+            **({"client_void_id": void_id} if void_id else {}),   # G-102: what a resend of this void finds
+        }, "$unset": {care_task_outcomes.CLAIM_FIELD: ""}}  # a void releases the task's closing claim
+        if dose and dose_corrections.records_on():
+            # FF-43-R004 dose C: with audit_context and correction_record_dose on, the void and its correction record
+            # are written in one transaction, all or none.
+            voided = await self._void_dose_with_record(
+                void_scope, void_update, dose_corrections.void_record_plan(user, canonical, reason))
+        else:
+            voided = await self.db.task_completions.update_one(void_scope, void_update)
         if dose and not voided.matched_count:   # someone voided it between this read and this write
             raise HTTPException(409, {"code": "care_dose_record_changed",
                                       "message": "This dose record just changed. Reload it and try again."})
@@ -1241,6 +1246,39 @@ class TaskEngine:
             raise HTTPException(404, "No active completion to void")
         await self._settle_after_void(task_id, canonical["id"], reason, user, tenant_id, barn_id)
         return {"ok": True, "voided_completion_id": canonical["id"]}
+
+    async def _void_dose_with_record(self, scope: dict, update: dict, record: dict):
+        """FF-43-R004 dose C: a dose's void and its correction record, in one transaction. Answers as update_one does,
+        so the caller reads ``matched_count`` as before: a void another one beat writes neither (matched 0, the 409 the
+        caller gives). A store error is answered 503 with the dose correction's words: "wasn't saved", or "may have
+        been saved" when the commit's answer was lost."""
+        from pymongo.errors import PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+
+        from core import corrections as records
+        from core import dose_corrections
+        result = {}
+
+        class _Beaten(Exception):
+            """Another void landed first: nothing is written, and the transaction ends."""
+
+        async def execute(session):
+            voided = await self.db.task_completions.update_one(scope, update, session=session)
+            if not voided.matched_count:
+                raise _Beaten()
+            await records.write(self.db, record, session=session)
+            result["voided"] = voided
+
+        try:
+            async with await self.db.client.start_session() as session:
+                await session.with_transaction(execute, read_concern=ReadConcern("snapshot"),
+                                               write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except _Beaten:
+            return type("NotVoided", (), {"matched_count": 0})()
+        except PyMongoError as error:
+            raise dose_corrections.unsaved_answer(error) from None
+        return result["voided"]
 
     async def _settle_after_void(self, task_id: str, withdrawn_id: str, reason: str, user: dict, tenant_id: str,
                                  barn_id: str, *, resend: bool = False) -> None:
