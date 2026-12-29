@@ -72,6 +72,10 @@ AGREEMENT_AMENDMENTS = "agreement_amendments"
 # Phone notifications PR 1 (#1701, the lead's answers 8021908937): safety, welfare and emergency notices, and same-day
 # changes the reader keeps on, reach their phone as a generic push. See core/phone_notifications.py.
 PHONE_NOTIFICATIONS = "phone_notifications"
+# FF-29-R011 PR 1 (#1701, the lead's answers 8128195844): an email the email service delivered or bounced, by its own
+# signed event, kept apart from the service accepting it. Only with ``dispatch_ledger`` too. See
+# core/notification_email_evidence.py.
+EMAIL_DELIVERY_EVIDENCE = "email_delivery_evidence"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

@@ -17,7 +17,12 @@ management those outcomes for its own barn's recent task events (lead, 9 Dec 202
 - Counts only: no recipient is named, and no address or message text is returned. An event's words are the generic
   ones (``task_event_scope.generic_title``: its category and its horses), never the task's own title or payload.
 - "accepted" is the email service taking the email (notifications._email_outcome reads the mailer's answer). Nothing
-  records that an email reached an inbox, so nothing here says delivered.
+  records that an email reached an inbox, so nothing here says delivered, except (FF-29-R011,
+  ``email_delivery_evidence`` with ``dispatch_ledger``): an accepted email is also counted under ``evidence`` by what
+  the email service's own signed event later said of it (core/notification_email_evidence): ``delivered``,
+  ``bounced``, ``conflicting`` (both), or ``none``. Its ``states`` stay as they were, so an accepted email with no
+  evidence still reads accepted, a bounce stays a bounce whatever the event's in-app notice shows, and the in-app
+  lines (created, read, held) never say anything about email.
 - Phone notifications PR 1 (core/phone_notifications): an event whose notices were pushed also has ``push``, its push
   states counted the same way (and a not-sent push's reason). An event with none has no ``push`` field. "accepted" is
   the phone notification service taking it, never delivered or read.
@@ -127,8 +132,13 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
                                          for event_id in ids}
     # Per email state, and why: a held row's reason (core/minor_communication HELD_*), a not-sent row's closed_reason
     # (notifications: "dispatch_failed" when the tries stopped while it waited, "no_longer_a_recipient").
-    email: Dict[str, Dict[str, Dict[str, int]]] = {event_id: {"states": {}, "held": {}, "not_sent": {}}
-                                                   for event_id in ids}
+    from core import notification_email_evidence as evidence   # call time: harnesses stub core modules
+    evidenced = evidence.enabled()
+    email: Dict[str, Dict[str, Dict[str, int]]] = {
+        event_id: {"states": {}, "held": {}, "not_sent": {},
+                   **({"evidence": {evidence.DELIVERED: 0, evidence.BOUNCED: 0, evidence.CONFLICTING: 0, "none": 0}}
+                      if evidenced else {})}
+        for event_id in ids}
     # Per push state, and a not-sent push's reason; only for the events that have one.
     push: Dict[str, Dict[str, Dict[str, int]]] = {}
     if ids:
@@ -145,7 +155,8 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
                 counts["guardian_copies"] += 1
         for row in await db[delivery_collection].find({"event_id": {"$in": ids},
                                                        "channel": {"$in": [EMAIL, INBOX, PUSH]}},
-                                                      DELIVERY_FIELDS).to_list(None):
+                                                      {**DELIVERY_FIELDS, **({evidence.FIELD[k]: 1 for k in evidence.FIELD}
+                                                                             if evidenced else {})}).to_list(None):
             if row.get("channel") == PUSH:
                 if row.get("event_id") in email:
                     counts = push.setdefault(row["event_id"], {"states": {}, "not_sent": {}})
@@ -168,6 +179,9 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
                 # outcome_unknown without sending it (notifications._ledgered_email), so its outcome is not known.
                 state = UNKNOWN
             outcome["states"][state] = outcome["states"].get(state, 0) + 1
+            if evidenced and state == "accepted":
+                said = evidence.evidence_of(row) or "none"
+                outcome["evidence"][said] += 1
             why = {HELD: ("held", "reason"), NOT_SENT: ("not_sent", "closed_reason")}.get(state)
             if why:
                 reason = row.get(why[1]) or "unrecorded"

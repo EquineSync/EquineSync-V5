@@ -610,7 +610,8 @@ def _summarize(event: dict, title: Optional[str] = None) -> str:
 _EMAIL_SCOPE: "contextvars.ContextVar[Optional[List[str]]]" = contextvars.ContextVar("notification_email_scope", default=None)
 
 
-async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_email: Optional[str] = None) -> str:
+async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_email: Optional[str] = None,
+                         answer: Optional[dict] = None) -> str:
     """Send an email digest entry (very lightweight in P1). ``to_email`` is
     the address the delivery-resolution chokepoint returned
     (FD-2026-09-20-03); the account address is used only when no chokepoint
@@ -663,6 +664,9 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
     except Exception:
         logger.exception("notification email failed for user=%s", recipient_user_id)
         return EMAIL_FAILED
+    if answer is not None and isinstance(result, dict):
+        # FF-29-R011: the email service's message id, for the ledger to bind (core/notification_email_evidence).
+        answer["id"] = result.get("id")
     return _email_outcome(result)
 
 
@@ -722,7 +726,12 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer, evidence: Opt
     try:
         scope_token = _EMAIL_SCOPE.set(delivery.get("scope_user_ids"))   # not ``token``: that is the attempt's
         try:
-            outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+            # FF-29-R011: only with email_delivery_evidence on does the step hand back the message id; off, it is
+            # called exactly as before.
+            from core import notification_email_evidence
+            answer: dict = {}
+            outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"],
+                                           **({"answer": answer} if notification_email_evidence.enabled() else {}))
         finally:
             _EMAIL_SCOPE.reset(scope_token)
     except Exception:
@@ -739,6 +748,9 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer, evidence: Opt
         outcome = EMAIL_FAILED
     await db[DELIVERY_COLLECTION].update_one(
         {"_id": key, "attempt_token": token}, {"$set": {"state": outcome, "updated_at": _iso(_now())}})
+    if outcome == EMAIL_ACCEPTED and answer:
+        # FF-29-R011 (email_delivery_evidence): the row can later show the email service's own delivery evidence.
+        await notification_email_evidence.bind(db, DELIVERY_COLLECTION, key, answer.get("id"), delivery.get("address"))
     return outcome
 
 
