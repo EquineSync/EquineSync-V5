@@ -3406,6 +3406,21 @@ ORDERS = {
         ("move", "8:00/28", "15:00"), ("withdraw", "8:00/28"), ("record", "8:00/28", "partial"),
         ("change", 90, "11:00", "Clover", 0), ("undone", "8:00")],
         [("15:00", "Brome", "in_progress"), ("8:00", "Alfalfa", "scheduled")]),
+    # A change from the 28th on says nothing of this day, nor of the 28th's 8:00 that a person moved here after it.
+    "one_of_a_changes_first_day_was_moved_here_since": ([
+        ("record", "8:00/28", "partial"), ("mistake", "8:00", "refused"), ("change", 3, "10:00", "Fescue", 0, 28),
+        ("move", "8:00/28", "9:30"), ("withdraw", "8:00/28"), ("undone", "8:00")],
+        [("8:00", "Alfalfa", "scheduled"), ("9:30", "Fescue", "scheduled")]),
+    "nor_with_the_days_own_refused": ([
+        ("record", "8:00", "refused"), ("record", "8:00/28", "partial"), ("change", 3, "10:00", "Fescue", 0, 28),
+        ("move", "8:00/28", "9:30"), ("withdraw", "8:00/28")], [("9:30", "Fescue", "scheduled")]),
+    # The second change took tomorrow's 8:00 off its day before a person moved it here. The first one's last feeding of today
+    # is today's own, not that one.
+    "one_a_later_change_took_and_moved_here_was_no_last_of_today": ([
+        ("record", "7:00", "done"), ("mistake", "8:00", "refused"), ("change", 25, "07:00", "Brome", 0),
+        ("change", 55, "08:00", "Clover", 0, 27), ("move", "8:00/27", "9:30"), ("record", "8:00/27", "partial"),
+        ("change", 135, "10:00", "Fescue", 0), ("withdraw", "8:00/27"), ("undone", "8:00"), ("withdraw", "7:00")],
+        [("8:00", "Brome", "scheduled"), ("9:30", "Clover", "scheduled")]),
     # Off the plan when the change found it, by an ending: with its record gone it is no work for that change either.
     "an_ending_had_taken_it_off": ([
         ("end", 3, 27), ("record", "8:00/27", "refused"), ("move", "8:00/27", "7:15"), ("mistake", "8:00", "refused"),

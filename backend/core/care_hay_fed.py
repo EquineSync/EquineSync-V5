@@ -60,6 +60,7 @@ _log = logging.getLogger(__name__)
 WAITING = frozenset({"scheduled", "due", "overdue"})   # to do, and not started; the void routes store the last two
 # On an instruction's template: {feeding, or day: when the last change it was put right for was saved}.
 PUT_RIGHT = "hay_put_right"
+NO_DAY = "2000-01-01T00:00:00.000000Z"   # where a change found one that it doesn't name: on no day it could ask about
 
 
 def _due(version: Mapping[str, Any], start: datetime, end: datetime) -> List[str]:
@@ -200,7 +201,6 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                 acting.add(one)
         asked, later = [], set()   # ``later``: those no record stood on yet
         zone = ZoneInfo(save["asks"]["zone"])
-        before = w1.stamp(w1.utc(save["asks"]["effective_from"]) - timedelta(days=2))   # no day of that save's; any will do
         for one, row in there.items():
             # Each is asked about where that save found it: a person may have moved it since, or written on it. One made
             # since is at its own time, where nobody had moved it yet, if that save plans it too, or if its day was put right
@@ -213,7 +213,7 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             if not at and row.get("created_at", "") >= save["saved"]:
                 at = planned.get(one) or row["created_at"] not in {s["saved"] for s in saves} and next((
                     when for s in saves for when, key in s["wanted"].items() if key == one), None)
-            row = {**row, **({"scheduled_at": at or before} if name else {}),
+            row = {**row, **({"scheduled_at": at or NO_DAY} if name else {}),
                    **({"window_start": said["window_start"]} if said else {})}
             # Whether it stands on another day now than it did then: whatever its record says since, that day got nothing.
             then, now_on = (w1.utc(r["scheduled_at"]).astimezone(zone).date() for r in (row, there[one]))
