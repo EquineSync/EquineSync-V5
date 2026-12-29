@@ -2,18 +2,20 @@ import React from "react";
 import { Link } from "react-router-dom";
 import { barnTime } from "../lib/barnTime";
 import { groupName } from "../lib/groupLessonNames";
+import LessonQuestion from "./LessonQuestion";
 
 // FF-14-R010 (a): each use of a package credit or an agreement's allowance, named by its lesson. The source opens
 // only for the person who pays for it (the server says so with can_open); anyone else reads its name. Uses for riders
 // this reader doesn't follow come only as a total (other_riders_quarters or other_riders_credits), never one by one.
 // A package bought before each credit's lesson was recorded spent some credits with no use listed: unlisted_credits.
+// FF-14-R010 (b): a use the reader may ask the trainer about offers Ask Trainer, and says its question's state.
 const count = (n) => typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
 const GIVEN_BACK = {
   forfeited: "Forfeited: the lesson was reopened after the credits expired",
   refund_due: "Set aside for a refund: the lesson was reopened after the credits expired",
 };
 
-export default function AllowanceUses({ row, zone }) {
+export default function AllowanceUses({ row, zone, requestConfig }) {
   if (row.uses === undefined) return null;
   const agreement = row.kind === "contract_allowance";
   const source = row.source || {};
@@ -45,6 +47,7 @@ export default function AllowanceUses({ row, zone }) {
               {agreement && use.version ? ` · Agreement version ${use.version}` : ""}
             </p>
             <p>{use.returned ? GIVEN_BACK[use.returned_to] || "Given back" : "Used"}</p>
+            <LessonQuestion allowanceId={row.id} use={use} requestConfig={requestConfig} />
           </li>)}
         </ul>}
     {row.uses !== null && unlistedLine && <p className="mt-2 text-sm">{unlistedLine}</p>}

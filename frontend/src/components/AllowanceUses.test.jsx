@@ -127,3 +127,15 @@ test.each([
   expect(screen.getByRole("listitem")).toHaveTextContent(words);
   if (where !== "balance") expect(screen.getByRole("listitem")).not.toHaveTextContent("Given back");
 });
+
+// FF-14-R010 (b): the server marks a use the reader may ask the trainer about (can_ask) and their question's state.
+test("a use the reader may ask about offers Ask Trainer, and one asked about says its state instead", () => {
+  show(purchase({ kind: "purchase", name: "Ten lessons", can_open: false }, [
+    { kind: "lesson", credits: 1, returned: false, returned_to: null, can_ask: true, lesson: lesson("l1", "2026-03-02T10:00:00-06:00") },
+    { kind: "lesson", credits: 1, returned: false, returned_to: null, question: "open", lesson: lesson("l2", "2026-03-03T10:00:00-06:00") },
+  ]));
+  const items = within(screen.getByTestId("allowance-uses-package:p1")).getAllByRole("listitem");
+  expect(within(items[0]).getByRole("button", { name: "Ask Trainer" })).toBeVisible();
+  expect(within(items[1]).getByText("Question open")).toBeVisible();
+  expect(within(items[1]).queryByRole("button", { name: "Ask Trainer" })).toBeNull();
+});

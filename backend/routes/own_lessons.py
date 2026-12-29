@@ -2,7 +2,7 @@
 A family's request to move a lesson is a lesson request (core/lesson_move_requests); its replacements are read here."""
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
-from core import barn_clock, lesson_client_cancel, lesson_move_requests, lesson_openings, training_features
+from core import barn_clock, lesson_client_cancel, lesson_move_requests, lesson_openings, lesson_questions, training_features
 from core.own_lessons import workspace
 from core.lesson_preparation import preparation
 from core.tenancy import resolve_barn_id
@@ -48,6 +48,8 @@ def build_router(*, db, get_current_user, operations_router=None):
         if lesson_move_requests.available():  # FF-15-R008 A2a: a waiting move shows on its lesson, not "Ask to move it"
             waiting = await lesson_move_requests.waiting_for(db, resolve_barn_id(user), [row['id'] for row in view['lessons']])
             view['lessons'] = [{**row, 'move_waiting': waiting.get(row['id'])} for row in view['lessons']]
+        # FF-14-R010 (b): the reader's own question on each use, and whether they may ask now (nothing while it is off).
+        await lesson_questions.mark_uses(db, user, view['allowances'])
         zone = await barn_clock.barn_zone(db, resolve_barn_id(user))  # a lesson happens at the barn: its time reads on the barn's clock
         if not lesson_openings._group_on():
             group_view = {}
@@ -95,4 +97,5 @@ def build_router(*, db, get_current_user, operations_router=None):
         response.headers.update(headers)
         return result
 
+    lesson_questions.register_routes(router, db, get_current_user)  # FF-14-R010 (b), off unless COMMS_FEATURES names it
     return router

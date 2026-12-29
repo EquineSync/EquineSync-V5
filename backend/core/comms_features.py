@@ -69,6 +69,9 @@ ACKNOWLEDGEMENT_RECEIPTS = "acknowledgement_receipts"
 # FF-30-R009 PR A (#1701 item 19): a signed agreement changes only through an amendment the signer approves, which makes
 # a new draft for signature. See core/agreement_amendments.py.
 AGREEMENT_AMENDMENTS = "agreement_amendments"
+# FF-14-R010 (b): a family asks the trainer about one lesson use on My Lessons, and the trainer answers from their Lessons
+# page. See core/lesson_questions.py.
+LESSON_QUESTIONS = "lesson_questions"
 # Phone notifications PR 1 (#1701, the lead's answers 8021908937): safety, welfare and emergency notices, and same-day
 # changes the reader keeps on, reach their phone as a generic push. See core/phone_notifications.py.
 PHONE_NOTIFICATIONS = "phone_notifications"
