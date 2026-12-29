@@ -30,9 +30,9 @@ and it is written.
 * One that was open when a change was saved, or that a person had moved and staff had written on, is as that change
   leaves any such feeding: it stays, with the hay it had. That change's proof says where it stood (``left``, or
   ``counted`` at one of that change's own times), for a person may move it after that.
-* Where nothing can take the place of the one a change takes off, since that time had gone by that day or a person had
-  moved its feeding to another day, the day keeps the last it had, with the new hay. An instruction that ended leaves
-  none.
+* Where nothing can take the place of the one a change takes off, since that time had gone by that day, a person had
+  moved its feeding to another day or that day is before the change's first, the day keeps the last it had, with the new
+  hay. An instruction that ended leaves none.
 * It goes to the horse its template is on, and stays with whoever had it while they can still be given it.
 * **What a person did stands.** A feeding they moved onto that day from another, or off it, is where they put it, and
   nothing new is planned beside one moved there. One recorded as skipped or refused stays that: nothing takes its
@@ -60,7 +60,7 @@ _log = logging.getLogger(__name__)
 WAITING = frozenset({"scheduled", "due", "overdue"})   # to do, and not started; the void routes store the last two
 # On an instruction's template: {feeding, or day: when the last change it was put right for was saved}.
 PUT_RIGHT = "hay_put_right"
-NO_DAY = "2000-01-01T00:00:00.000000Z"   # where a change found one that it doesn't name: on no day it could ask about
+NO_DAY = "2000-01-01T00:00:00.000000Z"   # for one that a change doesn't name: on no day that it could ask about
 
 
 def _due(version: Mapping[str, Any], start: datetime, end: datetime) -> List[str]:
@@ -288,11 +288,11 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
         bare = all(r["_id"] in off or change.fed_nobody(there[r["_id"]] if r["_id"] in asked_for else r)
                    for r in asked if on_day(r["scheduled_at"]))
         if version and bare and not any(on_day(found.get(one, there[one]["scheduled_at"])) for one in on):
-            # Nothing can take its place: that time had gone by, or its feeding is on another day, where a person moved
-            # it. The day keeps the last it had, with the new hay: of those that save had left there, whatever became of
-            # them since, or else of those that save itself had taken off and that are on this day still. It goes by when
-            # each was then. One that a person brought here since counts only while something is owed for it, and only if
-            # that save took it off where it was.
+            # Nothing can take its place: that time had gone by, its feeding is on another day, where a person moved it, or
+            # this day is before that save's first. The day keeps the last it had, with the new hay: of those that save had
+            # left there, whatever became of them since, or else of those that save itself had taken off and that are on
+            # this day still. It goes by when each was then. One that a person brought here since counts only while
+            # something is owed for it, and only if that save took it off where it was.
             here = {one: found[one] if on_day(found[one]) else r["scheduled_at"] for one, r in there.items()
                     if on_day(r["scheduled_at"]) and (on_day(found[one]) or one in off and waited.get(one))}
 
