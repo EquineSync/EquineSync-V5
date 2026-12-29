@@ -289,7 +289,7 @@ def horse_words(horse_name):
 # The answer is the object the model wrote, kept by the parser as written (services/ai_draft_extractor). The whole
 # answer is dropped when it is not an object, has a key other than "items" and "findings", has either one that is not
 # a list, or has more than MOST_ENTRIES of either. Otherwise each entry is checked on its own, and one that fails is
-# dropped and counted:
+# dropped and counted (a finding whose span only points at the wrong place costs just its highlight, below):
 # - an item is exactly {"source_ids": [...]}: one to MOST_IDS distinct ids, each a source selected for this run;
 # - a finding is {"kind", "source_ids"} and optionally "span" (or null): the kind exactly one of KINDS; two distinct
 #   selected ids for a conflict, one for the others; a span is exactly {"source_id", "field", "start", "end"}, its
@@ -298,15 +298,23 @@ def horse_words(horse_name):
 #   Offsets count characters (code points), as the screen does.
 # What is kept is built from the server's own values: a selected source's id, a kind from KINDS, whole numbers. A span
 # that checks out against the text sent but not against the text shown (a young rider's name withheld, a note replaced
-# by the marker) keeps its finding, without the highlight. Each drop has a rule's name (answer_keys, item_ids,
-# finding_kind, span_bounds and the rest, below), and each run logs one line with how many were dropped by each rule and
-# no text from the answer (lead, #1700, 28 Nov 17:40Z). The screen labels a span's field from its own table.
+# by the marker) keeps its finding, without the highlight. So does a span that names nothing but what the server sent
+# (a selected source, a field recorded on that source, whole-number offsets) and only points at the wrong place
+# (G-171): a source the finding does not cite, a field that is not text, or offsets that are empty, backwards, outside
+# the text or longer than SPAN_LONGEST. A span that names anything else still drops its finding: a source_id that is
+# not a selected source's id, a field of any type not recorded on the source it names, or offsets that are not whole
+# numbers; so does a span of the wrong shape. Each drop has a rule's name (answer_keys, item_ids, finding_kind,
+# span_bounds and the rest, below), and each run logs one line with how many were dropped and by which rule, each
+# highlight dropped from a kept finding counted under its rule too, and no text from the answer (lead, #1700, 28 Nov
+# 17:40Z). The screen labels a span's field from its own table.
 KINDS = ('conflict', 'unclear', 'missing_detail')
 _IDS_FOR_KIND = {'conflict': 2, 'unclear': 1, 'missing_detail': 1}
 _ANSWER_KEYS = frozenset({'items', 'findings'})
 _ITEM_KEYS = frozenset({'source_ids'})
 _FINDING_KEYS = frozenset({'kind', 'source_ids', 'span'})
 _SPAN_KEYS = frozenset({'source_id', 'field', 'start', 'end'})
+# A span that fails one of these while naming only what the server sent points at the wrong place (G-171).
+_POINTED_WRONG = frozenset({'span_source', 'span_field', 'span_bounds'})
 MOST_ENTRIES = 30
 MOST_IDS = 8   # as many as a selection holds
 SPAN_LONGEST = 200
@@ -314,6 +322,16 @@ SPAN_LONGEST = 200
 
 def _whole(value):
     return type(value) is int   # not a boolean, a fraction or a number written as text
+
+
+def _names_only_what_was_sent(span, sent):
+    """Whether a span names nothing but what the server sent: a selected source, a field recorded on that source and
+    whole-number offsets. Such a span says nothing of its own, so when it fails a check it only points at the wrong
+    place (G-171)."""
+    source_id, field = span['source_id'], span['field']
+    values = sent[source_id].get('values') if isinstance(source_id, str) and source_id in sent else None
+    return (isinstance(values, dict) and isinstance(field, str) and field in values
+            and _whole(span['start']) and _whole(span['end']))
 
 
 def _selected(ids, sent, count=None):
@@ -349,6 +367,8 @@ def _span(span, ids, sent, shown):
 
 
 def _finding(row, sent, shown):
+    """(the finding as the server's own values, None) when it checks out; (None, the rule's name) when it is dropped;
+    (the finding without its highlight, the rule's name) when only its span points at the wrong place (G-171)."""
     if not isinstance(row, dict) or not set(row) <= _FINDING_KEYS or not {'kind', 'source_ids'} <= set(row):
         return None, 'finding_shape'
     if not isinstance(row['kind'], str) or row['kind'] not in KINDS:
@@ -358,9 +378,10 @@ def _finding(row, sent, shown):
     if ids is None:
         return None, 'finding_ids'
     span, rule = (None, None) if row.get('span') is None else _span(row['span'], ids, sent, shown)
-    if rule:
+    if rule and not (rule in _POINTED_WRONG and _names_only_what_was_sent(row['span'], sent)):
         return None, rule
-    return {'kind': kind, 'source_ids': ids, 'sources': [shown.get(key, sent[key]) for key in ids], 'span': span}, None
+    # With a rule here the span only pointed at the wrong place: it costs the highlight alone, and the rule is counted.
+    return {'kind': kind, 'source_ids': ids, 'sources': [shown.get(key, sent[key]) for key in ids], 'span': span}, rule
 
 
 def _item(row, sent, shown):
@@ -390,8 +411,9 @@ def answer_problem(answer):
 
 def checked_answer(answer, sent, shown):
     """The model's answer, checked: its items and findings as the server's own values, how many of each were dropped,
-    and how many by each rule; None when its shape is wrong as a whole. ``sent`` and ``shown`` map a selected source's
-    id to the source as sent to the model and as the screen shows it."""
+    and how many by each rule (each highlight dropped from a kept finding is counted under its rule too); None when its
+    shape is wrong as a whole. ``sent`` and ``shown`` map a selected source's id to the source as sent to the model and
+    as the screen shows it."""
     if answer_problem(answer):
         return None
     dropped = {}
@@ -402,7 +424,7 @@ def checked_answer(answer, sent, shown):
             value, rule = check(row, sent, shown)
             if rule:
                 dropped[rule] = dropped.get(rule, 0) + 1
-            else:
+            if value is not None:
                 out.append(value)
         return out
 
@@ -413,8 +435,10 @@ def checked_answer(answer, sent, shown):
 
 
 def log_check(job_view, sources):
-    """One log line per run (lead, #1700, 28 Nov 17:40Z): how many items and findings were dropped, and by which rule,
-    with no text from the answer, so a model that starts answering in prose shows from outside."""
+    """One log line per run (lead, #1700, 28 Nov 17:40Z): how many items and findings were dropped, and by which rule
+    (each highlight dropped from a kept finding is counted under its rule too, so the rules' counts can add up to more
+    than the entries dropped), with no text from the answer, so a model that starts answering in prose shows from
+    outside."""
     result = job_view.get('draft_result') if isinstance(job_view, dict) else None
     raw = result.get('care_checklist') if isinstance(result, dict) else None
     if not isinstance(raw, dict) or 'answer' not in raw:

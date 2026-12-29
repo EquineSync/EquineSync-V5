@@ -464,7 +464,7 @@ def span(**changes):
     return {'kind': 'unclear', 'source_ids': ['legacy:feeding'], 'span': {**ON_SCOOPS, **changes}}
 
 
-DROPPED_FINDINGS = [
+WRONG_FINDINGS = [
     ('a-sentence-beside-it', {**GOOD, 'note': 'Give her 7 mL.'}),
     ('a-question-beside-it', {**GOOD, 'question': 'Is 7 mL right?'}),
     ('a-number-beside-it', {**GOOD, 'dose': 7}),
@@ -511,6 +511,25 @@ DROPPED_FINDINGS = [
     ('a-span-on-a-field-not-recorded', span(field='dose')),
     ('a-span-on-a-field-given-as-a-number', span(field=7)),
     ('a-span-on-a-field-given-as-a-list', span(field=['text'])),
+    ('a-span-with-a-sentence-for-its-field', span(field='Give her 7 mL.')),
+    ('a-span-with-a-sentence-for-its-source', span(source_id='Give her 7 mL.')),
+    ('a-span-with-a-sentence-for-its-start', span(start='Give her 7 mL.')),
+    ('a-span-on-a-number-with-its-start-as-text', {**GOOD, 'source_ids': ['profile:feeding'],
+                                                   'span': {'source_id': 'profile:feeding', 'field': 'amount_value',
+                                                            'start': '0', 'end': 1}}),
+    ('a-span-on-a-source-not-cited-with-a-sentence-for-its-field',
+     {**GOOD, 'span': {**ON_SCOOPS, 'source_id': 'profile:feeding', 'field': 'Give her 7 mL.'}}),
+    ('a-span-on-a-number-with-its-end-as-text', {**GOOD, 'source_ids': ['profile:feeding'],
+                                                 'span': {'source_id': 'profile:feeding', 'field': 'amount_value',
+                                                          'start': 0, 'end': '1'}}),
+    ('a-span-on-a-source-not-cited-with-its-end-as-true',
+     {**GOOD, 'span': {**ON_SCOOPS, 'source_id': 'profile:feeding', 'field': 'prep_instructions', 'end': True}}),
+    ('a-span-with-a-list-for-its-source', span(source_id=['legacy:feeding'])),
+    ('a-span-with-an-object-for-its-source', span(source_id={'a': 1})),
+    ('a-span-on-a-number-of-a-source-not-cited',
+     {**GOOD, 'span': {'source_id': 'profile:feeding', 'field': 'amount_value', 'start': 0, 'end': 99}}),
+    ('a-span-past-the-end-of-a-source-not-cited',
+     {**GOOD, 'span': {'source_id': 'profile:feeding', 'field': 'prep_instructions', 'start': 0, 'end': 5000}}),
     ('a-span-with-words-of-its-own', {**GOOD, 'span': {**ON_SCOOPS, 'text': 'Give her 7 mL.'}}),
     ('a-span-missing-its-end', {**GOOD, 'span': {key: value for key, value in ON_SCOOPS.items() if key != 'end'}}),
     ('a-span-that-is-a-sentence', {**GOOD, 'span': 'Give her 7 mL.'}),
@@ -521,7 +540,8 @@ DROPPED_FINDINGS = [
 ]
 
 
-# The rule each one is dropped by, as the server names it in its log line (lead, #1700, 28 Nov 17:40Z)
+# The rule each one is dropped by, or loses its highlight by, as the server names it in its log line (lead, #1700,
+# 28 Nov 17:40Z)
 RULE_OF = {
     **dict.fromkeys(['a-sentence-beside-it', 'a-question-beside-it', 'a-number-beside-it', 'a-list-of-words-beside-it',
                      'no-kind', 'no-ids', 'a-finding-that-is-a-sentence', 'a-finding-that-is-a-number',
@@ -533,27 +553,74 @@ RULE_OF = {
                      'an-unclear-with-two-sources', 'a-missing-detail-with-two-sources'], 'finding_ids'),
     **dict.fromkeys(['a-span-with-words-of-its-own', 'a-span-missing-its-end', 'a-span-that-is-a-sentence',
                      'a-span-that-is-a-list'], 'span_shape'),
-    **dict.fromkeys(['a-span-on-a-source-the-finding-does-not-cite', 'a-span-on-a-source-not-selected'], 'span_source'),
+    **dict.fromkeys(['a-span-on-a-source-the-finding-does-not-cite', 'a-span-on-a-source-not-selected',
+                     'a-span-with-a-sentence-for-its-source',
+                     'a-span-on-a-source-not-cited-with-a-sentence-for-its-field',
+                     'a-span-on-a-source-not-cited-with-its-end-as-true', 'a-span-with-a-list-for-its-source',
+                     'a-span-with-an-object-for-its-source', 'a-span-on-a-number-of-a-source-not-cited',
+                     'a-span-past-the-end-of-a-source-not-cited'], 'span_source'),
     **dict.fromkeys(['a-span-on-a-number', 'a-span-on-a-field-not-recorded', 'a-span-on-a-field-given-as-a-number',
-                     'a-span-on-a-field-given-as-a-list'], 'span_field'),
+                     'a-span-on-a-field-given-as-a-list', 'a-span-with-a-sentence-for-its-field',
+                     'a-span-on-a-number-with-its-start-as-text', 'a-span-on-a-number-with-its-end-as-text'],
+                    'span_field'),
     **dict.fromkeys(['a-span-start-as-text', 'a-span-end-as-text', 'a-span-start-as-a-fraction', 'a-span-end-as-a-fraction',
-                     'a-span-start-as-true', 'a-span-end-as-true'], 'span_offsets'),
+                     'a-span-start-as-true', 'a-span-end-as-true',
+                     'a-span-with-a-sentence-for-its-start'], 'span_offsets'),
     **dict.fromkeys(['a-span-past-the-end', 'a-span-of-length-zero', 'a-span-backwards', 'a-span-before-the-start',
                      'a-span-over-the-whole-of-a-long-note', 'a-span-one-longer-than-allowed'], 'span_bounds'),
 }
 
 
-def test_every_dropped_finding_has_its_rule():
-    assert set(RULE_OF) == {name for name, _ in DROPPED_FINDINGS}
+# G-171: a span that names only what was sent (a selected source, a field recorded on it, whole-number offsets) and
+# points at the wrong place costs just its highlight. Every other wrong finding is dropped whole.
+HIGHLIGHT_LOST = {'a-span-on-a-number', 'a-span-on-a-source-the-finding-does-not-cite', 'a-span-past-the-end',
+                  'a-span-of-length-zero', 'a-span-backwards', 'a-span-before-the-start',
+                  'a-span-over-the-whole-of-a-long-note', 'a-span-one-longer-than-allowed',
+                  'a-span-on-a-number-of-a-source-not-cited', 'a-span-past-the-end-of-a-source-not-cited'}
+HIGHLIGHT_ONLY = [(name, finding) for name, finding in WRONG_FINDINGS if name in HIGHLIGHT_LOST]
+DROPPED_FINDINGS = [(name, finding) for name, finding in WRONG_FINDINGS if name not in HIGHLIGHT_LOST]
+
+
+def test_every_wrong_finding_has_its_rule():
+    assert set(RULE_OF) == {name for name, _ in WRONG_FINDINGS} and HIGHLIGHT_LOST <= set(RULE_OF)
+    assert len(HIGHLIGHT_ONLY) == 10 and len(DROPPED_FINDINGS) == 48
 
 
 @pytest.mark.parametrize('name,finding', DROPPED_FINDINGS, ids=[name for name, _ in DROPPED_FINDINGS])
-def test_a_finding_with_anything_but_a_kind_selected_ids_and_offsets_is_dropped(name, finding):
+def test_a_wrong_finding_is_dropped_whole_and_counted_under_its_rule(name, finding):
     """One wrong finding is dropped and counted under its rule; the answer's other findings are kept."""
     checked = care.checked_answer({'items': [], 'findings': [GOOD, finding, GOOD]}, SENT, SENT)
     assert checked['findings'] == [GOOD_SHOWN, GOOD_SHOWN] and checked['findings_dropped'] == 1
     assert checked['dropped'] == {RULE_OF[name]: 1}
     assert '7 mL' not in json.dumps(checked)
+
+
+@pytest.mark.parametrize('name,finding', HIGHLIGHT_ONLY, ids=[name for name, _ in HIGHLIGHT_ONLY])
+def test_a_finding_whose_span_points_at_the_wrong_place_is_kept_without_its_highlight(name, finding):
+    """G-171: on the staging walk a conflict finding's span pointed at a number, and its sentence never showed. A span
+    that names only what was sent and points at the wrong place costs only the highlight, and is still counted under
+    its rule."""
+    checked = care.checked_answer({'items': [], 'findings': [GOOD, finding, GOOD]}, SENT, SENT)
+    kept = {'kind': finding['kind'], 'source_ids': finding['source_ids'],
+            'sources': [SENT[key] for key in finding['source_ids']], 'span': None}
+    assert checked['findings'] == [GOOD_SHOWN, kept, GOOD_SHOWN] and checked['findings_dropped'] == 0
+    assert checked['dropped'] == {RULE_OF[name]: 1}
+    assert '7 mL' not in json.dumps(checked)
+
+
+def test_a_conflict_whose_span_is_on_a_number_reaches_the_screen_with_its_sources(monkeypatch):
+    """G-171, as walked on staging: two instructions that disagree, and a span on the recorded amount."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    on_amount = {'source_id': 'profile:feeding', 'field': 'amount_value', 'start': 0, 'end': 1}
+    answer = {'items': [{'source_ids': BOTH}],
+              'findings': [{'kind': 'conflict', 'source_ids': BOTH, 'span': on_amount}]}
+    db, actor, extractor, c = pointing_setup(answer)
+    job, view, body = prepare(c)
+    proposal = view['proposal']
+    feeding, legacy = (next(row for row in view['original']['sources'] if row['id'] == key) for key in BOTH)
+    assert proposal['findings'] == [
+        {'kind': 'conflict', 'source_ids': BOTH, 'sources': [feeding, legacy], 'span': None}]
+    assert proposal['answer_checked'] is True and proposal['findings_not_shown'] is False
 
 
 @pytest.mark.parametrize('finding,shown', [
@@ -714,8 +781,8 @@ def test_each_run_logs_what_was_dropped_and_by_which_rule_with_no_text_from_the_
     everything_answered(c, job, body)
     c.get(ROOT + '/jobs/' + job['id'])
     [line] = checklist_logs(caplog)
-    assert line == ('care checklist answer checked: job=%s items_kept=1 items_dropped=2 findings_kept=3 '
-                    'findings_dropped=4 dropped_by_rule={"finding_kind": 1, "finding_shape": 2, "item_ids": 1, '
+    assert line == ('care checklist answer checked: job=%s items_kept=1 items_dropped=2 findings_kept=4 '
+                    'findings_dropped=3 dropped_by_rule={"finding_kind": 1, "finding_shape": 2, "item_ids": 1, '
                     '"item_shape": 1, "span_bounds": 1}' % job['id'])
     assert MODEL not in line and 'mL' not in line
 
