@@ -1,9 +1,10 @@
-"""FF-39-R012: suspending an account turns off push on every device of that person, as sign out everywhere
-does, in-process against the real app and a replica-set database.
+"""FF-39-R012: suspending or deleting an account turns off push on every device of that person, as sign out
+everywhere does, in-process against the real app and a replica-set database.
 
 Phone dispatch already skips an account that is not current (core/phone_notifications.py), so nothing is sent
-while the account is suspended. Without this, the tokens stayed enabled, and a reactivated account's old
-devices received again although nobody had signed in on them."""
+while the account is suspended or deleted. Without this, the tokens stayed enabled: a reactivated account's old
+devices received again although nobody had signed in on them, and a deleted account kept enabled tokens that no
+sign-in would ever replace."""
 from __future__ import annotations
 
 import sys
@@ -102,3 +103,97 @@ def test_reactivation_leaves_the_devices_off_until_they_register_again(client, i
     _push(client, login.json()["token"], "react-phone", "ios")
     [row] = _rows(db, uid)
     assert row["enabled"] is True and "disabled_reason" not in row
+
+
+# --- deletion --------------------------------------------------------------------------------------------------------
+
+class _NoStripe:
+    """An account with no Stripe customer and no plan makes no Stripe call (tests/test_account_deletion_billing.py);
+    any call here fails the test."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"no Stripe call expected, got .{name}")
+
+
+def _no_stripe(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_deletion_ends_push")
+    monkeypatch.setattr("routes.account.stripe_client", lambda *a, **k: _NoStripe())
+
+
+def test_deleting_your_own_account_turns_off_push_on_every_device_and_nobody_elses(client, isolated_app_database,
+                                                                                   monkeypatch):
+    _paywall_off(monkeypatch)
+    _no_stripe(monkeypatch)
+    db = isolated_app_database
+    person = _signup(client, "leaver")
+    _push(client, person["token"], "leaver-phone", "ios")
+    _push(client, person["token"], "leaver-tablet", "android")
+    other = _signup(client, "stayer")
+    _push(client, other["token"], "stayer-phone", "ios")
+
+    r = client.post("/api/account/delete", headers=_bearer(person["token"]), json={"confirm": True})
+    assert r.status_code == 200, r.text
+    assert db.users.find_one({"id": person["user"]["id"]})["account_status"] == "deleted"
+
+    rows = _rows(db, person["user"]["id"])
+    assert len(rows) == 2
+    assert all(row["enabled"] is False for row in rows)
+    assert {row["disabled_reason"] for row in rows} == {"account_deleted"}
+    assert all(row.get("disabled_at") for row in rows)
+    [theirs] = _rows(db, other["user"]["id"])
+    assert theirs["enabled"] is True and "disabled_reason" not in theirs
+
+
+def _barn_admin_and_member(db):
+    """A barn admin and a member of the same barn, as tests/test_account_deletion_billing.py builds them."""
+    from core.auth import create_token, hash_pwd
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    people = {}
+    for key, role in (("admin", "admin"), ("member", "horse_owner")):
+        uid = f"{key}_{uuid.uuid4().hex[:8]}"
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.com", "full_name": f"Synthetic {key}", "role": role,
+                             "barn_id": barn_id, "password_hash": hash_pwd("securepass1"), "email_verified": True,
+                             "account_status": "active"})
+        people[key] = {"id": uid, "token": create_token(uid, role, barn_id)}
+    return people
+
+
+def test_a_barn_admin_deleting_a_member_turns_off_the_member_s_push_only(client, isolated_app_database, monkeypatch):
+    _paywall_off(monkeypatch)
+    _no_stripe(monkeypatch)
+    db = isolated_app_database
+    people = _barn_admin_and_member(db)
+    _push(client, people["member"]["token"], "member-phone", "ios")
+    _push(client, people["admin"]["token"], "admin-phone", "android")
+
+    r = client.post(f"/api/account/{people['member']['id']}/delete", headers=_bearer(people["admin"]["token"]),
+                    json={"confirm": True})
+    assert r.status_code == 200, r.text
+    assert db.users.find_one({"id": people["member"]["id"]})["account_status"] == "deleted"
+
+    [row] = _rows(db, people["member"]["id"])
+    assert row["enabled"] is False and row["disabled_reason"] == "account_deleted" and row.get("disabled_at")
+    [admins] = _rows(db, people["admin"]["id"])
+    assert admins["enabled"] is True and "disabled_reason" not in admins
+
+
+def test_a_deletion_still_answers_as_done_when_its_devices_cannot_be_turned_off(client, isolated_app_database,
+                                                                                monkeypatch, caplog):
+    """The account is already deleted when its devices are turned off, so a failure there is logged, never a 500."""
+    _paywall_off(monkeypatch)
+    _no_stripe(monkeypatch)
+    db = isolated_app_database
+    person = _signup(client, "leaver")
+    _push(client, person["token"], "leaver-phone", "ios")
+
+    async def fails(*_a, **_k):
+        raise RuntimeError("push tokens unreachable")
+    monkeypatch.setattr("core.lost_device.end_push", fails)
+    try:
+        r = client.post("/api/account/delete", headers=_bearer(person["token"]), json={"confirm": True})
+        status = r.status_code
+    except Exception as exc:                                   # the error reached the caller: a 500, not a refusal
+        status = repr(exc)
+    assert status == 200
+    assert db.users.find_one({"id": person["user"]["id"]})["account_status"] == "deleted"
+    assert "device push tokens of deleted account" in caplog.text

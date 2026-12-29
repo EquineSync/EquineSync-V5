@@ -241,6 +241,17 @@ async def _is_active_guardian_of(db, guardian_user_id: str, target_user: Dict[st
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["account"])
 
+    async def _end_push_of_deleted(user_id: str) -> None:
+        """FF-39-R012: a deleted account's devices stop push, as sign out everywhere does (core.lost_device.end_push).
+        Phone dispatch already skips an account that is not current, so nothing is sent either way; this leaves no
+        enabled device token behind for an account nobody can sign in to again. Best-effort, like the refresh tokens:
+        the account is already deleted, so a failure is logged and the deletion still answers as done."""
+        try:
+            from core.lost_device import end_push
+            await end_push(db, user_id, "account_deleted")
+        except Exception:
+            logger.exception("account deletion: device push tokens of deleted account %s not turned off", user_id)
+
     async def _record_held(target_id: str, *, actor: Dict[str, Any], request: Request, hold_ids, **extra) -> None:
         """21f: support is told which holds stopped a deletion. Filed under the platform audit barn with no actor, so it
         is absent from every barn's audit log and exports, and from both people's own data download (export_user_data
@@ -774,6 +785,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             except Exception:
                 tokens_revoked = False
                 logger.exception("account deletion: refresh tokens of deleted account %s not revoked", user.get("id"))
+            await _end_push_of_deleted(user["id"])
             await audit.record(
                 action="account.deletion_completed",
                 user=user,
@@ -891,6 +903,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except HoldsUnreadable:
             raise HTTPException(503, HOLDS_UNREAD_OTHER_MESSAGE) from None
         await revoke_all_user_refresh_tokens(db, target_user_id)
+        await _end_push_of_deleted(target_user_id)
         await audit.record(
             action="account.deletion_completed",
             user=user,
