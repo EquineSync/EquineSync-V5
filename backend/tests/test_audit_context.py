@@ -398,10 +398,10 @@ def test_the_exact_top_level_keys_a_barn_reader_receives(client, isolated_app_da
         assert platform[action] == TODAY_KEYS | added, action   # a platform reader of this route: the stored row
 
 
-def test_the_portals_audit_views_project_neither_field_until_the_drawer_decides():
+def test_the_portals_audit_list_projects_neither_field():
     """GET /api/admin/portal/audit-logs and its detail serve a fixed projection (admin refs in place of ids, scrubbed
-    metadata), not whole rows. Neither field is in it: showing them, shaped for the portal, is the drawer PR's
-    (FF-43-R004 PR 4)."""
+    metadata), not whole rows. Neither field is in it. Only the detail adds them, shaped for the drawer and only with
+    the switch on (FF-43-R004 PR 4, pinned in test_audit_drawer_context.py)."""
     from routes.admin_portal import audit_logs as portal
     assert not {"context", "context_invalid"} & set(portal._AUDIT_SAFE_FIELDS)
 
