@@ -36,9 +36,10 @@ const STATUS_WORDS = { revoked: "withdrawn" };
 // guardian declined reads "declined" (its status). The barn isn't told who answered, or why.
 export const AWAITING_GUARDIAN = "awaiting guardian";
 // FF-04-R001 (IDENTITY_FEATURES=invite_checks): what a pending invitation still needs before the invitee joins, as the
-// server names it (GET /invites remaining_checks). A check not named here is left out.
+// server names it (GET /invites remaining_checks). A check not named here is left out. The words as approved in the
+// product answer of 29 Dec 2026 (8175279150, card 3): no date-of-birth item, since one would tell whoever sent the
+// invitation whether the address has an account.
 const REMAINING_CHECK_WORDS = {
-  birthdate: "their date of birth",
   terms: "their agreement to the Terms of Service and Privacy Policy",
   guardian: "a parent or guardian's agreement",
   expired: "a new link (use Send Again)",

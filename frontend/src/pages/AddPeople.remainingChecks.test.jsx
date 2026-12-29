@@ -27,19 +27,19 @@ const show = async (rows) => {
 };
 const line = (id) => screen.queryByTestId(`add-people-remaining-${id}`);
 
+// The words as approved in the product answer of 29 Dec 2026 (8175279150, card 3), joined with ", " and a final " and ".
 test("each check reads by its name, in the order the server gives", async () => {
-  await show([row("p1", "pending", { remaining_checks: ["birthdate", "terms", "guardian"] })]);
+  await show([row("p1", "pending", { remaining_checks: ["terms", "guardian", "expired"] })]);
   expect(line("p1")).toHaveTextContent(
-    "Still needed: their date of birth, their agreement to the Terms of Service and Privacy Policy and a parent or "
-    + "guardian's agreement.");
+    "Still needed: their agreement to the Terms of Service and Privacy Policy, a parent or guardian's agreement and a "
+    + "new link (use Send Again).");
 });
 
 test.each([
-  [["birthdate"], "Still needed: their date of birth."],
   [["terms"], "Still needed: their agreement to the Terms of Service and Privacy Policy."],
   [["guardian"], "Still needed: a parent or guardian's agreement."],
   [["expired"], "Still needed: a new link (use Send Again)."],
-  [["birthdate", "expired"], "Still needed: their date of birth and a new link (use Send Again)."],
+  [["terms", "expired"], "Still needed: their agreement to the Terms of Service and Privacy Policy and a new link (use Send Again)."],
 ])("the checks %p read as words", async (checks, words) => {
   await show([row("p2", "pending", { remaining_checks: checks })]);
   expect(line("p2")).toHaveTextContent(words);
@@ -57,4 +57,12 @@ test("a check the page doesn't know is left out, and a row that isn't pending sa
   expect(line("p3")).toHaveTextContent("Still needed: their agreement to the Terms of Service and Privacy Policy.");
   expect(line("p3")).not.toHaveTextContent("something_new");
   expect(line("a1")).toBeNull();
+});
+
+test("a date of birth is never named, even if a server sends it", async () => {
+  await show([row("p4", "pending", { remaining_checks: ["birthdate", "terms"] }),
+    row("p5", "pending", { remaining_checks: ["birthdate"] })]);
+  expect(line("p4")).toHaveTextContent("Still needed: their agreement to the Terms of Service and Privacy Policy.");
+  expect(line("p4")).not.toHaveTextContent("date of birth");
+  expect(line("p5")).toBeNull();
 });

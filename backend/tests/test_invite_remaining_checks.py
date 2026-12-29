@@ -4,12 +4,14 @@ duplicates authority." Built to the lead's answer on #1672 (8128195438).
 
 **Remaining checks** (IDENTITY_FEATURES=invite_checks, off by default). ``GET /api/invites`` gives each pending row
 ``remaining_checks``: what still stands between it and the invitee's joining, read from what the accept itself asks.
-- ``birthdate``: accepting makes a new account, and IDENTITY_FEATURES=birthdate_required asks it for a date of birth;
 - ``terms``: IDENTITY_FEATURES=account_terms asks for the agreement;
 - ``guardian``: the accept waits for a parent or guardian (IDENTITY_FEATURES=guardian_first_joins);
 - ``expired``: the link has passed its deadline and needs Send Again.
 
-A row that isn't pending carries none. With the switch off no row carries the field.
+A row that isn't pending carries none. With the switch off no row carries the field. No date of birth is named (the
+product answer of 29 Dec 2026, 8175279150, card 3, with 8145105059): the accept asks for one only when the address has
+no account on the platform, so naming it would tell whoever sent the invitation whether an address has an account.
+Management sees the checks, and so does a trainer, on the invitations they sent.
 
 **The two lifecycle clauses**, pinned here end to end on the routes: a revoke that lands after the invitee opened the
 link refuses the accept and activates nothing, and a resend followed by an accept grants once, with the old link
@@ -22,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from core import guardian_first_joins, invite_acceptance
+from core.auth import create_token
 from routes import invites as invites_route
 from test_invite_accept_claim import (  # noqa: F401  (the autouse fixture keeps mail off)
     BARN, EMAIL, MANAGER, NO_LONGER_VALID, _accept, _granted_nothing, _granted_once, _invite, _no_mail, _world)
@@ -49,21 +52,42 @@ def test_with_the_switch_off_no_row_carries_remaining_checks(client, isolated_ap
     assert "remaining_checks" not in _rows(client)[invite_id]
 
 
-def test_a_new_account_is_asked_for_its_date_of_birth_and_the_agreement(client, isolated_app_database, monkeypatch):
+def test_the_agreement_is_named_and_no_date_of_birth(client, isolated_app_database, monkeypatch):
     _features(monkeypatch, "invite_checks", "birthdate_required", "account_terms")
     _world(isolated_app_database)
     invite_id, _ = _invite(client)
-    assert _rows(client)[invite_id].get("remaining_checks") == ["birthdate", "terms"]
+    assert _rows(client)[invite_id].get("remaining_checks") == ["terms"]
 
 
-def test_an_existing_account_gives_no_date_of_birth_here(client, isolated_app_database, monkeypatch):
+def test_whether_the_address_has_an_account_changes_nothing_here(client, isolated_app_database, monkeypatch):
+    # A date of birth is asked only of a new account, so the list must read the same for both addresses.
     _features(monkeypatch, "invite_checks", "birthdate_required", "account_terms")
     db = isolated_app_database
     _world(db)
     db.users.insert_one({"id": "u_existing", "email": EMAIL, "full_name": "Already Here", "role": "horse_owner",
                          "barn_id": "elsewhere", "account_status": "active", "role_status": "active"})
-    invite_id, _ = _invite(client)
-    assert _rows(client)[invite_id].get("remaining_checks") == ["terms"]
+    known, _ = _invite(client)
+    unknown, _ = _invite(client, email="nobody-r001@example.com")
+    rows = _rows(client)
+    assert rows[known]["remaining_checks"] == rows[unknown]["remaining_checks"] == ["terms"]
+
+
+def test_a_trainer_sees_the_checks_on_the_invitations_they_sent(client, isolated_app_database, monkeypatch):
+    _features(monkeypatch, "invite_checks", "account_terms")
+    db = isolated_app_database
+    _world(db)
+    db.users.insert_one({"id": "trn_r001", "email": "trn-r001@example.test", "full_name": "Trainer R001",
+                         "role": "trainer", "barn_id": BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    trainer = {"Authorization": "Bearer " + create_token("trn_r001", "trainer", BARN)}
+    theirs = client.post("/api/invites", headers=trainer,
+                         json={"email": "client-r001@example.com", "role": "horse_owner", "barn_id": BARN})
+    assert theirs.status_code in (200, 201), theirs.text
+    managers, _ = _invite(client)
+    listed = client.get("/api/invites", headers=trainer)
+    assert listed.status_code == 200, listed.text
+    assert {row["id"]: row.get("remaining_checks") for row in listed.json()} == {theirs.json()["id"]: ["terms"]}
+    assert _rows(client)[managers]["remaining_checks"] == ["terms"]
 
 
 def test_with_none_of_the_accept_s_checks_on_nothing_remains(client, isolated_app_database, monkeypatch):

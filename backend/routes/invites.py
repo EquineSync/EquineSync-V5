@@ -69,8 +69,7 @@ def hash_token(t: str) -> str:
 
 # FF-04-R001 (IDENTITY_FEATURES=invite_checks, off by default): the checks GET /invites names on a pending row.
 REMAINING_CHECKS_FEATURE = "invite_checks"
-REMAINING_BIRTHDATE, REMAINING_TERMS, REMAINING_GUARDIAN = "birthdate", "terms", "guardian"
-REMAINING_EXPIRED = "expired"
+REMAINING_TERMS, REMAINING_GUARDIAN, REMAINING_EXPIRED = "terms", "guardian", "expired"
 
 
 def remaining_checks_enabled(env: Optional[Dict[str, str]] = None) -> bool:
@@ -149,28 +148,20 @@ def build_router(
         async def _add_remaining_checks(rows) -> None:
             """FF-04-R001 (IDENTITY_FEATURES=invite_checks): each pending row's ``remaining_checks``, what still stands
             between it and the invitee's joining, read from what the accept itself asks (the lead, #1672 8128195438):
-            a date of birth for a new account (``birthdate_required``), the agreement (``account_terms``), a parent or
-            guardian's agreement (``awaiting_guardian``, set above with ``guardian_first_joins``), and a link past its
-            deadline. A row that isn't pending carries none."""
-            from core import signup_birthdate
+            the agreement (``account_terms``), a parent or guardian's agreement (``awaiting_guardian``, set above with
+            ``guardian_first_joins``), and a link past its deadline. A row that isn't pending carries none.
+
+            No date of birth is named (the product answer of 29 Dec 2026, 8175279150, with 8145105059): the accept asks
+            for one only when the address has no account on the platform, so naming it would tell whoever sent the
+            invitation whether an address has an account. Nothing here reads ``db.users``."""
             from core import signup_requirements as signup_rules
             pending = [r for r in rows if r.get("status") == "pending"]
             if not pending:
                 return
-            asks_birthdate = signup_birthdate.enabled()
-            known = set()
-            if asks_birthdate:
-                emails = sorted({r["email"] for r in pending if r.get("email")})
-                known = {u["email"] for u in await db.users.find(
-                    {"email": {"$in": emails}}, {"_id": 0, "email": 1}).to_list(len(emails) or 1)}
             asks_terms = signup_rules.account_terms_enabled()
             now = _now_utc()
             for row in pending:
-                checks = []
-                if asks_birthdate and row.get("email") not in known:
-                    checks.append(REMAINING_BIRTHDATE)
-                if asks_terms:
-                    checks.append(REMAINING_TERMS)
+                checks = [REMAINING_TERMS] if asks_terms else []
                 if row.get("awaiting_guardian") is True:
                     checks.append(REMAINING_GUARDIAN)
                 deadline = _as_aware(row.get("expires_at"))
