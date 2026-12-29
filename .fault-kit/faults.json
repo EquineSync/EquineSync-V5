@@ -1,0 +1,105 @@
+{
+ "head": "d41b43fc600c2741457316838d4d4168bd3d47b6",
+ "controls": [
+  {
+   "id": "C1-screen-real",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "<h3 className=\"font-medium\">Closed Detail Requests</h3>",
+   "new": "<h3 className=\"font-medium\">Change Requests</h3>",
+   "test": "heading",
+   "what": "control: a real screen fault (Q1's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-screen-comment",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "{/* Q68: not \"Change Requests\", the title",
+   "new": "{/* Q68 (unchanged): not \"Change Requests\", the title",
+   "test": "heading",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "Q1",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "<h3 className=\"font-medium\">Closed Detail Requests</h3>",
+   "new": "<h3 className=\"font-medium\">Change Requests</h3>",
+   "test": "heading",
+   "what": "the heading is Change Requests again, the other list's title"
+  },
+  {
+   "id": "Q2",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "<p className=\"text-sm text-equine-inkMuted\">No closed detail requests yet.</p>",
+   "new": "<p className=\"text-sm text-equine-inkMuted\">No decided requests yet.</p>",
+   "test": "empty",
+   "what": "the empty line is No decided requests yet. again"
+  },
+  {
+   "id": "Q3",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "<h3 className=\"font-medium\">Closed Detail Requests</h3>",
+   "new": "<p className=\"font-medium\">Closed Detail Requests</p>",
+   "test": "heading",
+   "what": "the heading is a plain line, not a heading"
+  },
+  {
+   "id": "Q4",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "<h3 className=\"font-medium\">Closed Detail Requests</h3>",
+   "new": "<h4 className=\"font-medium\">Closed Detail Requests</h4>",
+   "test": "heading",
+   "what": "the heading drops a level"
+  },
+  {
+   "id": "Q5",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "<h3 className=\"font-medium\">Closed Detail Requests</h3>",
+   "new": "<h3 className=\"font-medium\">Closed Requests</h3>",
+   "test": "heading",
+   "what": "the heading is the card's (B) words, which weren't approved"
+  },
+  {
+   "id": "Q6",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "<p className=\"text-sm text-equine-inkMuted\">No closed detail requests yet.</p>",
+   "new": "<p className=\"text-sm text-equine-inkMuted\">No closed requests yet.</p>",
+   "test": "empty",
+   "what": "the empty line is the card's (B) words, which weren't approved"
+  },
+  {
+   "id": "Q7",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "          : <p className=\"text-sm text-equine-inkMuted\">No closed detail requests yet.</p>}",
+   "new": "          : null}<p className=\"text-sm text-equine-inkMuted\">No closed detail requests yet.</p>",
+   "test": "heading",
+   "what": "the empty line shows under a list that has closed requests"
+  },
+  {
+   "id": "Q8",
+   "file": "frontend/src/components/HorseIdentityEdit.jsx",
+   "old": "<h3 className=\"font-medium\">Closed Detail Requests</h3>",
+   "new": "{data.closed_requests?.length > 0 && <h3 className=\"font-medium\">Closed Detail Requests</h3>}",
+   "test": "empty",
+   "what": "the heading is dropped while nothing is closed yet"
+  }
+ ],
+ "tests": {
+  "heading": {
+   "runner": "jest",
+   "file": "src/components/HorseIdentityEdit.test.jsx",
+   "name": "Q68: the closed list is headed Closed Detail Requests, not Change Requests"
+  },
+  "empty": {
+   "runner": "jest",
+   "file": "src/components/HorseIdentityEdit.test.jsx",
+   "name": "Q68: someone who may ask, with nothing closed yet, reads No closed detail requests yet."
+  }
+ },
+ "jest_files": [
+  "src/components/HorseIdentityEdit.test.jsx"
+ ],
+ "pytest_files": []
+}
