@@ -143,7 +143,7 @@ def kept_back(rows: List[Mapping[str, Any]], saves: List[Mapping[str, Any]], put
     """When each change was saved that a record kept from a feeding, of those not ``put_right`` since: ({id: those}, for
     each that is on the plan or stood down; {id: those}, for each a change had taken off it, since the ``day`` was given
     by one of them, and each such change that found it there planned nothing that day. Not one that found it off the plan
-    already: its record had kept nothing from that day). ``rows``: every feeding on that day, or found there by one of
+    already: that one is not asked about it again). ``rows``: every feeding on that day, or found there by one of
     ``saves``; ``live``: {id: the status its records give it}, of each with one that stands; ``made``: {id: since when it
     has had a record without a break}, of those."""
     waited: Dict[str, set] = {}
@@ -283,10 +283,10 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                    for r in asked if on_day(r["scheduled_at"]))
         if version and bare and not any(on_day(found.get(one, there[one]["scheduled_at"])) for one in on):
             # Nothing can take its place: that time had gone by, or its feeding is on another day, where a person moved
-            # it. The day keeps the last it had, with the new hay, also when that save itself had taken it off, whatever
-            # became of that one since. Where the day was put right before, that is one on the plan, or one that save had
-            # left there. It goes by when each was then. One that a person brought here since counts only if it is on the
-            # plan now, or stood down for one, and only if that save took it off where it was.
+            # it. The day keeps the last it had, with the new hay: of those that save had left there, whatever became of
+            # them since, and those on the plan now that have its hay, or else of those that save itself had taken off and
+            # that are on this day still. It goes by when each was then. One that a person brought here since counts only
+            # if it is on the plan now, or stood down for one, and only if that save took it off where it was.
             here = {one: found[one] if on_day(found[one]) else r["scheduled_at"] for one, r in there.items()
                     if on_day(r["scheduled_at"]) and (on_day(found[one]) or one in off and one in {*settled, *waited})}
 
