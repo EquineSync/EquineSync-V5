@@ -16,7 +16,7 @@ test('fills only the form text fields from the trainer words, once', async () =>
   api.post.mockResolvedValue({ data: { draft, saved: false, owner_visible: false } });
   render(<TrainingLogDraft horseId="h1" fill={fill} />);
   fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'Flatwork with June, 40 min' } });
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/Check every field before saving/);
   expect(fill).toHaveBeenCalledWith({ date: '2026-10-30', discipline: 'Flatwork', exercises: 'Transitions', notes: '40 minutes.' });
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -27,9 +27,9 @@ test('a lost answer retries with the same request id', async () => {
   api.post.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({ data: { draft, saved: false, owner_visible: false } });
   render(<TrainingLogDraft horseId="h1" fill={jest.fn()} />);
   fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'Flatwork, 40 min' } });
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/not known yet/);  // a lost answer's outcome is unknown, not a refusal
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/Check every field/);
   expect(api.post.mock.calls[0][1].request_id).toBe(api.post.mock.calls[1][1].request_id);
 });
@@ -39,7 +39,7 @@ test('a draft for another horse is refused', async () => {
   api.post.mockResolvedValue({ data: { draft: { ...draft, horse_id: 'h2' }, saved: false, owner_visible: false } });
   render(<TrainingLogDraft horseId="h1" fill={fill} />);
   fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'Flatwork, 40 min' } });
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/No draft was made/);
   expect(fill).not.toHaveBeenCalled();
 });
@@ -64,7 +64,7 @@ test('a draft marked shared is refused', async () => {
   api.post.mockResolvedValue({ data: { draft, saved: false, owner_visible: true } });
   render(<TrainingLogDraft horseId="h1" fill={fill} />);
   fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'Flatwork, 40 min' } });
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/No draft was made/);
   expect(fill).not.toHaveBeenCalled();
 });
@@ -74,7 +74,7 @@ test('an answer for a horse no longer on the form is dropped', async () => {
   api.post.mockReturnValue(new Promise(r => { answer = r; }));
   const view = render(<TrainingLogDraft horseId="h1" fill={fill} />);
   fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'Flatwork, 40 min' } });
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   view.rerender(<TrainingLogDraft horseId="h2" fill={fill} />);
   await act(async () => answer({ data: { draft, saved: false, owner_visible: false } }));
   expect(fill).not.toHaveBeenCalled();
@@ -85,9 +85,9 @@ test('an unknown provider outcome keeps the request id for the next try', async 
     .mockResolvedValueOnce({ data: { draft, saved: false, owner_visible: false } });
   render(<TrainingLogDraft horseId="h1" fill={jest.fn()} />);
   fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'Flatwork, 40 min' } });
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/no second draft is made/);
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/Check every field/);
   expect(api.post.mock.calls[0][1].request_id).toBe(api.post.mock.calls[1][1].request_id);
 });
@@ -103,9 +103,9 @@ test.each([['running', /still being made/], ['extraction_outcome_unknown', /outc
       .mockResolvedValueOnce({ data: { draft, saved: false, owner_visible: false } });
     render(<TrainingLogDraft horseId="h1" fill={jest.fn()} />);
     fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'Flatwork, 40 min' } });
-    fireEvent.click(screen.getByText('Draft the form'));
+    fireEvent.click(screen.getByText('Draft the Form'));
     await screen.findByText(text);
-    fireEvent.click(screen.getByText('Draft the form'));
+    fireEvent.click(screen.getByText('Draft the Form'));
     await screen.findByText(/Check every field/);
     expect(api.post.mock.calls[0][1].request_id).toBe(api.post.mock.calls[1][1].request_id);
   });
@@ -115,9 +115,9 @@ test('a definite failure frees the request for a fresh try', async () => {
     .mockResolvedValueOnce({ data: { draft, saved: false, owner_visible: false } });
   render(<TrainingLogDraft horseId="h1" fill={jest.fn()} />);
   fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'Flatwork, 40 min' } });
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/No draft was made/);
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/Check every field/);
   expect(api.post.mock.calls[0][1].request_id).not.toBe(api.post.mock.calls[1][1].request_id);
 });
@@ -127,9 +127,9 @@ test('a refused answer frees the request, so the next try is a new one', async (
     .mockResolvedValueOnce({ data: { draft, saved: false, owner_visible: false } });
   render(<TrainingLogDraft horseId="h1" fill={jest.fn()} />);
   fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'Flatwork, 40 min' } });
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/No draft was made/);
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/Check every field/);
   expect(api.post.mock.calls[0][1].request_id).not.toBe(api.post.mock.calls[1][1].request_id);
 });

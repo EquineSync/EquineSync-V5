@@ -30,8 +30,8 @@ function errorWords(error, action) {
 function ConfirmDisconnect({ label, onConfirm, onCancel }) {
   return <div className="mt-3 space-y-2">
     <p>Disconnect {label}? Previously imported lessons and training stay on the schedule.</p>
-    <button type="button" className="btn-secondary mr-2" onClick={onConfirm}>Confirm disconnect</button>
-    <button type="button" className="btn-secondary" onClick={onCancel}>Keep link</button>
+    <button type="button" className="btn-secondary mr-2" onClick={onConfirm}>Confirm Disconnect</button>
+    <button type="button" className="btn-secondary" onClick={onCancel}>Keep Link</button>
   </div>;
 }
 
@@ -82,9 +82,9 @@ export function RemovableCalendarLinks({ scope: { capture, requestConfig } }) {
   };
 
   if (!choices.length && !notice && !listFailed) return null;
-  return <section className="sentry-block mb-6" aria-label="Saved calendar connections" data-sentry-block>
+  return <section className="sentry-block mb-6" aria-label="Saved Calendar Connections" data-sentry-block>
     <Card hover={false}>
-      <h2 className="font-display text-2xl mb-3">Saved calendar connections</h2>
+      <h2 className="font-display text-2xl mb-3">Saved Calendar Connections</h2>
       <fieldset disabled={busy}>
         {choices.map(connection => {
           const label = connectionLabel(connection);
@@ -97,7 +97,7 @@ export function RemovableCalendarLinks({ scope: { capture, requestConfig } }) {
                 }}>Disconnect</button>}
           </div>;
         })}
-        {listFailed && <button type="button" className="btn-secondary" onClick={refresh}>Retry connection list</button>}
+        {listFailed && <button type="button" className="btn-secondary" onClick={refresh}>Retry Connection List</button>}
       </fieldset>
       {notice && <p className="text-sm" role="status">{notice}</p>}
     </Card>
@@ -122,7 +122,7 @@ function LinkForm({ replacement = false, trainers, target, onTargetChange, disab
         onChange={e => setFilled(Boolean(e.target.value.trim()))} />
     </label>
     <button className="btn-secondary" type="submit" disabled={disabled || !filled || (trainers && !trainers.some(person => person.id === target))}>
-      {replacement ? "Save replacement" : "Save link"}
+      {replacement ? "Save Replacement" : "Save Link"}
     </button>
   </form>;
 }
@@ -240,7 +240,7 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
       {notice && <p role="status">{notice}</p>}
       {outcome?.rows && !checkingList && <p role="status">{outcome.created} imported. {outcome.rows.length - outcome.created} not imported.</p>}
       <p className="text-sm mb-2">The connection list could not be refreshed.</p>
-      <button type="button" disabled={busy || checkingList} className="btn-secondary" onClick={refresh}>Retry connection list</button>
+      <button type="button" disabled={busy || checkingList} className="btn-secondary" onClick={refresh}>Retry Connection List</button>
     </section>;
   }
   const saved = notice === SAVED && listing.connections.find(link => link.id === action?.id && link.can_use === true);
@@ -262,7 +262,7 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
             <div className="flex flex-wrap gap-2 mt-2">
               {connection.can_use === true && <>
                 <button type="button" className="btn-secondary" onClick={() => read(id)}>Preview</button>
-                <button type="button" className="btn-secondary" onClick={() => chooseAction("replace", id)}>Replace link</button>
+                <button type="button" className="btn-secondary" onClick={() => chooseAction("replace", id)}>Replace Link</button>
               </>}
               {connection.can_disconnect === true &&
                 <button type="button" className="btn-secondary" onClick={() => chooseAction("disconnect", id)}>Disconnect</button>}

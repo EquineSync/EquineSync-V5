@@ -26,6 +26,8 @@ class SendIn(BaseModel):
     to_user_id: str = Field(..., min_length=1, max_length=120)
     subject: str = Field(..., min_length=1, max_length=160)
     body: str = Field(..., min_length=1, max_length=4000)
+    # FF-27 D5 (switched): a directory listing to share, accepted only on the keyed editor send.
+    shared_listing_id: Optional[str] = Field(None, max_length=64)
 
 
 def build_router(*, db, get_current_user, new_id) -> APIRouter:
@@ -52,6 +54,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.post("/service-provider/messages", status_code=201)
     async def send(body: SendIn, request: Request, user=Depends(get_current_user)):
         await _gate(user, request, resource_id=body.horse_id)
+        if (body.shared_listing_id or "").strip():
+            # This send carries no request id, so a share is refused here and nothing is stored.
+            from core import directory_shares
+            raise HTTPException(422, directory_shares.NEEDS_REQUEST_ID if directory_shares.enabled() else directory_shares.UNAVAILABLE)
         msg = await pm.send_provider_message(db, user, horse_id=body.horse_id, to_user_id=body.to_user_id,
                                              subject=body.subject, body=body.body, request=request, new_id=new_id)
         await audit.record(

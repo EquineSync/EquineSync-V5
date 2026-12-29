@@ -16,7 +16,7 @@ who can read that update in the app (never more), and the dispatcher emails a
 recipient only when their cadence is "each" now and has been since before
 the update was published, so switching to "each" never replays earlier
 updates. "Daily" (the default) is served by the owner daily digest's
-"Owner updates" section (``digest_updates``, part b); "off" sends neither.
+"Owner Updates" section (``digest_updates``, part b); "off" sends neither.
 The daily cutoff is the digest's existing hour (founder pending: QR-029
 leaves the exact cutoff and time zone open).
 
@@ -73,7 +73,7 @@ EMAIL_TEMPLATE = "owner_update_notice"
 # Kept apart from the task engine's tenant so the staff horse timeline and
 # staff activity (which read the default tenant) do not list these events.
 TENANT = "owner_update_email"
-# Part (b): the owner daily digest carries the "Owner updates" section.
+# Part (b): the owner daily digest carries the "Owner Updates" section.
 DAILY_DIGEST_AVAILABLE = True
 # Part (b2): published training owner updates (core/training_program_updates)
 # are sent too. Training's record says owners are told by email only while this

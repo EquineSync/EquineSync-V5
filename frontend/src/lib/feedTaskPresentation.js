@@ -4,6 +4,10 @@ const quantity = (value, unit) => typeof value === "number" && Number.isFinite(v
   ? `${value}${text(unit) ? ` ${unit}` : " (unit not recorded)"}`
   : text(value) && text(unit) ? `${value} ${unit}` : null;
 
+// FF-05-R002-A: a feed amount is set only as a number above 0. Setup stored a blank amount as 0 before 27 Dec
+// 2026, so a 0 (or less) is read as not set: a feeder is never told to feed 0 lb.
+export const isSetFeedAmount = value => typeof value === "number" && Number.isFinite(value) && value > 0;
+
 // Only literal, known planned fields. These lines never populate payload_actual.
 export function scheduledFeedLines(payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
@@ -11,10 +15,11 @@ export function scheduledFeedLines(payload) {
   for (const [kind, label] of [["hay", "Hay"], ["grain", "Grain"]]) {
     const name = text(payload[`${kind}_type`]);
     const value = payload[`${kind}_lbs`];
-    if (name || present(value)) {
-      const amount = typeof value === "number" && Number.isFinite(value) ? `${value} lb` : present(value) ? "amount unavailable" : "amount not recorded";
-      lines.push(`${label}: ${[name, amount].filter(Boolean).join(" · ")}`);
-    }
+    const finite = typeof value === "number" && Number.isFinite(value);
+    if (isSetFeedAmount(value)) lines.push(`${label}: ${[name, `${value} lb`].filter(Boolean).join(" · ")}`);
+    else if (present(value) && !finite) lines.push(`${label}: ${[name, "amount unavailable"].filter(Boolean).join(" · ")}`);
+    // Words approved 27 Dec (card Q28 A7). With no feed named, a blank or 0 amount means none in this meal.
+    else if (name) lines.push(`${label}: ${name} · amount not set. Ask a barn manager for the amount before feeding.`);
   }
   if (text(payload.feed_type)) lines.push(payload.feed_type);
   if (present(payload.amount)) lines.push(quantity(payload.amount, payload.unit) || "Recorded amount unavailable");

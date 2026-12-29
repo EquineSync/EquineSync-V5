@@ -188,7 +188,7 @@ class CheckoutBody(BaseModel):
 
 
 # While a Stripe-billed paid plan is in force on the account, checkout starts no second one (lead, 14 Nov 2026).
-# Before this, "Change plan" opened a new Checkout, the webhook pointed the account at the new subscription, and
+# Before this, "Change Plan" opened a new Checkout, the webhook pointed the account at the new subscription, and
 # nothing ended the first: both billed, and the app stopped showing the first. How a change of plan should work is
 # the founder's (item 21x: Stripe's portal, 14 Nov 2026), but whether the portal offers a change of plan is a Dashboard
 # setting nobody has confirmed, so these words say only what is true of today's code: a change of plan goes to
@@ -525,9 +525,9 @@ SUBSCRIPTION_VIEW_FIELDS = frozenset({
 def _rider_age_unknown(user: dict) -> bool:
     """A rider account with no age on record. Judged on the person's own role, not the one they hold in the barn they
     are standing in: an owner with no age fields is an adult (the legacy rule) wherever they stand, and a rider with
-    none is not served by standing somewhere as something else."""
+    none is not served by standing somewhere as something else. The rule itself reads the home role (FF-02-R005)."""
     from routes.adulthood import rider_age_missing
-    return rider_age_missing({**user, "role": user.get("home_role") or user.get("role")})
+    return rider_age_missing(user)
 
 
 def _billing_scope(scope: Optional[str]) -> Optional[str]:

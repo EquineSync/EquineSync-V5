@@ -5,7 +5,7 @@ import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import { isNativeShell } from "../lib/nativeShell";
 import {
   LEGAL_VERSIONS_AHEAD_IN_APP, LEGAL_VERSIONS_AHEAD_ON_WEB, LEGAL_VERSIONS_CHANGED_IN_APP, LEGAL_VERSIONS_CHANGED_ON_WEB,
-  pageAhead, serverVersionsOf,
+  pageAhead, pageBehind, serverVersionsOf,
 } from "./Signup";
 import { AccountPanel } from "../components/AccountShell";
 import { Logo } from "../components/Logo";
@@ -15,6 +15,11 @@ import { useAuth } from "../context/AuthContext";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 import { toast } from "sonner";
 import { ShieldCheck, AlertTriangle } from "lucide-react";
+
+// Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): a rider under 18 with a login joins another barn only once
+// a parent or guardian agrees. The server's own sentence when the accept waits (core/guardian_first_joins.py).
+export const guardianWaitWords = (barnName) => `We've asked your parent or guardian to agree before you join `
+  + `${barnName || "the barn"}. You'll join as soon as one of them agrees.`;
 
 export default function AcceptInvite() {
   const [params] = useSearchParams();
@@ -50,14 +55,27 @@ export default function AcceptInvite() {
     // FF-04-R001: a late answer for a link no longer open here is ignored.
     let current = true;
     if (!token) { setError("Missing invitation token"); return undefined; }
+    // FF-02-R009 (IDENTITY_FEATURES=account_terms): the link names the pair the accept checks. A page that shows an older
+    // version says so before it sends, with the words a refusal brings; the boxes stay, and the server still checks.
+    const behind = (data) => {
+      if (!current || !pageBehind(serverVersionsOf(data))) return;
+      setTermsError((shown) => shown || (isNativeShell() ? { words: LEGAL_VERSIONS_CHANGED_IN_APP }
+        : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: `/accept-invite?token=${encodeURIComponent(token)}` }));
+    };
     api.get(`/invites/verify?token=${encodeURIComponent(token)}`)
-      .then((r) => { if (current) { setInvite(r.data); setFullName(r.data.full_name || ""); } })
+      .then((r) => { if (current) { setInvite(r.data); setFullName(r.data.full_name || ""); behind(r.data); } })
       .catch((e) => {
         if (!current) return;
         setAskAgain(e?.response?.status === 410);
         setError(e?.response?.data?.detail || "This invitation link is no longer valid.");
       });
-    return () => { current = false; };
+    // Read again when the tab comes back into view; only the versions are taken from it, so the form stays as it is.
+    const back = () => {
+      if (document.visibilityState !== "visible") return;
+      api.get(`/invites/verify?token=${encodeURIComponent(token)}`).then((r) => behind(r?.data)).catch(() => {});
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => { current = false; document.removeEventListener("visibilitychange", back); };
   }, [token]);
 
   const isRider = invite?.role === "rider";
@@ -111,13 +129,23 @@ export default function AcceptInvite() {
           : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: `/accept-invite?token=${encodeURIComponent(token || "")}` });
         return;
       }
+      // A minor's accept waiting for a parent or guardian answers 409 with a sentence, which an older page shows as
+      // it is. This page reads the link again, and a link that is waiting shows the wait instead of the form.
+      if (e?.response?.status === 409 && typeof detail === "string") {
+        try {
+          const again = await api.get(`/invites/verify?token=${encodeURIComponent(token)}`);
+          if (opening.current !== submittedIn) return;
+          if (again.data?.awaiting_guardian === true) { setInvite(again.data); return; }
+        } catch { /* the sentence below says what happened */ }
+        if (opening.current !== submittedIn) return;
+      }
       toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");
     } finally { if (opening.current === submittedIn) setSubmitting(false); }
   };
 
   return (
     <div className="es-light min-h-screen w-full grid lg:grid-cols-2 bg-equine-black" data-testid="accept-invite-page">
-      <AccountPanel eyebrow="You've been invited" title="A seat at the barn awaits.">
+      <AccountPanel eyebrow="You've Been Invited" title="A seat at the barn awaits.">
         Set your password to join the team. A short guided setup follows so you can get started.
       </AccountPanel>
 
@@ -127,31 +155,40 @@ export default function AcceptInvite() {
           {error && (
             <div className="equine-card p-8 text-center" data-testid="invite-error">
               <AlertTriangle className="mx-auto text-equine-clay mb-3" />
-              <h2 className="font-display text-2xl text-equine-ivory mb-2">Invitation unavailable</h2>
+              <h2 className="font-display text-2xl text-equine-ink mb-2">Invitation Unavailable</h2>
               <p className="text-equine-inkMuted text-[15px]">{error}</p>
               {askAgain && (
                 <p className="mt-3 text-equine-inkMuted text-[15px]" data-testid="invite-ask-again">
                   If you've already joined, sign in. If not, ask the person who invited you to send a new invitation.
                 </p>
               )}
-              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Go to sign in</button>
+              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Go to Sign In</button>
             </div>
           )}
 
           {!error && !invite && <div className="text-equine-inkMuted">Verifying your invitation…</div>}
 
-          {!error && invite && (
+          {!error && invite?.awaiting_guardian === true && (
+            <div className="equine-card p-8 text-center" data-testid="invite-awaiting-guardian">
+              <ShieldCheck className="mx-auto text-equine-ink mb-3" />
+              <h2 className="font-display text-2xl text-equine-ink mb-2">Awaiting Guardian</h2>
+              <p className="text-equine-inkMuted text-[15px]">{guardianWaitWords(invite.barn?.name)}</p>
+              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Sign In</button>
+            </div>
+          )}
+
+          {!error && invite && invite.awaiting_guardian !== true && (
             <>
               <div className="label-eyebrow mb-4">Welcome to {invite.barn?.name || <span className="normal-case">EquineSync</span>}</div>
-              <h1 className="font-display text-4xl text-equine-ivory leading-none">Set your password</h1>
+              <h1 className="font-display text-4xl text-equine-ink leading-none">Set Your Password</h1>
               <p className="mt-3 text-equine-inkMuted">
-                You've been invited as <span className="text-equine-ink capitalize">{invite.role.replace('_', ' ')}</span> by <span className="text-equine-ivory">{invite.invited_by_name}</span>.
+                You've been invited as <span className="text-equine-ink capitalize">{invite.role.replace('_', ' ')}</span> by <span className="text-equine-ink">{invite.invited_by_name}</span>.
               </p>
 
               <form onSubmit={submit} className="mt-8 space-y-5" data-testid="accept-form">
                 <div>
                   <label className="label-eyebrow block mb-2">Email</label>
-                  <div className="text-[15px] text-equine-silver bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3">{invite.email}</div>
+                  <div className="text-[15px] text-equine-inkMuted bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3">{invite.email}</div>
                 </div>
                 <div>
                   <label className="label-eyebrow block mb-2">Full name</label>
@@ -211,12 +248,12 @@ export default function AcceptInvite() {
                     <div className="text-equine-clay font-medium">{termsError.words}</div>
                     {termsError.next && (
                       // A plain link, so the browser fetches the page again.
-                      <a href={termsError.next} className="mt-2 inline-block text-equine-ink underline" data-testid="accept-terms-reload">Reload this page</a>
+                      <a href={termsError.next} className="mt-2 inline-block text-equine-ink underline" data-testid="accept-terms-reload">Reload This Page</a>
                     )}
                   </div>
                 )}
                 <button disabled={submitting || termsShut || (asksTerms && !(acceptTerms && acceptPrivacy))} data-testid="accept-submit" className={`${BUTTON_PRIMARY} w-full min-h-[48px] text-[15px] disabled:opacity-60`}>
-                  <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting up…" : "Accept & enter the barn"}
+                  <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting Up…" : "Accept & Enter the Barn"}
                 </button>
                 <div className="text-[15px] text-equine-inkMuted text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>
               </form>

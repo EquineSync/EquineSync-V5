@@ -28,7 +28,7 @@ test("an adult sees the card, with a link to the people they've blocked", async 
   expect(api.get).toHaveBeenCalledWith("/contact-blocks");
   expect(screen.getByRole("heading", { name: "Blocked People" })).toBeInTheDocument();
   expect(screen.getByText(/Someone you block can't start a conversation or reply to you/)).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "See who you've blocked" })).toHaveAttribute("href", "/settings/blocked-people");
+  expect(screen.getByRole("link", { name: "See Who You've Blocked" })).toHaveAttribute("href", "/settings/blocked-people");
 });
 
 test.each([[404], [403]])("the card shows nothing when the list answers %i (switched off, or not for this account)",
@@ -43,7 +43,7 @@ test("a list that can't be read still offers the page, which says why", async ()
   api.get.mockRejectedValue(refused(503));
   show();
   await settle();
-  expect(screen.getByRole("link", { name: "See who you've blocked" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "See Who You've Blocked" })).toBeInTheDocument();
 });
 
 test.each([

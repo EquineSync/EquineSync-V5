@@ -35,11 +35,18 @@ module is the provider-plan subject.
   plan, for the recurring invoices it drives (founder, 28 Oct 2026).
 * A plan books nothing and charges nothing by itself: recurring invoices stay
   Finance's (core/provider_recurring_invoices.py) and are not wired here.
+* Retry: an offer may carry an ``operation_id``. A repeat under it returns the
+  plan already made and tells no one again; a different offer under it is
+  refused. Each change to a plan is checked against the plan's revision and its
+  state (core/agreement_lifecycle.py), so a repeat of one is refused, never made
+  twice.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -61,6 +68,8 @@ FEATURE = "service_plans"
 WRAPUP_FEATURE = "service_ending_wrapup"
 WRAPUP_OFFERED = "provider_service_plan.wrap_up_offered"
 COLLECTION = "provider_service_plans"
+_OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,120}$")   # as core/provider_booking_requests.py
+OFFER_FIELDS = ("horse_id", "terms", "effective_from", "ends_on", "continuation", "continuation_terms")
 CATEGORIES = ("vet", "farrier", "body_worker", "rehab", "other")   # as core/provider_visits.CATEGORIES
 CADENCES = ("weekly", "every_2_weeks", "every_4_weeks", "monthly", "every_6_weeks", "every_8_weeks", "quarterly")
 PAUSE_CHARGES = ("continue", "paused", "reduced")
@@ -170,6 +179,11 @@ async def ensure_indexes(db) -> None:
                                       name="provider_service_plans_by_acceptor")
     await db[COLLECTION].create_index([("versions.status", 1), ("terminated", 1)],
                                       name="provider_service_plans_billable")
+    # Partial, not sparse: a sparse compound index still holds every plan (offeror_id is always there), so plans
+    # with no operation_id would collide as nulls. Only plans offered with one are indexed.
+    await db[COLLECTION].create_index([("offeror_id", 1), ("operation_id", 1)], unique=True,
+                                      name="provider_service_plans_operation",
+                                      partialFilterExpression={"operation_id": {"$type": "string"}})
 
 
 async def _load(db, plan_id: str) -> Dict[str, Any]:
@@ -333,10 +347,25 @@ async def offer(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
     """The provider offers a plan for a horse they reach; the horse's adult owners decide."""
     if not is_provider_user(user):
         raise HTTPException(403, "Service provider account required")
+    operation_id = body.get("operation_id")
+    if operation_id is not None and (not isinstance(operation_id, str) or not _OPERATION.fullmatch(operation_id)):
+        raise HTTPException(422, "operation_id is 8 to 120 letters, digits, _ or -")
     horse_id = body.get("horse_id")
     if not isinstance(horse_id, str):
         raise HTTPException(422, "horse_id is required.")
     await require_provider_horse_access(db, user, horse_id)
+    asked = hashlib.sha256(json.dumps({k: body.get(k) for k in OFFER_FIELDS}, sort_keys=True, separators=(",", ":"),
+                                      default=str).encode()).hexdigest()
+
+    async def replay(earlier: Dict[str, Any]) -> Dict[str, Any]:
+        if earlier.get("operation_asked") != asked:
+            raise HTTPException(409, "That operation_id names another offer.")
+        return {**await get(db, user, earlier["id"]), "replayed": True}
+
+    if operation_id:   # a repeat returns the plan made under it, as it stands now, and tells no one again
+        earlier = await db[COLLECTION].find_one({"offeror_id": user["id"], "operation_id": operation_id}, {"_id": 0})
+        if earlier:
+            return await replay(earlier)
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}
     terms = body.get("terms") if isinstance(body.get("terms"), dict) else {}
     if terms.get("category") in CATEGORIES and terms["category"] not in await allowed_categories(db, user, horse):
@@ -350,11 +379,20 @@ async def offer(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
                             continuation_terms=body.get("continuation_terms"))
     plan.update({"horse_name": horse.get("name"), "barn_id": horse.get("barn_id"),
                  "provider_name": user.get("full_name") or user.get("email")})
+    if operation_id:
+        plan.update({"operation_id": operation_id, "operation_asked": asked})
     await ensure_indexes(db)
-    await db[COLLECTION].insert_one(dict(plan))
+    try:
+        await db[COLLECTION].insert_one(dict(plan))
+    except DuplicateKeyError:   # the same offer raced in under the same operation_id
+        earlier = await db[COLLECTION].find_one({"offeror_id": user["id"], "operation_id": operation_id},
+                                                {"_id": 0}) if operation_id else None
+        if not earlier:
+            raise
+        return await replay(earlier)
     await _tell_other_side(db, user, plan, "provider_service_plan.offered",
                            f"{plan['provider_name']} offers a {plan['versions'][0]['terms']['service']} plan.")
-    return view(plan)
+    return {**view(plan), "replayed": False}
 
 
 async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:

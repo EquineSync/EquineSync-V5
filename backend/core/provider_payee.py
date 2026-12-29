@@ -288,6 +288,21 @@ def checkout_block_reason(row: Optional[Dict[str, Any]], kind: str, *, now: Opti
     return kyc.checkout_block_reason(row, now=now)
 
 
+# FF-33-R004 PR 1 (Q10 on #1670): what the payer reads when the payee's account is no longer the one this invoice was
+# issued to. Provider invoices have no reissue step of their own: the provider voids it and issues a new one, which
+# stores the current account.
+ACCOUNT_CHANGED = ("The payout account for this invoice changed after it was issued. The provider needs to reissue "
+                   "the invoice before it can be paid.")
+
+
+def account_changed_since_issue(invoice: Dict[str, Any], current_account: Optional[str]) -> bool:
+    """Whether the payee's current account differs from the one stored on the invoice at issue. As the
+    trainer-agreement rule (core/trainer_invoice_payments.py), only an account stored at issue is compared: an invoice
+    from before KYC-3, or one issued before the payee had an account, is paid to the current one."""
+    stored = invoice.get("payee_connect_account_id")
+    return bool(stored) and stored != current_account
+
+
 def fee_tier_of(row: Optional[Dict[str, Any]]) -> Tuple[Optional[str], Optional[int]]:
     """The payee's own tier and override: a practice carries the same two
     fields as an individual (§3.5)."""

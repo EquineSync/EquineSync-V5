@@ -48,7 +48,7 @@ test("a failed read says Unavailable with the time it was tried, never 0, and ca
   expect(screen.getByTestId("messages-for-you-count")).toHaveTextContent("Messages to you not yet acknowledged: Unavailable");
   expect(screen.getByTestId("messages-for-you-count")).not.toHaveTextContent(/: 0/);
   expect(within(card()).getByTestId("messages-for-you-as-of")).toHaveTextContent(/Checked/);
-  fireEvent.click(within(card()).getByRole("button", { name: "Try again" }));
+  fireEvent.click(within(card()).getByRole("button", { name: "Try Again" }));
   await settle();
   expect(screen.getByTestId("messages-for-you-count")).toHaveTextContent("Messages to you not yet acknowledged: 2");
 });
@@ -72,9 +72,9 @@ test("a retry in flight says so and cannot be pressed twice", async () => {
   api.get.mockRejectedValueOnce({ response: { status: 500 } }).mockReturnValueOnce(new Promise(() => {}));
   show();
   await settle();
-  fireEvent.click(within(card()).getByRole("button", { name: "Try again" }));
+  fireEvent.click(within(card()).getByRole("button", { name: "Try Again" }));
   await settle();
-  expect(within(card()).getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  expect(within(card()).getByRole("button", { name: "Trying Again…" })).toBeDisabled();
 });
 
 test("the as-of is said in the barn's zone when the screen knows it", async () => {

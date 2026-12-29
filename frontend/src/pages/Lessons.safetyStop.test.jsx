@@ -67,12 +67,13 @@ test("a trainer sees the active stop and its badge but cannot lift it; a manager
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/safety_stop_lift/lift",expect.objectContaining({data:{target_id:"s1",payload:{reason:"Vet cleared"}}}),expect.any(Object)));
 });
 
+// G-152: a groom holds no training:write, so the lesson row shows no action group at all, the safety stop among them.
 test("a groom gets no safety-stop action", async () => {
   useAuth.mockReturnValue({ user: { role: "groom" } });
   mockLoads();
   render(<MemoryRouter><Lessons /></MemoryRouter>);
-  await userEvent.click(await screen.findByTestId("lesson-more-l1"));
-  await screen.findByTestId("lesson-cancel-l1");
+  await screen.findByTestId("lesson-l1");
+  expect(screen.queryByTestId("lesson-more-l1")).not.toBeInTheDocument();
   expect(screen.queryByTestId("lesson-safety-stop-l1")).not.toBeInTheDocument();
 });
 
@@ -180,4 +181,38 @@ test("a failed stops-list read says so instead of showing no stops, and can be r
   await userEvent.click(screen.getByTestId("safety-stops-retry"));
   expect(await screen.findByTestId("safety-stops-empty")).toBeInTheDocument();
   expect(screen.queryByTestId("safety-stops-failed")).not.toBeInTheDocument();
+});
+
+// G-152: the card is left out only when both reads are refused (403); a failed read keeps it, with its error and retry.
+test("with both reads refused, the Safety Stops card is not shown", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_owner" } });
+  mockLoads({ stopsStatus: 403, recordFlagsStatus: 403 });
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/safety-stops/record-flags", expect.any(Object)));
+  await waitFor(() => expect(screen.queryByTestId("safety-stops-card")).not.toBeInTheDocument());
+  expect(screen.queryByText("Safety Stops")).not.toBeInTheDocument();
+  expect(screen.getByText("Riders")).toBeInTheDocument();
+});
+
+test.each([
+  ["the stops list refused and the record marks failed", { stopsStatus: 403, recordFlagsStatus: 500 },
+    "safety-stop-record-flags-failed", "safety-stop-record-flags-retry"],
+  ["the record marks refused and the stops list failed", { stopsStatus: 500, recordFlagsStatus: 403 },
+    "safety-stops-failed", "safety-stops-retry"],
+])("with %s, the card stays with its error and a retry", async (_, statuses, failed, retry) => {
+  useAuth.mockReturnValue({ user: { role: "barn_owner" } });
+  mockLoads(statuses);
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  expect(await screen.findByTestId(failed)).toBeInTheDocument();
+  expect(screen.getByTestId("safety-stops-card")).toBeInTheDocument();
+  expect(screen.getByTestId(retry)).toBeInTheDocument();
+  expect(screen.queryByTestId("safety-stops-empty")).not.toBeInTheDocument();
+});
+
+test("with both reads answered, the card shows as before", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_owner" } });
+  mockLoads();
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  expect(await screen.findByTestId("safety-stops-empty")).toHaveTextContent("No active safety stops.");
+  expect(screen.getByTestId("safety-stops-card")).toHaveTextContent("Safety Stops");
 });

@@ -34,7 +34,7 @@ export default function Enrollment() {
   const highlighted = params.get("path") || params.get("profile_type") || params.get("role");
 
   return (
-    <AccountShell testId="enrollment-page" link={{ to: "/login", label: "Sign in", testId: "enrollment-signin" }}>
+    <AccountShell testId="enrollment-page" link={{ to: "/login", label: "Sign In", testId: "enrollment-signin" }}>
       <main className="w-full max-w-6xl mx-auto px-6 md:px-12 pb-20">
         <section className="pt-8 md:pt-14 pb-8">
           <div className="text-[15px] font-semibold mb-4">
@@ -57,7 +57,7 @@ export default function Enrollment() {
               <Link
                 key={path.id}
                 to={path.signupPath}
-                className={`group rounded-2xl border p-5 md:p-6 bg-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-charcoal ${
+                className={`group rounded-2xl border p-5 md:p-6 bg-equine-surface transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-charcoal ${
                   selected ? "border-equine-charcoal" : "border-equine-lilac/60 hover:border-equine-charcoal"
                 }`}
                 data-testid={`enrollment-path-${path.id}`}
@@ -79,7 +79,7 @@ export default function Enrollment() {
                 <p className="mt-5 text-[15px] text-equine-inkMuted leading-relaxed">{path.summary}</p>
                 <div className="mt-5">
                   <div className="text-[15px] font-semibold text-equine-ink mb-2">
-                    Setup details
+                    Setup Details
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {path.criticalData.map((item) => (
@@ -106,7 +106,7 @@ export default function Enrollment() {
         </section>
 
         <section
-          className="mt-6 rounded-2xl border border-equine-lilac/60 bg-white p-5 md:p-6"
+          className="mt-6 rounded-2xl border border-equine-lilac/60 bg-equine-surface p-5 md:p-6"
           data-testid="assisted-trial-guidance"
         >
           <div className="flex items-start gap-4">
@@ -129,7 +129,7 @@ export default function Enrollment() {
                   className={`${BUTTON_PRIMARY} px-5 py-2.5 text-[15px]`}
                   data-testid="limited-owner-trial-link"
                 >
-                  Start limited trial <ArrowRight className="w-4 h-4" />
+                  Start Limited Trial <ArrowRight className="w-4 h-4" />
                 </Link>
                 <span className="text-[15px] text-equine-inkMuted">
                   Limited access only; invite-based role access remains separate.
@@ -140,11 +140,11 @@ export default function Enrollment() {
         </section>
 
         <section
-          className="mt-4 rounded-2xl border border-equine-lilac/60 bg-white p-5 md:p-6"
+          className="mt-4 rounded-2xl border border-equine-lilac/60 bg-equine-surface p-5 md:p-6"
           data-testid="leasee-invite-guidance"
         >
           <div className="text-[15px] font-semibold text-equine-ink mb-2">
-            Leasee access
+            Leasee Access
           </div>
           <p className="text-[15px] text-equine-inkMuted leading-relaxed">
             {LEASEE_INVITE_RULE.summary} {LEASEE_INVITE_RULE.availabilityNote} Leasee access is not opened as a public enrollment path.

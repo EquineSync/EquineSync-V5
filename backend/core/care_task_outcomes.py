@@ -52,6 +52,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pymongo.errors import DuplicateKeyError
 
+from core import index_ready
+
 ENV = "CARE_TASK_OUTCOMES_ENABLED"
 OPEN_OUTCOMES = frozenset({"partial"})
 REASON_REQUIRED = frozenset({"partial", "skipped", "refused", "issue"})
@@ -96,7 +98,7 @@ def canonical_filter() -> Dict[str, Any]:
     return {PROGRESS_FIELD: {"$ne": True}}
 
 
-_claim_index_ready: set = set()
+_claim_index_ready: set = index_ready.cache()   # G-100: the database handles, never id(db)
 _log = logging.getLogger(__name__)
 
 
@@ -109,8 +111,7 @@ async def ensure_claim_index(db, *, strict: bool = False) -> bool:
     failure is logged and the completion goes through with no claim, rather
     than failing the person recording care, so unindexed claims can't pile up
     duplicates that would stop the index ever building."""
-    key = id(db)
-    if key in _claim_index_ready:
+    if db in _claim_index_ready:
         return True
     try:
         await db.task_completions.create_index(
@@ -122,7 +123,7 @@ async def ensure_claim_index(db, *, strict: bool = False) -> bool:
         _log.warning("care: could not ensure index %s; closing completions are unguarded", CLAIM_INDEX,
                      exc_info=True)
         return False
-    _claim_index_ready.add(key)
+    _claim_index_ready.add(db)
     return True
 
 
@@ -130,15 +131,14 @@ async def ensure_claim_index(db, *, strict: bool = False) -> bool:
 # dose. A void gives the claim back. Rows written before this carry none, and the overlap check still sees them.
 MED_OCCURRENCE_FIELD = "occurrence_key"
 MED_OCCURRENCE_INDEX = "medication_log_one_per_occurrence"
-_med_occurrence_index_ready: set = set()
+_med_occurrence_index_ready: set = index_ready.cache()
 
 
 async def ensure_med_occurrence_index(db, *, strict: bool = False) -> bool:
     """Whether the partial unique index behind one log per dose stands. Built at startup and checked before a claimed
     write. A failure is logged and the caller writes no claim: the dose is still recorded, and an unindexed key can't pile
     up duplicates that would stop the index ever building."""
-    key = id(db)
-    if key in _med_occurrence_index_ready:
+    if db in _med_occurrence_index_ready:
         return True
     try:
         await db.medication_logs.create_index(MED_OCCURRENCE_FIELD, unique=True, name=MED_OCCURRENCE_INDEX,
@@ -148,7 +148,7 @@ async def ensure_med_occurrence_index(db, *, strict: bool = False) -> bool:
             raise
         _log.warning("care: could not ensure index %s; doses are unguarded", MED_OCCURRENCE_INDEX, exc_info=True)
         return False
-    _med_occurrence_index_ready.add(key)
+    _med_occurrence_index_ready.add(db)
     return True
 
 
@@ -331,7 +331,9 @@ async def _settle_status(db, engine, task: Dict[str, Any], barn_id: str, stamp: 
             status = OPEN_STATUS
         else:
             status = engine._derive_status({**task, "status": "scheduled"})
-        await db.tasks.update_one(scope, {"$set": {"status": status, "updated_at": stamp}})
+        from core.care_hay_change import as_read, settled   # FF-08-R003: one taken off the plan is never work again
+        status = settled(task, status)
+        await db.tasks.update_one({**scope, **as_read(task)}, {"$set": {"status": status, "updated_at": stamp}})
         # A completion that landed meanwhile wins: read again and settle once more.
         again = await db.task_completions.find_one(
             {"task_id": task["id"], "barn_id": barn_id, "voided": {"$ne": True}, **canonical_filter()},
@@ -364,6 +366,20 @@ async def _meet_the_hold(db, user: Dict[str, Any], barn_id: str, task_id: str, b
         await cir.require_reviewed(db, user, barn_id, task.get("linked_horse_ids") or [], after, None, task)
 
 
+async def fenced_from_task(db, *, barn_id: str, task_id: str, user: Dict[str, Any]) -> bool:
+    """FD-27 for one task by id, the fence Today's read applies (``horse_scope.fence_clause`` on ``linked_horse_ids``):
+    True when the task names any horse whose owner removed this reader. Both correction routes then answer as for a
+    task id that isn't here, so the answer never confirms that the task exists (#2282). A reader no owner removed is
+    never fenced, and what they read is unchanged."""
+    from core.horse_scope import fence_clause
+    fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
+    if not fence:
+        return False
+    scope = {"id": task_id, "barn_id": barn_id}
+    return bool(await db.tasks.find_one(scope, {"_id": 0, "id": 1})) \
+        and not await db.tasks.find_one({**scope, **fence}, {"_id": 0, "id": 1})
+
+
 async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: str, body: CorrectionIn,
                   is_lead: bool, now: Optional[datetime] = None) -> Dict[str, Any]:
     """Append a correction to one recorded outcome and settle the task's status.
@@ -372,8 +388,8 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
     author and client id, so a retry after any failure resumes the same
     correction instead of losing it."""
     task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0})
-    if not task:
-        raise HTTPException(404, "Task not found")
+    if not task or await fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):
+        raise HTTPException(404, "Task not found")   # FD-27: a removed reader gets what an unknown id gets
     if task.get("category") in TURNOUT_CATEGORIES | HOOK_CATEGORIES:
         raise HTTPException(409, {"code": "care_correction_not_supported",
                                   "message": "This kind of task keeps its own record. Void the outcome and "
@@ -481,6 +497,11 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                                                      "Reload and try again."})
     status = await _settle_status(db, engine, task, barn_id, stamp)
     task["status"] = status
+    from core import care_hay_fed   # FF-08-R003: one feeding a day, when one off the plan now counts as given, or no longer
+    if care_hay_fed.change.follows(task):
+        await care_hay_fed.settle(engine, task, actor_id=user["id"])
+        stored = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0, "status": 1}) or {}
+        task["status"] = status = stored.get("status") or status
     # The event is written before the row is marked applied, under an id taken
     # from the correction, so a retry or a resend neither loses nor repeats it.
     event_id = "evt_" + key

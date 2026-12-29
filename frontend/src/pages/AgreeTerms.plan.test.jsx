@@ -1,5 +1,5 @@
 // #1587 (the lead, comment 7793067402): a person held by the Terms hold can stop a paid plan without agreeing. Beside
-// "Your data" and "Sign out", a held person with a plan that can be cancelled has a control that opens the same
+// "Your Data" and "Sign Out", a held person with a plan that can be cancelled has a control that opens the same
 // customer portal as the billing page. The plans come from GET /account/deletion-check, which the hold allows. A store
 // subscription, or a portal that can't open, says where to go instead.
 // The portal opens the barn the person is standing in, and only for its management, so a barn plan gets a control only
@@ -51,8 +51,8 @@ beforeEach(() => {
 afterEach(() => { window.location = realLocation; });
 
 test("the words are true of today's routes", () => {
-  expect(AGREE_HELD_PLAN).toBe("Manage or cancel your plan");
-  expect(AGREE_HELD_BARN_PLAN).toBe("Manage or cancel your barn's plan");
+  expect(AGREE_HELD_PLAN).toBe("Manage or Cancel Your Plan");
+  expect(AGREE_HELD_BARN_PLAN).toBe("Manage or Cancel Your Barn's Plan");
   expect(HELD_PLAN_UNAVAILABLE).toBe("Your plan can't be cancelled in the app right now. Email support@equine-sync.com to cancel it.");
   expect(HELD_BARN_PLAN_ELSEWHERE).toBe(
     "You pay for a barn's EquineSync plan that can't be opened from here. Email support@equine-sync.com to move the barn's billing or end its plan.");

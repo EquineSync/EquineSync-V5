@@ -30,7 +30,7 @@ test.each(["network", "malformed"])("%s failure leaves the balance unknown and s
   expect(screen.queryByTestId("owner-balance")).not.toBeInTheDocument();
   expect(screen.queryByText(/settled up/)).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
-  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
   expect(await screen.findByTestId("owner-balance")).toHaveTextContent("$703.50");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

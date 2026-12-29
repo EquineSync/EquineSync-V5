@@ -26,7 +26,7 @@ export const AGREE_NOTHING = "There's nothing to agree to here.";
 // #1587 PR 5b: beside the agreement when it holds the person (components/TermsGate.jsx). /settings/your-data offers
 // all three and is open to a held person, as its routes are.
 export const AGREE_HELD_YOUR_DATA = "You can still download your data, sign out everywhere or delete your account.";
-// The app can't save files (Your data says so), so in the app the download is on the web.
+// The app can't save files (Your Data says so), so in the app the download is on the web.
 export const AGREE_HELD_YOUR_DATA_IN_APP =
   "You can still sign out everywhere or delete your account. To download your data, sign in on the web.";
 export const AGREE_HELD_SIGN_OUT_FAILED = "Could not sign out. Please try again.";
@@ -34,8 +34,8 @@ export const AGREE_HELD_SIGN_OUT_FAILED = "Could not sign out. Please try again.
 // portal as the billing page; the plans come from the deletion check, which the hold allows. The portal opens a plan
 // of the person's own with scope "own", and otherwise the barn they are standing in, for its management only; so a
 // barn plan gets its control only when the check says it opens here, and a plan that can't be opened says where to go.
-export const AGREE_HELD_PLAN = "Manage or cancel your plan";
-export const AGREE_HELD_BARN_PLAN = "Manage or cancel your barn's plan";
+export const AGREE_HELD_PLAN = "Manage or Cancel Your Plan";
+export const AGREE_HELD_BARN_PLAN = "Manage or Cancel Your Barn's Plan";
 export const HELD_PLAN_UNAVAILABLE =
   "Your plan can't be cancelled in the app right now. Email support@equine-sync.com to cancel it.";
 export const HELD_BARN_PLAN_ELSEWHERE =
@@ -175,7 +175,7 @@ export default function AgreeTerms({ held = false, onAgreed }) {
             <div className="text-equine-clay font-medium">{error.words}</div>
             {error.next && (
               // A plain link, so the browser fetches the page again.
-              <a href={error.next} className="mt-2 inline-block text-equine-ink underline" data-testid="agree-error-next">Reload this page</a>
+              <a href={error.next} className="mt-2 inline-block text-equine-ink underline" data-testid="agree-error-next">Reload This Page</a>
             )}
           </div>
         )}
@@ -203,14 +203,14 @@ export default function AgreeTerms({ held = false, onAgreed }) {
             <div className="mt-8 border-t border-equine-hairline pt-5 text-[14px] text-equine-ink">
               <p data-testid="agree-held-your-data">
                 {nativeShell ? AGREE_HELD_YOUR_DATA_IN_APP : AGREE_HELD_YOUR_DATA}{" "}
-                <Link to="/settings/your-data" className="underline" data-testid="agree-your-data-link">Your data</Link>
+                <Link to="/settings/your-data" className="underline" data-testid="agree-your-data-link">Your Data</Link>
               </p>
               <button type="button" className="mt-3 underline" data-testid="agree-sign-out"
                 onClick={() => {
                   setSignOutFailed(false);
                   try { Promise.resolve(logout()).catch(() => setSignOutFailed(true)); } catch { setSignOutFailed(true); }
                 }}>
-                Sign out
+                Sign Out
               </button>
               {signOutFailed && (
                 <p role="alert" className="mt-2 text-equine-clay" data-testid="agree-sign-out-error">{AGREE_HELD_SIGN_OUT_FAILED}</p>

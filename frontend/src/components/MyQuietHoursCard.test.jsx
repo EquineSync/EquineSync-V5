@@ -41,19 +41,19 @@ test("saving my own window sends my time zone and shows the coming windows with 
     preview: preview({ source: "own", enabled: true, timezone: "Europe/London", windows: [
       { starts_at: "a", ends_at: "b", starts_local: "Sat 27 Mar 22:00", ends_local: "Sun 28 Mar 06:00", adjusted: [] },
       { starts_at: "c", ends_at: "d", starts_local: "Sun 28 Mar 22:00", ends_local: "Mon 29 Mar 06:00", adjusted: ["moved_forward_spring"] }] }) } });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save my quiet hours" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save My Quiet Hours" })); });
   expect(api.put).toHaveBeenCalledWith("/notifications/quiet-hours", { source: "own", enabled: true, timezone: "Europe/London", start: "22:00", end: "06:00" });
   const list = screen.getByTestId("my-quiet-hours-preview");
   expect(within(list).getAllByRole("listitem")).toHaveLength(2);
   expect(list).toHaveTextContent("Sun 28 Mar 22:00 to Mon 29 Mar 06:00 (moved forward: clocks spring forward that night)");
-  expect(screen.getByText(/Coming quiet hours \(yours, Europe\/London\)/)).toBeInTheDocument();
+  expect(screen.getByText(/Coming Quiet Hours \(yours, Europe\/London\)/)).toBeInTheDocument();
   expect(screen.queryByTestId("my-quiet-hours-skipped")).not.toBeInTheDocument();
 });
 
 test("a refused choice keeps the form and shows the server's reason", async () => {
   await mount({ choice: { source: "own", enabled: true, start: "22:00", end: "06:00", timezone: "UTC" }, preview: preview({ source: "own" }) });
   api.put.mockRejectedValue({ response: { status: 422, data: { detail: "Quiet hours need a start and an end that differ." } } });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save my quiet hours" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save My Quiet Hours" })); });
   expect(screen.getByRole("alert")).toHaveTextContent("Quiet hours need a start and an end that differ.");
   expect(screen.getByLabelText("Use my own")).toBeChecked();
 });
@@ -62,7 +62,7 @@ test("switching back to the barn sends only the source", async () => {
   await mount({ choice: { source: "own", enabled: true, start: "22:00", end: "06:00", timezone: "UTC" }, preview: preview({ source: "own" }) });
   fireEvent.click(screen.getByLabelText("Follow the barn's quiet hours"));
   api.put.mockResolvedValue({ data: { choice: { source: "barn" }, preview: preview() } });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save my quiet hours" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save My Quiet Hours" })); });
   expect(api.put).toHaveBeenCalledWith("/notifications/quiet-hours", { source: "barn" });
 });
 

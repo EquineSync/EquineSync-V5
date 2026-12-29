@@ -130,7 +130,7 @@ def test_operational_proof_and_readiness_panels_render_contract_markers():
     assert "FACILITY_READINESS_AREAS" in readiness_panel
     assert "readinessStatusFor" in readiness_panel
     assert 'data-testid={`readiness-${area.id}`}' in readiness_panel
-    assert "Setup progress" in readiness_panel
+    assert "Setup Progress" in readiness_panel
     assert "Facility Readiness" in readiness_panel
 
 

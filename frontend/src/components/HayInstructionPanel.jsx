@@ -10,7 +10,7 @@ import { clockText, instructionDay } from "../lib/hayInstruction";
 const EMPTY = { start: "", end: "", time: "", before: "30", after: "120" };
 const FIELDS = [["start", "First day", "date"], ["end", "Last day", "date"], ["time", "Feeding time", "time"],
   ["before", "Minutes before", "text"], ["after", "Minutes after", "text"]];
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[15px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-[15px]";
 // A save's receipt names the version it made and how many feedings it planned (core/care_instruction_versions).
 const savedVersion = (result) => typeof result?.version_id === "string" && Number.isInteger(result?.created);
 
@@ -30,8 +30,8 @@ export default function HayInstructionPanel({ horseId, row, zone, zoneChosen, on
   return (
     <div className="mt-2 space-y-2 text-sm" data-testid={`hay-instruction-${row.meal_id}`}>
       {row.state === "unreadable" && <p role="status" className="text-equine-inkMuted">This meal's hay instruction cannot be read right now. Feedings follow what was saved. Refresh before changing anything.</p>}
-      {row.current && <p className="text-equine-ivory" data-testid={`hay-current-${row.meal_id}`}>Now: {versionLine(row.current, zone)}.</p>}
-      {row.scheduled.map((v) => <p key={v.version_id} className="text-equine-ivory">Starts {instructionDay(v.effective_from, v.zone || zone)}: {versionLine(v, zone)}.</p>)}
+      {row.current && <p className="text-equine-ink" data-testid={`hay-current-${row.meal_id}`}>Now: {versionLine(row.current, zone)}.</p>}
+      {row.scheduled.map((v) => <p key={v.version_id} className="text-equine-ink">Starts {instructionDay(v.effective_from, v.zone || zone)}: {versionLine(v, zone)}.</p>)}
       {row.open_feedings.length > 0 && <p className="text-equine-inkMuted">{row.open_feedings.length} {row.open_feedings.length === 1 ? "feeding" : "feedings"} still to record.</p>}
       {showHistory && <details><summary className="cursor-pointer text-equine-inkMuted min-h-[44px] py-2">Earlier Instructions</summary>
         <ul className="space-y-1">{row.history.map((v) => <li key={v.version_id} className="text-equine-inkMuted">Ended {instructionDay(v.effective_until, v.zone || zone, { last: true })}: {versionLine(v, zone)}.</li>)}</ul>
@@ -106,7 +106,7 @@ function HayInstructionForm({ horseId, mealId, zone, zoneChosen, onClose, onSave
         <button type="button" className="btn-secondary mt-1 min-h-[44px]" disabled={editor.locked} onClick={editor.check}>Check Saved Instruction</button>
       </div>}
       {review && !review.problems.length && review.instruction && <section aria-label="Review" className="space-y-1" data-testid="hay-review">
-        <p className="text-equine-ivory">{review.instruction.hay} at {clockText(review.instruction.local_time)}, {review.feedings.length} {review.feedings.length === 1 ? "feeding" : "feedings"}:</p>
+        <p className="text-equine-ink">{review.instruction.hay} at {clockText(review.instruction.local_time)}, {review.feedings.length} {review.feedings.length === 1 ? "feeding" : "feedings"}:</p>
         <ul className="list-disc pl-5">{review.feedings.map((f) => <li key={f.scheduled_at}>{instructionDay(f.scheduled_at, review.zone || zone)}</li>)}</ul>
         <p className="text-equine-inkMuted">Each feeding can be recorded from {review.instruction.window_minutes_before} minutes before to {review.instruction.window_minutes_after} minutes after its time. Saving it sends a notice to the horse's owners.</p>
         {!review.can_start && review.reason && <p role="status">{review.reason.message}</p>}
