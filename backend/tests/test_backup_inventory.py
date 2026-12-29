@@ -104,3 +104,23 @@ def test_compare_dump_reads_file_names_only(tmp_path):
     assert "horses" not in result["named_in_code_missing_from_dump"]
     assert result["in_dump_not_named_in_code"] == ["legacy_only"]
     assert "task_completions" in result["named_in_code_missing_from_dump"]
+
+
+def test_the_policy_table_agrees_with_the_provider_register_on_the_database_tier():
+    """FF-44-R003: the backup table said ESProduction was M0 with no snapshots after the register recorded M10 with
+    Cloud Backup on 13 Dec 2026. The two say the same, or this fails until they do."""
+    root = Path(__file__).resolve().parents[2]
+    table = (root / "docs" / "BACKUP_INVENTORY.md").read_text()
+    register = (root / "docs" / "SERVICE_PROVIDER_REGISTER.md").read_text()
+    [observed] = [line for line in register.splitlines() if line.startswith("| Routine backups |")]
+    assert "`ESProduction` (M10) has Cloud Backup and point-in-time restore enabled, with a 7-day restore window" in observed
+    [snapshots] = [line for line in table.splitlines() if line.startswith("| Atlas snapshots |")]
+    assert "`ESProduction` is M10 with Cloud Backup and point-in-time restore" in snapshots
+    assert "a 7-day restore window" in snapshots and "no Cloud Backup" not in table
+    assert "M0 cannot capture" not in table
+    # A restore still has to measure RPO and RTO: the table never says they are met.
+    [rpo] = [line for line in table.splitlines() if line.startswith("| RPO / RTO |")]
+    assert "Not yet measured" in rpo and "no restore has measured either value" in rpo
+    # ... and "not yet measured" is one of the statuses that keep readiness from being claimed.
+    [rule] = [p for p in table.split("\n\n") if p.startswith("Readiness is not claimed while any row is")]
+    assert "not yet measured" in " ".join(rule.split())
