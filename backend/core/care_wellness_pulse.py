@@ -59,7 +59,7 @@ CHECK_LABELS = {"feed": "Feed check", "hay": "Hay check", "hay_net": "Hay net ch
 OUTCOME_LABELS = {"done": "done", "partial": "partially completed", "skipped": "skipped", "refused": "refused",
                   "issue": "noted as an issue"}
 STATUS_LABELS = {"ok": "OK", "needs_attention": "Needs attention", "missed": "Missed", "not_applicable": "Not applicable"}
-VISIT_LABELS = {"vet": "Vet visit", "farrier": "Farrier visit", "body_worker": "Body work visit",
+VISIT_LABELS = {"vet": "Vet visit", "farrier": "Farrier visit", "body_worker": "Bodywork visit",
                 "rehab": "Rehab visit", "other": "Provider visit"}
 log = logging.getLogger(__name__)
 

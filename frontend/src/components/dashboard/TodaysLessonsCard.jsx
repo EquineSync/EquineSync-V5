@@ -94,7 +94,7 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
     <Card hover={false} data-testid="todays-lessons-card">
       <div className="flex items-center justify-between gap-3 mb-4">
         <div className="label-eyebrow">Today's Lessons</div>
-        <Link to="/lessons" className="text-sm text-equine-inkMuted hover:text-equine-ivory inline-flex items-center gap-1">
+        <Link to="/lessons" className="text-sm text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-1">
           Open Lessons <ArrowRight className="w-3 h-3" />
         </Link>
       </div>
@@ -117,7 +117,7 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
             return (
               <li key={lesson.id} data-testid={`todays-lesson-${lesson.id}`} className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[15px] text-equine-ivory truncate">{lesson.rider_name || "Lesson"}</div>
+                  <div className="text-[15px] text-equine-ink truncate">{lesson.rider_name || "Lesson"}</div>
                   <div className="text-sm text-equine-inkMuted truncate">
                     {[startWords(lesson, today.data?.timezone), lesson.trainer_name, lesson.horse_name]
                       .filter(Boolean).join(" · ")}

@@ -100,13 +100,13 @@ export default function AdminApprovals() {
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-approvals-error">
           {err}
         </div>
       )}
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
         {loading && !items && (
           <div className="p-6 space-y-3" data-testid="admin-approvals-loading">
             {[0,1,2,3].map((i) => <div key={i} className="h-9 bg-equinesync-graphite/5 rounded animate-pulse" />)}

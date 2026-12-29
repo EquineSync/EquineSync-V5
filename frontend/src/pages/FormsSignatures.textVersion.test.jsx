@@ -42,7 +42,7 @@ function wire({ mode = "live", requests, terms = false }) {
 }
 const show = async () => { await act(async () => { render(<FormsSignatures />); }); };
 const reads = path => api.get.mock.calls.filter(([url]) => url === path).length;
-const open = async (label = "Send for signature: Agreement r1") => {
+const open = async (label = "Send for Signature: Agreement r1") => {
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: label })); });
 };
 const panel = () => screen.queryByRole("group", { name: /Agreement r1/ });
@@ -57,7 +57,7 @@ test("the confirmation names the version a send uses, and the send names it back
   await show();
   await open();
   expect(within(panel()).getByTestId("docusign-send-text-version")).toHaveTextContent("This sends version 2 of the stored agreement text.");
-  await press("Send now");
+  await press("Send Now");
   expect(api.post).toHaveBeenCalledWith(`${LIST}/r1/docusign-send`, { agreement_text_version_id: "agr_txt_2", agreement_text_sha256: "b".repeat(64) });
   expect(toast.success).toHaveBeenCalledWith("Sent for signature");
   expect(toast.warning).not.toHaveBeenCalled();
@@ -69,7 +69,7 @@ test("a row the list names no version for says none and posts as before", async 
   await show();
   await open();
   expect(screen.queryByTestId("docusign-send-text-version")).toBeNull();
-  await press("Send now");
+  await press("Send Now");
   expect(api.post).toHaveBeenCalledWith(`${LIST}/r1/docusign-send`, {});
   expect(toast.success).toHaveBeenCalledWith("Sent for signature");
 });
@@ -85,19 +85,19 @@ test("a newer stored version: its words stay, the confirmation closes, and the n
   await open();
   listed = [request("r1", { agreement_text: v3 })];
   latest = 3;
-  await press("Send now");
+  await press("Send Now");
   expect(screen.getByRole("alert")).toHaveTextContent(words);
   expect(panel()).toBeNull();
   expect(toast.success).not.toHaveBeenCalled();
   expect(reads(LIST)).toBe(before + 1);
   // The stored text versions are read again too, so the version to review is the one shown.
   expect(reads(TEXTS)).toBe(textsBefore + 1);
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
 
   api.post.mockResolvedValueOnce(sent({ text_version: v3 }));
   await open();
   expect(within(panel()).getByTestId("docusign-send-text-version")).toHaveTextContent("This sends version 3 of the stored agreement text.");
-  await press("Send now");
+  await press("Send Now");
   expect(api.post).toHaveBeenLastCalledWith(`${LIST}/r1/docusign-send`, { agreement_text_version_id: "agr_txt_3", agreement_text_sha256: "c".repeat(64) });
   expect(toast.success).toHaveBeenCalledWith("Sent for signature");
 });
@@ -108,7 +108,7 @@ test("another refusal keeps the confirmation open as before", async () => {
   await show();
   const before = reads(LIST);
   await open();
-  await press("Send now");
+  await press("Send Now");
   expect(screen.getByRole("alert")).toHaveTextContent("The signer has no email address.");
   expect(panel()).not.toBeNull();
   expect(reads(LIST)).toBe(before);
@@ -122,7 +122,7 @@ test.each([
   api.post.mockResolvedValue(sent({ adopted_earlier_envelope: true, text_version: went }));
   await show();
   await open();
-  await press("Send now");
+  await press("Send Now");
   expect(toast.warning).toHaveBeenCalledWith(words);
   expect(toast.success).not.toHaveBeenCalled();
 });
@@ -132,7 +132,7 @@ test("an earlier envelope kept with the version named is an ordinary send", asyn
   api.post.mockResolvedValue(sent({ adopted_earlier_envelope: true, text_version: v2 }));
   await show();
   await open();
-  await press("Send now");
+  await press("Send Now");
   expect(toast.success).toHaveBeenCalledWith("Sent for signature");
   expect(toast.warning).not.toHaveBeenCalled();
 });
@@ -142,9 +142,9 @@ test("the remaining guardian copies name the version too", async () => {
     guardian_copies: { sent: 1, not_sent: 1 } })] });
   api.post.mockResolvedValue({ data: { docusign_send: { state: "sent_to_guardians", mode: "live", guardian_copies_sent: 1, guardian_copies_not_sent: 0 } } });
   await show();
-  await open("Send the remaining copies: Agreement r1");
+  await open("Send the Remaining Copies: Agreement r1");
   expect(within(panel()).getByTestId("docusign-send-text-version")).toHaveTextContent("This sends version 2 of the stored agreement text.");
-  await press("Send now");
+  await press("Send Now");
   expect(api.post).toHaveBeenCalledWith(`${LIST}/r1/docusign-send`, { agreement_text_version_id: "agr_txt_2", agreement_text_sha256: "b".repeat(64) });
 });
 
@@ -154,12 +154,12 @@ test("a fixed-term send names the version with the confirmed mode; checking an e
     boarding_offer: { ...term, recovery: true, countersigner_name: "First", fresh_offer: { ...term, countersigner_name: "Second" } } })] });
   api.post.mockResolvedValue({ data: { status: "sent", docusign_send: { state: "sent", mode: "live", adopted_earlier_envelope: false, text_version: v2 } } });
   await show();
-  await open("Check earlier envelope: Agreement r1");
+  await open("Check Earlier Envelope: Agreement r1");
   expect(screen.queryByTestId("docusign-send-text-version")).toBeNull();
   await press("Cancel");
   await open();
   expect(within(panel()).getByTestId("docusign-send-text-version")).toHaveTextContent("version 2");
-  await press("Send now");
+  await press("Send Now");
   expect(api.post).toHaveBeenCalledWith(`${LIST}/r1/docusign-send`, {
     boarding_confirmed_mode: "live", agreement_text_version_id: "agr_txt_2", agreement_text_sha256: "b".repeat(64) });
 });
@@ -170,8 +170,8 @@ test("the recovery check posts no version", async () => {
     boarding_offer: { ...term, recovery: true, countersigner_name: "First", fresh_offer: { ...term, countersigner_name: "Second" } } })] });
   api.post.mockResolvedValue({ data: { status: "draft" } });
   await show();
-  await open("Check earlier envelope: Agreement r1");
-  await press("Check earlier envelope");
+  await open("Check Earlier Envelope: Agreement r1");
+  await press("Check Earlier Envelope");
   expect(api.post).toHaveBeenCalledWith(`${LIST}/r1/docusign-send`, { boarding_recovery_only: true });
 });
 
@@ -204,7 +204,7 @@ test("a row that named no version and kept an earlier envelope is an ordinary se
   api.post.mockResolvedValue(sent({ adopted_earlier_envelope: true, text_version: v1 }));
   await show();
   await open();
-  await press("Send now");
+  await press("Send Now");
   expect(toast.success).toHaveBeenCalledWith("Sent for signature");
   expect(toast.warning).not.toHaveBeenCalled();
   expect(screen.queryByRole("alert")).toBeNull();
@@ -221,11 +221,11 @@ test("a reload that names another version closes the confirmation and says so; n
   expect(panel()).toBeNull();
   expect(screen.getByRole("alert")).toHaveTextContent(
     "The stored text of this agreement is now version 3, not the version this was opened with. Review version 3, then send it.");
-  expect(screen.getByRole("button", { name: "Send for signature: Agreement r1" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Send for Signature: Agreement r1" })).toHaveFocus();
   expect(api.post).not.toHaveBeenCalled();
   await open();
   expect(within(panel()).getByTestId("docusign-send-text-version")).toHaveTextContent("This sends version 3 of the stored agreement text.");
-  await press("Send now");
+  await press("Send Now");
   expect(api.post).toHaveBeenCalledWith(`${LIST}/r1/docusign-send`, { agreement_text_version_id: "agr_txt_3", agreement_text_sha256: "c".repeat(64) });
 });
 
@@ -263,10 +263,10 @@ async function refusedWhileTheListIsSlow(extra, { lateMode = false } = {}) {
   const held = {};
   const hold = url => new Promise(resolve => { held[url] = () => resolve(wired(url)); });
   api.get.mockImplementation(url => (url === LIST || (lateMode && url === MODE) ? hold(url) : wired(url)));
-  await press("Send now");
+  await press("Send Now");
   await act(async () => { held[LIST](); });            // the list lands first
   if (lateMode) await act(async () => { held[MODE](); });   // then, separately, its mode read
-  return screen.getByRole("button", { name: "Send for signature: Agreement r1" });
+  return screen.getByRole("button", { name: "Send for Signature: Agreement r1" });
 }
 
 test.each([
@@ -287,7 +287,7 @@ test("focus is not taken back from somewhere the person has moved to meanwhile",
   await open();
   let land;
   api.get.mockImplementation(url => (url === LIST ? new Promise(resolve => { land = () => resolve(wired(url)); }) : wired(url)));
-  await press("Send now");
+  await press("Send Now");
   const elsewhere = screen.getByTestId("forms-refresh");
   elsewhere.focus();
   await act(async () => { land(); });
@@ -301,11 +301,11 @@ test("a pending focus is dropped when the reloaded list no longer offers the act
   await show();
   await open();
   listed = [request("r1", { status: "sent", agreement_text: v3 })];       // sent from elsewhere meanwhile
-  await press("Send now");
-  expect(screen.queryByRole("button", { name: "Send for signature: Agreement r1" })).toBeNull();
+  await press("Send Now");
+  expect(screen.queryByRole("button", { name: "Send for Signature: Agreement r1" })).toBeNull();
   listed = [request("r1", { agreement_text: v3 })];
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
-  expect(screen.getByRole("button", { name: "Send for signature: Agreement r1" })).not.toHaveFocus();
+  expect(screen.getByRole("button", { name: "Send for Signature: Agreement r1" })).not.toHaveFocus();
 });
 
 test("a refusal whose reload fails still gives focus back to the button that is there", async () => {
@@ -316,8 +316,8 @@ test("a refusal whose reload fails still gives focus back to the button that is 
   await show();
   await open();
   api.get.mockImplementation(url => (url === LIST ? Promise.reject({ response: { status: 503 } }) : wired(url)));
-  await press("Send now");
-  expect(screen.getByRole("button", { name: "Send for signature: Agreement r1" })).toHaveFocus();
+  await press("Send Now");
+  expect(screen.getByRole("button", { name: "Send for Signature: Agreement r1" })).toHaveFocus();
 });
 
 test("a pending focus is dropped when the reload's mode read finds sending off, and never jumps when it is back on", async () => {
@@ -328,11 +328,11 @@ test("a pending focus is dropped when the reload's mode read finds sending off, 
   await show();
   await open();
   api.get.mockImplementation(url => (url === MODE ? notFound() : wired(url)));
-  await press("Send now");
-  expect(screen.queryByRole("button", { name: "Send for signature: Agreement r1" })).toBeNull();
+  await press("Send Now");
+  expect(screen.queryByRole("button", { name: "Send for Signature: Agreement r1" })).toBeNull();
   api.get.mockImplementation(wired);
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
-  expect(screen.getByRole("button", { name: "Send for signature: Agreement r1" })).not.toHaveFocus();
+  expect(screen.getByRole("button", { name: "Send for Signature: Agreement r1" })).not.toHaveFocus();
 });
 
 test("a reload during a send leaves the confirmation open; a failed send keeps its words, and the new version is added", async () => {
@@ -341,7 +341,7 @@ test("a reload during a send leaves the confirmation open; a failed send keeps i
   api.post.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject({ response: { status: 500 } }); }));
   await show();
   await open();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send now" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send Now" })); });
   listed = [request("r1", { agreement_text: v3 })];
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
   expect(panel()).not.toBeNull();
@@ -359,8 +359,8 @@ test("after a newer version is refused, focus returns to the button that opened 
     code: "agreement_text_version_changed", current_version: 3, message: "Now version 3." } } } });
   await show();
   await open();
-  await press("Send now");
-  expect(screen.getByRole("button", { name: "Send for signature: Agreement r1" })).toHaveFocus();
+  await press("Send Now");
+  expect(screen.getByRole("button", { name: "Send for Signature: Agreement r1" })).toHaveFocus();
 });
 
 test("a reload while a draft is written leaves the card as its author saw it, says so, and the save is checked against it", async () => {
@@ -378,15 +378,15 @@ test("a reload while a draft is written leaves the card as its author saw it, sa
   fireEvent.change(screen.getByTestId("agreement-text-draft"), { target: { value: "My new wording" } });
   latest = 3;
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 2");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 2");
   expect(screen.getByTestId("agreement-text-missed")).toHaveTextContent(
     "These versions may be out of date: a newer one may have been stored while you were writing. Save or clear your draft to see the latest.");
-  expect(screen.getByTestId("agreement-text-save")).toHaveTextContent("Add as version 3");
+  expect(screen.getByTestId("agreement-text-save")).toHaveTextContent("Add as Version 3");
   await act(async () => { fireEvent.click(screen.getByTestId("agreement-text-save")); });
   expect(api.post).toHaveBeenLastCalledWith(TEXTS, { text: "My new wording", expected_latest_version: 2 });
   // Refused, as on main; the refusal's own read shows version 3, and the next save goes against it.
   expect(screen.getByTestId("agreement-text-message")).toHaveTextContent("Version 3 was stored since.");
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
   expect(screen.queryByTestId("agreement-text-missed")).toBeNull();
   await act(async () => { fireEvent.click(screen.getByTestId("agreement-text-save")); });
   expect(api.post).toHaveBeenLastCalledWith(TEXTS, { text: "My new wording", expected_latest_version: 3 });
@@ -399,7 +399,7 @@ test("spaces alone are not a draft: a reload still refreshes the card", async ()
   fireEvent.change(screen.getByTestId("agreement-text-draft"), { target: { value: "   " } });
   latest = 3;
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
   expect(screen.queryByTestId("agreement-text-missed")).toBeNull();
   fireEvent.change(screen.getByTestId("agreement-text-draft"), { target: { value: "   Words" } });
   await act(async () => { fireEvent.click(screen.getByTestId("agreement-text-save")); });
@@ -413,9 +413,9 @@ test("a refresh missed while drafting is made once the draft is cleared", async 
   fireEvent.change(screen.getByTestId("agreement-text-draft"), { target: { value: "First try" } });
   latest = 3;
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 2");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 2");
   await act(async () => { fireEvent.change(screen.getByTestId("agreement-text-draft"), { target: { value: "" } }); });
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
   expect(screen.queryByTestId("agreement-text-missed")).toBeNull();
   fireEvent.change(screen.getByTestId("agreement-text-draft"), { target: { value: "Second try" } });
   await act(async () => { fireEvent.click(screen.getByTestId("agreement-text-save")); });
@@ -435,7 +435,7 @@ test("with sending switched off the card saves a draft as before: against the la
   fireEvent.change(screen.getByTestId("agreement-text-draft"), { target: { value: "Long wording" } });
   latest = 3;                                             // stored by someone else meanwhile; the refusal's reload shows it
   await act(async () => { fireEvent.click(screen.getByTestId("agreement-text-save")); });
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
   expect(screen.queryByTestId("agreement-text-missed")).toBeNull();
   await act(async () => { fireEvent.click(screen.getByTestId("agreement-text-save")); });
   expect(api.post).toHaveBeenLastCalledWith(TEXTS, { text: "Long wording", expected_latest_version: 3 });
@@ -450,7 +450,7 @@ test("a reload whose mode read fails leaves the card as it was", async () => {
   api.get.mockImplementation(url => (url === MODE ? Promise.reject({ response: { status: 503 } }) : wired(url)));
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
   expect(reads(TEXTS)).toBe(textsBefore);
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 2");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 2");
 });
 test("a draft begun before the first mode read lands is not moved by the refresh that follows", async () => {
   wire({ requests: [request("r1", { agreement_text: v2 })] });
@@ -462,7 +462,7 @@ test("a draft begun before the first mode read lands is not moved by the refresh
   fireEvent.change(screen.getByTestId("agreement-text-draft"), { target: { value: "Early wording" } });
   latest = 3;
   await act(async () => { landMode(); });
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 2");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 2");
   expect(screen.getByTestId("agreement-text-missed")).toBeInTheDocument();
 });
 test("a pending focus is dropped when a newer load fails before the refusal's reload settled", async () => {
@@ -473,12 +473,12 @@ test("a pending focus is dropped when a newer load fails before the refusal's re
   await show();
   await open();
   api.get.mockImplementation(url => (url === MODE ? new Promise(() => {}) : wired(url)));   // the reload's mode read never lands
-  await press("Send now");
+  await press("Send Now");
   api.get.mockImplementation(url => (url === LIST ? Promise.reject({ response: { status: 503 } }) : wired(url)));
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });          // a newer load, which fails
   api.get.mockImplementation(wired);
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
-  expect(screen.getByRole("button", { name: "Send for signature: Agreement r1" })).not.toHaveFocus();
+  expect(screen.getByRole("button", { name: "Send for Signature: Agreement r1" })).not.toHaveFocus();
 });
 
 test("an older versions read landing late never rolls the card back", async () => {
@@ -499,8 +499,8 @@ test("an older versions read landing late never rolls the card back", async () =
   fireEvent.change(screen.getByTestId("agreement-text-draft"), { target: { value: "My wording" } });
   await act(async () => { fireEvent.click(screen.getByTestId("agreement-text-save")); });     // refused; its read finds 4
   await act(async () => { landOlder(); });                                                   // the older read lands last
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 4");
-  expect(screen.getByTestId("agreement-text-save")).toHaveTextContent("Add as version 5");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 4");
+  expect(screen.getByTestId("agreement-text-save")).toHaveTextContent("Add as Version 5");
   expect(screen.queryByTestId("agreement-text-missed")).toBeNull();
 });
 
@@ -518,7 +518,7 @@ test("an older versions read failing late leaves no message once a newer one is 
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });          // a newer read is shown
   await act(async () => { failOlder(); });
   await act(async () => { fireEvent.click(screen.getByTestId("agreement-text-toggle")); });
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
   expect(screen.queryByTestId("agreement-text-message")).toBeNull();
 });
 
@@ -540,7 +540,7 @@ test("a slower save reload never clears the line for a newer refresh missed whil
   api.get.mockImplementation(wired);
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });          // a newer refresh, missed
   await act(async () => { landSaveRead(); });
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
   expect(screen.getByTestId("agreement-text-missed")).toBeInTheDocument();
 });
 
@@ -557,7 +557,7 @@ test("a refresh that fails while drafting is made again once the draft is cleare
   latest = 3;
   api.get.mockImplementation(wired);
   await act(async () => { fireEvent.change(screen.getByTestId("agreement-text-draft"), { target: { value: "" } }); });
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
   expect(screen.queryByTestId("agreement-text-missed")).toBeNull();
 });
 
@@ -602,7 +602,7 @@ test("a card hidden by a refused save's read comes back on the next refresh, dra
   latest = 3;
   api.get.mockImplementation(wired);
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
   // The draft was written against versions it no longer shows, so it went with the hidden card.
   expect(screen.getByTestId("agreement-text-draft")).toHaveValue("");
 });
@@ -642,7 +642,7 @@ test("an older refresh landing late never lowers the newest missed one, so a sav
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });           // the newest refresh, missed
   await act(async () => { landings[0](); });                                                  // the older refresh lands
   await act(async () => { landings[1](); });                                                  // then the save's reload
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
   expect(screen.getByTestId("agreement-text-missed")).toBeInTheDocument();
 });
 
@@ -657,7 +657,7 @@ test("a refresh that succeeds after one that failed takes the failure's words aw
   latest = 3;
   api.get.mockImplementation(wired);
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
   expect(screen.queryByTestId("agreement-text-message")).toBeNull();
 });
 
@@ -748,7 +748,7 @@ test("a draft stored by a save in flight when the card was hidden is not called 
   latest = 3;
   api.get.mockImplementation(wired);
   await act(async () => { store(); });                                                        // stored; its reload shows it
-  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("version 3");
+  expect(screen.getByTestId("agreement-text-toggle")).toHaveTextContent("Version 3");
   expect(screen.queryByTestId("agreement-text-draft-dropped")).toBeNull();
 });
 
@@ -910,8 +910,8 @@ test("a fixed-term refusal whose reload fails keeps the focus until the button c
   await show();
   await open();
   api.get.mockImplementation(url => (url === LIST ? Promise.reject({ response: { status: 503 } }) : wired(url)));
-  await press("Send now");
-  const button = screen.getByRole("button", { name: "Send for signature: Agreement r1" });
+  await press("Send Now");
+  const button = screen.getByRole("button", { name: "Send for Signature: Agreement r1" });
   expect(button).toBeDisabled();                                   // the lists failed: a fixed-term choice waits
   // Focus is still inside this row's send controls (on the panel's element, which React reuses for the button row),
   // and a later good load leaves it there: fireEvent.click moves no focus, as another row's afterSend or a refusal's
@@ -920,5 +920,5 @@ test("a fixed-term refusal whose reload fails keeps the focus until the button c
   expect(screen.getByTestId("docusign-send-r1")).toContainElement(document.activeElement);
   api.get.mockImplementation(wired);
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
-  expect(screen.getByRole("button", { name: "Send for signature: Agreement r1" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Send for Signature: Agreement r1" })).toHaveFocus();
 });

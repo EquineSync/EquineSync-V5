@@ -39,7 +39,7 @@ export default function BillingAgeConfirmation({ eligibility, onConfirmed }) {
       pendingRef.current = saved.pendingConfirmation || null; setPending(pendingRef.current); setCompletedReceipt(null); setCleanupNeeded(false);
     }, onLock: scope.lock,
     onDiscard: () => { setForm(emptyForm); setPending(null); setCompletedReceipt(null); setCleanupNeeded(false); pendingRef.current = null; setError(""); },
-    onSubmit: async () => { setError("Review the declaration and use Confirm billing eligibility. Saving a private draft does not confirm it."); return false; },
+    onSubmit: async () => { setError("Review the declaration and use Confirm Billing Eligibility. Saving a private draft does not confirm it."); return false; },
   });
   const refreshConfirmed = async (receipt, current) => {
     if (current()) setError("");
@@ -135,10 +135,10 @@ export default function BillingAgeConfirmation({ eligibility, onConfirmed }) {
     <RecoveryStatus recovery={recovery} className="my-3" />
     {completedReceipt ? <div role="status" className="my-3">
       <p>{completedReceipt.eligibility.eligible ? "Your age declaration is confirmed for billing. Other billing permissions still apply." : "Your confirmation request was recorded. Current billing eligibility needs review."}</p>
-      <button type="button" className="btn-secondary mt-2" disabled={busy || scope.locked} onClick={retryCleanup}>{cleanupNeeded ? "Retry private draft cleanup" : "Refresh billing access"}</button>
+      <button type="button" className="btn-secondary mt-2" disabled={busy || scope.locked} onClick={retryCleanup}>{cleanupNeeded ? "Retry Private Draft Cleanup" : "Refresh Billing Access"}</button>
     </div> : pendingConfirmation ? <div role="status" className="my-3">
       <p>A confirmation request needs an outcome check. Restoring this draft does not submit it again.</p>
-      <button type="button" className="btn-secondary mt-2" disabled={busy || scope.locked} onClick={check}>Check confirmation outcome</button>
+      <button type="button" className="btn-secondary mt-2" disabled={busy || scope.locked} onClick={check}>Check Confirmation Outcome</button>
     </div> : <form noValidate onSubmit={confirm} className="mt-4 space-y-3">
       <fieldset disabled={busy || !recovery.ready || !eligibility.can_confirm} className="space-y-3">
         <label className="block">Your date of birth<input type="date" autoComplete="bday" value={form.birthdate}
@@ -148,7 +148,7 @@ export default function BillingAgeConfirmation({ eligibility, onConfirmed }) {
           onChange={(event) => setForm((previous) => ({ ...previous, confirm_accuracy: event.target.checked }))} />
           <span>I confirm this is my date of birth and that it is accurate.</span></label>
         <button type="submit" className="btn-primary" disabled={!validBirthdate(form.birthdate) || !form.confirm_accuracy}>
-          {busy ? "Confirming…" : "Confirm billing eligibility"}
+          {busy ? "Confirming…" : "Confirm Billing Eligibility"}
         </button>
       </fieldset>
     </form>}

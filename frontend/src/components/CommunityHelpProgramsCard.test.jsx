@@ -34,7 +34,7 @@ test("an operator saves the join mode and approves a request", async () => {
   api.post.mockResolvedValue({ data: {} });
   render(<CommunityHelpProgramsCard userId="mgr" />);
   fireEvent.change(await screen.findByTestId("program-mode-facility"), { target: { value: "invitation" } });
-  fireEvent.click(screen.getByText("Save program rules"));
+  fireEvent.click(screen.getByText("Save Program Rules"));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/community-help/programs/rules", expect.objectContaining({
     scope: "facility", version: 3, join_mode: "invitation", task_requirements: { water_refill: ["Safe around hoses"] } })));
   fireEvent.click(screen.getByText("Approve"));
@@ -46,7 +46,7 @@ test("a member asks to join a request-to-join program", async () => {
   api.get.mockResolvedValue({ data: { programs: [{ ...facility, can_operate: false, my_admission: { state: null } }], members: [], unavailable: {} } });
   api.post.mockResolvedValue({ data: {} });
   render(<CommunityHelpProgramsCard userId="owner-1" />);
-  fireEvent.click(await screen.findByText("Ask to join"));
+  fireEvent.click(await screen.findByText("Ask to Join"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/community-help/programs/admissions",
     expect.objectContaining({ user_id: "owner-1", action: "request", scope: "facility" })));
 });
@@ -67,7 +67,7 @@ test("an operator confirms a claimed label and switches the starter list on", as
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/community-help/programs/admissions", expect.objectContaining({
     user_id: "owner-1", action: "confirm_qualification", label: "Safe around hoses", qualifications_version: 2, from_claim: true })));
   fireEvent.click(screen.getByTestId("program-starter-facility"));
-  fireEvent.click(screen.getByText("Save program rules"));
+  fireEvent.click(screen.getByText("Save Program Rules"));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/community-help/programs/rules", expect.objectContaining({ starter_list: true })));
 });
 
@@ -81,7 +81,7 @@ test("a member asks to confirm a label and sees an expired one as expired", asyn
   expect(await screen.findByTestId("qualification-Lunging")).toHaveTextContent("expired 2020-01-01");
   fireEvent.change(screen.getByLabelText("I hold"), { target: { value: "Safe around hoses" } });
   fireEvent.change(screen.getByLabelText("Evidence (optional)"), { target: { value: "Course card" } });
-  fireEvent.click(screen.getByText("Ask to confirm"));
+  fireEvent.click(screen.getByText("Ask to Confirm"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/community-help/programs/admissions", expect.objectContaining({
     user_id: "owner-1", action: "claim_qualification", label: "Safe around hoses", evidence: "Course card", expires_on: null })));
 });

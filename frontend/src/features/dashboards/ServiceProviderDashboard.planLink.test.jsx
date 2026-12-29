@@ -91,11 +91,28 @@ describe("while the web Checkout would refuse, the locked cards keep their words
     expect(locked).toHaveTextContent("Visit notes and client notes are part of the Provider plan.");
     expect(document.body).not.toHaveTextContent("Upgrade on My Membership");   // nothing to choose there: no instruction
     CARDS.forEach(({ card }) => {   // each locked card still says the feature needs the plan, without the link
-      expect(screen.getByTestId(`provider-${card}-locked`)).toHaveTextContent(/part of the Provider plan|Service Provider Premium capability/);
+      expect(screen.getByTestId(`provider-${card}-locked`)).toHaveTextContent(/part of the Provider plan\./);
       expect(screen.queryByTestId(`provider-${card}-plan-link`)).toBeNull();
     });
     expect(document.body).not.toHaveTextContent(/coming soon|available soon/i);
+    expect(document.body).not.toHaveTextContent(/Premium/);   // FF-26-R006: one paid plan, called the Provider plan
   });
+});
+
+// FF-26-R006: the dashboard names today's one paid plan. The API field is still entitlements.premium; the words never are.
+test("on the plan each card says it is included in the Provider plan, and the page never says Premium", async () => {
+  const capabilities = ALL("granted");
+  api.get.mockImplementation((url) => (url === "/subscriptions/me" ? OPEN() : Promise.resolve({
+    data: url === "/service-provider/operating-center"
+      ? { ...centerWith(capabilities), entitlements: { premium: true, capabilities } } : { items: [] } })));
+  show();
+  // Each card's status label (StatusPill takes no test id, so it is found by its words inside the card).
+  for (const card of ["reports", "clients", "care-reminders", "messages", "documents"]) {
+    expect(within(await screen.findByTestId(`provider-${card}`)).getByText("Included in the Provider plan")).toBeVisible();
+  }
+  expect(within(screen.getByTestId("provider-plan-row")).getByText("Provider plan")).toBeVisible();
+  await settle();
+  expect(document.body).not.toHaveTextContent(/Premium/);
 });
 
 test("every link on the page shares one read of whether Checkout would open", async () => {

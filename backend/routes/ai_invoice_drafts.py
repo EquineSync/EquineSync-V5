@@ -18,12 +18,12 @@ def build_router(*, db, get_current_user, create_job, create_invoice, provider_c
         try:
             actor = await current_actor(db, user, require_activation=False)
         except HTTPException:
-            return {'lane': 'billing_invoice_preparation', 'label': 'AI invoice draft preparation', 'available': False, 'recovery_available': False, 'manual_path': None, 'reason': 'Current facility invoice authority is required.'}
+            return {'lane': 'billing_invoice_preparation', 'label': 'AI Invoice Drafts', 'available': False, 'recovery_available': False, 'manual_path': None, 'reason': 'Current facility invoice authority is required.'}
         available = enabled() and create_invoice is not None and provider_configured
         # `available` stays the generation answer existing clients read.
         # FF-38-R004: recovery is reported separately so a lane that is off
         # can still show existing preparations and their receipts truthfully.
-        return {'lane': 'billing_invoice_preparation', 'label': 'AI invoice draft preparation', 'manual_path': '/billing', 'available': available,
+        return {'lane': 'billing_invoice_preparation', 'label': 'AI Invoice Drafts', 'manual_path': '/billing', 'available': available,
                 'recovery_available': recovery_enabled(),
                 'reason': None if available else 'This optional AI billing lane is not activated or configured. Manual Billing remains available.',
                 'issuer_kind': 'facility', 'issuer_id': resolve_barn_id(actor), 'effect': 'unsent_invoice_drafts_only'}

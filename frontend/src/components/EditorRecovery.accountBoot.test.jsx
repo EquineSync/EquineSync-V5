@@ -147,10 +147,10 @@ async function typeAndMirror(text) {
 async function signOut({ unsaved }) {
   const interaction = userEvent.setup();
   await interaction.click(await screen.findByRole("button", { name: "Open profile menu" }));
-  await interaction.click(screen.getByRole("menuitem", { name: "Sign out" }));
+  await interaction.click(screen.getByRole("menuitem", { name: "Sign Out" }));
   if (unsaved) {
     expect(await screen.findByRole("alertdialog")).toBeVisible();
-    await interaction.click(screen.getByRole("button", { name: "Save draft", exact: true }));
+    await interaction.click(screen.getByRole("button", { name: "Save Draft", exact: true }));
   }
   expect(await screen.findByRole("heading", { name: "Sign in" }, WAIT)).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Private note" })).toHaveValue("");

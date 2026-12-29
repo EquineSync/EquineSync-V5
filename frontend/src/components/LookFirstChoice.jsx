@@ -62,14 +62,14 @@ export default function LookFirstChoice({ onTry }) {
         <DialogOverlay className="bg-black/30" />
         <DialogPrimitive.Content data-testid="look-first-choice" onInteractOutside={(event) => event.preventDefault()}
           className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-2xl max-h-[90dvh] overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-equine-hairline bg-white p-6 shadow-lg">
-          <DialogTitle className="font-display text-2xl font-normal tracking-normal leading-snug text-equine-ivory">Choose your colors</DialogTitle>
+          <DialogTitle className="font-display text-2xl font-normal tracking-normal leading-snug text-equine-ivory">Choose Your Colors</DialogTitle>
           <DialogDescription className="text-[15px] text-equine-inkMuted mt-2">
             Pick the look you like best for your app. You can change it any time in Settings.
           </DialogDescription>
           <LookOptions name="first-look" value={picked} busy={saving} onChoose={pick} className="mt-5" />
           <p role="alert" className="text-sm text-equine-clay mt-3">{failed}</p>
           <div className="flex flex-wrap justify-end gap-3 mt-3">
-            {failed && <button type="button" className="btn-secondary min-h-[44px]" onClick={close} disabled={saving}>Not now</button>}
+            {failed && <button type="button" className="btn-secondary min-h-[44px]" onClick={close} disabled={saving}>Not Now</button>}
             <button type="button" className="btn-primary min-h-[44px]" onClick={save} aria-disabled={saving} data-testid="look-first-save">
               {saving ? "Saving…" : `Use ${LOOKS.find((look) => look.id === picked).name}`}
             </button>

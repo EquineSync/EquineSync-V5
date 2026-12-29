@@ -50,14 +50,14 @@ test("payment rejection cannot clear or rewrite an independently restored timezo
   fireEvent.change(form.getByLabelText("Reason"), { target: { value: "Synthetic combined verification" } });
   await screen.findByTestId("adjustment-effect-combined");
   await userEvent.click(form.getByRole("checkbox", { name: "I reviewed this amount and its exact supporting record." }));
-  await userEvent.click(form.getByRole("button", { name: "Record payment" }));
+  await userEvent.click(form.getByRole("button", { name: "Record Payment" }));
   await screen.findByText("This payment was not recorded by this action. Review the current saved information before trying again.");
-  expect(form.getByRole("button", { name: "Record payment" })).toBeDisabled();
+  expect(form.getByRole("button", { name: "Record Payment" })).toBeDisabled();
   expect(form.getByLabelText("Evidence reference")).toHaveValue("synthetic-check");
   expect(mockRecoveryEntries.financial_reconciliation.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ baseVersion: "review-required-after-rejected-payment", pendingCreate: null }));
   expect(mockRecoveryEntries.invoice_send_attempts.complete).not.toHaveBeenCalled();
   expect(screen.getByText(/An invoice notification outcome needs confirmation/)).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Retry original Send" }));
+  await userEvent.click(screen.getByRole("button", { name: "Retry Original Send" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/combined/send", mockSavedSend));
   expect(api.post.mock.calls.filter(([path]) => path === "/invoices/combined/send")).toHaveLength(1);
   expect(api.post.mock.calls.filter(([path]) => path.includes("editor-commands"))).toHaveLength(1);

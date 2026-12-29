@@ -26,6 +26,7 @@ import PlannedRidesPanel from "../components/PlannedRidesPanel";
 import ShowApprovalsPanel from "../components/ShowApprovalsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import { ArrivalEntryLink } from "./HorseStays";
+import { OWNER_SIDE } from "./HorseProfileEdit";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import HealthReviewGrantToggle from "../components/HealthReviewGrantToggle";
 import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizationCard";
@@ -41,12 +42,14 @@ import TrainingProgramOwnerUpdates from "../components/TrainingProgramOwnerUpdat
 import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import OwnerProviderServices from "../components/OwnerProviderServices";
+import { OwnerHorseServicePlans } from "../features/servicePlans/ServicePlanLinks";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
 import { ClinicalAskProvider } from "../components/ClinicalCorrectionRequests";
 import CuratedTimeline from "../components/CuratedTimeline";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
 import LifeEventsPanel from "../components/LifeEventsPanel";
+import IdentityCapabilitiesCard from "../components/IdentityCapabilitiesCard";
 import HorseWeek from "../components/HorseWeek";
 import OwnerWellnessPulse from "../components/OwnerWellnessPulse";
 import OwnerCareRecords from "../components/OwnerCareRecords";
@@ -57,7 +60,9 @@ import { ownerRequestBody } from "../lib/ownerRequestBody";
 import { browserZone, zoneOptions } from "../lib/barnZones";
 import CareOwnerRequestDetails, { AFTERWARD_LABELS, CARE_MESSAGE_REMOVED, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor, newRequestId,
   refused, requestPath, serverText, useRequestMessages } from "../components/CareOwnerRequestDetails";
+import RequestDocuments, { asSent, DOCUMENT_REFUSED, useRequestDocuments } from "../components/RequestDocuments";
 import useHashLanding from "../hooks/useHashLanding";
+import { ownerRecordLink } from "../lib/historyRecordLinks";
 
 // A server error, a timeout, too many reads at once or no answer at all is a failed read; anything else (a refusal, or
 // an answer for another horse or account) leaves the horse unavailable.
@@ -98,7 +103,7 @@ const NO_CHANGE_REQUESTS = { list: null, asking: null };
 // Off, it keeps today's words.
 const AskTheBarnWords = createContext(null);
 const ASK_THE_BARN_WORDS = {
-  title: "Sent with Ask the barn",
+  title: "Barn Requests",
   note: "Showing up to 10 recent requests sent with Ask the barn for this horse.",
   empty: "No recent requests sent with Ask the barn were returned for this horse.",
 };
@@ -197,8 +202,8 @@ function RecentOwnerRequests({ requests, showEmpty = false }) {
   const words = useContext(AskTheBarnWords);
   if (!requests?.length && !showEmpty) return null;
   return <section className="rounded-lg border border-equine-hairline bg-equine-card p-4" data-testid="owner-recent-requests">
-    <h2 className="label-eyebrow mb-3">{words?.title || "Recent requests"}</h2>
-    {showEmpty && <p className="text-sm text-equine-inkMuted mb-3">{words?.note || "Showing up to 10 recent care requests for this horse."}</p>}
+    <h2 className="label-eyebrow mb-3">{words?.title || "Recent Requests"}</h2>
+    {(showEmpty || words) && <p className="text-sm text-equine-inkMuted mb-3">{words?.note || "Showing up to 10 recent care requests for this horse."}</p>}
     {requests?.length ? <ul className="space-y-4">{requests.map(request => <li key={request.id} data-testid={`owner-request-row-${request.id}`} className="space-y-2 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">{!request.message && request.sender_deleted_at ? <p className="break-words">{CARE_MESSAGE_REMOVED}</p> : <p className="break-words">{request.message}</p>}<Pill status={request.status} /></div>
       {typeof request.staff_note === "string" && request.staff_note.trim() && <div className="border-l-2 border-equine-hairline pl-3"><div className="text-sm text-equine-inkMuted">Barn team note</div><p className="break-words">{request.staff_note}</p></div>}
@@ -239,6 +244,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const [refreshing, setRefreshing] = useState(false);
   const readEpoch = useRef(0);
   const [familyRefresh, setFamilyRefresh] = useState(0);
+  const [lifeShown, setLifeShown] = useState(false);   // FF-06-R003: the life events panel shows, so the history may open it
   const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
   // FF-06-R004: a decision or save in HorseIdentityEdit (which can settle a disputed field) and Refresh care ask
   // HorsePassportView to read again in place, so its section, its link and a #passport landing don't flicker or jump.
@@ -299,8 +305,14 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   }, [sharingNow, shareTarget, location.key]);
   const shareLanded = sharingNow && shareLandedFor === location.key;
   const shareOpened = sharingNow && shareOpenedFor === location.key;
-  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown) && (!sharingNow || Boolean(shareTarget) || shareLanded),
-                 ["care-history", "passport", "relationships", "ledger-access", "share-passport", "incidents"]);
+  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown) && (location.hash !== "#life-events" || lifeShown)
+                 && (!sharingNow || Boolean(shareTarget) || shareLanded),
+                 ["care-history", "passport", "relationships", "ledger-access", "share-passport", "incidents", "life-events", "care-health"]);
+  // FF-06-R003 (Q8): a history entry opens where this page shows its record to this reader, only while it is shown
+  // (lib/historyRecordLinks): the Health section's veterinary records, the life events panel or the passport.
+  const vetShown = (data?.visible_sections?.health?.vet_records_recent?.length || 0) > 0;
+  const recordLink = useCallback((ev) => ownerRecordLink(ev, { here: `${location.pathname}${location.search}`, lifeShown,
+    passportShown, vetShown }), [location.pathname, location.search, lifeShown, passportShown, vetShown]);
   // A link that asked for one of these panels hears when it is refused; a failure is said wherever it happens.
   const askedFor = (...ids) => ids.some((id) => location.hash === `#${id}`);
   // As BackLink does: through history when the origin is entries back, so no new entry offers a way "back" here.
@@ -330,11 +342,16 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         className="inline-block underline underline-offset-4 min-h-[44px] py-2" data-testid="owner-care-back">
         {originIsHome ? backLabel : "Back"}</Link>
       <header className="space-y-2">
-        <div className="label-eyebrow">{purpose ? "This horse" : "Care ledger"}</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This horse's care"}</Link></h1>
+        <div className="label-eyebrow">{purpose ? "This Horse" : "Care Ledger"}</div>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This Horse's Care"}</Link></h1>
       {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={() => { refetch(); setPassportRead((n) => n + 1); }} />}
       {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
       <ArrivalEntryLink horseId={horseId} />
+      {/* FF-06-R010 (a): the owner side edits the profile details on their own page. A manager's preview isn't the owner
+          side (they edit from the horse's page). A person the server won't let save is told so there. */}
+      {!purpose && OWNER_SIDE.includes(user?.role)
+        && <Link to={`/horses/${encodeURIComponent(horseId)}/edit`} data-testid="owner-profile-edit-link"
+          className="block underline underline-offset-4 min-h-[44px] py-2">Edit Profile</Link>}
       {!purpose && <HorseHelp horseId={horseId} />}
       </header>
 
@@ -352,6 +369,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
           never move a visit notice's landing. The providers to ask are those on this horse's visits, so asking also
           needs provider_visits on; a person's own requests, and withdrawing one, don't. Not in a manager's preview. */}
       {!staffPreview && <OwnerProviderServices horseId={horseId} providers={visitProviders} />}
+      {/* FF-46-R006: the owner side's recurring service plans for this horse, when there are any (hidden while off). */}
+      {!staffPreview && <OwnerHorseServicePlans horseId={horseId} />}
       <ProviderRecommendationsPanel key={horseId} horseId={horseId} side="owner" />
       {/* FF-26-R004: a provider's visit prep for this horse (hidden while there is none, or the feature is off). */}
       <HorseVisitPrepPanel horseId={horseId} testid="owner-visit-prep" />
@@ -361,7 +380,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <TrainingEnrollmentsPanel horseId={horseId} />
       </section>
       {!staffPreview && <TrainingWeekPanel horseId={horseId} user={user} scope={scope} ownerView />}
-      <LifeEventsPanel horseId={horseId} />
+      <div id="life-events"><LifeEventsPanel horseId={horseId} onShown={setLifeShown} /></div>
       {/* care_status banner */}
       <section
         data-testid="owner-care-status"
@@ -408,7 +427,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <h2 id="care-history-title" className="font-display text-3xl">Recent Care Activity</h2>
         <p>{data.visible_sections?.identity?.name || "Selected horse"}</p>
         <p className="text-sm text-equine-inkMuted">Recent recorded care milestones. Current care instructions are shown separately above.</p>
-        <CuratedTimeline horseId={horseId} ownerView limit={40}/>
+        <CuratedTimeline horseId={horseId} ownerView limit={40} recordLink={recordLink}/>
       </section>
       <HorseWeek horseId={horseId} />
       </>}
@@ -506,6 +525,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <AskTheBarnWords.Provider value={changeRequests.list === "on" ? ASK_THE_BARN_WORDS : null}>
         <RecentOwnerRequests requests={data.recent_owner_requests} />
       </AskTheBarnWords.Provider>
+      {/* FF-06-R011: the owner side reads which identity actions exist for its horse, who holds each and why the rest
+          are unavailable. Last on the page, so it never moves a link's landing; hidden where the server has no answer. */}
+      {!staffPreview && <IdentityCapabilitiesCard key={`capabilities-${horseId}`} horseId={horseId} />}
       </>}
 
       {drawerOpen ? (
@@ -1069,8 +1091,8 @@ const changeProblem = (form) => {
   if (form.category === "visibility" && (!form.what.trim() || !form.with_whom.trim())) return "Say what should be shared and with whom.";
   return null;
 };
-const changeBody = (form) => {
-  const body = { category: form.category, details: form.details.trim() };
+const changeBody = (form, documentIds) => {
+  const body = { category: form.category, details: form.details.trim(), ...(documentIds.length ? { attachment_document_ids: documentIds } : {}) };
   if (form.category === "care_change") {
     body.duration = form.duration;
     if (form.duration === "temporary") body.temporary = { start_date: form.start_date, end_date: form.end_date, timezone: form.timezone, afterward: form.afterward };
@@ -1112,6 +1134,7 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
       }
     })();
   }, [horseId, retry, capture, requestConfig]);
+  const documents = useRequestDocuments(horseId, scope);
   const set = (change) => setForm((now) => ({ ...now, ...change }));
   const id = useId();
   // With no listed services, a service request describes one.
@@ -1128,15 +1151,20 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
       onRecorded(data.request);
     } catch (e) {
       if (!current()) return;
-      if (refused(e)) { setAttempt(null); setError(serverText(e, "This request was not accepted. Nothing was recorded.")); }
-      else setError("We couldn't confirm that the barn received this request. Check it before sending it again; it is never sent again on its own.");
+      if (refused(e)) {
+        setAttempt(null);
+        if (e.response.data?.detail?.code !== DOCUMENT_REFUSED) { setError(serverText(e, "This request was not accepted. Nothing was recorded.")); return; }
+        // A chosen document stopped being one to attach after the list was read: read it again before another send.
+        setError("A document you chose was not accepted, so nothing was recorded. Check your documents, then send your request again.");
+        await documents.load();
+      } else setError("We couldn't confirm that the barn received this request. Check it before sending it again; it is never sent again on its own.");
     } finally { if (current()) { gate.current = false; setBusy(false); } }
   };
   const send = () => {
     if (gate.current || scope.locked || attempt) return;
     const problem = changeProblem(effective);
     if (problem) { setError(problem); return; }
-    post({ request_id: newRequestId(), body: changeBody(effective) });
+    post({ request_id: newRequestId(), body: changeBody(effective, documents.chosen), documents: asSent(documents) });
   };
   const check = async () => {
     if (gate.current || scope.locked || !attempt) return;
@@ -1153,7 +1181,7 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
       if (current()) setError(refused(e) ? serverText(e, "The check was refused.") : "The check could not be completed. Check again in a moment; nothing was sent again.");
     } finally { if (current()) { gate.current = false; setBusy(false); } }
   };
-  const resend = () => { if (!gate.current && !scope.locked && attempt?.checked) post({ request_id: attempt.request_id, body: attempt.body }); };
+  const resend = () => { if (!gate.current && !scope.locked && attempt?.checked) post(attempt); };
   const held = busy || Boolean(attempt) || scope.locked;
 
   if (services.state !== "ready") return <div className="space-y-2" data-testid="owner-change-request-form">
@@ -1234,6 +1262,7 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
           <input id={`${id}-whom`} value={form.with_whom} maxLength={300} className={`${FIELD} mt-1`} onChange={(e) => set({ with_whom: e.target.value })} />
         </div>
       </>}
+      <RequestDocuments documents={attempt ? attempt.documents : documents} />
     </fieldset>
     <p className="text-sm text-equine-inkMuted">Sending records your request for the barn to review. It changes no care plan, books nothing and charges nothing. Notices about it are in-app only, never email or text.</p>
     {error && <p role="alert" className="text-sm text-equine-clay" data-testid="owner-change-request-error">{error}</p>}
@@ -1241,7 +1270,7 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
       {!attempt && <button type="submit" className="btn-primary min-h-11" disabled={busy || scope.locked}>Send request</button>}
       {attempt && <button type="button" className="btn-primary min-h-11" disabled={busy || scope.locked} onClick={check}>{busy ? "Working…" : "Check this request"}</button>}
       {attempt?.checked && <button type="button" className="btn-secondary min-h-11" disabled={busy || scope.locked} onClick={resend}>Send it again</button>}
-      {(!attempt || attempt.checked) && <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={onClose}>Close</button>}
+      {(!attempt || attempt.checked) && <button type="button" className="btn-secondary min-h-11" disabled={busy && Boolean(attempt)} onClick={onClose}>Close</button>}
     </div>
   </form>;
 }

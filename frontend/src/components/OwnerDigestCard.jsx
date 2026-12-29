@@ -93,7 +93,7 @@ export default function OwnerDigestCard() {
             <Mail strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
           </div>
           <div>
-            <h2 className="font-display text-2xl text-equine-ink">Owner updates</h2>
+            <h2 className="font-display text-2xl text-equine-ink">Owner Updates</h2>
             <div className="text-sm text-equine-inkMuted">
               A short morning digest plus a calm Sunday recap. Only what matters for your horse.
             </div>
@@ -122,8 +122,8 @@ export default function OwnerDigestCard() {
 
       <div className="flex items-center gap-1.5 mb-3" data-testid="digest-tabs" role="tablist">
         {[
-          { id: "daily", label: "Morning digest", icon: Mail },
-          { id: "weekly", label: "Sunday recap", icon: Calendar },
+          { id: "daily", label: "Morning Digest", icon: Mail },
+          { id: "weekly", label: "Sunday Recap", icon: Calendar },
         ].map((t) => {
           const Icon = t.icon;
           const isActive = tab === t.id;
@@ -175,7 +175,7 @@ export default function OwnerDigestCard() {
             {tab === "weekly" && active.payload?.upcoming_count > 0 && (
               <div className="border-t border-equine-hairline pt-2.5">
                 <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted mb-1">
-                  Looking ahead
+                  Looking Ahead
                 </div>
                 <p className="text-[15px] text-equine-ink leading-snug">
                   {active.payload.upcoming_count} upcoming care appointment{active.payload.upcoming_count === 1 ? "" : "s"} scheduled in the next 7 days.
@@ -194,7 +194,7 @@ export default function OwnerDigestCard() {
           className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50"
         >
           {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-          {sending ? "Sending…" : "Send to me now"}
+          {sending ? "Sending…" : "Send to Me Now"}
         </button>
       </div>
     </Card>

@@ -92,7 +92,7 @@ export default function OwnerClientRequestsCard({ className = "" }) {
           <UserCheck strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
         </div>
         <div>
-          <h2 className="font-display text-2xl text-equine-ink">Provider requests</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Provider Requests</h2>
           <div className="text-sm text-equine-inkMuted">A provider has asked to see your horses' records. Nothing is shared until you approve, and you choose which horses.</div>
         </div>
       </div>

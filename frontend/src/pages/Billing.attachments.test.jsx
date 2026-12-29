@@ -97,10 +97,10 @@ test("saved files require fresh current-payer review and an unchecked explicit c
   expect(await screen.findByText("Recipient: Current Reviewed Payer")).toBeInTheDocument();
   const approval = screen.getByRole("checkbox", { name: /approve sharing/ });
   expect(approval).not.toBeChecked();
-  expect(screen.getByRole("button", { name: "Continue to send" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Continue to Send" })).toBeDisabled();
   expect(api.post).not.toHaveBeenCalled();
   await userEvent.click(approval);
-  await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to Send" }));
   await reviewAging();
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/invoice-1/send", { request_id: expect.any(String), aging_basis_version: "d".repeat(64), attachment_review_hash: "b".repeat(64) }));
 });
@@ -113,7 +113,7 @@ test("cancel and reopen does not retain approval; definite stale review rejectio
   expect(await screen.findByRole("checkbox", { name: /approve sharing/ })).not.toBeChecked();
   api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: { code: "invoice_attachment_review_required" } } } });
   await userEvent.click(screen.getByRole("checkbox", { name: /approve sharing/ }));
-  await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to Send" }));
   await reviewAging();
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Review the current attachments and payer before sending this invoice."));
   await userEvent.click(screen.getByTestId("send-invoice-1"));
@@ -137,7 +137,7 @@ test("a late attachment-review response after actor/facility change does not exp
   expect(await screen.findByText("No invoices yet.")).toBeVisible();
   expect(screen.queryByRole("dialog", { name: "Review invoice attachments" })).not.toBeInTheDocument();
   expect(screen.queryByRole("checkbox", { name: /approve sharing/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Continue to send" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Continue to Send" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -148,7 +148,7 @@ test("unknown creation checks the same receipt despite unavailable files, withou
     lines: [{ id: "line", description: "Board", quantity: "1.", unit_amount: "12." }], pendingCreate: pending }));
   const get = api.get.getMockImplementation();
   api.get.mockImplementation((url, ...rest) => url.includes("create-receipts") ? Promise.resolve({ data: { state: "complete", invoice: draft } }) : get(url, ...rest));
-  await userEvent.click(await screen.findByRole("button", { name: "Check invoice creation" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Check Invoice Creation" }));
   await waitFor(() => expect(recovery.complete).toHaveBeenCalled());
   expect(api.get).toHaveBeenCalledWith("/invoices/create-receipts/original-request");
   expect(api.post).not.toHaveBeenCalled();
@@ -158,12 +158,12 @@ test.each(["network", "unknown409"])("an unresolved %s send retains the exact re
   invoices = [draft]; mount(); await openSaved();
   await userEvent.click(await screen.findByRole("checkbox", { name: /approve sharing/ }));
   api.post.mockRejectedValueOnce(kind === "network" ? new Error("response lost") : { response: { status: 409, data: { detail: "Still processing" } } });
-  await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to Send" }));
   await reviewAging();
   await waitFor(() => expect(toast.error).toHaveBeenCalled());
   const sentBody = api.post.mock.calls[0][1];
   const reviewReads = api.get.mock.calls.filter(([url]) => url.endsWith("attachment-review")).length;
-  await userEvent.click(screen.getByRole("button", { name: "Retry original Send" }));
+  await userEvent.click(screen.getByRole("button", { name: "Retry Original Send" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toEqual(sentBody);
   expect(sentBody.attachment_review_hash).toBe("b".repeat(64));
@@ -174,7 +174,7 @@ test("terminal Send CAS rejection releases only that attempt and requires fresh 
   invoices = [draft]; mount(); await openSaved();
   await userEvent.click(await screen.findByRole("checkbox", { name: /approve sharing/ }));
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "invoice_send_rejected", message: "Changed" } } } });
-  await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to Send" }));
   await reviewAging();
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The invoice changed before sending. Review its current details and attachments before starting a new send."));
   const rejectedRequest = api.post.mock.calls[0][1].request_id;
@@ -188,7 +188,7 @@ test("terminal Send CAS rejection releases only that attempt and requires fresh 
   expect(screen.getByRole("checkbox", { name: /approve sharing/ })).not.toBeChecked();
   expect(api.post).toHaveBeenCalledTimes(1);
   await userEvent.click(screen.getByRole("checkbox", { name: /approve sharing/ }));
-  await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to Send" }));
   await reviewAging();
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toMatchObject({ attachment_review_hash: "c".repeat(64) });
@@ -198,7 +198,7 @@ test("terminal Send CAS rejection releases only that attempt and requires fresh 
 test("date choice carries the fresh attachment review into the same explicit Send", async () => {
   invoices = [{ ...draft, issue_date: "2020-01-01" }]; mount(); await openSaved();
   await userEvent.click(await screen.findByRole("checkbox", { name: /approve sharing/ }));
-  await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue to Send" }));
   expect(api.post).not.toHaveBeenCalled();
   await userEvent.click(await screen.findByRole("checkbox", {name:"I reviewed the invoice due date and facility timezone"}));
   await userEvent.click(await screen.findByTestId("send-date-today-invoice-1"));

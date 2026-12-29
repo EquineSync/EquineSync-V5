@@ -43,7 +43,7 @@ test("a ledger grantee sees the grant on hold, without a way into the ledger", a
     status: "held_for_new_owner_review", held_note: NOTE }] } });
   render(<MemoryRouter><MyLedgerAccessCard /></MemoryRouter>);
   expect(await screen.findByTestId("my-ledger-grant-held-g2")).toHaveTextContent(NOTE);
-  expect(screen.queryByText("open ledger view")).toBeNull();
+  expect(screen.queryByText("Open Ledger View")).toBeNull();
 });
 
 test("barn management sees a held lease and why it waits", async () => {

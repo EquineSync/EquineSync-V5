@@ -576,6 +576,25 @@ def _entry_view(entry: Dict[str, Any], names: Dict[str, Dict[str, str]], *, full
     return view
 
 
+async def as_now(db, user, event_id: str, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """These entries as a page shows them: a request no guardian may review any longer is the adult rider's own, so it
+    waits for the trainer (training_event_guardians.past_review). Nothing stored changes."""
+    from core import training_event_guardians as guardians
+    waiting = {e["rider_id"] for e in entries if e["state"] == REQUESTED}
+    own = await guardians.riders_past_review(db, user, event_id, waiting) if waiting else set()
+    return [{**e, "state": AWAITING_TRAINER} if e["state"] == REQUESTED and e["rider_id"] in own else e for e in entries]
+
+
+async def _say_who_reviews(db, user, event_id: str, views: List[Dict[str, Any]]) -> None:
+    """Tell the page which waiting requests the signed-in person may review. It gives no access: ``guardian_review``
+    asks again."""
+    from core import training_event_guardians as guardians
+    waiting = {v["rider_id"] for v in views if v["state"] == REQUESTED}
+    theirs = await guardians.riders_to_review(db, user, event_id, waiting) if waiting else set()
+    for view in views:
+        view["can_review"] = view["state"] == REQUESTED and view["rider_id"] in theirs
+
+
 async def _adult_rider_ids(db, user, rider_ids: Set[str]) -> Set[str]:
     # The guard's own age band: a rider who is a minor by profile, birthdate
     # or age is never named on a released roster, whatever the rider row says.
@@ -606,6 +625,7 @@ async def event_view(db, user, event: Dict[str, Any]) -> Dict[str, Any]:
     from core.training_event_withdrawals import confirmation_current
     if staff:
         from core import training_event_guardians as guardians
+        entries = await as_now(db, user, event["id"], entries)
         names = await _subject_names(db, user, entries)
         base["entries"] = [_entry_view(e, names, full=True, staff=True) for e in entries]
         for view, entry in zip(base["entries"], entries):
@@ -619,10 +639,11 @@ async def event_view(db, user, event: Dict[str, Any]) -> Dict[str, Any]:
             # since been withdrawn is shown, not silently kept.
             if entry["state"] in (ENTERED, WAITLISTED) and entry["rider_id"] in minors:
                 view["guardian_authority_current"] = entry["rider_id"] in current
+        await _say_who_reviews(db, user, event["id"], base["entries"])
         base["can_manage"] = True
         return base
     own = await _own_rider_ids(db, user)
-    mine = [e for e in entries if e["rider_id"] in own]
+    mine = await as_now(db, user, event["id"], [e for e in entries if e["rider_id"] in own])
     released = event.get("roster_visibility") == NAMES_RELEASED
     shown = []
     if released:
@@ -634,6 +655,7 @@ async def event_view(db, user, event: Dict[str, Any]) -> Dict[str, Any]:
     base["my_entries"] = [_entry_view(e, names, full=True) for e in mine]
     for view, entry in zip(base["my_entries"], mine):
         view["confirmation_current"] = confirmation_current(event, entry.get("confirmation"))
+    await _say_who_reviews(db, user, event["id"], base["my_entries"])
     base["roster"] = [_entry_view(e, names, full=False) for e in shown] if released else None
     base["can_manage"] = False
     return base
@@ -919,11 +941,13 @@ async def admit_entry(db, user, event_id: str, entry_id: str, body: Dict[str, An
     async def decide(event, entry, session):
         if event["status"] != OPEN:
             raise _changed("event_not_open", "This event is not open for entries.")
-        if entry["state"] == REQUESTED:
-            raise _changed("guardian_review_required", "This request is waiting for the rider's guardian to review it.")
-        if entry["state"] not in ADMITTABLE:
-            raise _changed("entry_not_waiting", "Only an interested, waitlisted or guardian-approved entry can be admitted.")
         from core import training_event_guardians as guardians
+        if entry["state"] == REQUESTED:
+            student = await guardians.student_for_rider(db, user, await _rider(db, user, entry["rider_id"]))
+            if not await guardians.past_review(db, user, event["id"], student):
+                raise _changed("guardian_review_required", "This request is waiting for the rider's guardian to review it.")
+        elif entry["state"] not in ADMITTABLE:
+            raise _changed("entry_not_waiting", "Only an interested, waitlisted or guardian-approved entry can be admitted.")
         await guardians.require_entry_authority(db, user, event["id"], await _rider(db, user, entry["rider_id"]))
         division = _division(event, entry["division_id"])
         if entry["state"] == WAITLISTED:
@@ -1043,7 +1067,7 @@ async def guardian_review(db, user, event_id: str, entry_id: str, body: Dict[str
     async def authorize(entry):
         rider = await _rider(db, user, entry["rider_id"])
         student = await guardians.student_for_rider(db, user, rider)
-        if await guardians.relation(db, user, rider, student, entry["event_id"]) != guardians.GUARDIAN:
+        if not await guardians.may_review(db, user, rider, student, entry["event_id"]):
             raise HTTPException(404, "Entry not found")
 
     async def decide(event, entry, session):

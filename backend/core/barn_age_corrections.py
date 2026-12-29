@@ -23,7 +23,7 @@ date only if it keeps the next boundary (the 13th or 18th birthday) more than a 
 moved to "17 years and 364 days" and left to come of age tomorrow. The band "today" is read from a readable date as of
 today, or, without one, the stricter of the stored band and the typed age. A row with no age, or none that can be
 read, takes the strictest of what its linked records say: the student profile, the profiles linked to the accounts it
-names, and those accounts' own age (lead's review), so "Save age" cannot set a known minor's row to adult.
+names, and those accounts' own age (lead's review), so "Save Age" cannot set a known minor's row to adult.
 Toward more protection is always the barn's. Within a band, a date is refused only when its next boundary is within a
 year AND earlier than the old date's (a minor corrected younger stays the barn's); with no old date, any boundary
 within a year is refused. On a first recording an age alone within the linked records' band is the barn's (the true

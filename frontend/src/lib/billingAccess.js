@@ -30,7 +30,9 @@ export const isMinorAccount = (user) => {
 };
 // A rider account with no age of its own on record (mirrors backend routes/adulthood.rider_age_missing). Riders are
 // the one role that reaches My Membership and can be a minor, so an unrecorded age is not read as adult there: no link,
-// no card, and the server refuses first.
+// no card, and the server refuses first. FF-02-R005: judged on the person's own role, which /auth/me names on the home
+// entry of `barns` (served when they have more than one barn), not on the role of the barn they stand in.
+const ownRole = (user) => (Array.isArray(user?.barns) && user.barns.find((barn) => barn?.home)?.role) || user?.role;
 export const riderAgeUnknown = (user) =>
-  String(user?.role || "").toLowerCase() === "rider" && !user?.minor_status && !user?.birthdate;
+  String(ownRole(user) || "").toLowerCase() === "rider" && !user?.minor_status && !user?.birthdate;
 export const isBillingPayer = (user) => !isMinorAccount(user) && (user?.billing_capabilities ? user.billing_capabilities.my_bills === true : PAYER_ROLES.includes(user?.role));

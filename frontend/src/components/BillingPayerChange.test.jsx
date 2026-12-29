@@ -20,17 +20,17 @@ async function prepare() {
   await screen.findByText("INV-123 · 2098-01-01");
   await userEvent.selectOptions(screen.getByLabelText("Replacement responsibility"), "new");
   await userEvent.click(screen.getByLabelText("Include this unissued draft"));
-  await userEvent.click(screen.getByRole("button", { name: "Preview exact changes" }));
+  await userEvent.click(screen.getByRole("button", { name: "Preview Exact Changes" }));
   await screen.findByText("Review Affected Items");
 }
 test("exact preview is required and it does not grant historical access", async () => {
   await prepare();
   expect(api.post).toHaveBeenCalledWith("/billing/payer-changes/preview", expect.objectContaining({ source_assignment_version: 1, target_assignment_version: 2, items: [{ kind: "draft_invoice", id: "draft" }] }));
-  expect(screen.getByRole("button", { name: "Apply reviewed payer changes" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Apply Reviewed Payer Changes" })).toBeDisabled();
   expect(screen.getByText("No historical access granted.")).toBeInTheDocument();
   await userEvent.click(screen.getByLabelText("I reviewed these specific changes."));
   api.post.mockResolvedValue({ data: { status: "complete", outcomes: [{ kind: "draft_invoice", id: "draft", status: "applied" }] } });
-  await userEvent.click(screen.getByRole("button", { name: "Apply reviewed payer changes" }));
+  await userEvent.click(screen.getByRole("button", { name: "Apply Reviewed Payer Changes" }));
   await screen.findByText("Selected payer changes applied.");
   expect(recovery.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ pendingApply: { preview_id: "preview-1" } }));
   expect(recovery.complete).toHaveBeenCalledTimes(1);
@@ -38,11 +38,11 @@ test("exact preview is required and it does not grant historical access", async 
 test("unknown apply outcome uses receipt lookup without a second apply", async () => {
   await prepare(); await userEvent.click(screen.getByLabelText("I reviewed these specific changes."));
   api.post.mockRejectedValue(new Error("Lost response"));
-  await userEvent.click(screen.getByRole("button", { name: "Apply reviewed payer changes" }));
-  await screen.findByRole("button", { name: "Check payer change receipt" });
+  await userEvent.click(screen.getByRole("button", { name: "Apply Reviewed Payer Changes" }));
+  await screen.findByRole("button", { name: "Check Payer Change Receipt" });
   expect(api.post).toHaveBeenCalledTimes(2);
   api.get.mockResolvedValue({ data: { status: "partial", outcomes: [{ kind: "draft_invoice", id: "draft", status: "not_applied", reason: "Changed concurrently" }] } });
-  await userEvent.click(screen.getByRole("button", { name: "Check payer change receipt" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Payer Change Receipt" }));
   await screen.findByText(/Some selected items were not applied/);
   expect(api.post).toHaveBeenCalledTimes(2);
   expect(api.get).toHaveBeenLastCalledWith("/billing/payer-changes/preview-1/receipt");
@@ -50,14 +50,14 @@ test("unknown apply outcome uses receipt lookup without a second apply", async (
 test("recovery restores selection but never restores confirmation or posts", async () => {
   render(<BillingPayerChange rows={rows} context="author:barn" />);
   await act(async () => useProtectedDraft.mock.calls.at(-1)[0].onRestore({ form: { source_assignment_id: "old", target_assignment_id: "new", items: [{ kind: "draft_invoice", id: "draft" }] }, pendingApply: { preview_id: "saved-preview" }, confirmed: true }));
-  expect(screen.getByRole("button", { name: "Check payer change receipt" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Check Payer Change Receipt" })).toBeInTheDocument();
   expect(screen.queryByLabelText("I reviewed these specific changes.")).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
 test("private preservation failure prevents apply", async () => {
   await prepare(); await userEvent.click(screen.getByLabelText("I reviewed these specific changes."));
   recovery.preserve.mockRejectedValue(new Error("Storage full"));
-  await userEvent.click(screen.getByRole("button", { name: "Apply reviewed payer changes" }));
+  await userEvent.click(screen.getByRole("button", { name: "Apply Reviewed Payer Changes" }));
   await screen.findByText("Storage full");
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(recovery.complete).not.toHaveBeenCalled();
@@ -66,15 +66,15 @@ test("changed selection invalidates the reviewed preview", async () => {
   await prepare(); await userEvent.click(screen.getByLabelText("I reviewed these specific changes."));
   await userEvent.selectOptions(screen.getByLabelText("Replacement responsibility"), "");
   expect(screen.queryByText("Review Affected Items")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Apply reviewed payer changes" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Apply Reviewed Payer Changes" })).not.toBeInTheDocument();
 });
 test("candidate load failure offers retry without claiming an empty account", async () => {
   api.get.mockRejectedValueOnce(new Error("Offline"));
   render(<BillingPayerChange rows={rows} context="author:barn" />);
   await userEvent.selectOptions(screen.getByLabelText("Current responsibility"), "old");
-  await screen.findByRole("button", { name: "Retry affected items" });
+  await screen.findByRole("button", { name: "Retry Affected Items" });
   expect(screen.queryByText(/No eligible drafts/)).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Retry affected items" }));
+  await userEvent.click(screen.getByRole("button", { name: "Retry Affected Items" }));
   await screen.findByText("INV-123 · 2098-01-01");
 });
 test("unfinished recurring month input is privately retained before selecting it", async () => {
@@ -85,6 +85,6 @@ test("unfinished recurring month input is privately retained before selecting it
   fireEvent.change(month, { target: { value: "2098-02" } });
   expect(useProtectedDraft.mock.calls.at(-1)[0].value.form.periods).toEqual({ charge: "2098-02" });
   expect(useProtectedDraft.mock.calls.at(-1)[0].value.form.items).toEqual([]);
-  await userEvent.click(screen.getByRole("button", { name: "Select or remove this month" }));
+  await userEvent.click(screen.getByRole("button", { name: "Select or Remove This Month" }));
   expect(useProtectedDraft.mock.calls.at(-1)[0].value.form.items).toEqual([{ kind: "recurring_period", id: "charge", period: "2098-02" }]);
 });
