@@ -3415,6 +3415,21 @@ ORDERS = {
     "nor_with_the_days_own_refused": ([
         ("record", "8:00", "refused"), ("record", "8:00/28", "partial"), ("change", 3, "10:00", "Fescue", 0, 28),
         ("move", "8:00/28", "9:30"), ("withdraw", "8:00/28")], [("9:30", "Fescue", "scheduled")]),
+    # Nor does this day's 10:00, made as the mistake was withdrawn, fill the day for the change from the 28th on.
+    "one_made_since_is_on_a_day_before_a_changes_first": ([
+        ("mistake", "8:00", "refused"), ("change", 3, "10:00", "Fescue", 0), ("record", "10:00/28", "partial"),
+        ("change", 6, "07:00", "Brome", 0, 28), ("undone", "8:00"), ("move", "10:00/28", "9:30"), ("withdraw", "10:00/28")],
+        [("10:00", "Fescue", "scheduled"), ("9:30", "Brome", "scheduled")]),
+    "also_where_that_one_was_refused": ([
+        ("mistake", "8:00", "done"), ("change", 3, "10:00", "Fescue", 0), ("record", "10:00/28", "partial"),
+        ("change", 6, "07:00", "Brome", 0, 28), ("undone", "8:00"), ("record", "10:00", "refused"),
+        ("move", "10:00/28", "9:30"), ("withdraw", "10:00/28")], [("9:30", "Brome", "scheduled")]),
+    # The last change's 10:00 of tomorrow is made as tomorrow is put right. No change before that one had it on the plan, so
+    # tomorrow was without hay for them, and they left the one that was recorded there on the plan.
+    "one_made_since_for_a_later_change_fills_no_day_for_the_ones_before": ([
+        ("record", "8:00/27", "partial"), ("change", 3, "07:00", "Brome", 0), ("change", 13, "08:00", "Clover", 0, 27),
+        ("change", 45, "10:00", "Fescue", 0, 27), ("move", "8:00/27", "9:30"), ("withdraw", "8:00/27")],
+        [("7:00", "Brome", "scheduled"), ("9:30", "Fescue", "scheduled")]),
     # The first change took tomorrow's 8:00 off its day, and the second gave it back before a person moved it here. The first
     # one's last feeding of today is today's own, not that one.
     "one_given_back_and_moved_here_was_no_last_of_today": ([

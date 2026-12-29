@@ -201,20 +201,24 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                 acting.add(one)
         asked, later = [], set()   # ``later``: those no record stood on yet
         zone = ZoneInfo(save["asks"]["zone"])
+        first_day = w1.utc(save["asks"]["effective_from"]).astimezone(zone).date()
         for one, row in there.items():
             # Each is asked about where that save found it: a person may have moved it since, or written on it. One made
-            # since is at its own time, where nobody had moved it yet, if that save plans it too, or if its day was put right
-            # since. One that nothing names filled no day of that save's: it was on a day before its first, or was made for a
-            # later one. (Wrong for one that was work again, by a withdrawal or a correction that had not put its day right:
-            # G-142.)
+            # since is at its own time, where nobody had moved it yet, if that save plans it too, or if an earlier one had
+            # planned it and its day was put right since. One that nothing names filled no day of that save's: it was on a
+            # day before its first, or was made for a later one. (Wrong for one that was work again, by a withdrawal or a
+            # correction that had not put its day right: G-142.) Nor did one made since whose own time is on a day before
+            # that save's first.
             name = row.get("id")   # one planned here has none yet
             its = by_version.get(row.get("instruction_version_id"))   # the change whose hay it has
             said, at = save["found"].get(name), stood(save, name)
             if not at and row.get("created_at", "") >= save["saved"]:
                 at = planned.get(one) or row["created_at"] not in {s["saved"] for s in saves} and next((
-                    when for s in saves for when, key in s["wanted"].items() if key == one), None)
-            row = {**row, **({"scheduled_at": at or NO_DAY} if name else {}),
-                   **({"window_start": said["window_start"]} if said else {})}
+                    when for s in saves if s["saved"] < save["saved"] for when, key in s["wanted"].items() if key == one), None)
+            where = at if name else row["scheduled_at"]
+            if not where or w1.utc(where).astimezone(zone).date() < first_day:
+                where = NO_DAY
+            row = {**row, "scheduled_at": where, **({"window_start": said["window_start"]} if said else {})}
             # Whether it stands on another day now than it did then: whatever its record says since, that day got nothing.
             then, now_on = (w1.utc(r["scheduled_at"]).astimezone(zone).date() for r in (row, there[one]))
             if at and not on_day(at) and one in settled and on_day(there[one]["scheduled_at"]):
