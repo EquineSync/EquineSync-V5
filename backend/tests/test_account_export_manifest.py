@@ -28,20 +28,20 @@ WITHHELD = [
      "reason": "Records you created about other people, such as a student's profile or a bill you raised. They are "
                "kept for the person they are about."},
     {"category": "what_others_wrote",
-     "reason": "What other people wrote in your records, such as staff notes, the reasons they gave and who made a "
-               "change. Your records are here without it."},
+     "reason": "What other people wrote about you or in your records, such as staff notes, the reasons they gave and "
+               "who made a change. Your records are here without it."},
     {"category": "other_barns",
-     "reason": "Records about you that a barn other than your current one keeps. The list of sections says which hold "
-               "your current barn's records and which hold those from every barn."},
+     "reason": "In some sections, records about you that a barn other than your current one keeps. The list of "
+               "sections says which hold your current barn's records and which hold those from every barn."},
     {"category": "messages", "reason": "Messages you sent or received. They are not in this export yet."},
     {"category": "horse_records",
-     "reason": "Horses' full records. The horses you own are listed by name only, because a horse's record is not your "
-               "personal data."},
+     "reason": "Horses' full records. The horses you own are listed by name and record id only, because a horse's "
+               "record is not your personal data."},
     {"category": "correction_history",
      "reason": "The history of corrections to records. It stays with the record that was corrected."},
     {"category": "activity_details",
-     "reason": "The details kept with each entry in your activity log, which can be about other people's records. The "
-               "log says what you did and when."},
+     "reason": "The details kept with each entry in your activity log, which can be about other people's records. "
+               "The log says what you did and when."},
     {"category": "sign_in_secrets",
      "reason": "Your password, two-step sign-in codes and sign-in sessions. They are never exported."},
 ]

@@ -43,18 +43,18 @@ SCOPES = {
 # What the export leaves out, and why, in the order the manifest lists them.
 WITHHELD = (
     ("records_about_others",
-     "Records you created about other people, such as a student's profile or a bill you raised. They are kept for the "
-     "person they are about."),
+     "Records you created about other people, such as a student's profile or a bill you raised. They are kept for "
+     "the person they are about."),
     ("what_others_wrote",
-     "What other people wrote in your records, such as staff notes, the reasons they gave and who made a change. Your "
-     "records are here without it."),
+     "What other people wrote about you or in your records, such as staff notes, the reasons they gave and who made "
+     "a change. Your records are here without it."),
     ("other_barns",
-     "Records about you that a barn other than your current one keeps. The list of sections says which hold your "
-     "current barn's records and which hold those from every barn."),
+     "In some sections, records about you that a barn other than your current one keeps. The list of sections says "
+     "which hold your current barn's records and which hold those from every barn."),
     ("messages", "Messages you sent or received. They are not in this export yet."),
     ("horse_records",
-     "Horses' full records. The horses you own are listed by name only, because a horse's record is not your personal "
-     "data."),
+     "Horses' full records. The horses you own are listed by name and record id only, because a horse's record is "
+     "not your personal data."),
     ("correction_history", "The history of corrections to records. It stays with the record that was corrected."),
     ("activity_details",
      "The details kept with each entry in your activity log, which can be about other people's records. The log says "
