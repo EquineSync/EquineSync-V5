@@ -1,0 +1,265 @@
+{
+ "head": "40c62b0168664801df9f5bbdf7835b0703347664",
+ "controls": [
+  {
+   "id": "C1-screen-real",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "if (ownerNeeded(horse) && seesOwnerNeeded(user)) return \"Owner needed\";",
+   "new": "if (ownerNeeded(horse) && isBarnLead(user)) return \"Owner needed\";",
+   "test": "trainer_none",
+   "what": "control: a real screen fault (G5's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-screen-comment",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "// G-180: the Owner tab names the owner, never a raw id.",
+   "new": "// G-180 (unchanged): the Owner tab names the owner, never a raw id.",
+   "test": "lead_barn_manager",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "G1",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "    if (!lead) return undefined;\n",
+   "new": "    if (!lead && false) return undefined;\n",
+   "test": "nonlead_horse_owner",
+   "what": "the role gate is dropped: a horse_owner who isn't a lead asks for the owner list"
+  },
+  {
+   "id": "G1-rider",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "    if (!lead) return undefined;\n",
+   "new": "    if (!lead && false) return undefined;\n",
+   "test": "nonlead_rider",
+   "what": "the role gate is dropped: a rider who isn't a lead asks for the owner list"
+  },
+  {
+   "id": "G1-parent",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "    if (!lead) return undefined;\n",
+   "new": "    if (!lead && false) return undefined;\n",
+   "test": "nonlead_parent",
+   "what": "the role gate is dropped: a parent who isn't a lead asks for the owner list"
+  },
+  {
+   "id": "G1-groom",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "    if (!lead) return undefined;\n",
+   "new": "    if (!lead && false) return undefined;\n",
+   "test": "nonlead_groom",
+   "what": "the role gate is dropped: a groom who isn't a lead asks for the owner list"
+  },
+  {
+   "id": "G2",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "  const lead = isBarnLead(user);\n",
+   "new": "  const lead = Boolean(user?.role);\n",
+   "test": "nonlead_groom",
+   "what": "every signed-in role counts as a lead, so a groom asks for the owner list"
+  },
+  {
+   "id": "G3",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "const owners = OWNER_FIELDS.map((field) => horse[field]).filter(Boolean);",
+   "new": "const owners = [...OWNER_FIELDS].reverse().map((field) => horse[field]).filter(Boolean);",
+   "test": "first",
+   "what": "the owner fields are tried in the wrong order"
+  },
+  {
+   "id": "G4",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "return owners.map((owner) => options.find((option) => option?.id === owner)?.label).find(Boolean) || \"Not shown here.\";",
+   "new": "return options.find((option) => option?.id === horse.owner_id)?.label || \"Not shown here.\";",
+   "test": "linked",
+   "what": "only owner_id is looked up, so an owner record linked to a member isn't named"
+  },
+  {
+   "id": "G5",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "if (ownerNeeded(horse) && seesOwnerNeeded(user)) return \"Owner needed\";",
+   "new": "if (ownerNeeded(horse) && isBarnLead(user)) return \"Owner needed\";",
+   "test": "trainer_none",
+   "what": "a trainer reads Owner needed, which is management's"
+  },
+  {
+   "id": "G6",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "if (ownerNeeded(horse) && seesOwnerNeeded(user)) return \"Owner needed\";",
+   "new": "if (ownerNeeded(horse) && false) return \"Owner needed\";",
+   "test": "needed_barn_manager",
+   "what": "management no longer reads Owner needed on a horse with no owner"
+  },
+  {
+   "id": "G7",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": ".catch(() => { if (live) setOptions([]); });",
+   "new": ".catch(() => { if (live) setOptions([{ id: horse.owner_id, label: horse.owner_id }]); });",
+   "test": "failed",
+   "what": "a failed list shows the raw owner id"
+  },
+  {
+   "id": "G8",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": ".catch(() => { if (live) setOptions([]); });",
+   "new": ".catch(() => {});",
+   "test": "failed",
+   "what": "a failed list leaves the line empty for good"
+  },
+  {
+   "id": "G9",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "return owners.map((owner) => options.find((option) => option?.id === owner)?.label).find(Boolean) || \"Not shown here.\";",
+   "new": "return owners.map((owner) => options.find((option) => option?.id === owner)?.label).find(Boolean) || owners[0] || \"Not shown here.\";",
+   "test": "missing",
+   "what": "an owner the list doesn't name is shown by raw id"
+  },
+  {
+   "id": "G10",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "return user?.id && owners.includes(user.id) ? \"Me\" : \"Not shown here.\";",
+   "new": "return \"Not shown here.\";",
+   "test": "own_owner_id",
+   "what": "the horse's own owner no longer reads Me"
+  },
+  {
+   "id": "G11",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "return user?.id && owners.includes(user.id) ? \"Me\" : \"Not shown here.\";",
+   "new": "return user?.id && horse.owner_id === user.id ? \"Me\" : \"Not shown here.\";",
+   "test": "own_owner_user_id",
+   "what": "Me only from owner_id, not the other owner fields"
+  },
+  {
+   "id": "G12",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "return user?.id && owners.includes(user.id) ? \"Me\" : \"Not shown here.\";",
+   "new": "return user?.id && owners.includes(user.id) ? \"Me\" : horse.owner_id;",
+   "test": "nonlead_rider",
+   "what": "a reader who isn't a lead sees the raw owner id again"
+  },
+  {
+   "id": "G13",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "<div className=\"label-eyebrow mb-2\">Owner</div>",
+   "new": "<div className=\"label-eyebrow mb-2\">Owner ID</div>",
+   "test": "lead_admin",
+   "what": "the heading is Owner ID again"
+  },
+  {
+   "id": "G14",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "if (live) setOptions(Array.isArray(r.data) ? r.data : []);",
+   "new": "if (live) setOptions(Array.isArray(r.data) ? r.data.filter((option) => option?.label !== \"Me\") : []);",
+   "test": "lead_me",
+   "what": "the list's own word for the caller, Me, is dropped"
+  },
+  {
+   "id": "G15",
+   "file": "frontend/src/pages/HorseProfile.jsx",
+   "old": "const lead = isBarnLead(user);",
+   "new": "const lead = isBarnLead(user) && user?.role !== \"trainer\";",
+   "test": "lead_trainer",
+   "what": "a trainer, a lead, no longer reads the owner's name"
+  }
+ ],
+ "tests": {
+  "nonlead_horse_owner": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "a horse_owner, who isn't a barn lead, never asks for the owner list and reads Not shown here."
+  },
+  "nonlead_rider": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "a rider, who isn't a barn lead, never asks for the owner list and reads Not shown here."
+  },
+  "nonlead_parent": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "a parent, who isn't a barn lead, never asks for the owner list and reads Not shown here."
+  },
+  "nonlead_groom": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "a groom, who isn't a barn lead, never asks for the owner list and reads Not shown here."
+  },
+  "own_owner_id": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "the horse's own owner, who isn't a lead, reads Me when owner_id names them, without the owner list"
+  },
+  "own_primary_owner_id": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "the horse's own owner, who isn't a lead, reads Me when primary_owner_id names them, without the owner list"
+  },
+  "own_owner_user_id": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "the horse's own owner, who isn't a lead, reads Me when owner_user_id names them, without the owner list"
+  },
+  "lead_admin": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "admin, a barn lead, reads the owner's name from the owner list, under the heading Owner, and not the id"
+  },
+  "lead_barn_owner": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "barn_owner, a barn lead, reads the owner's name from the owner list, under the heading Owner, and not the id"
+  },
+  "lead_barn_manager": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "barn_manager, a barn lead, reads the owner's name from the owner list, under the heading Owner, and not the id"
+  },
+  "lead_trainer": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "trainer, a barn lead, reads the owner's name from the owner list, under the heading Owner, and not the id"
+  },
+  "linked": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "a lead: an owner record linked to a member is named by the member, from owner_user_id"
+  },
+  "first": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "a lead: the first owner field with a label in the list names the owner"
+  },
+  "lead_me": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "a lead who owns the horse reads the list's own word for them: Me"
+  },
+  "needed_barn_manager": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "barn_manager reads Owner needed on a horse with no owner set"
+  },
+  "trainer_none": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "a trainer on a horse with no owner set reads Not shown here.: Owner needed is management's"
+  },
+  "failed": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "a lead whose owner list fails reads Not shown here., and no error"
+  },
+  "missing": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.ownerTab.test.jsx",
+   "name": "a lead whose owner list doesn't name the owner reads Not shown here."
+  }
+ },
+ "jest_files": [
+  "src/pages/HorseProfile.ownerTab.test.jsx"
+ ],
+ "pytest_files": []
+}
