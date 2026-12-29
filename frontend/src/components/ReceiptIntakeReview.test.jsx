@@ -87,10 +87,13 @@ test("FF-40-R002: the review shows the email's date and opens the kept PDF, and 
   expect(await screen.findByText("Email received: " + new Date(date).toLocaleDateString())).toBeVisible();
   fireEvent.click(screen.getByText("Open the Imported PDF"));
   await waitFor(() => expect(openProtectedFile).toHaveBeenCalledWith("/inbox/gmail/imports/gmail%201/original", "imported.pdf"));
+  // The first open has finished (the review is no longer busy) before the second is asked for.
+  await waitFor(() => expect(screen.getByText("Open the Imported PDF")).toBeEnabled());
   expect(screen.queryByRole("alert")).toBeNull();
   fireEvent.click(screen.getByText("Open the Imported PDF"));
   expect(await screen.findByRole("alert")).toHaveTextContent("The imported PDF couldn't be opened here. Nothing was changed.");
   expect(screen.getByText("Confirm Receipt Destination")).toBeVisible();   // the review is still there
+  expect(openProtectedFile).toHaveBeenCalledTimes(2);
   expect(api.post).not.toHaveBeenCalled();
 });
 
