@@ -571,7 +571,7 @@ def _price_on(plan: Dict[str, Any], version: Dict[str, Any], day: str) -> Any:
 
 REDUCED_NOT_BELOW = "A reduced charge must be lower than the plan's price when the pause starts."
 REDUCED_NO_LONGER_BELOW = ("The plan's price when this pause starts is no longer above its reduced charge. "
-                           "Propose the pause again.")
+                           "Decline this pause, then propose a new one with a lower reduced charge.")
 
 
 def _reduced_not_below(plan: Dict[str, Any], pause: Dict[str, Any]) -> bool:

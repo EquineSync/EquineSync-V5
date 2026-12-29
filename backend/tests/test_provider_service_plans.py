@@ -256,7 +256,7 @@ def test_a_reduced_charge_states_its_price(client, isolated_app_database, enable
 
 NOT_BELOW = "A reduced charge must be lower than the plan's price when the pause starts."
 NO_LONGER_BELOW = ("The plan's price when this pause starts is no longer above its reduced charge. "
-                   "Propose the pause again.")
+                   "Decline this pause, then propose a new one with a lower reduced charge.")
 
 
 def reduced(start, back, cents):

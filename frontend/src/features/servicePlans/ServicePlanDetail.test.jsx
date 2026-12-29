@@ -332,11 +332,11 @@ describe("a pause", () => {
   test("an accept refused because the price came down to the reduced charge says so and reads the plan again", async () => {
     const plan = R.pause_provider;
     served(plan, { 2: R.compare_renewal });
-    api.post.mockImplementationOnce(() => fail(409, "The plan's price when this pause starts is no longer above its reduced charge. Propose the pause again."));
+    api.post.mockImplementationOnce(() => fail(409, "The plan's price when this pause starts is no longer above its reduced charge. Decline this pause, then propose a new one with a lower reduced charge."));
     show("provider", plan);
     const card = await screen.findByTestId("service-plan-pause-proposal");
     fireEvent.click(within(card).getByTestId("service-plan-pause-accept"));
-    expect(await screen.findByTestId("service-plan-error")).toHaveTextContent("The plan's price when this pause starts is no longer above its reduced charge. Propose the pause again.");
+    expect(await screen.findByTestId("service-plan-error")).toHaveTextContent("The plan's price when this pause starts is no longer above its reduced charge. Decline this pause, then propose a new one with a lower reduced charge.");
     await waitFor(() => expect(plansRead(plan)).toBe(2));
   });
 
