@@ -22,7 +22,7 @@ import test_ai_practice_checklist as practice
 import test_ai_shift_briefings as briefings
 import test_ai_shift_changes as shift_changes
 import test_ai_training_log as training_log
-from core.ai_invoice_drafts import label_sent
+from core.ai_invoice_drafts import board_move_charges, label_sent
 from core.ai_minor_names import horse_name_sent, redactor, task_title_sent
 from core.assistant import chat
 from core.feed_schedule import task_template_doc
@@ -235,6 +235,99 @@ def test_an_invoice_draft_sends_a_board_charge_that_way_and_the_reviewer_reads_t
     kept, sent = asyncio.run(prepared())
     assert sent["sources"][0]["description"] == "Board, the horse"
     assert kept["units"][0]["evidence"]["label"] == f"Board, {SHARED}"
+
+
+class Moves:
+    """board_moves for the bridge's in-memory store, which has no $in."""
+    def __init__(self, rows, broken=False):
+        self.rows, self.broken, self.reads = rows, broken, []
+
+    def find(self, query, projection=None):
+        self.reads.append((query, projection))
+        if self.broken:
+            raise RuntimeError("board_moves could not be read")
+        rest = {key: value for key, value in query.items() if key != "recurring_charge_id"}
+        return invoices.Cursor([{"recurring_charge_id": move["recurring_charge_id"]} for move in self.rows
+                                if move.get("recurring_charge_id") in query["recurring_charge_id"]["$in"]
+                                and invoices.match(move, rest)])
+
+
+async def draft_of_an_older_board_charge(monkeypatch, moves, ids=("rc-older",)):
+    """A draft of "Board, …" charges with these ids, with these board_moves: (the case, its preparation or the error)."""
+    async def riders(db, reader):
+        return [dict(RIDER)]
+
+    case = invoices.BridgeTests()
+    await case.asyncSetUp()
+    try:
+        case.db.training.rows = []
+        case.db.recurring_charges.rows = [{**case.recurring(), "id": i, "description": f"Board, {SHARED}"} for i in ids]
+        case.db.collections["board_moves"] = moves
+        monkeypatch.setattr(invoices.a, "barn_minor_names", riders)
+        try:
+            kept, _ = await case.prepared()
+        except RuntimeError as error:
+            return case, error
+        return case, kept
+    finally:
+        await case.asyncTearDown()
+
+
+@pytest.mark.parametrize("move,sent", [
+    ({"barn_id": "barn", "recurring_charge_id": "rc-older"}, "Board, the horse"),
+    (None, "Board, Lucky the rider Star"),
+    ({"barn_id": "another-barn", "recurring_charge_id": "rc-older"}, "Board, Lucky the rider Star"),
+    ({"barn_id": "barn", "recurring_charge_id": "rc-another"}, "Board, Lucky the rider Star"),
+], ids=["its-move-names-it", "no-move", "another-barns-move", "a-move-of-another-charge"])
+def test_an_older_board_charge_is_known_by_the_moves_own_record(monkeypatch, move, sent):
+    """Board moves before the "board-" ids gave the charge they set up a plain id. The move's record names it."""
+    moves = Moves([move] if move else [])
+    case, kept = asyncio.run(draft_of_an_older_board_charge(monkeypatch, moves))
+    assert json.loads(case.generations[0]["source_text"])["sources"][0]["description"] == sent
+    assert kept["units"][0]["evidence"]["label"] == f"Board, {SHARED}"
+    assert moves.reads == [({"recurring_charge_id": {"$in": ["rc-older"]}, "barn_id": "barn"},
+                            {"_id": 0, "recurring_charge_id": 1})]
+
+
+def test_a_draft_reads_the_board_moves_once_for_all_its_plain_id_board_charges(monkeypatch):
+    moves = Moves([{"barn_id": "barn", "recurring_charge_id": "rc-older"}])
+    case, _ = asyncio.run(draft_of_an_older_board_charge(monkeypatch, moves, ("rc-older", "board-m1", "rc-typed")))
+    sent = sorted(s["description"] for s in json.loads(case.generations[0]["source_text"])["sources"])
+    assert sent == ["Board, Lucky the rider Star", "Board, the horse", "Board, the horse"]
+    assert moves.reads == [({"recurring_charge_id": {"$in": ["rc-older", "rc-typed"]}, "barn_id": "barn"},
+                            {"_id": 0, "recurring_charge_id": 1})]
+
+
+def test_a_draft_whose_board_charges_all_have_board_ids_reads_no_board_moves(monkeypatch):
+    moves = Moves([])
+    case, _ = asyncio.run(draft_of_an_older_board_charge(monkeypatch, moves, ("board-m1",)))
+    assert json.loads(case.generations[0]["source_text"])["sources"][0]["description"] == "Board, the horse"
+    assert moves.reads == []
+
+
+def test_a_draft_whose_board_moves_cannot_be_read_sends_and_keeps_nothing(monkeypatch):
+    case, error = asyncio.run(draft_of_an_older_board_charge(monkeypatch, Moves([], broken=True)))
+    assert isinstance(error, RuntimeError) and str(error) == "board_moves could not be read"
+    assert case.generations == [] and case.db.ai_invoice_draft_preparations.rows == []
+
+
+def test_the_charge_the_board_move_route_sets_up_is_known_by_its_id_and_by_the_move(monkeypatch):
+    """Tied to what POST /billing/board-moves writes: the charge it sets up, and the move's record that names it."""
+    import test_barn_invoice_payments as payments
+    db, _, recurring, stall, _, _, _, _ = payments._board_setup(monkeypatch)
+    db.horses.rows[0]["name"] = SHARED
+    made = recurring.post("/api/billing/board-moves", json={"horse_id": "horse-1", "to_catalog_item_id": stall["id"]})
+    assert made.status_code == 200, made.text
+    [charge], [move] = db.recurring_charges.rows, db.board_moves.rows
+    assert (charge["description"], move["recurring_charge_id"]) == (f"Board, {SHARED}", charge["id"])
+    clean, reader = redactor([RIDER]), payments._admin()
+    as_written = {"kind": "recurring_charge", "id": charge["id"], "label": charge["description"]}
+    assert label_sent(as_written, clean, asyncio.run(board_move_charges(db, reader, [as_written]))) == "Board, the horse"
+    # The same move made before the "board-" ids: a plain id on the charge, named by the move.
+    older = {**as_written, "id": "rc-older"}
+    move["recurring_charge_id"] = "rc-older"
+    assert label_sent(older, clean) == "Board, Lucky the rider Star"
+    assert label_sent(older, clean, asyncio.run(board_move_charges(db, reader, [older]))) == "Board, the horse"
 
 
 @pytest.mark.parametrize("horse,sent", [(SHARED, "the horse"), (PLAIN, PLAIN)], ids=["shared", "plain"])

@@ -214,14 +214,29 @@ async def claim_recurring_period(db, user, body, invoice_id):
 BOARD = 'Board, '
 
 
-def label_sent(evidence, clean):
-    """A service's label as it may be sent. A board move sets up a charge with an id "board-…", described as "Board, <the
-    horse's name>" (routes/recurring_charges.py), so the name in it follows horse_name_sent, as it was on that day. Any
-    other label is typed text."""
+def label_sent(evidence, clean, moved=frozenset()):
+    """A service's label as it may be sent. A board move sets up a charge described as "Board, <the horse's name>"
+    (routes/recurring_charges.py), so the name in it follows horse_name_sent, as it was on that day. The charge is known
+    by its id "board-…", or by a move's own record that names it (``moved``, board_move_charges): a move made before
+    such ids gave its charge a plain id. A move into a horse's existing charge names that charge too, so a "Board, …"
+    label on it is read the same way. Any other label is typed text."""
     label = evidence['label']
-    if evidence['kind'] == 'recurring_charge' and evidence['id'].startswith('board-') and label.startswith(BOARD):
+    if evidence['kind'] == 'recurring_charge' and label.startswith(BOARD) and (
+            evidence['id'].startswith('board-') or evidence['id'] in moved):
         return BOARD + horse_name_sent(label.removeprefix(BOARD), clean)
     return clean(label, None)
+
+
+async def board_move_charges(db, actor, evidence):
+    """The ids of selected charges that a board move in this barn names as its ``recurring_charge_id``, read once for the
+    charges whose id does not say so and whose label is in a board move's form. If the read fails, so does the draft."""
+    ids = sorted({e['id'] for e in evidence if e['kind'] == 'recurring_charge' and e['label'].startswith(BOARD)
+                  and not e['id'].startswith('board-')})
+    if not ids:
+        return frozenset()
+    rows = await db.board_moves.find(barn_filter(actor, {'recurring_charge_id': {'$in': ids}}),
+                                     {'_id': 0, 'recurring_charge_id': 1}).to_list(None)
+    return frozenset(row.get('recurring_charge_id') for row in rows) & set(ids)
 
 
 class Bridge:
@@ -421,8 +436,9 @@ class Bridge:
         from routes.ai_assistant import DraftJobCreateIn
         generation_key = 'billing_' + digest(identity)[:64]
         clean = redactor(await barn_minor_names(self.db, actor))
+        moved = await board_move_charges(self.db, actor, evidence)
         model_context = {'issuer_kind': 'facility', 'period': [body.scope.service_from, body.scope.service_through],
-            'sources': [{'source_key': e['key'], 'description': label_sent(e, clean), 'service_date': e['service_date'],
+            'sources': [{'source_key': e['key'], 'description': label_sent(e, clean, moved), 'service_date': e['service_date'],
                          'service_through': e['service_through'], 'status': e['status'], 'flags': e['flags']} for e in evidence]}
         source_text = json.dumps(model_context, separators=(',', ':'))
         if len(source_text) > 16000:
