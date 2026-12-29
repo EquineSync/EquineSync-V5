@@ -1,6 +1,6 @@
 // FF-06-R001 (founder C83, C84): the owner's identity edit, and nothing at all while the server's switch is off.
 import React from 'react';
-import {fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 let mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockActor})}));
 jest.mock('sonner',()=>({toast:{success:jest.fn(),error:jest.fn()}}));
@@ -131,7 +131,7 @@ test('a save beside it re-reads the version and keeps what is being typed',async
   await waitFor(()=>expect(api.post.mock.calls[0][1]).toEqual({version:4,updates:{name:'Star'},note:'',operation_id:expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/)}));
 });
 
-test('founder 14b: Change Requests keeps the decided ones, and an asker can open My Requests',async()=>{
+test('founder 14b: Closed Detail Requests (Q68) keeps the decided ones, and an asker can open My Requests',async()=>{
   mockActor={id:'trainer',role:'trainer',barn_id:'barn'};
   api.get.mockResolvedValue(reading({acting:null,authority:Object.fromEntries(fields.map(f=>[f,'request'])),requests:[],
     closed_requests:[{id:'hir_9',status:'declined',fields:['breed'],updates:{breed:'Arabian'},previous:{breed:'Morgan'},reason:'Paper',
@@ -142,6 +142,26 @@ test('founder 14b: Change Requests keeps the decided ones, and an asker can open
   expect(screen.getByTestId('identity-receipt-status-hir_9')).toHaveTextContent('Declined');
   expect(screen.getByTestId('identity-my-requests-link')).toHaveAttribute('href','/my-requests');
   mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
+});
+
+// Q68: this list isn't titled "Change Requests", the horse's other request list (OwnerCareLedger.jsx).
+test('Q68: the closed list is headed Closed Detail Requests, not Change Requests',async()=>{
+  api.get.mockResolvedValue(asking({closed_requests:[{id:'hir_9',status:'approved',fields:['breed'],updates:{breed:'Arabian'},previous:{breed:'Morgan'},
+    reason:'Paper',created_at:'2026-11-01',decided_at:'2026-11-02'}]}));
+  render(<HorseIdentityEdit horseId='h'/>);
+  const list=await screen.findByTestId('identity-change-requests');
+  expect(within(list).getByRole('heading',{level:3,name:'Closed Detail Requests'})).toBeInTheDocument();
+  expect(screen.queryByRole('heading',{name:'Change Requests'})).not.toBeInTheDocument();
+  expect(within(list).queryByText('No closed detail requests yet.')).not.toBeInTheDocument();
+});
+
+test('Q68: someone who may ask, with nothing closed yet, reads No closed detail requests yet.',async()=>{
+  api.get.mockResolvedValue(asking({closed_requests:[]}));
+  render(<HorseIdentityEdit horseId='h'/>);
+  const list=await screen.findByTestId('identity-change-requests');
+  expect(within(list).getByRole('heading',{level:3,name:'Closed Detail Requests'})).toBeInTheDocument();
+  expect(within(list).getByText('No closed detail requests yet.')).toBeInTheDocument();
+  expect(screen.queryByText('No decided requests yet.')).not.toBeInTheDocument();
 });
 
 test('founder 14b: a saved request the owner was not told about says so, why, and lets the asker try again',async()=>{
