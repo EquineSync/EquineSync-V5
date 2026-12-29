@@ -44,3 +44,7 @@ const CADENCE = { after_each_session: "After each session", weekly: "Weekly", no
 export function Cadence({ value }) {
   return <p>Trainer’s written-update commitment · {CADENCE[value] || "Unavailable"}</p>;
 }
+
+// FF-13-R009: the linked goals shared with the owner, as previewed and published. An update without them shows none.
+export const goalLine = goals => Array.isArray(goals) ?
+  goals.filter(goal => typeof goal === "string" && goal.trim()).join(" · ") : "";

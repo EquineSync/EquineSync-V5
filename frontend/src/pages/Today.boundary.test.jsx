@@ -1,5 +1,5 @@
 // FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's task list and each card sit in their own boundary. One that throws
-// while rendering shows its own failed-read state with Try again; the rest of the page still renders; the error is
+// while rendering says it could not be shown, with Try again; the rest of the page still renders; the error is
 // reported with its name. Try again on the task list reads the day again, and the old answer is never drawn again.
 import React from 'react';
 import {act,fireEvent,render,screen} from '@testing-library/react';
@@ -51,19 +51,21 @@ const refresh=async()=>{await act(async()=>{mockSyncListener([{id:'q1',state:'sy
 const reports=(name)=>logged.mock.calls.filter(([first])=>first===`${name} could not be shown`).length;
 const dayReads=()=>api.get.mock.calls.filter(([path])=>path==='/tasks/today').length;
 
-test('a task list that throws while drawing shows its failed-read state; the cards still render; it is reported',async()=>{
+test('a task list that throws while drawing says so; the cards still render; it is reported',async()=>{
  today=()=>Promise.resolve(day('poison'));
  await show();
- expect(screen.getByTestId('today-tasks-boundary-read-failed'))
-   .toHaveTextContent("Today's tasks could not be loaded. Check your connection before assuming there are none.");
+ const failed=screen.getByTestId('today-tasks-boundary-read-failed');
+ expect(failed).toHaveTextContent("Today's tasks could not be shown. Try again.");
+ expect(failed).not.toHaveTextContent('Check your connection');
  CARDS.forEach(([name])=>expect(screen.getByTestId(`card-${name}`)).toBeInTheDocument());
  expect(reports(LIST)).toBe(1);
 });
 
-test.each(CARDS)('a card that throws while drawing, %s, shows its own failed-read state; the task list and the other cards still render',async(name,testid,what)=>{
+test.each(CARDS)('a card that throws while drawing, %s, says so; the task list and the other cards still render',
+  async(name,testid,what)=>{
  mockThrowing.add(name);
  await show();
- expect(screen.getByTestId(`${testid}-read-failed`)).toHaveTextContent(`${what} could not be loaded.`);
+ expect(screen.getByTestId(`${testid}-read-failed`)).toHaveTextContent(`${what} could not be shown. Try again.`);
  expect(screen.getByTestId('group-due_now')).toBeInTheDocument();
  CARDS.filter(([other])=>other!==name).forEach(([other])=>expect(screen.getByTestId(`card-${other}`)).toBeInTheDocument());
  expect(reports(name)).toBe(1);
