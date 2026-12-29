@@ -259,9 +259,9 @@ def _with_standing_barns(user: dict, safe: dict, barns: list) -> list:
     failed read). ``apply_active_barn`` read them once already to put the request in that barn, so both are known.
 
     Without them ``barns`` was left out, ``home_role`` is stripped below, and the page read the barn's role as the
-    person's own (``frontend/src/lib/billingAccess.js`` ``ownRole``). It also named the home barn as the one they
-    stand in (``AppShell`` ``activeContextName``) had only the home entry been sent. Nothing changes at home, at
-    sign-in (no request barn), or when the read answers."""
+    person's own (``frontend/src/lib/billingAccess.js`` ``ownRole``). Both are sent, not the home entry alone: alone,
+    it would be named as the barn stood in (``AppShell`` ``activeContextName``). Nothing changes at home, at sign-in
+    (no request barn), or when the read answers."""
     home, here = user.get("home_barn_id"), user.get("barn_id")
     if not home or not here or here == home:
         return barns
