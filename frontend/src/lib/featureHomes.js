@@ -19,6 +19,8 @@ const HOMES = [
   // FF-07-R009: the provider's own pages. Back keeps only an origin that has a home here, so a ledger share opened from
   // Horse records (MyLedgerAccessCard) had no Back, nor did any other page opened from either.
   "/service-provider/horses", "/service-provider/recommendations",
+  // FF-46-R006: each side's service plans; a plan's own page and the offer form return to them.
+  "/service-provider/service-plans", "/me/service-plans",
   "/setup/facility", "/horse-stays", "/maintenance", "/rider-assessments", "/rider-practice",
   "/care/group-visits", "/owner/group-visits", "/care/instruction-reviews",
 ];
@@ -35,6 +37,8 @@ export const featureHomeForPath = (pathname) => {
   if (/^\/billing\/(invoices|provider-invoices)\/[^/]+$/.test(path)) return "/my-bills";
   if (/^\/horses\/[^/]+$/.test(path)) return "/horses";
   if (/^\/horse-stays\/[^/]+$/.test(path)) return "/horse-stays";
+  if (/^\/service-provider\/service-plans\/[^/]+$/.test(path)) return "/service-provider/service-plans";
+  if (/^\/me\/service-plans\/[^/]+$/.test(path)) return "/me/service-plans";
   if (/^\/care\/group-visits\/[^/]+$/.test(path)) return "/care/group-visits";
   if (/^\/owner\/group-visits\/[^/]+$/.test(path)) return "/owner/group-visits";
   if (/^\/care\/instruction-reviews\/horses\/[^/]+$/.test(path)) return "/care/instruction-reviews";

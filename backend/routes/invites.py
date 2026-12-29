@@ -436,6 +436,9 @@ def build_router(
             # #1587 PR 3 (IDENTITY_FEATURES=account_terms): the form asks for the agreement, new account or existing.
             from core import signup_requirements as signup_rules
             inv["terms_required"] = signup_rules.account_terms_enabled()
+            if inv["terms_required"]:
+                # FF-02-R009: the pair the accept checks, so a page that shows an older version says so before it sends.
+                inv.update(terms_version=signup_rules.TERMS_VERSION, privacy_version=signup_rules.PRIVACY_VERSION)
             # Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): this link's accept waits for a parent or
             # guardian, so the page says so instead of asking again. Only while the switch is on.
             from core import guardian_first_joins

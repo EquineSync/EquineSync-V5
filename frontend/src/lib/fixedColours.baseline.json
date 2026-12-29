@@ -5,9 +5,6 @@
  "components/AccountShell.jsx": {
   "name": 6
  },
- "components/AppShell.jsx": {
-  "name": 5
- },
  "components/BarnSwitcher.jsx": {
   "white": 1
  },
@@ -21,15 +18,11 @@
   "name": 1
  },
  "components/FounderWalkthrough.jsx": {
-  "name": 6
- },
- "components/GuardianAuthorityPanel.jsx": {
-  "name": 3
+  "name": 1
  },
  "components/HorseLedgerAccessPanel.jsx": {
   "white": 3,
-  "hex": 1,
-  "name": 3
+  "hex": 1
  },
  "components/LateCancelReturn.jsx": {
   "name": 1
@@ -48,9 +41,6 @@
  "components/MfaCard.jsx": {
   "white": 1
  },
- "components/MissingAgesPrompt.jsx": {
-  "name": 2
- },
  "components/NotificationPrefsCard.jsx": {
   "white": 1
  },
@@ -62,9 +52,6 @@
  },
  "components/OwnerProviderVisitsPanel.jsx": {
   "name": 7
- },
- "components/PaperworkRenewalCard.jsx": {
-  "name": 3
  },
  "components/Primitives.jsx": {
   "name": 1
@@ -82,9 +69,6 @@
  "components/dashboard/AssignedToYouCard.jsx": {
   "name": 2
  },
- "components/dashboard/SetupConciergeCard.jsx": {
-  "name": 5
- },
  "components/landing/DeviceFrame.jsx": {
   "white": 5,
   "name": 4
@@ -100,14 +84,8 @@
   "white": 2,
   "name": 18
  },
- "components/onboarding/BarnStep.jsx": {
-  "name": 2
- },
  "components/onboarding/FormPrimitives.jsx": {
   "name": 1
- },
- "components/onboarding/RecordsStep.jsx": {
-  "name": 3
  },
  "lib/photoPrepare.js": {
   "hex": 1
@@ -150,9 +128,6 @@
  "pages/MyLessons.jsx": {
   "white": 1
  },
- "pages/Onboarding.jsx": {
-  "name": 3
- },
  "pages/OurStory.jsx": {
   "name": 6
  },
@@ -187,7 +162,6 @@
   "name": 18
  },
  "pages/Signup.jsx": {
-  "white": 2,
   "name": 13
  },
  "pages/SitePages.jsx": {
@@ -202,8 +176,5 @@
  },
  "pages/WeightTrends.jsx": {
   "hex": 4
- },
- "pages/admin/AdminAssist.jsx": {
-  "white": 1
  }
 }

@@ -2,8 +2,8 @@ import React from "react";
 import ReadProblem from "./ReadProblem";
 
 // FF-01-R006 (R006-1b), the lead (23 Nov 2026): one widget's guard. If it throws while rendering (an answer in a shape its
-// own checks did not foresee), it shows its failed-read state in ReadProblem's words, with Try again, and the widgets
-// around it still render.
+// own checks did not foresee), it says it could not be shown (ReadProblem's `unshown` line, G-172: "{What} could not be
+// shown. Try again."), with Try again, and the widgets around it still render. Its testid stays `{testid}-read-failed`.
 // - A widget with its own read (each card): Try again mounts it afresh, so its read starts again. The failed state
 //   swaps the widget out for ReadProblem, so clearing it is the remount (a key bump would add nothing).
 // - A widget whose data is held above it (Today's task list, `onRetry` and `resetKey`): Try again asks for the data
@@ -52,7 +52,7 @@ export default class WidgetBoundary extends React.Component {
     if (this.state.failed) {
       if (this.props.notice) return this.props.notice(this.retry);
       return (
-        <ReadProblem kind="failed" what={this.props.what} testid={this.props.testid} onRetry={this.retry}
+        <ReadProblem kind="unshown" what={this.props.what} testid={this.props.testid} onRetry={this.retry}
           retrying={Boolean(this.props.retrying)} />
       );
     }
