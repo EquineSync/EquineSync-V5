@@ -415,7 +415,7 @@ class Bridge:
         if len(source_text) > 16000:
             fail('ai_invoice_scope_too_large', 'Select fewer services for this preparation.', 422)
         generation = DraftJobCreateIn(source_type='billing_context', idempotency_key=generation_key,
-            requested_output='billing_invoice_preparation', prompt='Suggest a short factual service description and questions for each selected source_key. Never decide billability, rates, payment or debt.',
+            requested_output='billing_invoice_preparation', prompt='Suggest a short factual service description and questions for each selected source_key. Never decide billability, rates, payment, debt, settlement, or any action against a person.',
             source_text=source_text)
 
         row = stamp({'_id': identity, 'id': identity, 'barn_id': resolve_barn_id(actor), 'user_id': actor['id'],
