@@ -58,9 +58,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     gated = [Depends(_enabled)]
 
     async def _audit(action: str, user, request: Request, row) -> None:
+        # FF-43-R005: the row names the person the consent is about. A person's or guardian's action answers with the
+        # party view, which leaves the record's ids out on purpose (tc._party_view), so the subject is read from the
+        # record itself. It never changes once requested. The party's answer is unchanged.
+        subject = row.get("subject_user_id")
+        if subject is None:
+            stored = await db[tc.COLLECTION].find_one({"id": row["id"]}, {"_id": 0, "subject_user_id": 1})
+            subject = (stored or {}).get("subject_user_id")
         await audit.record(action=f"testimonial_consent.{action}", user=user, request=request,
                            resource_type="testimonial_consent", resource_id=row["id"],
-                           metadata={"subject_user_id": row.get("subject_user_id"), "status": row.get("status")})
+                           metadata={"subject_user_id": subject, "status": row.get("status")})
 
     @router.post("/admin/testimonial-consents", status_code=201, dependencies=gated)
     async def create(body: RequestIn, request: Request, user=Depends(get_current_user)):

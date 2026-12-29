@@ -64,6 +64,9 @@ function LessonsWorkspace() {
   // Mirrors the server: scheduling a lesson (POST /lessons) needs training:write, which admin, barn manager and trainer
   // hold, or anyone it is delegated to. barn_owner reaches the page without it, so it is not offered scheduling.
   const canSchedule = can(user, "training:write");
+  // G-152: each row action (mark complete, undo, reschedule, substitute, cancel) posts to a route that needs the same
+  // training:write. Someone without it gets no action group, so no row reads its action source or shows a refusal.
+  const canActOnLessons = can(user, "training:write");
   const [stops, setStops] = useState([]);
   const [stopsStatus, setStopsStatus] = useState("loading");
   const [recordFlags, setRecordFlags] = useState({ flags: [], status: "loading" });
@@ -292,7 +295,7 @@ function LessonsWorkspace() {
                 <StatusPill tone={inactive ? "critical" : l.completed && !["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? ["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "delivery recorded · package use needs review" : "done" : l.completion_review ? l.completion_review.code === "lesson_coverage_review_required" ? "completion not recorded · coverage review needed" : "completion not recorded · review needed" : "scheduled"}</StatusPill>
                 {prepOffered && !inactive && !l.completed && <LessonPrep lessonId={l.id} />}
                 {checklistOffered && !inactive && (!l.substitute_trainer_id || l.substitute_trainer_id === user?.id) && <PracticeChecklistDraft lessonId={l.id} riderId={l.substitute_rider_id || l.rider_id} />}
-                {!inactive && !l.completed && (
+                {canActOnLessons && !inactive && !l.completed && (
                   <div className="relative flex flex-wrap items-center justify-end gap-2 basis-full sm:basis-auto">
                     <LessonDeliveryAction lesson={l} action="complete" refresh={refreshDelivery} />
                     <button
@@ -347,8 +350,8 @@ function LessonsWorkspace() {
                     )}
                   </div>
                 )}
-                {inactive && <LessonDeliveryAction lesson={l} action={l.completed ? "reopen" : "complete"} refresh={refreshDelivery} inactive />}
-                {!inactive && l.completed && (
+                {canActOnLessons && inactive && <LessonDeliveryAction lesson={l} action={l.completed ? "reopen" : "complete"} refresh={refreshDelivery} inactive />}
+                {canActOnLessons && !inactive && l.completed && (
                   <div className="flex items-center gap-2 basis-full sm:basis-auto justify-end">
                     <LessonDeliveryAction lesson={l} action="reopen" refresh={refreshDelivery} />
                   </div>
@@ -361,7 +364,8 @@ function LessonsWorkspace() {
         </Card>
 
         <div className="space-y-6">
-        <SafetyStopsCard stops={stops} stopsStatus={stopsStatus} recordFlags={recordFlags} onRetry={loadStops} canLift={canLiftStop} onLifted={() => { loadStops(); load(); }} />
+        {/* G-152: both reads refused (403) means this person is not shown the barn's stops; a failed read keeps the card. */}
+        {!(stopsStatus === "forbidden" && recordFlags.status === "forbidden") && <SafetyStopsCard stops={stops} stopsStatus={stopsStatus} recordFlags={recordFlags} onRetry={loadStops} canLift={canLiftStop} onLifted={() => { loadStops(); load(); }} />}
         <Card>
           <h2 className="font-display text-2xl mb-4">Riders</h2>
           {riders.length === 0 ? (

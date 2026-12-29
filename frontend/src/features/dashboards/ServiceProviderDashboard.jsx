@@ -36,6 +36,7 @@ import ReadProblem, { ReadRows } from "../../components/ReadProblem";
 import SignInAgain from "../../components/SignInAgain";
 import { CorrectionLabel } from "../../components/ClinicalCorrection";
 import ProviderDirectoryListingCard from "../directory/ProviderDirectoryListingCard";
+import { ProviderServicePlansLink } from "../servicePlans/ServicePlanLinks";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -124,6 +125,8 @@ function ProviderWorkspace() {
                 Recommendations
               </Link>
             )}
+            {/* FF-46-R006: shown once the plans read answers (404 while service_plans is off). */}
+            <ProviderServicePlansLink />
             <Link to="/service-provider/invoices" className="btn-primary inline-flex items-center gap-2" data-testid="provider-invoices-link">
               Invoices
             </Link>

@@ -13,6 +13,21 @@ This prospective checklist records the evidence the release owner must bind to a
 8. Record source implementation/review, synthetic tests, CI, deployment, provider-live proof and canonical acceptance separately. An exact approval does not transfer to changed code; review the relevant delta. Historical successful deployments remain historical evidence. The stopped Finance profile qualification remains consumed/blocked and separate.
 
 
+**The per-release record (FF-44-R005).** `backend/scripts/release_record.py` builds one release's record from git and an evidence file the release owner fills in.
+- **From git:** both exact commits and trees, and the dependency lock hashes at each. It also lists the switch tokens the candidate adds or removes, the existing tokens a changed line uses, the configuration names added or removed (never values), and the startup, index, migration and backfill changes.
+- **Switch lines:** for each file, the record gives a count of the changed lines that touch a switch, not the lines themselves. It finds a token only in the ways its `switch_tokens` reads, so the release owner names each listed file in `switch_lines_reviewed` once its lines are read. The list is where the record found switch lines, not every switch change: a changed `FEATURE` constant, for one, is not on it. So the owner reads the whole diff for switch changes, and gives a state to any it finds.
+- **Startup and migration changes:** the record finds them only in `backend/core/lifespan.py`, `background_jobs.py` and `launch_migrations.py`, in migration or backfill scripts under `backend/scripts/`, and in `create_index` / `drop_index` lines. A migration elsewhere, such as a module under `backend/core/`, is not listed. So the owner reads the whole diff for startup, migration and backfill effects, and gives the versions for any found, even when the record lists none.
+- **Bindings:** it reads HOLD, naming each missing binding, until all of these are present: the commits and trees; the reviewed delta and dependency preimages; each artifact's deploy id, served commit and sha256; the source branch; a production or staging environment, the service and the exact readiness URL; the fallback's deploy ids and the commit each served; the migration and index versions when the delta has such changes; the configuration reference; an authorized state for each changed token; the test evidence; the unresolved outcomes; the exact action approval; and the tested compatible fallback. The approval binding checks that its link is https and that its action names the candidate commit. It cannot tell whether the link is an approval, so the owner confirms that it is.
+- **Outputs:** both files are written together, and the Markdown carries the JSON record's sha256. A run that fails after its arguments are read removes the files it was asked to write, and names in its error output any it could not remove, for the owner to remove. A usage error, such as a missing `--candidate`, exits 2 before anything is read or written, and leaves any earlier files where they were.
+- **Evidence it refuses:** unknown evidence keys, without repeating them, and any value in a known secret shape. That filter matches a fixed list of shapes, so remove secrets before writing the evidence rather than relying on it.
+
+It is run by hand and is read-only: nothing in `deploy.yml` or `render.yaml` calls it. A complete record authorizes nothing; the approval it cites does.
+
+```bash
+python backend/scripts/release_record.py --candidate <candidate sha> --fallback <fallback sha> \
+  --evidence release-evidence.json --out release-record.json --markdown release-record.md
+```
+
 FF-44-R001/AC001 and FF-44-R005/AC005 remain separate governed acceptance obligations. The presence of this checklist or a passing workflow is not their execution evidence. Coordinate restoration with `STAGING_REHEARSAL_RUNBOOK.md`; keep unverified assertions explicit.
 
 **Re-enabling group lessons after a rollback.** Families cannot access waitlists while `group_lessons` is off. Staff can still substitute riders on previously booked lessons. Before re-enabling:
