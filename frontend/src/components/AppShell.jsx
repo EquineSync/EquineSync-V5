@@ -24,8 +24,10 @@ import PageBoundary from "./PageBoundary";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
 import MissingAgesPrompt from "./MissingAgesPrompt";
 import GuardianTermsPrompt from "./GuardianTermsPrompt";
+import GuardianJoinAsks from "./GuardianJoinAsks";
 import LookFirstChoice, { holdsLookChoice } from "./LookFirstChoice";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
+import { AssistantDock, AssistantProvider } from "./assistant";
 
 const MIN_SEARCH_LENGTH = 2;
 // FF-01-R004 (lead, 22 Nov 2026, RQ4): 3 per category and 8 records in all, so one category never hides the rest.
@@ -527,8 +529,9 @@ export default function AppShell() {
 
   return (
     <LookContext.Provider value={look}>
+    <AssistantProvider>
     <Sheet open={open && !desktop} onOpenChange={setOpen}>
-    <div className="flex h-screen bg-equine-black text-equine-ivory">
+    <div className="flex h-screen bg-equine-black text-equine-ink">
       {desktop ? <Sidebar /> : (
         <SheetContent id={menuId} side="left" showCloseButton={false} aria-describedby={undefined}
           onCloseAutoFocus={(event) => {
@@ -580,7 +583,7 @@ export default function AppShell() {
               role="combobox"
               aria-expanded={showSearchPanel}
               aria-controls="global-search-results"
-              className="bg-transparent border-none outline-none text-[15px] text-equine-ivory placeholder:text-equine-inkMuted flex-1 min-w-0 px-0 py-1"
+              className="bg-transparent border-none outline-none text-[15px] text-equine-ink placeholder:text-equine-inkMuted flex-1 min-w-0 px-0 py-1"
             />
             {showSearchPanel && (
               <div
@@ -623,7 +626,7 @@ export default function AppShell() {
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
-                            <div className="text-[15px] text-equine-ivory truncate">{result.title}</div>
+                            <div className="text-[15px] text-equine-ink truncate">{result.title}</div>
                             <div className="text-sm text-equine-inkMuted truncate">{result.subtitle}</div>
                           </div>
                           <span className="pill bg-equine-soft text-equine-inkMuted border-equine-graphite/50 shrink-0">
@@ -642,7 +645,7 @@ export default function AppShell() {
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={openMessages}
                       data-testid="global-search-open-messages"
-                      className="text-sm text-equine-ivory underline min-h-[44px] px-2 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy"
+                      className="text-sm text-equine-ink underline min-h-[44px] px-2 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy"
                     >
                       Open Messages
                     </button>
@@ -661,6 +664,9 @@ export default function AppShell() {
         {!user?.payment_required && <MissingAgesPrompt />}
         {/* #1587 PR 4: a guardian agrees to the Terms for each child with a login (IDENTITY_FEATURES=guardian_terms). */}
         {!user?.payment_required && <GuardianTermsPrompt />}
+        {/* Founder, 24 Dec 2026: a guardian answers a child's request to join another barn (guardian_first_joins).
+            Whatever the guardian's own plan: it is about the child. */}
+        <GuardianJoinAsks />
         {/* After the required steps: terms and date of birth come before the shell, payment is here. */}
         {user?.choose_look && !user.payment_required && !holdsLookChoice(location.pathname) && <LookFirstChoice key={user.id} onTry={setTrying} />}
         <ConnectionBanner />
@@ -672,7 +678,7 @@ export default function AppShell() {
         </main>
         {!desktop && (
           <nav aria-label="Mobile navigation"
-            className="flex shrink-0 gap-1 border-t border-equine-hairline bg-equine-elevated px-2 pt-1.5"
+            className="flex shrink-0 gap-1 border-t border-equine-hairline bg-equine-surface px-2 pt-1.5"
             style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}>
             {shortcuts.map(item => (
               <Link key={item.to} to={item.to}
@@ -692,8 +698,10 @@ export default function AppShell() {
         )}
 
       </div>
+      <AssistantDock desktop={desktop} />
     </div>
     </Sheet>
+    </AssistantProvider>
     </LookContext.Provider>
   );
 }

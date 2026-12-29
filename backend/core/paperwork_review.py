@@ -12,7 +12,7 @@ sign, amend, waive or interpret an agreement, and it writes nothing: any
 follow-up is a person's choice through the existing document request flow.
 """
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Collection, Dict, List, Optional
 
 from core import boarding_agreement_terms, emergency_vet_form
 from core.document_workflows import (
@@ -174,17 +174,21 @@ def _boarding_periods(item, completed, current_ids, now):
     return {**item, "finding": "gap", "reason": "no_boarding_term_in_force"}
 
 
-def _in_force(row: Dict[str, Any], now: datetime) -> bool:
+def _in_force(row: Dict[str, Any], now: datetime, waiting: Collection[str] = ()) -> bool:
     """FF-30-R009: a signed amendment's request counts only from the day it takes effect; until then the agreement it
     amends stands (lead, #1998). Signed by now, it takes effect on its proposed day whenever that is later than today,
     so that day decides. Amendment days are UTC days (core/agreement_lifecycle._today), so the UTC day is compared
-    even when the review runs on the barn's clock."""
+    even when the review runs on the barn's clock. One among ``waiting`` is signed and not in effect, its signed copy
+    not verified (FF-30-R006, core/agreement_amendments.not_in_effect): it doesn't count on any day."""
+    if row.get("id") in waiting:
+        return False
     starts = str((row.get("amendment") or {}).get("effective_from") or "")[:10]
     return not starts or starts <= now.astimezone(timezone.utc).date().isoformat()
 
 
 def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], versions: Dict[str, int],
-          minor_status: str, now: datetime, *, barn_renewal_days: Optional[int] = None) -> Dict[str, Any]:
+          minor_status: str, now: datetime, *, barn_renewal_days: Optional[int] = None,
+          waiting: Collection[str] = ()) -> Dict[str, Any]:
     """A match, a gap, or unsettled when the records cannot decide."""
     shown = max(current, key=lambda t: str(t.get("created_at") or ""))
     version = int(shown.get("version") or 1)
@@ -202,7 +206,7 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
             r.get("provider_attention") is True and _status(r) in PENDING for r in requests):
         item["uncertain"].append("request_status_needs_attention")
     _guardian_staff(item, requests)
-    completed = [r for r in requests if _status(r) == "completed" and _in_force(r, now)]
+    completed = [r for r in requests if _status(r) == "completed" and _in_force(r, now, waiting)]
     on_current = [r for r in completed if r.get("template_id") in current_ids]
     if item["document_type"] == boarding_agreement_terms.DOCUMENT_TYPE and any(
             r.get("boarding_term") or r.get("accepted_boarding_term") for r in completed):
@@ -262,20 +266,20 @@ RANK = {"gap": 0, "unsettled": 1, "match": 2}
 
 def match_by_horse(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], versions: Dict[str, int],
                    minor_status: str, now: datetime, horses: List[Dict[str, Any]], *,
-                   barn_renewal_days: Optional[int] = None) -> Dict[str, Any]:
+                   barn_renewal_days: Optional[int] = None, waiting: Collection[str] = ()) -> Dict[str, Any]:
     """#1588: the emergency veterinary care authorization covers one horse in one ownership period
     (core/emergency_vet_form). Each horse the member owns here is matched on its own forms by the same rules as any
     requirement; the item takes the first horse's finding that is furthest from a match, and cites every request.
     ``horses`` is never empty: a member who owns no current horse here has no item for this form (``review``)."""
     from core import emergency_vet_form as form
-    cited = match(current, requests, versions, minor_status, now, barn_renewal_days=barn_renewal_days)
+    cited = match(current, requests, versions, minor_status, now, barn_renewal_days=barn_renewal_days, waiting=waiting)
     item = {k: v for k, v in cited.items()
             if k not in ("finding", "reason", "uncertain", "uncertainty_messages", "superseded_versions")}
     done = [r for r in requests if _status(r) == "completed"]
     per = []
     for horse in horses:
         found = match(current, [r for r in requests if form.counts_for(r, horse)], versions, minor_status, now,
-                      barn_renewal_days=barn_renewal_days)
+                      barn_renewal_days=barn_renewal_days, waiting=waiting)
         reason = found["reason"]
         if found["finding"] == "gap" and reason == "no_request":
             reason = form.why_none_counts(done, horse) or reason
@@ -350,7 +354,7 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     # A guardian's own DocuSign copy (core/guardian_envelopes.py) counts only through its request.
     scope = {**review_scope, "$or": subjects, "guardian_envelope_of": {"$exists": False}}
     requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(scope, {"_id": 0}).to_list(500)
-    from core import guardian_envelopes  # call time
+    from core import agreement_amendments, guardian_envelopes  # call time
     guarded = await guardian_envelopes.students_guarded_by(db, reader) if reader else set()
 
     def as_read(rows):
@@ -368,14 +372,16 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
                     {**scope, "document_type": key}, {"_id": 0}).to_list(None))
             mine = [r for r in mine if boarding_request_matches_subject(
                 r, subject_user_id=subject_user_id, bound_student_profile_id=bound_profile)]
+        waiting = await agreement_amendments.not_in_effect(db, mine)
         if key == emergency_vet_form.DOCUMENT_TYPE:
             horses = await emergency_vet_form.owned_horses(db, barn_id=barn_id, user_id=subject_user_id)
             if not horses:
                 continue   # nothing for the form to authorize, and the create route refuses one: no item
             items.append(match_by_horse(required[key], mine, versions, minor_status, clock, horses,
-                                        barn_renewal_days=renewal_days))
+                                        barn_renewal_days=renewal_days, waiting=waiting))
             continue
-        items.append(match(required[key], mine, versions, minor_status, clock, barn_renewal_days=renewal_days))
+        items.append(match(required[key], mine, versions, minor_status, clock, barn_renewal_days=renewal_days,
+                           waiting=waiting))
     uncertain = []
     if minor_status == MINOR_STATUS_UNKNOWN:
         uncertain.append("age_unknown")

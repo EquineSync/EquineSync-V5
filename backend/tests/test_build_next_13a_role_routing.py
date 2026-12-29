@@ -47,6 +47,8 @@ def test_role_landing_matrix_is_source_locked():
 
 def test_login_uses_role_resolver_not_hardcoded_dashboard():
     src = _read(FRONTEND / "pages" / "Login.jsx")
+    # The MFA code step has its own page (/login/verify); it completes the sign-in the password step began.
+    verify = _read(FRONTEND / "pages" / "LoginVerify.jsx")
     landing = _read(FRONTEND / "lib" / "roleLanding.js")
     return_resolver = landing.split("export const resolveLoginReturnPath =", 1)[1].split(
         "export const safeRedirectPath =", 1
@@ -55,12 +57,15 @@ def test_login_uses_role_resolver_not_hardcoded_dashboard():
     # The guarded return resolver preserves the original role/intake gates
     # before returning to an authorized local deep link. All login paths,
     # including MFA, must use that wrapper rather than bypassing its gates.
-    assert 'import { resolveLoginReturnPath } from "../lib/roleLanding";' in src
-    # A previously authenticated login-history entry cannot replay returnTo;
-    # only the current password/MFA completion consumes its validated target.
-    assert "user && !signingIn.current" in src
-    assert "navigate(resolveLoginReturnPath(user, null)" in src
-    assert src.count("navigate(resolveLoginReturnPath(u, requestedPath)") == 2
+    for page in (src, verify):
+        assert 'import { resolveLoginReturnPath } from "../lib/roleLanding";' in page
+        # A previously authenticated login-history entry cannot replay returnTo;
+        # only the current password/MFA completion consumes its validated target.
+        assert "user && !signingIn.current" in page
+        assert "navigate(resolveLoginReturnPath(user, null)" in page
+    # Password or Google without a second factor completes on the sign-in page; the code completes on its own page.
+    assert src.count("navigate(resolveLoginReturnPath(u, requestedPath)") == 1
+    assert verify.count("navigate(resolveLoginReturnPath(u, requestedPath)") == 1
     assert "const landing = resolvePostLoginPath(user);" in return_resolver
     assert "const target = safeLoginReturnPath(requestedPath);" in return_resolver
     assert "isPlatformAdmin(user)" in return_resolver
@@ -68,6 +73,7 @@ def test_login_uses_role_resolver_not_hardcoded_dashboard():
     assert "landing !== resolveDashboardPath(user)) return landing;" in return_resolver
     assert return_resolver.index("return landing;") < return_resolver.index("return target;")
     assert 'navigate("/dashboard"' not in src
+    assert 'navigate("/dashboard"' not in verify
 
 
 def test_app_routes_role_home_and_guards_onboarding():

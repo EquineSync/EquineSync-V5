@@ -47,7 +47,7 @@ Run the API with `cd backend && uvicorn server:app` (the same start command
 
 Most backend tests need a real, reachable MongoDB, and it must be a replica
 set: many writes run in a transaction (dozens of backend modules use one),
-and a standalone server refuses one. Two examples:
+and a standalone server refuses one. Three examples:
 
 - A send with files stores its files' claim and the message in one
   transaction (FF-31-R002, `_store_with_attachments` in
@@ -55,6 +55,12 @@ and a standalone server refuses one. Two examples:
   and stores nothing. Its transaction tests are skipped locally, but other
   tests that send a file fail outright (for example
   `backend/tests/test_tasks_comms_e4.py:129-130` expects 200).
+- Every send with a command key (a `request_id`), with files or without,
+  stores its message and completes its send command in that same transaction
+  (FF-31-R012 PR 2, `compose_message` in
+  `backend/core/provider_messaging.py`). On a standalone such a send answers
+  503 (`message_not_sent`), stores nothing and is declined. A send without a
+  request id and without files still stores with a plain insert.
 - A session refresh spends the old refresh token and stores its successor in
   one transaction (`rotate_refresh_token` in `backend/auth_security.py`). On a
   standalone `POST /api/auth/refresh` answers 503 ("Could not confirm the
@@ -126,7 +132,12 @@ fails on a failure or error in a node the baseline doesn't list, on lower
 collection counts, on a larger live allowlist, on more skipped tests than the
 baseline records, or when the JUnit and pytest totals disagree (`evaluate` in
 the gate script). The gate is skipped on draft pull requests (job
-`backend-tests` in `.github/workflows/ci.yml`). A shard cancelled by a newer
+`backend-tests` in `.github/workflows/ci.yml`). A draft's pushes also get
+the source scans (`.github/workflows/on-demand-checks.yml`, chosen by
+`backend/scripts/ci_on_demand.py`), unless the draft conflicts with main:
+GitHub starts no pull-request run for it, so it gets no scans. The same
+workflow runs named test files or the whole suite on request;
+`backend/tests/README.md` has the commands. A shard cancelled by a newer
 push leaves its report missing, so that run's gate fails without any test
 having failed.
 

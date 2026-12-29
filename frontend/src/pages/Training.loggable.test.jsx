@@ -1,4 +1,4 @@
-// Founder 19d (PR 4): with TRAINING_FEATURES=session_logging_restricted on, the Log session form lists only the horses
+// Founder 19d (PR 4): with TRAINING_FEATURES=session_logging_restricted on, the Log Session form lists only the horses
 // the trainer may log on the form's date (GET /training/loggable-horses), says why, and follows a date change. With
 // the switch off (or for management) the server answers restricted: false and every horse stays listed.
 import React from "react";

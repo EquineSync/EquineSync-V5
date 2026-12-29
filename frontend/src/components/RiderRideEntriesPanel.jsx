@@ -41,7 +41,7 @@ export default function RiderRideEntriesPanel({ horseId }) {
   }
   if (!rows || !rows.length) return null;
   return (
-    <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4" data-testid="rider-ride-entries">
+    <section className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4 mb-4" data-testid="rider-ride-entries">
       <div className="label-eyebrow mb-1">Rides by Riders</div>
       <p className="text-sm text-equine-inkMuted mb-2">
         Each rider added the day and length of their own ride. These are not lessons or training sessions.

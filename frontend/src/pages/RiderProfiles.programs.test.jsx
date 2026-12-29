@@ -56,14 +56,14 @@ test("trainer creates a custom horsemanship program and reopens its revision to 
   await screen.findByLabelText("Program name");
   change("Program name", "Morning work"); change("Discipline", "Flatwork"); change("Level 1 name", "First");
   ["Water", "Brush", "Tack"].forEach((name, i) => change(`Step ${i + 1} name`, name));
-  click("Add level"); change("Level 2 name", "Second");
+  click("Add Level"); change("Level 2 name", "Second");
   fireEvent.change(within(screen.getByRole("group", { name: "Level 2" })).getByLabelText("Step 1 name"), { target: { value: "Ride" } });
   expect(screen.getByText("Unsaved changes")).toBeVisible();
-  click("Save program revision");
+  click("Save Program Revision");
   await screen.findByRole("option", { name: "Morning work · revision 1" });
   const first = api.post.mock.calls[0][1];
   expect(first.definition.levels[0].steps.map(s => s.category)).toEqual(["care", "grooming", "tack_management"]);
-  change("Program to edit", "mine"); change("Program name", "Later wording"); click("Move level 2 earlier"); click("Save program revision");
+  change("Program to edit", "mine"); change("Program name", "Later wording"); click("Move Level 2 Earlier"); click("Save Program Revision");
   await screen.findByRole("option", { name: "Later wording · revision 2" });
   expect(api.post.mock.calls[1]).toEqual(["/rider-programs/mine/revisions",
     expect.objectContaining({ expected_version: 1, definition: { ...first.definition, name: "Later wording", levels: [...first.definition.levels].reverse() } }),
@@ -85,10 +85,10 @@ test("trainer enrolls, retries a lost mark unchanged and explicitly advances on 
   render(routes());
   expect(await screen.findByText("No program is currently assigned.")).toBeVisible();
   await screen.findByLabelText("Program revision");
-  change("Program revision", "p1"); change("Starting level", "one"); click("Confirm enrollment");
+  change("Program revision", "p1"); change("Starting level", "one"); click("Confirm Enrollment");
   await screen.findByRole("heading", { name: "Progress in Arena routine" });
   expect(api.post.mock.calls[0][1]).toMatchObject({ expected_version: 0, enrollment_id: null, program_id: "p1", revision: 1, level_id: "one" });
-  click("Mark Check tack complete");
+  click("Mark Check tack Complete");
   fireEvent.click(await screen.findByRole("button", { name: "Retry original save" }));
   await screen.findByText(/Completed/, { selector: "li" });
   expect(api.post.mock.calls[1]).toEqual(api.post.mock.calls[2]);
@@ -109,7 +109,7 @@ test.each(["parent", "rider", "barn_manager"])("authorized %s reads the pinned w
   expect(screen.queryByRole("button", { name: /mark|enroll|advance|save/i })).toBeNull();
   expect(api.get.mock.calls.some(([path]) => path === "/rider-programs")).toBe(false);
   api.get.mockRejectedValueOnce({ response: { status: 404 } });
-  click("Refresh program");
+  click("Refresh Program");
   expect(await screen.findByText("Rider program is unavailable.")).toBeVisible();
   expect(screen.queryByText(/Earlier Trainer|Arena routine/)).toBeNull();
 });
@@ -132,7 +132,7 @@ test.each(["rider", "account", "barn", "role"])("late progress after a %s switch
   await screen.findByText("Current level · Introduction");
   let resolve;
   api.get.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
-  click("Refresh program");
+  click("Refresh Program");
   const old = data; data = null;
   if (kind === "rider") fireEvent.click(screen.getByRole("link", { name: "Switch rider" }));
   else {
@@ -148,7 +148,7 @@ test("stale progress requires refresh before the trainer can submit another mark
   user = trainer; data = { can_manage: true, current: enrollment };
   api.post.mockRejectedValue({ response: { status: 409 } });
   render(routes());
-  fireEvent.click(await screen.findByRole("button", { name: "Mark Check tack complete" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Mark Check tack Complete" }));
   const reset = await screen.findByRole("button", { name: "Discard pending changes and refresh" });
   expect(screen.getByRole("button", { name: "Advance to Turns" })).toBeDisabled();
   data = { can_manage: false, current: null };

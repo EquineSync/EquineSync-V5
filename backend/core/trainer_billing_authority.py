@@ -447,6 +447,7 @@ async def workspace(db, user):
                 item.update(await trainer_agreement_changes.offer(db, user, row, versions, date.today().isoformat()))
             visible.append(item)
     rows = visible
+    from core import lesson_allowance, training_features as tf
     candidates = await br.adult_members(db, user) if user.get('role') == 'trainer' else []
     beneficiaries = []
     if user.get('role') == 'trainer':
@@ -455,6 +456,8 @@ async def workspace(db, user):
             beneficiaries += [{'kind': kind, 'id': r['id'], 'name': r.get('name') or r.get('full_name') or r['id']} for r in found]
     return {'programs': accessible, 'agreements': rows, 'payers': [{k: p.get(k) for k in ('id', 'full_name', 'role')} for p in candidates],
         'beneficiaries': beneficiaries, 'can_operate': bool(accessible), 'can_review': user.get('role') == 'trainer', 'effect_ready': False,
+        # FF-14-R002 (AQ6, AQ6a): the trainer's form offers a group rate only while one can be counted.
+        'group_lesson_rates': lesson_allowance.on() and tf.enabled(tf.GROUP_LESSONS),
         'held_reason': 'Recording or accepting terms does not issue invoices or collect payment. Use a separately confirmed program action; payment requires current payer authority and trainer payout readiness.'}
 
 

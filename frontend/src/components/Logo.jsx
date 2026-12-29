@@ -1,22 +1,25 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import horseFrost from "../assets/brand/icon_horse_frost.png";
-import horseDark from "../assets/brand/icon_horse_dark.png";
+import horsePurple from "../assets/brand/icon_horse_purple.svg";
 import horseBlueGrey from "../assets/brand/icon_horse_blue_grey.svg";
 import horseLagoon from "../assets/brand/icon_horse_lagoon.svg";
 import horseFrostSquare from "../assets/brand/icon_horse_frost_square.png";
-import horseDarkSquare from "../assets/brand/icon_horse_dark_square.png";
+import horsePurpleSquare from "../assets/brand/icon_horse_purple_square.svg";
+import horseBlueGreySquare from "../assets/brand/icon_horse_blue_grey_square.svg";
+import horseLagoonSquare from "../assets/brand/icon_horse_lagoon_square.svg";
 
 // The approved logo versions for the app's looks (docs/brand/kit/logo-variations: deep-ice and deep-lagoon), framed like
 // the horse files above so the mark keeps its size.
 const CIRCUITS = {
-  "blue-grey": { horse: horseBlueGrey, sync: "#3A6788" },
-  lagoon: { horse: horseLagoon, sync: "#3A6B6C" },
+  "blue-grey": { horse: horseBlueGrey, square: horseBlueGreySquare, sync: "#3A6788" },
+  lagoon: { horse: horseLagoon, square: horseLagoonSquare, sync: "#3A6B6C" },
 };
 
 /**
  * Official EquineSync brand mark (Phase 8B).
- * Running-horse icon (frost-on-transparent for dark surfaces, graphite+lilac for light)
+ * Running-horse icon (frost-on-transparent for dark surfaces, graphite with sync lines in the
+ * "Sync" purple for light, as in public/brand/mark-on-light.svg)
  * paired with a CSS-composed "EquineSync" wordmark — "Sync" in Smoky Lilac.
  *
  * API preserved from the previous placeholder: `size`, `withText`, `onNavy`.
@@ -45,7 +48,7 @@ export const Logo = ({
   wordmarkSize,
   taglineSize,
   withTagline = true,
-  circuits,   // a look's id (lib/looks.js): its circuit lines and "Sync", on light grounds in the horizontal lockup
+  circuits,   // a look's id (lib/looks.js): its circuit lines and "Sync", on light grounds in the horizontal lockup and the icon
 }) => {
   const dark = tone ? tone === "dark" : onNavy;
   // Numeric legacy sizes are CSS-pixel equivalents at a 16px root. Enforce
@@ -58,14 +61,14 @@ export const Logo = ({
 
   // Guide 22 logo color application (logo-color correctness only; not an app-palette change)
   const equineColor = dark ? "#F7F8FA" : "#2A2A32";
-  const version = dark || variant !== "horizontal" ? undefined : CIRCUITS[circuits];
+  const version = dark || variant === "stacked" ? undefined : CIRCUITS[circuits];
   const syncColor = dark ? "#B8AECF" : version?.sync || "#6E5A99";
   // The signed-in menu is tinted, so the tagline there is a step darker to stay at 4.5:1 in every look.
   const taglineColor = dark ? "#BCC9D6" : circuits ? "#566074" : "#667085";
 
   const iconSrc = variant === "icon"
-    ? (dark ? horseFrostSquare : horseDarkSquare)
-    : (dark ? horseFrost : version?.horse || horseDark);
+    ? (dark ? horseFrostSquare : version?.square || horsePurpleSquare)
+    : (dark ? horseFrost : version?.horse || horsePurple);
 
   const stacked = variant === "stacked";
 

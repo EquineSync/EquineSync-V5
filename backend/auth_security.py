@@ -216,9 +216,10 @@ def session_revoked(user: dict, payload: dict) -> bool:
 
 
 async def revoke_all_user_refresh_tokens(db, user_id: str):
+    # FF-39-R009: the reason lets a device signed out this way still be reported lost (core/lost_device.py).
     await db.refresh_tokens.update_many(
         {"user_id": user_id, "revoked": False},
-        {"$set": {"revoked": True}},
+        {"$set": {"revoked": True, "revoked_reason": "all_sessions_ended"}},
     )
 
 

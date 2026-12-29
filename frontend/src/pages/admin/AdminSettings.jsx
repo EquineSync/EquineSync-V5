@@ -39,7 +39,7 @@ const Row = ({ label, children, testid }) => (
 const Card = ({ title, Icon, children, testid }) => (
   <div
     data-testid={testid}
-    className="rounded-2xl border border-equinesync-graphite/10 bg-white p-6"
+    className="rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-6"
   >
     <div className="flex items-center gap-2">
       <Icon className="w-4 h-4 text-equinesync-slate" />
@@ -102,7 +102,7 @@ export default function AdminSettings() {
       {err && (
         <div
           data-testid="admin-settings-error"
-          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
+          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
         >
           <span className="inline-flex items-center gap-2">
             <AlertOctagon className="w-3.5 h-3.5" /> {err}
@@ -113,7 +113,7 @@ export default function AdminSettings() {
       {loading ? (
         <div
           data-testid="admin-settings-loading"
-          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[14px] text-equinesync-graphite/70"
+          className="rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-10 text-center text-[14px] text-equinesync-graphite/70"
         >
           Loading configuration…
         </div>

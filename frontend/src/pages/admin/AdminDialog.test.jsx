@@ -11,7 +11,7 @@ import { api } from "../../lib/api";
 
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "admin", role: "admin", barn_id: "barn" } }) }));
 jest.mock("../../lib/api", () => ({ api: { post: jest.fn(), get: jest.fn() }, activeBarn: { get: () => "barn" } }));
-// The draft store is simulated; the provider, its "Keep your input" dialog and the draft hook are the real modules.
+// The draft store is simulated; the provider, its "Keep Your Input" dialog and the draft hook are the real modules.
 jest.mock("../../lib/protectedDraftJournal", () => ({
   recoveryError: (error) => error.message,
   ProtectedDraftSession: class {
@@ -378,7 +378,7 @@ describe("typed text in a window", () => {
     await openConfirm(u);
     await u.type(screen.getByLabelText("Note for Confirm"), "Repeated late payments");
     await u.keyboard("{Escape}");
-    const question = await screen.findByRole("alertdialog", { name: "Keep your input" });
+    const question = await screen.findByRole("alertdialog", { name: "Keep Your Input" });
     // Drawn inside the window, so its buttons are inside the window's trap.
     expect(top("Confirm")).toContainElement(question);
     expect(top("Confirm")).not.toHaveAttribute("aria-modal");
@@ -387,8 +387,8 @@ describe("typed text in a window", () => {
     expect(top("Confirm")).toBeInTheDocument();
     expect(screen.getByLabelText("Note for Confirm")).toHaveValue("Repeated late payments");
     await u.click(screen.getByTestId("win-Confirm").querySelector("[data-admin-backdrop]"));
-    expect(await screen.findByRole("alertdialog", { name: "Keep your input" })).toBeInTheDocument();
-    await u.click(screen.getByRole("button", { name: "Delete draft" }));
+    expect(await screen.findByRole("alertdialog", { name: "Keep Your Input" })).toBeInTheDocument();
+    await u.click(screen.getByRole("button", { name: "Delete Draft" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm" })).toBeNull());
     expect(top("Panel")).toBeInTheDocument();
   });
@@ -413,12 +413,12 @@ describe("typed text in a window", () => {
     const left = jest.fn();
     // Browser Back, with typed text in the lower window: the question is drawn in the window on top.
     act(() => { leave(left); });
-    expect(top("Upper")).toContainElement(await screen.findByRole("alertdialog", { name: "Keep your input" }));
+    expect(top("Upper")).toContainElement(await screen.findByRole("alertdialog", { name: "Keep Your Input" }));
     await u.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(top("Upper")).toBeInTheDocument();
     act(() => { leave(left); });
-    await screen.findByRole("alertdialog", { name: "Keep your input" });
+    await screen.findByRole("alertdialog", { name: "Keep Your Input" });
     fireEvent.click(screen.getByTestId("win-Upper").querySelector("[data-admin-backdrop]"));
     expect(top("Upper")).toBeInTheDocument();
     expect(left).not.toHaveBeenCalled();
@@ -440,7 +440,7 @@ describe("typed text in a window", () => {
     expect(screen.queryByRole("dialog", { name: "Upper" })).toBeNull();
     await u.type(screen.getByLabelText("Note for Lower"), "x");
     await u.click(within(top("Lower")).getByRole("button", { name: "Close" }));
-    expect(top("Lower")).toContainElement(await screen.findByRole("alertdialog", { name: "Keep your input" }));
+    expect(top("Lower")).toContainElement(await screen.findByRole("alertdialog", { name: "Keep Your Input" }));
   });
 });
 

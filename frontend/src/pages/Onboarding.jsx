@@ -4,6 +4,7 @@ import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api, track, activeBarn, fmtDateTime } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
+import { useLook } from "../lib/looks";
 import { BrandLoader } from "../components/BrandLoader";
 import { Check, ChevronRight, ChevronLeft, Rocket, Building2 } from "lucide-react";
 import { toast } from "sonner";
@@ -51,6 +52,7 @@ export default function Onboarding({ setupReadiness = null }) {
 }
 
 function OnboardingWorkspace({ user, barn, setupReadiness }) {
+  const look = useLook(user);
   const navigate = useNavigate();
   const location = useLocation();
   const requestedStep = useRef(new URLSearchParams(location.search).get("step"));
@@ -133,7 +135,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
   };
 
   if (scope.locked) return <p role="status">Setup is locked. Reopen this page after signing in again.</p>;
-  if (loadError) return <div role="alert">Setup could not be loaded. Your private drafts have not been removed.<button className="btn-secondary ml-3" onClick={() => setRetry((n) => n + 1)}>Retry setup</button></div>;
+  if (loadError) return <div role="alert">Setup could not be loaded. Your private drafts have not been removed.<button className="btn-secondary ml-3" onClick={() => setRetry((n) => n + 1)}>Retry Setup</button></div>;
   if (loading || !progress) return <BrandLoader label="Loading setup…" />;
 
   const stepIndex = steps.findIndex((s) => s.id === currentId);
@@ -196,14 +198,14 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
 
   return (
     <div data-testid="onboarding-page" className="max-w-7xl">
-      <div className="mb-5"><Logo size={68} /></div>
+      <div className="mb-5"><Logo size={68} circuits={look} /></div>
       <PageHeader
-        eyebrow="Guided setup"
-        title="Welcome to your barn"
+        eyebrow="Guided Setup"
+        title="Welcome to Your Barn"
         subtitle="A guided walkthrough to bring your facility online. Private recovery preserves unfinished input; use each editor’s action to save official records."
         action={
           <div className="text-right">
-            <div className="label-eyebrow">Setup progress</div>
+            <div className="label-eyebrow">Setup Progress</div>
             <div className="font-display text-3xl text-equine-ink mt-1">{percent}%</div>
           </div>
         }
@@ -220,9 +222,9 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
           <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
             <div>
               <div className="label-eyebrow">Backend Readiness</div>
-              <h2 className="font-display text-2xl text-equine-ivory mt-1">
+              <h2 className="font-display text-2xl text-equine-ink mt-1">
                 {readiness.can_complete
-                  ? "Ready To Launch"
+                  ? "Ready to Launch"
                   : canFinalizeSetup
                     ? "Required Setup Evidence Needed"
                     : "Read-Only Setup Review"}
@@ -322,7 +324,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
                     data-testid={`step-nav-${s.id}`}
                     className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all ${
                       isCurrent
-                        ? "bg-equine-steel/30 border border-equine-steel/40 text-equine-ivory"
+                        ? "bg-equine-steel/30 border border-equine-steel/40 text-equine-ink"
                         : "hover:bg-equine-soft text-equine-inkMuted"
                     }`}
                   >
@@ -363,7 +365,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
               </div>
               <div className="flex-1">
                 <div className="label-eyebrow">Step {stepIndex + 1} of {steps.length}</div>
-                <h2 className="font-display text-3xl text-equine-ivory mt-1">{current?.label}</h2>
+                <h2 className="font-display text-3xl text-equine-ink mt-1">{current?.label}</h2>
               </div>
               <StatusPill tone={
                 currentStatus === "complete" ? "success"
@@ -390,7 +392,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
               <div className="flex items-center gap-2">
                 {!current?.required && (
                   <button onClick={skip} disabled={navigating} data-testid="step-skip" className="btn-secondary">
-                    Skip for now
+                    Skip for Now
                   </button>
                 )}
                 {currentId === "review" ? (
@@ -400,7 +402,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
                     data-testid="step-finish"
                     className="btn-primary disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-2"
                   >
-                    Launch barn <Rocket className="w-4 h-4" />
+                    Launch Barn <Rocket className="w-4 h-4" />
                   </button>
                 ) : (
                   <button onClick={next} disabled={navigating} data-testid="step-next" className="btn-primary inline-flex items-center gap-2">

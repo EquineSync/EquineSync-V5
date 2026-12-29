@@ -258,7 +258,7 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
                     "push-preview metadata",
                     "without sending external push notifications",
                     "logged locally",
-                    "Log locally",
+                    "Log Locally",
                     "Local communication log",
                 ],
             )
@@ -279,7 +279,7 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
                     "Envelope sending appears only after the signature provider is enabled",
                     "ready locally",
                     "acknowledged locally",
-                    "Record acknowledgement",
+                    "Record Acknowledgement",
                 ],
             )
             else "blocked",
@@ -294,9 +294,9 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
                 mobile_readiness,
                 [
                     "Limited field-recovery queue shape",
-                    "Limited field recovery",
-                    "Stall-card identification",
-                    "Stall card",
+                    "Limited Field Recovery",
+                    "Stall-Card Identification",
+                    "Stall Card",
                 ],
             )
             and _contains_all(backlog, ["Native background sync", "deterministic text records", "printable image generation can be wired later"])
@@ -313,7 +313,7 @@ def build_rf4_certification(root: Path = ROOT) -> Dict[str, object]:
                 [
                     "Credentials and native app tokens are intentionally not stored here",
                     "readiness state for future provider wiring",
-                    "Record connected",
+                    "Record Connected",
                 ],
             )
             and "Credentials and webhook configuration are required before live sync is enabled." in backlog

@@ -30,7 +30,7 @@ test("management is offered the order once both sides accept, with an optional r
   expect(offer).toHaveTextContent("Route (optional)");
   expect(offer).toHaveTextContent("The provider didn't name one.");
   expect(screen.getByTestId(`recommendation-route-${item.id}`)).toHaveValue("");   // never filled in for them (C54)
-  expect(screen.getByTestId(`recommendation-order-yes-${item.id}`)).toHaveTextContent("Add to the medication list");
+  expect(screen.getByTestId(`recommendation-order-yes-${item.id}`)).toHaveTextContent("Add to the Medication List");
 });
 
 test("nothing is offered before both sides accept (the server decides who may: can_order)", async () => {

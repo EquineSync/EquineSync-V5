@@ -15,9 +15,9 @@ const source = (extra = {}) => ({ id: "source1", client_id: "client1", label: "F
 const workflow = (extra = {}) => ({ id: "w1", title: "Barn transition", revision: 1, state: "needs_review", sources: [source()], units: [unit("A"), unit("B")], commands: [], capabilities: { can_review: true, can_confirm: true }, limits: {}, ...extra });
 const result = (body, w, state = "completed") => ({ data: { workflow: w, command: { request_id: body.request_id, action: body.action || "create", state, outcomes: [] } } });
 let current;
-async function open() { render(<AiWorkflowPanel />); fireEvent.click(screen.getByText("Open private workflows")); fireEvent.click(await screen.findByRole("button", { name: /Open Barn transition/ })); await screen.findByRole("heading", { name: "Barn transition" }); }
+async function open() { render(<AiWorkflowPanel />); fireEvent.click(screen.getByText("Open Private Workflows")); fireEvent.click(await screen.findByRole("button", { name: /Open Barn transition/ })); await screen.findByRole("heading", { name: "Barn transition" }); }
 function select(name) { fireEvent.click(screen.getByLabelText(`Select ${name} for official save`)); }
-function confirm() { fireEvent.click(screen.getByText("Review selected items")); fireEvent.click(screen.getByLabelText(/I reviewed these exact items/)); fireEvent.click(screen.getByText("Confirm selected official saves")); }
+function confirm() { fireEvent.click(screen.getByText("Review Selected Items")); fireEvent.click(screen.getByLabelText(/I reviewed these exact items/)); fireEvent.click(screen.getByText("Confirm Selected Official Saves")); }
 beforeEach(() => { jest.clearAllMocks(); current = workflow(); mockPreserve.mockResolvedValue(true); mockComplete.mockResolvedValue(true); api.get.mockImplementation(async (path) => path === "/ai/workflows" ? { data: { workflows: [current] } } : { data: { workflow: current } }); api.post.mockImplementation(async (_path, body) => result(body, { ...current, revision: current.revision + 1 })); });
 
 
@@ -28,7 +28,7 @@ function fromObserved(kind = "photo", index = 1, state = "needs_review") {
 const qty = () => screen.getByLabelText("Current quantity (blank means unknown)");
 const storage = () => screen.getByLabelText("Confirmed storage (blank means unknown)");
 const ack = () => screen.getByLabelText("I verified this current quantity; it is not inferred from the source.");
-const saveReview = () => fireEvent.click(screen.getByText(/Save private review for/));
+const saveReview = () => fireEvent.click(screen.getByText(/Save Private Review for/));
 test("raw photo observation is visible while fresh current stock and actual storage remain unknown", async () => {
   current = fromObserved(); await open();
   expect(screen.getByTestId("workflow-observation-A")).toHaveTextContent("Observed in photo (not total stock): 2 bales");
@@ -62,9 +62,9 @@ test("pending review retains exact quantity body and uses receipt GET only after
   const attempt = { request_id: body.request_id, action: body.action, workflow_id: "w1", body };
   act(() => mockRecovery.onRestore({ ...mockRecovery.value, attempts: { "review:A": attempt }, edits: { A: { version: "version-A", fields: body.payload.items[0].fields } } }));
   expect(qty()).toHaveValue("7"); expect(qty()).toBeDisabled();
-  api.get.mockRejectedValueOnce({ response: { status: 404 } }); fireEvent.click(screen.getByText("Check review units receipt")); await screen.findByText(/original receipt is unavailable/);
+  api.get.mockRejectedValueOnce({ response: { status: 404 } }); fireEvent.click(screen.getByText("Check Review Units Receipt")); await screen.findByText(/original receipt is unavailable/);
   expect(mockRecovery.value.attempts["review:A"].body).toEqual(body); expect(api.post).not.toHaveBeenCalled();
-  api.get.mockResolvedValueOnce(result(body, fromObserved("photo", 1, "reviewed"))); fireEvent.click(screen.getByText("Check review units receipt"));
+  api.get.mockResolvedValueOnce(result(body, fromObserved("photo", 1, "reviewed"))); fireEvent.click(screen.getByText("Check Review Units Receipt"));
   await waitFor(() => expect(mockRecovery.value.attempts).toEqual({})); expect(api.post).not.toHaveBeenCalled();
 });
 test("previously reviewed server quantity and exact pending confirmation are not defaulted away", async () => {
@@ -72,7 +72,7 @@ test("previously reviewed server quantity and exact pending confirmation are not
   expect(qty()).toHaveValue("7"); expect(storage()).toHaveValue("Reviewed rack"); expect(screen.queryByLabelText(/I verified this current quantity/)).not.toBeInTheDocument();
   api.post.mockRejectedValueOnce(new Error("lost")); select(current.units[0].fields.name); confirm(); await screen.findByText(/outcome could not be confirmed/);
   const body = api.post.mock.calls[0][1]; const saved = JSON.parse(JSON.stringify(mockRecovery.value)); act(() => mockRecovery.onRestore(saved));
-  api.get.mockRejectedValueOnce({ response: { status: 404 } }); fireEvent.click(screen.getByText("Check confirm receipt")); await screen.findByText(/original receipt is unavailable/);
+  api.get.mockRejectedValueOnce({ response: { status: 404 } }); fireEvent.click(screen.getByText("Check Confirm Receipt")); await screen.findByText(/original receipt is unavailable/);
   expect(mockRecovery.value.attempts.confirm.body).toEqual(body); expect(api.post).toHaveBeenCalledTimes(1);
 });
 

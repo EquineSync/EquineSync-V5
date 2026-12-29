@@ -36,7 +36,7 @@ test("shows holds, expiry warnings and the forecast as an estimate, and records 
   fireEvent.change(screen.getAllByLabelText("Item")[0], { target: { value: "inv1" } });
   fireEvent.change(screen.getByLabelText("Amount used"), { target: { value: "1" } });
   fireEvent.change(screen.getByLabelText("What it was used for"), { target: { value: "Feed" } });
-  fireEvent.click(screen.getByText("Record use"));
+  fireEvent.click(screen.getByText("Record Use"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/usage", expect.objectContaining({ item_id: "inv1", quantity: 1 })));
 });
 
@@ -49,7 +49,7 @@ test("a purchaser resolves a discrepancy; the order is marked received only by t
   fireEvent.click(screen.getByText("Resolve"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/discrepancies",
     { version: 4, discrepancy_id: "d1", resolution: "Credit note" }));
-  fireEvent.click(screen.getByText("Mark received"));
+  fireEvent.click(screen.getByText("Mark Received"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/actions", { action: "mark_received", version: 4 }));
 });
 
@@ -57,13 +57,13 @@ test("records a delivery with good, damaged and wrong quantities", async () => {
   api.get.mockImplementation(reply({ caps: { can_purchase: false } }));
   api.post.mockResolvedValue({ data: {} });
   render(<InventoryOperationsCard />);
-  fireEvent.click(await screen.findByText("Record delivery"));
+  fireEvent.click(await screen.findByText("Record Delivery"));
   fireEvent.change(screen.getByLabelText("quantity l1"), { target: { value: "2" } });
   fireEvent.change(screen.getByLabelText("damaged l1"), { target: { value: "1" } });
-  fireEvent.click(screen.getAllByText("Record delivery").at(-1));
+  fireEvent.click(screen.getAllByText("Record Delivery").at(-1));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/receive", expect.objectContaining({
     version: 4, final: false, lines: [{ line_id: "l1", quantity: 2, damaged: 1, wrong: 0 }] })));
-  expect(screen.queryByText("Mark received")).toBeNull();  // only purchasers
+  expect(screen.queryByText("Mark Received")).toBeNull();  // only purchasers
 });
 
 const PEOPLE = [{ id: "g1", name: "Gus", role: "groom" }, { id: "t1", name: "Tess", role: "trainer" }];
@@ -120,3 +120,54 @@ test("without the right to designate, the list isn't read", async () => {
   expect(api.get).not.toHaveBeenCalledWith("/inventory-operations/purchasers");
 });
 
+// FF-24-R003 (24 Dec walk): the reason is asked on the page, not in a browser window, and a cancelled order shows it.
+const OPEN_ORDER = { ...ORDER, status: "approved", discrepancies: [] };
+
+test("a purchaser cancels an order with a reason typed on the page", async () => {
+  api.get.mockImplementation(reply({ orders: [OPEN_ORDER] }));
+  api.post.mockResolvedValue({ data: {} });
+  window.prompt = jest.fn();
+  render(<InventoryOperationsCard />);
+  await screen.findByTestId("po-po1");
+  fireEvent.click(screen.getByText("Cancel"));
+  const form = screen.getByTestId("po-cancel-po1");
+  expect(screen.getByText("Cancel Order")).toBeDisabled();   // no reason, nothing to send
+  fireEvent.change(screen.getByLabelText("Why is this order cancelled?"), { target: { value: "  Vendor out of stock " } });
+  fireEvent.click(screen.getByText("Cancel Order"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/actions",
+    { action: "cancel", version: 4, reason: "Vendor out of stock" }));
+  await waitFor(() => expect(form).not.toBeInTheDocument());
+  expect(window.prompt).not.toHaveBeenCalled();
+});
+
+test("Keep Order closes the reason and sends nothing", async () => {
+  api.get.mockImplementation(reply({ orders: [OPEN_ORDER] }));
+  render(<InventoryOperationsCard />);
+  await screen.findByTestId("po-po1");
+  fireEvent.click(screen.getByText("Cancel"));
+  fireEvent.change(screen.getByLabelText("Why is this order cancelled?"), { target: { value: "Wrong vendor" } });
+  fireEvent.click(screen.getByText("Keep Order"));
+  expect(screen.queryByTestId("po-cancel-po1")).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a refused cancel keeps the reason that was typed", async () => {
+  api.get.mockImplementation(reply({ orders: [OPEN_ORDER] }));
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { message: "This order changed. Review it first." } } } });
+  render(<InventoryOperationsCard />);
+  await screen.findByTestId("po-po1");
+  fireEvent.click(screen.getByText("Cancel"));
+  fireEvent.change(screen.getByLabelText("Why is this order cancelled?"), { target: { value: "Wrong vendor" } });
+  fireEvent.click(screen.getByText("Cancel Order"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This order changed. Review it first."));
+  expect(screen.getByLabelText("Why is this order cancelled?")).toHaveValue("Wrong vendor");
+});
+
+test("a cancelled order shows why it was cancelled", async () => {
+  const cancelled = { ...OPEN_ORDER, status: "cancelled", history: [{ action: "created" }, { action: "approve" },
+    { action: "cancel", reason: "Vendor out of stock" }] };
+  api.get.mockImplementation(reply({ orders: [cancelled] }));
+  render(<InventoryOperationsCard />);
+  expect(await screen.findByTestId("po-cancel-reason-po1")).toHaveTextContent("Reason for cancelling: Vendor out of stock");
+  expect(screen.queryByText("Cancel")).not.toBeInTheDocument();
+});

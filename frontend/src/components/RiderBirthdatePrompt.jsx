@@ -38,7 +38,7 @@ export default function RiderBirthdatePrompt() {
         data-testid="rider-birthdate-prompt"
       >
         <div className="flex-1 min-w-[220px]">
-          <div className="font-medium mb-0.5">Add your date of birth</div>
+          <div className="font-medium mb-0.5">Add Your Date of Birth</div>
           <div className="text-sm">
             Your barn needs your age before it can message you directly. Riders under 18 are reached through a parent or guardian.
           </div>
@@ -51,7 +51,7 @@ export default function RiderBirthdatePrompt() {
           onChange={(e) => setBirthdate(e.target.value)}
           required
           data-testid="rider-birthdate-input"
-          className="bg-white border border-equine-field rounded-xl px-3 py-2 text-equine-ivory focus:outline-none focus:border-equine-lilac"
+          className="bg-white border border-equine-field rounded-xl px-3 py-2 text-equine-ink focus:outline-none focus:border-equine-lilac"
         />
         <button type="submit" disabled={saving || !birthdate} data-testid="rider-birthdate-save" className="btn-primary disabled:opacity-60">
           {saving ? "Saving…" : "Save"}
