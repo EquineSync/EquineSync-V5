@@ -1,0 +1,419 @@
+{
+ "head": "ecf38e39f44eea3365ae420d0bc0b53aa86790f6",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    if not item_ids or not _practice_on():\n        return {}\n",
+   "new": "    if not item_ids:\n        return {}\n",
+   "test": "switch",
+   "what": "control: a real server fault (S9's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-server-docstring",
+   "file": "backend/core/training_program_updates.py",
+   "old": "staff only. An owner update shows",
+   "new": "staff only (r009). An owner update shows",
+   "test": "owner_goals",
+   "what": "control: a server docstring",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/training_program_updates.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string as _unused_r009_c3  # noqa: F401\n",
+   "test": "offered",
+   "what": "control: an import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/training_program_updates.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_r009_no_such_module  # noqa: F401\n",
+   "test": "offered",
+   "what": "control: an import that does not exist",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-screen-real",
+   "file": "frontend/src/components/TrainingWorkRecordForm.jsx",
+   "old": "      {!read.data.available && <p>Practice lists are not turned on.</p>}\n",
+   "new": "",
+   "test": "j_off",
+   "what": "control: a real screen fault (J4's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-screen-comment",
+   "file": "frontend/src/components/TrainingWorkRecordForm.jsx",
+   "old": "// FF-13-R009: current items on the practice lists",
+   "new": "// FF-13-R009 (r009): current items on the practice lists",
+   "test": "j_link",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "S1_any_riders_list",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    kept = {r[\"id\"] for r in riders if await pa.keeps_list(db, row[\"barn_id\"], row[\"trainer_user_id\"], r)}\n",
+   "new": "    kept = {r[\"id\"] for r in riders}\n",
+   "test": "other",
+   "what": "an item on another trainer's rider's list is linked"
+  },
+  {
+   "id": "S2_management_links_any",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    found = await _linkable(db, row, wanted)\n",
+   "new": "    found = {i[\"id\"]: i for i in await db[\"practice_items\"].find({\"barn_id\": row[\"barn_id\"], \"id\": {\"$in\": wanted}}, {\"_id\": 0}).to_list(20)} if _tp()._manages(user) else await _linkable(db, row, wanted)\n",
+   "test": "mgr_other",
+   "what": "management links an item the session's trainer can't read, which that trainer then sees on the record"
+  },
+  {
+   "id": "S3_covered_lesson_still_counts",
+   "file": "backend/core/practice_assignments.py",
+   "old": "        {\"substitute_trainer_id\": {\"$in\": [None, \"\"]}, \"$or\": [{\"trainer_id\": trainer_id}, {\"trainer_user_id\": trainer_id}]}]}\n",
+   "new": "        {\"$or\": [{\"trainer_id\": trainer_id}, {\"trainer_user_id\": trainer_id}]}]}\n",
+   "test": "author_lesson",
+   "what": "a lesson another trainer covered still lets its usual trainer keep (and link) the rider's list"
+  },
+  {
+   "id": "S4_cancelled_lesson_counts",
+   "file": "backend/core/practice_assignments.py",
+   "old": "    return {\"deleted_at\": {\"$exists\": False}, \"cancelled\": {\"$ne\": True}, \"status\": {\"$ne\": \"cancelled\"}, \"$or\": [\n",
+   "new": "    return {\"deleted_at\": {\"$exists\": False}, \"cancelled\": {\"$ne\": True}, \"$or\": [\n",
+   "test": "cancelled",
+   "what": "a cancelled lesson lets its trainer link the rider's practice items"
+  },
+  {
+   "id": "S5_archived_item_linked",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    items = await db[pa.ITEMS].find({\"barn_id\": row[\"barn_id\"], \"id\": {\"$in\": item_ids}, \"status\": \"active\"},\n",
+   "new": "    items = await db[pa.ITEMS].find({\"barn_id\": row[\"barn_id\"], \"id\": {\"$in\": item_ids}},\n",
+   "test": "archived",
+   "what": "an archived practice item is linked"
+  },
+  {
+   "id": "S6_options_every_rider",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    rider_ids = await pa.kept_rider_ids(db, row[\"barn_id\"], row[\"trainer_user_id\"])\n",
+   "new": "    rider_ids = [r[\"id\"] for r in await db.riders.find({\"barn_id\": row[\"barn_id\"]}, {\"_id\": 0, \"id\": 1}).to_list(200)]\n",
+   "test": "offered",
+   "what": "the options list every rider's items, not only the lists the session's trainer keeps"
+  },
+  {
+   "id": "S7_options_unfenced",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    row = await _work()._work(db, user, work_id)\n    _tp()._require_program_actor(user, {\"trainer_user_id\": row[\"trainer_user_id\"]})\n",
+   "new": "    row = await _work()._work(db, user, work_id)\n",
+   "test": "fence",
+   "what": "another trainer or an owner reads the practice items offered for a session"
+  },
+  {
+   "id": "S8_older_app_clears_links",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    item_ids = body.get(\"practice_item_ids\") if \"practice_item_ids\" in body else None\n",
+   "new": "    item_ids = body.get(\"practice_item_ids\") or []\n",
+   "test": "old_app",
+   "what": "an older app saving goals clears the practice links"
+  },
+  {
+   "id": "S9_switch_off_still_links",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    if not item_ids or not _practice_on():\n        return {}\n",
+   "new": "    if not item_ids:\n        return {}\n",
+   "test": "switch",
+   "what": "items are linked while practice lists are off"
+  },
+  {
+   "id": "S10_links_shown_while_off",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    if not _practice_on():\n        return {}\n    return {\"practice_links\": row.get(\"practice_links\") or [], \"practice_link_history\": row.get(\"practice_link_history\") or []}\n",
+   "new": "    return {\"practice_links\": row.get(\"practice_links\") or [], \"practice_link_history\": row.get(\"practice_link_history\") or []}\n",
+   "test": "switch",
+   "what": "practice links are shown while practice lists are off"
+  },
+  {
+   "id": "S20_link_history_hidden",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    return {\"practice_links\": row.get(\"practice_links\") or [], \"practice_link_history\": row.get(\"practice_link_history\") or []}\n",
+   "new": "    return {\"practice_links\": row.get(\"practice_links\") or []}\n",
+   "test": "offered",
+   "what": "a work record doesn't show who changed its practice links"
+  },
+  {
+   "id": "S11_relink_changes_author",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    kept = {l[\"item_id\"]: l for l in row.get(\"practice_links\") or [] if l[\"item_id\"] in wanted}\n",
+   "new": "    kept = {}\n",
+   "test": "kept_by",
+   "what": "re-saving an unchanged link records a new person as having linked it"
+  },
+  {
+   "id": "S12_no_practice_history",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    update[\"$push\"][\"practice_link_history\"] = {\"item_ids\": wanted, \"previous\": before, \"by_user_id\": user.get(\"id\"), \"at\": te._now()}\n",
+   "new": "",
+   "test": "offered",
+   "what": "a practice link change is not kept in the history"
+  },
+  {
+   "id": "S13_goal_history_every_save",
+   "file": "backend/core/training_program_updates.py",
+   "old": "        if [l[\"goal_id\"] for l in links] != before:\n",
+   "new": "        if True:\n",
+   "test": "old_app",
+   "what": "saving practice links alone also writes a goal history entry"
+  },
+  {
+   "id": "S14_archived_plan_goal_shown",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    plans = await db.training_plans.find({\"barn_id\": row[\"barn_id\"], \"id\": {\"$in\": ids}, \"archived_at\": {\"$exists\": False}},\n                                         {\"_id\": 0, \"id\": 1, \"data\": 1, \"horse_id\": 1}).to_list(len(ids))\n",
+   "new": "    plans = await db.training_plans.find({\"barn_id\": row[\"barn_id\"], \"id\": {\"$in\": ids}},\n                                         {\"_id\": 0, \"id\": 1, \"data\": 1, \"horse_id\": 1}).to_list(len(ids))\n",
+   "test": "archived_goal",
+   "what": "an archived plan's goal is published to the owner"
+  },
+  {
+   "id": "S15_goals_not_in_preview_version",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    if goals:  # shown beside the text, so a link or sharing change between preview and publish asks for a new preview\n        content[\"goals\"] = goals\n",
+   "new": "",
+   "test": "goal_change",
+   "what": "a goal changed after the preview is published without a new preview"
+  },
+  {
+   "id": "S16_goals_not_published",
+   "file": "backend/core/training_program_updates.py",
+   "old": "\"cadence\": shown[\"cadence\"], \"goals\": shown[\"goals\"], ",
+   "new": "\"cadence\": shown[\"cadence\"], ",
+   "test": "owner_goals",
+   "what": "the previewed goals are not kept on the published update"
+  },
+  {
+   "id": "S17_goal_whitespace_kept",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    goals = [\" \".join(str((by_id[i].get(\"data\") or {}).get(\"goal\") or \"\").split())[:300] for i in ids if i in by_id]\n",
+   "new": "    goals = [str((by_id[i].get(\"data\") or {}).get(\"goal\") or \"\").strip()[:300] for i in ids if i in by_id]\n",
+   "test": "owner_goals",
+   "what": "a goal's line breaks reach the owner's one-line goal list"
+  },
+  {
+   "id": "S18_older_app_gets_goals",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    goals = await owner_goals(db, row) if goals_shown else []\n",
+   "new": "    goals = await owner_goals(db, row)\n",
+   "test": "older_app",
+   "what": "an older app that never shows the goal line publishes one"
+  },
+  {
+   "id": "S19_publish_ignores_shown",
+   "file": "backend/core/training_program_updates.py",
+   "old": "    goals_shown = body.get(\"goals_shown\") is True  # R009: only an app that showed the goal line publishes it\n",
+   "new": "    goals_shown = False\n",
+   "test": "owner_goals",
+   "what": "a goal line the current app previewed is refused at publish"
+  },
+  {
+   "id": "J9_preview_not_asked_for_goals",
+   "file": "frontend/src/components/SelectedTrainingUpdate.jsx",
+   "old": "{ ...config, params: { ...config?.params, goals: \"shown\" } }",
+   "new": "config",
+   "test": "j_preview",
+   "what": "the preview never asks for the goal line it shows"
+  },
+  {
+   "id": "J10_publish_not_told_goals_shown",
+   "file": "frontend/src/components/SelectedTrainingUpdate.jsx",
+   "old": "preview_version: version, goals_shown: true }",
+   "new": "preview_version: version }",
+   "test": "j_publish",
+   "what": "the publication does not say the goal line was shown, so the server refuses the preview"
+  },
+  {
+   "id": "J1_practice_save_drops_goals",
+   "file": "frontend/src/components/TrainingWorkRecordForm.jsx",
+   "old": "  const goalIds = (row.goal_links || []).map(link => link.goal_id);\n",
+   "new": "  const goalIds = [];\n",
+   "test": "j_link",
+   "what": "saving practice links also clears the session's goal links"
+  },
+  {
+   "id": "J2_button_without_switch",
+   "file": "frontend/src/components/TrainingWorkRecord.jsx",
+   "old": "      {actual && practice && <button type=\"button\" className=\"btn-secondary\" onClick={() => setForm(\"practice\")}>",
+   "new": "      {actual && <button type=\"button\" className=\"btn-secondary\" onClick={() => setForm(\"practice\")}>",
+   "test": "j_none",
+   "what": "Link Practice Items is offered while the server sends no practice links (lists off)"
+  },
+  {
+   "id": "J3_wrong_route",
+   "file": "frontend/src/components/TrainingWorkRecord.jsx",
+   "old": "/${form === \"practice\" ? \"goals\" : form}`",
+   "new": "/${form}`",
+   "test": "j_link",
+   "what": "practice links post to a route that does not exist"
+  },
+  {
+   "id": "J4_off_unsaid",
+   "file": "frontend/src/components/TrainingWorkRecordForm.jsx",
+   "old": "      {!read.data.available && <p>Practice lists are not turned on.</p>}\n",
+   "new": "",
+   "test": "j_off",
+   "what": "with practice lists off the form says nothing about why"
+  },
+  {
+   "id": "J5_shape_unchecked",
+   "file": "frontend/src/components/TrainingWorkRecordForm.jsx",
+   "old": "    if (typeof data?.available !== \"boolean\" || !Array.isArray(data.items)) throw new Error(\"Invalid practice items\");\n",
+   "new": "    if (!Array.isArray(data?.items)) throw new Error(\"Invalid practice items\");\n",
+   "test": "j_shape",
+   "what": "an answer of the wrong shape is offered as a form"
+  },
+  {
+   "id": "J6_saved_unsaid",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "\n  practice: \"Practice links saved.\" };",
+   "new": " };",
+   "test": "j_link",
+   "what": "a saved practice link is not confirmed"
+  },
+  {
+   "id": "J7_owner_goal_line_missing",
+   "file": "frontend/src/components/TrainingProgramOwnerUpdates.jsx",
+   "old": "      {goalLine(row.goals) && <p>Training goals: {goalLine(row.goals)}</p>}\n",
+   "new": "",
+   "test": "j_owner",
+   "what": "the owner's update leaves out its published goals"
+  },
+  {
+   "id": "J8_preview_goal_line_missing",
+   "file": "frontend/src/components/SelectedTrainingUpdate.jsx",
+   "old": "      {goalLine(preview.goals) && <p>Training goals shown with it: {goalLine(preview.goals)}</p>}\n",
+   "new": "",
+   "test": "j_preview",
+   "what": "staff publish goals the preview never showed them"
+  }
+ ],
+ "tests": {
+  "offered": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_the_sessions_trainer_is_offered_and_links_items_on_lists_they_keep"
+  },
+  "other": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_an_item_the_sessions_trainer_does_not_keep_is_refused[trainer_pu-other]"
+  },
+  "cancelled": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_an_item_the_sessions_trainer_does_not_keep_is_refused[trainer_pu-cancelled]"
+  },
+  "archived": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_an_item_the_sessions_trainer_does_not_keep_is_refused[trainer_pu-archived]"
+  },
+  "mgr_other": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_an_item_the_sessions_trainer_does_not_keep_is_refused[manager_pu-other]"
+  },
+  "fence": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_only_the_sessions_trainer_or_management_read_the_options"
+  },
+  "old_app": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_saving_goals_without_practice_ids_keeps_the_practice_links"
+  },
+  "kept_by": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_an_unchanged_link_keeps_who_linked_it"
+  },
+  "switch": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_practice_links_need_the_practice_switch"
+  },
+  "owner_goals": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_an_owner_update_shows_the_linked_goals_for_the_horse_as_published"
+  },
+  "archived_goal": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_an_archived_plan_is_left_out_and_an_update_without_goals_shows_none"
+  },
+  "goal_change": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_a_goal_change_between_preview_and_publish_asks_for_a_new_preview"
+  },
+  "author_lesson": {
+   "runner": "pytest",
+   "file": "backend/tests/test_practice_assignments.py",
+   "name": "test_lesson_authority_needs_a_standing_lesson_the_trainer_actually_teaches"
+  },
+  "j_link": {
+   "runner": "jest",
+   "file": "src/components/TrainingWorkRecord.practiceLinks.test.jsx",
+   "name": "R009 links practice items its trainer keeps, keeping the goal links as they are"
+  },
+  "j_none": {
+   "runner": "jest",
+   "file": "src/components/TrainingWorkRecord.practiceLinks.test.jsx",
+   "name": "R009 offers no practice links while the server sends none for the session"
+  },
+  "j_off": {
+   "runner": "jest",
+   "file": "src/components/TrainingWorkRecord.practiceLinks.test.jsx",
+   "name": "R009 says so when practice lists are off, and an empty list says none were returned"
+  },
+  "j_shape": {
+   "runner": "jest",
+   "file": "src/components/TrainingWorkRecord.practiceLinks.test.jsx",
+   "name": "R009 an answer of the wrong shape links nothing"
+  },
+  "j_owner": {
+   "runner": "jest",
+   "file": "src/components/TrainingProgramUpdateReads.test.jsx",
+   "name": "R009 an owner's update shows its published training goals, and one without them shows no line"
+  },
+  "j_preview": {
+   "runner": "jest",
+   "file": "src/pages/HorseProfile.programUpdatePreview.test.jsx",
+   "name": "R009 the preview shows the training goals that will be published with the text"
+  },
+  "older_app": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_practice_links.py",
+   "name": "test_an_older_app_previews_and_publishes_the_text_without_goals"
+  },
+  "j_publish": {
+   "runner": "jest",
+   "file": "src/pages/Training.programUpdatePublish.test.jsx",
+   "name": "R006 an edited private brief on selected work publishes once on deliberate confirmation and focuses its in-app receipt"
+  }
+ },
+ "jest_files": [
+  "src/components/TrainingWorkRecord.practiceLinks.test.jsx",
+  "src/components/TrainingProgramUpdateReads.test.jsx",
+  "src/pages/HorseProfile.programUpdatePreview.test.jsx",
+  "src/pages/Training.programUpdatePublish.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_training_practice_links.py",
+  "backend/tests/test_training_program_updates.py",
+  "backend/tests/test_practice_assignments.py"
+ ]
+}
