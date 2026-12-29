@@ -211,7 +211,9 @@ def test_a_late_replay_is_answered_with_the_stored_handoff_whatever_has_changed_
 def test_two_sends_of_one_request_meet_at_the_insert_and_only_the_first_tells(
         client, isolated_app_database, enabled, sent, monkeypatch):
     """A second send that looked before the first one stored the handoff finds it at the insert (the key is the row's
-    _id), and is answered from it without telling anyone."""
+    _id), and is answered from it without telling anyone. The second send goes through a client that answers an
+    error the insert lets out as the app's 500, so that answer fails this test's own assert."""
+    from fastapi.testclient import TestClient
     from core import provider_document_handoffs as handoffs
     db = seed(isolated_app_database)
     first = handoff(client, request_id="pdh-request-race")
@@ -222,7 +224,7 @@ def test_two_sends_of_one_request_meet_at_the_insert_and_only_the_first_tells(
         return None if looked_too_early.calls == 1 else await real(db, key, user)
     looked_too_early.calls, real = 0, handoffs._prior
     monkeypatch.setattr(handoffs, "_prior", looked_too_early)
-    again = handoff(client, request_id="pdh-request-race")
+    again = handoff(TestClient(client.app, raise_server_exceptions=False), request_id="pdh-request-race")
     assert again.status_code == 201, again.text
     assert again.json() == first.json() and looked_too_early.calls == 2
     assert db.provider_document_handoffs.count_documents({}) == 1
