@@ -34,7 +34,7 @@ test("each remembered device says when it was remembered and when it asks for th
   expect(section).toHaveTextContent(
     "These devices skip the two-step code when you sign in, until the date shown. Signing out everywhere forgets them.");
   expect(screen.getByTestId("sessions-remembered-r-new")).toHaveTextContent(
-    "Safari on iPhoneRemembered [2026-12-26T09:00:00Z]. Asks for the code again after <2027-01-25T09:00:00Z>.");
+    "Safari on iPhoneRemembered [2026-12-26T09:00:00Z]. Asks for the code again after [2027-01-25T09:00:00Z].");   // a date and time, not a date
   expect(screen.getByTestId("sessions-remembered-r-old")).toHaveTextContent("Chrome on Mac");
   const order = [...section.querySelectorAll("li")].map((li) => li.getAttribute("data-testid"));
   expect(order).toEqual(["sessions-remembered-r-new", "sessions-remembered-r-old"]);   // as the server sent them

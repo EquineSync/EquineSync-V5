@@ -36,9 +36,10 @@ export const deviceDetailWords = (device) => {
 };
 
 // FF-03-R003 (2), with session_details: the devices remembered for two-step sign-in, served as ``remembered``.
+// The words as approved in the product answer of 29 Dec 2026 (8175279150, card 5): R3 gives the end to the minute.
 export const REMEMBERED_HEADING = "Remembered Devices";
 export const REMEMBERED_NOTE = "These devices skip the two-step code when you sign in, until the date shown. Signing out everywhere forgets them.";
-export const rememberedWords = (device) => `Remembered ${fmtDateTime(device.remembered_at)}. Asks for the code again after ${fmtDate(device.until)}.`;
+export const rememberedWords = (device) => `Remembered ${fmtDateTime(device.remembered_at)}. Asks for the code again after ${fmtDateTime(device.until)}.`;
 
 export default function SessionsCard() {
   const { logout } = useAuth();
