@@ -81,7 +81,9 @@ def test_the_fence_holds_every_profile_login_and_rider_row_of_the_student(world)
         await withhold(db, "mgr2")
         fence = await fence_of(db, "mgr2")
         assert fence.profile_ids == {"sp-teen", "sp-teen-2"}
-        assert fence.account_ids == {"teen"}
+        # r-teen too: a rider row's own id is read as a login, as older rows reuse the login id
+        # (core/minor_communication._RIDER_USER_FIELDS), and out_of_reach answers the same for it.
+        assert fence.account_ids == {"teen", "r-teen"}
         assert fence.rider_ids == {"r-teen", "r-teen-login"}
     world(scenario)
 
@@ -93,9 +95,9 @@ def test_the_fence_and_out_of_reach_agree_on_every_profile_and_login(world, pers
         fence = await fence_of(db, person)
         for profile in ("sp-teen", "sp-teen-2", "sp-other"):
             assert (profile in fence.profile_ids) is await student_reach.out_of_reach(db, person, profile_id=profile), profile
-        for login in ("teen", "kid2"):
+        for login in ("teen", "r-teen", "kid2", "r-other"):
             assert (login in fence.account_ids) is await student_reach.out_of_reach(db, person, account_id=login), login
-        assert fence.profile_ids == {"sp-teen", "sp-teen-2"} and fence.account_ids == {"teen"}
+        assert fence.profile_ids == {"sp-teen", "sp-teen-2"} and fence.account_ids == {"teen", "r-teen"}
     world(scenario)
 
 
@@ -270,7 +272,7 @@ def test_no_caller_keeps_the_fence_on_the_user_or_the_request():
 def test_the_signed_in_user_looks_the_same_whether_or_not_they_are_withheld(client, isolated_app_database):
     from core.auth import create_token
     db = isolated_app_database
-    db.barns.insert_one({"id": BARN, "name": "Fence Barn", "status": "active"})
+    db.barns.insert_one({"id": BARN, "name": "Hill Barn", "status": "active"})   # a name without the words checked below
     db.users.insert_one({"id": "mgr2", "email": "mgr2@example.test", "full_name": "Manager Two", "role": "barn_manager",
                          "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
     db.student_profiles.insert_one({"id": "sp-teen", "barn_id": BARN, "user_id": "teen", "minor_status": "minor_13_to_17"})
